@@ -11,6 +11,7 @@ import (
 func newVersionCommand() *cobra.Command {
 	format := "text"
 	c := &cobra.Command{Use: "version", Short: "Identify this executable without reading a workspace", Args: cobra.NoArgs,
+		Long:              "Print the version, <UTC build date YYYY.MM.DD>-<commit[:7]> with -dirty for a changed checkout, or dev for a build without the build system.\n--format json prints PlyExecutable@1 with the full commit, built_at, dirty, os, arch, sha256 and registry_formats.",
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 		RunE: func(c *cobra.Command, _ []string) error {
 			if format != "text" && format != "json" {
@@ -23,7 +24,7 @@ func newVersionCommand() *cobra.Command {
 			if format == "json" {
 				return json.NewEncoder(c.OutOrStdout()).Encode(i)
 			}
-			_, err = fmt.Fprintf(c.OutOrStdout(), "Ply %s (%s, dirty=%t) %s/%s\n%s\n", i.Version, i.SourceCommit, i.Dirty, i.OS, i.Arch, i.SHA256)
+			_, err = fmt.Fprintln(c.OutOrStdout(), i.Version)
 			return err
 		}}
 	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")

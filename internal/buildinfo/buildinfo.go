@@ -10,8 +10,11 @@ import (
 )
 
 // Release builds set these with -ldflags. Development builds remain identifiable.
+// Version is <UTC build date YYYY.MM.DD>-<commit[:7]>, with -dirty for a
+// changed checkout; BuiltAt is the UTC build time in RFC 3339.
 var Version = "dev"
 var SourceCommit string
+var BuiltAt string
 
 // SourceDirty is the build-time Git status supplied alongside SourceCommit for
 // linked worktrees where Go may omit VCS settings. Empty retains Go's fallback.
@@ -22,6 +25,7 @@ type Identity struct {
 	SchemaVersion   int    `json:"schema_version"`
 	Version         string `json:"version"`
 	SourceCommit    string `json:"source_commit"`
+	BuiltAt         string `json:"built_at,omitempty"`
 	Dirty           bool   `json:"dirty"`
 	OS              string `json:"os"`
 	Arch            string `json:"arch"`
@@ -30,7 +34,7 @@ type Identity struct {
 }
 
 func Current() (Identity, error) {
-	i := Identity{Kind: "PlyExecutable@1", SchemaVersion: 1, Version: Version, SourceCommit: SourceCommit, OS: runtime.GOOS, Arch: runtime.GOARCH, RegistryFormats: []int{11}}
+	i := Identity{Kind: "PlyExecutable@1", SchemaVersion: 1, Version: Version, SourceCommit: SourceCommit, BuiltAt: BuiltAt, OS: runtime.GOOS, Arch: runtime.GOARCH, RegistryFormats: []int{11}}
 	if b, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range b.Settings {
 			if s.Key == "vcs.revision" && i.SourceCommit == "" {

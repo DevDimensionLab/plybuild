@@ -76,22 +76,6 @@ assert_single_call() {
 	diff -u "$expected_file" "$calls_file"
 }
 
-run_make install
-assert_single_call "$gobin" "$gopath" install ./cmd/ply
-
-if [[ -e "$gobin" ]]; then
-	printf 'fake go unexpectedly created GOBIN: %s\n' "$gobin" >&2
-	exit 1
-fi
-
-run_make install unset
-assert_single_call "" "" install ./cmd/ply
-
-run_make install gopath
-assert_single_call "" "$gopath" install ./cmd/ply
-
-# Identity must come from the source checkout even when make is invoked from
-# elsewhere. Explicit relative output paths still belong to the caller's working directory.
 source_commit=
 source_dirty=
 if [[ "$(git -C "$repo_root" rev-parse --show-toplevel 2>/dev/null || true)" == "$repo_root" ]]; then
@@ -99,7 +83,32 @@ if [[ "$(git -C "$repo_root" rev-parse --show-toplevel 2>/dev/null || true)" == 
 	source_dirty=false
 	[[ -z "$(git -C "$repo_root" status --porcelain)" ]] || source_dirty=true
 fi
-identity_flags="-X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceCommit=$source_commit -X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceDirty=$source_dirty"
+# The build time is fixed so the expected flags do not depend on the clock.
+export PLY_BUILT_AT=2026-11-29T10:00:00Z
+build_version=
+if [[ -n "$source_commit" ]]; then
+	build_version="2026.11.29-${source_commit:0:7}"
+	[[ "$source_dirty" == false ]] || build_version="$build_version-dirty"
+fi
+identity_flags="-X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceCommit=$source_commit -X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceDirty=$source_dirty -X github.com/devdimensionlab/plybuild/internal/buildinfo.BuiltAt=$PLY_BUILT_AT${build_version:+ -X github.com/devdimensionlab/plybuild/internal/buildinfo.Version=$build_version}"
+
+run_make install
+assert_single_call "$gobin" "$gopath" install -ldflags "$identity_flags" ./cmd/ply
+
+if [[ -e "$gobin" ]]; then
+	printf 'fake go unexpectedly created GOBIN: %s\n' "$gobin" >&2
+	exit 1
+fi
+
+run_make install unset
+assert_single_call "" "" install -ldflags "$identity_flags" ./cmd/ply
+
+run_make install gopath
+assert_single_call "" "$gopath" install -ldflags "$identity_flags" ./cmd/ply
+
+# Identity must come from the source checkout even when make is invoked from
+# elsewhere. Explicit relative output paths still belong to the caller's working directory.
+
 
 run_make build explicit 'relative output/ply'
 assert_single_call "$gobin" "$gopath" build -ldflags "$identity_flags" -o "$make_workspace/relative output/ply" ./cmd/ply
@@ -117,7 +126,7 @@ build_fixture="$tmp_dir/build-fixture"
 mkdir -p "$build_fixture"
 cp "$repo_makefile" "$build_fixture/Makefile"
 makefile_under_test="$build_fixture/Makefile"
-unbound_identity_flags="-X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceCommit= -X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceDirty="
+unbound_identity_flags="-X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceCommit= -X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceDirty= -X github.com/devdimensionlab/plybuild/internal/buildinfo.BuiltAt=$PLY_BUILT_AT"
 
 run_make
 assert_single_call "$gobin" "$gopath" build -ldflags "$unbound_identity_flags" -o "$build_fixture/.build/bin/ply" ./cmd/ply
@@ -201,7 +210,7 @@ run_default build PLY_GO="$selected_go" 2>"$tmp_dir/selector-build-error" ||
 
 run_default install PLY_GO="$selected_go" 2>"$tmp_dir/selector-install-error" ||
 	{ sed -n '1,40p' "$tmp_dir/selector-install-error" >&2; fail 'default install failed with explicit PLY_GO'; }
-[[ $(cat "$selector_calls") == 'selected GOTOOLCHAIN=local install ./cmd/ply' ]] ||
+[[ $(cat "$selector_calls") == "selected GOTOOLCHAIN=local install -ldflags $identity_flags ./cmd/ply" ]] ||
 	{ sed -n '1,20p' "$selector_calls" >&2; fail 'default install did not run only the selected go'; }
 
 new_clean_fixture() {

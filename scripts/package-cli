@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Maintainer build: create an immutable macOS arm64 consumer package from clean HEAD."""
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -13,11 +13,10 @@ import tempfile
 
 
 def main():
-    if len(sys.argv) != 3 or not re.fullmatch(r"v\d+\.\d+\.\d+[A-Za-z0-9.+-]*", sys.argv[1]):
-        raise SystemExit("Usage: scripts/package-cli <version> <new-output-directory>")
-    version = sys.argv[1]
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: scripts/package-cli <new-output-directory>")
     repo = Path(__file__).resolve().parent.parent
-    output = Path(sys.argv[2]).absolute()
+    output = Path(sys.argv[1]).absolute()
     if output.exists() or output.is_relative_to(repo):
         raise SystemExit("Package output must be absent and outside the source checkout")
     def git(*args):
@@ -25,6 +24,9 @@ def main():
     commit = git("rev-parse", "HEAD")
     if git("status", "--porcelain"):
         raise SystemExit("Release requires a clean committed source checkout")
+    built = datetime.now(timezone.utc).replace(microsecond=0)
+    version = built.strftime("%Y.%m.%d") + "-" + commit[:7]
+    built_at = built.strftime("%Y-%m-%dT%H:%M:%SZ")
     output.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=".ply-package-", dir=output.parent))
     try:
@@ -33,7 +35,7 @@ def main():
         env = dict(os.environ, CGO_ENABLED="0", GOOS="darwin", GOARCH="arm64", GOWORK="off", GOENV="off")
         module = "github.com/devdimensionlab/plybuild/internal/buildinfo"
         for binary in ("ply", "ply-install"):
-            subprocess.run([str(repo / "scripts/with-go"), "go", "build", "-mod=readonly", "-trimpath", "-buildvcs=true", "-ldflags", f"-s -w -X {module}.Version={version} -X {module}.SourceCommit={commit} -X {module}.SourceDirty=false", "-o", str(package / binary), "./cmd/" + binary], cwd=repo, env=env, check=True)
+            subprocess.run([str(repo / "scripts/with-go"), "go", "build", "-mod=readonly", "-trimpath", "-buildvcs=true", "-ldflags", f"-s -w -X {module}.Version={version} -X {module}.SourceCommit={commit} -X {module}.SourceDirty=false -X {module}.BuiltAt={built_at}", "-o", str(package / binary), "./cmd/" + binary], cwd=repo, env=env, check=True)
         digest = lambda p: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
         manifest = dict(kind="PlyRelease@1", schema_version=1, version=version, source_commit=commit, os="darwin", arch="arm64", sha256=digest(package / "ply"), size_bytes=(package / "ply").stat().st_size, registry_formats=[11], installer_sha256=digest(package / "ply-install"))
         (package / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

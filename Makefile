@@ -27,13 +27,25 @@ override PLY_QUALITY_MUTATIONS := cli-context config-cloud maven-sorting templat
 
 .PHONY: acceptance acceptance-docker acceptance-snapshot all build clean compat-api compat-cli compatibility docker-build docker-run docker-publish format install lint preflight quality release release-brew run snapshot test test-cli-surface test-compatibility test-distribution test-install test-lint test-preflight test-quality test-toolchain test-workspace-task-integration test-workspace-work-items upgrade
 
-build:
-	@commit=; dirty=; \
+# PLY_IDENTITY sets identity to the -ldflags of the build identity: the commit,
+# whether the checkout is changed, the UTC build time (PLY_BUILT_AT overrides
+# it) and the version <YYYY.MM.DD>-<commit[:7]>[-dirty] (PLY_BUILD_VERSION
+# overrides it). Without a commit the version stays dev.
+PLY_IDENTITY = commit=; dirty=; \
 	if [ "$$(git -C "$(REPO_ROOT)" rev-parse --show-toplevel 2>/dev/null)" = "$(REPO_ROOT)" ] && \
 	   commit=$$(git -C "$(REPO_ROOT)" rev-parse --verify HEAD 2>/dev/null) && \
 	   status=$$(git -C "$(REPO_ROOT)" status --porcelain 2>/dev/null); then \
 		dirty=false; [ -z "$$status" ] || dirty=true; \
 	else commit=; fi; \
+	built="$(PLY_BUILT_AT)"; [ -n "$$built" ] || built=$$(date -u +%Y-%m-%dT%H:%M:%SZ); version="$(PLY_BUILD_VERSION)"; \
+	if [ -z "$$version" ] && [ -n "$$commit" ]; then \
+		version=$$(printf '%s' "$$built" | cut -c1-10 | tr - .)-$$(printf '%s' "$$commit" | cut -c1-7); \
+		[ "$$dirty" = false ] || version="$$version-dirty"; \
+	fi; \
+	identity="-X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceCommit=$$commit -X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceDirty=$$dirty -X github.com/devdimensionlab/plybuild/internal/buildinfo.BuiltAt=$$built$${version:+ -X github.com/devdimensionlab/plybuild/internal/buildinfo.Version=$$version}"
+
+build:
+	@$(PLY_IDENTITY); \
 	output="$(PLY_BUILD_OUTPUT)"; \
 	case "$$output" in /*) ;; *) output="$$PWD/$$output" ;; esac; \
 	if [ "$$output" = "$(PLY_DEFAULT_BUILD_OUTPUT)" ]; then \
@@ -42,7 +54,7 @@ build:
 		fi; \
 		mkdir -p "$(PLY_BUILD_ROOT)/bin" || exit 1; \
 	fi; \
-	cd "$(REPO_ROOT)" && $(GO) build -ldflags "-X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceCommit=$$commit -X github.com/devdimensionlab/plybuild/internal/buildinfo.SourceDirty=$$dirty$(if $(PLY_BUILD_VERSION), -X github.com/devdimensionlab/plybuild/internal/buildinfo.Version=$(PLY_BUILD_VERSION))" -o "$$output" ./cmd/ply
+	cd "$(REPO_ROOT)" && $(GO) build -ldflags "$$identity" -o "$$output" ./cmd/ply
 
 clean:
 	@root=$$(cd "$(REPO_ROOT)" && pwd -P) || exit 1; \
@@ -75,7 +87,8 @@ docker-publish:
 	./docker-publish.sh
 
 install:
-	$(GO) install ./cmd/ply
+	@$(PLY_IDENTITY); \
+	$(GO) install -ldflags "$$identity" ./cmd/ply
 
 run:
 	$(GO) run ./cmd/ply
