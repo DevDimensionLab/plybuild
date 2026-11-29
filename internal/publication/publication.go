@@ -231,6 +231,19 @@ func CheckModule(module string) error {
 	return nil
 }
 
+// CategoryOf is the publication category of a file below the root, given as
+// its path segments: <repo|_project>/<category>/... or
+// <repo>/_modules/<module>/<category>/...; "" for a file outside a category.
+func CategoryOf(segments []string) string {
+	if len(segments) >= 5 && segments[1] == ModulesSegment {
+		return segments[3]
+	}
+	if len(segments) >= 3 && segments[1] != ModulesSegment {
+		return segments[1]
+	}
+	return ""
+}
+
 // checkModuleOf checks a module selection; empty means none.
 func checkModuleOf(repo, module string) error {
 	if module == "" {
