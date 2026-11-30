@@ -31,6 +31,9 @@ type Result struct {
 	EffectUnknown bool   `json:"effect_unknown"`
 }
 type runner func(context.Context, []string) (json.RawMessage, error)
+
+const fishShell = "fish"
+
 type pane struct {
 	Pane      string `json:"pane_id"`
 	Tab       string `json:"tab_id"`
@@ -99,10 +102,11 @@ func launch(ctx context.Context, in Request, run runner, interval time.Duration)
 	}
 	r.State = "tab_created"
 	r.EffectUnknown = false
-	if e = waitShell(ctx, p, run, interval); e != nil {
+	shell, e := waitShell(ctx, p, run, interval)
+	if e != nil {
 		return r, e
 	}
-	command := launchCommand(in)
+	command := launchCommand(in, shell)
 	r.State = "submission_unknown"
 	r.EffectUnknown = true
 	if _, e = run(ctx, []string{"pane", "run", p.Pane, command}); e != nil {
@@ -149,38 +153,34 @@ func readPane(ctx context.Context, expected pane, run runner) (pane, error) {
 	}
 	return p, nil
 }
-func waitShell(ctx context.Context, p pane, run runner, interval time.Duration) error {
-	consecutive := 0
+func waitShell(ctx context.Context, p pane, run runner, interval time.Duration) (string, error) {
+	var previous string
 	for {
 		current, err := readPane(ctx, p, run)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if current.Agent != "" {
-			return errors.New("created pane already contains an agent")
+			return "", errors.New("created pane already contains an agent")
 		}
 		raw, err := run(ctx, []string{"pane", "process-info", "--pane", p.Pane})
 		if err != nil {
-			return err
+			return "", err
 		}
-		ready, err := shellAvailable(raw, p.Pane)
+		shell, err := shellAvailable(raw, p.Pane)
 		if err != nil {
-			return err
+			return "", err
 		}
-		if ready {
-			consecutive++
-		} else {
-			consecutive = 0
+		if shell != "" && shell == previous {
+			return shell, nil
 		}
-		if consecutive >= 2 {
-			return nil
-		}
+		previous = shell
 		if err = pause(ctx, interval); err != nil {
-			return err
+			return "", err
 		}
 	}
 }
-func shellAvailable(raw json.RawMessage, id string) (bool, error) {
+func shellAvailable(raw json.RawMessage, id string) (string, error) {
 	var result struct {
 		Info struct {
 			Pane      string `json:"pane_id"`
@@ -193,20 +193,21 @@ func shellAvailable(raw json.RawMessage, id string) (bool, error) {
 		} `json:"process_info"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return false, err
+		return "", err
 	}
 	p := result.Info
 	if p.Pane != id {
-		return false, errors.New("process pane identity changed")
+		return "", errors.New("process pane identity changed")
 	}
 	if p.PID == 0 || p.Group != p.PID || len(p.Processes) != 1 || p.Processes[0].PID != p.PID {
-		return false, nil
+		return "", nil
 	}
-	switch strings.TrimPrefix(filepath.Base(p.Processes[0].Name), "-") {
-	case "sh", "bash", "zsh":
-		return true, nil
+	shell := strings.TrimPrefix(filepath.Base(p.Processes[0].Name), "-")
+	switch shell {
+	case "sh", "bash", "zsh", fishShell:
+		return shell, nil
 	}
-	return false, errors.New("pilot supports sh, bash and zsh shell quoting only")
+	return "", errors.New("pilot supports sh, bash, zsh and fish shell quoting only")
 }
 func pause(ctx context.Context, d time.Duration) error {
 	timer := time.NewTimer(d)
@@ -218,7 +219,15 @@ func pause(ctx context.Context, d time.Duration) error {
 		return nil
 	}
 }
-func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+
+var fishEscapes = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+func quote(s, shell string) string {
+	if shell == fishShell {
+		return "'" + fishEscapes.Replace(s) + "'"
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
 
 type bounded struct {
 	data     []byte
@@ -287,10 +296,10 @@ func diagnostic(raw []byte) string {
 	return code
 }
 
-func launchCommand(in Request) string {
-	command := "cd -- " + quote(in.Cwd) + " && exec " + quote(in.Executable)
+func launchCommand(in Request, shell string) string {
+	command := "cd -- " + quote(in.Cwd, shell) + " && exec " + quote(in.Executable, shell)
 	for _, a := range in.Args {
-		command += " " + quote(a)
+		command += " " + quote(a, shell)
 	}
-	return command + " " + quote(in.InitialPrompt)
+	return command + " " + quote(in.InitialPrompt, shell)
 }

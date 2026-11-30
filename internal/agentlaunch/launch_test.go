@@ -21,13 +21,13 @@ func TestWorkingAndSingleSubmission(t *testing.T) {
 		case "tab create":
 			return json.RawMessage(`{"root_pane":{"pane_id":"w1:p2","tab_id":"w1:t2","workspace_id":"w1","terminal_id":"term2"}}`), nil
 		case "pane process-info":
-			return json.RawMessage(`{"process_info":{"pane_id":"w1:p2","shell_pid":42,"foreground_process_group_id":42,"foreground_processes":[{"pid":42,"name":"zsh"}]}}`), nil
+			return json.RawMessage(`{"process_info":{"pane_id":"w1:p2","shell_pid":42,"foreground_process_group_id":42,"foreground_processes":[{"pid":42,"name":"fish"}]}}`), nil
 		case "pane run":
 			calls++
 			if !strings.HasPrefix(args[3], "cd -- '/work' && exec ") {
 				t.Fatalf("cwd not established before agent start: %q", args[3])
 			}
-			if !strings.Contains(args[3], `'hello '\''$()'`) {
+			if !strings.HasSuffix(args[3], `'hello \'$()\\'`) {
 				t.Fatalf("unsafe command: %q", args)
 			}
 			return json.RawMessage(`{}`), nil
@@ -42,7 +42,7 @@ func TestWorkingAndSingleSubmission(t *testing.T) {
 		t.Fatalf("unexpected %v", args)
 		return nil, nil
 	}
-	r, err := launch(context.Background(), Request{Agent: "claude", Executable: "/bin/claude", Cwd: "/work", Workspace: "w1", InitialPrompt: "hello '$()", Timeout: time.Second}, run, time.Millisecond)
+	r, err := launch(context.Background(), Request{Agent: "claude", Executable: "/bin/claude", Cwd: "/work", Workspace: "w1", InitialPrompt: `hello '$()\`, Timeout: time.Second}, run, time.Millisecond)
 	if err != nil || r.State != "agent_observed" || r.Agent != "claude" || r.AgentStatus != "working" || calls != 1 || polls < 2 {
 		t.Fatalf("%+v %v calls=%d", r, err, calls)
 	}
@@ -71,17 +71,18 @@ func TestUnknownSendNotRetried(t *testing.T) {
 
 func TestShellChecks(t *testing.T) {
 	for _, tc := range []struct {
-		body           string
-		ready, wantErr bool
+		body, shell string
+		wantErr     bool
 	}{
-		{`{"pane_id":"p","shell_pid":1,"foreground_process_group_id":2,"foreground_processes":[{"pid":2,"name":"sleep"}]}`, false, false},
-		{`{"pane_id":"p","shell_pid":1,"foreground_process_group_id":1,"foreground_processes":[{"pid":1,"name":"fish"}]}`, false, true},
-		{`{"pane_id":"other"}`, false, true},
-		{`{"pane_id":"p","shell_pid":1,"foreground_process_group_id":1,"foreground_processes":[{"pid":1,"name":"-zsh"}]}`, true, false},
+		{`{"pane_id":"p","shell_pid":1,"foreground_process_group_id":2,"foreground_processes":[{"pid":2,"name":"sleep"}]}`, "", false},
+		{`{"pane_id":"p","shell_pid":1,"foreground_process_group_id":1,"foreground_processes":[{"pid":1,"name":"fish"}]}`, "fish", false},
+		{`{"pane_id":"p","shell_pid":1,"foreground_process_group_id":1,"foreground_processes":[{"pid":1,"name":"csh"}]}`, "", true},
+		{`{"pane_id":"other"}`, "", true},
+		{`{"pane_id":"p","shell_pid":1,"foreground_process_group_id":1,"foreground_processes":[{"pid":1,"name":"-zsh"}]}`, "zsh", false},
 	} {
-		ready, err := shellAvailable(json.RawMessage(`{"process_info":`+tc.body+`}`), "p")
-		if ready != tc.ready || (err != nil) != tc.wantErr {
-			t.Fatalf("%s: %v %v", tc.body, ready, err)
+		shell, err := shellAvailable(json.RawMessage(`{"process_info":`+tc.body+`}`), "p")
+		if shell != tc.shell || (err != nil) != tc.wantErr {
+			t.Fatalf("%s: %q %v", tc.body, shell, err)
 		}
 	}
 }
@@ -115,22 +116,51 @@ func TestShellWaitsForForegroundJob(t *testing.T) {
 		}
 		return json.RawMessage(fmt.Sprintf(`{"process_info":{"pane_id":"p","shell_pid":1,"foreground_process_group_id":%d,"foreground_processes":[{"pid":1,"name":"zsh"}]}}`, group)), nil
 	}
-	err := waitShell(context.Background(), pane{Pane: "p", Tab: "t", Terminal: "term", Workspace: "w"}, run, time.Millisecond)
-	if err != nil || reads != 4 {
-		t.Fatalf("reads=%d err=%v", reads, err)
+	shell, err := waitShell(context.Background(), pane{Pane: "p", Tab: "t", Terminal: "term", Workspace: "w"}, run, time.Millisecond)
+	if err != nil || reads != 4 || shell != "zsh" {
+		t.Fatalf("shell=%q reads=%d err=%v", shell, reads, err)
 	}
 }
-func TestQuoteRoundTrip(t *testing.T) {
-	value := `quote ' double " dollar $(printf wrong) backtick ` + "`printf wrong`" + ` backslash \`
-	out, err := exec.Command("/bin/sh", "-c", "printf '%s' "+quote(value)).Output()
-	if err != nil || string(out) != value {
-		t.Fatalf("%q %v", out, err)
+func TestLaunchCommandRoundTrip(t *testing.T) {
+	for _, shell := range []string{"sh", "fish"} {
+		t.Run(shell, func(t *testing.T) {
+			binary := "/bin/sh"
+			var shellArgs []string
+			if shell == "fish" {
+				var err error
+				binary, err = exec.LookPath("fish")
+				if err != nil {
+					t.Skipf("fish is required for the fish round-trip: %v", err)
+				}
+				shellArgs = []string{"--no-config"}
+			}
+			root := t.TempDir()
+			target := filepath.Join(root, `target '\`)
+			if err := os.Mkdir(target, 0700); err != nil {
+				t.Fatal(err)
+			}
+			executable := filepath.Join(target, `fake '\\provider`)
+			if err := os.WriteFile(executable, []byte("#!/bin/sh\nprintf '%s\\000' \"$@\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			in := Request{Cwd: target, Executable: executable,
+				Args:          []string{"", "two words", "it's literal", `a\b`, `a\\b`, `ends\`},
+				InitialPrompt: `literal $() ' " ` + "`printf wrong`" + ` \`,
+			}
+			cmd := exec.Command(binary, append(shellArgs, "-c", launchCommand(in, shell))...)
+			cmd.Dir = root
+			out, err := cmd.CombinedOutput()
+			want := strings.Join(append(in.Args, in.InitialPrompt, ""), "\x00")
+			if err != nil || string(out) != want {
+				t.Fatalf("got %q (%v), want %q", out, err, want)
+			}
+		})
 	}
 }
 func TestShellWaitDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
-	err := waitShell(ctx, pane{Pane: "p", Tab: "t", Terminal: "term", Workspace: "w"}, func(_ context.Context, args []string) (json.RawMessage, error) {
+	_, err := waitShell(ctx, pane{Pane: "p", Tab: "t", Terminal: "term", Workspace: "w"}, func(_ context.Context, args []string) (json.RawMessage, error) {
 		if args[1] == "current" {
 			return json.RawMessage(`{"pane":{"pane_id":"p","tab_id":"t","terminal_id":"term","workspace_id":"w"}}`), nil
 		}
@@ -185,7 +215,7 @@ func TestCommandEstablishesCwdBeforeExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := Request{Cwd: target, Executable: executable, InitialPrompt: "no task"}
-	command := exec.Command("/bin/sh", "-c", launchCommand(in))
+	command := exec.Command("/bin/sh", "-c", launchCommand(in, "sh"))
 	command.Dir = root
 	output, err := command.Output()
 	if err != nil {
@@ -199,7 +229,7 @@ func TestCommandEstablishesCwdBeforeExecutable(t *testing.T) {
 		t.Fatalf("wrong cwd: %q", output)
 	}
 	in.Cwd = filepath.Join(root, "absent")
-	output, err = exec.Command("/bin/sh", "-c", launchCommand(in)).Output()
+	output, err = exec.Command("/bin/sh", "-c", launchCommand(in, "sh")).Output()
 	if err == nil || len(output) != 0 {
 		t.Fatalf("executable ran after cd failed: %q %v", output, err)
 	}
@@ -274,7 +304,7 @@ func TestCommandPassesSkillMentionAsOneLiteralArgument(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompt := "$ply-assignment ASSIGNMENT-7 --project ply"
-	output, err := exec.Command("/bin/sh", "-c", launchCommand(Request{Cwd: root, Executable: executable, InitialPrompt: prompt})).Output()
+	output, err := exec.Command("/bin/sh", "-c", launchCommand(Request{Cwd: root, Executable: executable, InitialPrompt: prompt}, "sh")).Output()
 	if err != nil || string(output) != "1|"+prompt+"|" {
 		t.Fatalf("%q %v", output, err)
 	}
@@ -286,7 +316,7 @@ func TestCommandPassesArgsBeforeThePrompt(t *testing.T) {
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\nprintf '%s|' \"$#\" \"$@\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	output, err := exec.Command("/bin/sh", "-c", launchCommand(Request{Cwd: root, Executable: executable, Args: []string{"--no-daemon"}, InitialPrompt: "hello"})).Output()
+	output, err := exec.Command("/bin/sh", "-c", launchCommand(Request{Cwd: root, Executable: executable, Args: []string{"--no-daemon"}, InitialPrompt: "hello"}, "sh")).Output()
 	if err != nil || string(output) != "2|--no-daemon|hello|" {
 		t.Fatalf("%q %v", output, err)
 	}
