@@ -2,6 +2,7 @@ package githubbilling
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -37,7 +38,15 @@ func (f *fakeGH) Run(c process.Command) error {
 	f.timeout = append(f.timeout, time.Until(deadline).Round(time.Second))
 	r := f.replies[0]
 	f.replies = f.replies[1:]
-	fmt.Fprint(c.Stdout, r.stdout)
+	var payload struct{ Status string }
+	_ = json.Unmarshal([]byte(r.stdout), &payload)
+	status := payload.Status
+	if status == "" {
+		status = "200"
+	}
+	if r.stdout != "" {
+		fmt.Fprintf(c.Stdout, "HTTP/2.0 %s Test\n\r\n%s", status, r.stdout)
+	}
 	fmt.Fprint(c.Stderr, "STDERR-SECRET gho_FAKETOKEN")
 	if r.err != nil {
 		return r.err
@@ -66,8 +75,8 @@ func TestReadReturnsTheLoginAndTheMonthsRows(t *testing.T) {
 		t.Fatalf("usage %+v, want %+v", usage, want)
 	}
 	wantArgs := [][]string{
-		{"api", "--method", "GET", "/user"},
-		{"api", "--method", "GET", "/users/octo/settings/billing/usage?year=2026&month=11"},
+		{"api", "--method", "GET", "/user", "--include"},
+		{"api", "--method", "GET", "/users/octo/settings/billing/usage?year=2026&month=11", "--include"},
 	}
 	if !reflect.DeepEqual(gh.args, wantArgs) {
 		t.Fatalf("args %q, want %q", gh.args, wantArgs)

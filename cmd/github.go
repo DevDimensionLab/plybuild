@@ -38,7 +38,7 @@ type githubActionsEnv struct {
 	read    func(ctx context.Context, year int, month time.Month) (githubbilling.Usage, error)
 	prs     func(ctx context.Context) (githubprs.Result, error)
 	list    func(ctx context.Context) (githubprs.ListResult, error)
-	details func(ctx context.Context) ([]githubprs.Detailed, error)
+	details func(ctx context.Context, ids []string) ([]githubprs.Detailed, error)
 	now     func() time.Time
 	home    func() (string, error)
 	// record appends a point to the quota history; nil records nothing.
@@ -50,18 +50,21 @@ func systemGitHubActionsEnv(runner process.Runner) githubActionsEnv {
 		read: func(ctx context.Context, year int, month time.Month) (githubbilling.Usage, error) {
 			return githubbilling.Read(ctx, runner, year, month)
 		},
-		prs:     func(ctx context.Context) (githubprs.Result, error) { return githubprs.Read(ctx, runner) },
-		list:    func(ctx context.Context) (githubprs.ListResult, error) { return githubprs.List(ctx, runner) },
-		details: func(ctx context.Context) ([]githubprs.Detailed, error) { return githubprs.Details(ctx, runner) },
-		now:     time.Now,
-		home:    os.UserHomeDir,
-		record:  recordQuotaHistory,
+		prs:  func(ctx context.Context) (githubprs.Result, error) { return githubprs.Read(ctx, runner) },
+		list: func(ctx context.Context) (githubprs.ListResult, error) { return githubprs.List(ctx, runner) },
+		details: func(ctx context.Context, ids []string) ([]githubprs.Detailed, error) {
+			return githubprs.Details(ctx, runner, ids)
+		},
+		now:    time.Now,
+		home:   os.UserHomeDir,
+		record: recordQuotaHistory,
 	}
 }
 
 type githubActionsError struct {
 	Code        string `json:"code"`
 	Description string `json:"description"`
+	RetryAt     string `json:"retry_at,omitempty"`
 }
 
 type githubActionsQuota struct {
@@ -133,9 +136,10 @@ func newGitHubCommand(env githubActionsEnv) *cobra.Command {
 		actions.AddCommand(c)
 	}
 	add(&cobra.Command{
-		Use:     "quota",
-		Short:   "Show the included Actions minutes used and left this month, with a level",
-		Long:    "Show the Actions minutes used this month against the included minutes, what is left and the level:\nexhausted at 0% left, low below 20%, else ok. Without the included minutes, limit, remaining and level are left out.\nThe exit status is 1 when GitHub could not be read.",
+		Use:   "quota",
+		Short: "Show the included Actions minutes used and left this month, with a level",
+		Long: "Show the Actions minutes used this month against the included minutes, what is left and the level:\nexhausted at 0% left, low below 20%, else ok. Without the included minutes, limit, remaining and level are left out.\nThe exit status is 1 when GitHub could not be read.\n" +
+			githubbilling.CallCostHelp + " " + ghapi.RateLimitHelp,
 		Example: "  ply github actions quota\n  ply github actions quota --format json",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			limit, err := githubActionsLimit(env)
@@ -165,9 +169,10 @@ func newGitHubCommand(env githubActionsEnv) *cobra.Command {
 		},
 	})
 	add(&cobra.Command{
-		Use:     "usage",
-		Short:   "List the Actions minutes each repository used this month, with its Projects",
-		Long:    "List the repositories with Actions minutes this month, most first, with the IDs of the Projects in ply-workspace.json\nwhose repository has that GitHub remote. Outside a workspace project_ids is left out. The minutes of all rows add up to\nused in ply github actions quota. The exit status is 1 when GitHub could not be read.",
+		Use:   "usage",
+		Short: "List the Actions minutes each repository used this month, with its Projects",
+		Long: "List the repositories with Actions minutes this month, most first, with the IDs of the Projects in ply-workspace.json\nwhose repository has that GitHub remote. Outside a workspace project_ids is left out. The minutes of all rows add up to\nused in ply github actions quota. The exit status is 1 when GitHub could not be read.\n" +
+			githubbilling.CallCostHelp + " " + ghapi.RateLimitHelp,
 		Example: "  ply github actions usage\n  ply github actions usage --format json",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			report, repos, failed := githubActionsRead(cmd.Context(), env)
@@ -198,12 +203,18 @@ func newGitHubCommand(env githubActionsEnv) *cobra.Command {
 // githubError is the code and description of a failed ply github read.
 func githubError(err error) *githubActionsError {
 	code := ghapi.ErrFailed
-	for _, known := range []error{ghapi.ErrMissing, ghapi.ErrAuth, ghapi.ErrScope, ghapi.ErrTimeout} {
+	for _, known := range ghapi.Codes {
 		if errors.Is(err, known) {
 			code = known
+			break
 		}
 	}
-	return &githubActionsError{Code: code.Error(), Description: strings.TrimPrefix(err.Error(), code.Error()+": ")}
+	failure := &githubActionsError{Code: code.Error(), Description: strings.TrimPrefix(err.Error(), code.Error()+": ")}
+	var limited *ghapi.RateLimitError
+	if errors.As(err, &limited) {
+		failure.RetryAt = githubActionsTime(limited.RetryAt)
+	}
+	return failure
 }
 
 type githubActionsReport struct {

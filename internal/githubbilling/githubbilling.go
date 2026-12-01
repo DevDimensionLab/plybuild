@@ -14,6 +14,9 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/ghapi"
 )
 
+// CallCostHelp documents the cost of reading billing usage.
+const CallCostHelp = "Costs 2 REST calls (user and billing usage)."
+
 // Item is one billing usage row: one day, product, SKU and repository.
 type Item struct {
 	Product, SKU, UnitType, Repository string

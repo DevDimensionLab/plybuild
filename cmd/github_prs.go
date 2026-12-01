@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/ghapi"
 	"github.com/devdimensionlab/plybuild/internal/githubprs"
 	"github.com/spf13/cobra"
 )
+
+const githubPRsSearchCost = "1 GraphQL call plus 1 REST search per search with hidden results (up to 4 REST searches)"
 
 var errGitHubPRsFailed = errors.New("reading GitHub pull requests failed")
 
@@ -31,7 +34,8 @@ func newGitHubPRsCommand(env githubActionsEnv) *cobra.Command {
 			"or that you made, as gh is logged in. Ply gets what gh gets: a pull request GitHub gives no details for, for example\n" +
 			"in an organization with SAML the gh token is not authorized for, is listed with detail unavailable.\n" +
 			"needs_you: review_requested, assigned, and on your own pull requests changes_requested, checks_failed, conflict,\n" +
-			"unresolved_threads and ready_to_merge (GitHub's merge state CLEAN). The read keeps nothing and takes at most 40 seconds.\n" +
+			"unresolved_threads and ready_to_merge (GitHub's merge state CLEAN). The read takes at most 40 seconds.\n" +
+			"Costs " + githubPRsSearchCost + ", plus ceil(n/20) GraphQL calls for n hits. " + ghapi.RateLimitHelp + "\n" +
 			"The exit status is 1 when GitHub could not be read.",
 		Example: "  ply github prs\n  ply github prs --format json",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -86,8 +90,9 @@ type githubPRsDetails struct {
 func newGitHubPRsListCommand(env githubActionsEnv) *cobra.Command {
 	return githubPRsSubcommand("list", "List the open pull requests that are on you, from the searches only",
 		"List the open pull requests on you from GitHub's search alone, quickly also with many: id (GitHub's node id),\n"+
-			"repository, number, title, url, author, draft, times, reasons and needs_you (review_requested and assigned only;\n"+
-			"the reasons on your own pull requests come with ply github prs details). At most 20 seconds; nothing is kept.",
+			"repository, number, title, url, author, draft, times, approvals, reasons and needs_you (review_requested and assigned only;\n"+
+			"the reasons on your own pull requests come with ply github prs details). At most 20 seconds.\n"+
+			"Costs "+githubPRsSearchCost+". "+ghapi.RateLimitHelp,
 		func(cmd *cobra.Command) (any, string, error) {
 			doc := githubPRsList{Kind: "PlyGitHubPullRequestList@1", SchemaVersion: 1, Status: "ok"}
 			result, err := env.list(cmd.Context())
@@ -112,15 +117,15 @@ func newGitHubPRsListCommand(env githubActionsEnv) *cobra.Command {
 }
 
 func newGitHubPRsDetailsCommand(env githubActionsEnv) *cobra.Command {
-	return githubPRsSubcommand("details", "Read the details of the open pull requests that are on you, in batches",
-		"Run the searches of ply github prs list and read the details of every hit in batches of at most 20, review threads\n"+
-			"only for your own: review_decision, checks, mergeable, merge_state, unresolved_threads and needs_you (changes_requested,\n"+
-			"checks_failed, conflict, unresolved_threads and ready_to_merge on your own pull requests). A pull request without\n"+
-			"details is unavailable with detail_reason refused (GitHub left it out, for example SAML), gh_failed or timeout (its\n"+
-			"batch failed or the deadline passed); the status is still ok. At most 40 seconds; nothing is kept.",
+	var ids []string
+	c := githubPRsSubcommand("details", "Read details for the specified pull requests",
+		"Read the given node IDs from ply github prs list in order, in batches of at most 20. Returns review_decision, checks,\n"+
+			"mergeable, merge_state, and on your own pull requests unresolved_threads and needs_you. When GitHub leaves a pull request\n"+
+			"out or its batch fails, detail_reason gives refused, gh_failed or timeout. At most 40 seconds.\n"+
+			"Costs ceil(n/20) GraphQL calls for n IDs, with zero searches. "+ghapi.RateLimitHelp,
 		func(cmd *cobra.Command) (any, string, error) {
 			doc := githubPRsDetails{Kind: "PlyGitHubPullRequestDetails@1", SchemaVersion: 1, Status: "ok"}
-			rows, err := env.details(cmd.Context())
+			rows, err := env.details(cmd.Context(), ids)
 			if err != nil {
 				doc.Status, doc.Error = "error", githubError(err)
 				return doc, githubPRsFailureText(doc.Error), errGitHubPRsFailed
@@ -128,10 +133,24 @@ func newGitHubPRsDetailsCommand(env githubActionsEnv) *cobra.Command {
 			doc.ObservedAt, doc.PullRequests = githubActionsTime(env.now()), &rows
 			var b strings.Builder
 			for _, pr := range rows {
-				fmt.Fprintf(&b, "  %s#%d %s\n", pr.Repository, pr.Number, detailText(pr))
+				label := pr.ID
+				if pr.Repository != "" {
+					label = fmt.Sprintf("%s#%d", pr.Repository, pr.Number)
+				}
+				fmt.Fprintf(&b, "  %s %s\n", label, detailText(pr))
 			}
 			return doc, "Pull request details\n" + orNone(b.String()), nil
 		})
+	c.Use = "details --id <node-id> [--id <node-id>...]"
+	c.Example = "  ply github prs details --id PR_example --format json"
+	c.Flags().StringArrayVar(&ids, "id", nil, "GitHub pull request node ID, repeat for up to 100")
+	c.Args = func(cmd *cobra.Command, args []string) error {
+		if err := cobra.NoArgs(cmd, args); err != nil {
+			return err
+		}
+		return githubprs.ValidateDetailIDs(ids)
+	}
+	return c
 }
 
 // githubPRsSubcommand is one ply github prs subcommand that writes the

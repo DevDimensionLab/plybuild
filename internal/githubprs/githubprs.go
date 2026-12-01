@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,10 +18,10 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/ghapi"
 )
 
-// Deadline bounds a read with details: four searches and the details calls.
+// Deadline bounds a read with details: one search call and the details calls.
 const Deadline = 40 * time.Second
 
-// ListDeadline bounds the overview: the four searches only.
+// ListDeadline bounds the overview: the search call only.
 const ListDeadline = 20 * time.Second
 
 // Reasons a pull request has no details in Details.
@@ -45,6 +46,7 @@ type PullRequest struct {
 	Title             string   `json:"title"`
 	URL               string   `json:"url"`
 	Author            string   `json:"author"`
+	Approvals         *int     `json:"approvals"`
 	Draft             bool     `json:"draft"`
 	CreatedAt         string   `json:"created_at"`
 	UpdatedAt         string   `json:"updated_at"`
@@ -66,6 +68,7 @@ type Listed struct {
 	Title      string   `json:"title"`
 	URL        string   `json:"url"`
 	Author     string   `json:"author"`
+	Approvals  *int     `json:"approvals"`
 	Draft      bool     `json:"draft"`
 	CreatedAt  string   `json:"created_at"`
 	UpdatedAt  string   `json:"updated_at"`
@@ -102,66 +105,133 @@ type Result struct {
 	PullRequests      []PullRequest
 }
 
-// searches are the qualifiers in the order their reasons are listed.
-var searches = []string{"review-requested:@me", "user-review-requested:@me", "assignee:@me", "author:@me"}
+const directReviewSearch = 1
+
+// searches are ordered by the reasons they contribute.
+var searches = []struct {
+	qualifier string
+	reason    Reason
+}{
+	{"review-requested:@me", Reason{Kind: "review_requested", Via: "team"}},
+	{"user-review-requested:@me", Reason{Kind: "review_requested", Via: "direct"}},
+	{"assignee:@me", Reason{Kind: "assigned"}},
+	{"author:@me", Reason{Kind: "author"}},
+}
 
 var nodeID = regexp.MustCompile(`^[A-Za-z0-9_=-]+$`)
 
 type searchItem struct {
-	NodeID        string `json:"node_id"`
-	Number        int    `json:"number"`
-	Title         string `json:"title"`
-	HTMLURL       string `json:"html_url"`
-	Draft         bool   `json:"draft"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
-	RepositoryURL string `json:"repository_url"`
-	User          struct {
-		Login string `json:"login"`
-	} `json:"user"`
+	ID                       string
+	Number                   int
+	Title                    string
+	URL                      string
+	IsDraft                  bool
+	CreatedAt                string
+	UpdatedAt                string
+	Repository               struct{ NameWithOwner string }
+	Author                   struct{ Login string }
+	LatestOpinionatedReviews struct {
+		Nodes []struct{ State string }
+	}
 }
 
-// found is the pull requests of the four searches, and their node ids in the same order.
+type searchResult struct {
+	IssueCount int
+	Nodes      []*searchItem
+}
+
+type searchHit struct {
+	id string
+	pr PullRequest
+}
+
+// found is the merged search results and their node IDs in the same order.
 type found struct {
+	viewer     string
 	incomplete []string
 	prs        []PullRequest
 	ids        []string
 }
 
-// searchAll runs the four searches and merges their hits with their reasons.
+const searchFields = `id number title url isDraft createdAt updatedAt repository{nameWithOwner} author{login} latestOpinionatedReviews(first:100,writersOnly:true){nodes{state}}`
+
+func searchQuery() string {
+	var query strings.Builder
+	query.WriteString(`query{viewer{login}`)
+	for i, search := range searches {
+		fmt.Fprintf(&query, `s%d:search(type:ISSUE,first:100,query:%q){issueCount nodes{... on PullRequest{%s}}}`,
+			i, searchQueryPrefix+search.qualifier, searchFields)
+	}
+	query.WriteByte('}')
+	return query.String()
+}
+
+// searchAll runs one query and merges the four lists of hits with their reasons.
 func searchAll(ctx context.Context, runner process.Runner) (found, error) {
-	f := found{incomplete: []string{}, prs: []PullRequest{}}
-	hits := map[string][]searchItem{}
-	for _, q := range searches {
-		items, incomplete, err := searchPRs(ctx, runner, q)
+	var body struct {
+		Data map[string]json.RawMessage
+	}
+	stdout, err := runGraphQL(ctx, runner, searchQuery())
+	if errors.Is(err, ghapi.ErrNotPermitted) {
+		return found{}, fmt.Errorf("%w: GitHub refused the search", ghapi.ErrFailed)
+	}
+	if err != nil {
+		return found{}, err
+	}
+	var viewer struct{ Login string }
+	if json.Unmarshal(stdout, &body) != nil || json.Unmarshal(body.Data["viewer"], &viewer) != nil || viewer.Login == "" {
+		return found{}, fmt.Errorf("%w: unreadable GitHub search", ghapi.ErrFailed)
+	}
+	f := found{viewer: viewer.Login, incomplete: []string{}, prs: []PullRequest{}}
+	results := make([]searchResult, len(searches))
+	for i := range results {
+		if json.Unmarshal(body.Data[fmt.Sprintf("s%d", i)], &results[i]) != nil || results[i].Nodes == nil {
+			return found{}, fmt.Errorf("%w: unreadable GitHub search", ghapi.ErrFailed)
+		}
+	}
+	hits := make([][]searchHit, len(searches))
+	for i, result := range results {
+		rows, incomplete, err := searchHits(ctx, runner, searches[i].qualifier, result)
 		if err != nil {
 			return found{}, err
 		}
-		hits[q] = items
+		hits[i] = rows
 		for _, reason := range incomplete {
 			f.incomplete = appendOnce(f.incomplete, reason)
 		}
 	}
+	f.merge(hits)
+	return f, nil
+}
+
+func (f *found) merge(hits [][]searchHit) {
 	direct := map[string]bool{}
-	for _, it := range hits["user-review-requested:@me"] {
-		direct[it.NodeID] = true
+	for _, hit := range hits[directReviewSearch] {
+		direct[hit.id] = true
 	}
 	byID := map[string]int{}
-	for _, q := range searches {
-		for _, it := range hits[q] {
-			i, seen := byID[it.NodeID]
+	for q, rows := range hits {
+		for _, hit := range rows {
+			i, seen := byID[hit.id]
 			if !seen {
 				i = len(f.prs)
-				byID[it.NodeID] = i
-				f.ids = append(f.ids, it.NodeID)
-				f.prs = append(f.prs, it.pullRequest())
+				byID[hit.id] = i
+				f.ids = append(f.ids, hit.id)
+				f.prs = append(f.prs, hit.pr)
+			} else if f.prs[i].Approvals == nil && hit.pr.Approvals != nil {
+				// A different alias could see this PR in GraphQL.
+				hit.pr.Reasons = f.prs[i].Reasons
+				f.prs[i] = hit.pr
 			}
-			if r, ok := reasonOf(q, direct[it.NodeID]); ok && !hasReason(f.prs[i], r.Kind) {
+			r := searches[q].reason
+			if r.Via == "team" && direct[hit.id] {
+				r.Via = "direct"
+			}
+			if !hasReason(f.prs[i], r.Kind) {
 				f.prs[i].Reasons = append(f.prs[i].Reasons, r)
 			}
 		}
 	}
-	return f, nil
 }
 
 // Read runs the searches and the details calls within Deadline, for
@@ -174,17 +244,16 @@ func Read(ctx context.Context, runner process.Runner) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	viewer, _, err := details(ctx, runner, f.ids, f.prs, true)
-	if err != nil {
+	if _, err := details(ctx, runner, f.ids, f.prs, true); err != nil {
 		return Result{}, err
 	}
 	for i := range f.prs {
-		f.prs[i].NeedsYou = append(searchNeeds(f.prs[i]), detailNeeds(f.prs[i])...)
+		f.prs[i].NeedsYou = append(searchNeeds(f.prs[i]), detailNeeds(f.prs[i], hasReason(f.prs[i], "author"))...)
 	}
-	return Result{Viewer: viewer, IncompleteReasons: f.incomplete, PullRequests: f.prs}, nil
+	return Result{Viewer: f.viewer, IncompleteReasons: f.incomplete, PullRequests: f.prs}, nil
 }
 
-// List runs the four searches within ListDeadline.
+// List reads the overview within ListDeadline.
 func List(ctx context.Context, runner process.Runner) (ListResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, ListDeadline)
 	defer cancel()
@@ -195,30 +264,45 @@ func List(ctx context.Context, runner process.Runner) (ListResult, error) {
 	list := make([]Listed, len(f.prs))
 	for i, pr := range f.prs {
 		list[i] = Listed{ID: f.ids[i], Repository: pr.Repository, Number: pr.Number, Title: pr.Title, URL: pr.URL, Author: pr.Author,
-			Draft: pr.Draft, CreatedAt: pr.CreatedAt, UpdatedAt: pr.UpdatedAt, Reasons: pr.Reasons, NeedsYou: searchNeeds(pr)}
+			Draft: pr.Draft, Approvals: pr.Approvals, CreatedAt: pr.CreatedAt, UpdatedAt: pr.UpdatedAt, Reasons: pr.Reasons, NeedsYou: searchNeeds(pr)}
 	}
 	return ListResult{IncompleteReasons: f.incomplete, PullRequests: list}, nil
 }
 
-// Details runs the searches and reads the details of every hit within
-// Deadline. A batch without details leaves its pull requests unavailable
-// with a reason; only gh missing, gh not logged in or a failed search fail it.
-func Details(ctx context.Context, runner process.Runner) ([]Detailed, error) {
+// ValidateDetailIDs checks the public details command's input.
+func ValidateDetailIDs(ids []string) error {
+	if len(ids) < 1 || len(ids) > 100 {
+		return errors.New("provide between 1 and 100 --id values")
+	}
+	for _, id := range ids {
+		if !nodeID.MatchString(id) {
+			return errors.New("each --id must be a GitHub node ID (letters, digits, _, = or -)")
+		}
+	}
+	return nil
+}
+
+// Details reads the given IDs in order within Deadline. A batch without
+// details leaves its pull requests unavailable with a reason.
+func Details(ctx context.Context, runner process.Runner, ids []string) ([]Detailed, error) {
+	if err := ValidateDetailIDs(ids); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, Deadline)
 	defer cancel()
-	f, err := searchAll(ctx, runner)
+	prs := make([]PullRequest, len(ids))
+	for i := range prs {
+		prs[i].Detail = "unavailable"
+	}
+	reasons, err := details(ctx, runner, ids, prs, false)
 	if err != nil {
 		return nil, err
 	}
-	_, reasons, err := details(ctx, runner, f.ids, f.prs, false)
-	if err != nil {
-		return nil, err
-	}
-	rows := make([]Detailed, len(f.prs))
-	for i, pr := range f.prs {
-		rows[i] = Detailed{ID: f.ids[i], Repository: pr.Repository, Number: pr.Number, Detail: pr.Detail,
+	rows := make([]Detailed, len(prs))
+	for i, pr := range prs {
+		rows[i] = Detailed{ID: ids[i], Repository: pr.Repository, Number: pr.Number, Detail: pr.Detail,
 			ReviewDecision: pr.ReviewDecision, Checks: pr.Checks, Mergeable: pr.Mergeable, MergeState: pr.MergeState,
-			UnresolvedThreads: pr.UnresolvedThreads, NeedsYou: detailNeeds(pr)}
+			UnresolvedThreads: pr.UnresolvedThreads, NeedsYou: detailNeeds(pr, pr.UnresolvedThreads != nil)}
 		if reasons[i] != detailOK {
 			rows[i].DetailReason = &reasons[i]
 		}
@@ -226,191 +310,106 @@ func Details(ctx context.Context, runner process.Runner) ([]Detailed, error) {
 	return rows, nil
 }
 
-// searchPRs runs one search and returns its pull requests and what it left out.
-func searchPRs(ctx context.Context, runner process.Runner, q string) ([]searchItem, []string, error) {
-	var body struct {
-		TotalCount        int          `json:"total_count"`
-		IncompleteResults bool         `json:"incomplete_results"`
-		Items             []searchItem `json:"items"`
-	}
-	err := ghapi.Get(ctx, runner, "search/issues", []string{"q=is:pr is:open archived:false " + q, "per_page=100"}, &body)
-	if errors.Is(err, ghapi.ErrNotPermitted) {
-		return nil, nil, fmt.Errorf("%w: GitHub refused the search %s", ghapi.ErrFailed, q)
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, it := range body.Items {
-		if !nodeID.MatchString(it.NodeID) {
-			return nil, nil, fmt.Errorf("%w: unreadable search result", ghapi.ErrFailed)
-		}
-	}
-	incomplete := []string{}
-	if body.TotalCount > len(body.Items) {
-		incomplete = append(incomplete, "search_truncated")
-	}
-	if body.IncompleteResults {
-		incomplete = append(incomplete, "search_incomplete")
-	}
-	return body.Items, incomplete, nil
-}
-
-// reasonOf is the reason a hit of search q gives; the direct search only
-// decides via, through the review-requested search that also finds it.
-func reasonOf(q string, direct bool) (Reason, bool) {
-	switch q {
-	case "review-requested:@me":
-		if direct {
-			return Reason{Kind: "review_requested", Via: "direct"}, true
-		}
-		return Reason{Kind: "review_requested", Via: "team"}, true
-	case "user-review-requested:@me":
-		return Reason{Kind: "review_requested", Via: "direct"}, true
-	case "assignee:@me":
-		return Reason{Kind: "assigned"}, true
-	case "author:@me":
-		return Reason{Kind: "author"}, true
-	}
-	return Reason{}, false
-}
-
 func (it searchItem) pullRequest() PullRequest {
-	return PullRequest{Repository: strings.TrimPrefix(it.RepositoryURL, "https://api.github.com/repos/"),
-		Number: it.Number, Title: it.Title, URL: it.HTMLURL, Author: it.User.Login, Draft: it.Draft, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt,
-		Reasons: []Reason{}, Detail: "unavailable"}
+	approvals := 0
+	for _, review := range it.LatestOpinionatedReviews.Nodes {
+		if review.State == "APPROVED" {
+			approvals++
+		}
+	}
+	return PullRequest{Repository: it.Repository.NameWithOwner, Number: it.Number, Title: it.Title, URL: it.URL,
+		Author: it.Author.Login, Draft: it.IsDraft, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt,
+		Approvals: &approvals, Reasons: []Reason{}, Detail: "unavailable"}
 }
 
 // batchSize bounds the pull requests of one details call; GitHub answered 502
 // when one call asked for dozens of pull requests with their review threads.
 const batchSize = 20
 
-const detailsQuery = `query{viewer{login} nodes(ids:[%s]){... on PullRequest{id reviewDecision mergeable mergeStateStatus ` +
-	`commits(last:1){nodes{commit{statusCheckRollup{state}}}}%s}}}`
+const detailsQuery = `query{viewer{login} nodes(ids:[%s]){... on PullRequest{id author{login} number repository{nameWithOwner} reviewDecision mergeable mergeStateStatus ` +
+	`commits(last:1){nodes{commit{statusCheckRollup{state}}}} reviewThreads(first:100){nodes{isResolved}}}}}`
 
-// reviewThreads is asked for only for the user's own pull requests, the only ones that use it.
-const reviewThreads = ` reviewThreads(first:100){nodes{isResolved}}`
-
-// details fills the detail fields of prs, whose node ids are ids, in the
-// batches of batchesOf. It returns the viewer and, per pull request, why it
-// has no details. gh missing or not
-// logged in fails it; with stop, so does any batch without details.
-func details(ctx context.Context, runner process.Runner, ids []string, prs []PullRequest, stop bool) (string, []string, error) {
+// details fills the detail fields in batches of at most 20. An unavailable
+// batch fails Read, while Details marks each ID with a detail_reason.
+func details(ctx context.Context, runner process.Runner, ids []string, prs []PullRequest, strict bool) ([]string, error) {
 	reasons := make([]string, len(ids))
-	viewer := ""
-	for _, b := range batchesOf(prs) {
-		v, err := b.readInto(ctx, runner, ids, prs, reasons)
-		if err != nil && (stop || errors.Is(err, ghapi.ErrMissing) || errors.Is(err, ghapi.ErrAuth)) {
-			return "", nil, err
+	offset := 0
+	for batch := range slices.Chunk(ids, batchSize) {
+		end := offset + len(batch)
+		err := readBatch(ctx, runner, batch, prs[offset:end], strict)
+		switch {
+		case err == nil:
+			for i, pr := range prs[offset:end] {
+				if pr.Detail != "available" {
+					reasons[offset+i] = DetailRefused
+				}
+			}
+		case strict || errors.Is(err, ghapi.ErrMissing) || errors.Is(err, ghapi.ErrAuth) || errors.Is(err, ghapi.ErrRateLimited) || errors.Is(err, ghapi.ErrRateLimitState):
+			return nil, err
+		default:
+			reason := DetailFailed
+			if errors.Is(err, ghapi.ErrTimeout) {
+				reason = DetailTimeout
+			}
+			for i := offset; i < end; i++ {
+				reasons[i] = reason
+			}
 		}
-		if err == nil {
-			viewer = v
-		}
+		offset = end
 	}
-	return viewer, reasons, nil
+	return reasons, nil
 }
 
-// batchesOf is the batches for prs: first the others, then the user's own
-// with review threads; one empty batch without pull requests, for the viewer.
-func batchesOf(prs []PullRequest) []batch {
-	var others, own []int
-	for i := range prs {
-		if hasReason(prs[i], "author") {
-			own = append(own, i)
-		} else {
-			others = append(others, i)
-		}
-	}
-	batches := append(batched(others, ""), batched(own, reviewThreads)...)
-	if len(batches) == 0 {
-		return []batch{{}}
-	}
-	return batches
-}
-
-// readInto reads b, unless the deadline has passed, and records in reasons
-// why each of its pull requests has no details.
-func (b batch) readInto(ctx context.Context, runner process.Runner, ids []string, prs []PullRequest, reasons []string) (string, error) {
+// readBatch reads one batch and fills the pull requests GitHub returned.
+func readBatch(ctx context.Context, runner process.Runner, ids []string, prs []PullRequest, fromSearch bool) error {
 	if ctx.Err() != nil {
-		b.mark(reasons, DetailTimeout)
-		return "", fmt.Errorf("%w: the details did not come within %s", ghapi.ErrTimeout, Deadline)
+		return fmt.Errorf("%w: the details did not come within %s", ghapi.ErrTimeout, Deadline)
 	}
-	viewer, err := b.read(ctx, runner, ids, prs)
-	if err != nil {
-		b.mark(reasons, batchReason(err))
-		return "", err
+	quoted := make([]string, len(ids))
+	for i, id := range ids {
+		quoted[i] = `"` + id + `"`
 	}
-	for _, at := range b.indexes {
-		if prs[at].Detail != "available" {
-			reasons[at] = DetailRefused
-		}
-	}
-	return viewer, nil
-}
-
-func batchReason(err error) string {
-	if errors.Is(err, ghapi.ErrTimeout) {
-		return DetailTimeout
-	}
-	return DetailFailed
-}
-
-func (b batch) mark(reasons []string, reason string) {
-	for _, at := range b.indexes {
-		reasons[at] = reason
-	}
-}
-
-// batch is the indexes of at most batchSize pull requests and the extra fields to ask for.
-type batch struct {
-	indexes []int
-	extra   string
-}
-
-func batched(indexes []int, extra string) []batch {
-	var batches []batch
-	for len(indexes) > 0 {
-		n := min(batchSize, len(indexes))
-		batches = append(batches, batch{indexes[:n], extra})
-		indexes = indexes[n:]
-	}
-	return batches
-}
-
-// read runs one details call for the batch and fills its pull requests.
-func (b batch) read(ctx context.Context, runner process.Runner, ids []string, prs []PullRequest) (string, error) {
-	quoted := make([]string, len(b.indexes))
-	for i, at := range b.indexes {
-		quoted[i] = `"` + ids[at] + `"`
-	}
-	stdout, err := ghapi.Run(ctx, runner, []string{"api", "graphql", "-f", "query=" + fmt.Sprintf(detailsQuery, strings.Join(quoted, ","), b.extra)})
+	stdout, err := runGraphQL(ctx, runner, fmt.Sprintf(detailsQuery, strings.Join(quoted, ",")))
 	if errors.Is(err, ghapi.ErrNotPermitted) {
-		return "", fmt.Errorf("%w: GitHub refused the details", ghapi.ErrFailed)
+		return fmt.Errorf("%w: GitHub refused the details", ghapi.ErrFailed)
 	}
-	if err != nil && !errors.Is(err, ghapi.ErrFailed) {
-		return "", err
+	if err != nil {
+		return err
 	}
 	var body struct {
 		Data *struct {
-			Viewer struct {
-				Login string `json:"login"`
-			} `json:"viewer"`
-			Nodes []*detailNode `json:"nodes"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(stdout, &body) != nil || body.Data == nil || body.Data.Viewer.Login == "" || len(body.Data.Nodes) != len(b.indexes) {
-		return "", fmt.Errorf("%w: unreadable GitHub details", ghapi.ErrFailed)
-	}
-	for i, n := range body.Data.Nodes {
-		if at := b.indexes[i]; n != nil && n.ID == ids[at] {
-			n.fill(&prs[at])
+			Viewer struct{ Login string }
+			Nodes  []*detailNode
 		}
 	}
-	return body.Data.Viewer.Login, nil
+	if json.Unmarshal(stdout, &body) != nil || body.Data == nil || body.Data.Viewer.Login == "" || len(body.Data.Nodes) != len(ids) {
+		return fmt.Errorf("%w: unreadable GitHub details", ghapi.ErrFailed)
+	}
+	for i, n := range body.Data.Nodes {
+		if n == nil || n.ID != ids[i] {
+			continue
+		}
+		own := strings.EqualFold(n.Author.Login, body.Data.Viewer.Login)
+		if fromSearch {
+			own = hasReason(prs[i], "author")
+		} else {
+			prs[i].Repository, prs[i].Number = n.Repository.NameWithOwner, n.Number
+		}
+		n.fill(&prs[i], own)
+	}
+	return nil
+}
+
+func runGraphQL(ctx context.Context, runner process.Runner, query string) ([]byte, error) {
+	return ghapi.Run(ctx, runner, []string{"api", "graphql", "-f", "query=" + query})
 }
 
 // detailNode is one pull request in the GraphQL answer; null when GitHub refused it.
 type detailNode struct {
-	ID               string  `json:"id"`
+	ID               string
+	Author           struct{ Login string }
+	Number           int
+	Repository       struct{ NameWithOwner string }
 	ReviewDecision   *string `json:"reviewDecision"`
 	Mergeable        *string `json:"mergeable"`
 	MergeStateStatus *string `json:"mergeStateStatus"`
@@ -431,12 +430,12 @@ type detailNode struct {
 }
 
 // fill copies the details into pr; unresolved threads only for the user's own.
-func (n *detailNode) fill(pr *PullRequest) {
+func (n *detailNode) fill(pr *PullRequest, own bool) {
 	pr.Detail, pr.ReviewDecision, pr.Mergeable, pr.MergeState = "available", n.ReviewDecision, n.Mergeable, n.MergeStateStatus
 	if c := n.Commits.Nodes; len(c) == 1 && c[0].Commit.StatusCheckRollup != nil {
 		pr.Checks = &c[0].Commit.StatusCheckRollup.State
 	}
-	if hasReason(*pr, "author") {
+	if own {
 		unresolved := 0
 		for _, t := range n.ReviewThreads.Nodes {
 			if !t.IsResolved {
@@ -456,7 +455,7 @@ func searchNeeds(pr PullRequest) []string {
 	})
 }
 
-func detailNeeds(pr PullRequest) []string {
+func detailNeeds(pr PullRequest, own bool) []string {
 	is := func(v *string, values ...string) bool {
 		for _, want := range values {
 			if v != nil && *v == want {
@@ -465,7 +464,6 @@ func detailNeeds(pr PullRequest) []string {
 		}
 		return false
 	}
-	own := hasReason(pr, "author")
 	return needs([]rule{
 		{"changes_requested", own && is(pr.ReviewDecision, "CHANGES_REQUESTED")},
 		{"checks_failed", own && is(pr.Checks, "FAILURE", "ERROR")},

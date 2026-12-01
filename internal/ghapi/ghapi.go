@@ -3,14 +3,19 @@
 package ghapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/textproto"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/process"
@@ -21,49 +26,117 @@ import (
 const CallTimeout = 20 * time.Second
 
 var (
-	ErrMissing = errors.New("gh_missing")
-	ErrAuth    = errors.New("gh_auth")
-	ErrScope   = errors.New("gh_scope")
-	ErrTimeout = errors.New("timeout")
-	ErrFailed  = errors.New("gh_failed")
+	ErrMissing     = errors.New("gh_missing")
+	ErrAuth        = errors.New("gh_auth")
+	ErrScope       = errors.New("gh_scope")
+	ErrTimeout     = errors.New("timeout")
+	ErrRateLimited = errors.New("rate_limited")
+	ErrFailed      = errors.New("gh_failed")
 )
 
 // ErrNotPermitted is an HTTP 403 or 404; the caller decides what it means.
 var ErrNotPermitted = errors.New("not permitted")
 
 // Codes are the error codes above, in the order a caller reports them.
-var Codes = []error{ErrMissing, ErrAuth, ErrScope, ErrTimeout, ErrFailed}
+var Codes = []error{ErrMissing, ErrAuth, ErrScope, ErrTimeout, ErrRateLimited, ErrFailed}
 
-// Run runs gh with args and returns its stdout, also when gh fails: a GraphQL
-// answer with partial errors exits non-zero but still carries data.
+// Run runs gh with args and returns its response body. GraphQL can return
+// usable data with FORBIDDEN errors even when gh exits with status 1.
 func Run(ctx context.Context, runner process.Runner, args []string) ([]byte, error) {
+	path, err := rateLimitPath()
+	if err != nil {
+		return nil, err
+	}
+	state, err := readRateLimit(path)
+	if err != nil {
+		return nil, err
+	}
+	if time.Now().Before(state.Until) {
+		return nil, &RateLimitError{RetryAt: state.Until}
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, CallTimeout)
 	defer cancel()
 	var stdout bytes.Buffer
-	err := runner.Run(process.Command{Name: "gh", Args: args, Context: ctx,
+	args = append(append([]string{}, args...), "--include")
+	runErr := runner.Run(process.Command{Name: "gh", Args: args, Context: ctx,
 		Env: githubrepo.Env(os.Environ()), Stdout: &stdout, Stderr: io.Discard})
+	status, headers, body, responseErr := splitResponse(stdout.Bytes())
+	if reason := rateLimitReason(status, headers, body); reason != "" {
+		return nil, rememberRateLimit(path, headers, reason, time.Now())
+	}
+
 	var exitErr *exec.ExitError
 	switch {
-	case errors.Is(err, exec.ErrNotFound):
+	case errors.Is(runErr, exec.ErrNotFound):
 		return nil, fmt.Errorf("%w: gh is not installed", ErrMissing)
-	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(runErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return nil, fmt.Errorf("%w: gh api did not answer within %s", ErrTimeout, CallTimeout)
-	case errors.As(err, &exitErr) && exitErr.ExitCode() == 4:
+	case errors.As(runErr, &exitErr) && exitErr.ExitCode() == 4:
 		return nil, fmt.Errorf("%w: gh is not logged in", ErrAuth)
-	case err != nil:
-		var status struct {
-			Status string `json:"status"`
+	case responseErr != nil:
+		return nil, responseErr
+	case status == http.StatusUnauthorized:
+		return nil, fmt.Errorf("%w: gh credentials were rejected", ErrAuth)
+	case status == http.StatusForbidden || status == http.StatusNotFound:
+		return nil, ErrNotPermitted
+	case len(args) > 1 && args[1] == "graphql":
+		if status != http.StatusOK || !usableGraphQLResponse(body, runErr) {
+			return nil, fmt.Errorf("%w: gh GraphQL request failed", ErrFailed)
 		}
-		_ = json.Unmarshal(stdout.Bytes(), &status)
-		switch status.Status {
-		case "401":
-			return nil, fmt.Errorf("%w: gh credentials were rejected", ErrAuth)
-		case "403", "404":
-			return nil, ErrNotPermitted
-		}
-		return stdout.Bytes(), fmt.Errorf("%w: gh api failed", ErrFailed)
+	case runErr != nil || status < 200 || status >= 300:
+		return body, fmt.Errorf("%w: gh api failed", ErrFailed)
 	}
-	return stdout.Bytes(), nil
+	if !state.Until.IsZero() {
+		if err := clearRateLimit(path, state); err != nil {
+			return nil, err
+		}
+	}
+	return body, nil
+}
+
+func usableGraphQLResponse(body []byte, runErr error) bool {
+	var exitErr *exec.ExitError
+	if runErr != nil && (!errors.As(runErr, &exitErr) || exitErr.ExitCode() != 1) {
+		return false
+	}
+	var response struct {
+		Data   *json.RawMessage
+		Errors []struct{ Type string }
+	}
+	if json.Unmarshal(body, &response) != nil || response.Data == nil || (runErr != nil && len(response.Errors) == 0) {
+		return false
+	}
+	for _, apiError := range response.Errors {
+		if apiError.Type != "FORBIDDEN" {
+			return false
+		}
+	}
+	return true
+}
+
+// gh prints the HTTP status line with LF and the headers with CRLF.
+func splitResponse(stdout []byte) (int, textproto.MIMEHeader, []byte, error) {
+	if !bytes.HasPrefix(stdout, []byte("HTTP/")) {
+		return 0, nil, stdout, nil
+	}
+	reader := bufio.NewReader(bytes.NewReader(stdout))
+	wire := textproto.NewReader(reader)
+	line, err := wire.ReadLine()
+	parts := strings.Fields(line)
+	if err != nil || len(parts) < 2 {
+		return 0, nil, nil, fmt.Errorf("%w: unreadable gh response status", ErrFailed)
+	}
+	status, err := strconv.Atoi(parts[1])
+	if err != nil || status < 100 || status > 599 {
+		return 0, nil, nil, fmt.Errorf("%w: unreadable gh response status", ErrFailed)
+	}
+	headers, err := wire.ReadMIMEHeader()
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("%w: unreadable gh response headers", ErrFailed)
+	}
+	body, _ := io.ReadAll(reader)
+	return status, headers, body, nil
 }
 
 // Get runs one `gh api --method GET path` with fields and decodes its stdout into out.
