@@ -69,7 +69,7 @@ type restSearchItem struct {
 	CreatedAt     string `json:"created_at"`
 	UpdatedAt     string `json:"updated_at"`
 	RepositoryURL string `json:"repository_url"`
-	User          struct{ Login string }
+	User          struct{ Login, Type string }
 }
 
 func searchREST(ctx context.Context, runner process.Runner, qualifier string) (restSearchResult, error) {
@@ -82,7 +82,12 @@ func searchREST(ctx context.Context, runner process.Runner, qualifier string) (r
 }
 
 func (it restSearchItem) pullRequest() PullRequest {
+	author := it.User.Login
+	isBot := it.User.Type == githubBotType
+	if isBot {
+		author = strings.TrimSuffix(author, "[bot]")
+	}
 	return PullRequest{Repository: strings.TrimPrefix(it.RepositoryURL, "https://api.github.com/repos/"),
-		Number: it.Number, Title: it.Title, URL: it.URL, Author: it.User.Login, Draft: it.Draft,
+		Number: it.Number, Title: it.Title, URL: it.URL, Author: author, AuthorIsBot: isBot, Draft: it.Draft,
 		CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, Reasons: []Reason{}, Detail: "unavailable"}
 }

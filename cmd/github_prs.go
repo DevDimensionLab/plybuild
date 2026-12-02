@@ -11,6 +11,7 @@ import (
 )
 
 const githubPRsSearchCost = "1 GraphQL call plus 1 REST search per search with hidden results (up to 4 REST searches)"
+const githubPRsAuthorHelp = "In JSON, author_is_bot identifies bot authors. For bots, author is the login without the [bot] suffix.\n"
 
 var errGitHubPRsFailed = errors.New("reading GitHub pull requests failed")
 
@@ -33,6 +34,7 @@ func newGitHubPRsCommand(env githubActionsEnv) *cobra.Command {
 		Long: "List the open pull requests where review is requested from you or a team you are on, that are assigned to you,\n" +
 			"or that you made, as gh is logged in. Ply gets what gh gets: a pull request GitHub gives no details for, for example\n" +
 			"in an organization with SAML the gh token is not authorized for, is listed with detail unavailable.\n" +
+			githubPRsAuthorHelp +
 			"needs_you: review_requested, assigned, and on your own pull requests changes_requested, checks_failed, conflict,\n" +
 			"unresolved_threads and ready_to_merge (GitHub's merge state CLEAN). The read takes at most 40 seconds.\n" +
 			"Costs " + githubPRsSearchCost + ", plus ceil(n/20) GraphQL calls for n hits. " + ghapi.RateLimitHelp + "\n" +
@@ -92,6 +94,7 @@ func newGitHubPRsListCommand(env githubActionsEnv) *cobra.Command {
 		"List the open pull requests on you from GitHub's search alone, quickly also with many: id (GitHub's node id),\n"+
 			"repository, number, title, url, author, draft, times, approvals, reasons and needs_you (review_requested and assigned only;\n"+
 			"the reasons on your own pull requests come with ply github prs details). At most 20 seconds.\n"+
+			githubPRsAuthorHelp+
 			"Costs "+githubPRsSearchCost+". "+ghapi.RateLimitHelp,
 		func(cmd *cobra.Command) (any, string, error) {
 			doc := githubPRsList{Kind: "PlyGitHubPullRequestList@1", SchemaVersion: 1, Status: "ok"}

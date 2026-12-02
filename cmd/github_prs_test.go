@@ -26,7 +26,7 @@ func githubPRsTestEnv(result githubprs.Result, err error) githubActionsEnv {
 func githubPRsTestResult() githubprs.Result {
 	state, approvals := "CLEAN", 0
 	return githubprs.Result{Viewer: "me", IncompleteReasons: []string{}, PullRequests: []githubprs.PullRequest{
-		{Repository: "org/app", Number: 1, Title: "Team review", URL: "https://github.com/org/app/pull/1", Author: "ann", CreatedAt: "c", UpdatedAt: "u",
+		{Repository: "org/app", Number: 1, Title: "Team review", URL: "https://github.com/org/app/pull/1", Author: "renovate", AuthorIsBot: true, CreatedAt: "c", UpdatedAt: "u",
 			Reasons: []githubprs.Reason{{Kind: "review_requested", Via: "team"}}, Detail: "unavailable", NeedsYou: []string{"review_requested"}},
 		{Repository: "me/tool", Number: 3, Title: "Own work", Approvals: &approvals, URL: "https://github.com/me/tool/pull/3", Author: "me", Draft: true, CreatedAt: "c", UpdatedAt: "u",
 			Reasons: []githubprs.Reason{{Kind: "author"}}, Detail: "available", MergeState: &state, NeedsYou: []string{}},
@@ -39,12 +39,21 @@ func TestGitHubPRsWritesTheContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"kind":"PlyGitHubPullRequests@1","schema_version":1,"status":"ok","observed_at":"2026-11-17T20:10:00Z","viewer":"me","incomplete_reasons":[],"pull_requests":[` +
-		`{"repository":"org/app","number":1,"title":"Team review","url":"https://github.com/org/app/pull/1","author":"ann","approvals":null,"draft":false,"created_at":"c","updated_at":"u",` +
+		`{"repository":"org/app","number":1,"title":"Team review","url":"https://github.com/org/app/pull/1","author":"renovate","author_is_bot":true,"approvals":null,"draft":false,"created_at":"c","updated_at":"u",` +
 		`"reasons":[{"kind":"review_requested","via":"team"}],"detail":"unavailable","review_decision":null,"checks":null,"mergeable":null,"merge_state":null,"unresolved_threads":null,"needs_you":["review_requested"]},` +
-		`{"repository":"me/tool","number":3,"title":"Own work","url":"https://github.com/me/tool/pull/3","author":"me","approvals":0,"draft":true,"created_at":"c","updated_at":"u",` +
+		`{"repository":"me/tool","number":3,"title":"Own work","url":"https://github.com/me/tool/pull/3","author":"me","author_is_bot":false,"approvals":0,"draft":true,"created_at":"c","updated_at":"u",` +
 		`"reasons":[{"kind":"author"}],"detail":"available","review_decision":null,"checks":null,"mergeable":null,"merge_state":"CLEAN","unresolved_threads":null,"needs_you":[]}]}` + "\n"
 	if stdout != want {
 		t.Fatalf("stdout\n%s\nwant\n%s", stdout, want)
+	}
+}
+
+func TestGitHubPRsHelpDescribesBotAuthors(t *testing.T) {
+	for _, args := range [][]string{{"prs", "--help"}, {"prs", "list", "--help"}} {
+		stdout, err := executeGitHub(t, githubActionsTestEnv("", nil), args...)
+		if err != nil || !strings.Contains(stdout, "author_is_bot") || !strings.Contains(stdout, "[bot]") {
+			t.Errorf("%v: expected help describing the bot marker and author login, got %v\n%s", args, err, stdout)
+		}
 	}
 }
 
@@ -86,7 +95,7 @@ func TestGitHubPRsListWritesTheOverview(t *testing.T) {
 	}
 	stdout, err := executeGitHub(t, env, "prs", "list", "--format", "json")
 	want := `{"kind":"PlyGitHubPullRequestList@1","schema_version":1,"status":"ok","observed_at":"2026-11-17T20:10:00Z","incomplete_reasons":[],"pull_requests":[` +
-		`{"id":"PR_1","repository":"org/app","number":1,"title":"Team review","url":"https://github.com/org/app/pull/1","author":"ann","approvals":0,"draft":false,"created_at":"c","updated_at":"u",` +
+		`{"id":"PR_1","repository":"org/app","number":1,"title":"Team review","url":"https://github.com/org/app/pull/1","author":"ann","author_is_bot":false,"approvals":0,"draft":false,"created_at":"c","updated_at":"u",` +
 		`"reasons":[{"kind":"review_requested","via":"team"}],"needs_you":["review_requested"]}]}` + "\n"
 	if err != nil || stdout != want {
 		t.Fatalf("%v\n%s\nwant\n%s", err, stdout, want)

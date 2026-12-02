@@ -46,6 +46,7 @@ type PullRequest struct {
 	Title             string   `json:"title"`
 	URL               string   `json:"url"`
 	Author            string   `json:"author"`
+	AuthorIsBot       bool     `json:"author_is_bot"`
 	Approvals         *int     `json:"approvals"`
 	Draft             bool     `json:"draft"`
 	CreatedAt         string   `json:"created_at"`
@@ -62,18 +63,19 @@ type PullRequest struct {
 
 // Listed is one pull request of the overview: what the searches give.
 type Listed struct {
-	ID         string   `json:"id"`
-	Repository string   `json:"repository"`
-	Number     int      `json:"number"`
-	Title      string   `json:"title"`
-	URL        string   `json:"url"`
-	Author     string   `json:"author"`
-	Approvals  *int     `json:"approvals"`
-	Draft      bool     `json:"draft"`
-	CreatedAt  string   `json:"created_at"`
-	UpdatedAt  string   `json:"updated_at"`
-	Reasons    []Reason `json:"reasons"`
-	NeedsYou   []string `json:"needs_you"`
+	ID          string   `json:"id"`
+	Repository  string   `json:"repository"`
+	Number      int      `json:"number"`
+	Title       string   `json:"title"`
+	URL         string   `json:"url"`
+	Author      string   `json:"author"`
+	AuthorIsBot bool     `json:"author_is_bot"`
+	Approvals   *int     `json:"approvals"`
+	Draft       bool     `json:"draft"`
+	CreatedAt   string   `json:"created_at"`
+	UpdatedAt   string   `json:"updated_at"`
+	Reasons     []Reason `json:"reasons"`
+	NeedsYou    []string `json:"needs_you"`
 }
 
 // ListResult is the overview.
@@ -106,6 +108,7 @@ type Result struct {
 }
 
 const directReviewSearch = 1
+const githubBotType = "Bot"
 
 // searches are ordered by the reasons they contribute.
 var searches = []struct {
@@ -121,15 +124,18 @@ var searches = []struct {
 var nodeID = regexp.MustCompile(`^[A-Za-z0-9_=-]+$`)
 
 type searchItem struct {
-	ID                       string
-	Number                   int
-	Title                    string
-	URL                      string
-	IsDraft                  bool
-	CreatedAt                string
-	UpdatedAt                string
-	Repository               struct{ NameWithOwner string }
-	Author                   struct{ Login string }
+	ID         string
+	Number     int
+	Title      string
+	URL        string
+	IsDraft    bool
+	CreatedAt  string
+	UpdatedAt  string
+	Repository struct{ NameWithOwner string }
+	Author     struct {
+		Login string
+		Type  string `json:"__typename"`
+	}
 	LatestOpinionatedReviews struct {
 		Nodes []struct{ State string }
 	}
@@ -153,7 +159,7 @@ type found struct {
 	ids        []string
 }
 
-const searchFields = `id number title url isDraft createdAt updatedAt repository{nameWithOwner} author{login} latestOpinionatedReviews(first:100,writersOnly:true){nodes{state}}`
+const searchFields = `id number title url isDraft createdAt updatedAt repository{nameWithOwner} author{login __typename} latestOpinionatedReviews(first:100,writersOnly:true){nodes{state}}`
 
 func searchQuery() string {
 	var query strings.Builder
@@ -264,7 +270,7 @@ func List(ctx context.Context, runner process.Runner) (ListResult, error) {
 	list := make([]Listed, len(f.prs))
 	for i, pr := range f.prs {
 		list[i] = Listed{ID: f.ids[i], Repository: pr.Repository, Number: pr.Number, Title: pr.Title, URL: pr.URL, Author: pr.Author,
-			Draft: pr.Draft, Approvals: pr.Approvals, CreatedAt: pr.CreatedAt, UpdatedAt: pr.UpdatedAt, Reasons: pr.Reasons, NeedsYou: searchNeeds(pr)}
+			AuthorIsBot: pr.AuthorIsBot, Draft: pr.Draft, Approvals: pr.Approvals, CreatedAt: pr.CreatedAt, UpdatedAt: pr.UpdatedAt, Reasons: pr.Reasons, NeedsYou: searchNeeds(pr)}
 	}
 	return ListResult{IncompleteReasons: f.incomplete, PullRequests: list}, nil
 }
@@ -318,7 +324,7 @@ func (it searchItem) pullRequest() PullRequest {
 		}
 	}
 	return PullRequest{Repository: it.Repository.NameWithOwner, Number: it.Number, Title: it.Title, URL: it.URL,
-		Author: it.Author.Login, Draft: it.IsDraft, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt,
+		Author: it.Author.Login, AuthorIsBot: it.Author.Type == githubBotType, Draft: it.IsDraft, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt,
 		Approvals: &approvals, Reasons: []Reason{}, Detail: "unavailable"}
 }
 

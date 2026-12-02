@@ -171,8 +171,9 @@ func num(n int) *int       { return &n }
 // The four searches give the reasons; GraphQL gives the details, except for a
 // pull request GitHub refuses (SAML), which keeps its search data.
 func TestReadMergesTheSearchesAndTheDetails(t *testing.T) {
+	bot := strings.Replace(item("PR_team", "org/app", 1, "renovate"), `"login":"renovate"`, `"login":"renovate","__typename":"Bot"`, 1)
 	gh := &fakeGH{replies: map[string]reply{
-		"review-requested:@me":      search(2, item("PR_team", "org/app", 1, "ann"), item("PR_direct", "me/lib", 2, "bob")),
+		"review-requested:@me":      search(2, bot, item("PR_direct", "me/lib", 2, "bob")),
 		"user-review-requested:@me": search(1, item("PR_direct", "me/lib", 2, "bob")),
 		"assignee:@me":              search(1, item("PR_own", "me/tool", 3, "me")),
 		"author:@me":                search(1, item("PR_own", "me/tool", 3, "me")),
@@ -191,7 +192,7 @@ func TestReadMergesTheSearchesAndTheDetails(t *testing.T) {
 		t.Fatalf("graphql asked %q", gh.graphqls)
 	}
 	want := []PullRequest{
-		{Repository: "org/app", Number: 1, Title: "T1", URL: "https://github.com/org/app/pull/1", Author: "ann", Approvals: num(2), CreatedAt: "2026-11-01T00:00:00Z", UpdatedAt: "2026-11-21T00:00:00Z",
+		{Repository: "org/app", Number: 1, Title: "T1", URL: "https://github.com/org/app/pull/1", Author: "renovate", AuthorIsBot: true, Approvals: num(2), CreatedAt: "2026-11-01T00:00:00Z", UpdatedAt: "2026-11-21T00:00:00Z",
 			Reasons: []Reason{{Kind: "review_requested", Via: "team"}}, Detail: "unavailable", NeedsYou: []string{"review_requested"}},
 		{Repository: "me/lib", Number: 2, Title: "T2", URL: "https://github.com/me/lib/pull/2", Author: "bob", Approvals: num(2), CreatedAt: "2026-11-02T00:00:00Z", UpdatedAt: "2026-11-22T00:00:00Z",
 			Reasons: []Reason{{Kind: "review_requested", Via: "direct"}}, Detail: "available",
@@ -390,8 +391,13 @@ func manyPRs(team, own int) (map[string]reply, map[string]string) {
 // The overview queries all four searches with one GraphQL call.
 func TestListIsTheSearchesOnly(t *testing.T) {
 	replies, nodes := manyPRs(2, 1)
-	replies["user-review-requested:@me"] = search(1, item("PR_t2", "org/app", 2, "ann"))
-	replies["assignee:@me"] = search(1, item("PR_o1", "me/tool", 1, "me"))
+	bot := strings.Replace(item("PR_t1", "org/app", 1, "renovate"), `"login":"renovate"`, `"login":"renovate","__typename":"Bot"`, 1)
+	user := strings.Replace(item("PR_o1", "me/tool", 1, "me"), `"login":"me"`, `"login":"me","__typename":"User"`, 1)
+	deleted := strings.Replace(item("PR_t2", "org/app", 2, "ann"), `"author":{"login":"ann"}`, `"author":null`, 1)
+	replies["review-requested:@me"] = search(2, bot, deleted)
+	replies["user-review-requested:@me"] = search(1, deleted)
+	replies["assignee:@me"] = search(1, user)
+	replies["author:@me"] = search(1, user)
 	gh := &fakeGH{replies: replies, nodes: nodes}
 	got, err := List(context.Background(), gh)
 	if err != nil {
@@ -408,10 +414,13 @@ func TestListIsTheSearchesOnly(t *testing.T) {
 	if !strings.Contains(gh.graphql, "latestOpinionatedReviews(first:100,writersOnly:true)") {
 		t.Fatalf("missing writers' reviews in %s", gh.graphql)
 	}
+	if count := strings.Count(gh.graphql, "author{login __typename}"); count != len(searches) {
+		t.Errorf("got %d author selections with __typename, want %d", count, len(searches))
+	}
 	want := []Listed{
-		{ID: "PR_t1", Repository: "org/app", Number: 1, Title: "T1", URL: "https://github.com/org/app/pull/1", Author: "ann", Approvals: num(2), CreatedAt: "2026-11-01T00:00:00Z", UpdatedAt: "2026-11-21T00:00:00Z",
+		{ID: "PR_t1", Repository: "org/app", Number: 1, Title: "T1", URL: "https://github.com/org/app/pull/1", Author: "renovate", AuthorIsBot: true, Approvals: num(2), CreatedAt: "2026-11-01T00:00:00Z", UpdatedAt: "2026-11-21T00:00:00Z",
 			Reasons: []Reason{{Kind: "review_requested", Via: "team"}}, NeedsYou: []string{"review_requested"}},
-		{ID: "PR_t2", Repository: "org/app", Number: 2, Title: "T2", URL: "https://github.com/org/app/pull/2", Author: "ann", Approvals: num(2), CreatedAt: "2026-11-02T00:00:00Z", UpdatedAt: "2026-11-22T00:00:00Z",
+		{ID: "PR_t2", Repository: "org/app", Number: 2, Title: "T2", URL: "https://github.com/org/app/pull/2", Approvals: num(2), CreatedAt: "2026-11-02T00:00:00Z", UpdatedAt: "2026-11-22T00:00:00Z",
 			Reasons: []Reason{{Kind: "review_requested", Via: "direct"}}, NeedsYou: []string{"review_requested"}},
 		{ID: "PR_o1", Repository: "me/tool", Number: 1, Title: "T1", URL: "https://github.com/me/tool/pull/1", Author: "me", Approvals: num(2), CreatedAt: "2026-11-01T00:00:00Z", UpdatedAt: "2026-11-21T00:00:00Z",
 			Reasons: []Reason{{Kind: "assigned"}, {Kind: "author"}}, NeedsYou: []string{"assigned"}},
@@ -546,10 +555,11 @@ func TestListUsesRESTOnlyForSearchesWithHiddenPullRequests(t *testing.T) {
 		}).stdout
 		gh := &fakeGH{replies: map[string]reply{
 			"search": {code: 1, stdout: strings.TrimSuffix(body, "}") + `,"errors":[` + samlSearchError + `]}`},
-			fallback: {stdout: `{"total_count":4,"incomplete_results":true,"items":[
+			fallback: {stdout: `{"total_count":5,"incomplete_results":true,"items":[
 				{"node_id":"PR_visible","number":1},
 				{"node_id":"PR_hidden","number":3,"title":"Hidden review","html_url":"https://github.com/test/third/pull/3","draft":true,
-				 "created_at":"c","updated_at":"u","repository_url":"https://api.github.com/repos/test/third","user":{"login":"another"}},
+				 "created_at":"c","updated_at":"u","repository_url":"https://api.github.com/repos/test/third","user":{"login":"renovate[bot]","type":"Bot"}},
+				{"node_id":"PR_user","number":4,"user":{"login":"octocat[bot]","type":"User"}},
 				{"node_id":"PR_direct","number":2}]}`},
 		}}
 		got, err := List(context.Background(), gh)
@@ -560,7 +570,7 @@ func TestListUsesRESTOnlyForSearchesWithHiddenPullRequests(t *testing.T) {
 		if len(gh.deadlines) != 2 || !reflect.DeepEqual(gh.restCalls, wantCalls) {
 			t.Fatalf("got %d total calls, REST %q, want one GraphQL and %q", len(gh.deadlines), gh.restCalls, wantCalls)
 		}
-		if len(got.PullRequests) != 3 || !reflect.DeepEqual(got.IncompleteReasons, []string{"search_truncated", "search_incomplete"}) {
+		if len(got.PullRequests) != 4 || !reflect.DeepEqual(got.IncompleteReasons, []string{"search_truncated", "search_incomplete"}) {
 			t.Fatalf("got %+v", got)
 		}
 		prs := map[string]Listed{}
@@ -568,7 +578,7 @@ func TestListUsesRESTOnlyForSearchesWithHiddenPullRequests(t *testing.T) {
 			prs[pr.ID] = pr
 		}
 		hidden := Listed{ID: "PR_hidden", Repository: "test/third", Number: 3, Title: "Hidden review", URL: "https://github.com/test/third/pull/3",
-			Author: "another", Draft: true, CreatedAt: "c", UpdatedAt: "u",
+			Author: "renovate", AuthorIsBot: true, Draft: true, CreatedAt: "c", UpdatedAt: "u",
 			Reasons: []Reason{{Kind: "review_requested", Via: "team"}}, NeedsYou: []string{"review_requested"}}
 		if !reflect.DeepEqual(prs["PR_hidden"], hidden) {
 			t.Fatalf("REST-only result %+v, want %+v", prs["PR_hidden"], hidden)
@@ -576,6 +586,9 @@ func TestListUsesRESTOnlyForSearchesWithHiddenPullRequests(t *testing.T) {
 		encoded, err := json.Marshal(prs["PR_hidden"])
 		if err != nil || !strings.Contains(string(encoded), `"approvals":null`) {
 			t.Fatalf("want null approvals for the REST-only result, got %s, %v", encoded, err)
+		}
+		if user := prs["PR_user"]; user.Author != "octocat[bot]" || user.AuthorIsBot {
+			t.Fatalf("REST user author changed: %+v", user)
 		}
 		for _, id := range []string{"PR_visible", "PR_direct"} {
 			encoded, err := json.Marshal(prs[id])
