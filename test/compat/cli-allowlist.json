@@ -10300,6 +10300,50 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for issues"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": true,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply issues",
+        "runnable": true,
+        "short": "Read issues from configured sources",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "issues"
+      },
+      "kind": "command_added",
+      "path": "ply issues"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for journal"
           }
         ],
@@ -14591,6 +14635,63 @@
       },
       "kind": "command_added",
       "path": "ply backlog list"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read issue sources from issue_sources in the active profile's local-config.yaml.\n\nEach source has a unique name matching ^[a-z0-9][a-z0-9-]{0,39}$ and a nonempty\ncommand list of strings. The executable is an absolute path or a name on PATH.\nFor example:\n\n  issue_sources:\n    - name: jira\n      command: [\"pflyt\", \"issues\", \"mine\", \"--format\", \"ply-json\"]\n\nCosts one call to each configured source per run, unless that source is rate\nlimited. Sources run in parallel, without a shell, extra arguments, or stdin,\nusing Ply's environment and working directory. Each has 30 seconds to finish.\nPly kills the process group on timeout. Stderr is discarded. Stdout must contain\none JSON document of at most 4 MiB.\n\nPlyIssueSource@1 stdout contract\n  All documents contain kind \"PlyIssueSource@1\", schema_version 1, and status.\n  Exit 0 with status \"ok\" and an issues array of at most 200 entries. Set the\n  boolean truncated to true if the array was cut short. The source decides\n  which issues are assigned to you and excludes completed work as appropriate.\n  Each issue must have nonempty key, title, url (https), status, status_category\n  (todo, in_progress, or done), and updated_at (RFC 3339). Keys must be unique\n  within the source.\n  Optional fields may be omitted or null: project, type, priority (strings),\n  created_at (RFC 3339), due_date (YYYY-MM-DD), and pull_requests (an array of\n  objects with a required https url and an optional string or null title).\n  Exit 1 with status \"error\" and an error object containing code and description.\n  Code matches ^[a-z][a-z_]{0,39}$. Known codes are auth, rate_limited and failed.\n  Other valid codes pass through. Description is a string cut to 500 characters.\n  Optional retry_after is an RFC 3339 timestamp or null.\n  Unknown fields are ignored at every level. An invalid known field invalidates\n  the entire source response.\n\nPly issues list output\n  JSON uses PlyIssueList@1. Sources and issues follow configuration order, and\n  issues within a source keep the source's order. Each issue includes source.\n  Optional issue fields are null when absent, except pull_requests, which is [].\n  Text lists source statuses followed by source, key, status, and title per issue.\n  No configured sources means empty lists and exit 0. Some successful sources\n  means exit 0. If all configured sources fail, exit 1.\n  Invalid configuration produces config_invalid and exit 1 without running a\n  source. Source errors include source_missing (executable not found), timeout\n  (deadline reached), and source_invalid (invalid or oversized output, an\n  unexpected process failure, or an exit status inconsistent with the document).\n  A future rate_limited retry_after is saved per source. Before it expires,\n  Ply returns rate_limited with duration_ms 0 and skips the call. An ok response\n  clears the remembered limit. A local rate limit state failure reports failed.",
+        "path": "ply issues list",
+        "runnable": true,
+        "short": "List issues from configured sources",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list"
+      },
+      "kind": "command_added",
+      "path": "ply issues list"
     },
     {
       "after": {

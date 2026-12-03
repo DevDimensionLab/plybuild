@@ -93,6 +93,7 @@ type ProjectStorageConfig struct {
 
 type LocalConfiguration struct {
 	Projects       map[string]ProjectStorageConfig `yaml:"projects,omitempty"`
+	IssueSources   []IssueSourceConfig             `yaml:"issue_sources,omitempty"`
 	CloudConfig    LocalGitConfig                  `yaml:"cloudConfig"`
 	Nexus          Nexus                           `yaml:"nexus"`
 	TerminalConfig TerminalConfig                  `yaml:"terminal"`
@@ -194,14 +195,10 @@ func (localCfgDir LocalConfigDir) UpdateLocalConfig(config LocalConfiguration) e
 
 func (localCfgDir LocalConfigDir) Config() (LocalConfiguration, error) {
 	config := LocalConfiguration{}
-	localConfigFile := localCfgDir.FilePath()
-
-	b, err := file.Open(localConfigFile)
+	b, err := localCfgDir.read()
 	if err != nil {
 		return config, err
 	}
-
-	b = []byte(os.ExpandEnv(string(b)))
 
 	err = yaml.Unmarshal(b, &config)
 	if err != nil {
@@ -209,6 +206,14 @@ func (localCfgDir LocalConfigDir) Config() (LocalConfiguration, error) {
 	}
 
 	return config, nil
+}
+
+func (localCfgDir LocalConfigDir) read() ([]byte, error) {
+	b, err := file.Open(localCfgDir.FilePath())
+	if err != nil {
+		return nil, err
+	}
+	return []byte(os.ExpandEnv(string(b))), nil
 }
 
 func (localCfgDir LocalConfigDir) Print() error {
