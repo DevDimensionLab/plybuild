@@ -143,10 +143,12 @@ func plyTitle(action taskjournal.PlyAction) string {
 }
 
 // recordEpicIntegration records epic_integrate in the journal of each Task
-// whose integrated result reached the target with this fast-forward: it is
-// in the new target commit and was not in the old one.
+// whose integrated result is in the Epic commit and was not in the old target.
 func recordEpicIntegration(d taskwork.Dependencies, input taskwork.EpicIntegrateInput, result taskwork.EpicIntegrateResult, actor string) error {
 	done := "the target is fast-forwarded"
+	if result.SquashOID != "" {
+		done = "the Epic is squashed into the target"
+	}
 	epic, err := taskwork.ShowEpic(d, input.EpicID)
 	if err != nil {
 		return fmt.Errorf("%s; reading the Epic for its Task journals failed: %w", done, err)
@@ -169,6 +171,9 @@ func recordEpicIntegration(d taskwork.Dependencies, input taskwork.EpicIntegrate
 		return exec.Command("git", "--git-dir", gitDir, "merge-base", "--is-ancestor", commit, of).Run() == nil
 	}
 	refs := map[string]string{"epic": string(input.EpicID), "repo": string(input.RepoID), "target_ref": result.TargetRef, "before_oid": input.ExpectedTargetOID, "after_oid": result.TargetOID, "effect": result.Effect}
+	if result.SquashOID != "" {
+		refs["squash_oid"] = result.SquashOID
+	}
 	for _, journal := range journals {
 		task := journal.Task
 		records, _ := taskjournal.ReadContributions(w, journal.Work, task)
@@ -177,7 +182,7 @@ func recordEpicIntegration(d taskwork.Dependencies, input taskwork.EpicIntegrate
 			if p == nil || p.Ply == nil || p.Ply.Operation != "integration" || p.Ply.Refs["epic"] != string(input.EpicID) {
 				continue
 			}
-			if oid := p.Ply.Refs["result_oid"]; oid != "" && ancestor(oid, result.TargetOID) && !ancestor(oid, input.ExpectedTargetOID) {
+			if oid := p.Ply.Refs["result_oid"]; oid != "" && ancestor(oid, result.EpicOID) && !ancestor(oid, input.ExpectedTargetOID) {
 				if err := recordPly(d, task, actor, done, taskjournal.PlyAction{Operation: "epic_integrate", Refs: refs}); err != nil {
 					return err
 				}

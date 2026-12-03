@@ -32,10 +32,17 @@ type EpicWorktreeBinding struct {
 	GitCommonDir string     `yaml:"git_common_dir" json:"git_common_dir"`
 }
 
+type EpicSquashIntegration struct {
+	EpicOID   string `yaml:"epic_oid" json:"epic_oid"`
+	SquashOID string `yaml:"squash_oid" json:"squash_oid"`
+	TargetRef string `yaml:"target_ref" json:"target_ref"`
+}
+
 type EpicRepoBinding struct {
-	RepoID       RepoID              `yaml:"repo_id" json:"repo_id"`
-	GitCommonDir string              `yaml:"git_common_dir" json:"git_common_dir"`
-	Worktree     EpicWorktreeBinding `yaml:"worktree" json:"worktree"`
+	RepoID             RepoID                  `yaml:"repo_id" json:"repo_id"`
+	GitCommonDir       string                  `yaml:"git_common_dir" json:"git_common_dir"`
+	Worktree           EpicWorktreeBinding     `yaml:"worktree" json:"worktree"`
+	SquashIntegrations []EpicSquashIntegration `yaml:"squash_integrations,omitempty" json:"squash_integrations,omitempty"`
 }
 
 type EpicRecord struct {

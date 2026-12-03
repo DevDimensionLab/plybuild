@@ -341,25 +341,46 @@ func TestJournalLinkAndStepCommands(t *testing.T) {
 // K6: Epic -> main is recorded on the Tasks it brings to the target for the
 // first time, with the exact before and after commits.
 func TestEpicIntegrateRecordsOnNewlyIntegratedTasks(t *testing.T) {
-	f, oid := recordingFixture(t)
-	repo := filepath.Join(f.root, "repo")
-	f.git(t, repo, "branch", "main", oid)
-	env := map[string]string{"PLY_ACTOR": "planner-a"}
-	registerGoal(t, f, "shipped", "--plan", "PLAN-1", "--actor", "planner-a")
-	f.success(t, f.root, "workspace", "task", "worktree", "create", "shipped", "--branch", "shipped", "--path", filepath.Join(f.root, "shipped"), "--expected-parent-oid", oid)
-	candidate := integrateTask(t, f, "shipped", oid, env)
-	if _, stderr, exit := f.run(t, f.root, env, "workspace", "epic", "integrate", "work", "--repo", "code", "--target-ref", "refs/heads/main", "--expected-target-oid", oid, "--expected-epic-oid", candidate, "--apply"); exit != 0 {
-		t.Fatalf("epic integrate: %d %s", exit, stderr)
-	}
-	var epic *taskjournal.EventInput
-	for _, ev := range plyActions(t, f, "shipped") {
-		var in taskjournal.EventInput
-		if e := json.Unmarshal(ev.Data, &in); e == nil && in.Ply != nil && in.Ply.Operation == "epic_integrate" {
-			epic = &in
-		}
-	}
-	if epic == nil || epic.Actor.ID != "planner-a" || epic.Ply.Refs["before_oid"] != oid || epic.Ply.Refs["after_oid"] != candidate || epic.Ply.Refs["effect"] != "fast_forwarded" || epic.Ply.Refs["target_ref"] != "refs/heads/main" {
-		t.Fatalf("epic integration record %+v", epic)
+	for _, effect := range []string{"fast_forwarded", "squashed"} {
+		t.Run(effect, func(t *testing.T) {
+			f, oid := recordingFixture(t)
+			repo := filepath.Join(f.root, "repo")
+			f.git(t, repo, "branch", "main", oid)
+			env := map[string]string{"PLY_ACTOR": "planner-a"}
+			registerGoal(t, f, "shipped", "--plan", "PLAN-1", "--actor", "planner-a")
+			f.success(t, f.root, "workspace", "task", "worktree", "create", "shipped", "--branch", "shipped", "--path", filepath.Join(f.root, "shipped"), "--expected-parent-oid", oid)
+			candidate := integrateTask(t, f, "shipped", oid, env)
+			args := []string{"workspace", "epic", "integrate", "work", "--repo", "code", "--target-ref", "refs/heads/main", "--expected-target-oid", oid, "--expected-epic-oid", candidate, "--apply", "--keep-worktree", "--format", "json"}
+			if effect == "squashed" {
+				args = append(args, "--squash", "--message", "Ship Epic work")
+			}
+			stdout, stderr, exit := f.run(t, f.root, env, args...)
+			if exit != 0 {
+				t.Fatalf("epic integrate: %d %s", exit, stderr)
+			}
+			after := f.git(t, repo, "rev-parse", "refs/heads/main")
+			squash := ""
+			if effect == "squashed" {
+				squash = after
+				if after == candidate {
+					t.Fatal("expected a distinct squash commit")
+				}
+			}
+			var result taskwork.EpicIntegrateResult
+			if err := json.Unmarshal([]byte(stdout), &result); err != nil || !result.Applied || result.Effect != effect || result.SquashOID != squash || result.EpicOID != candidate || result.TargetOID != after {
+				t.Fatalf("epic integrate result %s: %v", stdout, err)
+			}
+			var epic *taskjournal.EventInput
+			for _, ev := range plyActions(t, f, "shipped") {
+				var in taskjournal.EventInput
+				if e := json.Unmarshal(ev.Data, &in); e == nil && in.Ply != nil && in.Ply.Operation == "epic_integrate" {
+					epic = &in
+				}
+			}
+			if epic == nil || epic.Actor.ID != "planner-a" || epic.Ply.Refs["before_oid"] != oid || epic.Ply.Refs["after_oid"] != after || epic.Ply.Refs["effect"] != effect || epic.Ply.Refs["target_ref"] != "refs/heads/main" || epic.Ply.Refs["squash_oid"] != squash {
+				t.Fatalf("epic integration record %+v", epic)
+			}
+		})
 	}
 }
 
@@ -420,7 +441,11 @@ func TestEpicIntegrateRetiresTheEpic(t *testing.T) {
 	if binary == "" {
 		t.Skip("opt-in CLI fixture: set PLY_CANDIDATE_BINARY to the actual make-built candidate")
 	}
-	for _, keep := range []bool{false, true} {
+	for _, tc := range []struct {
+		squash, keep bool
+	}{
+		{false, false}, {false, true}, {true, false}, {true, true},
+	} {
 		f := newPlanCLI(t, binary)
 		repo := filepath.Join(f.root, "repo")
 		if e := os.Mkdir(repo, 0700); e != nil {
@@ -443,18 +468,33 @@ func TestEpicIntegrateRetiresTheEpic(t *testing.T) {
 		f.git(t, epic, "commit", "-m", "epic work")
 		head := f.git(t, epic, "rev-parse", "HEAD")
 		args := []string{"workspace", "epic", "integrate", "work", "--repo", "code", "--target-ref", "refs/heads/main", "--expected-target-oid", base, "--expected-epic-oid", head, "--apply"}
-		if keep {
+		if tc.keep {
 			args = append(args, "--keep-worktree")
 		}
+		if tc.squash {
+			args = append(args, "--squash", "--message", "Squash Epic")
+		}
 		_, stderr, exit := f.run(t, f.root, map[string]string{"PLY_ACTOR": "planner-a"}, args...)
-		if exit != 0 || f.git(t, repo, "rev-parse", "refs/heads/main") != head {
-			t.Fatalf("keep=%v: integrate %d %s", keep, exit, stderr)
+		if exit != 0 {
+			t.Fatalf("squash=%v keep=%v: integrate %d %s", tc.squash, tc.keep, exit, stderr)
+		}
+		if target := f.git(t, repo, "rev-parse", "refs/heads/main"); (target != head) != tc.squash {
+			t.Fatalf("unexpected target %s for Epic %s with squash=%v", target, head, tc.squash)
 		}
 		_, statErr := os.Stat(epic)
 		lifecycle := f.success(t, f.root, "workspace", "epic", "lifecycle", "show", "work")
 		archived := strings.Contains(lifecycle, "archived")
-		if gone := os.IsNotExist(statErr) && f.git(t, repo, "branch", "--list", "epic") == ""; gone == keep || archived == keep {
-			t.Fatalf("keep=%v: worktree gone %v, archived %v; stderr %s; lifecycle %s", keep, gone, archived, stderr, lifecycle)
+		if gone := os.IsNotExist(statErr) && f.git(t, repo, "branch", "--list", "epic") == ""; gone == tc.keep || archived == tc.keep {
+			t.Fatalf("squash=%v keep=%v: worktree gone %v, archived %v; stderr %s; lifecycle %s", tc.squash, tc.keep, gone, archived, stderr, lifecycle)
+		}
+		if tc.squash && tc.keep {
+			f.success(t, f.root, "workspace", "epic", "retire", "work", "--repo", "code", "--target-ref", "refs/heads/main", "--actor", "planner-a", "--apply")
+			if _, err := os.Stat(epic); !os.IsNotExist(err) || f.git(t, repo, "branch", "--list", "epic") != "" {
+				t.Fatalf("explicit retirement left the Epic worktree or branch: %v", err)
+			}
+			if lifecycle := f.success(t, f.root, "workspace", "epic", "lifecycle", "show", "work"); !strings.Contains(lifecycle, "archived") {
+				t.Fatalf("explicit retirement did not archive the Epic: %s", lifecycle)
+			}
 		}
 	}
 }

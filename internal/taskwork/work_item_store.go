@@ -555,6 +555,9 @@ func validateYAMLNodeShape(node *yaml.Node, expected reflect.Type, context strin
 		return validateQueueYAMLMap(node)
 	case reflect.Struct:
 		fields := yamlStructShapeFields(expected)
+		if expected == reflect.TypeOf(EpicRepoBinding{}) && registryNodeField(node, "squash_integrations") == nil {
+			fields = slices.DeleteFunc(fields, func(field yamlShapeField) bool { return field.name == "squash_integrations" })
+		}
 		if expected == reflect.TypeOf(WorkspaceEpicBaseUpdatePlan{}) {
 			present := map[string]bool{}
 			for i := 0; i+1 < len(node.Content); i += 2 {
@@ -768,6 +771,12 @@ func (validation *workItemRegistryValidation) validateEpicRepoBinding(epic EpicR
 	wt := binding.Worktree
 	if !validEpicWorktree(epic, binding) {
 		return fmt.Errorf("Epic %s has invalid worktree binding", epic.ID)
+	}
+	for _, record := range binding.SquashIntegrations {
+		if !validOIDText(record.EpicOID) || !validOIDText(record.SquashOID) ||
+			!validFullBranchRef(record.TargetRef) || record.TargetRef == wt.Ref {
+			return fmt.Errorf("Epic %s has invalid squash integration", epic.ID)
+		}
 	}
 	owner := "Epic " + string(epic.ID)
 	if earlier, taken := claimFirst(validation.worktreeOwners, wt.ID, owner); taken {

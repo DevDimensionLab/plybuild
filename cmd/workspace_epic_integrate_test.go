@@ -38,3 +38,29 @@ func TestEpicIntegratePassesExactInputAndRendersJSON(t *testing.T) {
 		t.Fatal("missing --expected-epic-oid accepted")
 	}
 }
+
+func TestEpicIntegrateValidatesSquashMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing", []string{"--squash"}, "--squash requires a nonblank --message"},
+		{"blank", []string{"--squash", "--message", " \t "}, "--squash requires a nonblank --message"},
+		{"without squash", []string{"--message", "Epic work"}, "--message requires --squash"},
+		{"empty without squash", []string{"--message="}, "--message requires --squash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newWorkspaceEpicIntegrateCommandWith(func(input taskwork.EpicIntegrateInput) (taskwork.EpicIntegrateResult, error) {
+				return taskwork.IntegrateEpic(taskwork.Dependencies{}, input)
+			})
+			c.SetOut(&bytes.Buffer{})
+			c.SetErr(&bytes.Buffer{})
+			oid := strings.Repeat("a", 40)
+			c.SetArgs(append([]string{"work", "--repo", "code", "--target-ref", "refs/heads/main", "--expected-target-oid", oid, "--expected-epic-oid", oid}, tc.args...))
+			if err := c.Execute(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

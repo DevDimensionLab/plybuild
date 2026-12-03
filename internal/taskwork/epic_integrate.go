@@ -2,6 +2,10 @@ package taskwork
 
 import (
 	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/devdimensionlab/plybuild/internal/workitem"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
@@ -13,17 +17,20 @@ type EpicIntegrateInput struct {
 	TargetRef         string
 	ExpectedTargetOID string
 	ExpectedEpicOID   string
+	Squash            bool
+	Message           *string
 	Apply             bool
 }
 
 // EpicIntegrateResult reports the observed refs and the effect:
-// would_fast_forward, fast_forwarded or already_integrated.
+// would_fast_forward, fast_forwarded, would_squash, squashed or already_integrated.
 type EpicIntegrateResult struct {
 	Workspace      string           `json:"workspace"`
 	EpicID         EpicID           `json:"epic_id"`
 	RepoID         workspace.RepoID `json:"repo_id"`
 	EpicRef        string           `json:"epic_ref"`
 	EpicOID        string           `json:"epic_oid"`
+	SquashOID      string           `json:"squash_oid,omitempty"`
 	TargetRef      string           `json:"target_ref"`
 	TargetOID      string           `json:"target_oid"`
 	TargetWorktree string           `json:"target_worktree"`
@@ -31,11 +38,16 @@ type EpicIntegrateResult struct {
 	Effect         string           `json:"effect"`
 }
 
-// IntegrateEpic fast-forwards the target ref, usually refs/heads/main, to the
-// exact Epic commit. A checked-out target must be a clean worktree and moves
-// with git merge --ff-only; otherwise the ref moves only from the expected
-// commit. The reflog entry names the Epic. It records nothing in the registry.
+// IntegrateEpic fast-forwards the target ref to the Epic commit or a squash
+// commit with the same tree. A checked-out target must be a clean worktree and
+// moves with git merge --ff-only. The reflog entry names the Epic.
 func IntegrateEpic(d Dependencies, input EpicIntegrateInput) (EpicIntegrateResult, error) {
+	if input.Squash && (input.Message == nil || strings.TrimSpace(*input.Message) == "") {
+		return EpicIntegrateResult{}, workspace.WorkInvalidArguments("--squash requires a nonblank --message")
+	}
+	if !input.Squash && input.Message != nil {
+		return EpicIntegrateResult{}, workspace.WorkInvalidArguments("--message requires --squash")
+	}
 	if !validFullBranchRef(input.TargetRef) {
 		return EpicIntegrateResult{}, workspace.WorkInvalidArguments("--target-ref must be a full local branch ref such as refs/heads/main")
 	}
@@ -55,7 +67,7 @@ func IntegrateEpic(d Dependencies, input EpicIntegrateInput) (EpicIntegrateResul
 		if err != nil {
 			return err
 		}
-		return integrateEpicLocked(d, projects, registry, input, &result)
+		return integrateEpicLocked(d, projects, session, registry, input, &result)
 	})
 	if err != nil {
 		return EpicIntegrateResult{}, mapMutationError(err)
@@ -63,7 +75,7 @@ func IntegrateEpic(d Dependencies, input EpicIntegrateInput) (EpicIntegrateResul
 	return result, nil
 }
 
-func integrateEpicLocked(d Dependencies, projects workspace.ProjectSnapshot, registry WorkItemRegistry, input EpicIntegrateInput, result *EpicIntegrateResult) error {
+func integrateEpicLocked(d Dependencies, projects workspace.ProjectSnapshot, session WorkItemStoreSession, registry WorkItemRegistry, input EpicIntegrateInput, result *EpicIntegrateResult) error {
 	epic, _ := findEpic(registry, input.EpicID)
 	if epic == nil {
 		return workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Epic %s is not registered", input.EpicID), nil)
@@ -104,6 +116,14 @@ func integrateEpicLocked(d Dependencies, projects workspace.ProjectSnapshot, reg
 		return err
 	}
 	if !forward {
+		contained, err := epicSquashContained(d.WorkGit, repo, *binding, epicRef, target)
+		if err != nil {
+			return err
+		}
+		if contained {
+			result.Effect = "already_integrated"
+			return nil
+		}
 		return workspace.WorkError(workspace.ErrorWorkRefConflict, fmt.Sprintf("%s has commits that are not in Epic %s; integrate them into the Epic first, Ply only fast-forwards", input.TargetRef, epic.ID), nil)
 	}
 	if target.CheckedOutAt != "" {
@@ -119,18 +139,73 @@ func integrateEpicLocked(d Dependencies, projects workspace.ProjectSnapshot, reg
 		}
 	}
 	result.Effect = "would_fast_forward"
+	if input.Squash {
+		result.Effect = "would_squash"
+	}
 	if !input.Apply {
 		return nil
 	}
-	outcome := d.WorkGit.FastForwardRef(GitFastForwardInput{Repository: repo, Ref: input.TargetRef, Worktree: target.CheckedOutAt, From: target.OID, To: epicRef.OID, Reason: "ply-workspace-epic-integrate:" + string(epic.ID)})
+	destination := epicRef.OID
+	if input.Squash {
+		destination, err = prepareEpicSquash(d.WorkGit, repo, session, registry, binding, epicRef, target, *input.Message)
+		if err != nil {
+			return err
+		}
+	}
+	outcome := d.WorkGit.FastForwardRef(GitFastForwardInput{Repository: repo, Ref: input.TargetRef, Worktree: target.CheckedOutAt, From: target.OID, To: destination, Reason: "ply-workspace-epic-integrate:" + string(epic.ID)})
 	after, err := d.WorkGit.ObserveRef(repo, input.TargetRef)
 	if err != nil {
 		return workspace.WorkError(workspace.ErrorWorkGitEffect, fmt.Sprintf("fast-forward of %s ran (exit %d) but its result could not be read; inspect %s before retrying", input.TargetRef, outcome.Exit, input.TargetRef), err)
 	}
 	result.TargetOID = after.OID
-	if after.OID != epicRef.OID {
+	if after.OID != destination {
 		return workspace.WorkError(workspace.ErrorWorkGitEffect, fmt.Sprintf("fast-forward of %s failed (exit %d); it is still at %s", input.TargetRef, outcome.Exit, after.OID), outcome.Err)
 	}
-	result.Applied, result.Effect = true, "fast_forwarded"
+	if input.Squash {
+		if after.Tree != epicRef.Tree {
+			return workspace.WorkError(workspace.ErrorWorkGitEffect, fmt.Sprintf("target %s advanced to %s but its tree does not match Epic %s", input.TargetRef, after.OID, epicRef.OID), nil)
+		}
+		result.Applied, result.Effect, result.SquashOID = true, "squashed", destination
+	} else {
+		result.Applied, result.Effect = true, "fast_forwarded"
+	}
 	return nil
+}
+
+func prepareEpicSquash(git WorkItemGit, repo workspace.RepoRecord, session WorkItemStoreSession, registry WorkItemRegistry, binding *EpicRepoBinding, epic, target GitRefObservation, message string) (string, error) {
+	oid, err := git.CommitTree(repo, epic.Tree, target.OID, message)
+	if err != nil {
+		return "", err
+	}
+	record := workitem.EpicSquashIntegration{EpicOID: epic.OID, SquashOID: oid, TargetRef: target.Ref}
+	if !slices.Contains(binding.SquashIntegrations, record) {
+		// Publish before moving the ref so a retry can identify a squash even
+		// if interrupted after the Git move. The record is evidence only when
+		// the target contains the squash and the trees match.
+		binding.SquashIntegrations = append(binding.SquashIntegrations, record)
+		if _, err := publishWorkItemRegistryRecover(session, registry); err != nil {
+			return "", err
+		}
+	}
+	return oid, nil
+}
+
+func epicSquashContained(git WorkItemGit, repo workspace.RepoRecord, binding EpicRepoBinding, epic, target GitRefObservation) (bool, error) {
+	for _, record := range binding.SquashIntegrations {
+		if record.EpicOID != epic.OID || record.TargetRef != target.Ref {
+			continue
+		}
+		tree, err := git.ObserveCommitTree(repo, record.SquashOID)
+		if err != nil {
+			return false, err
+		}
+		if tree != epic.Tree {
+			continue
+		}
+		contained, err := git.IsAncestor(repo, record.SquashOID, target.OID)
+		if err != nil || contained {
+			return contained, err
+		}
+	}
+	return false, nil
 }

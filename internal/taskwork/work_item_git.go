@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +52,8 @@ type WorkItemGit interface {
 	RemoveWorktree(repository workspace.RepoRecord, locator string) GitCommandOutcome
 	DeleteRef(repository workspace.RepoRecord, ref, expectedOID string) GitCommandOutcome
 	FastForwardRef(GitFastForwardInput) GitCommandOutcome
+	CommitTree(repository workspace.RepoRecord, tree, parent, message string) (string, error)
+	ObserveCommitTree(repository workspace.RepoRecord, oid string) (string, error)
 }
 
 // GitFastForwardInput moves Ref from From to To; Worktree is where Ref is
@@ -75,8 +78,12 @@ func newSystemWorkItemGit(files workspace.FileSystem) WorkItemGit {
 }
 
 func runWorkItemGit(arguments []string, environment []string) GitCommandOutcome {
+	return runWorkItemGitWithEnv(arguments, append(os.Environ(), environment...))
+}
+
+func runWorkItemGitWithEnv(arguments, environment []string) GitCommandOutcome {
 	command := exec.Command("git", arguments...)
-	command.Env = append(os.Environ(), environment...)
+	command.Env = environment
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr
@@ -306,6 +313,47 @@ func (git *systemWorkItemGit) FastForwardRef(input GitFastForwardInput) GitComma
 		return git.run([]string{"-C", input.Repository.Locator, "update-ref", "-m", input.Reason + ": Fast-forward", input.Ref, input.To, input.From}, environment)
 	}
 	return git.run([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "merge.autoStash=false", "-c", "gc.auto=0", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "submodule.recurse=false", "-C", input.Worktree, "merge", "--ff-only", "--no-stat", "--no-autostash", input.To}, environment)
+}
+
+func (git *systemWorkItemGit) CommitTree(repository workspace.RepoRecord, tree, parent, message string) (string, error) {
+	// Use configured identities and the current time even when the caller
+	// exports per-commit overrides.
+	environment := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE",
+			"GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE":
+			return true
+		}
+		return false
+	})
+	argv := []string{"-C", repository.Locator, "commit-tree", tree, "-p", parent, "-m", message}
+	outcome := runWorkItemGitWithEnv(argv, append(environment, "LC_ALL=C", "LANG=C"))
+	if outcome.Err != nil {
+		return "", workspace.WorkError(workspace.ErrorWorkGitEffect, fmt.Sprintf("create Epic squash commit: git exit %d", outcome.Exit), outcome.Err)
+	}
+	return workGitOID(outcome, "create Epic squash commit")
+}
+
+// ObserveCommitTree returns an empty tree when the object is unavailable. A
+// squash candidate that never reached the target can be pruned by Git.
+func (git *systemWorkItemGit) ObserveCommitTree(repository workspace.RepoRecord, oid string) (string, error) {
+	outcome := git.read(repository.Locator, "rev-parse", "--verify", "--quiet", oid+"^{commit}^{tree}")
+	if outcome.Exit == 1 {
+		return "", nil
+	}
+	if outcome.Err != nil {
+		return "", gitObservationError("observe squash commit tree", repository.Locator, outcome)
+	}
+	return workGitOID(outcome, "observe squash commit tree")
+}
+
+func workGitOID(outcome GitCommandOutcome, operation string) (string, error) {
+	oid, ok := workspace.SingleGitLine(outcome.Stdout)
+	if !ok || !validOIDText(oid) {
+		return "", workspace.WorkError(workspace.ErrorWorkGitObservation, fmt.Sprintf("%s: Git returned a malformed object ID", operation), nil)
+	}
+	return oid, nil
 }
 
 func (git *systemWorkItemGit) gitPath(path, argument string) (string, error) {

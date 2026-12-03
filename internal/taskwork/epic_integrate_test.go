@@ -1,10 +1,11 @@
 package taskwork
 
 import (
-	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 type epicIntegrateFixture struct {
@@ -105,5 +106,59 @@ func TestEpicIntegrateRefusesStaleDivergedOrDirtyTarget(t *testing.T) {
 				t.Fatal("refused integration moved main")
 			}
 		})
+	}
+}
+
+func TestEpicIntegrateSquashesOntoTarget(t *testing.T) {
+	t.Parallel()
+	x := newEpicIntegrateFixture(t)
+	runLocalGit(t, x.epic, "commit", "--allow-empty", "-m", "second Epic commit")
+	x.epicO = runLocalGit(t, x.epic, "rev-parse", "HEAD")
+	in := x.input(false)
+	message := "Squash Epic work"
+	in.Squash, in.Message = true, &message
+	objects := runLocalGit(t, x.main, "count-objects", "-v")
+	check, err := IntegrateEpic(x.f.dependencies, in)
+	if err != nil || check.Effect != "would_squash" || check.Applied || check.SquashOID != "" {
+		t.Fatalf("check %+v %v", check, err)
+	}
+	if head := runLocalGit(t, x.main, "rev-parse", "HEAD"); head != x.mainOID {
+		t.Fatalf("check moved target to %s", head)
+	}
+	if got := runLocalGit(t, x.main, "count-objects", "-v"); got != objects {
+		t.Fatalf("check wrote Git objects: before %q, after %q", objects, got)
+	}
+	in.Apply = true
+	applied, err := IntegrateEpic(x.f.dependencies, in)
+	if err != nil || applied.Effect != "squashed" || !applied.Applied || applied.SquashOID == "" || applied.TargetOID != applied.SquashOID || applied.EpicOID != x.epicO {
+		t.Fatalf("apply %+v %v", applied, err)
+	}
+	for _, check := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"commit and its only parent", []string{"rev-list", "--parents", "-1", "HEAD"}, applied.SquashOID + " " + x.mainOID},
+		{"message", []string{"show", "-s", "--format=%B", "HEAD"}, message},
+		{"identity", []string{"show", "-s", "--format=%an <%ae> / %cn <%ce>", "HEAD"}, "Ply tests <tests@example.invalid> / Ply tests <tests@example.invalid>"},
+		{"tree", []string{"rev-parse", "HEAD^{tree}"}, runLocalGit(t, x.epic, "rev-parse", "HEAD^{tree}")},
+		{"target worktree", []string{"status", "--porcelain"}, ""},
+		{"reflog", []string{"reflog", "-1", "--format=%gs", "refs/heads/main"}, "ply-workspace-epic-integrate:epic: Fast-forward"},
+	} {
+		if got := runLocalGit(t, x.main, check.args...); got != check.want {
+			t.Errorf("%s: got %q, want %q", check.name, got, check.want)
+		}
+	}
+	if head := runLocalGit(t, x.epic, "rev-parse", "HEAD"); head != x.epicO {
+		t.Fatalf("Epic moved to %s", head)
+	}
+	_, err = IntegrateEpic(x.f.dependencies, in)
+	requireWorkClass(t, err, workspace.ErrorWorkParentStale)
+
+	runLocalGit(t, x.main, "commit", "--allow-empty", "-m", "later target commit")
+	in.ExpectedTargetOID = runLocalGit(t, x.main, "rev-parse", "HEAD")
+	again, err := IntegrateEpic(x.f.dependencies, in)
+	if err != nil || again.Effect != "already_integrated" || again.Applied {
+		t.Fatalf("repeat %+v %v", again, err)
 	}
 }

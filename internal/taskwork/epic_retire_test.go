@@ -1,10 +1,12 @@
 package taskwork
 
 import (
-	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/devdimensionlab/plybuild/internal/workitem"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 type epicRetireFixture struct {
@@ -163,5 +165,31 @@ func TestRetireFinishesAnEpicWhoseWorktreeIsGone(t *testing.T) {
 	runLocalGit(t, x.repository, "branch", "-D", "epic")
 	if r, err := x.retire(true); err != nil || r.Worktree != "absent" || r.Branch != "absent" || r.Lifecycle != LifecycleArchived {
 		t.Fatalf("retire %+v %v", r, err)
+	}
+}
+
+func TestRetireEpicRefusesRecordedSquashWithDifferentTree(t *testing.T) {
+	t.Parallel()
+	x := newEpicRetireFixture(t)
+	epicOID := runLocalGit(t, x.epic, "rev-parse", "HEAD")
+	runLocalGit(t, x.repository, "commit", "--allow-empty", "-m", "different tree from Epic")
+	targetOID := runLocalGit(t, x.repository, "rev-parse", "HEAD")
+	err := withEpicWork(x.f.dependencies, filepath.Dir(x.f.wrapper), "epic", func(_ workspace.ProjectSnapshot, _ workspace.ProjectWork, session WorkItemStoreSession) error {
+		registry, err := session.Snapshot()
+		if err != nil {
+			return err
+		}
+		epic, _ := findEpic(registry, "epic")
+		binding, _ := findEpicRepo(*epic, "ply")
+		binding.SquashIntegrations = []workitem.EpicSquashIntegration{{EpicOID: epicOID, SquashOID: targetOID, TargetRef: "refs/heads/main"}}
+		return session.Publish(registry)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = x.retire(true)
+	requireWorkClass(t, err, workspace.ErrorWorkRefConflict)
+	if _, err := os.Stat(x.epic); err != nil || x.lifecycle(t) != LifecycleActive {
+		t.Fatal("refused retirement changed something")
 	}
 }

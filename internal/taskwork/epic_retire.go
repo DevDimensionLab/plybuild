@@ -36,8 +36,8 @@ type EpicRetireResult struct {
 }
 
 // RetireEpic removes an integrated Epic's clean worktree and its branch once
-// the branch commit is contained in the target ref and no Task of the Epic
-// still has a worktree. It archives the Epic before any Git effect. The
+// the target ref contains the branch commit or its recorded squash, and no
+// Task of the Epic still has a worktree. It archives the Epic before any Git effect. The
 // registry keeps the binding as history. A rerun finishes what an
 // interrupted run left.
 func RetireEpic(d Dependencies, input EpicRetireInput) (EpicRetireResult, error) {
@@ -155,6 +155,12 @@ func retireEpicLocked(d Dependencies, projects workspace.ProjectSnapshot, regist
 		contained, err := d.WorkGit.IsAncestor(repo, ref.OID, target.OID)
 		if err != nil {
 			return err
+		}
+		if !contained {
+			contained, err = epicSquashContained(d.WorkGit, repo, *binding, ref, target)
+			if err != nil {
+				return err
+			}
 		}
 		if !contained {
 			return workspace.WorkError(workspace.ErrorWorkRefConflict, fmt.Sprintf("Epic branch %s at %s is not contained in %s; integrate the Epic before retiring", w.Ref, ref.OID, input.TargetRef), nil)

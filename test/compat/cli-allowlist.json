@@ -4180,6 +4180,19 @@
             "usage": "keep the Epic worktree and branch after --apply instead of retiring them"
           },
           {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "message",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "commit message for --squash"
+          },
+          {
             "annotations": {
               "cobra_annotation_bash_completion_one_required_flag": [
                 "true"
@@ -4195,6 +4208,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "registered repository ID of the Epic binding"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "squash",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "create one commit with the Epic tree on top of the target (requires --message)"
           },
           {
             "annotations": {
@@ -4220,10 +4246,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Check, or with --apply perform, one local fast-forward of --target-ref to the exact Epic commit. Both commits must match the expected object IDs. The target must not have commits outside the Epic; Ply never merges or rebases. A target checked out in a worktree must be clean and moves with git merge --ff-only; otherwise only the ref moves. The reflog action is ply-workspace-epic-integrate:<epic-id>. Nothing is pushed. After a fast-forward with --apply the Epic worktree and branch are retired and the Epic archived as with epic retire, unless --keep-worktree is given; when that cannot run, stderr gives the retire command.",
+        "long": "Check, or with --apply perform, one local fast-forward of --target-ref to the exact Epic commit. With --squash and --message, Ply creates one commit with the Epic tree on top of the target and fast-forwards to that commit. Both commits must match the expected object IDs. The target must not have commits outside the Epic; Ply never merges or rebases. A target checked out in a worktree must be clean and moves with git merge --ff-only; otherwise only the ref moves. The reflog action is ply-workspace-epic-integrate:<epic-id>. Nothing is pushed. After integration with --apply the Epic worktree and branch are retired and the Epic archived as with epic retire, unless --keep-worktree is given; when that cannot run, stderr gives the retire command.",
         "path": "ply workspace epic integrate",
         "runnable": true,
-        "short": "Fast-forward a target branch such as main to the Epic",
+        "short": "Integrate the Epic into a target branch such as main",
         "suggest_for": null,
         "traverse_children": false,
         "use": "integrate <epic-id>"
