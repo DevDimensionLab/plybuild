@@ -1,0 +1,156 @@
+package loop
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/filelock"
+)
+
+const (
+	RunKind      = "PlyLoopRun@1"
+	RunListKind  = "PlyLoopRunList@1"
+	DefaultLimit = 20
+	MaxLimit     = 200
+)
+
+type Status string
+
+const (
+	Running      Status = "running"
+	OK           Status = "ok"
+	Failed       Status = "failed"
+	Timeout      Status = "timeout"
+	AgentMissing Status = "agent_missing"
+	Interrupted  Status = "interrupted"
+)
+
+type Run struct {
+	Kind          string     `json:"kind"`
+	SchemaVersion int        `json:"schema_version"`
+	ID            string     `json:"id"`
+	Project       string     `json:"project"`
+	Job           string     `json:"job"`
+	Status        Status     `json:"status"`
+	StartedAt     time.Time  `json:"started_at"`
+	Trigger       string     `json:"trigger"`
+	PID           int        `json:"pid"`
+	EndedAt       *time.Time `json:"ended_at"`
+	DurationMS    *int64     `json:"duration_ms"`
+	ExitCode      *int       `json:"exit_code"`
+	LastMessage   string     `json:"last_message"`
+	Result        *Result    `json:"result"`
+	Error         *Error     `json:"error"`
+}
+
+func (r *Run) finish(status Status, now time.Time, elapsed time.Duration) {
+	ended := now.UTC()
+	duration := max(0, elapsed.Milliseconds())
+	r.Status, r.EndedAt, r.DurationMS = status, &ended, &duration
+}
+
+func SortRuns(runs []Run) {
+	slices.SortFunc(runs, func(a, b Run) int {
+		return cmp.Or(b.StartedAt.Compare(a.StartedAt), cmp.Compare(a.Project, b.Project), cmp.Compare(a.Job, b.Job), cmp.Compare(b.ID, a.ID))
+	})
+}
+
+func (s Store) Runs(id string, limit int) ([]Run, error) {
+	if limit < 1 || limit > MaxLimit {
+		return nil, fmt.Errorf("limit must be between 1 and %d", MaxLimit)
+	}
+	if id != "" {
+		if err := ValidateJobID(id); err != nil {
+			return nil, err
+		}
+		runs, err := s.jobRuns(id)
+		return runs[:min(len(runs), limit)], err
+	}
+	dirs, err := readDir(filepath.Join(s.root, "runs"))
+	if err != nil {
+		return nil, err
+	}
+	runs := []Run{}
+	for _, dir := range dirs {
+		if !dir.IsDir() || !jobIDPattern.MatchString(dir.Name()) {
+			continue
+		}
+		rows, err := s.jobRuns(dir.Name())
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, rows[:min(len(rows), limit)]...)
+	}
+	SortRuns(runs)
+	return runs[:min(len(runs), limit)], nil
+}
+
+// jobRuns recovers abandoned records only while holding the run lock.
+func (s Store) jobRuns(id string) (runs []Run, err error) {
+	runs, err = s.readRuns(id)
+	if err != nil || !slices.ContainsFunc(runs, func(run Run) bool { return run.Status == Running }) {
+		return runs, err
+	}
+	lock, err := s.lock(id, true)
+	if errors.Is(err, filelock.ErrBusy) {
+		return runs, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer release(lock, &err)
+	// The active writer may have finished while this reader acquired the lock.
+	runs, err = s.readRuns(id)
+	if err != nil {
+		return nil, err
+	}
+	return runs, s.interruptRuns(runs)
+}
+
+func (s Store) readRuns(id string) ([]Run, error) {
+	dir := filepath.Join(s.root, "runs", id)
+	entries, err := readDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	runs := []Run{}
+	for _, entry := range entries {
+		runID, jsonFile := strings.CutSuffix(entry.Name(), ".json")
+		if !jsonFile || !entry.Type().IsRegular() {
+			continue
+		}
+		var run Run
+		if err := readJSON(filepath.Join(dir, entry.Name()), &run); err != nil {
+			return nil, err
+		}
+		if run.Project != s.project || run.Job != id || run.ID != runID || run.Kind != RunKind || run.SchemaVersion != 1 {
+			return nil, fmt.Errorf("stored run %s does not match its identity", runID)
+		}
+		runs = append(runs, run)
+	}
+	SortRuns(runs)
+	return runs, nil
+}
+
+func (s Store) interruptRuns(runs []Run) error {
+	now := time.Now()
+	for i := range runs {
+		run := &runs[i]
+		if run.Status == Running {
+			run.finish(Interrupted, now, now.Sub(run.StartedAt))
+			if err := s.writeRun(*run); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s Store) writeRun(run Run) error {
+	return writeJSON(filepath.Join(s.root, "runs", run.Job, run.ID+".json"), run)
+}

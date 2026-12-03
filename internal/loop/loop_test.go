@@ -1,0 +1,256 @@
+package loop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/projectdata"
+)
+
+const receipt = `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null}`
+
+func loopFixture(t *testing.T) (Store, Job) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "prompt.md"), []byte("sweep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open("test", projectdata.For("test", root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store, Job{
+		ID: "sweep", Title: "Sweep", Enabled: true, Schedule: "0 3 * * *", Provider: "claude",
+		CWD: root, PromptFile: "prompt.md", MaxDuration: "1m",
+	}
+}
+
+func requireCode(t *testing.T, err error, code string) {
+	t.Helper()
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Code != code {
+		t.Fatalf("error = %v, want %s", err, code)
+	}
+}
+
+func TestJobsPreserveCreationAndRunRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, job := loopFixture(t)
+		added, err := store.Add(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if added.Kind != "PlyLoopJob@1" || added.Project != "test" || added.ProviderArgs == nil || added.CreatedAt.IsZero() {
+			t.Fatalf("added = %+v", added)
+		}
+		_, err = store.Add(job)
+		requireCode(t, err, "job_exists")
+		time.Sleep(time.Second) // advances only the synctest clock
+		requested, err := store.RequestRun(job.ID)
+		if err != nil || requested.RequestedRunAt == nil || !requested.RequestedRunAt.After(added.CreatedAt) {
+			t.Fatalf("request = %+v, %v", requested, err)
+		}
+		job.Title = "New title"
+		updated, err := store.Update(job.ID, job)
+		if err != nil || updated.CreatedAt != added.CreatedAt || updated.RequestedRunAt == nil ||
+			!updated.RequestedRunAt.Equal(*requested.RequestedRunAt) || updated.Title != job.Title {
+			t.Fatalf("updated = %+v, %v", updated, err)
+		}
+		rows, err := store.Jobs()
+		if err != nil || len(rows) != 1 || rows[0].Running || rows[0].LastRun != nil {
+			t.Fatalf("list = %+v, %v", rows, err)
+		}
+		if err := store.Remove(job.ID); err != nil {
+			t.Fatal(err)
+		}
+		_, err = store.Show(job.ID)
+		requireCode(t, err, "job_not_found")
+	})
+}
+
+func TestJobValidation(t *testing.T) {
+	store, good := loopFixture(t)
+	for _, schedule := range []string{"*/5 0-6/2 1,15 1-12 0,7", "0 3 * * *", "59 23 31 12 7"} {
+		job := good
+		job.Schedule = schedule
+		if err := validateJob(job); err != nil {
+			t.Errorf("valid schedule %q: %v", schedule, err)
+		}
+	}
+	for _, schedule := range []string{"@daily", "* * * *", "60 * * * *", "0 24 * * *", "0 0 0 * *",
+		"0 0 * 13 *", "0 0 * * 8", "*/0 * * * *", "2-1 * * * *", "0 0 * jan *", "0,,1 0 * * *",
+		"0 0 * * +1", "*//2 * * * *"} {
+		job := good
+		job.Schedule = schedule
+		requireCode(t, validateJob(job), "job_invalid")
+	}
+	for _, edit := range []func(*Job){
+		func(j *Job) { j.ID = "../sweep" },
+		func(j *Job) { j.Provider = "bash" },
+		func(j *Job) { j.CWD = "relative" },
+		func(j *Job) { j.CWD = filepath.Join(j.CWD, "absent") },
+		func(j *Job) { j.PromptFile = filepath.Join(j.CWD, "prompt.md") },
+		func(j *Job) { j.PromptFile = "nested/../prompt.md" },
+		func(j *Job) { j.MaxDuration = "59s" },
+		func(j *Job) { j.MaxDuration = "12h1s" },
+	} {
+		job := good
+		edit(&job)
+		_, err := store.Add(job)
+		requireCode(t, err, "job_invalid")
+	}
+
+	base, err := json.Marshal(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := strings.TrimSuffix(string(base), "}") + `,"unknown":true}`
+	_, err = DecodeJob(strings.NewReader(input))
+	requireCode(t, err, "job_invalid")
+	_, err = DecodeJob(strings.NewReader(string(base) + "{}"))
+	requireCode(t, err, "job_invalid")
+}
+
+func TestJobRejectsPromptSymlinkLeavingCWD(t *testing.T) {
+	store, job := loopFixture(t)
+	outside := filepath.Join(t.TempDir(), "prompt.md")
+	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	job.PromptFile = "escape.md"
+	if err := os.Symlink(outside, filepath.Join(job.CWD, job.PromptFile)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := store.Add(job)
+	requireCode(t, err, "job_invalid")
+}
+
+func TestRunValidatesReceiptAndPreservesHistory(t *testing.T) {
+	store, job := loopFixture(t)
+	if _, err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RequestRun(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	path, err := store.area.Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := backlog.Open(path).Add("Found", "Evidence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := strings.Replace(receipt, "[]", `["`+item.ID+`"]`, 1)
+	installFake(t, job.CWD, "claude")
+	t.Setenv("PLY_LOOP_RUN_ID", "old")
+	t.Setenv("PLY_LOOP_LAST_OK_AT", "old")
+	t.Setenv("PLY_TEST_AGENT_REPLY", "Summary\n"+valid+"\n\n")
+	run, err := store.Run(context.Background(), job.ID, "manual")
+	if err != nil || run.Status != "ok" || run.Result == nil || len(run.Result.BacklogItems) != 1 ||
+		run.LastMessage == "" || run.EndedAt == nil || run.ExitCode == nil || *run.ExitCode != 0 {
+		t.Fatalf("first run = %+v, %v", run, err)
+	}
+	first := run
+	checkAgentEnv(t, job.CWD, first.ID, "")
+	shown, err := store.Show(job.ID)
+	if err != nil || shown.RequestedRunAt != nil {
+		t.Fatalf("show after run = %+v, %v", shown, err)
+	}
+	latest, err := store.Jobs()
+	if err != nil || len(latest) != 1 || latest[0].LastRun == nil || latest[0].LastRun.ID != first.ID {
+		t.Fatalf("jobs = %+v, %v", latest, err)
+	}
+
+	job.Provider = "codex"
+	model := "test-model"
+	job.Model = &model
+	job.ProviderArgs = []string{"--test-value", "one value"}
+	if _, err = store.Update(job.ID, job); err != nil {
+		t.Fatal(err)
+	}
+	installFake(t, job.CWD, "codex")
+	for _, tc := range []struct {
+		reply, exit, code string
+		status            Status
+	}{
+		{receipt, "", "", "ok"},
+		{"", "", "result_invalid", "failed"},
+		{`{"kind":"wrong","schema_version":1,"backlog_items":[],"since":null}`, "", "result_invalid", "failed"},
+		{strings.Replace(receipt, "[]", `["20260101-00000001"]`, 1), "", "result_invalid", "failed"},
+		{receipt, "1", "agent_failed", "failed"},
+	} {
+		t.Setenv("PLY_TEST_AGENT_REPLY", tc.reply)
+		t.Setenv("PLY_TEST_AGENT_EXIT", tc.exit)
+		run, err = store.Run(context.Background(), job.ID, "schedule")
+		if tc.code != "" {
+			requireCode(t, err, tc.code)
+		}
+		if (tc.code == "" && err != nil) || run.Status != tc.status || run.Trigger != "schedule" {
+			t.Fatalf("run = %+v, %v", run, err)
+		}
+		if tc.code == "" {
+			checkAgentEnv(t, job.CWD, run.ID, first.EndedAt.Format(time.RFC3339Nano))
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(store.root, "tmp"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("codex temp output: %v, %v", entries, err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	run, err = store.Run(context.Background(), job.ID, "manual")
+	requireCode(t, err, "agent_missing")
+	if run.Status != "agent_missing" {
+		t.Fatalf("missing agent: %+v", run)
+	}
+
+	if err := store.Remove(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.Runs(job.ID, 2)
+	if err != nil || len(rows) != 2 || rows[0].ID != run.ID || !rows[0].StartedAt.After(rows[1].StartedAt) {
+		t.Fatalf("history = %+v, %v", rows, err)
+	}
+}
+
+func checkAgentEnv(t *testing.T, cwd, runID, lastAt string) {
+	t.Helper()
+	input, err := os.ReadFile(filepath.Join(cwd, "agent-env"))
+	if err != nil || string(input) != runID+"\n"+lastAt+"\nsweep" {
+		t.Fatalf("agent observed %q, %v", input, err)
+	}
+}
+
+func TestDisabledJobAndUnreadablePrompt(t *testing.T) {
+	store, job := loopFixture(t)
+	job.Enabled = false
+	if _, err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	_, err := store.Run(context.Background(), job.ID, "manual")
+	requireCode(t, err, "job_disabled")
+	job.Enabled = true
+	if _, err = store.Update(job.ID, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(job.CWD, job.PromptFile)); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "escape")
+	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(job.CWD, job.PromptFile)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.Run(context.Background(), job.ID, "manual")
+	requireCode(t, err, "prompt_unreadable")
+}

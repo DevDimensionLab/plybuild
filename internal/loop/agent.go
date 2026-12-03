@@ -1,0 +1,137 @@
+package loop
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+)
+
+const outputLimit = 4 * 1024 * 1024
+
+func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, lastAt string) (string, *int, *Error) {
+	var args []string
+	var outputPath string
+	switch job.Provider {
+	case "claude":
+		args = []string{"-p", "--output-format", "json"}
+		if job.Model != nil {
+			args = append(args, "--model", *job.Model)
+		}
+		args = append(args, job.ProviderArgs...)
+	case "codex":
+		args = []string{"exec"}
+		if job.Model != nil {
+			args = append(args, "-m", *job.Model)
+		}
+		outputPath = s.codexOutput(runID)
+		if err := os.MkdirAll(filepath.Dir(outputPath), 0o700); err != nil {
+			return "", nil, fail("agent_failed", "cannot prepare Codex output directory")
+		}
+		defer os.Remove(outputPath)
+		args = append(args, job.ProviderArgs...)
+		args = append(args, "-o", outputPath, "-")
+	}
+
+	command := exec.Command(job.Provider, args...)
+	command.Dir, command.Stdin = job.CWD, prompt
+	command.Env = append(command.Environ(), "PLY_LOOP_RUN_ID="+runID, "PLY_LOOP_LAST_OK_AT="+lastAt)
+	// Stderr is discarded. Codex's answer comes from its last-message file.
+	stdout, exit, err := runProcess(ctx, command, job.Provider == "claude")
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "", exit, fail(string(Timeout), "agent exceeded max_duration")
+	case errors.Is(err, context.Canceled):
+		return "", exit, fail(string(Interrupted), "run was canceled")
+	case errors.Is(err, exec.ErrNotFound), errors.Is(err, fs.ErrNotExist):
+		return "", exit, fail(string(AgentMissing), job.Provider+" was not found")
+	}
+
+	message, valid := agentMessage(stdout, outputPath)
+	if err != nil {
+		return message, exit, fail("agent_failed", "agent did not exit successfully")
+	}
+	if !valid {
+		return "", exit, fail("result_invalid", "cannot read the agent's answer")
+	}
+	return message, exit, nil
+}
+
+func agentMessage(stdout []byte, outputPath string) (string, bool) {
+	if outputPath != "" {
+		file, err := os.Open(outputPath)
+		if err != nil {
+			return "", false
+		}
+		defer file.Close()
+		body, err := io.ReadAll(io.LimitReader(file, outputLimit+1))
+		return string(body), err == nil && len(body) <= outputLimit
+	}
+	if len(stdout) > outputLimit {
+		return "", false
+	}
+	var answer struct {
+		Result *string `json:"result"`
+	}
+	if err := json.Unmarshal(stdout, &answer); err != nil || answer.Result == nil {
+		return "", false
+	}
+	return *answer.Result, true
+}
+
+// runProcess waits for the provider and any inherited output pipes, under
+// the same deadline. Closing the reader also unblocks the waiter on timeout.
+func runProcess(ctx context.Context, command *exec.Cmd, capture bool) ([]byte, *int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, errors.Join(err, context.Cause(ctx))
+	}
+	var stdout io.ReadCloser
+	if capture {
+		var err error
+		stdout, err = command.StdoutPipe()
+		if err != nil {
+			return nil, nil, err
+		}
+		defer stdout.Close()
+	}
+
+	group, err := startProcess(command)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer group.close()
+
+	var output bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		var readErr error
+		if stdout != nil {
+			_, readErr = io.CopyN(&output, stdout, outputLimit+1)
+			if readErr == nil {
+				// Keep draining so a verbose provider can still finish.
+				_, readErr = io.Copy(io.Discard, stdout)
+			} else if errors.Is(readErr, io.EOF) {
+				readErr = nil
+			}
+		}
+		done <- errors.Join(readErr, command.Wait())
+	}()
+
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		group.kill()
+		if stdout != nil {
+			_ = stdout.Close()
+		}
+		<-done
+		err = errors.Join(ctx.Err(), context.Cause(ctx))
+	}
+	exit := command.ProcessState.ExitCode()
+	return output.Bytes(), &exit, err
+}

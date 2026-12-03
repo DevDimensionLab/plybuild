@@ -29,6 +29,7 @@ func TestEveryCategoryIsADirectoryUnderWrapperData(t *testing.T) {
 		"backlog-archive": area.BacklogArchive,
 		"inbox":           area.Inbox,
 		"intelligence":    area.Intelligence,
+		"loop":            area.Loop,
 		"plans":           area.Plans,
 		"publications":    area.Publications,
 		"work":            area.Work,

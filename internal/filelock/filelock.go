@@ -8,9 +8,13 @@ import (
 	"os"
 )
 
+// ErrBusy means a nonblocking lock was held by another caller.
+var ErrBusy = errors.New("lock is busy")
+
 // Options.Fail is a test seam; ops are lock-open, lock, unlock and lock-close.
 type Options struct {
-	Fail func(op string) error
+	Fail        func(op string) error
+	Nonblocking bool // return ErrBusy instead of waiting
 
 	beforeIdentity func(*os.File) // package-test seam between open and identity reads
 }
@@ -86,7 +90,7 @@ func Acquire(path string, o Options) (*Lock, error) {
 		if err != nil {
 			return nil, &Error{Op: "open", Path: path, Err: err}
 		}
-		if err := lockOpened(file, path, o.beforeIdentity, fail); err != nil {
+		if err := lockOpened(file, path, o.beforeIdentity, fail, o.Nonblocking); err != nil {
 			return nil, err
 		}
 		return &Lock{file: file, fail: fail}, nil
@@ -105,7 +109,7 @@ func acquireExisting(path string, beforeIdentity func(*os.File)) (*Lock, error) 
 		return nil, err
 	}
 	noFault := func(string) error { return nil }
-	if err := lockOpened(file, path, beforeIdentity, noFault); err != nil {
+	if err := lockOpened(file, path, beforeIdentity, noFault, false); err != nil {
 		return nil, err
 	}
 	return &Lock{file: file, fail: noFault}, nil
@@ -113,7 +117,7 @@ func acquireExisting(path string, beforeIdentity func(*os.File)) (*Lock, error) 
 
 // lockOpened verifies that file is still the regular file at path, then locks
 // it. The file is closed on every failure.
-func lockOpened(file *os.File, path string, beforeIdentity func(*os.File), fail func(string) error) *Error {
+func lockOpened(file *os.File, path string, beforeIdentity func(*os.File), fail func(string) error, nonblocking bool) *Error {
 	lockErr := func() *Error {
 		if beforeIdentity != nil {
 			beforeIdentity(file)
@@ -132,7 +136,7 @@ func lockOpened(file *os.File, path string, beforeIdentity func(*os.File), fail 
 		if fault := fail("lock"); fault != nil {
 			return &Error{Op: "lock", Injected: true, Path: path, Err: fault}
 		}
-		if err := platformLock(file); err != nil {
+		if err := platformLock(file, nonblocking); err != nil {
 			return &Error{Op: "lock", Path: path, Err: err}
 		}
 		return nil
