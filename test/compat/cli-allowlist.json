@@ -14817,6 +14817,19 @@
             "usage": "output format (text or json)"
           },
           {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "heartbeat",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "record that the scheduler is alive (plyloop only)"
+          },
+          {
             "annotations": {
               "cobra_annotation_flag_set_by_cobra": [
                 "true"
@@ -14853,7 +14866,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "",
+        "long": "List jobs across workspace projects, or in one with --project.\n\nheartbeat is the last time a caller passed --heartbeat, with that caller's\nprocess ID (pid, null when unknown), or null. Only the scheduler (plyloop)\npasses --heartbeat; Ply stores one heartbeat per machine and does not judge\nwhether the scheduler is alive. A list without --heartbeat writes nothing.",
         "path": "ply loop job list",
         "runnable": true,
         "short": "List jobs across workspace projects",

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
@@ -53,5 +54,43 @@ func TestLoopCommandsAndProjectDataUsage(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &usage) != nil ||
 		len(usage.Items) != 1 || usage.Items[0].Category != "loop" {
 		t.Fatalf("data usage: %v, %s", err, out)
+	}
+}
+
+// Only plyloop passes --heartbeat; a plain list reads the last one and writes nothing.
+func TestLoopJobListRecordsHeartbeatOnlyWhenAsked(t *testing.T) {
+	newAssignmentWorkspace(t)
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	file := filepath.Join(state, "ply", "loop-heartbeat.json")
+
+	var list struct {
+		Heartbeat *struct {
+			At  time.Time `json:"at"`
+			PID *int      `json:"pid"`
+		} `json:"heartbeat"`
+	}
+	out, err := executeLoop(t, "", "job", "list")
+	if err != nil || json.Unmarshal([]byte(out), &list) != nil || list.Heartbeat != nil || !strings.Contains(out, `"heartbeat":null`) {
+		t.Fatalf("plain list before any heartbeat: %v, %s", err, out)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("plain list wrote the heartbeat: %v", err)
+	}
+
+	before := time.Now().UTC().Truncate(time.Second)
+	out, err = executeLoop(t, "", "job", "list", "--heartbeat")
+	if err != nil || json.Unmarshal([]byte(out), &list) != nil || list.Heartbeat == nil {
+		t.Fatalf("heartbeat list: %v, %s", err, out)
+	}
+	if list.Heartbeat.At.Before(before) || list.Heartbeat.PID == nil || *list.Heartbeat.PID != os.Getppid() {
+		t.Fatalf("heartbeat %+v, want at >= %s and the caller's pid %d", list.Heartbeat, before, os.Getppid())
+	}
+	recorded := *list.Heartbeat
+
+	out, err = executeLoop(t, "", "job", "list")
+	if err != nil || json.Unmarshal([]byte(out), &list) != nil || list.Heartbeat == nil ||
+		!list.Heartbeat.At.Equal(recorded.At) || *list.Heartbeat.PID != *recorded.PID {
+		t.Fatalf("plain list after heartbeat: %v, %s", err, out)
 	}
 }

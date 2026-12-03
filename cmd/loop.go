@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -30,9 +31,27 @@ RFC 3339 starting timestamp used by the agent, or null.
 Exit 0 means the run finished with status ok.`
 
 type loopJobList struct {
-	Kind          string         `json:"kind"`
-	SchemaVersion int            `json:"schema_version"`
-	Jobs          []loop.JobView `json:"jobs"`
+	Kind          string          `json:"kind"`
+	SchemaVersion int             `json:"schema_version"`
+	Heartbeat     *loop.Heartbeat `json:"heartbeat"`
+	Jobs          []loop.JobView  `json:"jobs"`
+}
+
+const loopJobListHelp = `List jobs across workspace projects, or in one with --project.
+
+heartbeat is the last time a caller passed --heartbeat, with that caller's
+process ID (pid, null when unknown), or null. Only the scheduler (plyloop)
+passes --heartbeat; Ply stores one heartbeat per machine and does not judge
+whether the scheduler is alive. A list without --heartbeat writes nothing.`
+
+func newLoopJobListCommand(d workspace.Dependencies) *cobra.Command {
+	var heartbeat bool
+	command := loopLeaf("list", "List jobs across workspace projects", 0, false, func(_ *cobra.Command, _ []string, id string) (any, error) {
+		return listLoopJobs(d, id, heartbeat)
+	})
+	command.Long = loopJobListHelp
+	command.Flags().BoolVar(&heartbeat, "heartbeat", false, "record that the scheduler is alive (plyloop only)")
+	return command
 }
 
 type loopRunList struct {
@@ -101,9 +120,7 @@ func newLoopCommand(d workspace.Dependencies) *cobra.Command {
 		loopLeaf("request-run <id>", "Record a request to run a job", 1, true, withStore(func(_ *cobra.Command, args []string, store loop.Store) (any, error) {
 			return store.RequestRun(args[0])
 		})),
-		loopLeaf("list", "List jobs across workspace projects", 0, false, func(_ *cobra.Command, _ []string, id string) (any, error) {
-			return listLoopJobs(d, id)
-		}),
+		newLoopJobListCommand(d),
 	)
 	var trigger string
 	run := loopLeaf("run <id>", "Run one job and wait for its result", 1, true, withStore(func(cmd *cobra.Command, args []string, store loop.Store) (any, error) {
@@ -169,8 +186,17 @@ func loopLeaf(use, short string, positional int, projectRequired bool, action lo
 	return command
 }
 
-func listLoopJobs(d workspace.Dependencies, only string) (loopJobList, error) {
+func listLoopJobs(d workspace.Dependencies, only string, heartbeat bool) (loopJobList, error) {
 	result := loopJobList{Kind: loop.JobListKind, SchemaVersion: 1, Jobs: []loop.JobView{}}
+	var err error
+	if heartbeat {
+		result.Heartbeat, err = loop.WriteHeartbeat(time.Now(), os.Getppid())
+	} else {
+		result.Heartbeat, err = loop.ReadHeartbeat()
+	}
+	if err != nil {
+		return result, err
+	}
 	projects, err := dataUsageProjects(d, only)
 	if err != nil {
 		return result, err
