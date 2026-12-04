@@ -3,6 +3,7 @@ package taskwork
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -22,6 +23,21 @@ type TaskExecutorAssignment struct {
 	// Preserve omission in historical canonical execution requests. Only an
 	// explicit true in a newly selected Goal grants the owner installation.
 	AllowLocalInstall *bool `yaml:"allow_local_install,omitempty" json:"allow_local_install,omitempty"`
+}
+
+const GoalExecutorRequired = "goal_executor_required"
+
+func (a TaskExecutorAssignment) MissingFields() []string {
+	var missing []string
+	for _, field := range []struct {
+		name  string
+		value *string
+	}{{"provider", a.Provider}, {"model", a.Model}, {"effort", a.Effort}} {
+		if field.value == nil || strings.TrimSpace(*field.value) == "" {
+			missing = append(missing, field.name)
+		}
+	}
+	return missing
 }
 
 // goalDocumentInputPrefix starts the required input ID of each preserved

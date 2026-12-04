@@ -19,7 +19,7 @@ func firstGoalFixture(t *testing.T, f workItemJourneyFixture) FirstGoalInput {
 	if err := os.WriteFile(doc, []byte("# Supplied design\nPreserve these exact bytes.\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return FirstGoalInput{TaskID: "fresh", SpecID: "fresh-v1", Title: "Supplied Goal", Objective: "Register the supplied behavior", Criteria: []string{"The specified behavior is observable."}, Documents: []GoalDocumentInput{{ID: "spec", Locator: doc}}, Target: queueTargetFixture()}
+	return FirstGoalInput{TaskID: "fresh", SpecID: "fresh-v1", Title: "Supplied Goal", Objective: "Register the supplied behavior", Criteria: []string{"The specified behavior is observable."}, Documents: []GoalDocumentInput{{ID: "spec", Locator: doc}}, Executor: TaskExecutorAssignment{Provider: new("codex"), Model: new("gpt-6-astra"), Effort: new("high")}, Target: queueTargetFixture()}
 }
 
 func existingFirstGoalFixture(t *testing.T, f workItemJourneyFixture) FirstGoalInput {

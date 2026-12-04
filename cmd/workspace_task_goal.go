@@ -18,7 +18,7 @@ func newWorkspaceTaskGoalCommand(d taskwork.Dependencies) *cobra.Command {
 	var project, repo, epic, task, document, format, confirmation, provider, model, effort, planID, planStep, actor, role string
 	var additional []string
 	var apply bool
-	c := &cobra.Command{Use: "register TASK_ID", Short: "Preview or publish a supplied first Goal and append its exact queue reference", Long: "Supply an explicit title, objective, observable criteria, registered target; supplied UTF-8 documents are optional. Preview is read-only. Apply with its confirmation publishes the first Goal and appends its exact queue reference. A new Task gets an initial Problem; an existing unused Task retains its current Problem and identity. Unrelated queue entries are preserved. Identical retries recover native publications; changed real inputs conflict. Registration never starts an agent or creates a worktree. Choose subsequent operations explicitly.", Example: "  ply workspace task goal register explain-errors --spec explain-errors-v1 --title 'Explain errors' --objective 'Make failures actionable' --criterion 'Invalid input names the missing choice' --project ply --repo ply --epic workflow --format json\n  # Repeat the same flags with --apply --confirmation <preview confirmation>", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "register TASK_ID", Short: "Preview or publish a supplied first Goal and append its exact queue reference", Long: "Supply an explicit title, objective, observable criteria, registered target; supplied UTF-8 documents are optional. --provider, --model and --effort are all required. Provider defaults are never used. Preview is read-only. Apply with its confirmation publishes the first Goal and appends its exact queue reference. A new Task gets an initial Problem; an existing unused Task retains its current Problem and identity. Unrelated queue entries are preserved. Identical retries recover native publications; changed real inputs conflict. Registration never starts an agent or creates a worktree. Choose subsequent operations explicitly.", Example: "  ply workspace task goal register explain-errors --spec explain-errors-v1 --title 'Explain errors' --objective 'Make failures actionable' --criterion 'Invalid input names the missing choice' --project ply --repo ply --epic workflow --provider codex --model gpt-6-astra --effort high --format json\n  # Repeat the same flags with --apply --confirmation <preview confirmation>", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		if e := validateWorkFormat(format); e != nil {
 			return e
 		}
@@ -38,15 +38,7 @@ func newWorkspaceTaskGoalCommand(d taskwork.Dependencies) *cobra.Command {
 			}
 			in.Documents = append(in.Documents, taskwork.GoalDocumentInput{ID: id, Locator: path})
 		}
-		if provider != "" {
-			in.Executor.Provider = &provider
-		}
-		if model != "" {
-			in.Executor.Model = &model
-		}
-		if effort != "" {
-			in.Executor.Effort = &effort
-		}
+		in.Executor = taskwork.TaskExecutorAssignment{Provider: &provider, Model: &model, Effort: &effort}
 		link, err := taskPlanLink(d, workspace.ProjectID(project), planID, planStep, in.Title)
 		if err != nil {
 			return err
@@ -84,9 +76,9 @@ func newWorkspaceTaskGoalCommand(d taskwork.Dependencies) *cobra.Command {
 	c.Flags().StringVar(&project, "project", "", "explicit registered Project")
 	c.Flags().StringVar(&repo, "repo", "", "explicit registered repository")
 	c.Flags().StringVar(&epic, "epic", "", "explicit registered Epic")
-	c.Flags().StringVar(&provider, "provider", "", "optional native codex or claude assignment")
-	c.Flags().StringVar(&model, "model", "", "optional native model override")
-	c.Flags().StringVar(&effort, "effort", "", "optional native effort override")
+	c.Flags().StringVar(&provider, "provider", "", "required native provider (codex or claude)")
+	c.Flags().StringVar(&model, "model", "", "required native model")
+	c.Flags().StringVar(&effort, "effort", "", "required native effort")
 	c.Flags().BoolVar(&apply, "apply", false, "publish and append only after exact preview confirmation")
 	c.Flags().StringVar(&confirmation, "confirmation", "", "exact preview confirmation")
 	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")

@@ -388,6 +388,9 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 }
 
 func validateFirstGoalInput(in FirstGoalInput) error {
+	if missing := in.Executor.MissingFields(); len(missing) > 0 {
+		return contentError(GoalExecutorRequired, "provide --"+strings.Join(missing, ", --"), nil)
+	}
 	if contentSlug(string(in.TaskID)) != nil || contentSlug(in.SpecID) != nil || contentText(128)(in.Title) != nil || contentText(8000)(in.Objective) != nil {
 		return workspace.WorkInvalidArguments("explicit valid Task/Spec IDs, title and objective are required")
 	}

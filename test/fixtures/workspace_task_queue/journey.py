@@ -53,7 +53,8 @@ def goal_entry(task_id):
     objective = f"Deliver {task_id}."
     args = ("workspace", "task", "goal", "register", task_id,
             "--spec", spec_id, "--title", "Same title", "--objective", objective,
-            "--criterion", "The exact Goal is queued.", *target)
+            "--criterion", "The exact Goal is queued.",
+            "--provider", "codex", "--model", "gpt-6-astra", "--effort", "high", *target)
     preview = read_json(*args)
     applied = read_json(*args, "--apply", "--confirmation", preview["confirmation"])
     assert applied["applied"], applied

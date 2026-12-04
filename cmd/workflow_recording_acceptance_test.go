@@ -50,7 +50,7 @@ func recordingFixture(t *testing.T) (planCLIFixture, string) {
 func registerGoal(t *testing.T, f planCLIFixture, task string, extra ...string) {
 	t.Helper()
 	args := append([]string{"workspace", "task", "goal", "register", task, "--spec", task + "-v1", "--title", "T " + task, "--objective", "O", "--criterion", "C",
-		"--project", "example", "--repo", "code", "--epic", "work", "--format", "json"}, extra...)
+		"--project", "example", "--repo", "code", "--epic", "work", "--provider", "codex", "--model", "gpt-6-astra", "--effort", "high", "--format", "json"}, extra...)
 	var preview struct{ Confirmation string }
 	if e := json.Unmarshal([]byte(f.success(t, f.root, args...)), &preview); e != nil {
 		t.Fatal(e)
@@ -79,7 +79,7 @@ func TestGoalRegisterLinksPlanAndRecordsActor(t *testing.T) {
 	f, _ := recordingFixture(t)
 	before := mr05Snapshot(t, f.root)
 	base := []string{"workspace", "task", "goal", "register", "linked", "--spec", "linked-v1", "--title", "T", "--objective", "O", "--criterion", "C",
-		"--project", "example", "--repo", "code", "--epic", "work"}
+		"--project", "example", "--repo", "code", "--epic", "work", "--provider", "codex", "--model", "gpt-6-astra", "--effort", "high"}
 	f.failure(t, f.root, nil, "--plan PLAN-9 is not a plan of project example", append(base, "--plan", "PLAN-9")...)
 	f.failure(t, f.root, nil, "--plan-step nope is not a step of PLAN-1", append(base, "--plan", "PLAN-1", "--plan-step", "nope")...)
 	f.failure(t, f.root, nil, "--plan-step requires --plan", append(base, "--plan-step", "impl")...)

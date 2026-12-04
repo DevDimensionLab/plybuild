@@ -97,33 +97,38 @@ func goalDocumentInstruction(task, spec string, revision int, goal json.RawMessa
 	return "\n\nRead each Goal document with ply:" + strings.Join(reads, ""), nil
 }
 
-// goalExecutor is the registered Goal executor; model and effort are native
-// values the provider's CLI receives at start.
-type goalExecutor struct {
-	Provider string
-	Model    *string
-	Effort   *string
+func goalExecutorOf(goal json.RawMessage) (taskwork.TaskExecutorAssignment, error) {
+	var g struct {
+		Executor taskwork.TaskExecutorAssignment `json:"executor"`
+	}
+	err := json.Unmarshal(goal, &g)
+	return g.Executor, err
 }
 
-func goalExecutorOf(goal json.RawMessage) (goalExecutor, error) {
-	var g struct {
-		Executor struct {
-			Provider *string `json:"provider"`
-			Model    *string `json:"model"`
-			Effort   *string `json:"effort"`
-		} `json:"executor"`
+func missingGoalExecutor(missing []string) error {
+	return fmt.Errorf("%s: Goal is missing %s. Register it again with a new Task ID, a new Spec ID and --provider, --model and --effort",
+		taskwork.GoalExecutorRequired, strings.Join(missing, ", "))
+}
+
+// A historical Goal can resume through its bound receipt once the agent start
+// was attempted. ResumeAgent checks the receipt key and input before any effect.
+func resumeGoalProvider(receipt string, missing []string) (string, error) {
+	r, err := agentstart.ReadReceipt(receipt)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", missingGoalExecutor(missing)
 	}
-	if err := json.Unmarshal(goal, &g); err != nil {
-		return goalExecutor{}, err
+	if err != nil {
+		return "", err
 	}
-	provider := agentstart.ProviderCodex
-	if g.Executor.Provider != nil {
-		provider = *g.Executor.Provider
+	switch r.Reached {
+	case agentstart.ReachedAgentStarted, agentstart.ReachedSessionBound, agentstart.ReachedPromptSubmitted:
+		return r.Provider, nil
+	case agentstart.ReachedTabCreated:
+		if r.Pending == agentstart.StageAgentStart {
+			return r.Provider, nil
+		}
 	}
-	if provider != agentstart.ProviderClaude && provider != agentstart.ProviderCodex {
-		return goalExecutor{}, fmt.Errorf("goal-start supports Claude and Codex Goals only")
-	}
-	return goalExecutor{Provider: provider, Model: g.Executor.Model, Effort: g.Executor.Effort}, nil
+	return "", missingGoalExecutor(missing)
 }
 
 // goalAgentActor is the actor the started agent's Ply commands record.
@@ -193,19 +198,12 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies) *cobra.Command {
 	var spec, herdrWorkspace, actor string
 	var revision int
 	var apply, resume bool
-	c := &cobra.Command{Use: "goal-start TASK_ID", Short: "Start an explicitly assigned Goal in its bound Task worktree", Long: "Preview a registered Goal and existing Task worktree. The worktree must be clean on its bound ref, at the bound commit or a descendant of it. --apply starts one visible Claude or Codex agent, chosen by the Goal executor provider (Codex when absent). The executor model and effort, when set, are passed to the agent CLI (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent tab gets PLY_ACTOR=<provider>:<task>, so the Ply commands the agent runs record it as actor. The prompt names the ply workspace task spec show --document command that reads each Goal document; everything else is inherited runtime policy. A durable reservation per Goal revision prevents duplicate launches after failure or unknown effects; inspect its receipt and pane. A later revision of the same Task starts its own agent; a Task whose receipt names no revision, written by an earlier Ply, keeps that one receipt and starts no further revision: the next revision needs a new Task. --apply answers two startup dialogs when the pane shows exactly that dialog: Yes in Claude's folder trust for the Task worktree (receipt folder_trust_accepted) and Skip in Codex's update prompt (receipt codex_update_skipped). When the start stopped before its prompt on any other screen, settle the pane yourself and rerun with --apply --resume: it sends the same Goal prompt at most once to the same agent and never resends an unknown prompt.\n\nKoordinatorretur velges i Goal.constraints. Goal-start oppretter ingen koordinator og krever ingen retur.", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "goal-start TASK_ID", Short: "Start an explicitly assigned Goal in its bound Task worktree", Long: "Preview a registered Goal and existing Task worktree. The worktree must be clean on its bound ref, at the bound commit or a descendant of it. A Goal missing a provider, model or effort is stopped before a new start. --apply starts one visible Claude or Codex agent, chosen by the Goal executor provider. The executor model and effort are passed to the agent CLI (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent tab gets PLY_ACTOR=<provider>:<task>, so the Ply commands the agent runs record it as actor. The prompt names the ply workspace task spec show --document command that reads each Goal document; everything else is inherited runtime policy. A durable reservation per Goal revision prevents duplicate launches after failure or unknown effects; inspect its receipt and pane. A later revision of the same Task starts its own agent; a Task whose receipt names no revision, written by an earlier Ply, keeps that one receipt and starts no further revision: the next revision needs a new Task. --apply answers two startup dialogs when the pane shows exactly that dialog: Yes in Claude's folder trust for the Task worktree (receipt folder_trust_accepted) and Skip in Codex's update prompt (receipt codex_update_skipped). When the start stopped before its prompt on any other screen, settle the pane yourself and rerun with --apply --resume: it sends the same Goal prompt at most once to the same agent and never resends an unknown prompt.\n\nKoordinatorretur velges i Goal.constraints. Goal-start oppretter ingen koordinator og krever ingen retur.", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		if resume && !apply {
 			return fmt.Errorf("--resume requires --apply")
 		}
 		id, e := taskwork.ParseTaskID(args[0])
 		if e != nil {
-			return e
-		}
-		task, e := taskwork.ShowTask(d, id)
-		if e != nil {
-			return e
-		}
-		if e = validateGoalTask(d, task); e != nil {
 			return e
 		}
 		content, e := taskwork.ShowTaskSpec(d, taskwork.TaskContentQuery{TaskID: id, SpecID: spec, Revision: revision})
@@ -230,7 +228,40 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies) *cobra.Command {
 		if e != nil {
 			return e
 		}
-		provider := executor.Provider
+		missing := executor.MissingFields()
+		if len(missing) > 0 && !resume {
+			return missingGoalExecutor(missing)
+		}
+		task, e := taskwork.ShowTask(d, id)
+		if e != nil {
+			return e
+		}
+		var receipt, key string
+		if apply {
+			work, err := taskwork.LocateTask(d, task.Workspace, id)
+			if err != nil {
+				return err
+			}
+			receipt, key, e = goalStartReceipt(work, id, spec, revision)
+			if e != nil {
+				return e
+			}
+		}
+		var provider string
+		if len(missing) > 0 {
+			provider, e = resumeGoalProvider(receipt, missing)
+			if e != nil {
+				return e
+			}
+		} else {
+			provider = *executor.Provider
+		}
+		if provider != agentstart.ProviderClaude && provider != agentstart.ProviderCodex {
+			return fmt.Errorf("goal-start supports Claude and Codex Goals only")
+		}
+		if e = validateGoalTask(d, task); e != nil {
+			return e
+		}
 		// The start is held to the commit observed in the worktree: the bound
 		// commit, or a descendant of it.
 		start := *task.Task.Worktree
@@ -250,7 +281,7 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies) *cobra.Command {
 		if e != nil {
 			return e
 		}
-		plan := goalAgentPlan{Task: args[0], Worktree: wt.Locator, Ref: wt.Ref, OID: wt.OID, Workspace: herdrWorkspace, Provider: provider, Model: executor.Model, Effort: executor.Effort, Goal: read.Goal, Documents: documents, Journal: journalInstruction(args[0], link)}
+		plan := goalAgentPlan{Key: key, Task: args[0], Worktree: wt.Locator, Ref: wt.Ref, OID: wt.OID, Workspace: herdrWorkspace, Provider: provider, Model: executor.Model, Effort: executor.Effort, Goal: read.Goal, Documents: documents, Journal: journalInstruction(args[0], link)}
 		if !apply {
 			// Shared experience goes to the preview only: the prompt and the
 			// receipt never depend on the knowledge archive.
@@ -270,20 +301,12 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies) *cobra.Command {
 		if resume {
 			run = resumeGoal
 		}
-		work, e := taskwork.LocateTask(d, task.Workspace, id)
-		if e != nil {
-			return e
-		}
 		goalRefs := map[string]string{"spec_id": spec, "spec_revision": fmt.Sprint(revision), "provider": provider, "resume": fmt.Sprint(resume)}
 		if e = recordPly(d, args[0], namedActor(actor), "nothing was started", taskjournal.PlyAction{Operation: "goal_start_reserved", Refs: goalRefs}); e != nil {
 			return e
 		}
-		receipt, older, e := goalStartReceipt(work, id, spec, revision, &plan)
-		if e != nil {
-			return e
-		}
 		out, e := run(c.Context(), plan, receipt, herdr, func() error { return checkGoalGit(wt) })
-		if older {
+		if key == "" {
 			e = olderStartRefusal(e, id, spec, revision)
 		}
 		reached := taskjournal.PlyAction{Operation: "goal_start_started", Refs: map[string]string{"spec_id": spec, "spec_revision": fmt.Sprint(revision), "reached": out.Reached}}
@@ -310,18 +333,16 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies) *cobra.Command {
 	return c
 }
 
-// goalStartReceipt is the receipt of this Goal revision's start, and sets the
-// plan's key to match. A Task that still has the one receipt kept per Task
-// keeps it for every start, and older reports that.
-func goalStartReceipt(work workspace.ProjectWork, task taskwork.TaskID, spec string, revision int, plan *goalAgentPlan) (receipt string, older bool, err error) {
+// goalStartReceipt returns the receipt path and key for the Goal revision.
+// An older receipt is kept per Task and uses the Task ID as its key.
+func goalStartReceipt(work workspace.ProjectWork, task taskwork.TaskID, spec string, revision int) (path, key string, err error) {
 	single := taskwork.TaskGoalStartReceiptPath(work, task)
 	if _, e := os.Lstat(single); e == nil {
-		return single, true, nil
+		return single, "", nil
 	} else if !errors.Is(e, fs.ErrNotExist) {
-		return "", false, e
+		return "", "", e
 	}
-	plan.Key = taskwork.GoalStartKey(task, spec, revision)
-	return taskwork.GoalStartReceiptPath(work, task, spec, revision), false, nil
+	return taskwork.GoalStartReceiptPath(work, task, spec, revision), taskwork.GoalStartKey(task, spec, revision), nil
 }
 
 // olderStartRefusal explains an input mismatch against the one receipt of a

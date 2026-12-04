@@ -13,6 +13,42 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 )
 
+func TestGoalRegisterRequiresEveryExecutorFlag(t *testing.T) {
+	d, _, worktree, _, _ := goalStartFixture(t)
+	root := filepath.Dir(worktree)
+	base := []string{"task", "goal", "register", "required", "--spec", "required-v1", "--title", "T", "--objective", "O",
+		"--criterion", "C", "--project", "example", "--repo", "code", "--epic", "work"}
+	executor := []string{"--provider", "codex", "--model", "gpt-6-astra", "--effort", "high"}
+	for i := 0; i < len(executor); i += 2 {
+		for _, missing := range []string{"omitted", "empty", "blank"} {
+			for _, apply := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/apply=%t", executor[i], missing, apply), func(t *testing.T) {
+					args := append(append([]string{}, base...), executor[:i]...)
+					if missing != "omitted" {
+						value := ""
+						if missing == "blank" {
+							value = " "
+						}
+						args = append(args, executor[i], value)
+					}
+					args = append(args, executor[i+2:]...)
+					if apply {
+						args = append(args, "--apply")
+					}
+					before := mr05Snapshot(t, root)
+					out, err := runWorkspaceView(t, d, args...)
+					if err == nil || !strings.Contains(err.Error(), "goal_executor_required:") || !strings.Contains(err.Error(), executor[i]) {
+						t.Fatalf("register result = %q, %v; want goal_executor_required for %s", out, err, executor[i])
+					}
+					if !reflect.DeepEqual(before, mr05Snapshot(t, root)) {
+						t.Fatal("refused registration changed the workspace")
+					}
+				})
+			}
+		}
+	}
+}
+
 // Uses only the supplied make-built CLI and ordinary public registration
 // commands. No provider, process inventory, Herdr or sandbox is exercised.
 func TestFirstGoalCandidateCLIRegistrationAndReadOnlyReadiness(t *testing.T) {
@@ -47,7 +83,7 @@ func firstGoalCLIJourney(t *testing.T, existing bool) {
 	mustPlanWrite(t, doc, body, 0600)
 	extra := filepath.Join(f.root, "design.txt")
 	mustPlanWrite(t, extra, "Extra supplied design\n", 0600)
-	args := []string{"workspace", "task", "goal", "register", "supplied", "--spec", "supplied-v1", "--document", doc, "--extra-document", "extra=" + extra, "--title", "Supplied product Goal", "--objective", "Observe supplied behavior", "--criterion", "The requested behavior is observable", "--project", "example", "--repo", "code", "--epic", "work", "--format", "json"}
+	args := []string{"workspace", "task", "goal", "register", "supplied", "--spec", "supplied-v1", "--document", doc, "--extra-document", "extra=" + extra, "--title", "Supplied product Goal", "--objective", "Observe supplied behavior", "--criterion", "The requested behavior is observable", "--project", "example", "--repo", "code", "--epic", "work", "--provider", "codex", "--model", "gpt-6-astra", "--effort", "high", "--format", "json"}
 	decode := func(raw string) taskwork.FirstGoalResult {
 		t.Helper()
 		var out taskwork.FirstGoalResult
@@ -129,8 +165,9 @@ func firstGoalCLIJourney(t *testing.T, existing bool) {
 	if len(out.Queue.Pending) != 1 || out.Queue.Pending[0].Goal == nil || *out.Queue.Pending[0].Goal != out.Goal {
 		t.Fatal("published Goal was not queued exactly")
 	}
-	if out.Contract.Executor.Provider != nil || out.Contract.Executor.Model != nil || out.Contract.Executor.Effort != nil {
-		t.Fatal("registration invented executor settings")
+	if executor := out.Contract.Executor; len(executor.MissingFields()) != 0 ||
+		*executor.Provider != "codex" || *executor.Model != "gpt-6-astra" || *executor.Effort != "high" {
+		t.Fatalf("registered executor = %+v", executor)
 	}
 	if got, e := os.ReadFile(doc); e != nil || string(got) != body {
 		t.Fatal("source document changed")
@@ -172,7 +209,7 @@ func TestDocumentFreeGoalRegistersAndStartsWithWholeAssignment(t *testing.T) {
 	f.success(t, f.root, "workspace", "init")
 	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo)
 	f.success(t, f.root, "workspace", "epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", repo, "--ref", "refs/heads/epic", "--expected-oid", oid)
-	args := []string{"workspace", "task", "goal", "register", "plain", "--spec", "plain-v1", "--title", "Plain title", "--objective", "Plain objective", "--criterion", "Plain criterion", "--constraint", "Plain human limit", "--project", "example", "--repo", "code", "--epic", "work", "--provider", "claude", "--format", "json"}
+	args := []string{"workspace", "task", "goal", "register", "plain", "--spec", "plain-v1", "--title", "Plain title", "--objective", "Plain objective", "--criterion", "Plain criterion", "--constraint", "Plain human limit", "--project", "example", "--repo", "code", "--epic", "work", "--provider", "claude", "--model", "opus", "--effort", "high", "--format", "json"}
 
 	before := mr05Snapshot(t, f.root)
 	blank := append(append([]string{}, args...), "--document", "")
@@ -277,7 +314,7 @@ func TestFirstGoalAfterNativeWorktreeCandidateCLI(t *testing.T) {
 	}
 	bound := binding()
 
-	args := []string{"workspace", "task", "goal", "register", "bound", "--spec", "bound-v1", "--title", "Bound title", "--objective", "Bound objective", "--criterion", "Bound criterion", "--project", "example", "--repo", "code", "--epic", "work", "--provider", "claude", "--format", "json"}
+	args := []string{"workspace", "task", "goal", "register", "bound", "--spec", "bound-v1", "--title", "Bound title", "--objective", "Bound objective", "--criterion", "Bound criterion", "--project", "example", "--repo", "code", "--epic", "work", "--provider", "claude", "--model", "opus", "--effort", "high", "--format", "json"}
 	before := mr05Snapshot(t, f.root)
 	var preview, applied taskwork.FirstGoalResult
 	if e := json.Unmarshal([]byte(f.success(t, f.root, args...)), &preview); e != nil {

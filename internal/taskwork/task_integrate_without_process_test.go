@@ -83,7 +83,7 @@ func TestIntegrateSeesParentAlreadyMovedToResultByGit(t *testing.T) {
 func TestGoalRegistersWithoutDeliveryPolicyAndJoinsQueue(t *testing.T) {
 	t.Parallel()
 	f := newWorkItemJourneyFixture(t)
-	in := FirstGoalInput{TaskID: "fresh", SpecID: "fresh-v1", Title: "Plain Goal", Objective: "Register without a delivery policy", Criteria: []string{"The Goal is in the queue."}, Target: queueTargetFixture()}
+	in := FirstGoalInput{TaskID: "fresh", SpecID: "fresh-v1", Title: "Plain Goal", Objective: "Register without a delivery policy", Criteria: []string{"The Goal is in the queue."}, Executor: TaskExecutorAssignment{Provider: new("codex"), Model: new("gpt-6-astra"), Effort: new("high")}, Target: queueTargetFixture()}
 	preview, err := RegisterFirstGoal(f.dependencies, in, false, "")
 	if err != nil {
 		t.Fatal(err)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
+	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 	"github.com/devdimensionlab/plybuild/internal/taskjournal"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -93,36 +94,99 @@ const goalPromptAttestingDeliveryProcess = "You own this explicit Ply Task. Read
 
 const wantGoalPrompt = "You own this explicit Ply Task. Read repository instructions and the preserved Goal below, including its required_inputs. Work only within its scope in this Task worktree. The Goal decides return, notification, delivery and delegation; this start grants no authority beyond it and does not attest runtime permissions. Goal:\n"
 
-func TestGoalStartSelectsExecutorFromRegisteredGoal(t *testing.T) {
-	str := func(s string) *string { return &s }
-	for name, c := range map[string]struct {
-		goal string
-		want goalExecutor
-		fail bool
+func TestGoalStartRejectsRegisteredGoalsWithoutCompleteExecutor(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		executor map[string]any
+		missing  []string
 	}{
-		"no executor":            {`{}`, goalExecutor{Provider: "codex"}, false},
-		"null executor":          {`{"executor":null}`, goalExecutor{Provider: "codex"}, false},
-		"null fields":            {`{"executor":{"provider":null,"model":null,"effort":null}}`, goalExecutor{Provider: "codex"}, false},
-		"codex":                  {`{"executor":{"provider":"codex"}}`, goalExecutor{Provider: "codex"}, false},
-		"claude":                 {`{"executor":{"provider":"claude","model":null,"effort":null}}`, goalExecutor{Provider: "claude"}, false},
-		"claude model effort":    {`{"executor":{"provider":"claude","model":"opus","effort":"max"}}`, goalExecutor{Provider: "claude", Model: str("opus"), Effort: str("max")}, false},
-		"codex model effort":     {`{"executor":{"provider":"codex","model":"gpt-6-astra","effort":"high"}}`, goalExecutor{Provider: "codex", Model: str("gpt-6-astra"), Effort: str("high")}, false},
-		"model without provider": {`{"executor":{"model":"x"}}`, goalExecutor{Provider: "codex", Model: str("x")}, false},
-		"unknown provider":       {`{"executor":{"provider":"gemini"}}`, goalExecutor{}, true},
-		"not json":               {`{`, goalExecutor{}, true},
+		{"no executor", map[string]any{"provider": nil, "model": nil, "effort": nil}, []string{"provider", "model", "effort"}},
+		{"provider only", map[string]any{"provider": "claude", "model": nil, "effort": nil}, []string{"model", "effort"}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			got, err := goalExecutorOf(json.RawMessage(c.goal))
-			if c.fail {
-				if err == nil {
-					t.Fatalf("admitted %s", c.goal)
+		t.Run(tc.name, func(t *testing.T) {
+			d, _, worktree, _, _ := goalStartFixture(t)
+			recordSecondGoalRevision(t, d, worktree, tc.executor)
+			log := fakeHerdrOnPath(t)
+			root := filepath.Dir(worktree)
+			before := mr05Snapshot(t, root)
+			for _, mode := range [][]string{nil, {"--apply"}, {"--apply", "--resume"}} {
+				c := newWorkflowGoalStartCommand(d)
+				c.SetOut(&bytes.Buffer{})
+				c.SetErr(&bytes.Buffer{})
+				c.SilenceErrors, c.SilenceUsage = true, true
+				c.SetArgs(append([]string{"moved", "--spec", "moved-v1", "--revision", "2", "--herdr-workspace", "w1", "--actor", "planner"}, mode...))
+				err := c.Execute()
+				if err == nil || !strings.Contains(err.Error(), "goal_executor_required:") {
+					t.Fatalf("goal-start %v: %v; want goal_executor_required", mode, err)
 				}
-				return
-			}
-			if err != nil || !reflect.DeepEqual(got, c.want) {
-				t.Fatalf("%+v %v", got, err)
+				for _, want := range []string{"Goal is missing " + strings.Join(tc.missing, ", ") + ".", "new Task ID", "new Spec ID", "--provider", "--model", "--effort"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("goal-start %v: %v; missing %q", mode, err, want)
+					}
+				}
+				if !reflect.DeepEqual(before, mr05Snapshot(t, root)) {
+					t.Fatal("refused start changed the workspace")
+				}
+				if _, err := os.Stat(log); !os.IsNotExist(err) {
+					t.Fatalf("refused start reached Herdr: %v", err)
+				}
 			}
 		})
+	}
+}
+
+func TestGoalStartResumePreservesAlreadyStartedHistoricalGoal(t *testing.T) {
+	d, _, worktree, _, bound := goalStartFixture(t)
+	recordSecondGoalRevision(t, d, worktree, map[string]any{"provider": nil, "model": nil, "effort": nil})
+	log := fakeHerdrOnPath(t)
+	herdr, err := agentstart.ResolveHerdr()
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := taskwork.ShowTaskSpec(d, taskwork.TaskContentQuery{TaskID: "moved", SpecID: "moved-v1", Revision: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := canonicaljson.Marshal(content.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read struct {
+		Goal json.RawMessage `json:"goal"`
+	}
+	if err = json.Unmarshal(raw, &read); err != nil {
+		t.Fatal(err)
+	}
+	task, err := taskwork.ShowTask(d, "moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := taskwork.LocateTask(d, task.Workspace, "moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := goalAgentPlan{Task: "moved", Worktree: worktree, Ref: "refs/heads/moved", OID: bound,
+		Workspace: "w1", Provider: agentstart.ProviderCodex, Goal: read.Goal, Key: taskwork.GoalStartKey("moved", "moved-v1", 2)}
+	plan.Documents, err = goalDocumentInstruction("moved", "moved-v1", 2, read.Goal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := taskwork.GoalStartReceiptPath(work, "moved", "moved-v1", 2)
+	started, err := startGoal(context.Background(), plan, path, herdr, nil)
+	if err != nil || started.Reached != agentstart.ReachedPromptSubmitted {
+		t.Fatalf("historical start: %+v %v", started, err)
+	}
+	before, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := applyGoalStartIn(t, d, "2", "w1", "--resume")
+	if err != nil || resumed != started {
+		t.Fatalf("historical resume: %+v %v; want %+v", resumed, err, started)
+	}
+	after, err := os.ReadFile(log)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("historical resume changed Herdr calls: %s, %v", after, err)
 	}
 }
 
@@ -460,7 +524,7 @@ func goalStartFixture(t *testing.T) (d taskwork.Dependencies, git func(dir strin
 	bound = git(repo, "rev-parse", "HEAD")
 	run("project", "add", "example", "--name", "Example", "--wrapper", root, "--repo", "code="+repo)
 	run("epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", repo, "--ref", "refs/heads/epic", "--expected-oid", bound)
-	register := []string{"task", "goal", "register", "moved", "--spec", "moved-v1", "--title", "T", "--objective", "O", "--criterion", "C", "--project", "example", "--repo", "code", "--epic", "work", "--format", "json"}
+	register := []string{"task", "goal", "register", "moved", "--spec", "moved-v1", "--title", "T", "--objective", "O", "--criterion", "C", "--project", "example", "--repo", "code", "--epic", "work", "--provider", "codex", "--model", "gpt-6-astra", "--effort", "high", "--format", "json"}
 	var preview struct{ Confirmation string }
 	if err := json.Unmarshal([]byte(run(register...)), &preview); err != nil {
 		t.Fatal(err)
@@ -668,14 +732,14 @@ func applyGoalStart(t *testing.T, d taskwork.Dependencies, revision string) (age
 	return applyGoalStartIn(t, d, revision, "w1")
 }
 
-func applyGoalStartIn(t *testing.T, d taskwork.Dependencies, revision, herdrWorkspace string) (agentstart.Receipt, error) {
+func applyGoalStartIn(t *testing.T, d taskwork.Dependencies, revision, herdrWorkspace string, extra ...string) (agentstart.Receipt, error) {
 	t.Helper()
 	c := newWorkflowGoalStartCommand(d)
 	var out bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&bytes.Buffer{})
 	c.SilenceErrors, c.SilenceUsage = true, true
-	c.SetArgs([]string{"moved", "--spec", "moved-v1", "--revision", revision, "--herdr-workspace", herdrWorkspace, "--apply", "--actor", "planner"})
+	c.SetArgs(append([]string{"moved", "--spec", "moved-v1", "--revision", revision, "--herdr-workspace", herdrWorkspace, "--apply", "--actor", "planner"}, extra...))
 	err := c.Execute()
 	var r agentstart.Receipt
 	if out.Len() > 0 {
@@ -698,7 +762,13 @@ func fakeHerdrOnPath(t *testing.T) string {
 
 // registerSecondGoalRevision records revision 2 of moved-v1 with a changed
 // objective and the given executor provider.
-func registerSecondGoalRevision(t *testing.T, d taskwork.Dependencies, worktree string, provider any) {
+func registerSecondGoalRevision(t *testing.T, d taskwork.Dependencies, worktree string, provider string) {
+	t.Helper()
+	model := map[string]string{"claude": "opus", "codex": "gpt-6-astra"}[provider]
+	recordSecondGoalRevision(t, d, worktree, map[string]any{"provider": provider, "model": model, "effort": "high"})
+}
+
+func recordSecondGoalRevision(t *testing.T, d taskwork.Dependencies, worktree string, executor map[string]any) {
 	t.Helper()
 	out, err := runWorkspaceView(t, d, "task", "spec", "show", "moved", "--spec", "moved-v1", "--revision", "1", "--format", "json")
 	if err != nil {
@@ -721,7 +791,7 @@ func registerSecondGoalRevision(t *testing.T, d taskwork.Dependencies, worktree 
 	}
 	draft["kind"], draft["registry_upgrade"], draft["expected_previous"] = "WorkspaceTaskSpecDraft@2", nil, shown.Goal.Goal.Spec
 	draft["publication_key"], draft["objective"], draft["change_reason"] = "fixture/moved-goal-2", "O after the answers", "Answer the questions"
-	draft["executor"] = map[string]any{"provider": provider, "model": nil, "effort": nil}
+	draft["executor"] = executor
 	raw, err := json.Marshal(draft)
 	if err != nil {
 		t.Fatal(err)
@@ -770,7 +840,7 @@ func TestGoalStartStartsTheNextGoalRevisionInTheSameTask(t *testing.T) {
 		t.Fatalf("revision 1 not started: %+v %v", first, err)
 	}
 	git(worktree, "commit", "-q", "--allow-empty", "-m", "work")
-	registerSecondGoalRevision(t, d, worktree, nil)
+	registerSecondGoalRevision(t, d, worktree, "claude")
 	second, err := applyGoalStart(t, d, "2")
 	if err != nil || second.Reached != agentstart.ReachedPromptSubmitted || second.Key == first.Key || second.InputSHA256 == first.InputSHA256 {
 		t.Fatalf("revision 2 not started beside revision 1: %+v %v", second, err)
@@ -784,6 +854,11 @@ func TestGoalStartStartsTheNextGoalRevisionInTheSameTask(t *testing.T) {
 	}
 	if strings.Count(string(calls), "agent prompt") != 2 || !strings.Contains(string(calls), "O after the answers") || len(agents) != 2 || agents[0] == agents[1] {
 		t.Fatalf("expected one prompt per revision to agents of their own: %s", calls)
+	}
+	for _, want := range []string{"--kind claude", "--model opus --effort high", "--kind codex", `--model gpt-6-astra --no-daemon -c model_reasoning_effort="high"`} {
+		if !strings.Contains(string(calls), want) {
+			t.Errorf("agent start calls lack %q: %s", want, calls)
+		}
 	}
 	for revision, want := range map[string]agentstart.Receipt{"1": first, "2": second} {
 		if again, err := applyGoalStart(t, d, revision); err != nil || again != want {
@@ -827,7 +902,7 @@ func TestGoalStartKeepsTheSingleReceiptOfAnOlderStart(t *testing.T) {
 		t.Fatalf("repeated older start: %+v %v", again, err)
 	}
 	git(worktree, "commit", "-q", "--allow-empty", "-m", "work")
-	registerSecondGoalRevision(t, d, worktree, nil)
+	registerSecondGoalRevision(t, d, worktree, "claude")
 	_, err = applyGoalStart(t, d, "2")
 	var mismatch *agentstart.Error
 	if !errors.As(err, &mismatch) || mismatch.Code != agentstart.CodeInputMismatch {

@@ -46,7 +46,7 @@ run_ok init "$workspace" workspace init
 run_ok project "$workspace" workspace project add ply --name Ply --wrapper "$workspace" --repo "ply=$repository"
 run_ok epic "$workspace" workspace epic adopt epic --title Epic --project ply --repo ply --worktree "$epic" --ref refs/heads/epic --expected-oid "$base_oid"
 
-goal=(workspace task goal register task --spec goal-v1 --title 'Goal' --objective 'Deliver the Goal' --criterion 'The Epic has the result' --project ply --repo ply --epic epic --format json)
+goal=(workspace task goal register task --spec goal-v1 --title 'Goal' --objective 'Deliver the Goal' --criterion 'The Epic has the result' --project ply --repo ply --epic epic --provider codex --model gpt-6-astra --effort high --format json)
 run_ok goal-preview "$workspace" "${goal[@]}"
 run_ok goal-apply "$workspace" "${goal[@]}" --apply --confirmation "$(field "$temp_root/goal-preview.stdout" confirmation)"
 run_ok worktree "$workspace" workspace task worktree create task --branch task --path "$task" --expected-parent-oid "$base_oid"
