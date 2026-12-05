@@ -70,8 +70,9 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	})
 
 	var project, format, title, value, filter, file, author, repoFilter, topicFilter string
+	var agent, agentFilter string
 	var repos, topics []string
-	var clearTags bool
+	var clearTags, clearAgent bool
 	var noteNumber int
 	addFlags := func(command *cobra.Command) *cobra.Command {
 		command.Flags().StringVar(&project, "project", "", "project ID")
@@ -147,7 +148,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if cmd.Flags().Changed("status") && !validBacklogStatus(filter) {
 				return backlogInvalidArguments("--status must be open, ready or done")
 			}
-			return nil
+			return backlog.ValidateAgent(agentFilter)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := open()
@@ -158,7 +159,11 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err != nil {
 				return err
 			}
-			result.Items = filterBacklogItems(result.Items, backlog.Status(filter), repoFilter, topicFilter)
+			var matchAgent *string
+			if cmd.Flags().Changed("agent") {
+				matchAgent = &agentFilter
+			}
+			result.Items = filterBacklogItems(result.Items, backlog.Status(filter), repoFilter, topicFilter, matchAgent)
 			if format == "json" {
 				return writeBacklogJSON(cmd.OutOrStdout(), struct {
 					Project string `json:"project"`
@@ -171,6 +176,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	listCommand.Flags().StringVar(&filter, "status", "", "only items with this status (open, ready or done)")
 	listCommand.Flags().StringVar(&repoFilter, "repo", "", "only items tagged with this repo ID")
 	listCommand.Flags().StringVar(&topicFilter, "topic", "", "only items tagged with this topic, ignoring case")
+	listCommand.Flags().StringVar(&agentFilter, "agent", "", "only items with this exact agent name")
 	showCommand := addFlags(&cobra.Command{
 		Use:   "show <item-id>",
 		Short: "Show one backlog item",
@@ -252,7 +258,12 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	addCommand := addFlags(&cobra.Command{
 		Use:   "add",
 		Short: "Add a backlog item with text from stdin or a copy of --file",
-		Args:  validate(0),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := validate(0)(cmd, args); err != nil {
+				return err
+			}
+			return backlog.ValidateAgent(agent)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("file") && file == "" {
 				return backlogInvalidArguments("--file must not be empty")
@@ -266,7 +277,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 				if err != nil {
 					return backlogInvalidArguments("could not resolve --file")
 				}
-				item, err := store.AddFile(title, source)
+				item, err := store.AddFileWithAgent(title, source, agent)
 				if err != nil {
 					return err
 				}
@@ -276,7 +287,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err != nil {
 				return err
 			}
-			item, err := store.Add(title, text)
+			item, err := store.AddWithAgent(title, text, agent)
 			if err != nil {
 				return err
 			}
@@ -285,6 +296,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	})
 	addCommand.Flags().StringVar(&title, "title", "", "one-line item title")
 	addCommand.Flags().StringVar(&file, "file", "", "store a copy of this file instead of reading stdin")
+	addCommand.Flags().StringVar(&agent, "agent", "", "responsible agent name")
 	noteCommand := addFlags(&cobra.Command{
 		Use:   "note <item-id>",
 		Short: "Append a note from stdin to a backlog item",
@@ -350,6 +362,38 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	tagsCommand.Flags().StringArrayVar(&topics, "topic", nil, "topic (repeatable)")
 	tagsCommand.Flags().BoolVar(&clearTags, "clear", false, "remove all repo IDs and topics")
 	tagsCommand.Flags().IntVar(&noteNumber, "note", 0, "tag the note with this number as shown (1 is the first) instead of the item")
+	agentCommand := addFlags(&cobra.Command{
+		Use:   "agent <item-id> <name|--clear>",
+		Short: "Set or clear the responsible agent of a backlog item",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if clearAgent {
+				return validate(1)(cmd, args)
+			}
+			if err := validate(2)(cmd, args); err != nil {
+				return err
+			}
+			if args[1] == "" {
+				return backlogInvalidArguments("agent name must not be empty")
+			}
+			return backlog.ValidateAgent(args[1])
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store, err := open()
+			if err != nil {
+				return err
+			}
+			name := ""
+			if !clearAgent {
+				name = args[1]
+			}
+			item, err := store.SetAgent(args[0], name)
+			if err != nil {
+				return err
+			}
+			return renderItem(cmd, store, item)
+		},
+	})
+	agentCommand.Flags().BoolVar(&clearAgent, "clear", false, "remove the responsible agent")
 	statusCommand := addFlags(&cobra.Command{
 		Use:     "status <item-id>",
 		Short:   "Set the status of a backlog item to open, ready or done",
@@ -457,7 +501,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			return writeBacklogGroupText(cmd.OutOrStdout(), archive, read)
 		},
 	})
-	backlogCommand.AddCommand(listCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, tagsCommand, archiveCommand, groupsCommand, groupCommand)
+	backlogCommand.AddCommand(listCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, tagsCommand, agentCommand, archiveCommand, groupsCommand, groupCommand)
 	return backlogCommand
 }
 
@@ -498,12 +542,12 @@ func validBacklogStatus(value string) bool {
 	return false
 }
 
-// filterBacklogItems keeps items matching every non-empty filter: the status,
-// the exact repo ID and the topic ignoring case.
-func filterBacklogItems(items []backlog.Summary, status backlog.Status, repo, topic string) []backlog.Summary {
+// filterBacklogItems matches status, exact repo and agent, and case-insensitive topic.
+func filterBacklogItems(items []backlog.Summary, status backlog.Status, repo, topic string, agent *string) []backlog.Summary {
 	filtered := []backlog.Summary{}
 	for _, item := range items {
 		if (status == "" || item.Status == status) && (repo == "" || slices.Contains(item.Repos, repo)) &&
+			(agent == nil || item.Agent == *agent) &&
 			(topic == "" || slices.ContainsFunc(item.Topics, func(t string) bool { return strings.EqualFold(t, topic) })) {
 			filtered = append(filtered, item)
 		}
@@ -538,7 +582,11 @@ func writeBacklogListText(out io.Writer, project, filter string, result backlog.
 		}
 	}
 	for _, item := range result.Items {
-		fmt.Fprintf(&b, "%s  %s  %d notes  %s  %s%s\n", item.ID, item.UpdatedAt, item.NoteCount, item.Status, item.Title, backlogTagsText("  repos: ", "  topics: ", "", item.Repos, item.Topics))
+		fmt.Fprintf(&b, "%s  %s  %d notes  %s  %s%s", item.ID, item.UpdatedAt, item.NoteCount, item.Status, item.Title, backlogTagsText("  repos: ", "  topics: ", "", item.Repos, item.Topics))
+		if item.Agent != "" {
+			fmt.Fprintf(&b, "  agent: %s", item.Agent)
+		}
+		b.WriteByte('\n')
 	}
 	for _, invalid := range result.Invalid {
 		fmt.Fprintf(&b, "invalid: %s: %s\n", invalid.File, invalid.Error)
@@ -598,6 +646,9 @@ func writeBacklogAttachmentsText(out io.Writer, store backlog.Store, id string, 
 func writeBacklogItemText(out io.Writer, store backlog.Store, item backlog.Item, attachments []backlog.Attachment) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s  %s\nCreated: %s\nStatus: %s\n%s", item.ID, item.Title, item.CreatedAt, item.Status, backlogTagsText("Repos: ", "Topics: ", "\n", item.Repos, item.Topics))
+	if item.Agent != "" {
+		fmt.Fprintf(&b, "agent: %s\n", item.Agent)
+	}
 	if item.File != nil {
 		path, state, err := store.FileState(item)
 		if err != nil {

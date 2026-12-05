@@ -641,3 +641,98 @@ func TestBacklogRejectsDataPathOutsideWrapperBeforeAccess(t *testing.T) {
 		})
 	}
 }
+
+func TestBacklogAgentSetClearAndValidation(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	added := f.success(t, "details", "add", "--project", "ply", "--title", "Owner", "--format", "json")
+	id := decodeBacklogItem(t, added).ID
+	const agentJSON = `"agent": "ply-planner"`
+	if strings.Contains(added, `"agent"`) {
+		t.Fatalf("new item with no agent = %s", added)
+	}
+
+	set := f.success(t, "", "agent", id, "ply-planner", "--project", "ply", "--format", "json")
+	if !strings.Contains(set, agentJSON) {
+		t.Fatalf("agent set = %s", set)
+	}
+	for _, args := range [][]string{{}, {"ply-planner", "--clear"}, {""}, {"  "}, {"a\nb"}, {strings.Repeat("ø", 101)}} {
+		_, err := f.run("", append([]string{"agent", id, "--project", "ply"}, args...)...)
+		var failure *backlog.Error
+		if !errors.As(err, &failure) || failure.Class != backlog.ClassInvalidArguments {
+			t.Errorf("agent %q error = %v", args, err)
+		}
+	}
+	if shown := f.success(t, "", "show", id, "--project", "ply", "--format", "json"); shown != set {
+		t.Fatalf("show after rejected changes = %s, want %s", shown, set)
+	}
+	for _, args := range [][]string{{"show", id}, {"list"}} {
+		if out := f.success(t, "", append(args, "--project", "ply")...); !strings.Contains(out, "agent: ply-planner") {
+			t.Errorf("%v = %s", args, out)
+		}
+	}
+	if out := f.success(t, "", "tags", id, "--clear", "--project", "ply", "--format", "json"); out != set {
+		t.Fatalf("tags --clear = %s, want %s", out, set)
+	}
+	if out := f.success(t, "", "agent", id, "--clear", "--project", "ply", "--format", "json"); out != added {
+		t.Fatalf("agent --clear = %s, want %s", out, added)
+	}
+	if listed := f.success(t, "", "list", "--project", "ply", "--format", "json"); strings.Contains(listed, `"agent"`) {
+		t.Fatalf("list after clear = %s", listed)
+	}
+}
+
+func TestBacklogAddAgentAndListExactAgentWithOtherFilters(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	backlogDir := filepath.Join(f.roots["ply"], "data", "backlog")
+	source := filepath.Join(t.TempDir(), "spec.md")
+	if err := os.WriteFile(source, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	add := func(stdin, agent string, extra ...string) string {
+		t.Helper()
+		args := []string{"add", "--project", "ply", "--title", "Owner", "--format", "json", "--agent", agent}
+		out := f.success(t, stdin, append(args, extra...)...)
+		if !strings.Contains(out, `"agent": "`+agent+`"`) {
+			t.Fatalf("add --agent = %s", out)
+		}
+		return decodeBacklogItem(t, out).ID
+	}
+	first := add("details", "ply-planner")
+	file := add("", "ply-planner", "--file", source)
+	caseDifferent := add("details", "Ply-Planner")
+	for _, id := range []string{first, caseDifferent} {
+		itemPath := filepath.Join(backlogDir, id+".json")
+		data, err := os.ReadFile(itemPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tagged := strings.Replace(string(data), `"status": "open",`, `"status": "ready", "repos": ["ply"], "topics": ["Backlog"],`, 1)
+		if err := os.WriteFile(itemPath, []byte(tagged), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	listed := f.success(t, "", "list", "--project", "ply", "--format", "json",
+		"--agent", "ply-planner", "--repo", "ply", "--status", "ready", "--topic", "backlog")
+	if items := decodeBacklogList(t, listed).Items; len(items) != 1 || items[0].ID != first || !strings.Contains(listed, `"agent": "ply-planner"`) {
+		t.Fatalf("filtered list = %s", listed)
+	}
+	for _, id := range []string{first, file} {
+		if out := f.success(t, "", "show", id, "--project", "ply", "--format", "json"); !strings.Contains(out, `"agent": "ply-planner"`) {
+			t.Fatalf("show %s = %s", id, out)
+		}
+	}
+
+	before := snapshotTree(t, f.roots)
+	for _, extra := range [][]string{nil, {"--file", source}} {
+		_, err := f.run("details", append([]string{"add", "--project", "ply", "--title", "Invalid", "--agent", "a\nb"}, extra...)...)
+		var failure *backlog.Error
+		if !errors.As(err, &failure) || failure.Class != backlog.ClassInvalidArguments {
+			t.Errorf("invalid add --agent %v error = %v", extra, err)
+		}
+	}
+	if after := snapshotTree(t, f.roots); !reflect.DeepEqual(after, before) {
+		t.Fatal("invalid add wrote to the backlog")
+	}
+}

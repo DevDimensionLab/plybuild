@@ -1,6 +1,8 @@
 package backlog
 
 import (
+	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -61,4 +63,46 @@ func TestArchiveRejectsInvalidNoteTagsInGroup(t *testing.T) {
 			f.requireUnchanged(t, before)
 		})
 	}
+}
+
+func TestArchiveCarriesAgentAndDetectsDifferentAgentOnRetry(t *testing.T) {
+	f := newArchiveFixture(t)
+	item := f.done(t, "")
+	readBacklog := func() string {
+		t.Helper()
+		data, err := os.ReadFile(f.store.path(item.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	withAgent := strings.Replace(readBacklog(), `"status": "done",`, `"status": "done", "agent": "ply-planner",`, 1)
+	writeItemFile(t, f.store, item.ID, withAgent)
+	modified := ageFile(t, f.store.path(item.ID))
+	current, err := f.store.SetAgent(item.ID, "ply-planner")
+	if err != nil || current.Agent != "ply-planner" {
+		t.Fatalf("set same agent = %+v, %v", current, err)
+	}
+	requireFileUnchanged(t, f.store.path(item.ID), withAgent, modified)
+
+	cleared, err := f.store.SetTags(item.ID, nil, nil)
+	if err != nil || cleared.Agent != "ply-planner" || len(cleared.Repos) != 0 || len(cleared.Topics) != 0 {
+		t.Fatalf("clear tags = %+v, %v", cleared, err)
+	}
+	withAgent = readBacklog()
+	f.archiveOK(t, item.ID, "g", true)
+	group, err := f.archive.ReadGroup("g")
+	if err != nil || len(group.Items) != 1 {
+		t.Fatalf("group = %+v, %v", group, err)
+	}
+	encoded, err := json.Marshal(group.Items[0])
+	if err != nil || !strings.Contains(string(encoded), `"agent":"ply-planner"`) {
+		t.Fatalf("archived item = %s, %v", encoded, err)
+	}
+
+	writeItemFile(t, f.store, item.ID, strings.Replace(withAgent, "ply-planner", "ply-other", 1))
+	before := f.tree(t)
+	_, err = f.store.Archive(item.ID, f.archive, "g", false)
+	requireClass(t, err, ClassArchiveConflict)
+	f.requireUnchanged(t, before)
 }

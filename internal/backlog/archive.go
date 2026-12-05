@@ -45,6 +45,7 @@ type ArchivedItem struct {
 	Notes      []ArchivedNote `json:"notes"`
 	Repos      []string       `json:"repos,omitempty"`
 	Topics     []string       `json:"topics,omitempty"`
+	Agent      string         `json:"agent,omitempty"`
 	File       *ArchivedFile  `json:"file,omitempty"`
 	ArchivedAt string         `json:"archived_at"`
 }
@@ -283,6 +284,8 @@ func archivedProblem(item ArchivedItem) string {
 		return "invalid repos"
 	case !validTags(item.Topics, validLabel):
 		return "invalid topics"
+	case ValidateAgent(item.Agent) != nil:
+		return "invalid agent"
 	}
 	for _, note := range item.Notes {
 		switch {
@@ -440,7 +443,7 @@ func toArchived(item Item, at string) ArchivedItem {
 	for _, note := range item.Notes {
 		notes = append(notes, ArchivedNote(note))
 	}
-	archived := ArchivedItem{ID: item.ID, Title: item.Title, Text: item.Text, CreatedAt: item.CreatedAt, Notes: notes, Repos: item.Repos, Topics: item.Topics, ArchivedAt: at}
+	archived := ArchivedItem{ID: item.ID, Title: item.Title, Text: item.Text, CreatedAt: item.CreatedAt, Notes: notes, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, ArchivedAt: at}
 	if item.File != nil {
 		archived.File = &ArchivedFile{Name: item.File.Name, Size: item.File.Size}
 	}
@@ -449,7 +452,7 @@ func toArchived(item Item, at string) ArchivedItem {
 
 // sameArchived compares everything except archived_at.
 func sameArchived(a, b ArchivedItem) bool {
-	return a.ID == b.ID && a.Title == b.Title && a.Text == b.Text && a.CreatedAt == b.CreatedAt &&
+	return a.ID == b.ID && a.Title == b.Title && a.Text == b.Text && a.CreatedAt == b.CreatedAt && a.Agent == b.Agent &&
 		slices.EqualFunc(a.Notes, b.Notes, sameArchivedNote) && slices.Equal(a.Repos, b.Repos) && slices.Equal(a.Topics, b.Topics) &&
 		(a.File == nil) == (b.File == nil) && (a.File == nil || *a.File == *b.File)
 }

@@ -75,6 +75,7 @@ type Item struct {
 	File      *File    `json:"file,omitempty"`
 	Repos     []string `json:"repos,omitempty"`
 	Topics    []string `json:"topics,omitempty"`
+	Agent     string   `json:"agent,omitempty"`
 }
 
 // Summary is one item as shown by List.
@@ -87,6 +88,7 @@ type Summary struct {
 	Status    Status   `json:"status"`
 	Repos     []string `json:"repos,omitempty"`
 	Topics    []string `json:"topics,omitempty"`
+	Agent     string   `json:"agent,omitempty"`
 }
 
 // InvalidFile is a *.json file in the backlog directory that cannot be read as an item.
@@ -154,7 +156,7 @@ func (s Store) List() (ListResult, error) {
 		if len(item.Notes) > 0 {
 			updated = item.Notes[len(item.Notes)-1].At
 		}
-		result.Items = append(result.Items, Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, Repos: item.Repos, Topics: item.Topics})
+		result.Items = append(result.Items, Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent})
 	}
 	sort.Slice(result.Items, func(i, j int) bool {
 		a, b := result.Items[i], result.Items[j]
@@ -179,6 +181,11 @@ func (s Store) Read(id string) (Item, error) {
 
 // Add creates a new item with a trimmed one-line title and verbatim text.
 func (s Store) Add(title, text string) (Item, error) {
+	return s.AddWithAgent(title, text, "")
+}
+
+// AddWithAgent creates an item with an optional responsible agent.
+func (s Store) AddWithAgent(title, text, agent string) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
 	}
@@ -187,6 +194,9 @@ func (s Store) Add(title, text string) (Item, error) {
 		return Item{}, err
 	}
 	if err := checkText(text); err != nil {
+		return Item{}, err
+	}
+	if err := ValidateAgent(agent); err != nil {
 		return Item{}, err
 	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
@@ -206,7 +216,7 @@ func (s Store) Add(title, text string) (Item, error) {
 		if taken {
 			continue
 		}
-		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}}
+		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, Agent: agent}
 		return item, s.write(item)
 	}
 	return Item{}, errNoUniqueID
@@ -314,6 +324,8 @@ func (s Store) read(id string) (Item, error) {
 		return Item{}, itemInvalid("invalid repos")
 	case !validTags(item.Topics, validLabel):
 		return Item{}, itemInvalid("invalid topics")
+	case ValidateAgent(item.Agent) != nil:
+		return Item{}, itemInvalid("invalid agent")
 	}
 	for _, note := range item.Notes {
 		switch {
