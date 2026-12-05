@@ -10599,7 +10599,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "A module is a directory with a regular pom.xml in a commit, outside directories that start with a dot, vendor, node_modules, testdata, and target or build before the first src. Its parent is the nearest enclosing module.",
+        "long": "A module is a directory with a regular pom.xml in a commit, outside directories that start with a dot, vendor, node_modules, testdata, and target or build before the first src. Its parent is the nearest enclosing module, or null when no module encloses it. The repository root is module \".\" when it has a pom.xml, so a first-level module has parent \".\" under a root pom.xml and null without one.",
         "path": "ply workspace module",
         "runnable": false,
         "short": "Read the JVM modules of registered repositories",
