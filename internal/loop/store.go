@@ -16,9 +16,10 @@ import (
 )
 
 type Store struct {
-	project string
-	area    projectdata.Area
-	root    string
+	project   string
+	area      projectdata.Area
+	root      string
+	worktrees Worktrees
 }
 
 func Open(project string, area projectdata.Area) (Store, error) {

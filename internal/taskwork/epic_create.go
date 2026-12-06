@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
-	"io/fs"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -79,9 +78,13 @@ func findEpicCreate(r WorkItemRegistry, id EpicID) (*EpicCreateOperation, int) {
 	}
 	return nil, -1
 }
+
+// epicCreateReservation checks ref, and path when it is not empty: a parent
+// is reserved by ref only.
 func epicCreateReservation(r WorkItemRegistry, common, ref, path string, id EpicID) error {
 	for _, op := range r.EpicCreateOperations {
-		if op.Request.EpicID == id || op.GitCommonDir == common && (op.Request.ParentRef == ref || "refs/heads/"+op.Request.Branch == ref || workspace.PathOverlap(op.Request.Path, path) || op.ParentLocator == path) && op.State != "completed" {
+		pathTaken := path != "" && (workspace.PathOverlap(op.Request.Path, path) || op.ParentLocator == path)
+		if op.Request.EpicID == id || op.GitCommonDir == common && (op.Request.ParentRef == ref || "refs/heads/"+op.Request.Branch == ref || pathTaken) && op.State != "completed" {
 			return workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("Epic create %s reserves this identity, parent, branch or path; inspect `ply workspace epic show %s --format json` and retry its exact request", op.ID, op.Request.EpicID), nil)
 		}
 	}
@@ -139,20 +142,47 @@ func epicCreatePending(out *EpicCreateResult, op EpicCreateOperation, next strin
 
 var epicCreateWorktreeEffects = map[string]string{"no_effect": "no_effect", "branch_only": "partial", "exact_effect": "completed", "partial_or_unknown": "unknown"}
 
+// observeEpicCreate reads the parent only as ref and OID, never its checkout.
 func observeEpicCreate(d Dependencies, repo workspace.RepoRecord, op EpicCreateOperation) (string, WorktreeObservationRecord) {
-	surrogate := WorktreeOperationRecord{ParentRef: op.Request.ParentRef, ParentOID: op.Request.ExpectedParentOID, ParentTree: op.ParentTree, GitCommonDir: op.GitCommonDir, SourceRef: "refs/heads/" + op.Request.Branch, TargetLocator: op.Request.Path}
-	binding := EpicRepoBinding{Worktree: EpicWorktreeBinding{Locator: op.ParentLocator}}
-	class, obs := observeTaskCreate(d, repo, binding, surrogate)
-	if g, ok := d.WorkGit.(*systemWorkItemGit); ok {
-		if e := g.checkEpicParentOperation(op.ParentLocator); e != nil {
-			obs.Classification = "partial_or_unknown"
-			obs.Reasons = append(obs.Reasons, "parent_observation_unknown")
-			sort.Strings(obs.Reasons)
-			obs.Reasons = uniqueReasonStrings(obs.Reasons)
-			return "partial_or_unknown", obs
+	obs := emptyCreateObservation("partial_or_unknown")
+	reasons := []string{}
+	oid, tree := op.Request.ExpectedParentOID, op.ParentTree
+	parent, parentErr := d.WorkGit.ObserveRef(repo, op.Request.ParentRef)
+	refExact := false
+	if parentErr == nil && parent.Exists {
+		obs.ParentRefOID = stringPointer(parent.OID)
+		obs.ParentRefTree = stringPointer(parent.Tree)
+		refExact = parent.OID == oid && parent.Tree == tree
+		if !refExact {
+			reasons = append(reasons, "parent_ref_stale")
 		}
+	} else {
+		reasons = append(reasons, "parent_observation_unknown")
 	}
-	return class, obs
+	effect := observeCreateEffect(d, repo, createIntent{SourceRef: "refs/heads/" + op.Request.Branch, Target: op.Request.Path, OID: oid, Tree: tree, GitCommonDir: op.GitCommonDir}, &obs, &reasons)
+	return effect.classify(refExact, &obs, reasons), obs
+}
+
+// epicCreateParentMoved reports an observation where only the parent ref
+// differs from the intent and nothing was created, so the intent can wait.
+func epicCreateParentMoved(obs WorktreeObservationRecord) bool {
+	return obs.Classification == "partial_or_unknown" && len(obs.Reasons) == 1 && obs.Reasons[0] == "parent_ref_stale" && obs.TargetKind == "absent" && obs.SourceRefOID == nil
+}
+
+// validateEpicCreateObservation also accepts observations recorded before
+// 6.12.2026, which observed the parent checkout (checkout is true). An
+// operation stored then gets new observations without it when retried.
+func validateEpicCreateObservation(obs WorktreeObservationRecord, state string, checkout bool) error {
+	if checkout || state != "ready" {
+		return validateObservation(obs, state)
+	}
+	if e := validateObservation(obs, ""); e != nil {
+		return e
+	}
+	if obs.Classification != "exact_effect" || len(obs.Reasons) != 0 || obs.TargetKind != "worktree" || obs.ParentRefOID == nil || obs.ParentRefTree == nil || obs.SourceRefOID == nil || obs.SourceRefTree == nil || obs.SourceRefCheckedOutAt == nil || obs.TargetLocator == nil || obs.TargetRef == nil || obs.TargetOID == nil || obs.TargetTree == nil || obs.TargetGitCommonDir == nil || obs.TargetClean == nil || obs.InventoryMatch == nil {
+		return errors.New("ready operation must have exact_effect observation")
+	}
+	return nil
 }
 
 func validateEpicCreates(r WorkItemRegistry) error {
@@ -164,7 +194,7 @@ func validateEpicCreates(r WorkItemRegistry) error {
 	wids := map[WorktreeID]bool{}
 	previous := WorktreeOperationID("")
 	for _, op := range r.EpicCreateOperations {
-		if validateEpicCreateInput(op.Request) != nil || !operationIDPattern.MatchString(string(op.ID)) || !worktreeIDPattern.MatchString(string(op.WorktreeID)) || seen[op.Request.EpicID] || ids[op.ID] || wids[op.WorktreeID] || op.ID <= previous || !workspace.ValidStoredPath(op.Request.Path) || !workspace.ValidStoredPath(op.ParentLocator) || !workspace.ValidStoredPath(op.GitCommonDir) || !validOIDText(op.ParentTree) || epicCreateDigest(op) != op.IntentDigest || len(op.Observations) == 0 {
+		if validateEpicCreateInput(op.Request) != nil || !operationIDPattern.MatchString(string(op.ID)) || !worktreeIDPattern.MatchString(string(op.WorktreeID)) || seen[op.Request.EpicID] || ids[op.ID] || wids[op.WorktreeID] || op.ID <= previous || !workspace.ValidStoredPath(op.Request.Path) || op.ParentLocator != "" && !workspace.ValidStoredPath(op.ParentLocator) || !workspace.ValidStoredPath(op.GitCommonDir) || !validOIDText(op.ParentTree) || epicCreateDigest(op) != op.IntentDigest || len(op.Observations) == 0 {
 			return fmt.Errorf("invalid Epic create intent %s", op.ID)
 		}
 		for _, obs := range op.Observations {
@@ -174,7 +204,7 @@ func validateEpicCreates(r WorkItemRegistry) error {
 			} else if obs.Classification == "partial_or_unknown" {
 				state = "reconciliation_required"
 			}
-			if e := validateObservation(obs, state); e != nil {
+			if e := validateEpicCreateObservation(obs, state, obs.ParentWorktreeLocator != nil); e != nil {
 				return e
 			}
 		}
@@ -235,33 +265,6 @@ func validateEpicCreateTransition(old, next WorkItemRegistry) error {
 		}
 	}
 	return nil
-}
-
-// Recognize only fully observed ordinary parent validation failures. Any read
-// error/unknown, active operation marker, occupied target or source ref stays on
-// the existing reconciliation path. Historical no-effect evidence alone is
-// insufficient: the selected effect is freshly observed under the native locks.
-func epicCreateKnownAbsentParentValidation(d Dependencies, repo workspace.RepoRecord, op EpicCreateOperation, obs WorktreeObservationRecord) bool {
-	if len(obs.Reasons) != 1 || obs.Reasons[0] != "task_worktree_reconciliation_required" || obs.ParentRefOID == nil || obs.ParentRefTree == nil || obs.ParentWorktreeLocator == nil || obs.ParentWorktreeRef == nil || obs.ParentWorktreeOID == nil || obs.ParentWorktreeTree == nil || obs.ParentWorktreeGitCommonDir == nil || obs.ParentWorktreeClean == nil || obs.TargetKind != "absent" || obs.SourceRefOID != nil || obs.SourceRefTree != nil || obs.SourceRefCheckedOutAt != nil {
-		return false
-	}
-	source, e := d.WorkGit.ObserveRef(repo, "refs/heads/"+op.Request.Branch)
-	if e != nil || source.Exists {
-		return false
-	}
-	if _, e = d.Files.Lstat(op.Request.Path); !errors.Is(e, fs.ErrNotExist) {
-		return false
-	}
-	inventory, e := d.WorkGit.ListWorktrees(repo)
-	if e != nil {
-		return false
-	}
-	for _, entry := range inventory.Entries {
-		if entry.Locator == op.Request.Path || entry.Ref == "refs/heads/"+op.Request.Branch {
-			return false
-		}
-	}
-	return true
 }
 
 func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace.ProjectSnapshot, root, target string, exists bool, in EpicCreateInput, out *EpicCreateResult) error {
@@ -325,27 +328,27 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 		if e != nil {
 			return e
 		}
-		if !parent.Exists || parent.OID != in.ExpectedParentOID || parent.CheckedOutAt == "" {
-			return workspace.WorkError(workspace.ErrorWorkParentStale, "explicit parent must match expected OID and have one ordinary symbolic checkout; inspect Git worktree list", nil)
+		if !parent.Exists || parent.OID != in.ExpectedParentOID {
+			return workspace.WorkError(workspace.ErrorWorkParentStale, fmt.Sprintf("explicit parent %s must point at the expected OID; inspect git show-ref", in.ParentRef), nil)
 		}
-		if e = epicCreateReservation(r, repo.GitCommonDir, in.ParentRef, parent.CheckedOutAt, in.EpicID); e != nil {
+		if e = epicCreateReservation(r, repo.GitCommonDir, in.ParentRef, "", in.EpicID); e != nil {
 			return e
 		}
 		for _, ep := range r.Epics {
 			for _, b := range ep.RepoBindings {
-				if b.GitCommonDir == repo.GitCommonDir && (b.Worktree.Ref == in.ParentRef || b.Worktree.Locator == parent.CheckedOutAt || b.Worktree.Ref == "refs/heads/"+in.Branch || workspace.PathOverlap(b.Worktree.Locator, target)) {
+				if b.GitCommonDir == repo.GitCommonDir && (b.Worktree.Ref == in.ParentRef || b.Worktree.Ref == "refs/heads/"+in.Branch || workspace.PathOverlap(b.Worktree.Locator, target)) {
 					return workspace.WorkError(workspace.ErrorWorkIdentityConflict, "parent or target belongs to an Epic; select an ordinary parent and vacant target", nil)
 				}
 			}
 		}
-		if e = nativeReceiptReservation(r, repo.GitCommonDir, in.ParentRef, parent.CheckedOutAt); e != nil {
+		if e = nativeReceiptReservation(r, repo.GitCommonDir, in.ParentRef, ""); e != nil {
 			return e
 		}
 		if e = nativeReceiptReservation(r, repo.GitCommonDir, "refs/heads/"+in.Branch, target); e != nil {
 			return e
 		}
 		for _, t := range r.WorktreeOperations {
-			if t.GitCommonDir == repo.GitCommonDir && (t.SourceRef == in.ParentRef || t.SourceRef == "refs/heads/"+in.Branch || workspace.PathOverlap(t.TargetLocator, target) || t.TargetLocator == parent.CheckedOutAt) {
+			if t.GitCommonDir == repo.GitCommonDir && (t.SourceRef == in.ParentRef || t.SourceRef == "refs/heads/"+in.Branch || workspace.PathOverlap(t.TargetLocator, target)) {
 				return workspace.WorkError(workspace.ErrorWorkIdentityConflict, "parent or target reserved by a Task; inspect task show", nil)
 			}
 		}
@@ -369,11 +372,11 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 		if e != nil {
 			return e
 		}
-		created := EpicCreateOperation{ID: id, WorktreeID: wid, Request: in, GitCommonDir: repo.GitCommonDir, ParentLocator: parent.CheckedOutAt, ParentTree: parent.Tree, State: "pending", Attempts: []EpicCreateAttempt{}, Observations: []WorktreeObservationRecord{}}
+		created := EpicCreateOperation{ID: id, WorktreeID: wid, Request: in, GitCommonDir: repo.GitCommonDir, ParentTree: parent.Tree, State: "pending", Attempts: []EpicCreateAttempt{}, Observations: []WorktreeObservationRecord{}}
 		created.IntentDigest = epicCreateDigest(created)
 		class, obs := observeEpicCreate(d, repo, created)
 		if class != "no_effect" {
-			return workspace.WorkError(workspace.ErrorWorkParentStale, "parent or target is not exact and vacant; inspect parent status, branch and inventory before retrying", nil)
+			return workspace.WorkError(workspace.ErrorWorkParentStale, "parent ref or target is not exact and vacant; inspect parent ref, branch and inventory before retrying", nil)
 		}
 		created.Observations = append(created.Observations, obs)
 		r.EpicCreateOperations = append(r.EpicCreateOperations, created)
@@ -385,25 +388,17 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 	}
 	class, obs := observeEpicCreate(d, repo, *op)
 	out.Effects.Worktree = epicCreateWorktreeEffects[class]
-	// An ordinary parent validation failure is not an unknown Git effect.
-	// Before any attempt in this invocation, freshly prove the effect absent;
-	// retain the intent, failed attempts and bounded validation observation.
-	if class == "partial_or_unknown" && epicCreateKnownAbsentParentValidation(d, repo, *op, obs) {
-		reason := "parent_worktree_stale"
-		errorClass := workspace.ErrorWorkParentStale
-		if !*obs.ParentWorktreeClean {
-			reason = "parent_worktree_dirty"
-			errorClass = workspace.ErrorWorkParentDirty
-		}
-		obs.Reasons = []string{reason}
+	// A parent ref that moved after the intent is not an unknown Git effect:
+	// nothing was created, so keep the intent and attempt no Git.
+	if epicCreateParentMoved(obs) {
 		r.EpicCreateOperations[index].Observations = append(r.EpicCreateOperations[index].Observations, obs)
 		if e = s.Publish(r); e != nil {
 			return e
 		}
 		out.Operation = r.EpicCreateOperations[index]
 		out.Outcome = "pending"
-		out.NextAction = "The selected branch and target are still absent; no Git attempt was made. Restore the recorded ordinary parent to a clean matching checkout, then retry the identical create request."
-		return workspace.WorkError(errorClass, out.NextAction, nil)
+		out.NextAction = "The selected branch and target are still absent; no Git attempt was made. Move the parent ref back to the expected OID, then retry the identical create request."
+		return workspace.WorkError(workspace.ErrorWorkParentStale, out.NextAction, nil)
 	}
 	if class == "no_effect" || class == "branch_only" {
 		input := GitCreateInput{Repository: repo, Branch: in.Branch, SourceRef: "refs/heads/" + in.Branch, TargetLocator: target, ParentOID: in.ExpectedParentOID}

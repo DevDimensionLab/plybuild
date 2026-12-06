@@ -309,3 +309,37 @@ func TestRunValidatesCounts(t *testing.T) {
 		})
 	}
 }
+
+// last_message is the agent's summary without the receipt line once Ply has
+// read that line into result. A line Ply did not accept stays. The 2000
+// character limit applies after the line is removed.
+func TestRunLastMessageOmitsTheAcceptedReceipt(t *testing.T) {
+	store, job := loopFixture(t)
+	if _, err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	installFake(t, job.CWD, "claude")
+	wrong := `{"kind":"wrong","schema_version":1,"backlog_items":[],"since":null}`
+	unknownItem := strings.Replace(receipt, "[]", `["20260101-00000001"]`, 1)
+	long := strings.Repeat("é", messageLimit-10)
+	longer := strings.Repeat("x", messageLimit+5)
+	for _, tc := range []struct {
+		name, reply, want string
+		status            Status
+	}{
+		{"accepted", "  Summary\n\n- item\n" + receipt + "\n\n", "  Summary\n\n- item", OK},
+		{"receipt only", receipt, "", OK},
+		{"limit after removal", long + "\n" + receipt, long, OK},
+		{"summary over limit", longer + "\n" + receipt, longer[:messageLimit], OK},
+		{"wrong kind", "Summary\n" + wrong, "Summary\n" + wrong, Failed},
+		{"unknown backlog item", "Summary\n" + unknownItem, "Summary\n" + unknownItem, Failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PLY_TEST_AGENT_REPLY", tc.reply)
+			run, _ := store.Run(context.Background(), job.ID, "manual")
+			if run.Status != tc.status || run.LastMessage != tc.want {
+				t.Fatalf("status %s, last_message %q, want %s %q", run.Status, run.LastMessage, tc.status, tc.want)
+			}
+		})
+	}
+}

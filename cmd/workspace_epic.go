@@ -25,6 +25,7 @@ func newWorkspaceEpicCommand(dependencies taskwork.Dependencies) *cobra.Command 
 	command.AddCommand(newWorkspaceEpicCreateCommand(dependencies))
 	command.AddCommand(newWorkspaceEpicIntegrateCommand(dependencies))
 	command.AddCommand(newWorkspaceEpicRetireCommand(dependencies))
+	command.AddCommand(newWorkspaceEpicDiscardCommand(dependencies))
 	addWorkspaceEpicBaseCommands(command, dependencies)
 	addWorkspaceEpicReadCommands(command, dependencies)
 	command.AddCommand(newWorkspaceLifecycleCommand(dependencies, "epic"))

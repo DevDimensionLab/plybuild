@@ -140,13 +140,11 @@ func TestEpicCreateRecoveryAndReservation(t *testing.T) {
 }
 func TestEpicCreateRejectsUnsafeParentTargetAndFilter(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"dirty", "nested", "symlink", "owned", "filter"} {
+	for _, mode := range []string{"nested", "symlink", "owned", "filter"} {
 		t.Run(mode, func(t *testing.T) {
 			f, in := epicCreateFixture(t)
 			repo := filepath.Join(f.wrapper, "main")
 			switch mode {
-			case "dirty":
-				_ = os.WriteFile(filepath.Join(repo, "dirty"), []byte("x"), 0600)
 			case "nested":
 				in.Path = filepath.Join(repo, "nested")
 			case "symlink":
@@ -274,8 +272,8 @@ func TestEpicCreateUnusedFilterDoesNotRunDuringStatus(t *testing.T) {
 	if _, e = os.Stat(marker); !os.IsNotExist(e) {
 		t.Fatal("unused driver ran")
 	}
-	// Working attributes can differ from the selected commit. Status must inspect
-	// and reject the dirty parent without running its newly selected clean driver.
+	// Working attributes in the parent checkout can differ from the selected
+	// commit. Create reads the parent only as ref and OID, so they run nothing.
 	in.EpicID = "next-epic"
 	in.Branch = "next-epic"
 	in.Path = filepath.Join(f.wrapper, "next-epic")
@@ -285,15 +283,17 @@ func TestEpicCreateUnusedFilterDoesNotRunDuringStatus(t *testing.T) {
 	if e = os.WriteFile(filepath.Join(repo, "README.md"), []byte("changed\n"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = CreateEpic(f.dependencies, in); e == nil {
-		t.Fatal("dirty parent accepted")
+	if got, e = CreateEpic(f.dependencies, in); e != nil || got.Outcome != "created" {
+		t.Fatalf("dirty parent checkout blocked create: %+v %v", got, e)
 	}
 	if _, e = os.Stat(marker); !os.IsNotExist(e) {
 		t.Fatal("working attributes ran a clean driver")
 	}
 }
 
-func TestEpicCreateKnownNoEffectRetryAfterTemporaryDirtyParent(t *testing.T) {
+// An interrupted create is retried while the parent checkout is dirty and on
+// another branch. The retry keeps its identity and history and creates the Epic.
+func TestEpicCreateRetryAfterInterruptedCreateIgnoresParentCheckout(t *testing.T) {
 	t.Parallel()
 	f, in := epicCreateFixture(t)
 	repo := filepath.Join(f.wrapper, "main")
@@ -311,33 +311,111 @@ func TestEpicCreateKnownNoEffectRetryAfterTemporaryDirtyParent(t *testing.T) {
 	if e = os.Remove(lock); e != nil {
 		t.Fatal(e)
 	}
-	dirty := filepath.Join(repo, "temporary-dirty")
-	if e = os.WriteFile(dirty, []byte("temporary\n"), 0600); e != nil {
+	runLocalGit(t, repo, "checkout", "-b", "elsewhere")
+	if e = os.WriteFile(filepath.Join(repo, "README.md"), []byte("changed\n"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	changed, e := CreateEpic(f.dependencies, in)
-	if e == nil || changed.Operation.State != "pending" {
-		t.Fatalf("known parent validation permanently terminalized no-effect intent: state=%s err=%v", changed.Operation.State, e)
-	}
-	if !hasWorkErrorClass(e, workspace.ErrorWorkParentDirty) || changed.Operation.ID != original.ID || changed.Operation.WorktreeID != original.WorktreeID || changed.Operation.IntentDigest != original.IntentDigest || !reflect.DeepEqual(changed.Operation.Attempts, original.Attempts) {
-		t.Fatalf("dirty retry changed identity/history or attempted Git: %+v %v", changed, e)
-	}
-	if len(changed.Operation.Observations) <= len(original.Observations) || changed.Operation.Observations[len(changed.Operation.Observations)-1].ParentWorktreeClean == nil || *changed.Operation.Observations[len(changed.Operation.Observations)-1].ParentWorktreeClean {
-		t.Fatal("known dirty observation not preserved")
-	}
-	if _, e = os.Stat(in.Path); !os.IsNotExist(e) {
-		t.Fatal("dirty retry materialized target")
-	}
-	if e = os.Remove(dirty); e != nil {
+	if e = os.WriteFile(filepath.Join(repo, "untracked"), []byte("x\n"), 0600); e != nil {
 		t.Fatal(e)
 	}
 	made, e := CreateEpic(f.dependencies, in)
 	if e != nil || made.Outcome != "created" || made.Operation.ID != original.ID || made.Operation.WorktreeID != original.WorktreeID || made.Operation.IntentDigest != original.IntentDigest {
-		t.Fatalf("same clean retry remains stuck: %+v %v", made, e)
+		t.Fatalf("retry with parent checkout elsewhere: %+v %v", made, e)
 	}
-	if len(made.Operation.Attempts) != 2 || !reflect.DeepEqual(made.Operation.Attempts[:1], original.Attempts) || !reflect.DeepEqual(made.Operation.Observations[:len(changed.Operation.Observations)], changed.Operation.Observations) {
-		t.Fatal("clean retry lost failed attempt or observation history")
+	if len(made.Operation.Attempts) != 2 || !reflect.DeepEqual(made.Operation.Attempts[:1], original.Attempts) || !reflect.DeepEqual(made.Operation.Observations[:len(original.Observations)], original.Observations) {
+		t.Fatal("retry lost failed attempt or observation history")
 	}
+	if _, e = ShowEpic(f.dependencies, in.EpicID); e != nil {
+		t.Fatalf("created Epic does not read back: %v", e)
+	}
+}
+
+// Parent is a ref with an expected OID. Whether and how it is checked out
+// does not matter, and nothing from the checkout comes into the Epic.
+func TestEpicCreateReadsParentAsRefOnly(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"not checked out", "dirty checkout", "checked out on another branch"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			f, in := epicCreateFixture(t)
+			repo := filepath.Join(f.wrapper, "main")
+			switch mode {
+			case "not checked out":
+				runLocalGit(t, repo, "branch", "base")
+				in.ParentRef = "refs/heads/base"
+			case "dirty checkout":
+				if e := os.WriteFile(filepath.Join(repo, "README.md"), []byte("changed\n"), 0600); e != nil {
+					t.Fatal(e)
+				}
+				if e := os.WriteFile(filepath.Join(repo, "untracked"), []byte("x\n"), 0600); e != nil {
+					t.Fatal(e)
+				}
+			case "checked out on another branch":
+				runLocalGit(t, repo, "checkout", "-b", "elsewhere")
+				runLocalGit(t, repo, "commit", "--allow-empty", "-m", "elsewhere")
+			}
+			got, e := CreateEpic(f.dependencies, in)
+			if e != nil || got.Outcome != "created" {
+				t.Fatalf("%+v %v", got, e)
+			}
+			if got.Operation.ParentLocator != "" {
+				t.Fatalf("create stored the parent checkout %q", got.Operation.ParentLocator)
+			}
+			if head := runLocalGit(t, in.Path, "rev-parse", "HEAD"); head != in.ExpectedParentOID {
+				t.Fatalf("Epic head %s, want %s", head, in.ExpectedParentOID)
+			}
+			if status := runLocalGit(t, in.Path, "status", "--porcelain"); status != "" {
+				t.Fatalf("Epic worktree not clean: %q", status)
+			}
+			if _, e = ShowEpic(f.dependencies, in.EpicID); e != nil {
+				t.Fatalf("created Epic does not read back: %v", e)
+			}
+		})
+	}
+}
+
+// A parent ref that moved after the intent was recorded keeps the create
+// pending, without a Git attempt, until the ref is back at the expected OID.
+func TestEpicCreateRetryWaitsForMovedParentRef(t *testing.T) {
+	t.Parallel()
+	f, in := epicCreateFixture(t)
+	g := &epicCreateFaultGit{WorkItemGit: f.dependencies.WorkGit, mode: "none"}
+	f.dependencies.WorkGit = g
+	if _, e := CreateEpic(f.dependencies, in); e == nil {
+		t.Fatal("fault should remain pending")
+	}
+	repo := filepath.Join(f.wrapper, "main")
+	runLocalGit(t, repo, "commit", "--allow-empty", "-m", "parent moved")
+	got, e := CreateEpic(f.dependencies, in)
+	if !hasWorkErrorClass(e, workspace.ErrorWorkParentStale) || got.Operation.State != "pending" || g.calls != 1 {
+		t.Fatalf("moved parent: %+v %v calls=%d", got, e, g.calls)
+	}
+	runLocalGit(t, repo, "update-ref", "refs/heads/main", in.ExpectedParentOID)
+	g.mode = "exact"
+	if got, e = CreateEpic(f.dependencies, in); e != nil || got.Outcome != "created" {
+		t.Fatalf("restored parent: %+v %v", got, e)
+	}
+}
+
+// Task create still observes its Epic parent worktree and refuses a dirty one.
+func TestTaskWorktreeCreateStillRequiresCleanEpicParent(t *testing.T) {
+	t.Parallel()
+	f, in := epicCreateFixture(t)
+	if _, e := CreateEpic(f.dependencies, in); e != nil {
+		t.Fatal(e)
+	}
+	task, e := ParseTaskCreateInput("new-task", "New task", "A fixture task", string(in.EpicID), "ply", "ply")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = CreateTask(f.dependencies, task); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(in.Path, "untracked"), []byte("x\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	_, e = CreateTaskWorktree(f.dependencies, TaskWorktreeCreateInput{TaskID: task.TaskID, Branch: "new-task", Path: filepath.Join(f.wrapper, "new-task"), ExpectedParentOID: in.ExpectedParentOID})
+	requireWorkClass(t, e, workspace.ErrorWorkParentDirty)
 }
 
 func TestEpicCreateDirtyParentDoesNotHidePartialEffect(t *testing.T) {
@@ -377,5 +455,45 @@ func TestEpicCreateExplainsParentWithoutCommit(t *testing.T) {
 	_, e := CreateEpic(f.dependencies, in)
 	if e == nil || !strings.Contains(e.Error(), "refs/heads/unborn has no commit") || !strings.Contains(e.Error(), "first commit") {
 		t.Fatalf("missing first-commit guidance: %v", e)
+	}
+}
+
+// A create interrupted before 6.12.2026 stored the parent checkout
+// (ParentLocator and parent worktree fields). Its retry observes only the
+// parent ref and must still finish.
+func TestEpicCreateFinishesAnInterruptedCreateStoredWithParentCheckout(t *testing.T) {
+	t.Parallel()
+	f, in := epicCreateFixture(t)
+	real := f.dependencies.WorkGit
+	f.dependencies.WorkGit = &epicCreateFaultGit{WorkItemGit: real, mode: "none"}
+	if _, e := CreateEpic(f.dependencies, in); e == nil {
+		t.Fatal("fault should remain pending")
+	}
+	root := filepath.Dir(f.wrapper)
+	work := testWork(t, root)
+	r, e := f.dependencies.WorkItems.Snapshot(work)
+	if e != nil {
+		t.Fatal(e)
+	}
+	op := &r.EpicCreateOperations[0]
+	repo := physicalPath(t, filepath.Join(f.wrapper, "main"))
+	op.ParentLocator = repo
+	for i := range op.Observations {
+		o := &op.Observations[i]
+		o.ParentWorktreeLocator, o.ParentWorktreeRef = stringPointer(repo), stringPointer(in.ParentRef)
+		o.ParentWorktreeOID, o.ParentWorktreeTree = stringPointer(in.ExpectedParentOID), stringPointer(op.ParentTree)
+		o.ParentWorktreeGitCommonDir, o.ParentWorktreeClean = stringPointer(op.GitCommonDir), boolPointer(true)
+	}
+	op.IntentDigest = epicCreateDigest(*op)
+	if e = os.WriteFile(work.Registry(), storedRegistryBytes(t, root, r), 0o600); e != nil {
+		t.Fatal(e)
+	}
+	f.dependencies.WorkGit = real
+	got, e := CreateEpic(f.dependencies, in)
+	if e != nil || got.Outcome != "created" || got.Operation.ParentLocator != repo {
+		t.Fatalf("retry of an old-format create: %+v %v", got, e)
+	}
+	if _, e = ShowEpic(f.dependencies, in.EpicID); e != nil {
+		t.Fatalf("created Epic does not read back: %v", e)
 	}
 }

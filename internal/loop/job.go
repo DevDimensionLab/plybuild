@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 const (
@@ -32,6 +34,9 @@ type Job struct {
 	Model          *string    `json:"model"`
 	ProviderArgs   []string   `json:"provider_args"`
 	CWD            string     `json:"cwd"`
+	Repo           string     `json:"repo,omitempty"`
+	BaseRef        string     `json:"base_ref,omitempty"`
+	WorktreeParent string     `json:"worktree_parent,omitempty"`
 	PromptFile     string     `json:"prompt_file"`
 	MaxDuration    string     `json:"max_duration"`
 	RequestedRunAt *time.Time `json:"requested_run_at"`
@@ -55,6 +60,9 @@ func (e *Error) Error() string { return e.Code + ": " + e.Description }
 func fail(code, description string) *Error {
 	return &Error{Code: code, Description: description}
 }
+
+// InvalidJob is the job_invalid error for a rule checked outside loop.
+func InvalidJob(description string) error { return fail(jobInvalid, description) }
 
 func DecodeJob(input io.Reader) (Job, error) {
 	var doc struct {
@@ -105,6 +113,15 @@ func validateJob(job Job) error {
 		return fail(jobInvalid, "schedule must have five numeric cron fields")
 	case job.Provider != "claude" && job.Provider != "codex":
 		return fail(jobInvalid, "provider must be claude or codex")
+	}
+	duration, err := time.ParseDuration(job.MaxDuration)
+	if err != nil || duration < time.Minute || duration > 12*time.Hour {
+		return fail(jobInvalid, "max_duration must be a Go duration between 1m and 12h")
+	}
+	if job.worktree() {
+		return validateWorktreeJob(job)
+	}
+	switch {
 	case !filepath.IsAbs(job.CWD):
 		return fail(jobInvalid, "cwd must be an absolute directory")
 	case !validPromptPath(job.PromptFile):
@@ -117,9 +134,33 @@ func validateJob(job Job) error {
 	if _, err := resolvePrompt(job.CWD, job.PromptFile); errors.Is(err, errPromptOutsideCWD) {
 		return fail(jobInvalid, "prompt_file must stay inside cwd")
 	}
-	duration, err := time.ParseDuration(job.MaxDuration)
-	if err != nil || duration < time.Minute || duration > 12*time.Hour {
-		return fail(jobInvalid, "max_duration must be a Go duration between 1m and 12h")
+	return nil
+}
+
+// worktree reports whether the job runs in its own Epic worktree.
+func (j Job) worktree() bool { return j.Repo != "" || j.BaseRef != "" || j.WorktreeParent != "" }
+
+// validateWorktreeJob checks the fields of a job with a worktree. cmd checks
+// that repo is registered and base_ref exists in it.
+func validateWorktreeJob(job Job) error {
+	switch {
+	case job.Repo == "" || job.BaseRef == "" || job.WorktreeParent == "":
+		return fail(jobInvalid, "repo, base_ref and worktree_parent are set together")
+	case job.CWD != "":
+		return fail(jobInvalid, "cwd must be empty when the job has repo, base_ref and worktree_parent")
+	case !strings.HasPrefix(job.BaseRef, "refs/heads/") || len(job.BaseRef) == len("refs/heads/"):
+		return fail(jobInvalid, "base_ref must be a full local branch ref (refs/heads/…)")
+	case !filepath.IsAbs(job.WorktreeParent):
+		return fail(jobInvalid, "worktree_parent must be an absolute directory")
+	case !validPromptPath(job.PromptFile):
+		return fail(jobInvalid, "prompt_file must be relative to the worktree with no .. segments")
+	}
+	if epic := job.ID + "-20260101"; len(epic) > 63 || !workspace.IdentifierPattern.MatchString(epic) {
+		return fail(jobInvalid, "id-YYYYMMDD must be a valid Epic ID ("+workspace.IdentifierRule+")")
+	}
+	dir, err := os.Stat(job.WorktreeParent)
+	if err != nil || !dir.IsDir() {
+		return fail(jobInvalid, "worktree_parent must be an existing directory")
 	}
 	return nil
 }

@@ -28,24 +28,26 @@ const (
 	Timeout      Status = "timeout"
 	AgentMissing Status = "agent_missing"
 	Interrupted  Status = "interrupted"
+	Skipped      Status = "skipped"
 )
 
 type Run struct {
-	Kind          string     `json:"kind"`
-	SchemaVersion int        `json:"schema_version"`
-	ID            string     `json:"id"`
-	Project       string     `json:"project"`
-	Job           string     `json:"job"`
-	Status        Status     `json:"status"`
-	StartedAt     time.Time  `json:"started_at"`
-	Trigger       string     `json:"trigger"`
-	PID           int        `json:"pid"`
-	EndedAt       *time.Time `json:"ended_at"`
-	DurationMS    *int64     `json:"duration_ms"`
-	ExitCode      *int       `json:"exit_code"`
-	LastMessage   string     `json:"last_message"`
-	Result        *Result    `json:"result"`
-	Error         *Error     `json:"error"`
+	Kind          string       `json:"kind"`
+	SchemaVersion int          `json:"schema_version"`
+	ID            string       `json:"id"`
+	Project       string       `json:"project"`
+	Job           string       `json:"job"`
+	Status        Status       `json:"status"`
+	StartedAt     time.Time    `json:"started_at"`
+	Trigger       string       `json:"trigger"`
+	PID           int          `json:"pid"`
+	EndedAt       *time.Time   `json:"ended_at"`
+	DurationMS    *int64       `json:"duration_ms"`
+	ExitCode      *int         `json:"exit_code"`
+	LastMessage   string       `json:"last_message"`
+	Result        *Result      `json:"result"`
+	Error         *Error       `json:"error"`
+	Worktree      *RunWorktree `json:"worktree"`
 }
 
 func (r *Run) finish(status Status, now time.Time, elapsed time.Duration) {

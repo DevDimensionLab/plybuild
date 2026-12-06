@@ -193,3 +193,24 @@ func TestRetireEpicRefusesRecordedSquashWithDifferentTree(t *testing.T) {
 		t.Fatal("refused retirement changed something")
 	}
 }
+
+// Retire shares the guard with discard: a branch checked out at a moved
+// worktree is refused before any effect.
+func TestRetireEpicRefusesBranchCheckedOutAtAMovedWorktree(t *testing.T) {
+	t.Parallel()
+	x := newEpicRetireFixture(t)
+	runLocalGit(t, x.repository, "merge", "--ff-only", "epic")
+	moved := filepath.Join(filepath.Dir(x.epic), "moved")
+	runLocalGit(t, x.repository, "worktree", "move", x.epic, moved)
+	if err := os.WriteFile(filepath.Join(moved, "unsaved.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := x.retire(true)
+	requireWorkClass(t, err, workspace.ErrorWorkIdentityConflict)
+	if _, err = os.Stat(filepath.Join(moved, "unsaved.txt")); err != nil || x.lifecycle(t) != LifecycleActive {
+		t.Fatal("refused retirement changed something")
+	}
+	if runSafeIntegrationGit([]string{"-C", x.repository, "show-ref", "--verify", "--quiet", "refs/heads/epic"}, nil).Exit != 0 {
+		t.Fatal("Epic branch deleted")
+	}
+}

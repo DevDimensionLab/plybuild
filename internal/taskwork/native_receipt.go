@@ -24,9 +24,10 @@ func validateNativeReceipt(r WorkItemRegistry, t TaskRecord, hasOperation bool) 
 }
 
 // Completed bindings keep reserving their ref and path, including retired Tasks.
+// An empty path checks the ref only.
 func nativeReceiptReservation(r WorkItemRegistry, common, ref, path string) error {
 	for _, t := range r.Tasks {
-		if w := t.Worktree; w != nil && w.Origin == "ply_created" && (pathsOverlap(path, w.Locator) || common == w.GitCommonDir && ref == w.Ref) {
+		if w := t.Worktree; w != nil && w.Origin == "ply_created" && (path != "" && pathsOverlap(path, w.Locator) || common == w.GitCommonDir && ref == w.Ref) {
 			return workspace.WorkError(workspace.ErrorWorkIdentityConflict, "Git resource reserved by Task "+string(t.ID), nil)
 		}
 	}

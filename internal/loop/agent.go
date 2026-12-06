@@ -14,7 +14,7 @@ import (
 
 const outputLimit = 4 * 1024 * 1024
 
-func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, lastAt string) (string, *int, *Error) {
+func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, lastAt, epic string) (string, *int, *Error) {
 	var args []string
 	var outputPath string
 	switch job.Provider {
@@ -41,6 +41,9 @@ func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, l
 	command := exec.Command(job.Provider, args...)
 	command.Dir, command.Stdin = job.CWD, prompt
 	command.Env = append(command.Environ(), "PLY_LOOP_RUN_ID="+runID, "PLY_LOOP_LAST_OK_AT="+lastAt)
+	if epic != "" {
+		command.Env = append(command.Env, "PLY_LOOP_EPIC="+epic)
+	}
 	// Stderr is discarded. Codex's answer comes from its last-message file.
 	stdout, exit, err := runProcess(ctx, command, job.Provider == "claude")
 	switch {

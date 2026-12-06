@@ -4424,6 +4424,123 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply workspace epic discard curate-20261207 --repo ply-intelligence-plane --expected-oid <head>\n  ply workspace epic discard curate-20261207 --repo ply-intelligence-plane --expected-oid <head> --apply",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "actor",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "who discards, recorded in the Epic lifecycle (default: PLY_ACTOR)"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "apply",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "perform the discard (default: check only)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_bash_completion_one_required_flag": [
+                "true"
+              ]
+            },
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "expected-oid",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "commit the Epic branch must point at (required)"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for discard"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_bash_completion_one_required_flag": [
+                "true"
+              ]
+            },
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "repo",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "registered repository ID of the Epic binding (required)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Check, or with --apply perform, the discard of one Epic repository binding: remove its clean worktree without force, delete its branch while it points at --expected-oid, and archive the Epic lifecycle.\nCommits on the branch are lost: the branch need not be integrated, unlike retire. Uncommitted or untracked files, a Task of the Epic that still has a worktree, or a branch at another commit stop the discard. The repository's main worktree is never removed. The registry keeps the binding as history. A rerun finishes what an interrupted run left.",
+        "path": "ply workspace epic discard",
+        "runnable": true,
+        "short": "Remove an Epic worktree and branch without integrating it and archive the Epic",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "discard <epic-id> --repo <repo-id> --expected-oid <head>"
+      },
+      "kind": "command_added",
+      "path": "ply workspace epic discard"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply workspace epic integrate code-map-d1 --repo ply-code-map --target-ref refs/heads/main --expected-target-oid <main-oid> --expected-epic-oid <epic-oid>\n  ply workspace epic integrate code-map-d1 --repo ply-code-map --target-ref refs/heads/main --expected-target-oid <main-oid> --expected-epic-oid <epic-oid> --apply",
         "flags": [
           {
@@ -9953,7 +10070,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Create one repo-specific Epic from an explicitly selected clean ordinary parent checkout. Persist intent before additive Git effects. Exact retries recover no-effect, branch-only or exact effects; unknown effects require inspection. With an active ply-workspace.json the Epic definition is added there before the runtime Epic. Output reports the observed worktree and config effects (not_attempted, no_effect, partial, completed or unknown). This creates no Task, commit, agent or product QA. Use adopt for an existing worktree. The parent must be an existing commit; a repository without commits needs a first commit before an Epic can be created or adopted.",
+        "long": "Create one repo-specific Epic from an explicitly selected ordinary parent: a local branch ref (--parent-ref) that must point at --expected-parent-oid. Ply reads the parent only as ref and commit, not as a checkout: it need not be checked out, and uncommitted files in a checkout of it are neither checked nor carried into the Epic. Persist intent before additive Git effects. Exact retries recover no-effect, branch-only or exact effects; unknown effects require inspection. With an active ply-workspace.json the Epic definition is added there before the runtime Epic. Output reports the observed worktree and config effects (not_attempted, no_effect, partial, completed or unknown). This creates no Task, commit, agent or product QA. Use adopt for an existing worktree. The parent must be an existing commit; a repository without commits needs a first commit before an Epic can be created or adopted.",
         "path": "ply workspace epic create",
         "runnable": true,
         "short": "Create one Epic branch and worktree from an explicit ordinary parent",
@@ -16386,7 +16503,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Run one enabled job now. The trigger records why the job ran.\nOne run costs one agent execution and uses the provider's quota. Ply passes the\nprompt on stdin in the job's cwd and stops the process group at max_duration.\n\nEnvironment for the agent\n  PLY_LOOP_RUN_ID is the ID of this run.\n  PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.\n\nThe last nonempty line of the answer must be this JSON receipt:\n  {\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null,\"counts\":[{\"label\":\"Open items\",\"value\":3}]}\nbacklog_items lists IDs that exist in this project's backlog. since is the\nRFC 3339 starting timestamp used by the agent, or null.\ncounts is optional and preserves the order of up to 32 entries, each with a\none-line label of 1 to 100 characters and a nonnegative integer value.\n\nExit 0 means the run finished with status ok.",
+        "long": "Run one enabled job now. The trigger records why the job ran.\nOne run costs one agent execution and uses the provider's quota. Ply passes the\nprompt on stdin in the job's cwd and stops the process group at max_duration.\n\nA job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own\nbranch. Ply creates an Epic <job>-<YYYYMMDD> (or -2, -3 the same day) from\nbase_ref, in worktree_parent/<epic>, reads prompt_file from that worktree and\nruns the agent there. The agent may commit; base_ref must not move. After the\nagent Ply checks that base_ref is unchanged, that head is base_ref or a\ndescendant of it and that the worktree is clean (base_changed,\nhead_not_on_base, worktree_dirty). Without a commit Ply discards the Epic.\nOtherwise it stays until the owner runs ply workspace epic integrate --apply or\nply workspace epic discard --apply; until then the job is skipped (status\nskipped, pending_review). The run's worktree field records repo, branch, base\nand head.\n\nEnvironment for the agent\n  PLY_LOOP_RUN_ID is the ID of this run.\n  PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.\n  PLY_LOOP_EPIC is the Epic of this run, for a job with a worktree.\n\nThe last nonempty line of the answer must be this JSON receipt:\n  {\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null,\"counts\":[{\"label\":\"Open items\",\"value\":3}]}\nbacklog_items lists IDs that exist in this project's backlog. since is the\nRFC 3339 starting timestamp used by the agent, or null.\ncounts is optional and preserves the order of up to 32 entries, each with a\none-line label of 1 to 100 characters and a nonnegative integer value.\n\nExit 0 means the run finished with status ok.",
         "path": "ply loop run",
         "runnable": true,
         "short": "Run one job and wait for its result",

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
@@ -84,19 +85,38 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 		Kind: RunKind, SchemaVersion: 1, ID: strings.ToLower(rand.Text()), Project: s.project,
 		Job: id, Status: Running, StartedAt: started.UTC(), Trigger: trigger, PID: os.Getpid(),
 	}
-	job, prompt, err := s.startRun(run)
+	job, prompt, err := s.startRun(&run, history, started)
 	if err != nil {
 		return Run{}, err
 	}
-	defer prompt.Close()
-	duration, _ := time.ParseDuration(job.MaxDuration) // validated when the job was added or updated
-	deadline, cancel := context.WithTimeout(ctx, duration)
-	defer cancel()
-
-	output, exitCode, failure := s.callAgent(deadline, job, prompt, run.ID, lastOK(history))
-	run.LastMessage, run.ExitCode, run.Error = shortMessage(output), exitCode, failure
+	if run.Status == Skipped {
+		return run, run.Error
+	}
+	epic := ""
+	if job.worktree() {
+		if prompt, err = s.prepareWorktree(&run, &job, started); err != nil {
+			return Run{}, err
+		}
+		epic = run.Worktree.Epic
+	}
 	if run.Error == nil {
-		run.Result, run.Error = s.receipt(output)
+		defer prompt.Close()
+		duration, _ := time.ParseDuration(job.MaxDuration) // validated when the job was added or updated
+		deadline, cancel := context.WithTimeout(ctx, duration)
+		defer cancel()
+
+		output, exitCode, failure := s.callAgent(deadline, job, prompt, run.ID, lastOK(history), epic)
+		run.LastMessage, run.ExitCode, run.Error = shortMessage(output), exitCode, failure
+		if run.Error == nil {
+			run.Result, run.Error = s.receipt(output)
+		}
+		if run.Result != nil {
+			summary, _ := splitReceipt(output)
+			run.LastMessage = shortMessage(summary)
+		}
+		if run.Worktree != nil {
+			s.checkWorktree(&run, job)
+		}
 	}
 	run.finish(finalStatus(run.Error), time.Now(), time.Since(started))
 	if err := s.writeRun(run); err != nil {
@@ -109,8 +129,10 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 }
 
 // startRun serializes the job snapshot and request clear against job updates
-// and new requests. It commits the running record before launching a provider.
-func (s Store) startRun(run Run) (job Job, prompt *os.File, err error) {
+// and new requests. It commits the running record before launching a provider,
+// or the skipped record of a job whose previous Epic awaits review. The prompt
+// of a job with a worktree is opened after its Epic is created.
+func (s Store) startRun(run *Run, history []Run, started time.Time) (job Job, prompt *os.File, err error) {
 	lock, err := s.lock(".jobs", false)
 	if err != nil {
 		return Job{}, nil, err
@@ -128,11 +150,22 @@ func (s Store) startRun(run Run) (job Job, prompt *os.File, err error) {
 	if !job.Enabled {
 		return job, nil, fail("job_disabled", job.ID)
 	}
-	prompt, err = openPrompt(job)
-	if err != nil {
+	if job.worktree() {
+		if s.worktrees == nil {
+			return job, nil, errors.New("a job with a worktree needs the Epic adapter")
+		}
+		epic, err := s.pendingReview(history)
+		if err != nil {
+			return job, nil, err
+		}
+		if epic != "" {
+			run.Error = fail("pending_review", "Epic "+epic+" awaits epic integrate --apply or epic discard --apply")
+			run.finish(Skipped, time.Now(), time.Since(started))
+		}
+	} else if prompt, err = openPrompt(job); err != nil {
 		return job, nil, fail("prompt_unreadable", "cannot read a regular prompt file inside cwd")
 	}
-	if err = s.writeRun(run); err != nil {
+	if err = s.writeRun(*run); err != nil {
 		return job, prompt, err
 	}
 	if job.RequestedRunAt != nil {
@@ -204,13 +237,18 @@ func finalStatus(failure *Error) Status {
 		return AgentMissing
 	case string(Interrupted):
 		return Interrupted
+	case "pending_review":
+		return Skipped
 	default:
 		return Failed
 	}
 }
 
-func shortMessage(message string) string {
-	remaining := 2000
+const messageLimit = 2000
+
+func shortMessage(message string) string { return truncateRunes(message, messageLimit) }
+
+func truncateRunes(message string, remaining int) string {
 	for i := range message {
 		if remaining == 0 {
 			return message[:i]
@@ -220,11 +258,16 @@ func shortMessage(message string) string {
 	return message
 }
 
+// splitReceipt gives the last nonempty line of message and the text before
+// it, without the whitespace between them.
+func splitReceipt(message string) (summary, last string) {
+	body := strings.TrimRightFunc(message, unicode.IsSpace)
+	i := strings.LastIndexByte(body, '\n')
+	return strings.TrimRightFunc(body[:i+1], unicode.IsSpace), strings.TrimSpace(body[i+1:])
+}
+
 func (s Store) receipt(message string) (*Result, *Error) {
-	last := strings.TrimSpace(message)
-	if i := strings.LastIndexByte(last, '\n'); i >= 0 {
-		last = strings.TrimSpace(last[i+1:])
-	}
+	_, last := splitReceipt(message)
 	var doc struct {
 		Result
 		Since json.RawMessage `json:"since"`

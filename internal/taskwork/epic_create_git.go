@@ -2,7 +2,6 @@ package taskwork
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"os"
@@ -55,20 +54,6 @@ func runEpicCreateGit(args, env []string) GitCommandOutcome {
 		return failed
 	}
 	return runSafeIntegrationGit(argv, append(env, "GIT_ALLOW_PROTOCOL="))
-}
-func (g *systemWorkItemGit) checkEpicParentOperation(path string) error {
-	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer", "index.lock"} {
-		p, e := g.gitLine(path, "rev-parse", "--path-format=absolute", "--git-path", name)
-		if e != nil {
-			return e
-		}
-		if _, e = g.files.Lstat(p); e == nil {
-			return fmt.Errorf("parent has active Git operation %s; complete it before creating an Epic", name)
-		} else if !errors.Is(e, os.ErrNotExist) {
-			return e
-		}
-	}
-	return nil
 }
 func (g *systemWorkItemGit) checkEpicMaterialization(repo workspace.RepoRecord, oid string) error {
 	objects := g.read(repo.Locator, "rev-list", "--objects", "--missing=print", oid)

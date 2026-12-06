@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/loop"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -19,9 +20,22 @@ const loopRunHelp = `Run one enabled job now. The trigger records why the job ra
 One run costs one agent execution and uses the provider's quota. Ply passes the
 prompt on stdin in the job's cwd and stops the process group at max_duration.
 
+A job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own
+branch. Ply creates an Epic <job>-<YYYYMMDD> (or -2, -3 the same day) from
+base_ref, in worktree_parent/<epic>, reads prompt_file from that worktree and
+runs the agent there. The agent may commit; base_ref must not move. After the
+agent Ply checks that base_ref is unchanged, that head is base_ref or a
+descendant of it and that the worktree is clean (base_changed,
+head_not_on_base, worktree_dirty). Without a commit Ply discards the Epic.
+Otherwise it stays until the owner runs ply workspace epic integrate --apply or
+ply workspace epic discard --apply; until then the job is skipped (status
+skipped, pending_review). The run's worktree field records repo, branch, base
+and head.
+
 Environment for the agent
   PLY_LOOP_RUN_ID is the ID of this run.
   PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.
+  PLY_LOOP_EPIC is the Epic of this run, for a job with a worktree.
 
 The last nonempty line of the answer must be this JSON receipt:
   {"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Open items","value":3}]}
@@ -81,12 +95,16 @@ func newLoopCommand(d workspace.Dependencies) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	parent.AddCommand(jobs)
+	work := taskwork.SystemDependencies()
+	var worktrees loopWorktrees
 	open := func(id string) (loop.Store, error) {
 		project, err := workspace.ResolveDefinedProject(d, workspace.ProjectID(id))
 		if err != nil {
 			return loop.Store{}, err
 		}
-		return loop.Open(string(project.ID), project.Data())
+		worktrees = loopWorktrees{d: work, project: project.ID}
+		store, err := loop.Open(string(project.ID), project.Data())
+		return store.WithWorktrees(worktrees), err
 	}
 	withStore := func(action func(*cobra.Command, []string, loop.Store) (any, error)) loopAction {
 		return func(cmd *cobra.Command, args []string, id string) (any, error) {
@@ -97,17 +115,24 @@ func newLoopCommand(d workspace.Dependencies) *cobra.Command {
 			return action(cmd, args, store)
 		}
 	}
+	decodeJob := func(cmd *cobra.Command) (loop.Job, error) {
+		job, err := loop.DecodeJob(cmd.InOrStdin())
+		if err != nil {
+			return job, err
+		}
+		return job, worktrees.checkJob(job)
+	}
 
 	jobs.AddCommand(
 		loopLeaf("add", "Add a job from JSON on stdin", 0, true, withStore(func(cmd *cobra.Command, _ []string, store loop.Store) (any, error) {
-			job, err := loop.DecodeJob(cmd.InOrStdin())
+			job, err := decodeJob(cmd)
 			if err != nil {
 				return nil, err
 			}
 			return store.Add(job)
 		})),
 		loopLeaf("update <id>", "Replace a job from JSON on stdin", 1, true, withStore(func(cmd *cobra.Command, args []string, store loop.Store) (any, error) {
-			job, err := loop.DecodeJob(cmd.InOrStdin())
+			job, err := decodeJob(cmd)
 			if err != nil {
 				return nil, err
 			}

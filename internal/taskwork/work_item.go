@@ -800,8 +800,6 @@ func observeTaskCreate(dependencies Dependencies, repository workspace.RepoRecor
 	reasons := []string{}
 	parentRef, refErr := dependencies.WorkGit.ObserveRef(repository, operation.ParentRef)
 	parent, parentErr := dependencies.WorkGit.ObserveWorktree(binding.Worktree.Locator)
-	source, sourceErr := dependencies.WorkGit.ObserveRef(repository, operation.SourceRef)
-	_, inventoryErr := dependencies.WorkGit.ListWorktrees(repository)
 	if refErr == nil && parentRef.Exists {
 		observation.ParentRefOID = stringPointer(parentRef.OID)
 		observation.ParentRefTree = stringPointer(parentRef.Tree)
@@ -821,71 +819,92 @@ func observeTaskCreate(dependencies Dependencies, repository workspace.RepoRecor
 		reasons = append(reasons, "parent_observation_unknown")
 	}
 	refExact := refErr == nil && parentRef.Exists && parentRef.OID == operation.ParentOID && parentRef.Tree == operation.ParentTree
-	sourceAbsent := sourceErr == nil && !source.Exists
-	branchOnly := false
+	effect := observeCreateEffect(dependencies, repository, createIntent{SourceRef: operation.SourceRef, Target: operation.TargetLocator, OID: operationStartOID(operation), Tree: operationStartTree(operation), GitCommonDir: operation.GitCommonDir}, &observation, &reasons)
+	class := effect.classify(parentExact && refExact, &observation, reasons)
+	return class, observation
+}
+
+// createIntent is the worktree a Task or Epic create makes: Target on
+// SourceRef at OID and Tree, in GitCommonDir.
+type createIntent struct{ SourceRef, Target, OID, Tree, GitCommonDir string }
+
+// createEffect is what a create observed of its source ref, target path and
+// worktree inventory.
+type createEffect struct{ exact, sourceAbsent, branchOnly, targetAbsent, inventoryKnown bool }
+
+// observeCreateEffect records the source ref and target of a create in
+// observation and reasons.
+func observeCreateEffect(dependencies Dependencies, repository workspace.RepoRecord, intent createIntent, observation *WorktreeObservationRecord, reasons *[]string) createEffect {
+	source, sourceErr := dependencies.WorkGit.ObserveRef(repository, intent.SourceRef)
+	_, inventoryErr := dependencies.WorkGit.ListWorktrees(repository)
+	effect := createEffect{sourceAbsent: sourceErr == nil && !source.Exists, inventoryKnown: inventoryErr == nil}
 	if sourceErr == nil && source.Exists {
 		observation.SourceRefOID = stringPointer(source.OID)
 		observation.SourceRefTree = stringPointer(source.Tree)
 		if source.CheckedOutAt != "" {
 			observation.SourceRefCheckedOutAt = stringPointer(source.CheckedOutAt)
 		}
-		branchOnly = source.OID == operationStartOID(operation) && source.Tree == operationStartTree(operation) && source.CheckedOutAt == ""
+		effect.branchOnly = source.OID == intent.OID && source.Tree == intent.Tree && source.CheckedOutAt == ""
 	} else if sourceErr != nil {
-		reasons = append(reasons, "source_ref_stale")
+		*reasons = append(*reasons, "source_ref_stale")
 	}
-	info, pathErr := dependencies.Files.Lstat(operation.TargetLocator)
-	targetAbsent := errors.Is(pathErr, fs.ErrNotExist)
+	info, pathErr := dependencies.Files.Lstat(intent.Target)
+	effect.targetAbsent = errors.Is(pathErr, fs.ErrNotExist)
 	targetExact := false
-	if targetAbsent {
+	switch {
+	case effect.targetAbsent:
 		observation.TargetKind = "absent"
-	} else if pathErr != nil {
+	case pathErr != nil:
 		observation.TargetKind = "unknown"
-		reasons = append(reasons, "target_observation_unknown")
-	} else if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		*reasons = append(*reasons, "target_observation_unknown")
+	case info.Mode()&fs.ModeSymlink != 0 || !info.IsDir():
 		observation.TargetKind = "other"
-		observation.TargetLocator = stringPointer(operation.TargetLocator)
-		reasons = append(reasons, "target_worktree_stale")
-	} else {
+		observation.TargetLocator = stringPointer(intent.Target)
+		*reasons = append(*reasons, "target_worktree_stale")
+	default:
 		observation.TargetKind = "worktree"
-		target, targetErr := dependencies.WorkGit.ObserveWorktree(operation.TargetLocator)
+		target, targetErr := dependencies.WorkGit.ObserveWorktree(intent.Target)
 		if targetErr != nil {
-			reasons = append(reasons, "target_observation_unknown")
-		} else {
-			observation.TargetLocator = stringPointer(target.Locator)
-			observation.TargetRef = stringPointer(target.Ref)
-			observation.TargetOID = stringPointer(target.OID)
-			observation.TargetTree = stringPointer(target.Tree)
-			observation.TargetGitCommonDir = stringPointer(target.GitCommonDir)
-			observation.TargetClean = boolPointer(target.Clean)
-			observation.InventoryMatch = boolPointer(target.InventoryMatch)
-			targetExact = target.Locator == operation.TargetLocator && target.Ref == operation.SourceRef && target.OID == operationStartOID(operation) && target.Tree == operationStartTree(operation) && target.GitCommonDir == operation.GitCommonDir && target.Clean && target.InventoryMatch
+			*reasons = append(*reasons, "target_observation_unknown")
+			break
 		}
+		observation.TargetLocator = stringPointer(target.Locator)
+		observation.TargetRef = stringPointer(target.Ref)
+		observation.TargetOID = stringPointer(target.OID)
+		observation.TargetTree = stringPointer(target.Tree)
+		observation.TargetGitCommonDir = stringPointer(target.GitCommonDir)
+		observation.TargetClean = boolPointer(target.Clean)
+		observation.InventoryMatch = boolPointer(target.InventoryMatch)
+		targetExact = target.Locator == intent.Target && target.Ref == intent.SourceRef && target.OID == intent.OID && target.Tree == intent.Tree && target.GitCommonDir == intent.GitCommonDir && target.Clean && target.InventoryMatch
 	}
 	if inventoryErr != nil {
-		reasons = append(reasons, "worktree_inventory_unknown")
+		*reasons = append(*reasons, "worktree_inventory_unknown")
 	}
+	effect.exact = sourceErr == nil && source.Exists && source.OID == intent.OID && source.Tree == intent.Tree && source.CheckedOutAt == intent.Target && targetExact
+	return effect
+}
+
+// classify finishes observation with the create's classification, given
+// whether the parent matched the intent, and returns it.
+func (effect createEffect) classify(parentExact bool, observation *WorktreeObservationRecord, reasons []string) string {
 	sort.Strings(reasons)
 	observation.Reasons = uniqueReasonStrings(reasons)
+	class := "partial_or_unknown"
 	switch {
-	case parentExact && refExact && sourceErr == nil && source.Exists && source.OID == operationStartOID(operation) && source.Tree == operationStartTree(operation) && source.CheckedOutAt == operation.TargetLocator && targetExact:
-		observation.Classification = "exact_effect"
-		observation.Reasons = []string{}
-		return "exact_effect", observation
-	case parentExact && refExact && sourceAbsent && targetAbsent && inventoryErr == nil:
-		observation.Classification = "no_effect"
-		observation.Reasons = []string{}
-		return "no_effect", observation
-	case parentExact && refExact && branchOnly && targetAbsent && inventoryErr == nil:
-		observation.Classification = "branch_only"
-		observation.Reasons = []string{}
-		return "branch_only", observation
-	default:
-		observation.Classification = "partial_or_unknown"
-		if len(observation.Reasons) == 0 {
-			observation.Reasons = []string{"task_worktree_reconciliation_required"}
-		}
-		return "partial_or_unknown", observation
+	case parentExact && effect.exact:
+		class = "exact_effect"
+	case parentExact && effect.sourceAbsent && effect.targetAbsent && effect.inventoryKnown:
+		class = "no_effect"
+	case parentExact && effect.branchOnly && effect.targetAbsent && effect.inventoryKnown:
+		class = "branch_only"
 	}
+	observation.Classification = class
+	if class != "partial_or_unknown" {
+		observation.Reasons = []string{}
+	} else if len(observation.Reasons) == 0 {
+		observation.Reasons = []string{"task_worktree_reconciliation_required"}
+	}
+	return class
 }
 
 func uniqueReasonStrings(values []string) []string {

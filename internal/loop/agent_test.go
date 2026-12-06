@@ -71,7 +71,8 @@ func fakeLoopAgent() int {
 	}
 	prompt, err := io.ReadAll(os.Stdin)
 	env := strings.Join([]string{os.Getenv("PLY_LOOP_RUN_ID"), os.Getenv("PLY_LOOP_LAST_OK_AT"), string(prompt)}, "\n")
-	if err != nil || os.WriteFile("agent-env", []byte(env), 0o600) != nil {
+	if err != nil || os.WriteFile("agent-env", []byte(env), 0o600) != nil ||
+		os.WriteFile("agent-epic", []byte(os.Getenv("PLY_LOOP_EPIC")), 0o600) != nil {
 		return 93
 	}
 	if os.Getenv("PLY_TEST_AGENT_EXIT") != "" {
