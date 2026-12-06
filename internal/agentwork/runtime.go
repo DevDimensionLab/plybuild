@@ -91,6 +91,7 @@ type wireAgent struct {
 	Terminal      string `json:"terminal_id"`
 	Ready         *bool  `json:"interactive_ready"`
 	LaunchPending bool   `json:"launch_pending"`
+	ForegroundCwd string `json:"foreground_cwd"`
 	Session       *struct {
 		Agent string `json:"agent"`
 		Kind  string `json:"kind"`
@@ -103,7 +104,7 @@ func (w wireAgent) observation() Observation {
 	if w.Session != nil && w.Session.Agent == w.Provider && w.Session.Kind == "id" {
 		i.Session = w.Session.Value
 	}
-	return Observation{Identity: i, Status: w.Status, Ready: w.Ready, LaunchPending: w.LaunchPending}
+	return Observation{Identity: i, Status: w.Status, Ready: w.Ready, LaunchPending: w.LaunchPending, ForegroundCwd: w.ForegroundCwd}
 }
 func (h HerdrRuntime) List() ([]Observation, error) {
 	raw, e := h.call("agent", "list")

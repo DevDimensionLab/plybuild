@@ -1,0 +1,522 @@
+package cmd
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentstatus"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/spf13/cobra"
+)
+
+// Fixed JSON contract names of the agent register readbacks.
+const (
+	agentRegisterReadbackKind  = "PlyAgentRegisterReadback@1"
+	agentRegisterListKind      = "PlyAgentList@1"
+	agentRegisterForgetKind    = "PlyAgentForget@1"
+	agentRegisterSchemaVersion = 1
+)
+
+// agentListSource is one source ply agent list read, and why it gave nothing
+// when it is unavailable.
+type agentListSource struct {
+	Source string `json:"source"`
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
+
+// agentHerdr is what the agent register reads from and writes to Herdr.
+type agentHerdr interface {
+	List() ([]agentwork.Observation, error)
+	Tabs() ([]agentwork.Tab, error)
+	RenameTab(tab, label string) error
+}
+
+type agentRegisterDependencies struct {
+	workspace workspace.Dependencies
+	herdr     agentHerdr
+	now       func() time.Time
+}
+
+func systemAgentRegisterDependencies() agentRegisterDependencies {
+	return agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now}
+}
+
+// agentDeviationText says what each deviation means in the text of hello.
+var agentDeviationText = map[string]string{
+	agentregister.DeviationCwdOutsideRepo: "the working directory is outside every path of the workspace registry",
+	agentregister.DeviationGone:           "Herdr does not know this session",
+	agentregister.DeviationDuplicateName:  "another live session is registered with this name",
+}
+
+// newAgentRegisterCommands are hello, list and forget of ply agent.
+func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
+	var format, name, role, project, repo, actor string
+	flagError := func(*cobra.Command, error) error { return agentRegisterInvalidArguments("invalid flag") }
+	validate := func(required ...string) cobra.PositionalArgs {
+		return func(cmd *cobra.Command, args []string) error {
+			if len(args) != 0 {
+				return agentRegisterInvalidArguments(fmt.Sprintf("expected no positional arguments, got %d", len(args)))
+			}
+			if format != "text" && format != "json" {
+				return agentRegisterInvalidArguments("--format must be text or json")
+			}
+			for _, flag := range required {
+				if !cmd.Flags().Changed(flag) {
+					return agentRegisterInvalidArguments("--" + flag + " is required")
+				}
+			}
+			return nil
+		}
+	}
+	prepare := func(c *cobra.Command) *cobra.Command {
+		c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+		// Flag errors from pflag repeat the raw input, so only a fixed detail is kept.
+		c.SetFlagErrorFunc(flagError)
+		return c
+	}
+
+	hello := prepare(&cobra.Command{
+		Use:   "hello --name <name> --role <role> [--project <project-id>] [--repo <repo-id>]",
+		Short: "Register this agent session on this machine and name its Herdr tab",
+		Long: "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\n" +
+			"working directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n" +
+			"~/.local/state); hello again from the same session replaces it. The name matches " + agentregister.NamePattern.String() + ".\n" +
+			"When Herdr shows the session in a tab with one pane, the tab is renamed to the name. Outside Herdr nothing is renamed.\n" +
+			"In a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\n" +
+			"The answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\n" +
+			"A deviation is a warning, never a refusal.",
+		Example: "  ply agent hello --name ply-planner --role planner --project ply --repo ply-planner",
+		Args:    validate("name", "role"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			agent, err := d.hello(agentregister.Record{Name: name, Role: role, Project: project, Repo: repo, StartedBy: agentregister.StartedByAgent})
+			if err != nil {
+				return err
+			}
+			if format == "json" {
+				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
+					Kind          string     `json:"kind"`
+					SchemaVersion int        `json:"schema_version"`
+					Agent         agentHello `json:"agent"`
+				}{agentRegisterReadbackKind, agentRegisterSchemaVersion, agent})
+			}
+			var out strings.Builder
+			fmt.Fprintf(&out, "%s %s registered\n", agent.Name, agent.Actor)
+			for _, deviation := range agent.Deviations {
+				text := agentDeviationText[deviation]
+				if deviation == agentregister.DeviationNameMismatch {
+					text = fmt.Sprintf("the Herdr tab is labeled %q", agent.Observed.TabLabel)
+				}
+				fmt.Fprintf(&out, "deviation %s: %s\n", deviation, text)
+			}
+			_, err = io.WriteString(cmd.OutOrStdout(), out.String())
+			return err
+		},
+	})
+	hello.Flags().StringVar(&name, "name", "", "the agent's name, as its Herdr tab, plan owner and PLY_ACTOR use it (required)")
+	hello.Flags().StringVar(&role, "role", "", "the agent's role, such as planner or developer (required)")
+	hello.Flags().StringVar(&project, "project", "", "Project ID the agent works in")
+	hello.Flags().StringVar(&repo, "repo", "", "repository ID the agent works in")
+
+	list := prepare(&cobra.Command{
+		Use:   "list [--project <project-id>]",
+		Short: "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",
+		Long: "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by), observed\n" +
+			"(pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed), status\n" +
+			"(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\n" +
+			"deviations they do not know:\n" +
+			"  cwd_outside_repo  the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n" +
+			"  unregistered      Herdr answered and has a Claude or Codex agent without a post\n" +
+			"  gone              Herdr answered and does not know the registered session\n" +
+			"  name_mismatch     the Herdr tab is labeled otherwise than the registered name\n" +
+			"  duplicate_name    two live sessions are registered with the same name\n" +
+			"With --project only agents registered in that Project are listed; unregistered agents are listed only without it.\n" +
+			"sources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\n" +
+			"Project. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\n" +
+			"Files that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\n" +
+			"Nothing is written and no tab is renamed.\n" +
+			"Text lines are <name> <actor> <role> <project> <state> <pane> [<deviations>], with - for what is not known, then\n" +
+			"invalid <file>: <error> and unavailable <source>: <error>.",
+		Example: "  ply agent list --format json\n  ply agent list --project ply",
+		Args:    validate(),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store, err := d.store()
+			if err != nil {
+				return err
+			}
+			records, unreadable, err := store.List()
+			if err != nil {
+				return err
+			}
+			invalid := []agentregister.InvalidFile{}
+			for _, file := range unreadable {
+				invalid = append(invalid, agentregister.InvalidFile{File: "register/" + file.File, Error: file.Error})
+			}
+			herdr := d.readHerdr()
+			sources := []agentListSource{agentSource("herdr", herdr.err)}
+			var inRepo func(string) bool
+			var posts []agentregister.Status
+			found, err := d.readWorkspace()
+			sources = append(sources, agentSource("workspace", agentWorkspaceError(err)))
+			if err == nil {
+				inRepo = found.inRepo
+				for _, project := range found.projects {
+					read, unreadable, err := agentStatusPosts(project)
+					source := agentSource("agent-status:"+string(project.ID), "")
+					if err != nil {
+						source = agentSource(source.Source, err.Error())
+					}
+					sources = append(sources, source)
+					posts = append(posts, read...)
+					for _, file := range unreadable {
+						invalid = append(invalid, agentregister.InvalidFile{File: "agent-status/" + string(project.ID) + "/" + file.File, Error: file.Error})
+					}
+				}
+			}
+			agents := []agentregister.Agent{}
+			for _, agent := range agentregister.Merge(records, herdr.register(), agentStatuses(records, posts), inRepo) {
+				if !cmd.Flags().Changed("project") || (agent.Name != "" && agent.Project == project) {
+					agents = append(agents, agent)
+				}
+			}
+			if format == "json" {
+				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
+					Kind          string                      `json:"kind"`
+					SchemaVersion int                         `json:"schema_version"`
+					ObservedAt    string                      `json:"observed_at"`
+					Sources       []agentListSource           `json:"sources"`
+					Agents        []agentregister.Agent       `json:"agents"`
+					Invalid       []agentregister.InvalidFile `json:"invalid"`
+				}{agentRegisterListKind, agentRegisterSchemaVersion, agentTime(d.now()), sources, agents, invalid})
+			}
+			var out strings.Builder
+			for _, agent := range agents {
+				fields := []string{agent.Name, agent.Actor, agent.Role, agent.Project, agent.Observed.State, agent.Observed.Pane}
+				for i, field := range fields {
+					if field == "" {
+						fields[i] = "-"
+					}
+				}
+				if len(agent.Deviations) > 0 {
+					fields = append(fields, strings.Join(agent.Deviations, ","))
+				}
+				out.WriteString(strings.Join(fields, " ") + "\n")
+			}
+			for _, file := range invalid {
+				fmt.Fprintf(&out, "invalid %s: %s\n", file.File, file.Error)
+			}
+			for _, source := range sources {
+				if source.Error != "" {
+					fmt.Fprintf(&out, "unavailable %s: %s\n", source.Source, source.Error)
+				}
+			}
+			_, err = io.WriteString(cmd.OutOrStdout(), out.String())
+			return err
+		},
+	})
+	list.Flags().StringVar(&project, "project", "", "only agents registered in this Project")
+
+	forget := prepare(&cobra.Command{
+		Use:   "forget --actor <provider:session>",
+		Short: "Remove the post of a session from the register",
+		Long:  "Ply never removes a post itself; a post of a session that is gone stays until it is forgotten. Forgetting a missing post is not an error; removed says whether a post was removed.",
+		Args:  validate("actor"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store, err := d.store()
+			if err != nil {
+				return err
+			}
+			removed, err := store.Forget(actor)
+			if err != nil {
+				return err
+			}
+			if format == "json" {
+				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
+					Kind          string `json:"kind"`
+					SchemaVersion int    `json:"schema_version"`
+					Actor         string `json:"actor"`
+					Removed       bool   `json:"removed"`
+				}{agentRegisterForgetKind, agentRegisterSchemaVersion, actor, removed})
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s removed: %t\n", actor, removed)
+			return err
+		},
+	})
+	forget.Flags().StringVar(&actor, "actor", "", "the session to forget, <provider>:<session> as ply agent list shows it (required)")
+
+	return []*cobra.Command{hello, list, forget}
+}
+
+// store is the register of this machine, $XDG_STATE_HOME/ply/agents.
+func (d agentRegisterDependencies) store() (agentregister.Store, error) {
+	state, err := plyStateDir()
+	if err != nil {
+		return agentregister.Store{}, &agentregister.Error{Class: agentregister.ClassIOError, Detail: "could not resolve the state directory"}
+	}
+	return agentregister.Open(filepath.Join(state, "agents"), d.now), nil
+}
+
+// agentHello is the answer of hello: the post, what Herdr shows and the
+// deviations of the agent. hello reads no status posts.
+type agentHello struct {
+	agentregister.Record
+	Observed   agentregister.Observed `json:"observed"`
+	Deviations []string               `json:"deviations"`
+}
+
+// hello writes the post of this session, renames its Herdr tab when it can and
+// returns the agent as list shows it.
+func (d agentRegisterDependencies) hello(r agentregister.Record) (agentHello, error) {
+	provider, session, err := agentSession()
+	if err != nil {
+		return agentHello{}, err
+	}
+	r.Provider, r.Actor = provider, provider+":"+session
+	if r.Cwd, err = workspace.ProjectPhysicalWorkingDirectory(d.workspace.Files); err != nil {
+		return agentHello{}, err
+	}
+	// A working directory in no workspace is outside every registered path.
+	inRepo := func(string) bool { return false }
+	found, err := d.readWorkspace()
+	switch {
+	case err == nil:
+		if err = agentCheckRegistered(found.projects, r.Project, r.Repo); err != nil {
+			return agentHello{}, err
+		}
+		inRepo = found.inRepo
+	case agentWorkspaceError(err) != string(workspace.ErrorWorkspaceNotFound):
+		return agentHello{}, err
+	}
+	store, err := d.store()
+	if err != nil {
+		return agentHello{}, err
+	}
+	if _, err = store.Put(r); err != nil {
+		return agentHello{}, err
+	}
+	records, _, err := store.List()
+	if err != nil {
+		return agentHello{}, err
+	}
+	herdr := d.readHerdr()
+	if tab, ok := herdr.renamable(provider, session, r.Name); ok {
+		// A refused rename leaves the label, which then shows as name_mismatch.
+		_ = d.herdr.RenameTab(tab, r.Name)
+		herdr.readTabs(d.herdr)
+	}
+	for _, agent := range agentregister.Merge(records, herdr.register(), nil, inRepo) {
+		if agent.Actor == r.Actor {
+			return agentHello{agent.Record, agent.Observed, agent.Deviations}, nil
+		}
+	}
+	return agentHello{}, &agentregister.Error{Class: agentregister.ClassIOError, Detail: "the post was written but could not be read back"}
+}
+
+// agentCheckRegistered refuses a Project or repository the workspace does not
+// have. The IDs are checked for form first, so the detail repeats only an ID.
+func agentCheckRegistered(projects []workspace.ProjectRecord, project, repo string) error {
+	if project != "" && workspace.ValidateIdentifier("project", project) != nil {
+		return agentRegisterInvalidArguments("project must be a Project ID")
+	}
+	if repo != "" && workspace.ValidateIdentifier("repository", repo) != nil {
+		return agentRegisterInvalidArguments("repo must be a repository ID")
+	}
+	inProject, anywhere, known := false, false, project == ""
+	for _, candidate := range projects {
+		has := slices.Contains(candidate.RepoIDs, workspace.RepoID(repo))
+		anywhere = anywhere || has
+		if string(candidate.ID) == project {
+			known, inProject = true, has
+		}
+	}
+	switch {
+	case !known:
+		return agentRegisterInvalidArguments("project " + project + " is not registered in the workspace")
+	case repo != "" && project != "" && !inProject:
+		return agentRegisterInvalidArguments("repo " + repo + " is not a repository of project " + project)
+	case repo != "" && !anywhere:
+		return agentRegisterInvalidArguments("repo " + repo + " is not registered in the workspace")
+	}
+	return nil
+}
+
+// agentSession reads the provider and its session ID from the environment.
+func agentSession() (provider, session string, err error) {
+	for _, candidate := range agentregister.Providers {
+		if value := os.Getenv(intelligenceSessionVariables[candidate]); value != "" {
+			if session != "" {
+				return "", "", agentRegisterInvalidArguments("both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set; exactly one must name this session")
+			}
+			provider, session = candidate, value
+		}
+	}
+	if session == "" {
+		return "", "", agentRegisterInvalidArguments("no session in the environment: CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID must be set")
+	}
+	return provider, session, nil
+}
+
+// agentWorkspace is what the workspace that contains the working directory
+// says: its Projects, and whether a directory lies under a registered path.
+type agentWorkspace struct {
+	projects []workspace.ProjectRecord
+	inRepo   func(cwd string) bool
+}
+
+func (d agentRegisterDependencies) readWorkspace() (agentWorkspace, error) {
+	files := d.workspace.Files
+	physical := func(path string) string {
+		if resolved, err := files.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return filepath.Clean(path)
+	}
+	projects, paths, err := workspace.DefinedProjectPaths(d.workspace)
+	if err != nil {
+		return agentWorkspace{}, err
+	}
+	for i := range paths {
+		paths[i] = physical(paths[i])
+	}
+	return agentWorkspace{projects: projects, inRepo: func(cwd string) bool {
+		cwd = physical(cwd)
+		for _, path := range paths {
+			if workspace.PathWithin(path, cwd) {
+				return true
+			}
+		}
+		return false
+	}}, nil
+}
+
+// agentWorkspaceError names why the workspace could not be read by its fixed
+// class, never by a detail with paths; "" when err is nil.
+func agentWorkspaceError(err error) string {
+	var projectError *workspace.ProjectError
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &projectError):
+		return string(projectError.Class)
+	}
+	return "workspace_unreadable"
+}
+
+// agentSource is a source that is ok, or unavailable when failure says why.
+func agentSource(name, failure string) agentListSource {
+	if failure != "" {
+		return agentListSource{Source: name, Status: "unavailable", Error: failure}
+	}
+	return agentListSource{Source: name, Status: "ok"}
+}
+
+// agentStatusPosts reads the status posts of one Project and its files that
+// cannot be read.
+func agentStatusPosts(project workspace.ProjectRecord) ([]agentregister.Status, []agentstatus.InvalidFile, error) {
+	directory, err := project.Data().AgentStatus()
+	if err != nil {
+		return nil, nil, err
+	}
+	result, err := agentstatus.Open(directory).List()
+	if err != nil {
+		return nil, nil, err
+	}
+	var posts []agentregister.Status
+	for _, item := range result.Items {
+		posts = append(posts, agentregister.Status{Project: string(project.ID), Item: item})
+	}
+	return posts, result.Invalid, nil
+}
+
+// agentStatuses picks the status post of each actor: the one in the Project
+// the actor is registered in, else the one reported last.
+func agentStatuses(records []agentregister.Record, posts []agentregister.Status) map[string]agentregister.Status {
+	registered := map[string]string{}
+	for _, r := range records {
+		registered[r.Actor] = r.Project
+	}
+	statuses := map[string]agentregister.Status{}
+	for _, post := range posts {
+		current, found := statuses[post.Actor]
+		project := registered[post.Actor]
+		if !found || post.Project == project || (current.Project != project && post.ReportedAt > current.ReportedAt) {
+			statuses[post.Actor] = post
+		}
+	}
+	return statuses
+}
+
+// agentHerdrReading is one reading of Herdr's agents and tabs.
+type agentHerdrReading struct {
+	agents []agentwork.Observation
+	listed bool
+	tabs   []agentwork.Tab
+	err    string
+}
+
+func (d agentRegisterDependencies) readHerdr() *agentHerdrReading {
+	reading := &agentHerdrReading{}
+	agents, err := d.herdr.List()
+	if err != nil {
+		reading.err = err.Error()
+		return reading
+	}
+	reading.agents, reading.listed = agents, true
+	reading.readTabs(d.herdr)
+	return reading
+}
+
+func (r *agentHerdrReading) readTabs(herdr agentHerdr) {
+	tabs, err := herdr.Tabs()
+	r.tabs, r.err = tabs, ""
+	if err != nil {
+		r.tabs, r.err = nil, err.Error()
+	}
+}
+
+// renamable returns the tab of the session when Herdr shows the session in
+// exactly one pane, of a tab with only that pane and another label than name.
+func (r *agentHerdrReading) renamable(provider, session, name string) (string, bool) {
+	tab, panes := "", 0
+	for _, agent := range r.agents {
+		if agent.Provider == provider && agent.Session == session {
+			tab, panes = agent.Tab, panes+1
+		}
+	}
+	if panes != 1 {
+		return "", false
+	}
+	for _, candidate := range r.tabs {
+		if candidate.ID == tab {
+			return tab, candidate.PaneCount == 1 && candidate.Label != name
+		}
+	}
+	return "", false
+}
+
+func (r *agentHerdrReading) register() agentregister.Herdr {
+	herdr := agentregister.Herdr{Tabs: map[string]string{}, Error: r.err}
+	if r.listed {
+		herdr.Agents = []agentregister.LiveAgent{}
+	}
+	for _, agent := range r.agents {
+		herdr.Agents = append(herdr.Agents, agentregister.LiveAgent{Provider: agent.Provider, Session: agent.Session, State: agent.Status,
+			Pane: agent.Pane, Tab: agent.Tab, ForegroundCwd: agent.ForegroundCwd})
+	}
+	for _, tab := range r.tabs {
+		herdr.Tabs[tab.ID] = tab.Label
+	}
+	return herdr
+}
+
+func agentRegisterInvalidArguments(detail string) error {
+	return &agentregister.Error{Class: agentregister.ClassInvalidArguments, Detail: detail}
+}

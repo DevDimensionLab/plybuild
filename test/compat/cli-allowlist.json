@@ -79,6 +79,185 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply agent hello --name ply-planner --role planner --project ply --repo ply-planner",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for hello"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "name",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "the agent's name, as its Herdr tab, plan owner and PLY_ACTOR use it (required)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID the agent works in"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "repo",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "repository ID the agent works in"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "role",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "the agent's role, such as planner or developer (required)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\nworking directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n~/.local/state); hello again from the same session replaces it. The name matches ^[a-z0-9][a-z0-9-]{0,63}$.\nWhen Herdr shows the session in a tab with one pane, the tab is renamed to the name. Outside Herdr nothing is renamed.\nIn a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\nThe answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\nA deviation is a warning, never a refusal.",
+        "path": "ply agent hello",
+        "runnable": true,
+        "short": "Register this agent session on this machine and name its Herdr tab",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "hello --name <name> --role <role> [--project <project-id>] [--repo <repo-id>]"
+      },
+      "kind": "command_added",
+      "path": "ply agent hello"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply agent list --format json\n  ply agent list --project ply",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only agents registered in this Project"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by), observed\n(pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed), status\n(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\ndeviations they do not know:\n  cwd_outside_repo  the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n  unregistered      Herdr answered and has a Claude or Codex agent without a post\n  gone              Herdr answered and does not know the registered session\n  name_mismatch     the Herdr tab is labeled otherwise than the registered name\n  duplicate_name    two live sessions are registered with the same name\nWith --project only agents registered in that Project are listed; unregistered agents are listed only without it.\nsources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\nProject. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\nFiles that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\nNothing is written and no tab is renamed.\nText lines are <name> <actor> <role> <project> <state> <pane> [<deviations>], with - for what is not known, then\ninvalid <file>: <error> and unavailable <source>: <error>.",
+        "path": "ply agent list",
+        "runnable": true,
+        "short": "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list [--project <project-id>]"
+      },
+      "kind": "command_added",
+      "path": "ply agent list"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply agent-status set --project ply --actor claude:<session-id> --pane w7:pT --state waiting_background --ref PLAN-40 --for 30m\n  ply agent-status list --project ply --format json\n  ply agent-status clear --project ply --actor claude:<session-id>",
         "flags": [
           {
@@ -12301,6 +12480,76 @@
       },
       "kind": "command_added",
       "path": "ply intelligence draft"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "actor",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "the session to forget, <provider>:<session> as ply agent list shows it (required)"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for forget"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Ply never removes a post itself; a post of a session that is gone stays until it is forgotten. Forgetting a missing post is not an error; removed says whether a post was removed.",
+        "path": "ply agent forget",
+        "runnable": true,
+        "short": "Remove the post of a session from the register",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "forget --actor <provider:session>"
+      },
+      "kind": "command_added",
+      "path": "ply agent forget"
     },
     {
       "after": {

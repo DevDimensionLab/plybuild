@@ -1,0 +1,641 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/spf13/cobra"
+)
+
+var registerNow = time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
+
+// fakeAgentHerdr is Herdr as the register commands see it. A rename changes
+// the label a later Tabs returns, unless renameErr refuses it.
+type fakeAgentHerdr struct {
+	agents                      []agentwork.Observation
+	tabs                        []agentwork.Tab
+	listErr, tabsErr, renameErr error
+	renames                     [][2]string
+	reads                       int
+}
+
+func (f *fakeAgentHerdr) List() ([]agentwork.Observation, error) {
+	f.reads++
+	return f.agents, f.listErr
+}
+
+func (f *fakeAgentHerdr) Tabs() ([]agentwork.Tab, error) {
+	f.reads++
+	return append([]agentwork.Tab(nil), f.tabs...), f.tabsErr
+}
+
+func (f *fakeAgentHerdr) RenameTab(tab, label string) error {
+	f.renames = append(f.renames, [2]string{tab, label})
+	if f.renameErr != nil {
+		return f.renameErr
+	}
+	for i := range f.tabs {
+		if f.tabs[i].ID == tab {
+			f.tabs[i].Label = label
+		}
+	}
+	return nil
+}
+
+func herdrAgent(provider, session, pane, tab, cwd string) agentwork.Observation {
+	return agentwork.Observation{Identity: agentwork.Identity{Provider: provider, Session: session, Workspace: "w1", Tab: tab, Pane: pane, Terminal: "term-" + pane},
+		Status: "working", ForegroundCwd: cwd}
+}
+
+// registerSession gives the test its own register directory and exactly the
+// session variables it names; the variables of the session running the tests
+// never leak in.
+func registerSession(t *testing.T, claude, codex string) string {
+	t.Helper()
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", claude)
+	t.Setenv("CODEX_THREAD_ID", codex)
+	return filepath.Join(state, "ply", "agents")
+}
+
+func runAgentRegister(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...string) (string, error) {
+	t.Helper()
+	t.Chdir(cwd)
+	parent := &cobra.Command{Use: "agent"}
+	parent.AddCommand(newAgentRegisterCommands(agentRegisterDependencies{
+		workspace: workspace.SystemDependencies(), herdr: herdr, now: func() time.Time { return registerNow },
+	})...)
+	parent.SilenceUsage, parent.SilenceErrors = true, true // as RootCmd under ExecuteE
+	var stdout bytes.Buffer
+	parent.SetOut(&stdout)
+	parent.SetErr(&bytes.Buffer{})
+	parent.SetArgs(args)
+	err := parent.Execute()
+	return stdout.String(), err
+}
+
+type registerHello struct {
+	Kind  string              `json:"kind"`
+	Agent agentregister.Agent `json:"agent"`
+}
+
+type registerList struct {
+	Kind       string                      `json:"kind"`
+	ObservedAt string                      `json:"observed_at"`
+	Sources    []agentListSource           `json:"sources"`
+	Agents     []agentregister.Agent       `json:"agents"`
+	Invalid    []agentregister.InvalidFile `json:"invalid"`
+}
+
+// sources renders the sources of a list as <source>=<status>[:<error>].
+func (l registerList) sources() []string {
+	var out []string
+	for _, source := range l.Sources {
+		line := source.Source + "=" + source.Status
+		if source.Error != "" {
+			line += ":" + source.Error
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func agentHelloJSON(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...string) registerHello {
+	t.Helper()
+	out, err := runAgentRegister(t, herdr, cwd, append(append([]string{"hello"}, args...), "--format", "json")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := planKeys(t, out); !reflect.DeepEqual(keys, []string{"kind", "schema_version", "agent"}) {
+		t.Fatalf("hello keys %v", keys)
+	}
+	var hello registerHello
+	if err := json.Unmarshal([]byte(out), &hello); err != nil || hello.Kind != "PlyAgentRegisterReadback@1" {
+		t.Fatalf("hello %s %v", out, err)
+	}
+	// hello reads no status posts, so its answer has no status.
+	var raw struct {
+		Agent map[string]json.RawMessage `json:"agent"`
+	}
+	if err := json.Unmarshal([]byte(out), &raw); err != nil || raw.Agent["observed"] == nil || raw.Agent["deviations"] == nil {
+		t.Fatalf("hello agent %s %v", out, err)
+	}
+	if _, found := raw.Agent["status"]; found {
+		t.Fatalf("hello answered with a status: %s", out)
+	}
+	return hello
+}
+
+func agentListJSON(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...string) registerList {
+	t.Helper()
+	out, err := runAgentRegister(t, herdr, cwd, append(append([]string{"list"}, args...), "--format", "json")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := planKeys(t, out); !reflect.DeepEqual(keys, []string{"kind", "schema_version", "observed_at", "sources", "agents", "invalid"}) {
+		t.Fatalf("list keys %v", keys)
+	}
+	var list registerList
+	if err := json.Unmarshal([]byte(out), &list); err != nil || list.Kind != "PlyAgentList@1" || list.ObservedAt != "2026-12-06T18:00:00Z" {
+		t.Fatalf("list %s %v", out, err)
+	}
+	if list.Sources == nil || list.Agents == nil || list.Invalid == nil {
+		t.Fatalf("sources, agents and invalid must be lists: %s", out)
+	}
+	return list
+}
+
+func requireRegisterClass(t *testing.T, err error, class string) {
+	t.Helper()
+	var typed *agentregister.Error
+	if !errors.As(err, &typed) || typed.Class != class {
+		t.Fatalf("error %v, want class %s", err, class)
+	}
+}
+
+func TestAgentHelloRegistersTheSessionAndRenamesItsTab(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	directory := registerSession(t, "s-1", "")
+	cwd := filepath.Join(root, "a", "app")
+	herdr := &fakeAgentHerdr{
+		agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd), herdrAgent("claude", "s-2", "w1:p2", "w1:t2", cwd)},
+		tabs:   []agentwork.Tab{{Workspace: "w1", ID: "w1:t1", Label: "plybuild", PaneCount: 1}, {Workspace: "w1", ID: "w1:t2", Label: "other", PaneCount: 1}},
+	}
+	hello := agentHelloJSON(t, herdr, cwd, "--name", "ply-planner", "--role", "planner", "--project", "a", "--repo", "a-app")
+	want := agentregister.Record{Actor: "claude:s-1", Name: "ply-planner", Role: "planner", Project: "a", Repo: "a-app", Cwd: cwd,
+		Provider: "claude", RegisteredAt: "2026-12-06T18:00:00Z", StartedBy: "agent"}
+	if hello.Agent.Record != want {
+		t.Fatalf("post %+v, want %+v", hello.Agent.Record, want)
+	}
+	observed := agentregister.Observed{Pane: "w1:p1", TabID: "w1:t1", TabLabel: "ply-planner", ForegroundCwd: cwd, State: "working"}
+	if hello.Agent.Observed != observed || len(hello.Agent.Deviations) != 0 || hello.Agent.Status != nil {
+		t.Fatalf("agent %+v", hello.Agent)
+	}
+	if !reflect.DeepEqual(herdr.renames, [][2]string{{"w1:t1", "ply-planner"}}) {
+		t.Fatalf("renames %v", herdr.renames)
+	}
+	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 1 {
+		t.Fatalf("register files %v %v", entries, err)
+	}
+	text, err := runAgentRegister(t, herdr, cwd, "hello", "--name", "ply-planner", "--role", "planner", "--project", "a")
+	if err != nil || text != "ply-planner claude:s-1 registered\n" {
+		t.Fatalf("text %q %v", text, err)
+	}
+	if len(herdr.renames) != 1 {
+		t.Fatalf("a tab that already has the name was renamed: %v", herdr.renames)
+	}
+}
+
+func TestAgentHelloAgainFromTheSameSessionReplacesThePost(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "", "thread-7")
+	cwd := filepath.Join(root, "a", "app")
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("codex", "thread-7", "w1:p1", "w1:t1", cwd)},
+		tabs: []agentwork.Tab{{ID: "w1:t1", Label: "first", PaneCount: 1}}}
+	agentHelloJSON(t, herdr, cwd, "--name", "first", "--role", "developer")
+	second := agentHelloJSON(t, herdr, cwd, "--name", "second", "--role", "reviewer")
+	if second.Agent.Actor != "codex:thread-7" || second.Agent.Provider != "codex" || second.Agent.Project != "" || second.Agent.Observed.TabLabel != "second" {
+		t.Fatalf("second %+v", second.Agent)
+	}
+	list := agentListJSON(t, herdr, cwd)
+	if len(list.Agents) != 1 || list.Agents[0].Name != "second" || list.Agents[0].Role != "reviewer" {
+		t.Fatalf("agents %+v", list.Agents)
+	}
+}
+
+func TestAgentHelloLeavesATabItCannotRenameAndReportsNameMismatch(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	for name, herdr := range map[string]*fakeAgentHerdr{
+		"tab with several panes": {tabs: []agentwork.Tab{{ID: "w1:t1", Label: "review go", PaneCount: 2}}},
+		"Herdr refuses":          {tabs: []agentwork.Tab{{ID: "w1:t1", Label: "review go", PaneCount: 1}}, renameErr: errors.New("herdr_response_invalid")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			registerSession(t, "s-1", "")
+			herdr.agents = []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd)}
+			hello := agentHelloJSON(t, herdr, cwd, "--name", "reviewer", "--role", "reviewer")
+			if !reflect.DeepEqual(hello.Agent.Deviations, []string{"name_mismatch"}) || hello.Agent.Observed.TabLabel != "review go" {
+				t.Fatalf("agent %+v", hello.Agent)
+			}
+			if renamed := len(herdr.renames) > 0; renamed != (herdr.renameErr != nil) {
+				t.Fatalf("renames %v", herdr.renames)
+			}
+			text, err := runAgentRegister(t, herdr, cwd, "hello", "--name", "reviewer", "--role", "reviewer")
+			if err != nil || text != "reviewer claude:s-1 registered\ndeviation name_mismatch: the Herdr tab is labeled \"review go\"\n" {
+				t.Fatalf("text %q %v", text, err)
+			}
+		})
+	}
+}
+
+func TestAgentHelloOutsideHerdrIsAcceptedAndRenamesNothing(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	t.Run("Herdr does not answer", func(t *testing.T) {
+		registerSession(t, "s-1", "")
+		herdr := &fakeAgentHerdr{listErr: errors.New("herdr_source_unavailable"), tabsErr: errors.New("herdr_source_unavailable")}
+		hello := agentHelloJSON(t, herdr, cwd, "--name", "solo", "--role", "developer")
+		if (hello.Agent.Observed != agentregister.Observed{Error: "herdr_source_unavailable"}) || len(hello.Agent.Deviations) != 0 || len(herdr.renames) != 0 {
+			t.Fatalf("agent %+v renames %v", hello.Agent, herdr.renames)
+		}
+	})
+	t.Run("Herdr does not know the session", func(t *testing.T) {
+		registerSession(t, "s-1", "")
+		herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "other", "w1:p1", "w1:t1", cwd)},
+			tabs: []agentwork.Tab{{ID: "w1:t1", Label: "other", PaneCount: 1}}}
+		hello := agentHelloJSON(t, herdr, cwd, "--name", "solo", "--role", "developer")
+		if !reflect.DeepEqual(hello.Agent.Deviations, []string{"gone"}) || len(herdr.renames) != 0 {
+			t.Fatalf("agent %+v renames %v", hello.Agent, herdr.renames)
+		}
+	})
+}
+
+func TestAgentHelloWarnsAboutAWorkingDirectoryOutsideTheRegisteredPaths(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	backup := filepath.Join(root, "backups", "a", "app")
+	if err := os.MkdirAll(backup, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, cwd := range map[string]string{"inside the workspace": backup, "outside every workspace": elsewhere} {
+		t.Run(name, func(t *testing.T) {
+			directory := registerSession(t, "s-1", "")
+			herdr := &fakeAgentHerdr{listErr: errors.New("herdr_source_unavailable"), tabsErr: errors.New("herdr_source_unavailable")}
+			hello := agentHelloJSON(t, herdr, cwd, "--name", "planner", "--role", "planner", "--project", "a")
+			if !reflect.DeepEqual(hello.Agent.Deviations, []string{"cwd_outside_repo"}) || hello.Agent.Cwd != cwd {
+				t.Fatalf("agent %+v", hello.Agent)
+			}
+			if entries, err := os.ReadDir(directory); err != nil || len(entries) != 1 {
+				t.Fatalf("the post was not stored: %v %v", entries, err)
+			}
+			text, err := runAgentRegister(t, herdr, cwd, "hello", "--name", "planner", "--role", "planner")
+			if err != nil || !strings.Contains(text, "\ndeviation cwd_outside_repo: the working directory is outside every path of the workspace registry\n") {
+				t.Fatalf("text %q %v", text, err)
+			}
+		})
+	}
+}
+
+func TestAgentHelloFailsWithoutExactlyOneSessionInTheEnvironment(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	for name, session := range map[string][2]string{"none": {"", ""}, "both": {"s-1", "thread-7"}} {
+		t.Run(name, func(t *testing.T) {
+			directory := registerSession(t, session[0], session[1])
+			herdr := &fakeAgentHerdr{}
+			_, err := runAgentRegister(t, herdr, root, "hello", "--name", "planner", "--role", "planner")
+			requireRegisterClass(t, err, agentregister.ClassInvalidArguments)
+			if !strings.Contains(err.Error(), "CLAUDE_CODE_SESSION_ID") || !strings.Contains(err.Error(), "CODEX_THREAD_ID") {
+				t.Fatalf("error %v", err)
+			}
+			if _, statErr := os.Stat(directory); !os.IsNotExist(statErr) || herdr.reads != 0 {
+				t.Fatalf("a refused hello wrote or read: %v, %d Herdr reads", statErr, herdr.reads)
+			}
+		})
+	}
+}
+
+func TestAgentHelloRefusesInvalidArgumentsBeforeItWrites(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	for name, args := range map[string][]string{
+		"no name":      {"hello", "--role", "planner"},
+		"no role":      {"hello", "--name", "planner"},
+		"invalid name": {"hello", "--name", "Ply Planner", "--role", "planner"},
+		"positional":   {"hello", "planner", "--name", "planner", "--role", "planner"},
+		"format":       {"hello", "--name", "planner", "--role", "planner", "--format", "yaml"},
+		"unknown flag": {"hello", "--name", "planner", "--role", "planner", "--pane", "w1:p1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			directory := registerSession(t, "s-1", "")
+			herdr := &fakeAgentHerdr{}
+			_, err := runAgentRegister(t, herdr, root, args...)
+			requireRegisterClass(t, err, agentregister.ClassInvalidArguments)
+			if _, statErr := os.Stat(directory); !os.IsNotExist(statErr) || len(herdr.renames) != 0 {
+				t.Fatalf("a refused hello wrote or renamed: %v %v", statErr, herdr.renames)
+			}
+		})
+	}
+}
+
+func TestAgentListJoinsRegisterHerdrAndStatusPosts(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	other := filepath.Join(root, "b", "app")
+	herdr := &fakeAgentHerdr{
+		agents: []agentwork.Observation{
+			herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd),
+			herdrAgent("claude", "s-2", "w1:p2", "w1:t2", other),
+			herdrAgent("codex", "stranger", "w1:p3", "w1:t3", filepath.Join(root, "backups")),
+		},
+		tabs: []agentwork.Tab{{ID: "w1:t1", Label: "a-dev", PaneCount: 1}, {ID: "w1:t2", Label: "b-dev", PaneCount: 1}, {ID: "w1:t3", Label: "x", PaneCount: 1}},
+	}
+	registerSession(t, "s-1", "")
+	agentHelloJSON(t, herdr, cwd, "--name", "a-dev", "--role", "developer", "--project", "a", "--repo", "a-app")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "s-2")
+	agentHelloJSON(t, herdr, other, "--name", "b-dev", "--role", "developer", "--project", "b")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "s-3")
+	agentHelloJSON(t, herdr, cwd, "--name", "left", "--role", "developer", "--project", "a")
+	for _, set := range [][]string{
+		{"--project", "a", "--actor", "claude:s-1", "--state", "needs_answer", "--ref", "PLAN-340/l1"},
+		// A post in another Project than the registered one loses to the registered one.
+		{"--project", "a", "--actor", "claude:s-2", "--state", "working"},
+		{"--project", "b", "--actor", "claude:s-2", "--state", "waiting_background"},
+	} {
+		if _, err := runAgentStatus(t, root, append([]string{"set", "--pane", "w1:p1", "--for", "30m"}, set...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renames := len(herdr.renames)
+
+	list := agentListJSON(t, herdr, root)
+	var summary []string
+	for _, a := range list.Agents {
+		line := a.Name + "|" + a.Actor + "|" + a.Observed.Pane + "|" + strings.Join(a.Deviations, ",") + "|"
+		if a.Status != nil {
+			line += a.Status.Project + ":" + a.Status.State + ":" + a.Status.Ref
+		}
+		summary = append(summary, line)
+	}
+	want := []string{
+		"a-dev|claude:s-1|w1:p1||a:needs_answer:PLAN-340/l1",
+		"b-dev|claude:s-2|w1:p2||b:waiting_background:",
+		"left|claude:s-3||gone|",
+		"|codex:stranger|w1:p3|cwd_outside_repo,unregistered|",
+	}
+	if !reflect.DeepEqual(summary, want) {
+		t.Fatalf("agents\n%s\nwant\n%s", strings.Join(summary, "\n"), strings.Join(want, "\n"))
+	}
+	if len(herdr.renames) != renames {
+		t.Fatalf("list renamed a tab: %v", herdr.renames)
+	}
+	if want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=ok"}; !reflect.DeepEqual(list.sources(), want) {
+		t.Fatalf("sources %v, want %v", list.sources(), want)
+	}
+
+	inProject := agentListJSON(t, herdr, root, "--project", "a")
+	if len(inProject.Agents) != 2 || inProject.Agents[0].Name != "a-dev" || inProject.Agents[1].Name != "left" {
+		t.Fatalf("agents of project a %+v", inProject.Agents)
+	}
+	if empty := agentListJSON(t, herdr, root, "--project", "nobody"); len(empty.Agents) != 0 {
+		t.Fatalf("agents of an unused project %+v", empty.Agents)
+	}
+
+	text, err := runAgentRegister(t, herdr, root, "list")
+	wantText := "a-dev claude:s-1 developer a working w1:p1\n" +
+		"b-dev claude:s-2 developer b working w1:p2\n" +
+		"left claude:s-3 developer a - - gone\n" +
+		"- codex:stranger - - working w1:p3 cwd_outside_repo,unregistered\n"
+	if err != nil || text != wantText {
+		t.Fatalf("text %q %v", text, err)
+	}
+}
+
+func TestAgentListShowsAHerdrFailureAsObservedErrorNotAsGone(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "s-1", "")
+	cwd := filepath.Join(root, "a", "app")
+	working := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd)}, tabs: []agentwork.Tab{{ID: "w1:t1", Label: "dev", PaneCount: 1}}}
+	agentHelloJSON(t, working, cwd, "--name", "dev", "--role", "developer")
+
+	down := &fakeAgentHerdr{listErr: errors.New("herdr_source_unavailable"), tabsErr: errors.New("herdr_source_unavailable")}
+	list := agentListJSON(t, down, root)
+	if got := list.sources()[0]; got != "herdr=unavailable:herdr_source_unavailable" {
+		t.Fatalf("herdr source %q", got)
+	}
+	if len(list.Agents) != 1 || (list.Agents[0].Observed != agentregister.Observed{Error: "herdr_source_unavailable"}) || len(list.Agents[0].Deviations) != 0 {
+		t.Fatalf("agents %+v", list.Agents)
+	}
+
+	working.tabs, working.tabsErr = nil, errors.New("herdr_tabs_invalid")
+	list = agentListJSON(t, working, root)
+	want := agentregister.Observed{Pane: "w1:p1", TabID: "w1:t1", ForegroundCwd: cwd, State: "working", Error: "herdr_tabs_invalid"}
+	if len(list.Agents) != 1 || list.Agents[0].Observed != want || len(list.Agents[0].Deviations) != 0 {
+		t.Fatalf("agents without tab labels %+v", list.Agents)
+	}
+}
+
+func TestAgentListReportsAnUnreadablePostAndKeepsTheOthers(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	directory := registerSession(t, "s-1", "")
+	herdr := &fakeAgentHerdr{}
+	agentHelloJSON(t, herdr, filepath.Join(root, "a", "app"), "--name", "dev", "--role", "developer")
+	if err := os.WriteFile(filepath.Join(directory, "00000000000000000000000000000001.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list := agentListJSON(t, herdr, root)
+	if len(list.Agents) != 1 || list.Agents[0].Name != "dev" ||
+		!reflect.DeepEqual(list.Invalid, []agentregister.InvalidFile{{File: "register/00000000000000000000000000000001.json", Error: "invalid JSON"}}) {
+		t.Fatalf("list %+v", list)
+	}
+	text, err := runAgentRegister(t, herdr, root, "list")
+	if err != nil || !strings.HasSuffix(text, "invalid register/00000000000000000000000000000001.json: invalid JSON\n") {
+		t.Fatalf("text %q %v", text, err)
+	}
+}
+
+func TestAgentListOutsideAWorkspaceShowsRegisterAndHerdrAndSaysWhatIsMissing(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "s-1", "")
+	cwd := filepath.Join(root, "backups")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	herdr := &fakeAgentHerdr{
+		agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd), herdrAgent("codex", "stranger", "w1:p2", "w1:t2", "/nowhere")},
+		tabs:   []agentwork.Tab{{ID: "w1:t1", Label: "dev", PaneCount: 1}, {ID: "w1:t2", Label: "x", PaneCount: 1}},
+	}
+	if hello := agentHelloJSON(t, herdr, cwd, "--name", "dev", "--role", "developer", "--project", "a"); !reflect.DeepEqual(hello.Agent.Deviations, []string{"cwd_outside_repo"}) {
+		t.Fatalf("hello deviations %v", hello.Agent.Deviations)
+	}
+	if _, err := runAgentStatus(t, root, "set", "--project", "a", "--actor", "claude:s-1", "--pane", "w1:p1", "--state", "working", "--for", "30m"); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+
+	list := agentListJSON(t, herdr, outside)
+	if want := []string{"herdr=ok", "workspace=unavailable:workspace_not_found"}; !reflect.DeepEqual(list.sources(), want) {
+		t.Fatalf("sources %v, want %v", list.sources(), want)
+	}
+	if len(list.Agents) != 2 {
+		t.Fatalf("agents %+v", list.Agents)
+	}
+	dev, stranger := list.Agents[0], list.Agents[1]
+	// Without a workspace no directory can be judged and no status post is read.
+	if dev.Name != "dev" || dev.Observed.Pane != "w1:p1" || len(dev.Deviations) != 0 || dev.Status != nil {
+		t.Fatalf("registered agent %+v", dev)
+	}
+	if stranger.Actor != "codex:stranger" || !reflect.DeepEqual(stranger.Deviations, []string{"unregistered"}) {
+		t.Fatalf("unregistered agent %+v", stranger)
+	}
+	text, err := runAgentRegister(t, herdr, outside, "list")
+	want := "dev claude:s-1 developer a working w1:p1\n- codex:stranger - - working w1:p2 unregistered\nunavailable workspace: workspace_not_found\n"
+	if err != nil || text != want {
+		t.Fatalf("text %q %v", text, err)
+	}
+	if inside := agentListJSON(t, herdr, root); !reflect.DeepEqual(inside.Agents[0].Deviations, []string{"cwd_outside_repo"}) || inside.Agents[0].Status == nil {
+		t.Fatalf("the same agent listed from the workspace %+v", inside.Agents[0])
+	}
+}
+
+// brokenStatusSource makes the agent-status directory of project unreadable.
+func brokenStatusSource(t *testing.T, root, project string) {
+	t.Helper()
+	data := filepath.Join(root, project, "data")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "agent-status"), []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentListReportsAnUnreadableStatusSourceAndShowsTheRest(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "s-1", "")
+	cwd := filepath.Join(root, "a", "app")
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd)}, tabs: []agentwork.Tab{{ID: "w1:t1", Label: "dev", PaneCount: 1}}}
+	brokenStatusSource(t, root, "b")
+
+	// hello reads no status posts, so the broken source of another Project does not stop it.
+	agentHelloJSON(t, herdr, cwd, "--name", "dev", "--role", "developer", "--project", "a")
+	if _, err := runAgentStatus(t, root, "set", "--project", "a", "--actor", "claude:s-1", "--pane", "w1:p1", "--state", "needs_answer", "--for", "30m"); err != nil {
+		t.Fatal(err)
+	}
+
+	list := agentListJSON(t, herdr, root)
+	want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=unavailable:agent_status_io_error: read agent-status directory: failed"}
+	if !reflect.DeepEqual(list.sources(), want) {
+		t.Fatalf("sources %v, want %v", list.sources(), want)
+	}
+	if len(list.Agents) != 1 || list.Agents[0].Status == nil || list.Agents[0].Status.State != "needs_answer" || len(list.Agents[0].Deviations) != 0 {
+		t.Fatalf("agents %+v", list.Agents)
+	}
+	text, err := runAgentRegister(t, herdr, root, "list")
+	if err != nil || text != "dev claude:s-1 developer a working w1:p1\nunavailable agent-status:b: agent_status_io_error: read agent-status directory: failed\n" {
+		t.Fatalf("text %q %v", text, err)
+	}
+}
+
+func TestAgentListShowsUnreadableStatusPostsUnderInvalid(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "s-1", "")
+	herdr := &fakeAgentHerdr{}
+	agentHelloJSON(t, herdr, filepath.Join(root, "a", "app"), "--name", "dev", "--role", "developer", "--project", "a")
+	if _, err := runAgentStatus(t, root, "set", "--project", "b", "--actor", "claude:s-1", "--pane", "w1:p1", "--state", "working", "--for", "30m"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "b", "data", "agent-status", "00000000000000000000000000000002.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list := agentListJSON(t, herdr, root)
+	if !reflect.DeepEqual(list.Invalid, []agentregister.InvalidFile{{File: "agent-status/b/00000000000000000000000000000002.json", Error: "invalid JSON"}}) {
+		t.Fatalf("invalid %+v", list.Invalid)
+	}
+	if len(list.Agents) != 1 || list.Agents[0].Status == nil || list.Agents[0].Status.Project != "b" {
+		t.Fatalf("agents %+v", list.Agents)
+	}
+	if got := list.sources()[3]; got != "agent-status:b=ok" {
+		t.Fatalf("source %q", got)
+	}
+}
+
+func TestAgentHelloChecksProjectAndRepoAgainstTheWorkspace(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"unknown project":          {[]string{"--project", "nope"}, "agent_register_invalid_arguments: project nope is not registered in the workspace"},
+		"repo of another project":  {[]string{"--project", "a", "--repo", "b-app"}, "agent_register_invalid_arguments: repo b-app is not a repository of project a"},
+		"unknown repo":             {[]string{"--repo", "nope"}, "agent_register_invalid_arguments: repo nope is not registered in the workspace"},
+		"unknown repo and project": {[]string{"--project", "nope", "--repo", "a-app"}, "agent_register_invalid_arguments: project nope is not registered in the workspace"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			directory := registerSession(t, "s-1", "")
+			herdr := &fakeAgentHerdr{}
+			_, err := runAgentRegister(t, herdr, cwd, append([]string{"hello", "--name", "dev", "--role", "developer"}, c.args...)...)
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("error %v, want %s", err, c.want)
+			}
+			if _, statErr := os.Stat(directory); !os.IsNotExist(statErr) || herdr.reads != 0 {
+				t.Fatalf("a refused hello wrote or read: %v, %d Herdr reads", statErr, herdr.reads)
+			}
+		})
+	}
+	registerSession(t, "s-1", "")
+	herdr := &fakeAgentHerdr{}
+	if hello := agentHelloJSON(t, herdr, cwd, "--name", "dev", "--role", "developer", "--repo", "b-app"); hello.Agent.Repo != "b-app" || hello.Agent.Project != "" {
+		t.Fatalf("a registered repo without a project %+v", hello.Agent.Record)
+	}
+	// Outside a workspace there is no registry to check against: a valid ID is accepted.
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hello := agentHelloJSON(t, herdr, outside, "--name", "dev", "--role", "developer", "--project", "nope", "--repo", "nope"); hello.Agent.Project != "nope" || hello.Agent.Repo != "nope" {
+		t.Fatalf("outside a workspace %+v", hello.Agent.Record)
+	}
+	_, err = runAgentRegister(t, herdr, outside, "hello", "--name", "dev", "--role", "developer", "--project", "not valid")
+	requireRegisterClass(t, err, agentregister.ClassInvalidArguments)
+}
+
+func TestAgentForgetRemovesThePostOfTheSession(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "s-1", "")
+	herdr := &fakeAgentHerdr{}
+	agentHelloJSON(t, herdr, filepath.Join(root, "a", "app"), "--name", "dev", "--role", "developer")
+
+	out, err := runAgentRegister(t, herdr, root, "forget", "--actor", "claude:s-1", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := planKeys(t, out); !reflect.DeepEqual(keys, []string{"kind", "schema_version", "actor", "removed"}) {
+		t.Fatalf("forget keys %v", keys)
+	}
+	if !strings.Contains(out, `"kind": "PlyAgentForget@1"`) || !strings.Contains(out, `"removed": true`) {
+		t.Fatalf("forget %s", out)
+	}
+	if list := agentListJSON(t, herdr, root); len(list.Agents) != 0 {
+		t.Fatalf("agents after forget %+v", list.Agents)
+	}
+	text, err := runAgentRegister(t, herdr, root, "forget", "--actor", "claude:s-1")
+	if err != nil || text != "claude:s-1 removed: false\n" {
+		t.Fatalf("second forget %q %v", text, err)
+	}
+	_, err = runAgentRegister(t, herdr, root, "forget")
+	requireRegisterClass(t, err, agentregister.ClassInvalidArguments)
+	_, err = runAgentRegister(t, herdr, root, "forget", "--actor", "s-1")
+	requireRegisterClass(t, err, agentregister.ClassInvalidArguments)
+}
+
+func TestAgentWithoutSubcommandIsStillTheQuotaView(t *testing.T) {
+	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return codexOK(), nil }, claude: func() (*quota.Snapshot, error) { return claudeOK(), nil }}
+	command := newAgentCommand(fakes.readers())
+	var names []string
+	for _, sub := range command.Commands() {
+		names = append(names, sub.Name())
+	}
+	if !reflect.DeepEqual(names, []string{"assignment", "forget", "hello", "list"}) {
+		t.Fatalf("subcommands %v", names)
+	}
+	out, _, err := runAgent(t, fakes, "agent")
+	if err != nil || !strings.HasPrefix(out, "Codex ") || fakes.codexCalls != 1 || fakes.claudeCalls != 1 {
+		t.Fatalf("quota view %q %v", out, err)
+	}
+}

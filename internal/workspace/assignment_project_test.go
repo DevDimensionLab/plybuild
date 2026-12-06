@@ -134,3 +134,41 @@ func TestResolveDefinedProjectCarriesTheKnowledgePointerWithoutCheckingIt(t *tes
 		t.Fatalf("without pointer %+v %v", project.Knowledge, err)
 	}
 }
+
+func TestDefinedProjectPathsListsEveryPathTheDefinitionsResolve(t *testing.T) {
+	t.Parallel()
+	root := physicalPath(t, t.TempDir())
+	if _, err := Init(cwdDependencies(root)); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, filepath.Join(root, workspacedef.File), `{"format_version": 1, "projects": [
+  {"id": "a", "name": "A", "wrapper": "a", "repos": [{"id": "a-app", "path": "a/app/main", "wrapper": "a/app"}, {"id": "far", "path": "elsewhere/far"}],
+   "companions": [{"role": "planning", "path": "plans/a-plan"}]},
+  {"id": "b", "name": "B", "wrapper": "b", "repos": [{"id": "b-app", "path": "b/app"}]}
+]}
+`)
+	inside := filepath.Join(root, "a", "app", "task-1")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projects, paths, err := DefinedProjectPaths(cwdDependencies(inside))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projects) != 2 || projects[0].ID != "a" || projects[0].Wrapper != filepath.Join(root, "a") || projects[1].ID != "b" {
+		t.Fatalf("projects %+v", projects)
+	}
+	want := []string{"a", "a/app", "a/app/main", "b", "b/app", "elsewhere/far", "plans/a-plan"}
+	for i := range want {
+		want[i] = filepath.Join(root, filepath.FromSlash(want[i]))
+	}
+	if !reflect.DeepEqual(paths, want) {
+		t.Fatalf("paths %v, want %v", paths, want)
+	}
+}
+
+func TestDefinedProjectPathsOutsideAWorkspaceIsWorkspaceNotFound(t *testing.T) {
+	t.Parallel()
+	_, _, err := DefinedProjectPaths(cwdDependencies(physicalPath(t, t.TempDir())))
+	assertProjectErrorClass(t, err, ErrorWorkspaceNotFound)
+}

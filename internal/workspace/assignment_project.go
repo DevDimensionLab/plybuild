@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -43,6 +45,36 @@ func ResolveDefinedProject(d Dependencies, id ProjectID) (ProjectRecord, error) 
 		return ProjectRecord{}, ProjectInvalidArguments(fmt.Sprintf("project is required: %d projects contain the current directory", len(candidates)))
 	}
 	return candidates[0], nil
+}
+
+// DefinedProjectPaths returns every Project of the workspace that contains the
+// physical working directory, through the project metadata lookup, and the
+// sorted paths that lookup resolves: each Project's wrapper and companions and
+// each repository's path and wrapper. No path is checked to exist.
+func DefinedProjectPaths(d Dependencies) ([]ProjectRecord, []string, error) {
+	root, err := projectWorkspaceRoot(d)
+	if err != nil {
+		return nil, nil, err
+	}
+	snapshot, err := metadataProjects(d, root)
+	if err != nil {
+		return nil, nil, err
+	}
+	var paths []string
+	for _, project := range snapshot.Projects {
+		paths = append(paths, project.Wrapper)
+		for _, companion := range project.Companions {
+			paths = append(paths, companion.Locator)
+		}
+	}
+	for _, repo := range snapshot.Repos {
+		paths = append(paths, repo.Locator)
+		if repo.Wrapper != "" {
+			paths = append(paths, repo.Wrapper)
+		}
+	}
+	sort.Strings(paths)
+	return snapshot.Projects, slices.Compact(paths), nil
 }
 
 // projectsContainingWorkingDirectory returns the Projects whose physical

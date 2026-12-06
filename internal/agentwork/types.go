@@ -42,6 +42,9 @@ type Observation struct {
 	Status        string
 	Ready         *bool
 	LaunchPending bool
+	// ForegroundCwd is the directory Herdr reports for the pane's foreground
+	// process, or "" when it reports none.
+	ForegroundCwd string
 }
 type Runtime interface {
 	List() ([]Observation, error)
