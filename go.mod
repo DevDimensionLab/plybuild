@@ -2,7 +2,7 @@ module github.com/devdimensionlab/plybuild
 
 go 1.26
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	github.com/MichaelMure/go-term-markdown v0.1.4

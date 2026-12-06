@@ -27,12 +27,12 @@ done
 	fail 'go.mod does not declare the Go 1.26 language-compatibility floor'
 [[ $(awk '$1 == "go" { count++ } END { print count + 0 }' "$go_mod") -eq 1 ]] ||
 	fail 'go.mod must contain exactly one go directive'
-[[ $(awk '$1 == "toolchain" { print $2 }' "$go_mod") == go1.26.10 ]] ||
-	fail 'go.mod does not declare exact preferred toolchain go1.26.10'
+[[ $(awk '$1 == "toolchain" { print $2 }' "$go_mod") == go1.27.4 ]] ||
+	fail 'go.mod does not declare exact preferred toolchain go1.27.4'
 [[ $(awk '$1 == "toolchain" { count++ } END { print count + 0 }' "$go_mod") -eq 1 ]] ||
 	fail 'go.mod must contain exactly one toolchain directive'
 
-expected_builder='FROM golang:1.26.10-alpine3.24@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696 AS build'
+expected_builder='FROM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build'
 [[ $(awk '/^FROM / { print; exit }' "$dockerfile") == "$expected_builder" ]] ||
 	fail 'Docker builder is not the exact accepted Go image manifest'
 [[ $(grep -Ec '^FROM golang:' "$dockerfile") -eq 1 ]] ||
@@ -50,7 +50,7 @@ if grep -Eq 'setup-go|go-version:' "$lint_workflow"; then
 	fail 'deactivated lint workflow unexpectedly acquired a second Go identity'
 fi
 
-grep -Fq 'Building from source requires [Go 1.26.10](https://go.dev/doc/install).' "$readme" ||
+grep -Fq 'Building from source requires [Go 1.27.4](https://go.dev/doc/install).' "$readme" ||
 	fail 'README does not document the exact supported Go toolchain'
 
 python3 - "$baseline" "$migration" <<'PY' || exit 1

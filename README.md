@@ -18,7 +18,7 @@ Heads up!
   
 To build and install from source, or to install a prebuilt macOS arm64 package, see [INSTALL.md](INSTALL.md).
 
-Building from source requires [Go 1.26.10](https://go.dev/doc/install).
+Building from source requires [Go 1.27.4](https://go.dev/doc/install).
 
 ```shell script
   _____  _       
@@ -1126,12 +1126,12 @@ ply agent forget --actor claude:<session-id>
 
 ## Install
 ```shell script
-PLY_GO=/absolute/go1.26.10/bin/go make install
+PLY_GO=/absolute/go1.27.4/bin/go make install
 ```
 
 ## Build
 ```shell script
-PLY_GO=/absolute/go1.26.10/bin/go make build
+PLY_GO=/absolute/go1.27.4/bin/go make build
 ```
 
 Make's Go targets run through `scripts/with-go`, which requires `PLY_GO` to be

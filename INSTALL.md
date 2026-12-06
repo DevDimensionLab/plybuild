@@ -3,12 +3,12 @@
 ## Build and install from source
 
 Clone the repository and install with the Makefile. `PLY_GO` is the absolute
-path of a Go binary that reports the go.mod `toolchain` (Go 1.26.10):
+path of a Go binary that reports the go.mod `toolchain` (Go 1.27.4):
 
 ```sh
 git clone https://github.com/DevDimensionLab/plybuild.git
 cd plybuild
-PLY_GO=/absolute/go1.26.10/bin/go make install
+PLY_GO=/absolute/go1.27.4/bin/go make install
 ply version --format json
 ```
 
@@ -89,7 +89,7 @@ An installation without a previous binary has no binary rollback target.
 From a clean committed checkout, build the consumer package:
 
 ```sh
-PLY_GO=/absolute/go1.26.10/bin/go python3 scripts/package-cli v1.1.0-cb01a.1 /absolute/new-release-directory
+PLY_GO=/absolute/go1.27.4/bin/go python3 scripts/package-cli v1.1.0-cb01a.1 /absolute/new-release-directory
 ```
 
 The output directory must be absent and outside the checkout. Both executables
