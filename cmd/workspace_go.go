@@ -23,7 +23,7 @@ type goVersionSetResult struct {
 
 func newWorkspaceGoCommand(d taskwork.Dependencies) *cobra.Command {
 	parent := &cobra.Command{Use: "go", Short: "Check the Go version of a Project's repositories", Long: "A Project has one Go version target, the field go_toolchain of the Project in ply-workspace.json, such as go1.27.4. The check compares it with the toolchain line of every go.mod in the Project's registered repositories. The toolchain line is a minimum, not a lock: a newer local Go still runs the repository."}
-	check := &cobra.Command{Use: "check", Short: "Compare the toolchain line of every go.mod with the Project's target", Long: "Read every go.mod from HEAD of each registered checkout, or from --commit for one repository; the work tree is never read and nothing is stored. A go.mod is a regular file outside directories that start with a dot, vendor, node_modules, testdata, and target or build before the first src. Each go.mod has status ok (toolchain equals the target), toolchain_missing (no toolchain line), differs or unparsable; the go line is shown and not compared. Without a target the top status is target_missing, the lines are still shown, and the status of a go.mod with a toolchain line is target_missing. A repository that cannot be read gets a reason (repo_unavailable, no_commit, commit_unknown or git_failed) on its row, gives the top status deviations and does not stop the others. The command exits 1, with the full result on stdout, when the status is deviations or target_missing. Without --project the single Project whose wrapper contains the current directory is used.", Example: "  ply workspace go check --project ply --format json\n  ply workspace go check --project ply --repo ply --commit origin/master", Args: viewNoArgs}
+	check := &cobra.Command{Use: "check", Short: "Compare the toolchain line of the root go.mod and the go.work modules with the Project's target", Long: "Read go.mod from HEAD of each registered checkout, or from --commit for one repository; the work tree is never read and nothing is stored. The check reads the go.mod in the root of the commit and, when the root has a go.work, the go.mod of each module it lists with use. Other nested go.mod are not read. Each go.mod has status ok (toolchain equals the target), toolchain_missing (no toolchain line), differs or unparsable; the go line is shown and not compared. A go.work that cannot be parsed, and a use path without a go.mod in the commit, give an unparsable row with a detail that says why. Without a target the top status is target_missing, the lines are still shown, and the status of a go.mod with a toolchain line is target_missing. A repository that cannot be read gets a reason (repo_unavailable, no_commit, commit_unknown or git_failed) on its row, gives the top status deviations and does not stop the others. The command exits 1, with the full result on stdout, when the status is deviations or target_missing. Without --project the single Project whose wrapper contains the current directory is used.", Example: "  ply workspace go check --project ply --format json\n  ply workspace go check --project ply --repo ply --commit origin/master", Args: viewNoArgs}
 	check.RunE = func(c *cobra.Command, args []string) error {
 		project := viewString(c, "project")
 		if project == "" {
@@ -104,7 +104,11 @@ func goCheckRows(r workspaceview.GoCheckResult) []string {
 			if m.Toolchain != nil {
 				row += " toolchain " + *m.Toolchain
 			}
-			rows = append(rows, row+" "+m.Status)
+			row += " " + m.Status
+			if m.Detail != "" {
+				row += ": " + m.Detail
+			}
+			rows = append(rows, row)
 		}
 	}
 	return rows

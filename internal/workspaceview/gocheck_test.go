@@ -13,6 +13,11 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
+// goWork is a go.work that lists the directories given with use.
+func goWork(dirs ...string) string {
+	return "go 1.27\n\nuse (\n\t" + strings.Join(dirs, "\n\t") + "\n)\n"
+}
+
 func goMod(lines ...string) string {
 	return "module example.test/m\n\n" + strings.Join(lines, "\n") + "\n"
 }
@@ -64,7 +69,8 @@ func extraGoRepo(t *testing.T, root, id string) string {
 	return repo
 }
 
-// goRows renders every row as repo:reason and repo:path:go:toolchain:status.
+// goRows renders every row as repo:reason and repo:path:go:toolchain:status,
+// followed by :detail when the row has one.
 func goRows(r GoCheckResult) []string {
 	text := func(s *string) string {
 		if s == nil {
@@ -81,7 +87,11 @@ func goRows(r GoCheckResult) []string {
 			out = append(out, repo.Repo+":"+text(repo.Reason))
 		}
 		for _, m := range repo.GoMods {
-			out = append(out, fmt.Sprintf("%s:%s:%s:%s:%s", repo.Repo, m.Path, text(m.Go), text(m.Toolchain), m.Status))
+			row := fmt.Sprintf("%s:%s:%s:%s:%s", repo.Repo, m.Path, text(m.Go), text(m.Toolchain), m.Status)
+			if m.Detail != "" {
+				row += ":" + m.Detail
+			}
+			out = append(out, row)
 		}
 	}
 	return out
@@ -104,11 +114,12 @@ func checkGoJSON(t *testing.T, d taskwork.Dependencies, o ModuleOptions) GoCheck
 	return out
 }
 
-// Every status of a go.mod, several go.mod in one repo, excluded directories,
-// and a commit instead of the work tree.
+// Every status of a go.mod, several go.mod in one repo through go.work, and a
+// commit instead of the work tree.
 func TestCheckGoReportsEachStatusFromACommit(t *testing.T) {
 	d, root, repo := moduleRepo(t)
 	writeGoMods(t, repo, map[string]string{
+		"go.work":               goWork(".", "./tools", "./old", "./broken", "./twice", "./nomodule", "./banana", "./noname", "./unclosed", "./block"),
 		"go.mod":                goMod("go 1.27", "", "toolchain go1.27.4 // the target"),
 		"tools/go.mod":          goMod("go 1.26.0"),
 		"old/go.mod":            goMod("go 1.26", "toolchain go1.26.10"),
@@ -135,7 +146,7 @@ func TestCheckGoReportsEachStatusFromACommit(t *testing.T) {
 	}
 	commitGoRepo(t, repo, "first")
 	// The work tree differs from HEAD and is not read.
-	writeGoMods(t, repo, map[string]string{"go.mod": goMod("go 1.27", "toolchain go1.20.1"), "uncommitted/go.mod": goMod("go 1.20")})
+	writeGoMods(t, repo, map[string]string{"go.mod": goMod("go 1.27", "toolchain go1.20.1"), "uncommitted/go.mod": goMod("go 1.20"), "go.work": goWork("./uncommitted")})
 	goProject(t, d, root, "go1.27.4", "repo")
 
 	out := checkGoJSON(t, d, ModuleOptions{ProjectID: "project"})
@@ -161,7 +172,7 @@ func TestCheckGoReportsEachStatusFromACommit(t *testing.T) {
 
 func TestCheckGoIsOKWhenEveryToolchainIsTheTarget(t *testing.T) {
 	d, root, repo := moduleRepo(t)
-	writeGoMods(t, repo, map[string]string{"go.mod": goMod("go 1.27.4", "toolchain go1.27.4"), "sub/go.mod": goMod("go 1.25", "toolchain go1.27.4")})
+	writeGoMods(t, repo, map[string]string{"go.mod": goMod("go 1.27.4", "toolchain go1.27.4"), "sub/go.mod": goMod("go 1.25", "toolchain go1.27.4"), "go.work": goWork("./sub")})
 	commitGoRepo(t, repo, "first")
 	docs := extraGoRepo(t, root, "docs")
 	writeGoMods(t, docs, map[string]string{"README.md": "no Go here\n", "pom.xml": "<project/>\n"})
@@ -208,6 +219,114 @@ func TestCheckGoReadsTheNamedCommit(t *testing.T) {
 	}
 }
 
+// A nested go.mod that go.work does not list is not part of the build of the
+// repo and is not read, as go itself does not enter nested modules.
+func TestCheckGoIgnoresNestedGoMod(t *testing.T) {
+	d, root, repo := moduleRepo(t)
+	writeGoMods(t, repo, map[string]string{
+		"go.mod":                 goMod("go 1.27", "toolchain go1.27.4"),
+		"fixtures/at9/go.mod":    goMod("go 1.20"),
+		"tools/go.mod":           goMod("go 1.26", "toolchain go1.26.10"),
+		"broken/go.mod":          "not a go.mod\n",
+		"fixtures/at9/go.work":   goWork("./deeper"),
+		"fixtures/deeper/go.mod": goMod("go 1.20"),
+	})
+	commitGoRepo(t, repo, "first")
+	// Neither a go.mod nor a go.work in the root: no Go repo, also with nested go.mod.
+	nested := extraGoRepo(t, root, "nested")
+	writeGoMods(t, nested, map[string]string{"a/go.mod": goMod("go 1.20"), "a/go.work": goWork(".")})
+	commitGoRepo(t, nested, "nested")
+	goProject(t, d, root, "go1.27.4", "repo", "nested")
+
+	out := checkGoJSON(t, d, ModuleOptions{ProjectID: "project"})
+	want := []string{"nested:<null>", "repo:go.mod:1.27:go1.27.4:ok"}
+	if got := goRows(out); !reflect.DeepEqual(got, want) || out.Status != "ok" || out.Failed() {
+		t.Fatalf("rows %v status %s failed %v", got, out.Status, out.Failed())
+	}
+}
+
+// The modules go.work in the root lists with use are read, with or without a
+// go.mod in the root, and a module listed twice gives one row.
+func TestCheckGoReadsTheModulesOfGoWork(t *testing.T) {
+	d, root, repo := moduleRepo(t)
+	writeGoMods(t, repo, map[string]string{
+		"go.work":             "go 1.27\n\nuse ./a\n\nuse (\n\t./b/c // nested\n\ta\n\t./vendor/v\n)\n",
+		"a/go.mod":            goMod("go 1.27", "toolchain go1.27.4"),
+		"b/c/go.mod":          goMod("go 1.26", "toolchain go1.26.10"),
+		"vendor/v/go.mod":     goMod("go 1.26"),
+		"b/go.mod":            goMod("go 1.20"),
+		"unlisted/sub/go.mod": goMod("go 1.20"),
+	})
+	commitGoRepo(t, repo, "first")
+	both := extraGoRepo(t, root, "both")
+	writeGoMods(t, both, map[string]string{
+		"go.work":      goWork(".", "./tools"),
+		"go.mod":       goMod("go 1.27", "toolchain go1.27.4"),
+		"tools/go.mod": goMod("go 1.27", "toolchain go1.27.4"),
+	})
+	commitGoRepo(t, both, "both")
+	// go.work does not have to list the root for its go.mod to be read.
+	rootOnly := extraGoRepo(t, root, "rootonly")
+	writeGoMods(t, rootOnly, map[string]string{
+		"go.work":      goWork("./tools"),
+		"go.mod":       goMod("go 1.27", "toolchain go1.27.4"),
+		"tools/go.mod": goMod("go 1.27", "toolchain go1.27.4"),
+	})
+	commitGoRepo(t, rootOnly, "rootonly")
+	goProject(t, d, root, "go1.27.4", "repo", "both", "rootonly")
+
+	out := checkGoJSON(t, d, ModuleOptions{ProjectID: "project"})
+	want := []string{
+		"both:go.mod:1.27:go1.27.4:ok",
+		"both:tools/go.mod:1.27:go1.27.4:ok",
+		"repo:a/go.mod:1.27:go1.27.4:ok",
+		"repo:b/c/go.mod:1.26:go1.26.10:differs",
+		"repo:vendor/v/go.mod:1.26:<null>:toolchain_missing",
+		"rootonly:go.mod:1.27:go1.27.4:ok",
+		"rootonly:tools/go.mod:1.27:go1.27.4:ok",
+	}
+	if got := goRows(out); !reflect.DeepEqual(got, want) || out.Status != "deviations" {
+		t.Fatalf("rows\n got %v\nwant %v\nstatus %s", got, want, out.Status)
+	}
+}
+
+// A use path without a go.mod in the commit, and a go.work that cannot be
+// parsed, give an unparsable row that says why.
+func TestCheckGoExplainsAnInvalidUsePath(t *testing.T) {
+	d, root, repo := moduleRepo(t)
+	writeGoMods(t, repo, map[string]string{
+		"go.work":         goWork(".", "./missing", "./nomod", "../outside", "./ok"),
+		"nomod/README.md": "no go.mod here\n",
+		"ok/go.mod":       goMod("go 1.27", "toolchain go1.27.4"),
+	})
+	if err := os.Symlink("../ok/go.mod", filepath.Join(repo, "nomod", "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+	commitGoRepo(t, repo, "first")
+	broken := extraGoRepo(t, root, "broken")
+	writeGoMods(t, broken, map[string]string{"go.work": "go 1.27\nbanana ./a\n", "go.mod": goMod("go 1.27", "toolchain go1.27.4"), "a/go.mod": goMod("go 1.20")})
+	commitGoRepo(t, broken, "broken")
+	goProject(t, d, root, "go1.27.4", "repo", "broken")
+
+	out := checkGoJSON(t, d, ModuleOptions{ProjectID: "project"})
+	want := []string{
+		"broken:go.mod:1.27:go1.27.4:ok",
+		"broken:go.work:<null>:<null>:unparsable:go.work:2: unknown directive: banana",
+		"repo:../outside/go.mod:<null>:<null>:unparsable:go.work lists use ../outside, and the commit has no regular file ../outside/go.mod",
+		"repo:go.mod:<null>:<null>:unparsable:go.work lists use ., and the commit has no regular file go.mod",
+		"repo:missing/go.mod:<null>:<null>:unparsable:go.work lists use ./missing, and the commit has no regular file missing/go.mod",
+		"repo:nomod/go.mod:<null>:<null>:unparsable:go.work lists use ./nomod, and the commit has no regular file nomod/go.mod",
+		"repo:ok/go.mod:1.27:go1.27.4:ok",
+	}
+	if got := goRows(out); !reflect.DeepEqual(got, want) || out.Status != "deviations" || !out.Failed() {
+		t.Fatalf("rows\n got %v\nwant %v\nstatus %s", got, want, out.Status)
+	}
+	b, err := json.Marshal(out.Repos[1].GoMods[2])
+	if err != nil || string(b) != `{"path":"missing/go.mod","go":null,"toolchain":null,"status":"unparsable","detail":"go.work lists use ./missing, and the commit has no regular file missing/go.mod"}` {
+		t.Fatalf("row with detail: %s %v", b, err)
+	}
+}
+
 // A repo that cannot be read gets a reason, makes the check deviate and does
 // not stop the others.
 func TestCheckGoKeepsEveryRepoRow(t *testing.T) {
@@ -235,7 +354,7 @@ func TestCheckGoKeepsEveryRepoRow(t *testing.T) {
 // line has status target_missing.
 func TestCheckGoWithoutATarget(t *testing.T) {
 	d, root, repo := moduleRepo(t)
-	writeGoMods(t, repo, map[string]string{"go.mod": goMod("go 1.27", "toolchain go1.27.4"), "tools/go.mod": goMod("go 1.26.0"), "broken/go.mod": "not a go.mod\n"})
+	writeGoMods(t, repo, map[string]string{"go.mod": goMod("go 1.27", "toolchain go1.27.4"), "tools/go.mod": goMod("go 1.26.0"), "broken/go.mod": "not a go.mod\n", "go.work": goWork("./tools", "./broken")})
 	commitGoRepo(t, repo, "first")
 	goProject(t, d, root, "", "repo")
 

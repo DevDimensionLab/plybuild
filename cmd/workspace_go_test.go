@@ -118,6 +118,25 @@ func TestWorkspaceGoCheckExitsByStatus(t *testing.T) {
 	}
 }
 
+// The text view shows why a row of go.work is unparsable.
+func TestWorkspaceGoCheckTextShowsTheDetail(t *testing.T) {
+	d, root := goFixture(t, "go1.27.4")
+	repo := filepath.Join(root, "repo")
+	if err := os.WriteFile(filepath.Join(repo, "go.work"), []byte("go 1.27\n\nuse ./missing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "go.work"}} {
+		prefix := []string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "user.name=Go fixture", "-c", "user.email=go@example.invalid", "-C", repo}
+		if b, err := exec.Command("git", append(prefix, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("fixture Git: %v: %s", err, b)
+		}
+	}
+	text, err := runWorkspaceView(t, d, "go", "check", "--project", "project")
+	if err == nil || !strings.Contains(text, "repo: missing/go.mod unparsable: go.work lists use ./missing, and the commit has no regular file missing/go.mod") {
+		t.Fatalf("text: %v %q", err, text)
+	}
+}
+
 func TestWorkspaceGoCheckCommandErrors(t *testing.T) {
 	d, _ := goFixture(t, "go1.27.4")
 	for want, args := range map[string][]string{
