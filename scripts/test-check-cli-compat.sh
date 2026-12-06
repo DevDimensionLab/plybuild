@@ -80,6 +80,9 @@ expect_failure 'CLI deltas do not match allowlist' run_checker
 # Rebaseline a stale list, then verify it with the default, read-only check.
 write_allowlist '[{"obsolete":true},{"obsolete":true}]'
 write_tree "$temp_root/current.json" '[]'
+expect_failure 'allowed_deltas must be canonically sorted and unique' run_checker
+grep -F 'scripts/check-cli-compat.sh --write-allowlist' "$temp_root/failure.stderr" >/dev/null ||
+	fail 'noncanonical allowlist did not explain how to regenerate it'
 run_checker --write-allowlist
 run_checker
 python3 - "$fake_repo/test/compat/cli-allowlist.json" <<'PY'
@@ -98,6 +101,10 @@ write_allowlist '[]'
 changed_flag='{"path":"ply","use":"ply","flags":[{"scope":"persistent","name":"debug","default":"true","usage":"changed"}]}'
 write_tree "$temp_root/current.json" "[$changed_flag,$command_b]"
 expect_failure 'CLI deltas do not match allowlist' run_checker
+grep -F 'scripts/check-cli-compat.sh --write-allowlist' "$temp_root/failure.stderr" >/dev/null ||
+	fail 'CLI drift did not explain how to regenerate the allowlist'
+grep -F 'review the allowlist diff before committing' "$temp_root/failure.stderr" >/dev/null ||
+	fail 'CLI drift did not require reviewing the allowlist diff'
 
 cp "$temp_root/stored-base.json" "$temp_root/current.json"
 printf '\n' >>"$temp_root/generated-base.json"

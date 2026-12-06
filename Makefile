@@ -25,7 +25,7 @@ override PLY_QUALITY_MUTATIONS := cli-context config-cloud maven-sorting templat
 
 .DEFAULT_GOAL := all
 
-.PHONY: acceptance acceptance-docker acceptance-snapshot all build clean compat-api compat-cli compatibility docker-build docker-run docker-publish format install lint preflight quality release release-brew run snapshot test test-cli-surface test-compatibility test-distribution test-install test-lint test-preflight test-quality test-toolchain test-workspace-task-integration test-workspace-work-items upgrade
+.PHONY: acceptance acceptance-docker acceptance-snapshot all build check-cli-compat clean compat-api compat-cli compatibility docker-build docker-run docker-publish format install lint preflight quality release release-brew run snapshot test test-cli-surface test-compatibility test-distribution test-install test-lint test-preflight test-quality test-toolchain test-workspace-task-integration test-workspace-work-items upgrade
 
 # PLY_IDENTITY sets identity to the -ldflags of the build identity: the commit,
 # whether the checkout is changed, the UTC build time (PLY_BUILT_AT overrides
@@ -93,7 +93,7 @@ install:
 run:
 	$(GO) run ./cmd/ply
 
-test: test-distribution test-lint test-preflight test-quality test-toolchain
+test: check-cli-compat test-distribution test-lint test-preflight test-quality test-toolchain
 	$(GO) test -v -cover ./...
 	bash test/makefile_install_test.sh
 
@@ -148,8 +148,10 @@ compat-api:
 	APIDIFF="$(APIDIFF)" APIDIFF_VERSION="$(APIDIFF_VERSION)" \
 		$(BASH) "$(REPO_ROOT)/scripts/check-api-compat.sh"
 
-compat-cli:
-	$(BASH) "$(REPO_ROOT)/scripts/check-cli-compat.sh"
+check-cli-compat:
+	GO="$${GO:-$${PLY_GO:-go}}" $(BASH) "$(REPO_ROOT)/scripts/check-cli-compat.sh"
+
+compat-cli: check-cli-compat
 	$(BASH) "$(REPO_ROOT)/test/cli_surface_contract_test.sh"
 	$(BASH) "$(REPO_ROOT)/test/workspace_work_items_roundtrip_test.sh"
 	$(BASH) "$(REPO_ROOT)/test/workspace_task_roundtrip_root_test.sh"

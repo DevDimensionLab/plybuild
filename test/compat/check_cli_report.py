@@ -6,6 +6,12 @@ import sys
 from pathlib import Path
 
 
+ALLOWLIST_UPDATE_HINT = (
+    "Run scripts/check-cli-compat.sh --write-allowlist to record deltas for your CLI change, "
+    "then review the allowlist diff before committing."
+)
+
+
 def fail(message):
     print("cli compatibility: " + message, file=sys.stderr)
     raise SystemExit(1)
@@ -130,12 +136,16 @@ def main():
         fail("allowed_deltas must be a list")
     allowed_canonical = [canonical(value) for value in allowed]
     if allowed_canonical != sorted(allowed_canonical) or len(allowed_canonical) != len(set(allowed_canonical)):
-        fail("allowed_deltas must be canonically sorted and unique")
+        fail("allowed_deltas must be canonically sorted and unique\n" + ALLOWLIST_UPDATE_HINT)
 
     deltas = compare(base, current)
     delta_canonical = sorted(canonical(value) for value in deltas)
     if delta_canonical != allowed_canonical:
-        fail("CLI deltas do not match allowlist: expected {!r}, got {!r}".format(allowed, deltas))
+        fail(
+            "CLI deltas do not match allowlist\n"
+            + ALLOWLIST_UPDATE_HINT
+            + "\nexpected {!r}, got {!r}".format(allowed, deltas)
+        )
 
     report = {"base_ref": args.base_ref, "deltas": deltas, "schema_version": 1}
     output = Path(args.output)

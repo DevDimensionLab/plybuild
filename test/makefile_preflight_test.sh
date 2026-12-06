@@ -27,7 +27,7 @@ fail() {
 }
 
 cat >"$fake_bin/go" <<'EOF'
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 {
 	printf 'go'
@@ -57,7 +57,7 @@ esac
 EOF
 
 cat >"$fake_bin/bash" <<'EOF'
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 [[ $# -eq 1 ]] || exit 93
 printf 'bash <%s>\n' "$1" >>"$FAKE_PREFLIGHT_CALLS"
@@ -147,5 +147,19 @@ if run_preflight "$orphan_scripts" "$tmp_dir/orphan-output"; then
 fi
 grep -F 'preflight: meta-test has no production script: test-orphan' "$tmp_dir/orphan-output" >/dev/null ||
 	fail 'orphan population did not identify the extra meta-test'
+
+: >"$calls_file"
+(
+	cd "$make_workspace"
+	FAKE_PREFLIGHT_CALLS="$calls_file" PATH="$fake_bin:$PATH" make --no-print-directory \
+		-f "$makefile_under_test" GO="$fake_bin/go" BASH="$fake_bin/bash" test
+) >"$tmp_dir/test-output" 2>&1 || {
+	sed -n '1,200p' "$tmp_dir/test-output" >&2
+	fail 'test target did not pass'
+}
+assert_once "bash <$repo_root/scripts/check-cli-compat.sh>"
+if grep -E 'check-api-compat|cli_surface_contract|roundtrip' "$calls_file" >/dev/null; then
+	fail 'test target invoked the full compatibility suite'
+fi
 
 printf 'make preflight contract: PASS (complete, empty, omitted, incomplete, orphan, and non-publishing populations checked)\n'

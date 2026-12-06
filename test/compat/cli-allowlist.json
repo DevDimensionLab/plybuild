@@ -149,7 +149,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Show the remaining subscription quota reported for Codex and Claude on this\nmachine. This is the provider-reported account quota, not Task usage, tokens\nleft in a conversation, money or a guarantee that the next model call succeeds.\n\nCodex is read directly: a short-lived 'codex app-server' answers\naccount/rateLimits/read with the existing Codex login (15 s deadline; no\nthreads, turns or inference). Values are stale after 120 s.\n\nClaude has no quota command. Claude Code reports rate_limits only to its status\nline, so the separate claude-statusline-relay records a private snapshot that\nthis command reads. It updates only while a Claude Code session is running and\nis stale after 3600 s. Only ~/.claude/settings.json is inspected; project\nstatus line overrides and CLAUDE_CONFIG_DIR are not detected.\n\nOne-time relay setup (not done automatically; the relay is not part of Ply\nreleases or Homebrew): build it from a Ply checkout to a stable absolute path,\n\n  go build -o /stable/path/claude-statusline-relay ./cmd/claude-statusline-relay\n\nthen set statusLine.command in ~/.claude/settings.json to\n'/stable/path/claude-statusline-relay' --then '<previous command>' (POSIX\nsingle quotes) or just the quoted relay path. Undo by restoring the previous\ncommand. See README \"Agent quota\" for details.\n\nStatus: ok, not_configured, waiting, not_reported, unsupported or error. The\nexit status is 1 when any source has status error. --json (before or after\nagent) prints one schema_version 1 document; raw provider data is never shown.",
+        "long": "Show the remaining subscription quota reported for Codex and Claude on this\nmachine. This is the provider-reported account quota, not Task usage, tokens\nleft in a conversation, money or a guarantee that the next model call succeeds.\n\nCodex is read directly: a short-lived 'codex app-server' answers\naccount/rateLimits/read with the existing Codex login (15 s deadline; no\nthreads, turns or inference). Values are stale after 120 s.\n\nClaude has no quota command. Claude Code reports rate_limits only to its status\nline, so the separate claude-statusline-relay records a private snapshot that\nthis command reads. It updates only while a Claude Code session is running and\nis stale after 3600 s. Only ~/.claude/settings.json is inspected; project\nstatus line overrides and CLAUDE_CONFIG_DIR are not detected.\n\nOne-time relay setup (not done automatically; the relay is not part of Ply\nreleases or Homebrew): build it from a Ply checkout to a stable absolute path,\n\n  go build -o /stable/path/claude-statusline-relay ./cmd/claude-statusline-relay\n\nthen set statusLine.command in ~/.claude/settings.json to\n'/stable/path/claude-statusline-relay' --then '<previous command>' (POSIX\nsingle quotes) or just the quoted relay path. Undo by restoring the previous\ncommand. See README \"Agent quota\" for details.\n\nEach read snapshot also adds its shared 5-hour and 7-day windows to this\nmachine's quota history (see ply quota history); that never changes the output.\n\nStatus: ok, not_configured, waiting, not_reported, unsupported or error. The\nexit status is 1 when any source has status error. --json (before or after\nagent) prints one schema_version 1 document; raw provider data is never shown.",
         "path": "ply agent",
         "runnable": true,
         "short": "Show remaining Codex and Claude subscription quota",
@@ -356,6 +356,76 @@
       },
       "kind": "command_added",
       "path": "ply capabilities"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply data usage --format json\n  ply data usage --project ply",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for usage"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only this Project, without the machine state"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Count every file below the data directory of each Project of the workspace, by category: the data categories Ply owns,\npublications by their category (publications/<category>) and other for anything else. Without --project the state of this\nmachine ($XDG_STATE_HOME/ply) follows with project null, by its first-level name. Files are measured without following\nsymlinks; total is the sum of the items. No paths are shown, and neither Git nor the network is read.",
+        "path": "ply data usage",
+        "runnable": true,
+        "short": "Show the bytes and files Ply has stored, by Project and category",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "usage"
+      },
+      "kind": "command_added",
+      "path": "ply data usage"
     },
     {
       "after": {
@@ -587,7 +657,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Show the Actions minutes used this month against the included minutes, what is left and the level:\nexhausted at 0% left, low below 20%, else ok. Without the included minutes, limit, remaining and level are left out.\nThe exit status is 1 when GitHub could not be read.",
+        "long": "Show the Actions minutes used this month against the included minutes, what is left and the level:\nexhausted at 0% left, low below 20%, else ok. Without the included minutes, limit, remaining and level are left out.\nThe exit status is 1 when GitHub could not be read.\nCosts 2 REST calls (user and billing usage). Ply remembers a GitHub rate limit and returns rate_limited without calling GitHub until it expires.",
         "path": "ply github actions quota",
         "runnable": true,
         "short": "Show the included Actions minutes used and left this month, with a level",
@@ -644,7 +714,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "List the repositories with Actions minutes this month, most first, with the IDs of the Projects in ply-workspace.json\nwhose repository has that GitHub remote. Outside a workspace project_ids is left out. The minutes of all rows add up to\nused in ply github actions quota. The exit status is 1 when GitHub could not be read.",
+        "long": "List the repositories with Actions minutes this month, most first, with the IDs of the Projects in ply-workspace.json\nwhose repository has that GitHub remote. Outside a workspace project_ids is left out. The minutes of all rows add up to\nused in ply github actions quota. The exit status is 1 when GitHub could not be read.\nCosts 2 REST calls (user and billing usage). Ply remembers a GitHub rate limit and returns rate_limited without calling GitHub until it expires.",
         "path": "ply github actions usage",
         "runnable": true,
         "short": "List the Actions minutes each repository used this month, with its Projects",
@@ -654,6 +724,190 @@
       },
       "kind": "command_added",
       "path": "ply github actions usage"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply github prs details --id PR_example --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for details"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "id",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "GitHub pull request node ID, repeat for up to 100"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read the given node IDs from ply github prs list in order, in batches of at most 20. Returns review_decision, checks,\nmergeable, merge_state, and on your own pull requests unresolved_threads and needs_you. When GitHub leaves a pull request\nout or its batch fails, detail_reason gives refused, gh_failed or timeout. At most 40 seconds.\nCosts ceil(n/20) GraphQL calls for n IDs, with zero searches. Ply remembers a GitHub rate limit and returns rate_limited without calling GitHub until it expires.",
+        "path": "ply github prs details",
+        "runnable": true,
+        "short": "Read details for the specified pull requests",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "details --id <node-id> [--id <node-id>...]"
+      },
+      "kind": "command_added",
+      "path": "ply github prs details"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply github prs list\n  ply github prs list --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "List the open pull requests on you from GitHub's search alone, quickly also with many: id (GitHub's node id),\nrepository, number, title, url, author, draft, times, approvals, reasons and needs_you (review_requested and assigned only;\nthe reasons on your own pull requests come with ply github prs details). At most 20 seconds.\nIn JSON, author_is_bot identifies bot authors. For bots, author is the login without the [bot] suffix.\nCosts 1 GraphQL call plus 1 REST search per search with hidden results (up to 4 REST searches). Ply remembers a GitHub rate limit and returns rate_limited without calling GitHub until it expires.",
+        "path": "ply github prs list",
+        "runnable": true,
+        "short": "List the open pull requests that are on you, from the searches only",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list"
+      },
+      "kind": "command_added",
+      "path": "ply github prs list"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply github prs\n  ply github prs --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for prs"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "List the open pull requests where review is requested from you or a team you are on, that are assigned to you,\nor that you made, as gh is logged in. Ply gets what gh gets: a pull request GitHub gives no details for, for example\nin an organization with SAML the gh token is not authorized for, is listed with detail unavailable.\nIn JSON, author_is_bot identifies bot authors. For bots, author is the login without the [bot] suffix.\nneeds_you: review_requested, assigned, and on your own pull requests changes_requested, checks_failed, conflict,\nunresolved_threads and ready_to_merge (GitHub's merge state CLEAN). The read takes at most 40 seconds.\nCosts 1 GraphQL call plus 1 REST search per search with hidden results (up to 4 REST searches), plus ceil(n/20) GraphQL calls for n hits. Ply remembers a GitHub rate limit and returns rate_limited without calling GitHub until it expires.\nThe exit status is 1 when GitHub could not be read.",
+        "path": "ply github prs",
+        "runnable": true,
+        "short": "List the open pull requests that are on you, and what waits for you",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "prs"
+      },
+      "kind": "command_added",
+      "path": "ply github prs"
     },
     {
       "after": {
@@ -1395,6 +1649,102 @@
       },
       "kind": "command_added",
       "path": "ply publication"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply quota history --format json\n  ply quota history --series claude.weekly --since 2026-11-01T00:00:00Z --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for history"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "series",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "series ID; repeat for more (default: every series)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "since",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "first time, RFC 3339 (default: 8 days ago)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "until",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "last time, RFC 3339 (default: now)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read the quota history in $XDG_STATE_HOME/ply/quota-history (by default below ~/.local/state). ply agent and\nply github actions quota add a point when a value changed or the last point is ten minutes older; this command only reads,\nwithout network or workspace. Series: claude.five_hour, claude.weekly, codex.five_hour and codex.weekly (used percent) and\ngithub.actions (used minutes this month, with the included minutes as limit). Without --since the last 8 days are read;\nboth bounds are inclusive RFC 3339 times. Lines that cannot be read are listed under invalid.",
+        "path": "ply quota history",
+        "runnable": true,
+        "short": "Show the quota points ply agent and ply github actions quota have recorded on this machine",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "history"
+      },
+      "kind": "command_added",
+      "path": "ply quota history"
     },
     {
       "after": {
@@ -6950,7 +7300,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The record gets Ply's current time and needs no source; --source adds an existing file that Ply keeps a copy of.\nA finish repeats the --id and --kind of its start. A step inside another, such as a correction inside an implementation, names the outer step with --parent.\nStep kinds: clarification, planning, implementation, verification, review, correction, coordination. Outcomes: pass, fail, complete, blocked, unknown, deferred, declined.",
+        "long": "The record gets Ply's current time and needs no source; --source adds an existing file that Ply keeps a copy of.\nA finish repeats the --id and --kind of its start. A step inside another, such as a correction inside an implementation, names the outer step with --parent.\nStep kinds: clarification, planning, implementation, verification, review, correction, coordination, waiting. Outcomes: pass, fail, complete, blocked, unknown, deferred, declined.",
         "path": "ply workspace task journal note",
         "runnable": true,
         "short": "Record a note now, for example at a return",
@@ -7408,7 +7758,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The record gets Ply's current time and needs no source; --source adds an existing file that Ply keeps a copy of.\nA finish repeats the --id and --kind of its start. A step inside another, such as a correction inside an implementation, names the outer step with --parent.\nStep kinds: clarification, planning, implementation, verification, review, correction, coordination. Outcomes: pass, fail, complete, blocked, unknown, deferred, declined.",
+        "long": "The record gets Ply's current time and needs no source; --source adds an existing file that Ply keeps a copy of.\nA finish repeats the --id and --kind of its start. A step inside another, such as a correction inside an implementation, names the outer step with --parent.\nStep kinds: clarification, planning, implementation, verification, review, correction, coordination, waiting. Outcomes: pass, fail, complete, blocked, unknown, deferred, declined.",
         "path": "ply workspace task journal step finish",
         "runnable": true,
         "short": "Record that a work step finished now",
@@ -7426,7 +7776,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workspace task journal step start my-task --id impl --kind implementation --title 'Implement' --actor dev-1\n  ply workspace task journal step start my-task --id fix-1 --kind correction --parent impl --title 'Fix review finding'",
+        "example": "  ply workspace task journal step start my-task --id impl --kind implementation --title 'Implement' --actor dev-1\n  ply workspace task journal step start my-task --id fix-1 --kind correction --parent impl --title 'Fix review finding'\n  ply workspace task journal step start my-task --id wait-1 --kind waiting --title 'Wait for storage choice' --reason 'Storage choice is open' --dependency 'user answer' --next-actor planner",
         "flags": [
           {
             "annotations": {},
@@ -7440,6 +7790,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "who reports (default: PLY_ACTOR, else the agent goal-start started for the Task)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "dependency",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "kind waiting: what it waits for (required for waiting)"
           },
           {
             "annotations": {
@@ -7489,6 +7852,19 @@
             "default": "",
             "deprecated": "",
             "hidden": false,
+            "name": "next-actor",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "kind waiting: who acts next (required for waiting)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
             "name": "parent",
             "no_opt_default": "",
             "scope": "local",
@@ -7496,6 +7872,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "ID of the step this one is inside"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "reason",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "kind waiting: why the step waits (required for waiting)"
           },
           {
             "annotations": {},
@@ -7547,7 +7936,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The record gets Ply's current time and needs no source; --source adds an existing file that Ply keeps a copy of.\nA finish repeats the --id and --kind of its start. A step inside another, such as a correction inside an implementation, names the outer step with --parent.\nStep kinds: clarification, planning, implementation, verification, review, correction, coordination. Outcomes: pass, fail, complete, blocked, unknown, deferred, declined.",
+        "long": "The record gets Ply's current time and needs no source; --source adds an existing file that Ply keeps a copy of.\nA finish repeats the --id and --kind of its start. A step inside another, such as a correction inside an implementation, names the outer step with --parent.\nStep kinds: clarification, planning, implementation, verification, review, correction, coordination, waiting. Outcomes: pass, fail, complete, blocked, unknown, deferred, declined.\nA waiting step names what it waits for with --reason, --dependency and --next-actor.",
         "path": "ply workspace task journal step start",
         "runnable": true,
         "short": "Record that a work step started now",
@@ -9869,7 +10258,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read the GitHub Actions minutes of the user gh is logged in as, from GitHub's billing usage (gh scope user).\nEach command reads GitHub when it runs and keeps nothing. Minutes count against the included quota as\nLinux \u00d71, Windows \u00d72 and macOS \u00d710; storage and other runners are not counted. The included minutes per\nmonth are read from ~/.config/ply/github.json: {\"actions\": {\"included_minutes\": 3000}}.",
+        "long": "Read the GitHub Actions minutes of the user gh is logged in as, from GitHub's billing usage (gh scope user).\nEach command reads GitHub when it runs; quota also adds the month's minutes to this machine's quota history (ply quota history). Minutes count against the included quota as\nLinux \u00d71, Windows \u00d72 and macOS \u00d710; storage and other runners are not counted. The included minutes per\nmonth are read from ~/.config/ply/github.json: {\"actions\": {\"included_minutes\": 3000}}.",
         "path": "ply github actions",
         "runnable": true,
         "short": "Read the GitHub Actions minutes used this month",
@@ -9967,6 +10356,50 @@
       },
       "kind": "command_added",
       "path": "ply gcp billing"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for data"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply data",
+        "runnable": true,
+        "short": "Read how much data Ply has stored",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "data"
+      },
+      "kind": "command_added",
+      "path": "ply data"
     },
     {
       "after": {
@@ -10609,6 +11042,94 @@
       },
       "kind": "command_added",
       "path": "ply workspace module"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for process-label"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Keep a table, for this machine and user in ~/.config/ply/process-labels.json, of readable names for the process names ply machine status --processes shows. A name must match the process name exactly.",
+        "path": "ply machine process-label",
+        "runnable": false,
+        "short": "Give a process name a readable name and category on this machine",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "process-label"
+      },
+      "kind": "command_added",
+      "path": "ply machine process-label"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for quota"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": true,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply quota",
+        "runnable": true,
+        "short": "Read the quota history of this machine",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "quota"
+      },
+      "kind": "command_added",
+      "path": "ply quota"
     },
     {
       "after": {
@@ -11287,6 +11808,206 @@
       },
       "kind": "command_added",
       "path": "ply intelligence draft"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "actor",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "who asks for the share (default: PLY_ACTOR)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "agent",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "agent of the path"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "category",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "category (required)"
+          },
+          {
+            "annotations": {},
+            "default": "claude",
+            "deprecated": "",
+            "hidden": false,
+            "name": "claude-bin",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Claude executable"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for share"
+          },
+          {
+            "annotations": {},
+            "default": "herdr",
+            "deprecated": "",
+            "hidden": false,
+            "name": "herdr-bin",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Herdr executable"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "herdr-workspace",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Herdr workspace ID of the new tab (required)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "module",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "module path in the repo (default: the repo itself)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "repo",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "repo ID (default: the whole Project)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "run",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "run ID (default: the newest)"
+          },
+          {
+            "annotations": {},
+            "default": "45s",
+            "deprecated": "",
+            "hidden": false,
+            "name": "timeout",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "duration",
+            "usage": "total budget for starting the agent"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Reserve the share of the path in share.json, then start one Claude in a new visible Herdr tab in the run's directory with /ply-publication-share as its first prompt.\nThe agent publishes the run as a private Claude artifact and records the link with share-result; each path keeps one fixed link that a share of a newer run updates.\nA run the path already shows is returned without an agent. An attempt that is pending or unknown is refused until share-result ends it. A failed or unknown start is recorded and never retried.\nWithout --run the newest run is shared. The caller must run in Herdr. The actor is --actor or PLY_ACTOR.",
+        "path": "ply publication share",
+        "runnable": true,
+        "short": "Share one run as the path's Claude artifact through a Claude agent in a new Herdr tab",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "share --category <category> [--run <run>] --herdr-workspace <id>"
+      },
+      "kind": "command_added",
+      "path": "ply publication share"
     },
     {
       "after": {
@@ -12188,6 +12909,167 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
+            "usage": "agent of the path"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "category",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "category (required)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "error",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "why the share failed, one line"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for share-result"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "module",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "module path in the repo (default: the repo itself)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "repo",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "repo ID (default: the whole Project)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "run",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "run ID of the attempt (required)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "url",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "artifact link"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "End the pending or unknown attempt to share --run: --url records the artifact link (https://claude.ai/artifact/<id>), which must be the path's fixed link once it has one; --error records a failure of one line and keeps the previous link.\nRecording the same result again returns the share unchanged. Used by the share agent, or by a person to end an attempt that will not finish.",
+        "path": "ply publication share-result",
+        "runnable": true,
+        "short": "Record the artifact link or the failure of an attempt to share a run",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "share-result --category <category> --run <run> (--url <url> | --error <text>)"
+      },
+      "kind": "command_added",
+      "path": "ply publication share-result"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "agent",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
             "usage": "agent"
           },
           {
@@ -12302,6 +13184,141 @@
       },
       "kind": "command_added",
       "path": "ply publication show"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "agent",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only items with this exact agent name"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "priority",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only items with this exact priority (p1, p2 or p3)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "repo",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only items tagged with this repo ID"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "status",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only items with this status (open, ready or done)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "topic",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only items tagged with this topic, ignoring case"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog list",
+        "runnable": true,
+        "short": "List backlog items, optionally only those with one status",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list"
+      },
+      "kind": "command_added",
+      "path": "ply backlog list"
     },
     {
       "after": {
@@ -12463,6 +13480,128 @@
       },
       "kind": "command_added",
       "path": "ply publication list"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "agent",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "responsible agent name"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "file",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "store a copy of this file instead of reading stdin"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for add"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "priority",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "item priority (p1, p2 or p3)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "title",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "one-line item title"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog add",
+        "runnable": true,
+        "short": "Add a backlog item with text from stdin or a copy of --file",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "add"
+      },
+      "kind": "command_added",
+      "path": "ply backlog add"
     },
     {
       "after": {
@@ -12803,6 +13942,89 @@
       },
       "kind": "command_added",
       "path": "ply backlog note"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "category",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "one of security, agent, development, browser, sync, system"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "display-name",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "readable name, one line of up to 60 characters"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for set"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Add or replace the label for a process name exactly as ply machine status --processes shows it; quote a name with spaces. --display-name is one line of up to 60 characters. --category is optional, one of security, agent, development, browser, sync, system.",
+        "path": "ply machine process-label set",
+        "runnable": true,
+        "short": "Add or replace the label for a process name",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "set <process name> --display-name <name> [--category <category>]"
+      },
+      "kind": "command_added",
+      "path": "ply machine process-label set"
     },
     {
       "after": {
@@ -13337,211 +14559,6 @@
             "default": "",
             "deprecated": "",
             "hidden": false,
-            "name": "agent",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "responsible agent name"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "file",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "store a copy of this file instead of reading stdin"
-          },
-          {
-            "annotations": {},
-            "default": "text",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (text or json)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for add"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "priority",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "item priority (p1, p2 or p3)"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "project ID"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "title",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "one-line item title"
-          }
-        ],
-        "has_args_validator": true,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "",
-        "path": "ply backlog add",
-        "runnable": true,
-        "short": "Add a backlog item with text from stdin or a copy of --file",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "add"
-      },
-      "kind": "command_added",
-      "path": "ply backlog add"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "clear",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "remove the responsible agent"
-          },
-          {
-            "annotations": {},
-            "default": "text",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (text or json)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for agent"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "project ID"
-          }
-        ],
-        "has_args_validator": true,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "",
-        "path": "ply backlog agent",
-        "runnable": true,
-        "short": "Set or clear the responsible agent of a backlog item",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "agent <item-id> <name|--clear>"
-      },
-      "kind": "command_added",
-      "path": "ply backlog agent"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
             "name": "file",
             "no_opt_default": "",
             "scope": "local",
@@ -13769,7 +14786,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh; foreground shell observation does not prove shell initialization has finished.",
+        "long": "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished.",
         "path": "ply agent assignment",
         "runnable": true,
         "short": "Start Claude or Codex with the Assignment skill in a new visible Herdr tab",
@@ -13901,6 +14918,172 @@
       },
       "kind": "command_added",
       "path": "ply backlog tags"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "clear",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "remove the priority"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for priority"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog priority",
+        "runnable": true,
+        "short": "Set or clear the priority of a backlog item",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "priority <item-id> <p1|p2|p3|--clear>"
+      },
+      "kind": "command_added",
+      "path": "ply backlog priority"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "clear",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "remove the responsible agent"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for agent"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog agent",
+        "runnable": true,
+        "short": "Set or clear the responsible agent of a backlog item",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "agent <item-id> <name|--clear>"
+      },
+      "kind": "command_added",
+      "path": "ply backlog agent"
     },
     {
       "after": {
@@ -14831,19 +16014,6 @@
         "flags": [
           {
             "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "agent",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "only items with this exact agent name"
-          },
-          {
-            "annotations": {},
             "default": "text",
             "deprecated": "",
             "hidden": false,
@@ -14871,71 +16041,6 @@
             "shorthand_deprecated": "",
             "type": "bool",
             "usage": "help for list"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "priority",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "only items with this exact priority (p1, p2 or p3)"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "project ID"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "repo",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "only items tagged with this repo ID"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "status",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "only items with this status (open, ready or done)"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "topic",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "only items tagged with this topic, ignoring case"
           }
         ],
         "has_args_validator": true,
@@ -14945,181 +16050,15 @@
         "has_pre_run": false,
         "hidden": false,
         "long": "",
-        "path": "ply backlog list",
+        "path": "ply machine process-label list",
         "runnable": true,
-        "short": "List backlog items, optionally only those with one status",
+        "short": "List the labels on this machine",
         "suggest_for": null,
         "traverse_children": false,
         "use": "list"
       },
       "kind": "command_added",
-      "path": "ply backlog list"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "clear",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "remove the priority"
-          },
-          {
-            "annotations": {},
-            "default": "text",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (text or json)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for priority"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "project ID"
-          }
-        ],
-        "has_args_validator": true,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "",
-        "path": "ply backlog priority",
-        "runnable": true,
-        "short": "Set or clear the priority of a backlog item",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "priority <item-id> <p1|p2|p3|--clear>"
-      },
-      "kind": "command_added",
-      "path": "ply backlog priority"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "text",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (text or json)"
-          },
-          {
-            "annotations": {},
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "heartbeat",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "record that the scheduler is alive (plyloop only)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for list"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "project ID"
-          }
-        ],
-        "has_args_validator": true,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "List jobs across workspace projects, or in one with --project.\n\nheartbeat is the last time a caller passed --heartbeat, with that caller's\nprocess ID (pid, null when unknown), or null. Only the scheduler (plyloop)\npasses --heartbeat; Ply stores one heartbeat per machine and does not judge\nwhether the scheduler is alive. A list without --heartbeat writes nothing.",
-        "path": "ply loop job list",
-        "runnable": true,
-        "short": "List jobs across workspace projects",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "list"
-      },
-      "kind": "command_added",
-      "path": "ply loop job list"
+      "path": "ply machine process-label list"
     },
     {
       "after": {
@@ -15247,6 +16186,63 @@
       },
       "kind": "command_added",
       "path": "ply loop job remove"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for remove"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply machine process-label remove",
+        "runnable": true,
+        "short": "Remove the label for a process name",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "remove <process name>"
+      },
+      "kind": "command_added",
+      "path": "ply machine process-label remove"
     },
     {
       "after": {
@@ -15836,7 +16832,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Show the load average for 1, 5 and 15 minutes, as is and as load_percent (load / logical cores x 100, can exceed 100), and macOS memory pressure (normal, warn, critical, or null with a reason). load_percent is queued work per core, not CPU utilisation. With --processes, also the ten processes that use most CPU: pid, program name only (no arguments or path), cpu_percent as ps reports it (100 is one full core; not the same measure as load_percent) and rss_bytes; processes is null with processes_reason when ps cannot be read. Every call reads the system; nothing is stored. macOS only.",
+        "long": "Show the load average for 1, 5 and 15 minutes, as is and as load_percent (load / logical cores x 100, can exceed 100), and macOS memory pressure (normal, warn, critical, or null with a reason). load_percent is queued work per core, not CPU utilisation. With --processes, also the ten processes that use most CPU: pid, program name only (no arguments or path), cpu_percent as ps reports it (100 is one full core; not the same measure as load_percent), rss_bytes, and display_name and category from ply machine process-label (null without a label); processes is null with processes_reason when ps cannot be read, and process_labels_reason says why labels are missing when the label table cannot be read. Every call reads the system; nothing is stored. macOS only.",
         "path": "ply machine status",
         "runnable": true,
         "short": "Show load per logical core and memory pressure without reading a workspace",
@@ -16033,7 +17029,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "",
+        "long": "Print the version, <UTC build date YYYY.MM.DD>-<commit[:7]> with -dirty for a changed checkout, or dev for a build without the build system.\n--format json prints PlyExecutable@1 with the full commit, built_at, dirty, os, arch, sha256 and registry_formats.",
         "path": "ply version",
         "runnable": true,
         "short": "Identify this executable without reading a workspace",
@@ -16139,6 +17135,89 @@
       },
       "kind": "command_added",
       "path": "ply backlog archive"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "heartbeat",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "record that the scheduler is alive (plyloop only)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "List jobs across workspace projects, or in one with --project.\n\nheartbeat is the last time a caller passed --heartbeat, with that caller's\nprocess ID (pid, null when unknown), or null. Only the scheduler (plyloop)\npasses --heartbeat; Ply stores one heartbeat per machine and does not judge\nwhether the scheduler is alive. A list without --heartbeat writes nothing.",
+        "path": "ply loop job list",
+        "runnable": true,
+        "short": "List jobs across workspace projects",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list"
+      },
+      "kind": "command_added",
+      "path": "ply loop job list"
     },
     {
       "after": {
