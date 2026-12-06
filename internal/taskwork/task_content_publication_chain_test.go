@@ -831,14 +831,21 @@ func TestPublicationChainForwardsRejectedStoredManifests(t *testing.T) {
 	h := sharedPublicationChainHistory(t)
 	firstSpec, secondSpec := h.registry.TaskSpecRevisions[chainFirst].ManifestSHA256, h.registry.TaskSpecRevisions[chainSecond].ManifestSHA256
 	secondAssessment := h.registry.TaskSpecAssessments[chainSecond].ManifestSHA256
+	truncated := []byte("{")
 	malformed := func(digest string) func(*publicationChainCase) {
-		return func(c *publicationChainCase) { c.manifests[digest] = []byte("{") }
+		return func(c *publicationChainCase) { c.manifests[digest] = truncated }
 	}
 	notCanonical := func(digest string) func(*publicationChainCase) {
 		return func(c *publicationChainCase) { c.manifests[digest] = append(slices.Clone(c.manifests[digest]), '\n') }
 	}
+	// The decoder's text for truncated JSON comes from encoding/json and
+	// differs under GOEXPERIMENT=jsonv2, the default from Go 1.27.
+	_, decodeErr := canonicaljson.DecodeStrict(truncated)
+	if decodeErr == nil {
+		t.Fatalf("decoded truncated JSON %q", truncated)
+	}
 	malformedAnswer := func(digest string) string {
-		return rejectedAnswer("task_content_invalid_input", digest, "malformed publication: unterminated JSON object")
+		return rejectedAnswer("task_content_invalid_input", digest, "malformed publication: "+decodeErr.Error())
 	}
 	notCanonicalAnswer := func(digest string) string {
 		return rejectedAnswer("task_content_integrity_conflict", digest, "manifest is not canonical")
