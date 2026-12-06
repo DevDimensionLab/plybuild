@@ -20,6 +20,12 @@
 // StaleAfterCodex, Claude after StaleAfterClaude. Remaining is never derived
 // from a missing value, and Select never adds or averages windows.
 //
+// The providers report no quota per model. WriteReport stores an agent's
+// report that a model is used up, per machine, until its reset; ReadReports
+// returns those that hold. CheckStart is the start guard: it refuses a
+// reported model and a provider whose shared quota rate is under a third of
+// the other's, and compares nothing when a provider is unknown.
+//
 // Discovery on 2026-11-07 (read-only, schema generated to a temporary dir):
 // codex-cli 0.164.0 GetAccountRateLimitsResponse requires usedPercent and has
 // nullable windowDurationMins/resetsAt; Claude Code 2.1.309 documents

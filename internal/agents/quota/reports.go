@@ -1,0 +1,127 @@
+package quota
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/atomicfile"
+)
+
+// Report is an agent's report that a model of a provider is used up until
+// ResetsAt. Ply stores one report per provider and model on this machine.
+type Report struct {
+	Provider   Source    `json:"provider"`
+	Model      string    `json:"model"`
+	ReportedAt time.Time `json:"reported_at"`
+	ResetsAt   time.Time `json:"resets_at"`
+	Reporter   string    `json:"reporter"`
+}
+
+type reportFile struct {
+	Reports []json.RawMessage `json:"reports"`
+}
+
+// ReadReports returns the reports that hold at now. Unknown fields and
+// reports that cannot be read are skipped. A file that cannot be read gives
+// no reports and an error the caller shows as a warning.
+func ReadReports(now time.Time) ([]Report, error) {
+	path := reportsPath()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var file reportFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	var reports []Report
+	for _, raw := range file.Reports {
+		var r Report
+		if json.Unmarshal(raw, &r) != nil || (r.Provider != SourceClaude && r.Provider != SourceCodex) || r.Model == "" || !r.ResetsAt.After(now) {
+			continue
+		}
+		reports = append(reports, r)
+	}
+	return reports, nil
+}
+
+// WriteReport stores r in place of an earlier report for the same provider
+// and model. The read-change-write is not locked: a report written at the
+// same time can be lost.
+func WriteReport(r Report, now time.Time) error {
+	_, err := replaceReport(r.Provider, r.Model, &r, now)
+	return err
+}
+
+// ClearReport removes the report for provider and model and tells whether
+// there was one.
+func ClearReport(provider Source, model string, now time.Time) (bool, error) {
+	return replaceReport(provider, model, nil, now)
+}
+
+// replaceReport writes the reports that hold at now without the one for
+// provider and model, and with r when it is given. It tells whether a report
+// was removed.
+func replaceReport(provider Source, model string, r *Report, now time.Time) (bool, error) {
+	// A file that cannot be read holds no reports and is written over by a
+	// report; the caller warns about it from ReadReports.
+	current, _ := ReadReports(now)
+	kept := []Report{}
+	removed := false
+	for _, c := range current {
+		if c.Provider == provider && c.Model == model {
+			removed = true
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if r != nil {
+		kept = append(kept, *r)
+	} else if !removed {
+		return false, nil
+	}
+	data, err := json.Marshal(struct {
+		Reports []Report `json:"reports"`
+	}{kept})
+	if err != nil {
+		return false, err
+	}
+	path := reportsPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return false, err
+	}
+	return removed, atomicfile.Replace(path, append(data, '\n'), 0o600)
+}
+
+// DefaultResetsAt is the earliest future reset among the shared windows of a
+// read snapshot; a snapshot without one gives false.
+func DefaultResetsAt(s *Snapshot, now time.Time) (time.Time, bool) {
+	var earliest time.Time
+	if s == nil {
+		return earliest, false
+	}
+	for _, w := range s.Windows {
+		if w.Pool != "" || w.ResetsAt == nil || !w.ResetsAt.After(now) {
+			continue
+		}
+		if earliest.IsZero() || w.ResetsAt.Before(earliest) {
+			earliest = *w.ResetsAt
+		}
+	}
+	return earliest, !earliest.IsZero()
+}
+
+func reportsPath() string {
+	root := os.Getenv("XDG_STATE_HOME")
+	if root == "" {
+		root = filepath.Join(homeDir(), ".local", "state")
+	}
+	return filepath.Join(root, "ply", "quota-reports.json")
+}

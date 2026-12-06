@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 	"github.com/devdimensionlab/plybuild/internal/knowledge"
@@ -194,13 +195,18 @@ func checkGoalGit(wt *taskwork.TaskWorktreeBinding) error {
 	return nil
 }
 
-func newWorkflowGoalStartCommand(d taskwork.Dependencies) *cobra.Command {
-	var spec, herdrWorkspace, actor string
+func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaReaders) *cobra.Command {
+	var spec, herdrWorkspace, actor, quotaOverride string
 	var revision int
 	var apply, resume bool
-	c := &cobra.Command{Use: "goal-start TASK_ID", Short: "Start an explicitly assigned Goal in its bound Task worktree", Long: "Preview a registered Goal and existing Task worktree. The worktree must be clean on its bound ref, at the bound commit or a descendant of it. A Goal missing a provider, model or effort is stopped before a new start. --apply starts one visible Claude or Codex agent, chosen by the Goal executor provider. The executor model and effort are passed to the agent CLI (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent tab gets PLY_ACTOR=<provider>:<task>, so the Ply commands the agent runs record it as actor. The prompt names the ply workspace task spec show --document command that reads each Goal document; everything else is inherited runtime policy. A durable reservation per Goal revision prevents duplicate launches after failure or unknown effects; inspect its receipt and pane. A later revision of the same Task starts its own agent; a Task whose receipt names no revision, written by an earlier Ply, keeps that one receipt and starts no further revision: the next revision needs a new Task. --apply answers two startup dialogs when the pane shows exactly that dialog: Yes in Claude's folder trust for the Task worktree (receipt folder_trust_accepted) and Skip in Codex's update prompt (receipt codex_update_skipped). When the start stopped before its prompt on any other screen, settle the pane yourself and rerun with --apply --resume: it sends the same Goal prompt at most once to the same agent and never resends an unknown prompt.\n\nKoordinatorretur velges i Goal.constraints. Goal-start oppretter ingen koordinator og krever ingen retur.", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "goal-start TASK_ID", Short: "Start an explicitly assigned Goal in its bound Task worktree", Long: "Preview a registered Goal and existing Task worktree. The worktree must be clean on its bound ref, at the bound commit or a descendant of it. A Goal missing a provider, model or effort is stopped before a new start. --apply starts one visible Claude or Codex agent, chosen by the Goal executor provider. The executor model and effort are passed to the agent CLI (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent tab gets PLY_ACTOR=<provider>:<task>, so the Ply commands the agent runs record it as actor. The prompt names the ply workspace task spec show --document command that reads each Goal document; everything else is inherited runtime policy. A durable reservation per Goal revision prevents duplicate launches after failure or unknown effects; inspect its receipt and pane. A later revision of the same Task starts its own agent; a Task whose receipt names no revision, written by an earlier Ply, keeps that one receipt and starts no further revision: the next revision needs a new Task. --apply answers two startup dialogs when the pane shows exactly that dialog: Yes in Claude's folder trust for the Task worktree (receipt folder_trust_accepted) and Skip in Codex's update prompt (receipt codex_update_skipped). When the start stopped before its prompt on any other screen, settle the pane yourself and rerun with --apply --resume: it sends the same Goal prompt at most once to the same agent and never resends an unknown prompt.\n\nBefore a new start, also in the preview, Ply reads the quota as ply agent does (the Codex read can take up to 15 s). --apply refuses with quota_model_exhausted when the executor's model is reported used up with ply quota report, and with quota_skewed when the executor's provider has under a third of the other provider's rate while the other has at least 10 % left in every shared window. A provider's rate is its lowest shared window rate: percent left per day until the reset, where a reset under an hour ahead counts as one hour. The preview shows the result as quota_guard (ok, refused with its code, or unknown) without refusing. A provider whose quota cannot be read, is stale, waits for a reset or lacks a reset time is unknown: the providers are then not compared and the start goes ahead with a warning. --quota-override \"<reason>\" starts anyway and records the reason, the code and both rates on goal_start_reserved in the Task journal; the Goal and the receipt do not carry it. --resume does not read or check quota.\n\nKoordinatorretur velges i Goal.constraints. Goal-start oppretter ingen koordinator og krever ingen retur.", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		if resume && !apply {
 			return fmt.Errorf("--resume requires --apply")
+		}
+		if c.Flags().Changed("quota-override") {
+			if e := validQuotaOverride(quotaOverride); e != nil {
+				return e
+			}
 		}
 		id, e := taskwork.ParseTaskID(args[0])
 		if e != nil {
@@ -282,14 +288,31 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies) *cobra.Command {
 			return e
 		}
 		plan := goalAgentPlan{Key: key, Task: args[0], Worktree: wt.Locator, Ref: wt.Ref, OID: wt.OID, Workspace: herdrWorkspace, Provider: provider, Model: executor.Model, Effort: executor.Effort, Goal: read.Goal, Documents: documents, Journal: journalInstruction(args[0], link)}
+		// A start that is continued is not checked again. A new start has a
+		// complete executor, so its model is set.
+		var guard quota.Guard
+		if !resume {
+			guard = checkGoalQuota(c.Context(), c.ErrOrStderr(), readers, provider, *executor.Model)
+		}
 		if !apply {
 			// Shared experience goes to the preview only: the prompt and the
 			// receipt never depend on the knowledge archive.
 			return json.NewEncoder(c.OutOrStdout()).Encode(struct {
 				goalAgentPlan
-				Knowledge []knowledge.Item `json:"knowledge,omitempty"`
-			}{plan, goalStartShared(d, task.Task, read.Goal)})
+				QuotaGuard goalQuotaGuardView `json:"quota_guard"`
+				Knowledge  []knowledge.Item   `json:"knowledge,omitempty"`
+			}{plan, goalQuotaView(guard), goalStartShared(d, task.Task, read.Goal)})
 		}
+		goalRefs := map[string]string{"spec_id": spec, "spec_revision": fmt.Sprint(revision), "provider": provider, "resume": fmt.Sprint(resume)}
+		if guard.Status == quota.GuardRefused {
+			if quotaOverride == "" {
+				return goalQuotaRefusal(guard, provider, *executor.Model)
+			}
+			// The override goes to the journal only: the Goal is a published
+			// revision and the receipt is bound to the input --resume checks.
+			quotaOverrideRefs(goalRefs, guard, quotaOverride)
+		}
+		warnUnknownQuota(c.ErrOrStderr(), guard)
 		if os.Getenv("HERDR_ENV") != "1" {
 			return fmt.Errorf("goal-start --apply requires the actual Herdr terminal")
 		}
@@ -301,7 +324,6 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies) *cobra.Command {
 		if resume {
 			run = resumeGoal
 		}
-		goalRefs := map[string]string{"spec_id": spec, "spec_revision": fmt.Sprint(revision), "provider": provider, "resume": fmt.Sprint(resume)}
 		if e = recordPly(d, args[0], namedActor(actor), "nothing was started", taskjournal.PlyAction{Operation: "goal_start_reserved", Refs: goalRefs}); e != nil {
 			return e
 		}
@@ -329,6 +351,7 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies) *cobra.Command {
 	c.Flags().StringVar(&herdrWorkspace, "herdr-workspace", "", "explicit Herdr workspace")
 	c.Flags().BoolVar(&apply, "apply", false, "start the explicit Goal once")
 	c.Flags().BoolVar(&resume, "resume", false, "with --apply, continue a start stopped before its prompt in the same agent")
+	c.Flags().StringVar(&quotaOverride, "quota-override", "", "with --apply, the reason to start although the quota guard refuses; recorded in the Task journal")
 	c.Flags().StringVar(&actor, "actor", "", "who starts, recorded in the Task journal (default: PLY_ACTOR, else the owner of the Task's plan)")
 	return c
 }

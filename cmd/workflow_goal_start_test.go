@@ -30,7 +30,7 @@ func TestWorkflowOffersExplicitGoalStart(t *testing.T) {
 }
 
 func TestGoalStartHelpPointsToOptionalCoordinatorReturn(t *testing.T) {
-	c := newWorkflowGoalStartCommand(taskwork.Dependencies{})
+	c := newWorkflowGoalStartCommand(taskwork.Dependencies{}, goalQuotaUnknown())
 	var out bytes.Buffer
 	c.SetOut(&out)
 	if err := c.Help(); err != nil {
@@ -110,7 +110,7 @@ func TestGoalStartRejectsRegisteredGoalsWithoutCompleteExecutor(t *testing.T) {
 			root := filepath.Dir(worktree)
 			before := mr05Snapshot(t, root)
 			for _, mode := range [][]string{nil, {"--apply"}, {"--apply", "--resume"}} {
-				c := newWorkflowGoalStartCommand(d)
+				c := newWorkflowGoalStartCommand(d, goalQuotaUnknown())
 				c.SetOut(&bytes.Buffer{})
 				c.SetErr(&bytes.Buffer{})
 				c.SilenceErrors, c.SilenceUsage = true, true
@@ -436,7 +436,7 @@ func TestGoalStartResumeContinuesStoppedStartWithOnePrompt(t *testing.T) {
 }
 
 func TestGoalStartResumeRequiresApplyBeforeReading(t *testing.T) {
-	c := newWorkflowGoalStartCommand(taskwork.Dependencies{})
+	c := newWorkflowGoalStartCommand(taskwork.Dependencies{}, goalQuotaUnknown())
 	c.SetArgs([]string{"task-1", "--resume"})
 	c.SetOut(new(strings.Builder))
 	c.SetErr(new(strings.Builder))
@@ -537,7 +537,7 @@ func goalStartFixture(t *testing.T) (d taskwork.Dependencies, git func(dir strin
 
 func previewGoalStart(t *testing.T, d taskwork.Dependencies) (goalAgentPlan, error) {
 	t.Helper()
-	c := newWorkflowGoalStartCommand(d)
+	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown())
 	var out bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&bytes.Buffer{})
@@ -734,7 +734,7 @@ func applyGoalStart(t *testing.T, d taskwork.Dependencies, revision string) (age
 
 func applyGoalStartIn(t *testing.T, d taskwork.Dependencies, revision, herdrWorkspace string, extra ...string) (agentstart.Receipt, error) {
 	t.Helper()
-	c := newWorkflowGoalStartCommand(d)
+	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown())
 	var out bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&bytes.Buffer{})

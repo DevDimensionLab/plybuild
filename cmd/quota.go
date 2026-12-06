@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/quotahistory"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -16,9 +18,11 @@ import (
 // quotaHistoryPeriod is the period ply quota history reads without --since.
 const quotaHistoryPeriod = 8 * 24 * time.Hour
 
-// quotaEnv is the clock of ply quota history; the directory comes from the environment.
+// quotaEnv is the clock of ply quota and the quota readers of ply quota report; the directories come from the environment.
 type quotaEnv struct {
-	now func() time.Time
+	now    func() time.Time
+	codex  func(context.Context) (*quota.Snapshot, error)
+	claude func() (*quota.Snapshot, error)
 }
 
 // recordQuotaHistory appends p to series in this machine's quota history.
@@ -63,7 +67,7 @@ func quotaInvalid(detail string) error { return fmt.Errorf("quota_invalid_argume
 func newQuotaCommand(env quotaEnv) *cobra.Command {
 	command := &cobra.Command{
 		Use:               "quota",
-		Short:             "Read the quota history of this machine",
+		Short:             "Read the quota history of this machine and report a used-up model",
 		Args:              cobra.NoArgs,
 		RunE:              func(c *cobra.Command, args []string) error { return c.Help() },
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
@@ -120,8 +124,144 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 	history.Flags().StringVar(&since, "since", "", "first time, RFC 3339 (default: 8 days ago)")
 	history.Flags().StringVar(&until, "until", "", "last time, RFC 3339 (default: now)")
 	history.Flags().StringVar(&format, "format", "text", "output format (text or json)")
-	command.AddCommand(history)
+	command.AddCommand(history, newQuotaReportCommand(env))
 	return command
+}
+
+const quotaReportKind = "PlyQuotaReport@1"
+
+func newQuotaReportCommand(env quotaEnv) *cobra.Command {
+	var provider, model, resetsAt, format string
+	var exhausted, clear bool
+	report := &cobra.Command{
+		Use:   "report",
+		Short: "Report that a model of Codex or Claude is used up, so other agents see it",
+		Long: "Store that a model is used up in $XDG_STATE_HOME/ply/quota-reports.json (by default below ~/.local/state), one report per\n" +
+			"provider and model on this machine; a new report replaces the earlier one. ply agent shows the reports that hold, and\n" +
+			"ply workflow goal-start refuses to start a Goal whose provider and model are reported. The model is compared as the exact\n" +
+			"text of the Goal's executor model. reporter is PLY_ACTOR when it is set.\n\n" +
+			"A report holds until --resets-at (RFC 3339, in the future) and is then no longer shown or counted. Without --resets-at Ply\n" +
+			"reads the provider's quota and uses the earliest future reset among its shared windows; the answer shows the chosen time.\n" +
+			"That can be the 5-hour reset although the model limit follows the weekly one: report again when the model is still used\n" +
+			"up. When no reset is known the command fails with resets_at_unknown. --clear removes a report that was wrong.",
+		Example: "  ply quota report --provider claude --model claude-fable-5-2 --exhausted\n" +
+			"  ply quota report --provider codex --model gpt-6-astra --exhausted --resets-at 2026-12-07T09:00:00Z --format json\n" +
+			"  ply quota report --provider claude --model claude-fable-5-2 --clear",
+		Args: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case len(args) != 0:
+				return quotaInvalid("expected no positional arguments")
+			case format != "text" && format != "json":
+				return quotaInvalid("--format must be text or json")
+			case provider != string(quota.SourceClaude) && provider != string(quota.SourceCodex):
+				return quotaInvalid("--provider must be claude or codex")
+			case strings.TrimSpace(model) == "":
+				return quotaInvalid("--model is required")
+			case clear && (exhausted || resetsAt != ""):
+				return quotaInvalid("--clear takes neither --exhausted nor --resets-at")
+			case !clear && !exhausted:
+				return quotaInvalid("--exhausted is required: it is what the report says")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			now := env.now().UTC().Truncate(time.Second)
+			source := quota.Source(provider)
+			doc := quotaReportDoc{Kind: quotaReportKind, SchemaVersion: 1, Provider: provider, Model: model}
+			if clear {
+				warnUnreadableQuotaReports(cmd.ErrOrStderr(), now, "so nothing was cleared")
+				removed, err := quota.ClearReport(source, model, now)
+				if err != nil {
+					return err
+				}
+				doc.Cleared = &removed
+				return writeQuotaReport(cmd.OutOrStdout(), format, doc)
+			}
+			resets, err := quotaReportReset(cmd.Context(), env, source, resetsAt, now)
+			if err != nil {
+				return err
+			}
+			r := quota.Report{Provider: source, Model: model, ReportedAt: now, ResetsAt: resets.UTC(), Reporter: os.Getenv("PLY_ACTOR")}
+			warnUnreadableQuotaReports(cmd.ErrOrStderr(), now, "and are replaced by this report")
+			if err := quota.WriteReport(r, now); err != nil {
+				return err
+			}
+			doc.Exhausted, doc.ReportedAt, doc.ResetsAt, doc.Reporter = true, agentTime(r.ReportedAt), agentTime(r.ResetsAt), &r.Reporter
+			return writeQuotaReport(cmd.OutOrStdout(), format, doc)
+		},
+	}
+	report.Flags().StringVar(&provider, "provider", "", "provider of the model: claude or codex")
+	report.Flags().StringVar(&model, "model", "", "model ID, exactly as in the Goal's executor model")
+	report.Flags().BoolVar(&exhausted, "exhausted", false, "report the model as used up")
+	report.Flags().StringVar(&resetsAt, "resets-at", "", "when the model is available again, RFC 3339 (default: the provider's earliest shared reset)")
+	report.Flags().BoolVar(&clear, "clear", false, "remove the report for the model")
+	report.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	return report
+}
+
+// warnUnreadableQuotaReports writes a warning on stderr when the report file
+// cannot be read; effect says what that means for the command.
+func warnUnreadableQuotaReports(stderr io.Writer, now time.Time, effect string) {
+	if _, err := quota.ReadReports(now); err != nil {
+		fmt.Fprintf(stderr, "warning: quota reports could not be read, %s: %v\n", effect, err)
+	}
+}
+
+type quotaReportDoc struct {
+	Kind          string  `json:"kind"`
+	SchemaVersion int     `json:"schema_version"`
+	Provider      string  `json:"provider"`
+	Model         string  `json:"model"`
+	Exhausted     bool    `json:"exhausted"`
+	ReportedAt    string  `json:"reported_at,omitempty"`
+	ResetsAt      string  `json:"resets_at,omitempty"`
+	Reporter      *string `json:"reporter,omitempty"`
+	Cleared       *bool   `json:"cleared,omitempty"`
+}
+
+// quotaReportReset is the time a report holds until: --resets-at, or the
+// earliest future shared reset the provider reports now.
+func quotaReportReset(ctx context.Context, env quotaEnv, source quota.Source, resetsAt string, now time.Time) (time.Time, error) {
+	if resetsAt != "" {
+		resets, err := time.Parse(time.RFC3339, resetsAt)
+		if err != nil {
+			return resets, quotaInvalid("--resets-at must be an RFC 3339 time")
+		}
+		if !resets.After(now) {
+			return resets, quotaInvalid("--resets-at must be in the future")
+		}
+		return resets, nil
+	}
+	var snapshot *quota.Snapshot
+	var err error
+	if source == quota.SourceCodex {
+		snapshot, err = env.codex(ctx)
+	} else {
+		snapshot, err = env.claude()
+	}
+	if err != nil {
+		snapshot = nil
+	}
+	resets, ok := quota.DefaultResetsAt(snapshot, now)
+	if !ok {
+		return resets, fmt.Errorf("resets_at_unknown: %s reports no future reset of a shared window; pass --resets-at <RFC 3339 time>", source)
+	}
+	return resets, nil
+}
+
+func writeQuotaReport(w io.Writer, format string, doc quotaReportDoc) error {
+	if format == "json" {
+		return writeAssignmentJSON(w, doc)
+	}
+	line := fmt.Sprintf("%s %s reported exhausted, resets %s\n", doc.Provider, doc.Model, doc.ResetsAt)
+	if doc.Cleared != nil {
+		line = fmt.Sprintf("%s %s had no report\n", doc.Provider, doc.Model)
+		if *doc.Cleared {
+			line = fmt.Sprintf("%s %s report cleared\n", doc.Provider, doc.Model)
+		}
+	}
+	_, err := io.WriteString(w, line)
+	return err
 }
 
 // quotaPeriod is the period to read: --since and --until, by default the last eight days.
@@ -160,5 +300,6 @@ func writeQuotaHistoryText(w io.Writer, h quotahistory.History) error {
 }
 
 func init() {
-	RootCmd.AddCommand(newQuotaCommand(quotaEnv{now: time.Now}))
+	readers := systemAgentQuotaReaders()
+	RootCmd.AddCommand(newQuotaCommand(quotaEnv{now: time.Now, codex: readers.codex, claude: readers.claude}))
 }

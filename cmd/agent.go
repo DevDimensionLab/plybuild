@@ -55,6 +55,42 @@ type agentProvider struct {
 	Snapshot *agentSnapshot `json:"snapshot,omitempty"`
 	Stale    bool           `json:"stale"`
 	Error    *agentError    `json:"error,omitempty"`
+	// Reports are the agent reports of used-up models that hold now.
+	Reports []agentModelReport `json:"reports"`
+}
+
+type agentModelReport struct {
+	Model      string `json:"model"`
+	Exhausted  bool   `json:"exhausted"`
+	ReportedAt string `json:"reported_at"`
+	ResetsAt   string `json:"resets_at"`
+	Reporter   string `json:"reporter"`
+	Source     string `json:"source"`
+}
+
+// agentReportSource marks a value an agent reported, not one a provider measured.
+const agentReportSource = "agent-reported"
+
+// agentModelReports are the reports for source among those that hold.
+func agentModelReports(source quota.Source, reports []quota.Report) []agentModelReport {
+	out := []agentModelReport{}
+	for _, r := range reports {
+		if r.Provider == source {
+			out = append(out, agentModelReport{Model: r.Model, Exhausted: true, ReportedAt: agentTime(r.ReportedAt), ResetsAt: agentTime(r.ResetsAt), Reporter: r.Reporter, Source: agentReportSource})
+		}
+	}
+	return out
+}
+
+// readQuotaReports returns the reports that hold at now. A report file that
+// cannot be read gives none and a warning on stderr, never an error.
+func readQuotaReports(stderr io.Writer, now time.Time) []quota.Report {
+	reports, err := quota.ReadReports(now)
+	if err != nil {
+		fmt.Fprintln(stderr, "warning: quota reports could not be read; none are shown or counted")
+		logrus.Debugf("quota reports: %v", err)
+	}
+	return reports
 }
 
 type agentSnapshot struct {
@@ -106,6 +142,11 @@ command. See README "Agent quota" for details.
 Each read snapshot also adds its shared 5-hour and 7-day windows to this
 machine's quota history (see ply quota history); that never changes the output.
 
+An agent that finds a model used up reports it with ply quota report. Each
+provider lists the reports that hold under reports (source agent-reported),
+also without a snapshot, until their resets_at. They are what an agent said,
+not a measured window, and never change the status or the exit status.
+
 Status: ok, not_configured, waiting, not_reported, unsupported or error. The
 exit status is 1 when any source has status error. --json (before or after
 agent) prints one schema_version 1 document; raw provider data is never shown.`
@@ -131,6 +172,10 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 				agentProviderResult(quota.SourceCodex, codex, codexErr, now),
 				agentProviderResult(quota.SourceClaude, claude, claudeErr, now),
 			}}
+			reports := readQuotaReports(cmd.ErrOrStderr(), now)
+			for i := range report.Providers {
+				report.Providers[i].Reports = agentModelReports(quota.Source(report.Providers[i].Source), reports)
+			}
 			var err error
 			if workflowStatusJSON(cmd) {
 				err = json.NewEncoder(cmd.OutOrStdout()).Encode(report)
@@ -274,6 +319,9 @@ func writeAgentText(w io.Writer, report agentReport, now time.Time) error {
 			}
 		}
 		out.WriteString("\n")
+		for _, r := range provider.Reports {
+			fmt.Fprintf(&out, "        %s  exhausted (%s %s), resets %s\n", r.Model, r.Source, r.ReportedAt, r.ResetsAt)
+		}
 	}
 	_, err := io.WriteString(w, out.String())
 	return err

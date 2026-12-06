@@ -1030,6 +1030,46 @@ configured compatible AI Usage relay with the same name is recognized as is.
 overrides and `CLAUDE_CONFIG_DIR` are not detected and can keep the snapshot
 from updating.
 
+### Reported models
+
+The providers report no quota per model. An agent that finds a model used up
+reports it, so other agents and `ply workflow goal-start` see it:
+
+```sh
+ply quota report --provider claude --model claude-fable-5-2 --exhausted
+ply quota report --provider claude --model claude-fable-5-2 --exhausted --resets-at 2026-12-07T09:00:00Z
+ply quota report --provider claude --model claude-fable-5-2 --clear
+```
+
+- Reports are stored per machine in `$XDG_STATE_HOME/ply/quota-reports.json`
+  (default below `~/.local/state`), one per provider and model. A new report
+  replaces the earlier one, and `reporter` is `PLY_ACTOR` when it is set.
+- A report holds until its `resets_at` and is then neither shown nor counted.
+  Without `--resets-at` Ply uses the earliest future reset among the
+  provider's shared windows and prints it; when none is known the command
+  fails with `resets_at_unknown`. That reset can be the 5-hour one although
+  the model limit follows the weekly one: report again when the model is
+  still used up. `--clear` removes a report that was wrong.
+- `ply agent --json` lists the reports that hold per provider under `reports`
+  (`{model, exhausted, reported_at, resets_at, reporter, source:
+  "agent-reported"}`; empty when none), also for a provider without snapshot.
+  The text view shows one line per report under the provider:
+
+  ```text
+          claude-fable-5-2  exhausted (agent-reported 2026-12-06T14:02:00Z), resets 2026-12-06T17:00:00Z
+  ```
+
+  The measured windows, the statuses and the exit status do not change, and a
+  report file that cannot be read gives a warning, never a failure.
+- `ply workflow goal-start --apply` refuses a Goal whose executor model is
+  reported (`quota_model_exhausted`), or whose provider has under a third of
+  the other provider's rate while the other has at least 10 % left in every
+  shared window (`quota_skewed`). The rate is percent left per day until the
+  reset, for the provider's lowest shared window. A provider that cannot be
+  read is unknown and is not compared. `--quota-override "<reason>"` starts
+  anyway and records the reason in the Task journal. See
+  `ply workflow goal-start --help`.
+
 ## Install
 ```shell script
 PLY_GO=/absolute/go1.26.10/bin/go make install

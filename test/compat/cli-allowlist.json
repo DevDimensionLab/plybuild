@@ -149,7 +149,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Show the remaining subscription quota reported for Codex and Claude on this\nmachine. This is the provider-reported account quota, not Task usage, tokens\nleft in a conversation, money or a guarantee that the next model call succeeds.\n\nCodex is read directly: a short-lived 'codex app-server' answers\naccount/rateLimits/read with the existing Codex login (15 s deadline; no\nthreads, turns or inference). Values are stale after 120 s.\n\nClaude has no quota command. Claude Code reports rate_limits only to its status\nline, so the separate claude-statusline-relay records a private snapshot that\nthis command reads. It updates only while a Claude Code session is running and\nis stale after 3600 s. Only ~/.claude/settings.json is inspected; project\nstatus line overrides and CLAUDE_CONFIG_DIR are not detected.\n\nOne-time relay setup (not done automatically; the relay is not part of Ply\nreleases or Homebrew): build it from a Ply checkout to a stable absolute path,\n\n  go build -o /stable/path/claude-statusline-relay ./cmd/claude-statusline-relay\n\nthen set statusLine.command in ~/.claude/settings.json to\n'/stable/path/claude-statusline-relay' --then '<previous command>' (POSIX\nsingle quotes) or just the quoted relay path. Undo by restoring the previous\ncommand. See README \"Agent quota\" for details.\n\nEach read snapshot also adds its shared 5-hour and 7-day windows to this\nmachine's quota history (see ply quota history); that never changes the output.\n\nStatus: ok, not_configured, waiting, not_reported, unsupported or error. The\nexit status is 1 when any source has status error. --json (before or after\nagent) prints one schema_version 1 document; raw provider data is never shown.",
+        "long": "Show the remaining subscription quota reported for Codex and Claude on this\nmachine. This is the provider-reported account quota, not Task usage, tokens\nleft in a conversation, money or a guarantee that the next model call succeeds.\n\nCodex is read directly: a short-lived 'codex app-server' answers\naccount/rateLimits/read with the existing Codex login (15 s deadline; no\nthreads, turns or inference). Values are stale after 120 s.\n\nClaude has no quota command. Claude Code reports rate_limits only to its status\nline, so the separate claude-statusline-relay records a private snapshot that\nthis command reads. It updates only while a Claude Code session is running and\nis stale after 3600 s. Only ~/.claude/settings.json is inspected; project\nstatus line overrides and CLAUDE_CONFIG_DIR are not detected.\n\nOne-time relay setup (not done automatically; the relay is not part of Ply\nreleases or Homebrew): build it from a Ply checkout to a stable absolute path,\n\n  go build -o /stable/path/claude-statusline-relay ./cmd/claude-statusline-relay\n\nthen set statusLine.command in ~/.claude/settings.json to\n'/stable/path/claude-statusline-relay' --then '<previous command>' (POSIX\nsingle quotes) or just the quoted relay path. Undo by restoring the previous\ncommand. See README \"Agent quota\" for details.\n\nEach read snapshot also adds its shared 5-hour and 7-day windows to this\nmachine's quota history (see ply quota history); that never changes the output.\n\nAn agent that finds a model used up reports it with ply quota report. Each\nprovider lists the reports that hold under reports (source agent-reported),\nalso without a snapshot, until their resets_at. They are what an agent said,\nnot a measured window, and never change the status or the exit status.\n\nStatus: ok, not_configured, waiting, not_reported, unsupported or error. The\nexit status is 1 when any source has status error. --json (before or after\nagent) prints one schema_version 1 document; raw provider data is never shown.",
         "path": "ply agent",
         "runnable": true,
         "short": "Show remaining Codex and Claude subscription quota",
@@ -1745,6 +1745,128 @@
       },
       "kind": "command_added",
       "path": "ply quota history"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply quota report --provider claude --model claude-fable-5-2 --exhausted\n  ply quota report --provider codex --model gpt-6-astra --exhausted --resets-at 2026-12-07T09:00:00Z --format json\n  ply quota report --provider claude --model claude-fable-5-2 --clear",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "clear",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "remove the report for the model"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "exhausted",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "report the model as used up"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for report"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "model",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "model ID, exactly as in the Goal's executor model"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "provider",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "provider of the model: claude or codex"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "resets-at",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "when the model is available again, RFC 3339 (default: the provider's earliest shared reset)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Store that a model is used up in $XDG_STATE_HOME/ply/quota-reports.json (by default below ~/.local/state), one report per\nprovider and model on this machine; a new report replaces the earlier one. ply agent shows the reports that hold, and\nply workflow goal-start refuses to start a Goal whose provider and model are reported. The model is compared as the exact\ntext of the Goal's executor model. reporter is PLY_ACTOR when it is set.\n\nA report holds until --resets-at (RFC 3339, in the future) and is then no longer shown or counted. Without --resets-at Ply\nreads the provider's quota and uses the earliest future reset among its shared windows; the answer shows the chosen time.\nThat can be the 5-hour reset although the model limit follows the weekly one: report again when the model is still used\nup. When no reset is known the command fails with resets_at_unknown. --clear removes a report that was wrong.",
+        "path": "ply quota report",
+        "runnable": true,
+        "short": "Report that a model of Codex or Claude is used up, so other agents see it",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "report"
+      },
+      "kind": "command_added",
+      "path": "ply quota report"
     },
     {
       "after": {
@@ -11240,7 +11362,7 @@
         "long": "",
         "path": "ply quota",
         "runnable": true,
-        "short": "Read the quota history of this machine",
+        "short": "Read the quota history of this machine and report a used-up model",
         "suggest_for": null,
         "traverse_children": false,
         "use": "quota"
@@ -12393,6 +12515,19 @@
           },
           {
             "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "quota-override",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "with --apply, the reason to start although the quota guard refuses; recorded in the Task journal"
+          },
+          {
+            "annotations": {},
             "default": "false",
             "deprecated": "",
             "hidden": false,
@@ -12437,7 +12572,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Preview a registered Goal and existing Task worktree. The worktree must be clean on its bound ref, at the bound commit or a descendant of it. A Goal missing a provider, model or effort is stopped before a new start. --apply starts one visible Claude or Codex agent, chosen by the Goal executor provider. The executor model and effort are passed to the agent CLI (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent tab gets PLY_ACTOR=<provider>:<task>, so the Ply commands the agent runs record it as actor. The prompt names the ply workspace task spec show --document command that reads each Goal document; everything else is inherited runtime policy. A durable reservation per Goal revision prevents duplicate launches after failure or unknown effects; inspect its receipt and pane. A later revision of the same Task starts its own agent; a Task whose receipt names no revision, written by an earlier Ply, keeps that one receipt and starts no further revision: the next revision needs a new Task. --apply answers two startup dialogs when the pane shows exactly that dialog: Yes in Claude's folder trust for the Task worktree (receipt folder_trust_accepted) and Skip in Codex's update prompt (receipt codex_update_skipped). When the start stopped before its prompt on any other screen, settle the pane yourself and rerun with --apply --resume: it sends the same Goal prompt at most once to the same agent and never resends an unknown prompt.\n\nKoordinatorretur velges i Goal.constraints. Goal-start oppretter ingen koordinator og krever ingen retur.",
+        "long": "Preview a registered Goal and existing Task worktree. The worktree must be clean on its bound ref, at the bound commit or a descendant of it. A Goal missing a provider, model or effort is stopped before a new start. --apply starts one visible Claude or Codex agent, chosen by the Goal executor provider. The executor model and effort are passed to the agent CLI (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent tab gets PLY_ACTOR=<provider>:<task>, so the Ply commands the agent runs record it as actor. The prompt names the ply workspace task spec show --document command that reads each Goal document; everything else is inherited runtime policy. A durable reservation per Goal revision prevents duplicate launches after failure or unknown effects; inspect its receipt and pane. A later revision of the same Task starts its own agent; a Task whose receipt names no revision, written by an earlier Ply, keeps that one receipt and starts no further revision: the next revision needs a new Task. --apply answers two startup dialogs when the pane shows exactly that dialog: Yes in Claude's folder trust for the Task worktree (receipt folder_trust_accepted) and Skip in Codex's update prompt (receipt codex_update_skipped). When the start stopped before its prompt on any other screen, settle the pane yourself and rerun with --apply --resume: it sends the same Goal prompt at most once to the same agent and never resends an unknown prompt.\n\nBefore a new start, also in the preview, Ply reads the quota as ply agent does (the Codex read can take up to 15 s). --apply refuses with quota_model_exhausted when the executor's model is reported used up with ply quota report, and with quota_skewed when the executor's provider has under a third of the other provider's rate while the other has at least 10 % left in every shared window. A provider's rate is its lowest shared window rate: percent left per day until the reset, where a reset under an hour ahead counts as one hour. The preview shows the result as quota_guard (ok, refused with its code, or unknown) without refusing. A provider whose quota cannot be read, is stale, waits for a reset or lacks a reset time is unknown: the providers are then not compared and the start goes ahead with a warning. --quota-override \"<reason>\" starts anyway and records the reason, the code and both rates on goal_start_reserved in the Task journal; the Goal and the receipt do not carry it. --resume does not read or check quota.\n\nKoordinatorretur velges i Goal.constraints. Goal-start oppretter ingen koordinator og krever ingen retur.",
         "path": "ply workflow goal-start",
         "runnable": true,
         "short": "Start an explicitly assigned Goal in its bound Task worktree",

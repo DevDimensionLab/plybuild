@@ -11,8 +11,10 @@ import (
 	"testing"
 )
 
-// planCLIFixture runs a built ply binary with an isolated Git configuration.
-type planCLIFixture struct{ binary, root, config string }
+// planCLIFixture runs a built ply binary with an isolated Git configuration
+// and a codex that fails, first on PATH, so no command reads the quota of the
+// machine's own Codex.
+type planCLIFixture struct{ binary, root, config, codexDir string }
 
 func newPlanCLI(t *testing.T, binary string) planCLIFixture {
 	t.Helper()
@@ -20,8 +22,9 @@ func newPlanCLI(t *testing.T, binary string) planCLIFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := planCLIFixture{binary: binary, root: root, config: filepath.Join(root, "gitconfig")}
+	f := planCLIFixture{binary: binary, root: root, config: filepath.Join(root, "gitconfig"), codexDir: t.TempDir()}
 	mustPlanWrite(t, f.config, "[user]\nname = Plan CLI Test\nemail = cli@example.invalid\n", 0o600)
+	mustPlanWrite(t, filepath.Join(f.codexDir, "codex"), "#!/bin/sh\nexit 1\n", 0o700)
 	return f
 }
 
@@ -29,7 +32,7 @@ func (f planCLIFixture) environment(overrides map[string]string) []string {
 	env := []string{}
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(key, "GIT_") || key == "EMAIL" {
+		if strings.HasPrefix(key, "GIT_") || key == "EMAIL" || key == "PATH" {
 			continue
 		}
 		if _, ok := overrides[key]; !ok {
@@ -37,8 +40,15 @@ func (f planCLIFixture) environment(overrides map[string]string) []string {
 		}
 	}
 	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+f.config, "GIT_OPTIONAL_LOCKS=0")
+	path, ok := overrides["PATH"]
+	if !ok {
+		path = os.Getenv("PATH")
+	}
+	env = append(env, "PATH="+f.codexDir+string(os.PathListSeparator)+path)
 	for key, value := range overrides {
-		env = append(env, key+"="+value)
+		if key != "PATH" {
+			env = append(env, key+"="+value)
+		}
 	}
 	return env
 }

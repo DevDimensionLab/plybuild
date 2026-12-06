@@ -1,0 +1,339 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/agentstart"
+	"github.com/devdimensionlab/plybuild/internal/taskjournal"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
+)
+
+// goalQuotaUnknown are quota readers for goal-start tests that are not about
+// quota: neither provider can be read, so the guard never refuses.
+func goalQuotaUnknown() agentQuotaReaders {
+	return goalQuotaUnknownFakes().readers()
+}
+
+func goalQuotaUnknownFakes() *agentFakes {
+	return &agentFakes{
+		codex:  func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrCLINotFound },
+		claude: func() (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured },
+	}
+}
+
+// goalQuota are fake readers at agentNow where each provider has one shared
+// weekly window with the given percent left and a day to its reset.
+func goalQuota(codexLeft, claudeLeft float64) *agentFakes {
+	snapshot := func(source quota.Source, left float64, observed time.Duration) *quota.Snapshot {
+		return &quota.Snapshot{Source: source, ObservedAt: agentNow.Add(-observed), Windows: []quota.Window{{ID: quota.Weekly, UsedPercent: 100 - left, ResetsAt: agentAt(24 * time.Hour)}}}
+	}
+	return &agentFakes{
+		codex: func(context.Context) (*quota.Snapshot, error) {
+			return snapshot(quota.SourceCodex, codexLeft, 5*time.Second), nil
+		},
+		claude: func() (*quota.Snapshot, error) { return snapshot(quota.SourceClaude, claudeLeft, 50*time.Minute), nil },
+	}
+}
+
+// runGoalStartQuota runs goal-start of the fixture's Codex Goal (model
+// gpt-6-astra) with the given quota readers.
+func runGoalStartQuota(t *testing.T, d taskwork.Dependencies, fakes *agentFakes, extra ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	c := newWorkflowGoalStartCommand(d, fakes.readers())
+	var out, errOut bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&errOut)
+	c.SilenceErrors, c.SilenceUsage = true, true
+	c.SetArgs(append([]string{"moved", "--spec", "moved-v1", "--revision", "1", "--herdr-workspace", "w1", "--actor", "planner"}, extra...))
+	err = c.Execute()
+	return out.String(), errOut.String(), err
+}
+
+type goalQuotaPreview struct {
+	Task       string `json:"task"`
+	QuotaGuard *struct {
+		Status    string `json:"status"`
+		Code      string `json:"code"`
+		Providers []struct {
+			Source           string   `json:"source"`
+			Unknown          string   `json:"unknown"`
+			RatePerDay       *float64 `json:"rate_per_day"`
+			RemainingPercent *float64 `json:"remaining_percent"`
+			ResetsAt         string   `json:"resets_at"`
+			ObservedAt       string   `json:"observed_at"`
+		} `json:"providers"`
+	} `json:"quota_guard"`
+}
+
+func previewGoalQuota(t *testing.T, d taskwork.Dependencies, fakes *agentFakes) goalQuotaPreview {
+	t.Helper()
+	out, _, err := runGoalStartQuota(t, d, fakes)
+	if err != nil {
+		t.Fatalf("preview refused: %v", err)
+	}
+	var preview goalQuotaPreview
+	if err := json.Unmarshal([]byte(out), &preview); err != nil || preview.Task != "moved" || preview.QuotaGuard == nil {
+		t.Fatalf("preview %s: %v", out, err)
+	}
+	return preview
+}
+
+// goalStartReserved are the refs of each goal_start_reserved record of the
+// fixture's Task.
+func goalStartReserved(t *testing.T, d taskwork.Dependencies) []map[string]string {
+	t.Helper()
+	out, err := runWorkspaceView(t, d, "task", "journal", "show", "moved", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap taskjournal.Snapshot
+	if err := json.Unmarshal([]byte(out), &snap); err != nil {
+		t.Fatal(err)
+	}
+	var refs []map[string]string
+	for _, ev := range snap.Events {
+		var in taskjournal.EventInput
+		if ev.Type != "ply_action" || json.Unmarshal(ev.Data, &in) != nil || in.Ply == nil || in.Ply.Operation != "goal_start_reserved" {
+			continue
+		}
+		refs = append(refs, in.Ply.Refs)
+	}
+	return refs
+}
+
+func noHerdrCall(t *testing.T, log string) {
+	t.Helper()
+	if calls, err := os.ReadFile(log); !os.IsNotExist(err) {
+		t.Fatalf("refused start reached Herdr: %s %v", calls, err)
+	}
+}
+
+func TestGoalStartRefusesAModelReportedUsedUpAlsoWhenQuotaCannotBeRead(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	log := fakeHerdrOnPath(t)
+	quotaReportState(t)
+	report := quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: agentNow.Add(-time.Minute), ResetsAt: agentNow.Add(time.Hour), Reporter: "codex:other"}
+	if err := quota.WriteReport(report, agentNow); err != nil {
+		t.Fatal(err)
+	}
+	unread := &agentFakes{
+		codex:  func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrTimeout },
+		claude: func() (*quota.Snapshot, error) { return nil, quota.ErrInvalidResponse },
+	}
+	out, _, err := runGoalStartQuota(t, d, unread, "--apply")
+	if err == nil || !strings.HasPrefix(err.Error(), "quota_model_exhausted: ") || out != "" {
+		t.Fatalf("reported model started: %q %v", out, err)
+	}
+	for _, want := range []string{"codex", "gpt-6-astra", "2026-11-07T19:00:00Z", "2026-11-07T17:59:00Z", "codex:other", "new Goal revision", "--quota-override"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal lacks %q: %v", want, err)
+		}
+	}
+	noHerdrCall(t, log)
+	if reserved := goalStartReserved(t, d); len(reserved) != 0 {
+		t.Fatalf("refused start reserved: %+v", reserved)
+	}
+	if preview := previewGoalQuota(t, d, unread); preview.QuotaGuard.Status != "refused" || preview.QuotaGuard.Code != "quota_model_exhausted" {
+		t.Fatalf("preview %+v", preview.QuotaGuard)
+	}
+	// A report for another model of the provider does not stop this Goal:
+	// the same start goes through once the report is cleared.
+	other := report
+	other.Model = "gpt-6-astra-mini"
+	if err := quota.WriteReport(other, agentNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := quota.ClearReport(quota.SourceCodex, "gpt-6-astra", agentNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runGoalStartQuota(t, d, unread, "--apply"); err != nil {
+		t.Fatalf("start after the report was cleared: %v", err)
+	}
+}
+
+func TestGoalStartRefusesASkewedProviderAndNamesBothRates(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	log := fakeHerdrOnPath(t)
+	quotaReportState(t)
+	// Codex has 9 %/day left and Claude 30 %/day: under a third.
+	fakes := goalQuota(9, 30)
+	out, _, err := runGoalStartQuota(t, d, fakes, "--apply")
+	if err == nil || !strings.HasPrefix(err.Error(), "quota_skewed: ") || out != "" {
+		t.Fatalf("skewed provider started: %q %v", out, err)
+	}
+	for _, want := range []string{
+		"codex 9.0 %/day (9.0% remaining, resets 2026-11-08T18:00:00Z, observed 2026-11-07T17:59:55Z)",
+		"claude 30.0 %/day (30.0% remaining, resets 2026-11-08T18:00:00Z, observed 2026-11-07T17:10:00Z)",
+		"other provider", "another model", "new Goal revision", "--quota-override",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal lacks %q: %v", want, err)
+		}
+	}
+	noHerdrCall(t, log)
+	if reserved := goalStartReserved(t, d); len(reserved) != 0 {
+		t.Fatalf("refused start reserved: %+v", reserved)
+	}
+	if fakes.codexCalls != 1 || fakes.claudeCalls != 1 {
+		t.Fatalf("quota read %d/%d times", fakes.codexCalls, fakes.claudeCalls)
+	}
+	// Exactly a third is not skewed: the same start goes through.
+	if _, _, err := runGoalStartQuota(t, d, goalQuota(10, 30), "--apply"); err != nil {
+		t.Fatalf("start at exactly a third: %v", err)
+	}
+	if reserved := goalStartReserved(t, d); len(reserved) != 1 || reserved[0]["quota_override"] != "" || reserved[0]["quota_code"] != "" {
+		t.Fatalf("reserved without override: %+v", reserved)
+	}
+}
+
+func TestGoalStartPreviewShowsTheGuardWithoutRefusing(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	quotaReportState(t)
+	skewed := previewGoalQuota(t, d, goalQuota(9, 30)).QuotaGuard
+	if skewed.Status != "refused" || skewed.Code != "quota_skewed" || len(skewed.Providers) != 2 {
+		t.Fatalf("skewed preview %+v", skewed)
+	}
+	codex, claude := skewed.Providers[0], skewed.Providers[1]
+	if codex.Source != "codex" || codex.RatePerDay == nil || *codex.RatePerDay != 9 || *codex.RemainingPercent != 9 || codex.ResetsAt != "2026-11-08T18:00:00Z" || codex.ObservedAt != "2026-11-07T17:59:55Z" ||
+		claude.Source != "claude" || claude.RatePerDay == nil || *claude.RatePerDay != 30 || claude.ObservedAt != "2026-11-07T17:10:00Z" {
+		t.Fatalf("providers %+v", skewed.Providers)
+	}
+	if ok := previewGoalQuota(t, d, goalQuota(30, 30)).QuotaGuard; ok.Status != "ok" || ok.Code != "" {
+		t.Fatalf("even preview %+v", ok)
+	}
+	timeout := goalQuota(9, 30)
+	timeout.claude = func() (*quota.Snapshot, error) { return nil, quota.ErrTimeout }
+	unknown := previewGoalQuota(t, d, timeout).QuotaGuard
+	if unknown.Status != "unknown" || unknown.Code != "" || unknown.Providers[1].Unknown != "timeout" || unknown.Providers[1].RatePerDay != nil || unknown.Providers[0].RatePerDay == nil {
+		t.Fatalf("unknown preview %+v", unknown)
+	}
+}
+
+func TestGoalStartStartsWithAWarningWhenAProviderIsUnknown(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	fakeHerdrOnPath(t)
+	path := quotaReportState(t)
+	// Codex would be refused against a readable Claude.
+	fakes := goalQuota(1, 90)
+	fakes.claude = func() (*quota.Snapshot, error) { return nil, nil }
+	// An unreadable report file is a warning too, never a refusal.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runGoalStartQuota(t, d, fakes, "--apply")
+	var receipt agentstart.Receipt
+	if err != nil || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Reached != agentstart.ReachedPromptSubmitted {
+		t.Fatalf("start with unknown quota: %q %v", out, err)
+	}
+	for _, want := range []string{"warning: quota of claude is unknown (missing); the quota guard did not compare the providers", "warning: quota reports could not be read"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q: %q", want, stderr)
+		}
+	}
+}
+
+func TestGoalStartQuotaOverrideStartsAndIsRecordedInTheJournalOnly(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	log := fakeHerdrOnPath(t)
+	quotaReportState(t)
+	if _, _, err := runGoalStartQuota(t, d, goalQuota(9, 30), "--apply", "--quota-override", " "); err == nil || !strings.Contains(err.Error(), "--quota-override requires a reason") {
+		t.Fatalf("override without a reason: %v", err)
+	}
+	noHerdrCall(t, log)
+	out, _, err := runGoalStartQuota(t, d, goalQuota(9, 30), "--apply", "--quota-override", "Codex is the only one with the tool")
+	var receipt agentstart.Receipt
+	if err != nil || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Reached != agentstart.ReachedPromptSubmitted {
+		t.Fatalf("overridden start: %q %v", out, err)
+	}
+	reserved := goalStartReserved(t, d)
+	if len(reserved) != 1 {
+		t.Fatalf("reserved %+v", reserved)
+	}
+	for key, want := range map[string]string{
+		"quota_override": "Codex is the only one with the tool", "quota_code": "quota_skewed", "quota_rate_codex": "9.0", "quota_rate_claude": "30.0",
+		"spec_id": "moved-v1", "spec_revision": "1", "provider": "codex", "resume": "false",
+	} {
+		if reserved[0][key] != want {
+			t.Errorf("reserved %s = %q, want %q", key, reserved[0][key], want)
+		}
+	}
+	// The receipt and the prompt are those of a start without override.
+	if strings.Contains(out, "only one with the tool") {
+		t.Fatalf("receipt carries the override: %s", out)
+	}
+	if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "only one with the tool") || strings.Count(string(calls), "agent prompt") != 1 {
+		t.Fatalf("calls: %s", calls)
+	}
+}
+
+func TestGoalStartQuotaOverrideOfAReportedModelRecordsUnknownRates(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	fakeHerdrOnPath(t)
+	quotaReportState(t)
+	if err := quota.WriteReport(quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runGoalStartQuota(t, d, goalQuotaUnknownFakes(), "--apply", "--quota-override", "the report is wrong"); err != nil {
+		t.Fatal(err)
+	}
+	reserved := goalStartReserved(t, d)
+	if len(reserved) != 1 || reserved[0]["quota_code"] != "quota_model_exhausted" || reserved[0]["quota_override"] != "the report is wrong" ||
+		reserved[0]["quota_rate_codex"] != "unknown" || reserved[0]["quota_rate_claude"] != "unknown" {
+		t.Fatalf("reserved %+v", reserved)
+	}
+}
+
+// A start that stopped before its prompt is continued without a new quota
+// check: neither the readers nor a report can stop it.
+func TestGoalStartResumeDoesNotReadQuota(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	log := fakeHerdrOnPath(t)
+	quotaReportState(t)
+	failStart := filepath.Join(filepath.Dir(log), "fail-start")
+	if err := os.WriteFile(failStart, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runGoalStartQuota(t, d, goalQuota(30, 30), "--apply"); err == nil {
+		t.Fatal("start did not stop at agent start")
+	}
+	if err := os.Remove(failStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := quota.WriteReport(quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+		t.Fatal(err)
+	}
+	fakes := goalQuota(1, 90)
+	// Before: the same input without --resume is refused by the guard.
+	if _, _, err := runGoalStartQuota(t, d, fakes, "--apply"); err == nil || !strings.HasPrefix(err.Error(), "quota_model_exhausted: ") {
+		t.Fatalf("new start with the report: %v", err)
+	}
+	fakes.codexCalls, fakes.claudeCalls = 0, 0
+	out, _, err := runGoalStartQuota(t, d, fakes, "--apply", "--resume")
+	var receipt agentstart.Receipt
+	if err != nil || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Reached != agentstart.ReachedPromptSubmitted {
+		t.Fatalf("resume: %q %v", out, err)
+	}
+	if fakes.codexCalls+fakes.claudeCalls != 0 {
+		t.Fatalf("resume read quota %d/%d times", fakes.codexCalls, fakes.claudeCalls)
+	}
+}
+
+func TestGoalStartHelpDescribesTheQuotaGuard(t *testing.T) {
+	long := newWorkflowGoalStartCommand(taskwork.Dependencies{}, goalQuotaUnknown()).Long
+	for _, want := range []string{"quota_model_exhausted", "quota_skewed", "--quota-override", "ply quota report"} {
+		if !strings.Contains(long, want) {
+			t.Errorf("goal-start help lacks %q", want)
+		}
+	}
+}

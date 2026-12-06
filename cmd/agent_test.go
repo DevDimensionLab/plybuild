@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -182,8 +183,8 @@ func TestAgentJSONDocument(t *testing.T) {
 			`{"source":"codex","status":"ok","snapshot":{"observed_at":"2026-11-07T17:59:55Z","plan":"pro","limit_reached":false,"windows":[` +
 			`{"id_minutes":300,"label":"5-hour","pool":"","used_percent":38,"remaining_percent":62,"resets_at":"2026-11-07T20:00:00Z","reset_pending":false},` +
 			`{"id_minutes":10080,"label":"Weekly","pool":"","used_percent":82,"remaining_percent":18,"reset_pending":false},` +
-			`{"id_minutes":1440,"label":"1-day","pool":"Spark","used_percent":130,"remaining_percent":0,"resets_at":"2026-11-07T17:59:59Z","reset_pending":true}]},"stale":false},` +
-			`{"source":"claude","status":"waiting","stale":false}]}` + "\n"
+			`{"id_minutes":1440,"label":"1-day","pool":"Spark","used_percent":130,"remaining_percent":0,"resets_at":"2026-11-07T17:59:59Z","reset_pending":true}]},"stale":false,"reports":[]},` +
+			`{"source":"claude","status":"waiting","stale":false,"reports":[]}]}` + "\n"
 		if err != nil || out != want {
 			t.Fatalf("%v: err %v\n%s\nwant\n%s", args, err, out, want)
 		}
@@ -252,5 +253,82 @@ func TestAgentRegisteredOnRoot(t *testing.T) {
 	agent, _, err := RootCmd.Find([]string{"agent"})
 	if err != nil || agent.Name() != "agent" || agent.PersistentPreRunE == nil || !strings.Contains(agent.Long, "go build -o") {
 		t.Fatalf("agent command %v, %v", agent, err)
+	}
+}
+
+// agentReports stores a Claude report that still holds at agentNow, one that
+// has expired and a Codex report, in the test's own report file.
+func agentReports(t *testing.T) {
+	t.Helper()
+	quotaReportState(t)
+	for _, r := range []quota.Report{
+		{Provider: quota.SourceClaude, Model: "claude-fable-5-2", ReportedAt: agentNow.Add(-4 * time.Hour), ResetsAt: agentNow.Add(-time.Hour), Reporter: "claude:old"},
+		{Provider: quota.SourceClaude, Model: "claude-opus-5-5", ReportedAt: agentNow.Add(-2 * time.Minute), ResetsAt: agentNow.Add(3 * time.Hour), Reporter: "claude:task-1"},
+		{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: agentNow.Add(-time.Minute), ResetsAt: agentNow.Add(time.Hour)},
+	} {
+		if err := quota.WriteReport(r, agentNow.Add(-5*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAgentJSONListsTheReportsThatHoldPerProvider(t *testing.T) {
+	agentReports(t)
+	// Reports show without a snapshot too: Codex is not configured and Claude waits.
+	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrCLINotFound }, claude: func() (*quota.Snapshot, error) { return nil, nil }}
+	out, stderr, err := runAgent(t, fakes, "agent", "--json")
+	want := `{"schema_version":1,"providers":[` +
+		`{"source":"codex","status":"not_configured","stale":false,"reports":[` +
+		`{"model":"gpt-6-astra","exhausted":true,"reported_at":"2026-11-07T17:59:00Z","resets_at":"2026-11-07T19:00:00Z","reporter":"","source":"agent-reported"}]},` +
+		`{"source":"claude","status":"waiting","stale":false,"reports":[` +
+		`{"model":"claude-opus-5-5","exhausted":true,"reported_at":"2026-11-07T17:58:00Z","resets_at":"2026-11-07T21:00:00Z","reporter":"claude:task-1","source":"agent-reported"}]}]}` + "\n"
+	if err != nil || out != want || stderr != "" {
+		t.Fatalf("err %v stderr %q\n%s\nwant\n%s", err, stderr, out, want)
+	}
+}
+
+func TestAgentTextShowsALinePerReportUnderItsProvider(t *testing.T) {
+	agentReports(t)
+	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return codexOK(), nil }, claude: func() (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured }}
+	out, _, err := runAgent(t, fakes, "agent")
+	want := "Codex   5-hour: 62.0% remaining (resets 2026-11-07T20:00:00Z)   Weekly: 18.0% remaining\n" +
+		"        plan pro · observed 2026-11-07T17:59:55Z (5s ago)\n" +
+		"        gpt-6-astra  exhausted (agent-reported 2026-11-07T17:59:00Z), resets 2026-11-07T19:00:00Z\n" +
+		"Claude  not configured — configure claude-statusline-relay (see ply agent --help)\n" +
+		"        claude-opus-5-5  exhausted (agent-reported 2026-11-07T17:58:00Z), resets 2026-11-07T21:00:00Z\n"
+	if err != nil || out != want {
+		t.Fatalf("err %v\n%s\nwant\n%s", err, out, want)
+	}
+}
+
+func TestAgentNeverFailsOnAnUnreadableReportFile(t *testing.T) {
+	path := quotaReportState(t)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return codexOK(), nil }, claude: func() (*quota.Snapshot, error) { return claudeOK(), nil }}
+	out, stderr, err := runAgent(t, fakes, "agent", "--json")
+	var report agentReport
+	if jsonErr := json.Unmarshal([]byte(out), &report); err != nil || jsonErr != nil || len(report.Providers) != 2 || report.Providers[0].Status != "ok" {
+		t.Fatalf("err %v %v: %s", err, jsonErr, out)
+	}
+	for _, provider := range report.Providers {
+		if provider.Reports == nil || len(provider.Reports) != 0 {
+			t.Fatalf("reports of %s: %+v", provider.Source, provider.Reports)
+		}
+	}
+	if !strings.Contains(stderr, "warning: quota reports could not be read") {
+		t.Fatalf("stderr %q", stderr)
+	}
+}
+
+func TestAgentHelpDescribesTheReports(t *testing.T) {
+	for _, want := range []string{"ply quota report", "reports", "agent-reported"} {
+		if !strings.Contains(agentLong, want) {
+			t.Errorf("ply agent help lacks %q", want)
+		}
 	}
 }
