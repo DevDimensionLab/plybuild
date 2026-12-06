@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -734,5 +735,91 @@ func TestBacklogAddAgentAndListExactAgentWithOtherFilters(t *testing.T) {
 	}
 	if after := snapshotTree(t, f.roots); !reflect.DeepEqual(after, before) {
 		t.Fatal("invalid add wrote to the backlog")
+	}
+}
+
+func TestBacklogPrioritySetClearAndValidation(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	flags := []string{"--project", "ply", "--format", "json"}
+	added := f.success(t, "details", append([]string{"add", "--title", "Prioritize"}, flags...)...)
+	id := decodeBacklogItem(t, added).ID
+	if strings.Contains(added, `"priority"`) {
+		t.Fatalf("new item without priority = %s", added)
+	}
+
+	set := f.success(t, "", append([]string{"priority", id, "p1"}, flags...)...)
+	if !strings.Contains(set, `"priority": "p1"`) {
+		t.Fatalf("priority set = %s", set)
+	}
+	path := filepath.Join(f.roots["ply"], "data", "backlog", id+".json")
+	oldTime := time.Unix(123456789, 0)
+	if err := os.Chtimes(path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	f.success(t, "", append([]string{"priority", id, "p1"}, flags...)...)
+	info, err := os.Stat(path)
+	if err != nil || !info.ModTime().Equal(oldTime) {
+		t.Fatalf("setting the same priority rewrote the item: %v, %v", info, err)
+	}
+	for _, args := range [][]string{
+		{"priority", id}, {"priority", id, "p1", "--clear"}, {"priority", id, ""},
+		{"priority", id, "P1"}, {"priority", id, "p4"},
+		{"add", "--title", "Invalid", "--priority", "p4"}, {"list", "--priority", "p4"},
+	} {
+		_, err := f.run("details", append(args, flags...)...)
+		var failure *backlog.Error
+		if !errors.As(err, &failure) || failure.Class != backlog.ClassInvalidArguments {
+			t.Errorf("%q error = %v, want invalid_arguments", args, err)
+		}
+	}
+	if shown := f.success(t, "", append([]string{"show", id}, flags...)...); shown != set {
+		t.Fatalf("show after rejected changes = %s, want %s", shown, set)
+	}
+	for _, change := range [][]string{{"tags", id, "--topic", "backlog"}, {"agent", id, "ply-planner"}} {
+		f.success(t, "", append(change, flags...)...)
+		clear := []string{change[0], id, "--clear"}
+		if out := f.success(t, "", append(clear, flags...)...); out != set {
+			t.Errorf("%v = %s, want %s", clear, out, set)
+		}
+	}
+	for _, args := range [][]string{{"show", id}, {"list"}} {
+		if out := f.success(t, "", append(args, "--project", "ply")...); !strings.Contains(out, "priority: p1") {
+			t.Errorf("%v = %s", args, out)
+		}
+	}
+	if out := f.success(t, "", append([]string{"priority", id, "--clear"}, flags...)...); out != added {
+		t.Fatalf("priority --clear = %s, want %s", out, added)
+	}
+	if out := f.success(t, "", append([]string{"list"}, flags...)...); strings.Contains(out, `"priority"`) {
+		t.Fatalf("list after clear = %s", out)
+	}
+}
+
+func TestBacklogAddPriorityAndListWithAgentFilter(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	source := filepath.Join(t.TempDir(), "spec.md")
+	if err := os.WriteFile(source, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	add := func(agent, priority string, extra ...string) string {
+		t.Helper()
+		args := []string{"add", "--project", "ply", "--title", "Prioritize", "--format", "json",
+			"--agent", agent, "--priority", priority}
+		out := f.success(t, "details", append(args, extra...)...)
+		id := decodeBacklogItem(t, out).ID
+		shown := f.success(t, "", "show", id, "--project", "ply", "--format", "json")
+		if !strings.Contains(out, `"priority": "`+priority+`"`) || !strings.Contains(shown, `"priority": "`+priority+`"`) {
+			t.Fatalf("add = %s, show = %s", out, shown)
+		}
+		return id
+	}
+	first := add("ply-planner", "p2")
+	add("ply-planner", "p3", "--file", source)
+	add("other", "p2")
+
+	out := f.success(t, "", "list", "--project", "ply", "--format", "json", "--agent", "ply-planner", "--priority", "p2")
+	items := decodeBacklogList(t, out).Items
+	if len(items) != 1 || items[0].ID != first || !strings.Contains(out, `"priority": "p2"`) {
+		t.Fatalf("filtered list = %s", out)
 	}
 }

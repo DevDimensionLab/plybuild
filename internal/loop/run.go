@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 )
@@ -21,6 +23,41 @@ type Result struct {
 	SchemaVersion int        `json:"schema_version"`
 	BacklogItems  []string   `json:"backlog_items"`
 	Since         *time.Time `json:"since"`
+	Counts        Counts     `json:"counts,omitzero"`
+}
+
+// Counts preserves the order reported by the job.
+type Counts []Count
+
+type Count struct {
+	Label string `json:"label"`
+	Value int    `json:"value"`
+}
+
+func (c *Counts) UnmarshalJSON(data []byte) error {
+	var entries []struct {
+		Label string `json:"label"`
+		Value *int   `json:"value"`
+	}
+	if err := decodeOne(bytes.NewReader(data), &entries); err != nil {
+		return err
+	}
+	if entries == nil || len(entries) > 32 {
+		return errors.New("counts must be a list of at most 32 entries")
+	}
+	counts := make(Counts, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Label == "" || utf8.RuneCountInString(entry.Label) > 100 ||
+			strings.ContainsAny(entry.Label, "\r\n\v\f\u0085\u2028\u2029") {
+			return errors.New("count label must be one line of 1 to 100 characters")
+		}
+		if entry.Value == nil || *entry.Value < 0 {
+			return errors.New("count value must be a nonnegative integer")
+		}
+		counts = append(counts, Count{Label: entry.Label, Value: *entry.Value})
+	}
+	*c = counts
+	return nil
 }
 
 func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error) {

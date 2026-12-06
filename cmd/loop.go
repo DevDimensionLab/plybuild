@@ -24,9 +24,11 @@ Environment for the agent
   PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.
 
 The last nonempty line of the answer must be this JSON receipt:
-  {"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null}
+  {"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Open items","value":3}]}
 backlog_items lists IDs that exist in this project's backlog. since is the
 RFC 3339 starting timestamp used by the agent, or null.
+counts is optional and preserves the order of up to 32 entries, each with a
+one-line label of 1 to 100 characters and a nonnegative integer value.
 
 Exit 0 means the run finished with status ok.`
 

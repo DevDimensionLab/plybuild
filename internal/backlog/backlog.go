@@ -76,6 +76,7 @@ type Item struct {
 	Repos     []string `json:"repos,omitempty"`
 	Topics    []string `json:"topics,omitempty"`
 	Agent     string   `json:"agent,omitempty"`
+	Priority  Priority `json:"priority,omitempty"`
 }
 
 // Summary is one item as shown by List.
@@ -89,6 +90,7 @@ type Summary struct {
 	Repos     []string `json:"repos,omitempty"`
 	Topics    []string `json:"topics,omitempty"`
 	Agent     string   `json:"agent,omitempty"`
+	Priority  Priority `json:"priority,omitempty"`
 }
 
 // InvalidFile is a *.json file in the backlog directory that cannot be read as an item.
@@ -156,7 +158,7 @@ func (s Store) List() (ListResult, error) {
 		if len(item.Notes) > 0 {
 			updated = item.Notes[len(item.Notes)-1].At
 		}
-		result.Items = append(result.Items, Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent})
+		result.Items = append(result.Items, Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority})
 	}
 	sort.Slice(result.Items, func(i, j int) bool {
 		a, b := result.Items[i], result.Items[j]
@@ -181,11 +183,11 @@ func (s Store) Read(id string) (Item, error) {
 
 // Add creates a new item with a trimmed one-line title and verbatim text.
 func (s Store) Add(title, text string) (Item, error) {
-	return s.AddWithAgent(title, text, "")
+	return s.AddWithAgentAndPriority(title, text, "", "")
 }
 
-// AddWithAgent creates an item with an optional responsible agent.
-func (s Store) AddWithAgent(title, text, agent string) (Item, error) {
+// AddWithAgentAndPriority creates an item with an optional agent and priority.
+func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Priority) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
 	}
@@ -197,6 +199,9 @@ func (s Store) AddWithAgent(title, text, agent string) (Item, error) {
 		return Item{}, err
 	}
 	if err := ValidateAgent(agent); err != nil {
+		return Item{}, err
+	}
+	if err := priority.Validate(); err != nil {
 		return Item{}, err
 	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
@@ -216,7 +221,7 @@ func (s Store) AddWithAgent(title, text, agent string) (Item, error) {
 		if taken {
 			continue
 		}
-		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, Agent: agent}
+		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, Agent: agent, Priority: priority}
 		return item, s.write(item)
 	}
 	return Item{}, errNoUniqueID
@@ -294,6 +299,9 @@ func (s Store) read(id string) (Item, error) {
 	}
 	var item Item
 	if err := json.Unmarshal(contents, &item); err != nil {
+		if _, ok := errors.AsType[*Error](err); ok {
+			return Item{}, err
+		}
 		var syntax *json.SyntaxError
 		if errors.As(err, &syntax) {
 			return Item{}, itemInvalid(fmt.Sprintf("invalid JSON at offset %d", syntax.Offset))

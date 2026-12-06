@@ -94,3 +94,57 @@ func TestLoopJobListRecordsHeartbeatOnlyWhenAsked(t *testing.T) {
 		t.Fatalf("plain list after heartbeat: %v, %s", err, out)
 	}
 }
+
+func TestLoopRunsJSONPreservesCounts(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	if err := os.WriteFile(filepath.Join(cwd, "prompt.md"), []byte("Create a receipt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agent := "#!/bin/sh\nprintf '%s\\n' \"$PLY_TEST_AGENT_REPLY\"\n"
+	if err := os.WriteFile(filepath.Join(cwd, "claude"), []byte(agent), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", cwd)
+	input, err := json.Marshal(map[string]any{
+		"id": "sweep", "title": "Sweep", "enabled": true, "schedule": "0 3 * * *",
+		"provider": "claude", "cwd": cwd, "prompt_file": "prompt.md", "max_duration": "1m",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := executeLoop(t, string(input), "job", "add", "--project", "a"); err != nil {
+		t.Fatalf("add = %s, %v", out, err)
+	}
+	const counts = `[{"label":"Closed","value":3},{"label":"Open","value":0}]`
+	t.Setenv("PLY_TEST_AGENT_REPLY", `{"result":"{\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null}"}`)
+	if out, err := executeLoop(t, "", "run", "sweep", "--trigger", "manual", "--project", "a"); err != nil {
+		t.Fatalf("run without counts = %s, %v", out, err)
+	}
+	reply, err := json.Marshal(map[string]string{
+		"result": `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":` + counts + "}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PLY_TEST_AGENT_REPLY", string(reply))
+	if out, err := executeLoop(t, "", "run", "sweep", "--trigger", "manual", "--project", "a"); err != nil {
+		t.Fatalf("run with counts = %s, %v", out, err)
+	}
+	out, err := executeLoop(t, "", "runs", "--job", "sweep", "--project", "a")
+	var history struct {
+		Runs []struct {
+			Result map[string]json.RawMessage
+		}
+	}
+	if err != nil || json.Unmarshal([]byte(out), &history) != nil || len(history.Runs) != 2 {
+		t.Fatalf("runs = %s, %v", out, err)
+	}
+	first, second := history.Runs[0].Result["counts"], history.Runs[1].Result["counts"]
+	if first == nil {
+		first, second = second, first
+	}
+	if string(first) != counts || second != nil {
+		t.Fatalf("runs = %s", out)
+	}
+}

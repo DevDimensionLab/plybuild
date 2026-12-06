@@ -70,9 +70,9 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	})
 
 	var project, format, title, value, filter, file, author, repoFilter, topicFilter string
-	var agent, agentFilter string
+	var agent, agentFilter, priority, priorityFilter string
 	var repos, topics []string
-	var clearTags, clearAgent bool
+	var clearTags, clearAgent, clearPriority bool
 	var noteNumber int
 	addFlags := func(command *cobra.Command) *cobra.Command {
 		command.Flags().StringVar(&project, "project", "", "project ID")
@@ -148,7 +148,10 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if cmd.Flags().Changed("status") && !validBacklogStatus(filter) {
 				return backlogInvalidArguments("--status must be open, ready or done")
 			}
-			return backlog.ValidateAgent(agentFilter)
+			if err := backlog.ValidateAgent(agentFilter); err != nil {
+				return err
+			}
+			return backlog.Priority(priorityFilter).Validate()
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := open()
@@ -163,7 +166,12 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if cmd.Flags().Changed("agent") {
 				matchAgent = &agentFilter
 			}
-			result.Items = filterBacklogItems(result.Items, backlog.Status(filter), repoFilter, topicFilter, matchAgent)
+			var matchPriority *backlog.Priority
+			if cmd.Flags().Changed("priority") {
+				p := backlog.Priority(priorityFilter)
+				matchPriority = &p
+			}
+			result.Items = filterBacklogItems(result.Items, backlog.Status(filter), repoFilter, topicFilter, matchAgent, matchPriority)
 			if format == "json" {
 				return writeBacklogJSON(cmd.OutOrStdout(), struct {
 					Project string `json:"project"`
@@ -177,6 +185,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	listCommand.Flags().StringVar(&repoFilter, "repo", "", "only items tagged with this repo ID")
 	listCommand.Flags().StringVar(&topicFilter, "topic", "", "only items tagged with this topic, ignoring case")
 	listCommand.Flags().StringVar(&agentFilter, "agent", "", "only items with this exact agent name")
+	listCommand.Flags().StringVar(&priorityFilter, "priority", "", "only items with this exact priority (p1, p2 or p3)")
 	showCommand := addFlags(&cobra.Command{
 		Use:   "show <item-id>",
 		Short: "Show one backlog item",
@@ -262,7 +271,10 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err := validate(0)(cmd, args); err != nil {
 				return err
 			}
-			return backlog.ValidateAgent(agent)
+			if err := backlog.ValidateAgent(agent); err != nil {
+				return err
+			}
+			return backlog.Priority(priority).Validate()
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("file") && file == "" {
@@ -277,7 +289,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 				if err != nil {
 					return backlogInvalidArguments("could not resolve --file")
 				}
-				item, err := store.AddFileWithAgent(title, source, agent)
+				item, err := store.AddFileWithAgentAndPriority(title, source, agent, backlog.Priority(priority))
 				if err != nil {
 					return err
 				}
@@ -287,7 +299,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err != nil {
 				return err
 			}
-			item, err := store.AddWithAgent(title, text, agent)
+			item, err := store.AddWithAgentAndPriority(title, text, agent, backlog.Priority(priority))
 			if err != nil {
 				return err
 			}
@@ -297,6 +309,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	addCommand.Flags().StringVar(&title, "title", "", "one-line item title")
 	addCommand.Flags().StringVar(&file, "file", "", "store a copy of this file instead of reading stdin")
 	addCommand.Flags().StringVar(&agent, "agent", "", "responsible agent name")
+	addCommand.Flags().StringVar(&priority, "priority", "", "item priority (p1, p2 or p3)")
 	noteCommand := addFlags(&cobra.Command{
 		Use:   "note <item-id>",
 		Short: "Append a note from stdin to a backlog item",
@@ -394,6 +407,38 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 		},
 	})
 	agentCommand.Flags().BoolVar(&clearAgent, "clear", false, "remove the responsible agent")
+	priorityCommand := addFlags(&cobra.Command{
+		Use:   "priority <item-id> <p1|p2|p3|--clear>",
+		Short: "Set or clear the priority of a backlog item",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if clearPriority {
+				return validate(1)(cmd, args)
+			}
+			if err := validate(2)(cmd, args); err != nil {
+				return err
+			}
+			if args[1] == "" {
+				return backlogInvalidArguments("priority must be p1, p2 or p3")
+			}
+			return backlog.Priority(args[1]).Validate()
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store, err := open()
+			if err != nil {
+				return err
+			}
+			var p backlog.Priority
+			if !clearPriority {
+				p = backlog.Priority(args[1])
+			}
+			item, err := store.SetPriority(args[0], p)
+			if err != nil {
+				return err
+			}
+			return renderItem(cmd, store, item)
+		},
+	})
+	priorityCommand.Flags().BoolVar(&clearPriority, "clear", false, "remove the priority")
 	statusCommand := addFlags(&cobra.Command{
 		Use:     "status <item-id>",
 		Short:   "Set the status of a backlog item to open, ready or done",
@@ -501,7 +546,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			return writeBacklogGroupText(cmd.OutOrStdout(), archive, read)
 		},
 	})
-	backlogCommand.AddCommand(listCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, tagsCommand, agentCommand, archiveCommand, groupsCommand, groupCommand)
+	backlogCommand.AddCommand(listCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, tagsCommand, agentCommand, priorityCommand, archiveCommand, groupsCommand, groupCommand)
 	return backlogCommand
 }
 
@@ -542,12 +587,12 @@ func validBacklogStatus(value string) bool {
 	return false
 }
 
-// filterBacklogItems matches status, exact repo and agent, and case-insensitive topic.
-func filterBacklogItems(items []backlog.Summary, status backlog.Status, repo, topic string, agent *string) []backlog.Summary {
+// filterBacklogItems matches status, repo, agent, priority and case-insensitive topic.
+func filterBacklogItems(items []backlog.Summary, status backlog.Status, repo, topic string, agent *string, priority *backlog.Priority) []backlog.Summary {
 	filtered := []backlog.Summary{}
 	for _, item := range items {
 		if (status == "" || item.Status == status) && (repo == "" || slices.Contains(item.Repos, repo)) &&
-			(agent == nil || item.Agent == *agent) &&
+			(agent == nil || item.Agent == *agent) && (priority == nil || item.Priority == *priority) &&
 			(topic == "" || slices.ContainsFunc(item.Topics, func(t string) bool { return strings.EqualFold(t, topic) })) {
 			filtered = append(filtered, item)
 		}
@@ -585,6 +630,9 @@ func writeBacklogListText(out io.Writer, project, filter string, result backlog.
 		fmt.Fprintf(&b, "%s  %s  %d notes  %s  %s%s", item.ID, item.UpdatedAt, item.NoteCount, item.Status, item.Title, backlogTagsText("  repos: ", "  topics: ", "", item.Repos, item.Topics))
 		if item.Agent != "" {
 			fmt.Fprintf(&b, "  agent: %s", item.Agent)
+		}
+		if item.Priority != "" {
+			fmt.Fprintf(&b, "  priority: %s", item.Priority)
 		}
 		b.WriteByte('\n')
 	}
@@ -648,6 +696,9 @@ func writeBacklogItemText(out io.Writer, store backlog.Store, item backlog.Item,
 	fmt.Fprintf(&b, "%s  %s\nCreated: %s\nStatus: %s\n%s", item.ID, item.Title, item.CreatedAt, item.Status, backlogTagsText("Repos: ", "Topics: ", "\n", item.Repos, item.Topics))
 	if item.Agent != "" {
 		fmt.Fprintf(&b, "agent: %s\n", item.Agent)
+	}
+	if item.Priority != "" {
+		fmt.Fprintf(&b, "priority: %s\n", item.Priority)
 	}
 	if item.File != nil {
 		path, state, err := store.FileState(item)

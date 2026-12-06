@@ -13393,6 +13393,19 @@
             "default": "",
             "deprecated": "",
             "hidden": false,
+            "name": "priority",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "item priority (p1, p2 or p3)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
             "name": "project",
             "no_opt_default": "",
             "scope": "local",
@@ -14864,6 +14877,19 @@
             "default": "",
             "deprecated": "",
             "hidden": false,
+            "name": "priority",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only items with this exact priority (p1, p2 or p3)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
             "name": "project",
             "no_opt_default": "",
             "scope": "local",
@@ -14928,6 +14954,89 @@
       },
       "kind": "command_added",
       "path": "ply backlog list"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "clear",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "remove the priority"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for priority"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog priority",
+        "runnable": true,
+        "short": "Set or clear the priority of a backlog item",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "priority <item-id> <p1|p2|p3|--clear>"
+      },
+      "kind": "command_added",
+      "path": "ply backlog priority"
     },
     {
       "after": {
@@ -15281,7 +15390,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Run one enabled job now. The trigger records why the job ran.\nOne run costs one agent execution and uses the provider's quota. Ply passes the\nprompt on stdin in the job's cwd and stops the process group at max_duration.\n\nEnvironment for the agent\n  PLY_LOOP_RUN_ID is the ID of this run.\n  PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.\n\nThe last nonempty line of the answer must be this JSON receipt:\n  {\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null}\nbacklog_items lists IDs that exist in this project's backlog. since is the\nRFC 3339 starting timestamp used by the agent, or null.\n\nExit 0 means the run finished with status ok.",
+        "long": "Run one enabled job now. The trigger records why the job ran.\nOne run costs one agent execution and uses the provider's quota. Ply passes the\nprompt on stdin in the job's cwd and stops the process group at max_duration.\n\nEnvironment for the agent\n  PLY_LOOP_RUN_ID is the ID of this run.\n  PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.\n\nThe last nonempty line of the answer must be this JSON receipt:\n  {\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null,\"counts\":[{\"label\":\"Open items\",\"value\":3}]}\nbacklog_items lists IDs that exist in this project's backlog. since is the\nRFC 3339 starting timestamp used by the agent, or null.\ncounts is optional and preserves the order of up to 32 entries, each with a\none-line label of 1 to 100 characters and a nonnegative integer value.\n\nExit 0 means the run finished with status ok.",
         "path": "ply loop run",
         "runnable": true,
         "short": "Run one job and wait for its result",

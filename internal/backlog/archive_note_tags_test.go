@@ -106,3 +106,48 @@ func TestArchiveCarriesAgentAndDetectsDifferentAgentOnRetry(t *testing.T) {
 	requireClass(t, err, ClassArchiveConflict)
 	f.requireUnchanged(t, before)
 }
+
+func TestArchiveCarriesPriorityAndDetectsDifferentPriorityOnRetry(t *testing.T) {
+	f := newArchiveFixture(t)
+	item := f.done(t, "")
+	path := f.store.path(item.ID)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withPriority := strings.Replace(string(data), `"status": "done",`, `"status": "done", "priority": "p3",`, 1)
+	writeItemFile(t, f.store, item.ID, withPriority)
+
+	f.archiveOK(t, item.ID, "g", true)
+	group, err := f.archive.ReadGroup("g")
+	if err != nil || len(group.Items) != 1 {
+		t.Fatalf("group = %+v, %v", group, err)
+	}
+	encoded, err := json.Marshal(group.Items[0])
+	if err != nil || !strings.Contains(string(encoded), `"priority":"p3"`) {
+		t.Fatalf("archived item = %s, %v", encoded, err)
+	}
+
+	writeItemFile(t, f.store, item.ID, strings.Replace(withPriority, `"p3"`, `"p2"`, 1))
+	before := f.tree(t)
+	_, err = f.store.Archive(item.ID, f.archive, "g", false)
+	requireClass(t, err, ClassArchiveConflict)
+	f.requireUnchanged(t, before)
+}
+
+func TestReadRejectsInvalidPriority(t *testing.T) {
+	f := newArchiveFixture(t)
+	item := f.done(t, "")
+	data, err := os.ReadFile(f.store.path(item.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{`"urgent"`, "1", "null"} {
+		t.Run(value, func(t *testing.T) {
+			raw := strings.Replace(string(data), `"status": "done",`, `"status": "done", "priority": `+value+`,`, 1)
+			writeItemFile(t, f.store, item.ID, raw)
+			_, err := f.store.Read(item.ID)
+			requireClass(t, err, ClassInvalidArguments)
+		})
+	}
+}

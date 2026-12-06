@@ -254,3 +254,58 @@ func TestDisabledJobAndUnreadablePrompt(t *testing.T) {
 	_, err = store.Run(context.Background(), job.ID, "manual")
 	requireCode(t, err, "prompt_unreadable")
 }
+
+func TestRunValidatesCounts(t *testing.T) {
+	store, job := loopFixture(t)
+	if _, err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	installFake(t, job.CWD, "claude")
+	oneCount := `{"label":"Found","value":0}`
+	maxCounts := "[" + strings.Repeat(oneCount+",", 31) + oneCount + "]"
+	for _, tc := range []struct {
+		name, counts string
+		valid        bool
+	}{
+		{name: "absent", valid: true},
+		{name: "empty", counts: "[]", valid: true},
+		{name: "boundary", counts: maxCounts, valid: true},
+		{name: "maximum label", counts: `[{"label":"` + strings.Repeat("ø", 100) + `","value":1}]`, valid: true},
+		{name: "too many", counts: "[" + strings.Repeat(oneCount+",", 32) + oneCount + "]"},
+		{name: "null list", counts: "null"},
+		{name: "non-list", counts: "{}"},
+		{name: "null element", counts: "[null]"},
+		{name: "empty label", counts: `[{"label":"","value":0}]`},
+		{name: "missing label", counts: `[{"value":0}]`},
+		{name: "multiline label", counts: `[{"label":"a\nb","value":0}]`},
+		{name: "long label", counts: `[{"label":"` + strings.Repeat("ø", 101) + `","value":0}]`},
+		{name: "negative value", counts: `[{"label":"Found","value":-1}]`},
+		{name: "fractional value", counts: `[{"label":"Found","value":1.5}]`},
+		{name: "missing value", counts: `[{"label":"Found"}]`},
+		{name: "null value", counts: `[{"label":"Found","value":null}]`},
+		{name: "unknown field", counts: `[{"label":"Found","value":0,"other":1}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := receipt
+			if tc.counts != "" {
+				reply = strings.TrimSuffix(reply, "}") + `,"counts":` + tc.counts + "}"
+			}
+			t.Setenv("PLY_TEST_AGENT_REPLY", reply)
+			run, err := store.Run(context.Background(), job.ID, "manual")
+			if !tc.valid {
+				requireCode(t, err, "result_invalid")
+				if run.Status != Failed || run.Result != nil {
+					t.Fatalf("invalid counts run = %+v", run)
+				}
+				return
+			}
+			if err != nil || run.Status != OK {
+				t.Fatalf("valid counts run = %+v, %v", run, err)
+			}
+			result, err := json.Marshal(run.Result)
+			if err != nil || string(result) != reply {
+				t.Fatalf("result = %s, %v, want %s", result, err, reply)
+			}
+		})
+	}
+}
