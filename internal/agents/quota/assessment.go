@@ -1,0 +1,131 @@
+package quota
+
+import (
+	"sort"
+	"time"
+)
+
+// Assessment contains one decision for each provider and model. It is computed
+// without IO; Choose and CheckStart only consume this result.
+type Assessment struct {
+	Providers  []AssessedProvider `json:"providers"`
+	Preference *Preference        `json:"preference"`
+	policy     Policy
+	exhausted  []Report
+}
+
+type AssessedProvider struct {
+	GuardProvider
+	Selectable bool            `json:"selectable"`
+	Code       string          `json:"code,omitempty"`
+	Reports    []Report        `json:"reports"`
+	Models     []AssessedModel `json:"models"`
+	Preferred  bool            `json:"preferred"`
+}
+
+type AssessedModel struct {
+	Model      string `json:"model"`
+	Selectable bool   `json:"selectable"`
+	Code       string `json:"code,omitempty"`
+}
+
+func Assess(readings map[Source]Reading, reports []Report, preference *Preference, policy Policy, now time.Time) Assessment {
+	a := Assessment{policy: policy}
+	if preference != nil && preference.Until.After(now) {
+		p := *preference
+		a.Preference = &p
+	}
+	sources := []Source{SourceCodex, SourceClaude}
+	for _, source := range policy.ProviderOrder {
+		if source != SourceCodex && source != SourceClaude {
+			sources = append(sources, source)
+		}
+	}
+	for _, source := range sources {
+		p := AssessedProvider{GuardProvider: guardProvider(source, readings[source], now), Selectable: true, Reports: []Report{}, Models: []AssessedModel{}}
+		p.Preferred = a.Preference != nil && a.Preference.Provider == source
+		for _, r := range reports {
+			if r.Provider != source || !r.ResetsAt.After(now) {
+				continue
+			}
+			p.Reports = append(p.Reports, r)
+			if r.Exhausted(policy.MinRemainingPercent) {
+				a.exhausted = append(a.exhausted, r)
+			}
+		}
+		if p.Unknown == "" {
+			for _, w := range readings[source].Snapshot.Windows {
+				if w.Pool == "" && w.Remaining() <= policy.MinRemainingPercent {
+					p.Selectable, p.Code = false, CodeFloor
+					break
+				}
+			}
+		}
+		a.Providers = append(a.Providers, p)
+	}
+	// The shared Codex/Claude guard compares their least generous rates. A
+	// preference bypasses only skew, never the floor or an exhausted model.
+	for i := 0; i < 2; i++ {
+		p, other := &a.Providers[i], a.Providers[1-i]
+		if !p.Selectable || p.Preferred || p.Unknown != "" || other.Unknown != "" || !a.hasSelectableModel(other.Source) {
+			continue
+		}
+		enough := true
+		for _, w := range readings[other.Source].Snapshot.Windows {
+			if w.Pool == "" && w.Remaining() < minOtherRemaining {
+				enough = false
+			}
+		}
+		if enough && 3*p.RatePerDay < other.RatePerDay {
+			p.Selectable, p.Code = false, CodeSkewed
+		}
+	}
+	for i := range a.Providers {
+		p := &a.Providers[i]
+		// Work lists are ordered at selection time; this is the union for display.
+		seen := map[string]bool{}
+		workTypes := make([]string, 0, len(policy.Providers[p.Source]))
+		for work := range policy.Providers[p.Source] {
+			workTypes = append(workTypes, work)
+		}
+		sort.Strings(workTypes)
+		for _, work := range workTypes {
+			for _, m := range policy.Providers[p.Source][work] {
+				if seen[m.Model] {
+					continue
+				}
+				seen[m.Model] = true
+				code, _ := a.refusal(p.Source, m.Model)
+				p.Models = append(p.Models, AssessedModel{Model: m.Model, Selectable: code == "", Code: code})
+			}
+		}
+	}
+	return a
+}
+
+func (a Assessment) refusal(source Source, model string) (string, *Report) {
+	for _, r := range a.exhausted {
+		if r.Provider == source && r.Model == model {
+			return CodeModelExhausted, &r
+		}
+	}
+	for _, p := range a.Providers {
+		if p.Source == source {
+			return p.Code, nil
+		}
+	}
+	return "", nil
+}
+
+// hasSelectableModel includes all work lists: skew must have an alternative
+// that is above the floor and has at least one model not reported exhausted.
+func (a Assessment) hasSelectableModel(source Source) bool {
+	for _, models := range a.policy.Providers[source] {
+		for _, model := range models {
+			if code, _ := a.refusal(source, model.Model); code == "" {
+				return true
+			}
+		}
+	}
+	return false
+}

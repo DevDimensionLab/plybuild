@@ -11,14 +11,21 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 )
 
-// Report is an agent's report that a model of a provider is used up until
+// Report is an agent's report of a model's remaining quota until
 // ResetsAt. Ply stores one report per provider and model on this machine.
 type Report struct {
-	Provider   Source    `json:"provider"`
-	Model      string    `json:"model"`
-	ReportedAt time.Time `json:"reported_at"`
-	ResetsAt   time.Time `json:"resets_at"`
-	Reporter   string    `json:"reporter"`
+	RemainingPercent *float64  `json:"remaining_percent,omitempty"`
+	Provider         Source    `json:"provider"`
+	Model            string    `json:"model"`
+	ReportedAt       time.Time `json:"reported_at"`
+	ResetsAt         time.Time `json:"resets_at"`
+	Reporter         string    `json:"reporter"`
+}
+
+// Exhausted applies the policy threshold to a model report. Legacy reports
+// without a remaining percentage mean the model is exhausted.
+func (r Report) Exhausted(minRemaining float64) bool {
+	return r.RemainingPercent == nil || *r.RemainingPercent <= minRemaining
 }
 
 type reportFile struct {
@@ -44,7 +51,7 @@ func ReadReports(now time.Time) ([]Report, error) {
 	var reports []Report
 	for _, raw := range file.Reports {
 		var r Report
-		if json.Unmarshal(raw, &r) != nil || (r.Provider != SourceClaude && r.Provider != SourceCodex) || r.Model == "" || !r.ResetsAt.After(now) {
+		if json.Unmarshal(raw, &r) != nil || (r.Provider != SourceClaude && r.Provider != SourceCodex) || r.Model == "" || (r.RemainingPercent != nil && !validPercent(*r.RemainingPercent)) || !r.ResetsAt.After(now) {
 			continue
 		}
 		reports = append(reports, r)
@@ -56,6 +63,9 @@ func ReadReports(now time.Time) ([]Report, error) {
 // and model. The read-change-write is not locked: a report written at the
 // same time can be lost.
 func WriteReport(r Report, now time.Time) error {
+	if r.RemainingPercent != nil && !validPercent(*r.RemainingPercent) {
+		return fmt.Errorf("remaining_percent must be between 0 and 100")
+	}
 	_, err := replaceReport(r.Provider, r.Model, &r, now)
 	return err
 }

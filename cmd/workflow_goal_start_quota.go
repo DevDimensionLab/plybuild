@@ -32,16 +32,15 @@ type goalQuotaProviderView struct {
 // checkGoalQuota reads the quota as ply agent does and the reports that
 // hold, and asks the guard about the Goal's executor.
 func checkGoalQuota(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, provider, model string) quota.Guard {
-	codex, codexErr := readers.codex(ctx)
-	claude, claudeErr := readers.claude()
-	now := readers.now()
-	return quota.CheckStart(quota.Source(provider), model, quota.Reading{Snapshot: codex, Err: codexErr}, quota.Reading{Snapshot: claude, Err: claudeErr}, readQuotaReports(stderr, now), now)
+	policy := readAgentPolicyOrDefault(stderr)
+	a := readAgentAssessment(ctx, stderr, readers, policy)
+	return quota.CheckStart(a, quota.Source(provider), model)
 }
 
 func goalQuotaView(g quota.Guard) goalQuotaGuardView {
 	view := goalQuotaGuardView{Status: g.Status, Code: g.Code, Providers: []goalQuotaProviderView{}}
 	if g.Report != nil {
-		view.Report = &agentModelReports(g.Report.Provider, []quota.Report{*g.Report})[0]
+		view.Report = &agentModelReports(g.Report.Provider, []quota.Report{*g.Report}, 100)[0]
 	}
 	for _, p := range g.Providers {
 		provider := goalQuotaProviderView{Source: string(p.Source), Unknown: p.Unknown, ResetsAt: p.ResetsAt, ObservedAt: p.ObservedAt}
@@ -81,6 +80,9 @@ func goalQuotaRefusal(g quota.Guard, provider, model string) error {
 		rates = append(rates, goalQuotaProviderText(p))
 	}
 	found := fmt.Sprintf("%s has under a third of the other provider's quota rate", provider)
+	if g.Code == quota.CodeFloor {
+		found = fmt.Sprintf("%s is at or below the policy quota floor", provider)
+	}
 	if g.Report != nil {
 		found = fmt.Sprintf("%s model %s is reported used up until %s (%s %s", provider, model, agentTime(g.Report.ResetsAt), agentReportSource, agentTime(g.Report.ReportedAt))
 		if g.Report.Reporter != "" {

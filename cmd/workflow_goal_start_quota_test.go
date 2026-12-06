@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -222,7 +223,7 @@ func TestGoalStartStartsWithAWarningWhenAProviderIsUnknown(t *testing.T) {
 	fakeHerdrOnPath(t)
 	path := quotaReportState(t)
 	// Codex would be refused against a readable Claude.
-	fakes := goalQuota(1, 90)
+	fakes := goalQuota(2, 90)
 	fakes.claude = func() (*quota.Snapshot, error) { return nil, nil }
 	// An unreadable report file is a warning too, never a refusal.
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -313,7 +314,7 @@ func TestGoalStartResumeDoesNotReadQuota(t *testing.T) {
 	if err := quota.WriteReport(quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
-	fakes := goalQuota(1, 90)
+	fakes := goalQuota(2, 90)
 	// Before: the same input without --resume is refused by the guard.
 	if _, _, err := runGoalStartQuota(t, d, fakes, "--apply"); err == nil || !strings.HasPrefix(err.Error(), "quota_model_exhausted: ") {
 		t.Fatalf("new start with the report: %v", err)
@@ -335,5 +336,64 @@ func TestGoalStartHelpDescribesTheQuotaGuard(t *testing.T) {
 		if !strings.Contains(long, want) {
 			t.Errorf("goal-start help lacks %q", want)
 		}
+	}
+}
+
+func TestGoalStartPreferenceBypassesSkewWithoutOverride(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	log := fakeHerdrOnPath(t)
+	quotaReportState(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if _, _, err := runGoalStartQuota(t, d, goalQuota(5, 90), "--apply"); err == nil || !strings.HasPrefix(err.Error(), quota.CodeSkewed+":") {
+		t.Fatalf("same start without preference was not refused: %v", err)
+	}
+	noHerdrCall(t, log)
+	if refs := goalStartReserved(t, d); len(refs) != 0 {
+		t.Fatalf("refused start reserved: %+v", refs)
+	}
+	if err := quota.WritePreference(quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceCodex, Until: agentNow.Add(time.Hour), SetAt: agentNow, Reason: "use reserve"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runGoalStartQuota(t, d, goalQuota(5, 90), "--apply"); err != nil {
+		t.Fatalf("preferred start: %v", err)
+	}
+	if refs := goalStartReserved(t, d); len(refs) != 1 || refs[0]["quota_override"] != "" {
+		t.Fatalf("unexpected override: %+v", refs)
+	}
+}
+
+func TestGoalStartUsesDefaultPolicyWithWarningWhenFileIsBroken(t *testing.T) {
+	for _, override := range []bool{false, true} {
+		t.Run(fmt.Sprint("override=", override), func(t *testing.T) {
+			d, _, _, _, _ := goalStartFixture(t)
+			fakeHerdrOnPath(t)
+			quotaReportState(t)
+			path := corruptAgentPolicy(t)
+			fakes := goalQuota(30, 30)
+			args := []string{"--apply"}
+			if override {
+				fakes = goalQuota(0, 30)
+				args = append(args, "--quota-override", "owner permits start")
+			}
+			out, stderr, err := runGoalStartQuota(t, d, fakes, args...)
+			var receipt agentstart.Receipt
+			if err != nil || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Reached != agentstart.ReachedPromptSubmitted {
+				t.Fatalf("start: %s %v", out, err)
+			}
+			if !strings.Contains(stderr, "warning:") || !strings.Contains(stderr, path) || !strings.Contains(stderr, "default") {
+				t.Fatalf("missing policy warning: %q", stderr)
+			}
+			refs := goalStartReserved(t, d)
+			if len(refs) != 1 {
+				t.Fatalf("reservation: %+v", refs)
+			}
+			if override && refs[0]["quota_code"] != quota.CodeFloor {
+				t.Fatalf("default floor not applied: %+v", refs)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != "{broken policy" {
+				t.Fatalf("policy changed: %s %v", data, err)
+			}
+		})
 	}
 }

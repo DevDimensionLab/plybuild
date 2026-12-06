@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -124,7 +125,7 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 	history.Flags().StringVar(&since, "since", "", "first time, RFC 3339 (default: 8 days ago)")
 	history.Flags().StringVar(&until, "until", "", "last time, RFC 3339 (default: now)")
 	history.Flags().StringVar(&format, "format", "text", "output format (text or json)")
-	command.AddCommand(history, newQuotaReportCommand(env))
+	command.AddCommand(history, newQuotaReportCommand(env), newQuotaPreferCommand(env))
 	return command
 }
 
@@ -133,12 +134,13 @@ const quotaReportKind = "PlyQuotaReport@1"
 func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 	var provider, model, resetsAt, format string
 	var exhausted, clear bool
+	var remaining float64
 	report := &cobra.Command{
 		Use:   "report",
-		Short: "Report that a model of Codex or Claude is used up, so other agents see it",
-		Long: "Store that a model is used up in $XDG_STATE_HOME/ply/quota-reports.json (by default below ~/.local/state), one report per\n" +
+		Short: "Report remaining quota or exhaustion of a Codex or Claude model",
+		Long: "Store remaining model quota (--remaining) or exhaustion (--exhausted) in $XDG_STATE_HOME/ply/quota-reports.json (by default below ~/.local/state), one report per\n" +
 			"provider and model on this machine; a new report replaces the earlier one. ply agent shows the reports that hold, and\n" +
-			"ply workflow goal-start refuses to start a Goal whose provider and model are reported. The model is compared as the exact\n" +
+			"ply workflow goal-start refuses a reported model at or below the policy floor; higher reports are displayed only. The model is compared as the exact\n" +
 			"text of the Goal's executor model. reporter is PLY_ACTOR when it is set.\n\n" +
 			"A report holds until --resets-at (RFC 3339, in the future) and is then no longer shown or counted. Without --resets-at Ply\n" +
 			"reads the provider's quota and uses the earliest future reset among its shared windows; the answer shows the chosen time.\n" +
@@ -157,10 +159,14 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 				return quotaInvalid("--provider must be claude or codex")
 			case strings.TrimSpace(model) == "":
 				return quotaInvalid("--model is required")
-			case clear && (exhausted || resetsAt != ""):
-				return quotaInvalid("--clear takes neither --exhausted nor --resets-at")
-			case !clear && !exhausted:
-				return quotaInvalid("--exhausted is required: it is what the report says")
+			case cmd.Flags().Changed("remaining") && (math.IsNaN(remaining) || math.IsInf(remaining, 0) || remaining < 0 || remaining > 100):
+				return quotaInvalid("--remaining must be between 0 and 100")
+			case clear && (exhausted || resetsAt != "" || cmd.Flags().Changed("remaining")):
+				return quotaInvalid("--clear takes neither --exhausted, --remaining nor --resets-at")
+			case exhausted && cmd.Flags().Changed("remaining"):
+				return quotaInvalid("choose either --exhausted or --remaining")
+			case !clear && !exhausted && !cmd.Flags().Changed("remaining"):
+				return quotaInvalid("--exhausted or --remaining is required")
 			}
 			return nil
 		},
@@ -182,16 +188,22 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 				return err
 			}
 			r := quota.Report{Provider: source, Model: model, ReportedAt: now, ResetsAt: resets.UTC(), Reporter: os.Getenv("PLY_ACTOR")}
+			if cmd.Flags().Changed("remaining") {
+				r.RemainingPercent = &remaining
+				doc.RemainingPercent = &remaining
+			}
 			warnUnreadableQuotaReports(cmd.ErrOrStderr(), now, "and are replaced by this report")
 			if err := quota.WriteReport(r, now); err != nil {
 				return err
 			}
-			doc.Exhausted, doc.ReportedAt, doc.ResetsAt, doc.Reporter = true, agentTime(r.ReportedAt), agentTime(r.ResetsAt), &r.Reporter
+			policy := readAgentPolicyOrDefault(cmd.ErrOrStderr())
+			doc.Exhausted, doc.ReportedAt, doc.ResetsAt, doc.Reporter = r.Exhausted(policy.MinRemainingPercent), agentTime(r.ReportedAt), agentTime(r.ResetsAt), &r.Reporter
 			return writeQuotaReport(cmd.OutOrStdout(), format, doc)
 		},
 	}
 	report.Flags().StringVar(&provider, "provider", "", "provider of the model: claude or codex")
 	report.Flags().StringVar(&model, "model", "", "model ID, exactly as in the Goal's executor model")
+	report.Flags().Float64Var(&remaining, "remaining", 0, "report the remaining model quota, from 0 to 100 percent")
 	report.Flags().BoolVar(&exhausted, "exhausted", false, "report the model as used up")
 	report.Flags().StringVar(&resetsAt, "resets-at", "", "when the model is available again, RFC 3339 (default: the provider's earliest shared reset)")
 	report.Flags().BoolVar(&clear, "clear", false, "remove the report for the model")
@@ -208,15 +220,16 @@ func warnUnreadableQuotaReports(stderr io.Writer, now time.Time, effect string) 
 }
 
 type quotaReportDoc struct {
-	Kind          string  `json:"kind"`
-	SchemaVersion int     `json:"schema_version"`
-	Provider      string  `json:"provider"`
-	Model         string  `json:"model"`
-	Exhausted     bool    `json:"exhausted"`
-	ReportedAt    string  `json:"reported_at,omitempty"`
-	ResetsAt      string  `json:"resets_at,omitempty"`
-	Reporter      *string `json:"reporter,omitempty"`
-	Cleared       *bool   `json:"cleared,omitempty"`
+	RemainingPercent *float64 `json:"remaining_percent,omitempty"`
+	Kind             string   `json:"kind"`
+	SchemaVersion    int      `json:"schema_version"`
+	Provider         string   `json:"provider"`
+	Model            string   `json:"model"`
+	Exhausted        bool     `json:"exhausted"`
+	ReportedAt       string   `json:"reported_at,omitempty"`
+	ResetsAt         string   `json:"resets_at,omitempty"`
+	Reporter         *string  `json:"reporter,omitempty"`
+	Cleared          *bool    `json:"cleared,omitempty"`
 }
 
 // quotaReportReset is the time a report holds until: --resets-at, or the
@@ -254,6 +267,9 @@ func writeQuotaReport(w io.Writer, format string, doc quotaReportDoc) error {
 		return writeAssignmentJSON(w, doc)
 	}
 	line := fmt.Sprintf("%s %s reported exhausted, resets %s\n", doc.Provider, doc.Model, doc.ResetsAt)
+	if doc.RemainingPercent != nil {
+		line = fmt.Sprintf("%s %s reported %g%% remaining, resets %s\n", doc.Provider, doc.Model, *doc.RemainingPercent, doc.ResetsAt)
+	}
 	if doc.Cleared != nil {
 		line = fmt.Sprintf("%s %s had no report\n", doc.Provider, doc.Model)
 		if *doc.Cleared {

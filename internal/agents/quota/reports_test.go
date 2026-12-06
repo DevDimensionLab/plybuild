@@ -138,3 +138,26 @@ func TestDefaultResetIsTheEarliestFutureSharedReset(t *testing.T) {
 		}
 	}
 }
+
+func TestReportRemainingRoundTripsIncludingZeroAndSkipsInvalidValues(t *testing.T) {
+	path := reportState(t)
+	for _, value := range []float64{0, 40, 100} {
+		r := fable(time.Hour)
+		r.RemainingPercent = &value
+		if err := WriteReport(r, reportNow); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadReports(reportNow)
+		if err != nil || len(got) != 1 || got[0].RemainingPercent == nil || *got[0].RemainingPercent != value {
+			t.Fatalf("roundtrip %g: %+v %v", value, got, err)
+		}
+	}
+	data := `{"reports":[{"provider":"claude","model":"bad","remaining_percent":101,"resets_at":"2026-12-07T00:00:00Z"},{"provider":"codex","model":"legacy","resets_at":"2026-12-07T00:00:00Z"}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadReports(reportNow)
+	if err != nil || len(got) != 1 || got[0].Model != "legacy" || got[0].RemainingPercent != nil {
+		t.Fatalf("legacy/invalid: %+v %v", got, err)
+	}
+}

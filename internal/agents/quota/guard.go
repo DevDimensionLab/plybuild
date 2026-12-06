@@ -13,6 +13,7 @@ const (
 
 	CodeModelExhausted = "quota_model_exhausted"
 	CodeSkewed         = "quota_skewed"
+	CodeFloor          = "quota_floor"
 )
 
 // minOtherRemaining is the percent the other provider must have left in every
@@ -30,12 +31,12 @@ type Reading struct {
 // window rate, percent left per day until the reset, and RemainingPercent and
 // ResetsAt are that window's.
 type GuardProvider struct {
-	Source           Source
-	Unknown          string
-	RatePerDay       float64
-	RemainingPercent float64
-	ResetsAt         string
-	ObservedAt       string
+	Source           Source  `json:"source"`
+	Unknown          string  `json:"unknown,omitempty"`
+	RatePerDay       float64 `json:"rate_per_day"`
+	RemainingPercent float64 `json:"remaining_percent"`
+	ResetsAt         string  `json:"resets_at,omitempty"`
+	ObservedAt       string  `json:"observed_at,omitempty"`
 }
 
 // Guard is the outcome of CheckStart. Providers lists Codex, then Claude.
@@ -46,36 +47,24 @@ type Guard struct {
 	Providers []GuardProvider
 }
 
-// CheckStart decides whether an agent of provider and model should start. It
-// refuses a model reported used up, from the reports alone, and a provider
-// whose rate is under a third of the other's while the other has at least
-// 10 % left in every shared window. When either provider is unknown the
-// providers are not compared.
-func CheckStart(provider Source, model string, codex, claude Reading, reports []Report, now time.Time) Guard {
-	guard := Guard{Status: GuardOK, Providers: []GuardProvider{guardProvider(SourceCodex, codex, now), guardProvider(SourceClaude, claude, now)}}
-	for _, r := range reports {
-		if r.Provider == provider && r.Model == model && r.ResetsAt.After(now) {
-			guard.Status, guard.Code, guard.Report = GuardRefused, CodeModelExhausted, &r
-			return guard
+// CheckStart uses the same assessed eligibility as Choose, including models
+// outside the policy lists (Goals retain their explicit executor).
+func CheckStart(a Assessment, provider Source, model string) Guard {
+	g := Guard{Status: GuardOK}
+	for _, p := range a.Providers {
+		g.Providers = append(g.Providers, p.GuardProvider)
+	}
+	code, report := a.refusal(provider, model)
+	if code != "" {
+		g.Status, g.Code, g.Report = GuardRefused, code, report
+		return g
+	}
+	for _, p := range a.Providers {
+		if (p.Source == SourceCodex || p.Source == SourceClaude || p.Source == provider) && p.Unknown != "" {
+			g.Status = GuardUnknown
 		}
 	}
-	chosen, other, otherReading := guard.Providers[0], guard.Providers[1], claude
-	if provider == SourceClaude {
-		chosen, other, otherReading = other, chosen, codex
-	}
-	if chosen.Unknown != "" || other.Unknown != "" {
-		guard.Status = GuardUnknown
-		return guard
-	}
-	for _, w := range otherReading.Snapshot.Windows {
-		if w.Pool == "" && w.Remaining() < minOtherRemaining {
-			return guard
-		}
-	}
-	if 3*chosen.RatePerDay < other.RatePerDay {
-		guard.Status, guard.Code = GuardRefused, CodeSkewed
-	}
-	return guard
+	return g
 }
 
 func guardProvider(source Source, reading Reading, now time.Time) GuardProvider {

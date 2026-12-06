@@ -45,8 +45,9 @@ func systemAgentQuotaReaders() agentQuotaReaders {
 }
 
 type agentReport struct {
-	SchemaVersion int             `json:"schema_version"`
-	Providers     []agentProvider `json:"providers"`
+	Preference    *quota.Preference `json:"preference"`
+	SchemaVersion int               `json:"schema_version"`
+	Providers     []agentProvider   `json:"providers"`
 }
 
 type agentProvider struct {
@@ -60,23 +61,24 @@ type agentProvider struct {
 }
 
 type agentModelReport struct {
-	Model      string `json:"model"`
-	Exhausted  bool   `json:"exhausted"`
-	ReportedAt string `json:"reported_at"`
-	ResetsAt   string `json:"resets_at"`
-	Reporter   string `json:"reporter"`
-	Source     string `json:"source"`
+	RemainingPercent *float64 `json:"remaining_percent,omitempty"`
+	Model            string   `json:"model"`
+	Exhausted        bool     `json:"exhausted"`
+	ReportedAt       string   `json:"reported_at"`
+	ResetsAt         string   `json:"resets_at"`
+	Reporter         string   `json:"reporter"`
+	Source           string   `json:"source"`
 }
 
 // agentReportSource marks a value an agent reported, not one a provider measured.
 const agentReportSource = "agent-reported"
 
 // agentModelReports are the reports for source among those that hold.
-func agentModelReports(source quota.Source, reports []quota.Report) []agentModelReport {
+func agentModelReports(source quota.Source, reports []quota.Report, minRemaining float64) []agentModelReport {
 	out := []agentModelReport{}
 	for _, r := range reports {
 		if r.Provider == source {
-			out = append(out, agentModelReport{Model: r.Model, Exhausted: true, ReportedAt: agentTime(r.ReportedAt), ResetsAt: agentTime(r.ResetsAt), Reporter: r.Reporter, Source: agentReportSource})
+			out = append(out, agentModelReport{Model: r.Model, Exhausted: r.Exhausted(minRemaining), RemainingPercent: r.RemainingPercent, ReportedAt: agentTime(r.ReportedAt), ResetsAt: agentTime(r.ResetsAt), Reporter: r.Reporter, Source: agentReportSource})
 		}
 	}
 	return out
@@ -142,7 +144,10 @@ command. See README "Agent quota" for details.
 Each read snapshot also adds its shared 5-hour and 7-day windows to this
 machine's quota history (see ply quota history); that never changes the output.
 
-An agent that finds a model used up reports it with ply quota report. Each
+An agent reports a used-up model with ply quota report --exhausted, or a remaining
+percentage with --remaining. ply quota prefer sets an expiring owner preference.
+The current preference and model reports are shown before the read windows.
+If the policy file cannot be read, this view uses the default policy and warns. Each
 provider lists the reports that hold under reports (source agent-reported),
 also without a snapshot, until their resets_at. They are what an agent said,
 not a measured window, and never change the status or the exit status.
@@ -168,13 +173,14 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 			now := readers.now()
 			recordAgentHistory(readers.record, codex, codexErr)
 			recordAgentHistory(readers.record, claude, claudeErr)
-			report := agentReport{SchemaVersion: 1, Providers: []agentProvider{
+			policy := readAgentPolicyOrDefault(cmd.ErrOrStderr())
+			report := agentReport{Preference: readQuotaPreference(cmd.ErrOrStderr(), now), SchemaVersion: 1, Providers: []agentProvider{
 				agentProviderResult(quota.SourceCodex, codex, codexErr, now),
 				agentProviderResult(quota.SourceClaude, claude, claudeErr, now),
 			}}
 			reports := readQuotaReports(cmd.ErrOrStderr(), now)
 			for i := range report.Providers {
-				report.Providers[i].Reports = agentModelReports(quota.Source(report.Providers[i].Source), reports)
+				report.Providers[i].Reports = agentModelReports(quota.Source(report.Providers[i].Source), reports, policy.MinRemainingPercent)
 			}
 			var err error
 			if workflowStatusJSON(cmd) {
@@ -193,7 +199,7 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 			return nil
 		},
 	}
-	command.AddCommand(newAgentAssignmentCommand(agentlaunch.Start))
+	command.AddCommand(newAgentAssignmentCommand(agentlaunch.Start), newAgentChooseCommand(readers), newAgentPolicyCommand())
 	command.AddCommand(newAgentRegisterCommands(systemAgentRegisterDependencies())...)
 	return command
 }
@@ -270,6 +276,18 @@ func agentTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 func writeAgentText(w io.Writer, report agentReport, now time.Time) error {
 	var out strings.Builder
+	if p := report.Preference; p != nil {
+		fmt.Fprintf(&out, "Preference: %s until %s — %s\n", p.Provider, agentTime(p.Until), p.Reason)
+	}
+	for _, provider := range report.Providers {
+		for _, r := range provider.Reports {
+			value := "exhausted"
+			if r.RemainingPercent != nil {
+				value = fmt.Sprintf("%g%% remaining", *r.RemainingPercent)
+			}
+			fmt.Fprintf(&out, "%s %s  %s (%s %s), resets %s\n", provider.Source, r.Model, value, r.Source, r.ReportedAt, r.ResetsAt)
+		}
+	}
 	for _, provider := range report.Providers {
 		name := map[string]string{string(quota.SourceCodex): "Codex", string(quota.SourceClaude): "Claude"}[provider.Source]
 		fmt.Fprintf(&out, "%-8s", name)
@@ -320,9 +338,6 @@ func writeAgentText(w io.Writer, report agentReport, now time.Time) error {
 			}
 		}
 		out.WriteString("\n")
-		for _, r := range provider.Reports {
-			fmt.Fprintf(&out, "        %s  exhausted (%s %s), resets %s\n", r.Model, r.Source, r.ReportedAt, r.ResetsAt)
-		}
 	}
 	_, err := io.WriteString(w, out.String())
 	return err

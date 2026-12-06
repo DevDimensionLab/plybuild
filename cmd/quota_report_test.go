@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -266,6 +267,53 @@ func TestQuotaReportWarnsWhenTheReportFileCannotBeRead(t *testing.T) {
 	for _, args := range [][]string{append(base, "--exhausted", "--resets-at", "2026-12-06T18:00:00Z"), append(base, "--clear")} {
 		if _, stderr, err := runQuotaReportWithStderr(t, &agentFakes{}, args...); err != nil || stderr != "" {
 			t.Fatalf("readable file %v: %q %v", args, stderr, err)
+		}
+	}
+}
+
+func TestQuotaReportRemainingStoresAndDisplaysTheValue(t *testing.T) {
+	quotaReportState(t)
+	fakes := &agentFakes{}
+	out, err := runQuotaReport(t, fakes, "--provider", "claude", "--model", "claude-fable-5-2", "--remaining", "40", "--resets-at", "2026-12-07T14:02:00Z", "--format", "json")
+	if err != nil || !strings.Contains(out, `"remaining_percent": 40`) || !strings.Contains(out, `"exhausted": false`) {
+		t.Fatalf("remaining report: %s %v", out, err)
+	}
+}
+
+func TestQuotaReportRemainingRejectsInvalidOrConflictingValues(t *testing.T) {
+	quotaReportState(t)
+	for _, flags := range [][]string{{"--remaining", "-1"}, {"--remaining", "101"}, {"--remaining", "NaN"}, {"--remaining", "Inf"}, {"--remaining", "40", "--exhausted"}, {"--remaining", "40", "--clear"}} {
+		args := append([]string{"--provider", "claude", "--model", "claude-fable-5-2"}, flags...)
+		if _, err := runQuotaReport(t, &agentFakes{}, args...); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	if reports := storedReports(t, reportNow); len(reports) != 0 {
+		t.Fatalf("invalid report written: %+v", reports)
+	}
+}
+
+func TestQuotaReportExhaustedMatchesGuardThreshold(t *testing.T) {
+	for _, threshold := range []float64{1, 20} {
+		for _, remaining := range []float64{0, 1, 2, 20, 21, 40} {
+			t.Run(fmt.Sprintf("floor=%g/remaining=%g", threshold, remaining), func(t *testing.T) {
+				quotaReportState(t)
+				t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+				policy := quota.DefaultPolicy()
+				policy.MinRemainingPercent = threshold
+				data, err := json.Marshal(policy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := quota.WritePolicy(data); err != nil {
+					t.Fatal(err)
+				}
+				doc := reportJSON(t, &agentFakes{}, "--provider", "claude", "--model", "claude-fable-5-2", "--remaining", fmt.Sprint(remaining), "--resets-at", "2026-12-07T14:02:00Z")
+				g := quota.CheckStart(quota.Assess(nil, storedReports(t, reportNow), nil, policy, reportNow), quota.SourceClaude, "claude-fable-5-2")
+				if doc.Exhausted != (remaining <= threshold) || doc.Exhausted != (g.Code == quota.CodeModelExhausted) {
+					t.Fatalf("remaining %g: response exhausted=%v, guard=%+v", remaining, doc.Exhausted, g)
+				}
+			})
 		}
 	}
 }

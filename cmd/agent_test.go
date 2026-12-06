@@ -179,7 +179,7 @@ func TestAgentJSONDocument(t *testing.T) {
 	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return codex, nil }, claude: func() (*quota.Snapshot, error) { return nil, nil }}
 	for _, args := range [][]string{{"agent", "--json"}, {"--json", "agent"}} {
 		out, _, err := runAgent(t, fakes, args...)
-		want := `{"schema_version":1,"providers":[` +
+		want := `{"preference":null,"schema_version":1,"providers":[` +
 			`{"source":"codex","status":"ok","snapshot":{"observed_at":"2026-11-07T17:59:55Z","plan":"pro","limit_reached":false,"windows":[` +
 			`{"id_minutes":300,"label":"5-hour","pool":"","used_percent":38,"remaining_percent":62,"resets_at":"2026-11-07T20:00:00Z","reset_pending":false},` +
 			`{"id_minutes":10080,"label":"Weekly","pool":"","used_percent":82,"remaining_percent":18,"reset_pending":false},` +
@@ -277,7 +277,7 @@ func TestAgentJSONListsTheReportsThatHoldPerProvider(t *testing.T) {
 	// Reports show without a snapshot too: Codex is not configured and Claude waits.
 	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrCLINotFound }, claude: func() (*quota.Snapshot, error) { return nil, nil }}
 	out, stderr, err := runAgent(t, fakes, "agent", "--json")
-	want := `{"schema_version":1,"providers":[` +
+	want := `{"preference":null,"schema_version":1,"providers":[` +
 		`{"source":"codex","status":"not_configured","stale":false,"reports":[` +
 		`{"model":"gpt-6-astra","exhausted":true,"reported_at":"2026-11-07T17:59:00Z","resets_at":"2026-11-07T19:00:00Z","reporter":"","source":"agent-reported"}]},` +
 		`{"source":"claude","status":"waiting","stale":false,"reports":[` +
@@ -287,15 +287,15 @@ func TestAgentJSONListsTheReportsThatHoldPerProvider(t *testing.T) {
 	}
 }
 
-func TestAgentTextShowsALinePerReportUnderItsProvider(t *testing.T) {
+func TestAgentTextShowsReportsBeforeReadWindows(t *testing.T) {
 	agentReports(t)
 	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return codexOK(), nil }, claude: func() (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured }}
 	out, _, err := runAgent(t, fakes, "agent")
-	want := "Codex   5-hour: 62.0% remaining (resets 2026-11-07T20:00:00Z)   Weekly: 18.0% remaining\n" +
+	want := "codex gpt-6-astra  exhausted (agent-reported 2026-11-07T17:59:00Z), resets 2026-11-07T19:00:00Z\n" +
+		"claude claude-opus-5-5  exhausted (agent-reported 2026-11-07T17:58:00Z), resets 2026-11-07T21:00:00Z\n" +
+		"Codex   5-hour: 62.0% remaining (resets 2026-11-07T20:00:00Z)   Weekly: 18.0% remaining\n" +
 		"        plan pro · observed 2026-11-07T17:59:55Z (5s ago)\n" +
-		"        gpt-6-astra  exhausted (agent-reported 2026-11-07T17:59:00Z), resets 2026-11-07T19:00:00Z\n" +
-		"Claude  not configured — configure claude-statusline-relay (see ply agent --help)\n" +
-		"        claude-opus-5-5  exhausted (agent-reported 2026-11-07T17:58:00Z), resets 2026-11-07T21:00:00Z\n"
+		"Claude  not configured — configure claude-statusline-relay (see ply agent --help)\n"
 	if err != nil || out != want {
 		t.Fatalf("err %v\n%s\nwant\n%s", err, out, want)
 	}
@@ -330,5 +330,72 @@ func TestAgentHelpDescribesTheReports(t *testing.T) {
 		if !strings.Contains(agentLong, want) {
 			t.Errorf("ply agent help lacks %q", want)
 		}
+	}
+}
+
+func TestAgentShowsPreferenceAndRemainingReportsBeforeReadWindows(t *testing.T) {
+	quotaReportState(t)
+	p := quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceCodex, Until: agentNow.Add(time.Hour), Reason: "use reserve", SetAt: agentNow}
+	if err := quota.WritePreference(p); err != nil {
+		t.Fatal(err)
+	}
+	remaining := 40.0
+	if err := quota.WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runAgent(t, goalQuota(30, 30), "agent")
+	if err != nil || !strings.HasPrefix(out, "Preference: codex") || !strings.Contains(out, "40% remaining") || strings.Index(out, "claude-fable-5-2") > strings.Index(out, "Codex") {
+		t.Fatalf("display %s %v", out, err)
+	}
+	out, _, err = runAgent(t, goalQuota(30, 30), "agent", "--json")
+	if err != nil || !strings.Contains(out, `"preference":{"kind":"PlyQuotaPreference@1"`) || !strings.Contains(out, `"remaining_percent":40`) || !strings.Contains(out, `"exhausted":false`) {
+		t.Fatalf("json %s %v", out, err)
+	}
+}
+
+func TestAgentWarnsAboutUnreadablePreferenceWithoutApplyingIt(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	if err := os.MkdirAll(filepath.Join(state, "ply"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "ply", "quota-preference.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runAgent(t, goalQuotaUnknownFakes(), "agent", "--json")
+	if err != nil || !strings.Contains(out, `"preference":null`) || !strings.Contains(stderr, "warning: quota preference") {
+		t.Fatalf("unreadable %s %s %v", out, stderr, err)
+	}
+}
+
+func TestAgentUsesDefaultPolicyWithWarningWhenFileIsBroken(t *testing.T) {
+	quotaReportState(t)
+	path := corruptAgentPolicy(t)
+	remaining := 1.0
+	if err := quota.WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"agent"}, {"agent", "--json"}} {
+		out, stderr, err := runAgent(t, goalQuota(30, 30), args...)
+		if err != nil || out == "" {
+			t.Fatalf("quota view: %s %v", out, err)
+		}
+		if !strings.Contains(stderr, "warning:") || !strings.Contains(stderr, path) || !strings.Contains(stderr, "default") {
+			t.Fatalf("missing policy warning: %q", stderr)
+		}
+		if len(args) == 2 {
+			var view agentReport
+			if err := json.Unmarshal([]byte(out), &view); err != nil {
+				t.Fatal(err)
+			}
+			if !view.Providers[1].Reports[0].Exhausted {
+				t.Fatalf("default report threshold not applied: %s", out)
+			}
+		}
+	}
+	// Selection still fails with the filename instead of silently replacing policy.
+	out, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "--work", "develop")
+	if err == nil || !strings.Contains(err.Error(), path) || out != "" {
+		t.Fatalf("choose ignored invalid policy: %s %v", out, err)
 	}
 }
