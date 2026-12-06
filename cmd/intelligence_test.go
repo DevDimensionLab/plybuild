@@ -97,3 +97,60 @@ func TestIntelligenceDraftObserveListShow(t *testing.T) {
 		t.Fatalf("repo of another project: %v", err)
 	}
 }
+
+// draft fills origin.session from the provider's own session variable when
+// --session is missing; an explicit --session wins, and without one it is null.
+// Backlog 20261203-632f3fd3.
+func TestIntelligenceDraftSessionFromProviderEnvironment(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	session := func(t *testing.T, claude, codex string, args ...string) any {
+		t.Helper()
+		t.Setenv("CLAUDE_CODE_SESSION_ID", claude)
+		t.Setenv("CODEX_THREAD_ID", codex)
+		draft, err := runIntelligence(t, root, "", append([]string{"draft", "--project", "a", "--kind", "observation",
+			"--repo", "a-app", "--activity", "PLAN-1/s1", "--role", "author"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var post struct {
+			Origin map[string]any `json:"origin"`
+		}
+		if err := json.Unmarshal([]byte(draft), &post); err != nil {
+			t.Fatal(err)
+		}
+		return post.Origin["session"]
+	}
+	for _, c := range []struct {
+		name, claude, codex string
+		args                []string
+		want                any
+	}{
+		{"claude", "claude-session", "codex-thread", []string{"--provider", "claude"}, "claude-session"},
+		{"codex", "claude-session", "codex-thread", []string{"--provider", "codex"}, "codex-thread"},
+		{"other", "claude-session", "codex-thread", []string{"--provider", "other"}, nil},
+		{"unset", "", "", []string{"--provider", "codex"}, nil},
+		{"explicit", "claude-session", "codex-thread", []string{"--provider", "claude", "--session", "known"}, "known"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := session(t, c.claude, c.codex, c.args...); got != c.want {
+				t.Fatalf("origin.session %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// draft and observe say what origin.session is. Backlog 20261203-632f3fd3.
+func TestIntelligenceHelpExplainsOriginSession(t *testing.T) {
+	command := newIntelligenceCommand(workspace.SystemDependencies())
+	for _, name := range []string{"draft", "observe"} {
+		sub, _, err := command.Find([]string{name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"origin.session", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "Assignment"} {
+			if !strings.Contains(sub.Long, want) {
+				t.Errorf("%s help lacks %q: %s", name, want, sub.Long)
+			}
+		}
+	}
+}

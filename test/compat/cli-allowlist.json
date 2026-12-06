@@ -11789,7 +11789,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "known session ID"
+            "usage": "the provider's own session ID (default: CODEX_THREAD_ID for codex, CLAUDE_CODE_SESSION_ID for claude)"
           }
         ],
         "has_args_validator": true,
@@ -11798,7 +11798,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The ID and recorded_at stay on every retry of the same post. --repo must be a repository of the Project. --activity is the stable logical case, such as PLAN-77/spec or <repo>:<base7>..<head7>.",
+        "long": "The ID and recorded_at stay on every retry of the same post. --repo must be a repository of the Project. --activity is the stable logical case, such as PLAN-77/spec or <repo>:<base7>..<head7>.\norigin.session is the provider's own session ID, CODEX_THREAD_ID for codex or CLAUDE_CODE_SESSION_ID for claude, or null; an Assignment label is not a session ID. Without --session draft takes it from the provider's variable, and leaves it null when that is unset.",
         "path": "ply intelligence draft",
         "runnable": true,
         "short": "Print a new post of a kind to fill in",
@@ -14617,7 +14617,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "",
+        "long": "origin.session is the provider's own session ID, CODEX_THREAD_ID for codex or CLAUDE_CODE_SESSION_ID for claude, or null; an Assignment label is not a session ID.",
         "path": "ply intelligence observe",
         "runnable": true,
         "short": "Validate and store a filled post",

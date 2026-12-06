@@ -25,6 +25,13 @@ const (
 // maxIntelligenceInput bounds a draft read from a file or stdin.
 const maxIntelligenceInput = 8 << 20
 
+// intelligenceSessionVariables names, per provider, the environment variable
+// that holds the provider's own session ID: draft's default for origin.session.
+var intelligenceSessionVariables = map[string]string{"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID"}
+
+// intelligenceSessionHelp says what origin.session is.
+const intelligenceSessionHelp = "origin.session is the provider's own session ID, CODEX_THREAD_ID for codex or CLAUDE_CODE_SESSION_ID for claude, or null; an Assignment label is not a session ID."
+
 func newIntelligenceCommand(d workspace.Dependencies) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "intelligence",
@@ -96,8 +103,9 @@ func newIntelligenceCommand(d workspace.Dependencies) *cobra.Command {
 	draftCommand := addFlags(&cobra.Command{
 		Use:   "draft --kind <kind> --repo <repo-id> --activity <case> --role <role> --provider <codex|claude|other> [--session <id>]",
 		Short: "Print a new post of a kind to fill in",
-		Long:  "The ID and recorded_at stay on every retry of the same post. --repo must be a repository of the Project. --activity is the stable logical case, such as PLAN-77/spec or <repo>:<base7>..<head7>.",
-		Args:  validate(0, "kind", "repo", "activity", "role", "provider"),
+		Long: "The ID and recorded_at stay on every retry of the same post. --repo must be a repository of the Project. --activity is the stable logical case, such as PLAN-77/spec or <repo>:<base7>..<head7>.\n" +
+			intelligenceSessionHelp + " Without --session draft takes it from the provider's variable, and leaves it null when that is unset.",
+		Args: validate(0, "kind", "repo", "activity", "role", "provider"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := open(); err != nil {
 				return err
@@ -110,6 +118,9 @@ func newIntelligenceCommand(d workspace.Dependencies) *cobra.Command {
 				return intelligenceInvalidArguments("--repo must be a repository of Project " + string(resolved.ID))
 			}
 			origin := intelligence.Origin{Project: string(resolved.ID), Repo: repo, Activity: activity, Role: role, Provider: provider}
+			if variable, known := intelligenceSessionVariables[provider]; known && session == "" {
+				session = os.Getenv(variable)
+			}
 			if session != "" {
 				origin.Session = &session
 			}
@@ -126,11 +137,12 @@ func newIntelligenceCommand(d workspace.Dependencies) *cobra.Command {
 	draftCommand.Flags().StringVar(&activity, "activity", "", "stable logical case (required)")
 	draftCommand.Flags().StringVar(&role, "role", "", "your actual role, such as author or reviewer (required)")
 	draftCommand.Flags().StringVar(&provider, "provider", "", "codex, claude or other (required)")
-	draftCommand.Flags().StringVar(&session, "session", "", "known session ID")
+	draftCommand.Flags().StringVar(&session, "session", "", "the provider's own session ID (default: CODEX_THREAD_ID for codex, CLAUDE_CODE_SESSION_ID for claude)")
 
 	observeCommand := addFlags(&cobra.Command{
 		Use:   "observe --file <draft.json|->",
 		Short: "Validate and store a filled post",
+		Long:  intelligenceSessionHelp,
 		Args:  validate(0, "file"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, err := readIntelligenceInput(cmd.InOrStdin(), file)
