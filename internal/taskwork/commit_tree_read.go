@@ -29,6 +29,7 @@ type CommitTree struct {
 
 type CommitTreeGit interface {
 	ReadCommitTree(repo workspace.RepoRecord, commit string) CommitTree
+	ReadCommitBlob(repo workspace.RepoRecord, commit, path string) ([]byte, error)
 }
 
 // ReadRegisteredCommitTree reads the tree of commit (HEAD when empty) in the
@@ -69,4 +70,22 @@ func (g *systemTaskIntegrationGit) ReadCommitTree(repo workspace.RepoRecord, com
 		out.Entries = append(out.Entries, CommitTreeEntry{Mode: string(mode), Path: string(path)})
 	}
 	return out
+}
+
+// ReadRegisteredCommitBlob reads the file at path in commit, an OID that
+// ReadRegisteredCommitTree returned, from the repo's registered checkout.
+func ReadRegisteredCommitBlob(d Dependencies, repo workspace.RepoRecord, commit, path string) ([]byte, error) {
+	reader, ok := d.IntegrationGit.(CommitTreeGit)
+	if !ok {
+		return nil, workspace.WorkError(workspace.ErrorWorkGitObservation, "commit blobs cannot be read", nil)
+	}
+	return reader.ReadCommitBlob(repo, commit, path)
+}
+
+func (g *systemTaskIntegrationGit) ReadCommitBlob(repo workspace.RepoRecord, commit, path string) ([]byte, error) {
+	read := g.inventoryRead(repo.Locator, "cat-file", "blob", commit+":"+path)
+	if read.Err != nil {
+		return nil, gitObservationError("read "+path+" of "+commit, repo.Locator, read)
+	}
+	return read.Stdout, nil
 }

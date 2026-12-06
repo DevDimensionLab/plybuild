@@ -446,3 +446,21 @@ func TestDefinitionsRejectRepositoryInTwoProjects(t *testing.T) {
 	_, err = metadataProjects(f.dependencies("/"), f.root)
 	assertProjectErrorClass(t, err, ErrorProjectDuplicateRepo)
 }
+
+// The repo command of workspace definition rewrites the whole file and keeps
+// the Go version target of its Project.
+func TestAddDefinitionRepoKeepsGoToolchain(t *testing.T) {
+	t.Parallel()
+	f := newDefinitionFixture(t)
+	mustWriteFile(t, filepath.Join(f.root, workspacedef.File), strings.Replace(fixtureDefinitions, `"name": "Ply",`, `"name": "Ply", "go_toolchain": "go1.27.4",`, 1))
+	if got := f.definitions(t).Projects[0].GoToolchain; got != "go1.27.4" {
+		t.Fatalf("fixture go_toolchain %q", got)
+	}
+	if result, err := f.add(t, f.root, "ply", "ply-code-map", "ply-code-map"); err != nil || !result.Changed {
+		t.Fatalf("add: %+v %v", result, err)
+	}
+	ply := f.definitions(t).Projects[0]
+	if ply.GoToolchain != "go1.27.4" || len(ply.Repos) != 2 {
+		t.Fatalf("after add: %+v", ply)
+	}
+}

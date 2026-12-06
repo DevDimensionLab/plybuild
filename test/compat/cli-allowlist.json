@@ -5285,6 +5285,172 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply workspace go check --project ply --format json\n  ply workspace go check --project ply --repo ply --commit origin/master",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "commit",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "commit to read instead of HEAD (requires --repo)"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for check"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "repo",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only this repository ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read every go.mod from HEAD of each registered checkout, or from --commit for one repository; the work tree is never read and nothing is stored. A go.mod is a regular file outside directories that start with a dot, vendor, node_modules, testdata, and target or build before the first src. Each go.mod has status ok (toolchain equals the target), toolchain_missing (no toolchain line), differs or unparsable; the go line is shown and not compared. Without a target the top status is target_missing, the lines are still shown, and the status of a go.mod with a toolchain line is target_missing. A repository that cannot be read gets a reason (repo_unavailable, no_commit, commit_unknown or git_failed) on its row, gives the top status deviations and does not stop the others. The command exits 1, with the full result on stdout, when the status is deviations or target_missing. Without --project the single Project whose wrapper contains the current directory is used.",
+        "path": "ply workspace go check",
+        "runnable": true,
+        "short": "Compare the toolchain line of every go.mod with the Project's target",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "check"
+      },
+      "kind": "command_added",
+      "path": "ply workspace go check"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply workspace go version set go1.27.4 --project ply",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for set"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (required)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Store the Go version, such as go1.27.4, as go_toolchain of the Project in ply-workspace.json. An older ply cannot read the file once the field is set, so update ply on every machine before the file is shared. The answer holds the result of 'ply workspace go check' against the new target. The command exits 0 when the target is stored, also when repositories deviate.",
+        "path": "ply workspace go version set",
+        "runnable": true,
+        "short": "Set the Go version target of a Project",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "set <goX.Y.Z>"
+      },
+      "kind": "command_added",
+      "path": "ply workspace go version set"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply workspace init\n  ply workspace init --discover",
         "flags": [
           {
@@ -10954,6 +11120,50 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for go"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "A Project has one Go version target, the field go_toolchain of the Project in ply-workspace.json, such as go1.27.4. The check compares it with the toolchain line of every go.mod in the Project's registered repositories. The toolchain line is a minimum, not a lock: a newer local Go still runs the repository.",
+        "path": "ply workspace go",
+        "runnable": false,
+        "short": "Check the Go version of a Project's repositories",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "go"
+      },
+      "kind": "command_added",
+      "path": "ply workspace go"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for goal"
           }
         ],
@@ -11694,6 +11904,50 @@
       },
       "kind": "command_added",
       "path": "ply workspace task journal step"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for version"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply workspace go version",
+        "runnable": false,
+        "short": "Manage the Go version target of a Project",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "version"
+      },
+      "kind": "command_added",
+      "path": "ply workspace go version"
     },
     {
       "after": {

@@ -44,6 +44,8 @@ type ProjectRecord struct {
 	RepoIDs    []RepoID           `yaml:"repo_ids"`
 	Companions []ProjectCompanion `yaml:"-"` // from ply-workspace.json; nil when none
 	Knowledge  *KnowledgeSource   `yaml:"-"` // from ply-workspace.json, unchecked; nil when not set
+	// GoToolchain is the Go version target from ply-workspace.json; empty when not set.
+	GoToolchain string `yaml:"-"`
 }
 
 // KnowledgeSource is a Project's knowledge pointer as ply-workspace.json

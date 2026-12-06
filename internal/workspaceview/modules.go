@@ -44,31 +44,65 @@ type ModuleListResult struct {
 // cannot be read gets a reason on its row and does not stop the others.
 func ListModules(d taskwork.Dependencies, o ModuleOptions) (ModuleListResult, error) {
 	out := ModuleListResult{Kind: ModuleListKind, SchemaVersion: 1, Project: o.ProjectID, Repos: []ModuleRepo{}}
+	_, trees, err := readRepoTrees(d, o)
+	if err != nil {
+		return out, err
+	}
+	for _, t := range trees {
+		row := ModuleRepo{Repo: string(t.ID)}
+		if t.Tree.Reason != "" {
+			row.Reason = &t.Tree.Reason
+		} else {
+			row.Commit, row.Modules = &t.Tree.OID, ModuleTree(t.Tree.Entries)
+		}
+		out.Repos = append(out.Repos, row)
+	}
+	return out, nil
+}
+
+// repoTree is one selected member of a Project with the tree of the commit
+// read; Tree.Reason says why it was not read.
+type repoTree struct {
+	ID   workspace.RepoID
+	Repo workspace.RepoRecord
+	Tree taskwork.CommitTree
+}
+
+// readRepoTrees is the repo loop of the commands that read commits: it
+// resolves the Project of o and reads the tree of each selected member from
+// HEAD of its registered checkout, or from o.Commit for one repo.
+func readRepoTrees(d taskwork.Dependencies, o ModuleOptions) (workspace.ProjectRecord, []repoTree, error) {
 	if o.ProjectID == "" {
-		return out, workspace.WorkInvalidArguments("--project is required")
+		return workspace.ProjectRecord{}, nil, workspace.WorkInvalidArguments("--project is required")
 	}
 	if o.Commit != "" && o.RepoID == "" {
-		return out, workspace.WorkInvalidArguments("--commit requires --repo")
+		return workspace.ProjectRecord{}, nil, workspace.WorkInvalidArguments("--commit requires --repo")
 	}
 	id, err := moduleProject(d, o)
 	if err != nil {
-		return out, err
+		return workspace.ProjectRecord{}, nil, err
 	}
 	shown, err := workspace.ShowProjectMember(d.Dependencies, id, workspace.RepoID(o.RepoID))
 	if err != nil {
-		return out, err
+		return workspace.ProjectRecord{}, nil, err
 	}
 	repos := map[workspace.RepoID]workspace.RepoRecord{}
 	for _, r := range shown.Repos {
 		repos[r.ID] = r
 	}
+	trees := []repoTree{}
 	for _, repoID := range shown.Project.RepoIDs {
 		if o.RepoID != "" && string(repoID) != o.RepoID {
 			continue
 		}
-		out.Repos = append(out.Repos, readModuleRepo(d, repos, repoID, o.Commit))
+		// project show has already observed the member.
+		t := repoTree{ID: repoID, Tree: taskwork.CommitTree{Reason: ModuleRepoUnavailable}}
+		if repo, ok := repos[repoID]; ok && repo.Unavailable == "" {
+			t.Repo, t.Tree = repo, taskwork.ReadRegisteredCommitTree(d, repo, o.Commit)
+		}
+		trees = append(trees, t)
 	}
-	return out, nil
+	return shown.Project, trees, nil
 }
 
 // moduleProject is the Project of o, checked against the registered Projects
@@ -108,36 +142,13 @@ func moduleProject(d taskwork.Dependencies, o ModuleOptions) (workspace.ProjectI
 	return id, nil
 }
 
-// readModuleRepo reads the module tree of member id, which project show has
-// already observed.
-func readModuleRepo(d taskwork.Dependencies, repos map[workspace.RepoID]workspace.RepoRecord, id workspace.RepoID, commit string) ModuleRepo {
-	row := ModuleRepo{Repo: string(id)}
-	repo, ok := repos[id]
-	if !ok || repo.Unavailable != "" {
-		return withReason(row, ModuleRepoUnavailable)
-	}
-	tree := taskwork.ReadRegisteredCommitTree(d, repo, commit)
-	if tree.Reason != "" {
-		return withReason(row, tree.Reason)
-	}
-	row.Commit, row.Modules = &tree.OID, ModuleTree(tree.Entries)
-	return row
-}
-
-func withReason(row ModuleRepo, reason string) ModuleRepo {
-	row.Reason = &reason
-	return row
-}
-
 // ModuleTree is the module rule: every directory holding a regular pom.xml,
 // outside directories plycq ignores, with its nearest enclosing module as
 // parent. It is sorted by module path and never nil.
 func ModuleTree(entries []taskwork.CommitTreeEntry) []Module {
 	found := map[string]bool{}
-	for _, e := range entries {
-		if (e.Mode == "100644" || e.Mode == "100755") && path.Base(e.Path) == "pom.xml" && !moduleExcluded(e.Path) {
-			found[path.Dir(e.Path)] = true
-		}
+	for _, file := range moduleFiles(entries, "pom.xml") {
+		found[path.Dir(file)] = true
 	}
 	modules := make([]Module, 0, len(found))
 	for dir := range found {
@@ -153,6 +164,18 @@ func ModuleTree(entries []taskwork.CommitTreeEntry) []Module {
 	}
 	sort.Slice(modules, func(i, j int) bool { return modules[i].Module < modules[j].Module })
 	return modules
+}
+
+// moduleFiles is the paths of the regular files called name outside the
+// directories moduleExcluded names, in tree order.
+func moduleFiles(entries []taskwork.CommitTreeEntry, name string) []string {
+	files := []string{}
+	for _, e := range entries {
+		if (e.Mode == "100644" || e.Mode == "100755") && path.Base(e.Path) == name && !moduleExcluded(e.Path) {
+			files = append(files, e.Path)
+		}
+	}
+	return files
 }
 
 // moduleExcluded mirrors plycq: a directory that starts with a dot or is

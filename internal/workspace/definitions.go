@@ -213,7 +213,7 @@ func definitionProject(files FileSystem, root string, p workspacedef.Project) (P
 	if err != nil {
 		return ProjectRecord{}, err
 	}
-	project := ProjectRecord{ID: ProjectID(p.ID), Name: p.Name, Wrapper: wrapper, Companions: definitionCompanions(root, p)}
+	project := ProjectRecord{ID: ProjectID(p.ID), Name: p.Name, Wrapper: wrapper, Companions: definitionCompanions(root, p), GoToolchain: p.GoToolchain}
 	for _, r := range p.Repos {
 		project.RepoIDs = append(project.RepoIDs, RepoID(r.ID))
 	}
@@ -356,7 +356,7 @@ func metadataProjects(d Dependencies, root string) (ProjectSnapshot, error) {
 	}
 	snapshot := ProjectSnapshot{Projects: []ProjectRecord{}, Repos: []RepoRecord{}}
 	for _, p := range defs.Projects {
-		project := ProjectRecord{ID: ProjectID(p.ID), Name: p.Name, Wrapper: ResolveDefinitionPath(root, p.Wrapper), Companions: definitionCompanions(root, p)}
+		project := ProjectRecord{ID: ProjectID(p.ID), Name: p.Name, Wrapper: ResolveDefinitionPath(root, p.Wrapper), Companions: definitionCompanions(root, p), GoToolchain: p.GoToolchain}
 		var repos []RepoRecord
 		for _, r := range p.Repos {
 			id := RepoID(r.ID)

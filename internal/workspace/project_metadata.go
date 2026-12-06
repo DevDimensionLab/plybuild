@@ -127,6 +127,21 @@ func UpdateProjectMetadata(d Dependencies, in ProjectMetadataInput) (ProjectMeta
 	return ProjectMetadataMutation{shown, changed}, err
 }
 
+// SetProjectGoToolchain sets the Go version target of Project id in
+// ply-workspace.json and reports whether the file changed.
+func SetProjectGoToolchain(d Dependencies, id ProjectID, toolchain string) (bool, error) {
+	if err := ValidateIdentifier("project", string(id)); err != nil {
+		return false, err
+	}
+	root, err := projectWorkspaceRoot(d)
+	if err != nil {
+		return false, err
+	}
+	return updateDefinitions(root, func(defs *workspacedef.Definitions) (bool, error) {
+		return workspacedef.SetGoToolchain(defs, string(id), toolchain)
+	})
+}
+
 // SetRepositoryWrapperAt sets the physical wrapper of repo in the workspace
 // at root when the repository has none. The same wrapper is no change;
 // another wrapper is a conflict and is kept.

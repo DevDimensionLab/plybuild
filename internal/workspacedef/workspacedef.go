@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -38,6 +39,9 @@ type Project struct {
 	Repos      []Repo      `json:"repos"`
 	Companions []Companion `json:"companions,omitempty"`
 	Knowledge  *Knowledge  `json:"knowledge,omitempty"` // curated knowledge source; absent when not set
+	// GoToolchain is the Go version target of the Project's repositories, as
+	// the toolchain line of go.mod writes it; absent when not set.
+	GoToolchain string `json:"go_toolchain,omitempty"`
 }
 type Repo struct {
 	ID      string `json:"id"`
@@ -153,6 +157,9 @@ func decode(path string, raw []byte) (*Definitions, error) {
 		return nil, &Error{Kind: KindFormat, Path: path, Detail: "expected format_version 1 and projects array"}
 	}
 	for _, p := range out.Projects {
+		if p.GoToolchain != "" && !goToolchain.MatchString(p.GoToolchain) {
+			return nil, &Error{Kind: KindSchema, Path: path, Detail: fmt.Sprintf("go_toolchain of Project %s must be a Go version like go1.27.4", p.ID)}
+		}
 		for _, r := range p.Repos {
 			if len(r.Remote) > maxRemoteBytes || strings.IndexFunc(r.Remote, unicode.IsSpace) >= 0 || strings.IndexFunc(r.Remote, unicode.IsControl) >= 0 {
 				return nil, &Error{Kind: KindSchema, Path: path, Detail: fmt.Sprintf("remote of repository %s in Project %s must be one URL without spaces", r.ID, p.ID)}
@@ -250,6 +257,26 @@ func MoveRepo(d *Definitions, project, id, newID, path, remote string) (bool, er
 		}
 		r.ID, r.Path, r.Remote = newID, path, remote
 		return true, nil
+	}
+	return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("Project %s is not defined", project)}
+}
+
+// goToolchain is a released Go version as the toolchain line of go.mod names it.
+var goToolchain = regexp.MustCompile(`^go[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// SetGoToolchain sets the Go version target of project. The same value is no
+// change; a value that is not a released Go version is a usage error.
+func SetGoToolchain(d *Definitions, project, toolchain string) (bool, error) {
+	if !goToolchain.MatchString(toolchain) {
+		return false, &Error{Kind: KindUsage, Detail: fmt.Sprintf("Go version %q must look like go1.27.4", toolchain)}
+	}
+	for i := range d.Projects {
+		if d.Projects[i].ID != project {
+			continue
+		}
+		changed := d.Projects[i].GoToolchain != toolchain
+		d.Projects[i].GoToolchain = toolchain
+		return changed, nil
 	}
 	return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("Project %s is not defined", project)}
 }

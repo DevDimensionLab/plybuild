@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -733,5 +734,61 @@ func TestUpdateKeepsKnowledgeSource(t *testing.T) {
 	}
 	if got := defs.Projects[0].Knowledge; got == nil || *got != (Knowledge{Repo: "ply", Path: "knowledge"}) {
 		t.Fatalf("knowledge after update: %+v", got)
+	}
+}
+
+const goToolchainSample = `{"format_version": 1, "projects": [{"id": "ply", "name": "Ply", "wrapper": "ply", "repos": [{"id": "ply", "path": "ply/main"}], "go_toolchain": "go1.27.4"}]}`
+
+func TestReadGoToolchainAndOmitItWhenAbsent(t *testing.T) {
+	defs, _, err := Read(writeRoot(t, goToolchainSample))
+	if err != nil || defs.Projects[0].GoToolchain != "go1.27.4" {
+		t.Fatalf("go_toolchain decoded as %+v %v", defs, err)
+	}
+	raw, err := json.Marshal(Project{ID: "ply", Name: "Ply", Wrapper: "ply", Repos: []Repo{}})
+	if err != nil || string(raw) != `{"id":"ply","name":"Ply","wrapper":"ply","repos":[]}` {
+		t.Fatalf("absent go_toolchain encoded as %s %v", raw, err)
+	}
+	for _, value := range []string{"1.27.4", "go1.27", "go1.27.4rc1", "go1.27.4 ", "default"} {
+		root := writeRoot(t, strings.Replace(goToolchainSample, "go1.27.4", value, 1))
+		var schema *Error
+		if _, _, err := Read(root); !errors.As(err, &schema) || schema.Kind != KindSchema || !strings.Contains(schema.Detail, "go_toolchain") {
+			t.Fatalf("go_toolchain %q was read: %v", value, err)
+		}
+	}
+}
+
+func TestUpdateKeepsGoToolchain(t *testing.T) {
+	root := writeRoot(t, goToolchainSample)
+	if _, err := Apply(root, addRepo("ply", "plane", "plane/main"), accept); err != nil {
+		t.Fatal(err)
+	}
+	defs, _, err := Read(root)
+	if err != nil || len(defs.Projects[0].Repos) != 2 || defs.Projects[0].GoToolchain != "go1.27.4" {
+		t.Fatalf("go_toolchain after update: %+v %v", defs, err)
+	}
+}
+
+func TestSetGoToolchain(t *testing.T) {
+	defs := Definitions{FormatVersion: 1, Projects: []Project{{ID: "ply"}, {ID: "app"}}}
+	if changed, err := SetGoToolchain(&defs, "ply", "go1.27.4"); err != nil || !changed || defs.Projects[0].GoToolchain != "go1.27.4" || defs.Projects[1].GoToolchain != "" {
+		t.Fatalf("set: %v %v %+v", changed, err, defs.Projects)
+	}
+	if changed, err := SetGoToolchain(&defs, "ply", "go1.27.4"); err != nil || changed {
+		t.Fatalf("same value: %v %v", changed, err)
+	}
+	if changed, err := SetGoToolchain(&defs, "ply", "go1.28.0"); err != nil || !changed || defs.Projects[0].GoToolchain != "go1.28.0" {
+		t.Fatalf("new value: %v %v %+v", changed, err, defs.Projects)
+	}
+	var typed *Error
+	for _, value := range []string{"", "1.27.4", "go1.27", "go1.27.4-x", "go1.27.4\n"} {
+		if changed, err := SetGoToolchain(&defs, "ply", value); changed || !errors.As(err, &typed) || typed.Kind != KindUsage {
+			t.Fatalf("value %q: %v %v", value, changed, err)
+		}
+	}
+	if changed, err := SetGoToolchain(&defs, "other", "go1.27.4"); changed || !errors.As(err, &typed) || typed.Kind != KindNotFound {
+		t.Fatalf("unknown Project: %v %v", changed, err)
+	}
+	if defs.Projects[0].GoToolchain != "go1.28.0" {
+		t.Fatalf("a refused value was stored: %+v", defs.Projects)
 	}
 }
