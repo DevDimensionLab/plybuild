@@ -188,3 +188,28 @@ func TestListOfAMissingDirectoryIsEmpty(t *testing.T) {
 		t.Fatalf("list %+v %+v %v", records, invalid, err)
 	}
 }
+
+func TestHelloRepairsOnlyItsOwnUnreadablePost(t *testing.T) {
+	s := testStore(t)
+	r := planner()
+	if _, err := s.Put(r); err != nil {
+		t.Fatal(err)
+	}
+	other := r
+	other.Actor = "claude:other"
+	if _, err := s.Put(other); err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{r.Actor, other.Actor} {
+		if err := os.WriteFile(s.path(actor), []byte("bad"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Hello(r, nil); err != nil {
+		t.Fatal(err)
+	}
+	records, invalid, err := s.List()
+	if err != nil || len(records) != 1 || records[0].Actor != r.Actor || len(invalid) != 1 {
+		t.Fatalf("repair %+v %+v %v", records, invalid, err)
+	}
+}

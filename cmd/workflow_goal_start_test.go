@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 	"github.com/devdimensionlab/plybuild/internal/taskjournal"
@@ -19,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWorkflowOffersExplicitGoalStart(t *testing.T) {
@@ -976,5 +978,81 @@ func TestTaskAgentIsTheAgentOfTheHighestStartedGoalRevision(t *testing.T) {
 	}
 	if actor := step("s2"); actor != "claude:moved" {
 		t.Fatalf("actor after revision 2: %s", actor)
+	}
+}
+
+func TestGoalStartRegistersTheBoundSession(t *testing.T) {
+	d, _, worktree, _, _ := goalStartFixture(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeHerdrOnPath(t)
+	receipt, err := applyGoalStart(t, d, "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _ := plyStateDir()
+	records, invalid, err := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return registerNow }).List()
+	if err != nil || len(invalid) != 0 || len(records) != 1 {
+		t.Fatalf("register %+v %+v %v", records, invalid, err)
+	}
+	r := records[0]
+	if r.Actor != "codex:"+receipt.Session || r.Task != "moved" || r.Name != "moved" || r.Cwd != worktree || r.StartedBy != "ply" || r.Model != "gpt-6-astra" || r.Effort != "high" || r.Project == "" || r.Repo == "" {
+		t.Fatalf("post %+v", r)
+	}
+}
+
+func TestGoalStartRegisterFailureWarnsWithoutFailingStart(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeHerdrOnPath(t)
+	state, _ := plyStateDir()
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "agents"), []byte("occupied"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown())
+	var out, stderr bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&stderr)
+	c.SilenceErrors = true
+	c.SilenceUsage = true
+	c.SetArgs([]string{"moved", "--spec", "moved-v1", "--revision", "1", "--herdr-workspace", "w1", "--apply"})
+	if err := c.Execute(); err != nil {
+		t.Fatalf("successful start became error: %v", err)
+	}
+	if !strings.Contains(out.String(), "prompt_submitted") || !strings.Contains(stderr.String(), "register") {
+		t.Fatalf("result %s stderr %s", out.String(), stderr.String())
+	}
+}
+
+func TestGoalStartResumePreservesHelloModel(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeHerdrOnPath(t)
+	if _, err := applyGoalStart(t, d, "1"); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := plyStateDir()
+	store := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return registerNow })
+	records, _, _ := store.List()
+	r := records[0]
+	r.Model = "changed-model"
+	r.Effort = "low"
+	if _, err := store.Hello(r, map[string]bool{"model": true, "effort": true}); err != nil {
+		t.Fatal(err)
+	}
+	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown())
+	c.SetOut(&bytes.Buffer{})
+	c.SetErr(&bytes.Buffer{})
+	c.SilenceErrors = true
+	c.SilenceUsage = true
+	c.SetArgs([]string{"moved", "--spec", "moved-v1", "--revision", "1", "--herdr-workspace", "w1", "--apply", "--resume"})
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	records, _, _ = store.List()
+	if records[0].Model != r.Model || records[0].Effort != r.Effort {
+		t.Fatalf("overwrote hello: %+v", records)
 	}
 }

@@ -18,7 +18,9 @@ const (
 	// DeviationNameMismatch: the Herdr tab is labeled otherwise than the name.
 	DeviationNameMismatch = "name_mismatch"
 	// DeviationDuplicateName: two live sessions are registered with the name.
-	DeviationDuplicateName = "duplicate_name"
+	DeviationDuplicateName      = "duplicate_name"
+	DeviationModelNotAdvised    = "model_not_advised"
+	DeviationProviderNotAdvised = "provider_not_advised"
 )
 
 // LiveAgent is one agent Herdr sees. Session is empty when Herdr has not
@@ -57,6 +59,7 @@ type Status struct {
 // deviations. An agent Herdr sees without a post has only Actor and Provider
 // of the post, and an empty Actor when Herdr has bound no session.
 type Agent struct {
+	Advice map[string]string `json:"advice,omitempty"`
 	Record
 	Observed   Observed `json:"observed"`
 	Status     *Status  `json:"status"`

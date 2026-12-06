@@ -38,3 +38,24 @@ func (h HerdrRuntime) RenameTab(tab, label string) error {
 	_, e := h.call("tab", "rename", tab, label)
 	return e
 }
+
+// PaneTab resolves a pane even while it is running a shell rather than an agent.
+func (h HerdrRuntime) PaneTab(pane string) (string, error) {
+	if pane == "" || strings.HasPrefix(pane, "-") {
+		return "", fmt.Errorf("herdr_pane_invalid")
+	}
+	raw, err := h.call("pane", "get", pane)
+	if err != nil {
+		return "", err
+	}
+	var v struct {
+		Pane *struct {
+			ID  string `json:"pane_id"`
+			Tab string `json:"tab_id"`
+		} `json:"pane"`
+	}
+	if json.Unmarshal(raw, &v) != nil || v.Pane == nil || v.Pane.ID != pane || v.Pane.Tab == "" {
+		return "", fmt.Errorf("herdr_pane_invalid")
+	}
+	return v.Pane.Tab, nil
+}

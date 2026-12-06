@@ -149,6 +149,13 @@ func TestProjectMemberMoveChangesIDPathAndRemote(t *testing.T) {
 	if _, err := AddProject(deps, ProjectAddInput{ProjectID: "shared", Name: "Shared", Wrapper: ".", Repos: []RepoInput{{RepoID: "first", Path: first}, {RepoID: "old", Path: old}}}); err != nil {
 		t.Fatal(err)
 	}
+
+	if _, err := updateDefinitions(root, func(defs *workspacedef.Definitions) (bool, error) {
+		defs.Projects[0].Agents = []workspacedef.Agent{{Name: "planner", Repo: "old"}, {Name: "other", Repo: "first"}}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	moved := filepath.Join(root, "group", "moved")
 	if err := os.MkdirAll(filepath.Dir(moved), 0o755); err != nil {
 		t.Fatal(err)
@@ -168,6 +175,14 @@ func TestProjectMemberMoveChangesIDPathAndRemote(t *testing.T) {
 		if repo.ID == "moved" && (repo.Locator != moved || repo.Remote != "git@github.com:o/moved.git") {
 			t.Fatalf("moved = %#v", repo)
 		}
+	}
+
+	defs, _, err := workspacedef.Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defs.Projects[0].Agents[0].Repo != "moved" || defs.Projects[0].Agents[1].Repo != "first" {
+		t.Fatalf("agent repo references: %+v", defs.Projects[0].Agents)
 	}
 	// The same ID with a new path is a move too.
 	setWrapper := func(wrapper string) {

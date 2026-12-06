@@ -1,0 +1,477 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/agentstart"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
+	"github.com/spf13/cobra"
+)
+
+type agentStartDependencies struct {
+	resolveHerdr func() (agentstart.HerdrBinary, error)
+	start        func(context.Context, agentstart.StartInput) (agentstart.Receipt, error)
+	resume       func(context.Context, agentstart.StartInput) (agentstart.Receipt, error)
+	register     agentRegisterDependencies
+	quota        agentQuotaReaders
+	here         func(cwd, provider, model, effort, prompt, name string) error
+	paneTab      func(pane string) (string, error)
+}
+
+func systemAgentStartDependencies(readers agentQuotaReaders) agentStartDependencies {
+	return agentStartDependencies{register: systemAgentRegisterDependencies(), quota: readers, here: execAgentHere, paneTab: (agentwork.HerdrRuntime{Executable: "herdr"}).PaneTab, resolveHerdr: agentstart.ResolveHerdr, start: agentstart.StartAgent, resume: agentstart.ResumeAgent}
+}
+
+type agentStartPlan struct {
+	QuotaOverride *agentregister.QuotaOverride `json:"quota_override,omitempty"`
+
+	Name       string             `json:"name"`
+	Project    string             `json:"project"`
+	Cwd        string             `json:"cwd"`
+	State      string             `json:"state,omitempty"`
+	Workspace  string             `json:"herdr_workspace"`
+	Choice     quota.AgentChoice  `json:"choice"`
+	Guard      goalQuotaGuardView `json:"quota_guard"`
+	definition workspacedef.Agent
+	receipt    string
+}
+
+func (d agentStartDependencies) plan(name, project string) (agentStartPlan, error) {
+	root, defs, err := agentDefinitions(d.register.workspace)
+	if err != nil {
+		return agentStartPlan{}, err
+	}
+	p, err := selectNamedAgentProject(defs, project, name)
+	if err != nil {
+		return agentStartPlan{}, err
+	}
+	a, err := findAgentDefinition(p, name)
+	if err != nil {
+		return agentStartPlan{}, err
+	}
+	if err = validateAgentDefinition(a, *p); err != nil {
+		return agentStartPlan{}, err
+	}
+	if !a.Enabled {
+		return agentStartPlan{}, fmt.Errorf("agent_disabled: %s", name)
+	}
+	plan := agentStartPlan{Name: a.Name, Project: p.ID, definition: a}
+	for _, r := range p.Repos {
+		if r.ID == a.Repo {
+			plan.Cwd = r.Path
+			break
+		}
+	}
+	if !filepath.IsAbs(plan.Cwd) {
+		plan.Cwd = filepath.Join(root, plan.Cwd)
+	}
+	plan.Cwd, err = filepath.EvalSymlinks(plan.Cwd)
+	if err != nil {
+		return plan, err
+	}
+	info, err := os.Stat(plan.Cwd)
+	if err != nil {
+		return plan, err
+	}
+	if !info.IsDir() {
+		return plan, fmt.Errorf("agent working directory is not a directory")
+	}
+	if a.Handoff != nil {
+		plan.State, err = readAgentHandoff(plan.Cwd, *a.Handoff)
+	}
+	return plan, err
+}
+
+func readAgentHandoff(cwd string, h workspacedef.AgentHandoff) (string, error) {
+	path := h.File
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(cwd, path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("handoff: %w", err)
+	}
+	state := ""
+	if h.Form == "mission" {
+		var mission struct {
+			State string `json:"state"`
+		}
+		if err = json.Unmarshal(raw, &mission); err != nil {
+			return "", fmt.Errorf("handoff: %w", err)
+		}
+		state = mission.State
+	} else {
+		count := 0
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(line, "Status:") {
+				state = strings.TrimSpace(strings.TrimPrefix(line, "Status:"))
+				count++
+			}
+		}
+		if count != 1 {
+			return "", fmt.Errorf("handoff must have exactly one Status: line")
+		}
+	}
+	if state != "ready" && state != "idle" && state != "blocked" {
+		return "", fmt.Errorf("handoff state must be ready, idle or blocked")
+	}
+	return state, nil
+}
+
+// prompt contains the state, never the potentially large handoff contents.
+func (p agentStartPlan) prompt() string {
+	a := p.definition
+	hello := []string{"ply", "agent", "hello", "--name", a.Name, "--role", a.Role, "--project", p.Project, "--repo", a.Repo}
+	model, effort := p.Choice.Model, p.Choice.Effort
+	if model == "" {
+		model = a.Model
+	}
+	if model != "" {
+		hello = append(hello, "--model", model)
+	}
+	if effort != "" {
+		hello = append(hello, "--effort", effort)
+	}
+	if p.QuotaOverride != nil {
+		raw, _ := json.Marshal(p.QuotaOverride)
+		hello = append([]string{"env", "PLY_AGENT_QUOTA_OVERRIDE=" + string(raw)}, hello...)
+	}
+	for i, arg := range hello {
+		hello[i] = agentPromptArg(arg)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "First run: %s\nYou are %s, %s for %s. Working directory: %s.\nRead, in order: %s\n", strings.Join(hello, " "), a.Name, a.Role, a.Repo, p.Cwd, strings.Join(a.Read, ", "))
+	if a.Handoff != nil {
+		if !containsAgentRead(a.Read, a.Handoff.File) {
+			fmt.Fprintf(&b, "Then read: %s\n", a.Handoff.File)
+		}
+		fmt.Fprintf(&b, "State: %s (from %s).\n", p.State, a.Handoff.File)
+	}
+	b.WriteString("ready: continue the selected task. idle: ask for an assignment and wait.\nblocked: explain the blocker and the next actor; do no blocked work.\nRecord learning with ply-knowledge-capture when it happens: a correction, a failed assumption, unexpected tool behaviour, a finished plan step.\nDo not start launchers, nested sessions or loops.\n")
+	b.WriteString(a.Prompt)
+	b.WriteByte('\n')
+	return b.String()
+}
+func containsAgentRead(read []string, file string) bool {
+	for _, s := range read {
+		if s == file {
+			return true
+		}
+	}
+	return false
+}
+func agentPromptArg(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\n\r'\"\\$`;|&()<>{}[]*?!") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func chooseDefinedAgent(a workspacedef.Agent, assessment quota.Assessment, policy quota.Policy) (quota.AgentChoice, error) {
+	if a.Provider == "" {
+		return quota.Choose(assessment, a.Work, "", "")
+	}
+	source := quota.Source(a.Provider)
+	models := policy.Providers[source][a.Work]
+	if len(models) == 0 {
+		return quota.AgentChoice{}, fmt.Errorf("no policy models for pinned provider %s and work %s", source, a.Work)
+	}
+	model := models[0]
+	if a.Model != "" {
+		model.Model = a.Model
+		for _, m := range models {
+			if m.Model == a.Model {
+				model = m
+				break
+			}
+		}
+	} else {
+		// Keep the provider pinned; choose the first eligible model within it.
+		for _, m := range models {
+			if quota.CheckStart(assessment, source, m.Model).Status != quota.GuardRefused {
+				model = m
+				break
+			}
+		}
+	}
+	return quota.AgentChoice{Kind: "PlyAgentChoice@1", SchemaVersion: 1, Work: a.Work, Provider: source, Model: model.Model, Effort: model.Effort, Reason: "pinned provider", Assessment: assessment}, nil
+}
+
+var errAgentHerdrUnavailable = errors.New("Herdr unavailable")
+
+// A read failure is not evidence that a previous agent has stopped.
+func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, hereTab, herePane string) error {
+	agents, listErr := d.register.herdr.List()
+	tabs, tabsErr := d.register.herdr.Tabs()
+	store, err := d.register.store()
+	if err != nil {
+		return err
+	}
+	records, invalid, err := store.List()
+	if err != nil {
+		return err
+	}
+	if len(invalid) > 0 {
+		return fmt.Errorf("agent register has unreadable posts; cannot establish whether %s is running; run ply agent list, then repair the post with ply agent hello or remove it with ply agent forget --actor <provider:session>", p.Name)
+	}
+	receipt, err := readAgentStartReceipt(p.receipt)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, live := range agents {
+		if herePane != "" && live.Pane == herePane {
+			continue
+		}
+		if live.Provider != agentregister.Providers[0] && live.Provider != agentregister.Providers[1] {
+			continue
+		}
+		if resume && receipt.Pane != "" && live.Pane == receipt.Pane {
+			continue
+		}
+		if receipt.Pane != "" && live.Pane == receipt.Pane {
+			return agentRunningError(p.Name, live.Pane)
+		}
+		if filepath.IsAbs(live.ForegroundCwd) && workspace.PathWithin(p.Cwd, live.ForegroundCwd) {
+			return agentRunningError(p.Name, live.Pane)
+		}
+		for _, tab := range tabs {
+			if tab.ID == live.Tab && tab.ID != hereTab && tab.Label == p.Name {
+				return agentRunningError(p.Name, live.Pane)
+			}
+		}
+		for _, r := range records {
+			if r.Name == p.Name && live.Session != "" && r.Actor == live.Provider+":"+live.Session {
+				return agentRunningError(p.Name, live.Pane)
+			}
+		}
+	}
+	if listErr != nil || tabsErr != nil {
+		return errors.Join(errAgentHerdrUnavailable, listErr, tabsErr)
+	}
+	if err == nil && receipt.EffectUnknown() && receipt.Pane == "" {
+		return fmt.Errorf("agent_start_unknown: preserve receipt for %s; an earlier start has no resolved pane", p.Name)
+	}
+	return nil
+}
+
+func agentRunningError(name, pane string) error {
+	return fmt.Errorf("agent_running: %s in %s; close that tab before starting another agent", name, pane)
+}
+
+func readAgentStartReceipt(path string) (agentstart.Receipt, error) {
+	receipt, err := agentstart.ReadReceipt(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return receipt, fmt.Errorf("%w; inspect the previous start and remove unreadable receipt %s before starting again", err, path)
+	}
+	return receipt, err
+}
+
+func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
+	var project, herdrWorkspace, override string
+	var check, printPrompt, here, resume bool
+	c := &cobra.Command{Use: "start <name>", Short: "Start a defined agent with quota and workspace checks", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
+		if (check && printPrompt) || (here && (check || printPrompt || resume)) || (printPrompt && resume) {
+			return fmt.Errorf("--check, --print-prompt and --here are mutually exclusive")
+		}
+		p, err := d.plan(args[0], project)
+		if err != nil {
+			return err
+		}
+		if printPrompt {
+			_, err = fmt.Fprint(c.OutOrStdout(), p.prompt())
+			return err
+		}
+		if c.Flags().Changed("quota-override") {
+			if err = validQuotaOverride(override); err != nil {
+				return err
+			}
+		}
+		state, err := plyStateDir()
+		if err != nil {
+			return err
+		}
+		p.receipt = filepath.Join(state, "agent-starts", p.Name+".json")
+		if resume {
+			receipt, err := readAgentStartReceipt(p.receipt)
+			if err != nil {
+				return err
+			}
+			if receipt.Model == "" || receipt.Effort == "" {
+				return fmt.Errorf("agent receipt has no model or effort for resume")
+			}
+			if receipt.QuotaOverride != nil {
+				if err := json.Unmarshal(*receipt.QuotaOverride, &p.QuotaOverride); err != nil {
+					return fmt.Errorf("invalid quota_override in receipt %s: %w", p.receipt, err)
+				}
+			}
+			p.Choice = quota.AgentChoice{Provider: quota.Source(receipt.Provider), Model: receipt.Model, Effort: receipt.Effort, Reason: "continue the existing agent", Work: p.definition.Work}
+		} else {
+			policy, _, err := quota.ReadPolicy()
+			if err != nil {
+				return err
+			}
+			assessment := readAgentAssessment(c.Context(), c.ErrOrStderr(), d.quota, policy)
+			p.Choice, err = chooseDefinedAgent(p.definition, assessment, policy)
+			if err != nil {
+				return err
+			}
+			guard := quota.CheckStart(assessment, p.Choice.Provider, p.Choice.Model)
+			p.Guard = goalQuotaView(guard)
+			if override != "" {
+				refs := map[string]string{}
+				quotaOverrideRefs(refs, guard, override)
+				rates := map[string]string{}
+				for key, value := range refs {
+					if strings.HasPrefix(key, "quota_rate_") {
+						rates[strings.TrimPrefix(key, "quota_rate_")] = value
+					}
+				}
+				p.QuotaOverride = &agentregister.QuotaOverride{Reason: override, Code: guard.Code, Rates: rates}
+			}
+			if !check && guard.Status == quota.GuardRefused && override == "" {
+				return fmt.Errorf("%s: %s %s is not advised; choose another definition or use --quota-override %s", guard.Code, p.Choice.Provider, p.Choice.Model, strconv.Quote("reason"))
+			}
+			warnUnknownQuota(c.ErrOrStderr(), guard)
+		}
+		if here {
+			hereTab := ""
+			herePane := os.Getenv("HERDR_PANE_ID")
+			if herePane != "" {
+				hereTab, err = d.paneTab(herePane)
+				if err != nil {
+					fmt.Fprintf(c.ErrOrStderr(), "Warning: cannot identify this Herdr tab: %v\n", err)
+				}
+			}
+			if err := d.checkRunning(p, false, hereTab, herePane); err != nil {
+				if !errors.Is(err, errAgentHerdrUnavailable) {
+					return err
+				}
+				fmt.Fprintf(c.ErrOrStderr(), "Warning: cannot check whether %s is running: %v\n", p.Name, err)
+			}
+			if hereTab != "" {
+				tabs, err := d.register.herdr.Tabs()
+				if err != nil {
+					fmt.Fprintf(c.ErrOrStderr(), "Warning: cannot inspect this Herdr tab before rename: %v\n", err)
+				}
+				for _, tab := range tabs {
+					if tab.ID == hereTab && tab.PaneCount == 1 && tab.Label != p.Name {
+						if err := d.register.herdr.RenameTab(tab.ID, p.Name); err != nil {
+							fmt.Fprintf(c.ErrOrStderr(), "Warning: cannot rename this Herdr tab: %v\n", err)
+						}
+					}
+				}
+			}
+			if p.QuotaOverride != nil {
+				if err := writeAssignmentJSON(c.OutOrStdout(), p); err != nil {
+					return err
+				}
+			}
+			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.prompt(), p.Name)
+		}
+		p.Workspace = herdrWorkspace
+		if p.Workspace == "" {
+			p.Workspace = os.Getenv("HERDR_WORKSPACE_ID")
+		}
+		if p.Workspace == "" {
+			return fmt.Errorf("--herdr-workspace or HERDR_WORKSPACE_ID is required")
+		}
+		if err = d.checkRunning(p, resume, "", ""); err != nil {
+			return err
+		}
+		if check {
+			return writeAssignmentJSON(c.OutOrStdout(), p)
+		}
+		receipt, err := d.startTab(c.Context(), p, resume)
+		if writeErr := writeAssignmentJSON(c.OutOrStdout(), receipt); writeErr != nil {
+			return errors.Join(err, writeErr)
+		}
+		return err
+	}}
+	c.Flags().StringVar(&project, "project", "", "Project ID")
+	c.Flags().StringVar(&herdrWorkspace, "herdr-workspace", "", "Herdr workspace (default HERDR_WORKSPACE_ID)")
+	c.Flags().StringVar(&override, "quota-override", "", "reason to start despite the quota guard")
+	c.Flags().BoolVar(&check, "check", false, "check the proposed start without changing anything")
+	c.Flags().BoolVar(&printPrompt, "print-prompt", false, "print the start prompt without Herdr or quota reads")
+	c.Flags().BoolVar(&resume, "resume", false, "continue the same receipt without creating another agent")
+	c.Flags().BoolVar(&here, "here", false, "replace this process with the agent in its registered working directory")
+	return c
+}
+
+func agentHereArgs(provider, model, effort, prompt string) []string {
+	args := []string{provider, "--model", model}
+	if provider == "claude" {
+		args = append(args, "--effort", effort)
+	} else {
+		args = append(args, "--no-daemon", "-c", "model_reasoning_effort="+strconv.Quote(effort))
+	}
+	return append(args, prompt)
+}
+
+// The outer lock serializes the live check and replacement of a finished receipt.
+// agentstart owns its separate receipt/resume lock and every startup effect.
+func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, resume bool) (_ agentstart.Receipt, err error) {
+	if err = os.MkdirAll(filepath.Dir(p.receipt), 0700); err != nil {
+		return agentstart.Receipt{}, err
+	}
+	lock, err := filelock.Acquire(p.receipt+".start.lock", filelock.Options{Nonblocking: true})
+	if err != nil {
+		return agentstart.Receipt{}, err
+	}
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+	if err = d.checkRunning(p, resume, "", ""); err != nil {
+		return agentstart.Receipt{}, err
+	}
+	herdr, err := d.resolveHerdr()
+	if err != nil {
+		return agentstart.Receipt{}, err
+	}
+	in := agentstart.StartInput{Key: "agent-start:" + p.Name, ReceiptPath: p.receipt, Provider: string(p.Choice.Provider), Model: &p.Choice.Model, Effort: &p.Choice.Effort, Cwd: p.Cwd, Workspace: p.Workspace, Label: p.Name, Env: []string{"PLY_ACTOR=" + p.Name, "PLY_AGENT_STARTED_BY=ply"}, Prompt: p.prompt(), Herdr: herdr}
+	if p.QuotaOverride != nil {
+		raw, _ := json.Marshal(p.QuotaOverride)
+		audit := json.RawMessage(raw)
+		in.QuotaOverride = &audit
+	}
+	run := d.start
+	if resume {
+		run = d.resume
+	} else if e := os.Remove(p.receipt); e != nil && !errors.Is(e, fs.ErrNotExist) {
+		return agentstart.Receipt{}, e
+	}
+	receipt, startErr := run(ctx, in)
+	if agentStartRegistrationMatches(receipt, startErr) {
+		store, e := d.register.store()
+		if e != nil {
+			return receipt, errors.Join(startErr, e)
+		}
+		_, e = store.RegisterStart(agentregister.Record{QuotaOverride: p.QuotaOverride, Actor: in.Provider + ":" + receipt.Session, Name: p.Name, Role: p.definition.Role, Project: p.Project, Repo: p.definition.Repo, Cwd: p.Cwd, Provider: in.Provider, Model: p.Choice.Model, Effort: p.Choice.Effort, StartedBy: agentregister.StartedByPly}, resume)
+		startErr = errors.Join(startErr, e)
+	}
+	return receipt, startErr
+}
+
+// Input-mismatch returns the old receipt for diagnosis, not as a binding of
+// the current request. Its session must never be registered with new metadata.
+func agentStartRegistrationMatches(receipt agentstart.Receipt, err error) bool {
+	if receipt.Session == "" || receipt.Legacy {
+		return false
+	}
+	var failure *agentstart.Error
+	return !errors.As(err, &failure) || failure.Code != agentstart.CodeInputMismatch
+}

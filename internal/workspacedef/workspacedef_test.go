@@ -792,3 +792,35 @@ func TestSetGoToolchain(t *testing.T) {
 		t.Fatalf("a refused value was stored: %+v", defs.Projects)
 	}
 }
+
+func TestAgentDefinitionsRoundTripAndClone(t *testing.T) {
+	raw := strings.Replace(sample, `"name": "Ply",`, `"name": "Ply", "agents":[{"name":"planner","role":"planner","repo":"ply","work":"expert","enabled":true,"read":["next.md"],"prompt":"Continue","handoff":{"file":"next.md","form":"status_line"}},{"name":"invalid name","work":"unknown"}],`, 1)
+	root := writeRoot(t, raw)
+	defs, _, err := Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Values are checked for the selected agent, not by the workspace reader.
+	copy := clone(*defs)
+	before, _ := json.Marshal(defs)
+	_, err = Apply(root, func(d *Definitions) (bool, error) { d.Projects[0].Name = "Changed"; return true, nil }, func(d Definitions) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after.Projects[0].Name = "Ply"
+	got, _ := json.Marshal(after)
+	if !bytes.Equal(got, before) {
+		t.Fatalf("agents lost: %s", got)
+	}
+	// Mutating the cloned nested data must not change the source.
+	copy.Projects[0].Agents[0].Read[0] = "changed"
+	copy.Projects[0].Agents[0].Handoff.File = "changed"
+	got, _ = json.Marshal(defs)
+	if !bytes.Equal(got, before) {
+		t.Fatal("clone aliases agent data")
+	}
+}

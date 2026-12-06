@@ -29,6 +29,14 @@ type fakeAgentHerdr struct {
 	listErr, tabsErr, renameErr error
 	renames                     [][2]string
 	reads                       int
+	paneTabs                    map[string]string
+}
+
+func (f *fakeAgentHerdr) PaneTab(pane string) (string, error) {
+	if tab := f.paneTabs[pane]; tab != "" {
+		return tab, nil
+	}
+	return "", errors.New("pane_not_found")
 }
 
 func (f *fakeAgentHerdr) List() ([]agentwork.Observation, error) {
@@ -631,11 +639,140 @@ func TestAgentWithoutSubcommandIsStillTheQuotaView(t *testing.T) {
 	for _, sub := range command.Commands() {
 		names = append(names, sub.Name())
 	}
-	if !reflect.DeepEqual(names, []string{"assignment", "choose", "forget", "hello", "list", "policy"}) {
+	if !reflect.DeepEqual(names, []string{"assignment", "choose", "define", "definition", "forget", "hello", "list", "policy", "start"}) {
 		t.Fatalf("subcommands %v", names)
 	}
 	out, _, err := runAgent(t, fakes, "agent")
 	if err != nil || !strings.HasPrefix(out, "Codex ") || fakes.codexCalls != 1 || fakes.claudeCalls != 1 {
 		t.Fatalf("quota view %q %v", out, err)
+	}
+}
+
+func TestAgentHelloRecordsSelectedModelAndEffort(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "s-model", "")
+	h := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a/app"), "--name", "planner", "--role", "planner", "--model", "native-model", "--effort", "high")
+	raw, _ := json.Marshal(h.Agent)
+	if !strings.Contains(string(raw), `"model":"native-model"`) || !strings.Contains(string(raw), `"effort":"high"`) {
+		t.Fatalf("hello %s", raw)
+	}
+}
+
+func TestAgentHelloPreservesOmittedFieldsAndPlyOrigin(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	directory := registerSession(t, "s-live", "")
+	store := agentregister.Open(directory, func() time.Time { return registerNow })
+	r := agentRecordForTest(root)
+	r.Task = "task-one"
+	r.Model = "original-model"
+	r.Effort = "high"
+	if _, err := store.Put(r); err != nil {
+		t.Fatal(err)
+	}
+	hello := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a/app"), "--name", "planner", "--role", "planner")
+	if hello.Agent.Model != r.Model || hello.Agent.Effort != r.Effort || hello.Agent.Task != r.Task || hello.Agent.Project != r.Project || hello.Agent.Repo != r.Repo || hello.Agent.StartedBy != "ply" {
+		t.Fatalf("lost fields %+v", hello.Agent)
+	}
+	hello = agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a/app"), "--name", "planner", "--role", "planner", "--model", "new-model", "--effort", "")
+	if hello.Agent.Model != "new-model" || hello.Agent.Effort != "" || hello.Agent.Task != r.Task || hello.Agent.StartedBy != "ply" {
+		t.Fatalf("update %+v", hello.Agent)
+	}
+}
+
+func TestAgentListAdviceUsesAssessmentAndOnlyKnownLiveModels(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		codex, claude    float64
+		model, reason    string
+		live, preference bool
+	}{
+		{"skew", 5, 90, "gpt-6-astra", "provider_not_advised", true, false},
+		{"floor", 0, 90, "gpt-6-astra", "model_not_advised", true, false},
+		{"unknown model", 5, 90, "", "", true, false},
+		{"gone", 5, 90, "gpt-6-astra", "", false, false},
+		{"preference", 60, 60, "gpt-6-astra", "provider_not_advised", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newAssignmentWorkspace(t)
+			directory := registerSession(t, "", "s-live")
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			r := agentRecordForTest(root)
+			r.Actor = "codex:s-live"
+			r.Provider = "codex"
+			r.Model = tc.model
+			if _, err := agentregister.Open(directory, func() time.Time { return agentNow }).Put(r); err != nil {
+				t.Fatal(err)
+			}
+			h := &fakeAgentHerdr{}
+			if tc.live {
+				h.agents = []agentwork.Observation{herdrAgent("codex", "s-live", "w1:p1", "w1:t1", r.Cwd)}
+			}
+			if tc.preference {
+				if err := quota.WritePreference(quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceClaude, Until: agentNow.Add(time.Hour), SetAt: agentNow, Reason: "owner choice"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			readers := goalQuota(tc.codex, tc.claude).readers()
+			d := agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: h, now: func() time.Time { return agentNow }, quota: &readers}
+			c := &cobra.Command{Use: "agent"}
+			c.AddCommand(newAgentRegisterCommands(d)...)
+			var out bytes.Buffer
+			c.SetOut(&out)
+			c.SetErr(&bytes.Buffer{})
+			c.SetArgs([]string{"list", "--advice", "--format", "json"})
+			if err := c.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			var result registerList
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if tc.reason != "" && (!strings.Contains(out.String(), tc.reason) || !strings.Contains(out.String(), `"advice"`)) {
+				t.Fatalf("missing advice %s", out.String())
+			}
+			if tc.reason == "" && strings.Contains(out.String(), "_not_advised") {
+				t.Fatalf("unexpected advice %s", out.String())
+			}
+		})
+	}
+}
+
+func TestAgentListDoesNotReadQuotaWithoutAdvice(t *testing.T) {
+	root, d, h := planAgentFixture(t)
+	store, _ := d.register.store()
+	r := agentRecordForTest(root)
+	r.Model = "claude-fable-5-2"
+	if _, err := store.Put(r); err != nil {
+		t.Fatal(err)
+	}
+	h.agents = []agentwork.Observation{herdrAgent("claude", "s-live", "w1:p1", "w1:t1", r.Cwd)}
+	reads := 0
+	readers := agentQuotaReaders{codex: func(context.Context) (*quota.Snapshot, error) { reads++; return nil, quota.ErrNotConfigured }, claude: func() (*quota.Snapshot, error) { reads++; return nil, quota.ErrNotConfigured }, now: func() time.Time { return registerNow }}
+	d.register.quota = &readers
+	c := &cobra.Command{Use: "agent"}
+	c.AddCommand(newAgentRegisterCommands(d.register)...)
+	c.SetOut(&bytes.Buffer{})
+	c.SetErr(&bytes.Buffer{})
+	c.SetArgs([]string{"list"})
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 0 {
+		t.Fatalf("read quota %d times", reads)
+	}
+}
+
+func TestAgentHelloStoresLaunchQuotaOverride(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "s-live", "")
+	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
+	t.Setenv("PLY_ACTOR", "planner")
+	t.Setenv("PLY_AGENT_QUOTA_OVERRIDE", `{"reason":"owner chose this","code":"quota_floor","rates":{"codex":"0.0","claude":"30.0"}}`)
+	out, err := runAgentRegister(t, &fakeAgentHerdr{}, root, "hello", "--name", "planner", "--role", "planner", "--project", "a", "--repo", "a-app", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"quota_override"`) || !strings.Contains(out, "owner chose this") {
+		t.Fatalf("lost override: %s", out)
 	}
 }

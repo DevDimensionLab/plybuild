@@ -1,0 +1,73 @@
+package cmd
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/spf13/cobra"
+)
+
+func runAgentDefinition(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	c := &cobra.Command{Use: "agent", SilenceErrors: true, SilenceUsage: true}
+	c.AddCommand(newAgentDefinitionCommands(workspace.SystemDependencies())...)
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&bytes.Buffer{})
+	c.SetArgs(args)
+	err := c.Execute()
+	return out.String(), err
+}
+
+func TestAgentDefinitionCommandsPreserveOtherDefinitions(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	file := filepath.Join(root, "agent.json")
+	raw := `{"name":"planner","role":"planner","repo":"a-app","work":"expert","enabled":true,"read":["next.md"],"prompt":"Continue"}`
+	if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runAgentDefinition(t, "define", "--project", "a", "--file", file)
+	if err != nil || !strings.Contains(out, "all machines") {
+		t.Fatalf("define: %s %v", out, err)
+	}
+	out, err = runAgentDefinition(t, "definition", "show", "planner", "--project", "a")
+	if err != nil || !strings.Contains(out, `"name": "planner"`) {
+		t.Fatalf("show: %s %v", out, err)
+	}
+	if err := os.WriteFile(file, []byte(strings.Replace(raw, `"a-app"`, `"b-app"`, 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = runAgentDefinition(t, "define", "--project", "a", "--file", file)
+	if err == nil || !strings.Contains(err.Error(), "repo") {
+		t.Fatalf("wrong repo accepted: %v", err)
+	}
+	out, err = runAgentDefinition(t, "definition", "list", "--project", "a")
+	if err != nil || !strings.Contains(out, `"repo": "a-app"`) {
+		t.Fatalf("list: %s %v", out, err)
+	}
+	if _, err = runAgentDefinition(t, "definition", "remove", "planner", "--project", "a"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = runAgentDefinition(t, "definition", "show", "planner", "--project", "a")
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("removed: %v", err)
+	}
+}
+
+func TestAgentDefinitionsCanBeUsedByNameWithoutProjectFlag(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	file := filepath.Join(root, "agent.json")
+	if err := os.WriteFile(file, []byte(`{"name":"planner","role":"planner","repo":"a-app","work":"expert","enabled":true,"read":[],"prompt":""}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"define", "--file", file}, {"definition", "show", "planner"}, {"definition", "list"}, {"definition", "remove", "planner"}} {
+		out, err := runAgentDefinition(t, args...)
+		if err != nil {
+			t.Fatalf("%v: %s %v", args, out, err)
+		}
+	}
+}

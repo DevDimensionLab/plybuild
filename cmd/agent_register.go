@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -41,13 +43,15 @@ type agentHerdr interface {
 }
 
 type agentRegisterDependencies struct {
+	quota     *agentQuotaReaders
 	workspace workspace.Dependencies
 	herdr     agentHerdr
 	now       func() time.Time
 }
 
 func systemAgentRegisterDependencies() agentRegisterDependencies {
-	return agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now}
+	readers := systemAgentQuotaReaders()
+	return agentRegisterDependencies{quota: &readers, workspace: workspace.SystemDependencies(), herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now}
 }
 
 // agentDeviationText says what each deviation means in the text of hello.
@@ -59,7 +63,8 @@ var agentDeviationText = map[string]string{
 
 // newAgentRegisterCommands are hello, list and forget of ply agent.
 func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
-	var format, name, role, project, repo, actor string
+	var format, name, role, project, repo, actor, model, effort string
+	var advice bool
 	flagError := func(*cobra.Command, error) error { return agentRegisterInvalidArguments("invalid flag") }
 	validate := func(required ...string) cobra.PositionalArgs {
 		return func(cmd *cobra.Command, args []string) error {
@@ -97,7 +102,11 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 		Example: "  ply agent hello --name ply-planner --role planner --project ply --repo ply-planner",
 		Args:    validate("name", "role"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			agent, err := d.hello(agentregister.Record{Name: name, Role: role, Project: project, Repo: repo, StartedBy: agentregister.StartedByAgent})
+			supplied := map[string]bool{}
+			for _, field := range []string{"project", "repo", "model", "effort"} {
+				supplied[field] = cmd.Flags().Changed(field)
+			}
+			agent, err := d.hello(agentregister.Record{Name: name, Role: role, Project: project, Repo: repo, Model: model, Effort: effort, StartedBy: agentregister.StartedByAgent}, supplied)
 			if err != nil {
 				return err
 			}
@@ -124,6 +133,8 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 	hello.Flags().StringVar(&name, "name", "", "the agent's name, as its Herdr tab, plan owner and PLY_ACTOR use it (required)")
 	hello.Flags().StringVar(&role, "role", "", "the agent's role, such as planner or developer (required)")
 	hello.Flags().StringVar(&project, "project", "", "Project ID the agent works in")
+	hello.Flags().StringVar(&model, "model", "", "current native model")
+	hello.Flags().StringVar(&effort, "effort", "", "current reasoning effort")
 	hello.Flags().StringVar(&repo, "repo", "", "repository ID the agent works in")
 
 	list := prepare(&cobra.Command{
@@ -187,6 +198,11 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 					agents = append(agents, agent)
 				}
 			}
+			if advice && d.quota != nil && agentsNeedAdvice(agents) {
+				policy := readAgentPolicyOrDefault(cmd.ErrOrStderr())
+				assessment := readAgentAssessment(cmd.Context(), cmd.ErrOrStderr(), *d.quota, policy)
+				addAgentAdvice(agents, assessment)
+			}
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Kind          string                      `json:"kind"`
@@ -209,6 +225,11 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 					fields = append(fields, strings.Join(agent.Deviations, ","))
 				}
 				out.WriteString(strings.Join(fields, " ") + "\n")
+				for _, deviation := range agent.Deviations {
+					if reason := agent.Advice[deviation]; reason != "" {
+						fmt.Fprintf(&out, "  %s: %s\n", deviation, reason)
+					}
+				}
 			}
 			for _, file := range invalid {
 				fmt.Fprintf(&out, "invalid %s: %s\n", file.File, file.Error)
@@ -222,6 +243,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			return err
 		},
 	})
+	list.Flags().BoolVar(&advice, "advice", false, "read quota and advise on running agents")
 	list.Flags().StringVar(&project, "project", "", "only agents registered in this Project")
 
 	forget := prepare(&cobra.Command{
@@ -274,7 +296,7 @@ type agentHello struct {
 
 // hello writes the post of this session, renames its Herdr tab when it can and
 // returns the agent as list shows it.
-func (d agentRegisterDependencies) hello(r agentregister.Record) (agentHello, error) {
+func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[string]bool) (agentHello, error) {
 	provider, session, err := agentSession()
 	if err != nil {
 		return agentHello{}, err
@@ -299,7 +321,15 @@ func (d agentRegisterDependencies) hello(r agentregister.Record) (agentHello, er
 	if err != nil {
 		return agentHello{}, err
 	}
-	if _, err = store.Put(r); err != nil {
+	if os.Getenv("PLY_AGENT_STARTED_BY") == agentregister.StartedByPly && os.Getenv("PLY_ACTOR") == r.Name {
+		r.StartedBy = agentregister.StartedByPly
+		if raw := os.Getenv("PLY_AGENT_QUOTA_OVERRIDE"); raw != "" {
+			if err := json.Unmarshal([]byte(raw), &r.QuotaOverride); err != nil {
+				return agentHello{}, fmt.Errorf("invalid launch quota override: %w", err)
+			}
+		}
+	}
+	if _, err = store.Hello(r, supplied); err != nil {
 		return agentHello{}, err
 	}
 	records, _, err := store.List()
@@ -519,4 +549,49 @@ func (r *agentHerdrReading) register() agentregister.Herdr {
 
 func agentRegisterInvalidArguments(detail string) error {
 	return &agentregister.Error{Class: agentregister.ClassInvalidArguments, Detail: detail}
+}
+
+func agentsNeedAdvice(agents []agentregister.Agent) bool {
+	for _, a := range agents {
+		if a.Model != "" && a.Observed.Pane != "" && a.Provider != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func addAgentAdvice(agents []agentregister.Agent, assessment quota.Assessment) {
+	for i := range agents {
+		a := &agents[i]
+		if a.Model == "" || a.Observed.Pane == "" {
+			continue
+		}
+		source := quota.Source(a.Provider)
+		known := false
+		for _, p := range assessment.Providers {
+			if p.Source == source {
+				known = p.Unknown == ""
+			}
+		}
+		if !known {
+			continue
+		}
+		guard := quota.CheckStart(assessment, source, a.Model)
+		deviation, reason := "", ""
+		switch guard.Code {
+		case quota.CodeFloor:
+			deviation, reason = agentregister.DeviationModelNotAdvised, "provider is at or below the quota floor"
+		case quota.CodeModelExhausted:
+			deviation, reason = agentregister.DeviationModelNotAdvised, "model is reported exhausted"
+		case quota.CodeSkewed:
+			deviation, reason = agentregister.DeviationProviderNotAdvised, "provider has under a third of the other provider's quota rate"
+		}
+		if deviation == "" && assessment.Preference != nil && assessment.Preference.Provider != source {
+			deviation, reason = agentregister.DeviationProviderNotAdvised, "owner preference for "+string(assessment.Preference.Provider)
+		}
+		if deviation != "" {
+			a.Deviations = append(a.Deviations, deviation)
+			a.Advice = map[string]string{deviation: reason}
+		}
+	}
 }

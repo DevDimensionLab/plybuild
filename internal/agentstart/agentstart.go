@@ -59,6 +59,8 @@ type HerdrBinary struct {
 }
 
 type StartInput struct {
+	QuotaOverride *json.RawMessage
+
 	Key          string
 	ReceiptPath  string
 	Provider     string
@@ -82,6 +84,10 @@ type StartFailure struct {
 }
 
 type Receipt struct {
+	QuotaOverride *json.RawMessage `json:"quota_override,omitempty"`
+
+	Model       string        `json:"model,omitempty"`
+	Effort      string        `json:"effort,omitempty"`
 	Key         string        `json:"key"`
 	Provider    string        `json:"provider"`
 	InputSHA256 string        `json:"input_sha256"`
@@ -239,7 +245,13 @@ func start(ctx context.Context, in StartInput, o ops) (Receipt, error) {
 	if err = f.Close(); err != nil {
 		return Receipt{}, &Error{Code: CodeReceiptUnavailable, Err: err}
 	}
-	s := &session{ctx: ctx, in: in, o: o, r: Receipt{Key: in.Key, Provider: in.Provider, InputSHA256: digest, Reached: ReachedReserved}}
+	s := &session{ctx: ctx, in: in, o: o, r: Receipt{QuotaOverride: in.QuotaOverride, Key: in.Key, Provider: in.Provider, InputSHA256: digest, Reached: ReachedReserved}}
+	if in.Model != nil {
+		s.r.Model = *in.Model
+	}
+	if in.Effort != nil {
+		s.r.Effort = *in.Effort
+	}
 	if err = s.hit("after_excl"); err != nil {
 		return Receipt{}, err
 	}

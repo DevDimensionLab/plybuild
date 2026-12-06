@@ -32,7 +32,25 @@ type Definitions struct {
 	FormatVersion int       `json:"format_version"`
 	Projects      []Project `json:"projects"`
 }
+type Agent struct {
+	Name     string        `json:"name"`
+	Role     string        `json:"role"`
+	Repo     string        `json:"repo"`
+	Work     string        `json:"work"`
+	Provider string        `json:"provider,omitempty"`
+	Model    string        `json:"model,omitempty"`
+	Handoff  *AgentHandoff `json:"handoff,omitempty"`
+	Read     []string      `json:"read"`
+	Prompt   string        `json:"prompt"`
+	Enabled  bool          `json:"enabled"`
+}
+type AgentHandoff struct {
+	File string `json:"file"`
+	Form string `json:"form"`
+}
+
 type Project struct {
+	Agents     []Agent     `json:"agents,omitempty"`
 	ID         string      `json:"id"`
 	Name       string      `json:"name"`
 	Wrapper    string      `json:"wrapper"`
@@ -256,6 +274,11 @@ func MoveRepo(d *Definitions, project, id, newID, path, remote string) (bool, er
 			return false, nil
 		}
 		r.ID, r.Path, r.Remote = newID, path, remote
+		for i := range p.Agents {
+			if p.Agents[i].Repo == id {
+				p.Agents[i].Repo = newID
+			}
+		}
 		return true, nil
 	}
 	return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("Project %s is not defined", project)}
@@ -446,6 +469,19 @@ func clone(d Definitions) Definitions {
 		if p.Knowledge != nil {
 			knowledge := *p.Knowledge
 			p.Knowledge = &knowledge
+		}
+		if p.Agents != nil {
+			p.Agents = append([]Agent{}, p.Agents...)
+			for j := range p.Agents {
+				a := &p.Agents[j]
+				if a.Read != nil {
+					a.Read = append([]string{}, a.Read...)
+				}
+				if a.Handoff != nil {
+					h := *a.Handoff
+					a.Handoff = &h
+				}
+			}
 		}
 		out.Projects[i] = p
 	}

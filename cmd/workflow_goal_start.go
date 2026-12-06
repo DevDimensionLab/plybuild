@@ -8,8 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
@@ -328,6 +330,11 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 			return e
 		}
 		out, e := run(c.Context(), plan, receipt, herdr, func() error { return checkGoalGit(wt) })
+		if agentStartRegistrationMatches(out, e) {
+			if registerErr := registerGoalAgent(d, task.Task, plan, out, resume); registerErr != nil {
+				fmt.Fprintf(c.ErrOrStderr(), "Warning: could not register started agent: %v; run ply agent hello in the agent session\n", registerErr)
+			}
+		}
 		if key == "" {
 			e = olderStartRefusal(e, id, spec, revision)
 		}
@@ -420,4 +427,20 @@ func validateGoalTask(d taskwork.Dependencies, task taskwork.TaskReadbackResult)
 		return differs
 	}
 	return nil
+}
+
+func registerGoalAgent(d taskwork.Dependencies, task taskwork.TaskRecord, plan goalAgentPlan, receipt agentstart.Receipt, resume bool) error {
+	state, err := plyStateDir()
+	if err != nil {
+		return err
+	}
+	r := agentregister.Record{Actor: plan.Provider + ":" + receipt.Session, Name: plan.Task, Role: "developer", Project: string(task.ProjectID), Repo: string(task.RepoID), Task: plan.Task, Cwd: plan.Worktree, Provider: plan.Provider, StartedBy: agentregister.StartedByPly}
+	if plan.Model != nil {
+		r.Model = *plan.Model
+	}
+	if plan.Effort != nil {
+		r.Effort = *plan.Effort
+	}
+	_, err = agentregister.Open(filepath.Join(state, "agents"), d.WorkClock.Now).RegisterStart(r, resume)
+	return err
 }

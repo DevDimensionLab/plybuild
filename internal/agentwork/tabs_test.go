@@ -94,3 +94,30 @@ func TestListCarriesTheForegroundDirectoryOfEachAgent(t *testing.T) {
 		t.Fatalf("agents %+v", agents)
 	}
 }
+
+func TestPaneTabResolvesShellPaneAndRejectsUnverifiedIdentity(t *testing.T) {
+	for name, reply := range map[string]string{
+		"shell":        `{"result":{"pane":{"pane_id":"w1:p2","tab_id":"w1:t2","agent":null}}}`,
+		"missing pane": `{"result":{}}`,
+		"wrong pane":   `{"result":{"pane":{"pane_id":"w1:p3","tab_id":"w1:t2"}}}`,
+		"missing tab":  `{"result":{"pane":{"pane_id":"w1:p2"}}}`,
+		"unavailable":  `{"error":{"code":"pane_not_found"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := fakeHerdr(func(_ context.Context, args []string) (string, error) {
+				if !reflect.DeepEqual(args, []string{"pane", "get", "w1:p2"}) {
+					t.Fatalf("args %v", args)
+				}
+				return reply, nil
+			})
+			tab, err := h.PaneTab("w1:p2")
+			if name == "shell" {
+				if err != nil || tab != "w1:t2" {
+					t.Fatalf("tab %q: %v", tab, err)
+				}
+			} else if err == nil || tab != "" {
+				t.Fatalf("accepted unverified pane: %q %v", tab, err)
+			}
+		})
+	}
+}

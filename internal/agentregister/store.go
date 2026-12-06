@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
@@ -46,10 +47,19 @@ const (
 // Providers are the agents a session can belong to.
 var Providers = []string{"claude", "codex"}
 
+// QuotaOverride records the reason and quota evidence for an explicitly overridden start.
+type QuotaOverride struct {
+	Reason string            `json:"reason"`
+	Code   string            `json:"code"`
+	Rates  map[string]string `json:"rates"`
+}
+
 // Record is the post of one session. Actor, <provider>:<session>, is the key;
 // Name is the identity everything stored uses. Project, Repo, Task and Model
 // are empty when they are not set.
 type Record struct {
+	QuotaOverride *QuotaOverride `json:"quota_override,omitempty"`
+
 	Actor        string `json:"actor"`
 	Name         string `json:"name"`
 	Role         string `json:"role"`
@@ -59,6 +69,7 @@ type Record struct {
 	Cwd          string `json:"cwd"`
 	Provider     string `json:"provider"`
 	Model        string `json:"model"`
+	Effort       string `json:"effort,omitempty"`
 	RegisteredAt string `json:"registered_at"`
 	StartedBy    string `json:"started_by"`
 }
@@ -104,6 +115,75 @@ type document struct {
 
 // Put replaces the post of r.Actor with r, registered now, and returns it.
 func (s Store) Put(r Record) (Record, error) {
+	return s.writeLocked(func() (Record, error) { return s.put(r) })
+}
+
+// RegisterStart records a launch, preserving session-reported choices on resume.
+func (s Store) RegisterStart(r Record, resume bool) (Record, error) {
+	return s.writeLocked(func() (Record, error) {
+		if resume {
+			if _, err := os.Lstat(s.path(r.Actor)); err == nil {
+				old, detail := s.read(fileName(r.Actor))
+				if detail != "" {
+					return Record{}, ioError("read existing post", errors.New(detail))
+				}
+				r.Model, r.Effort, r.QuotaOverride = old.Model, old.Effort, old.QuotaOverride
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return Record{}, ioError("read existing post", err)
+			}
+		}
+		return s.put(r)
+	})
+}
+
+// Hello changes only fields supplied by the session, preserving launch metadata.
+func (s Store) Hello(r Record, supplied map[string]bool) (Record, error) {
+	return s.writeLocked(func() (Record, error) {
+		if _, err := os.Lstat(s.path(r.Actor)); err == nil {
+			old, detail := s.read(fileName(r.Actor))
+			if detail != "" {
+				return s.put(r)
+			}
+			r.Task, r.StartedBy, r.QuotaOverride = old.Task, old.StartedBy, old.QuotaOverride
+			if !supplied["project"] {
+				r.Project = old.Project
+			}
+			if !supplied["repo"] {
+				r.Repo = old.Repo
+			}
+			if !supplied["model"] {
+				r.Model = old.Model
+			}
+			if !supplied["effort"] {
+				r.Effort = old.Effort
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return Record{}, ioError("read existing post", err)
+		}
+		return s.put(r)
+	})
+}
+
+func (s Store) writeLocked(write func() (Record, error)) (r Record, err error) {
+	if !filepath.IsAbs(s.dir) {
+		return r, invalidArguments("register directory must be absolute")
+	}
+	if err = os.MkdirAll(filepath.Dir(s.dir), 0755); err != nil {
+		return r, ioError("create register parent", err)
+	}
+	lock, err := filelock.Acquire(s.dir+".lock", filelock.Options{})
+	if err != nil {
+		return r, ioError("lock register", err)
+	}
+	defer func() {
+		if e := lock.Release(); e != nil {
+			err = errors.Join(err, ioError("unlock register", e))
+		}
+	}()
+	return write()
+}
+
+func (s Store) put(r Record) (Record, error) {
 	if !filepath.IsAbs(s.dir) {
 		return Record{}, invalidArguments("register directory must be absolute")
 	}
@@ -226,8 +306,8 @@ func check(r Record) string {
 		return "project must be a Project ID"
 	case r.Repo != "" && workspace.ValidateIdentifier("repository", r.Repo) != nil:
 		return "repo must be a repository ID"
-	case r.Task != "" && !plainText(r.Task), r.Model != "" && !plainText(r.Model):
-		return "task and model must be one line of at most 200 characters"
+	case r.Task != "" && !plainText(r.Task), r.Model != "" && !plainText(r.Model), r.Effort != "" && !plainText(r.Effort):
+		return "task, model and effort must be one line of at most 200 characters"
 	case !filepath.IsAbs(r.Cwd) || !plainText(r.Cwd):
 		return "cwd must be an absolute path"
 	case r.StartedBy != StartedByAgent && r.StartedBy != StartedByPly:
