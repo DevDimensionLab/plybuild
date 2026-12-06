@@ -69,10 +69,11 @@ func TestBacklogArchiveGroupsAndGroupCommands(t *testing.T) {
 	}
 	first, second := group.Items[0], group.Items[1]
 	copyPath := filepath.Join(archiveDir, "files", fileItem.ID, "my spec.md")
-	want := fmt.Sprintf("%s  Tekst\nCreated: 2026-11-01T10:00:00Z\nArchived: %s\nRepos: ply, gone\nTopics: Web app\n\nBrødtekst\n"+
-		"\nNote 1 2026-11-02T10:00:00Z by ply-admin:\nmed\n\nNote 2 2026-11-03T10:00:00Z:\nuten\n"+
-		"\n%s  Spec\nCreated: %s\nArchived: %s\nFile: my spec.md (7 bytes, present)\nPath: %s\n\n\n",
-		textID, first.ArchivedAt, fileItem.ID, second.CreatedAt, second.ArchivedAt, copyPath)
+	wantFirst := fmt.Sprintf("%s  Tekst\nCreated: 2026-11-01T10:00:00Z\nArchived: %s\nRepos: ply, gone\nTopics: Web app\n\nBrødtekst\n"+
+		"\nNote 1 2026-11-02T10:00:00Z by ply-admin:\nmed\n\nNote 2 2026-11-03T10:00:00Z:\nuten\n", textID, first.ArchivedAt)
+	wantSecond := fmt.Sprintf("%s  Spec\nCreated: %s\nArchived: %s\nFile: my spec.md (7 bytes, present)\nPath: %s\n\n\n",
+		fileItem.ID, second.CreatedAt, second.ArchivedAt, copyPath)
+	want := wantFirst + "\n" + wantSecond
 	if out := f.success(t, "", "group", "--project", "ply", "g"); out != want {
 		t.Fatalf("group text = %q\nwant         %q", out, want)
 	}
@@ -96,7 +97,28 @@ func TestBacklogArchiveGroupsAndGroupCommands(t *testing.T) {
 	if out := f.success(t, "", "list", "--project", "ply"); out != "No backlog items in project ply.\n" {
 		t.Fatalf("list = %q", out)
 	}
-	if _, err := f.run("", "show", "--project", "ply", textID); err == nil || err.Error() != backlog.ClassItemNotFound+": "+textID {
-		t.Fatalf("show archived = %v", err)
+	for i, item := range group.Items {
+		t.Run("show "+item.Title, func(t *testing.T) {
+			itemText := []string{wantFirst, wantSecond}[i]
+			wantText := strings.Replace(itemText, "Archived: "+item.ArchivedAt, "Archived: "+item.ArchivedAt+" (group: g)", 1)
+			if out := f.success(t, "", "show", "--project", "ply", item.ID); out != wantText {
+				t.Fatalf("show text = %q\nwant        %q", out, wantText)
+			}
+			got := f.success(t, "", "show", "--project", "ply", item.ID, "--format", "json")
+			wantJSON, err := json.MarshalIndent(struct {
+				backlog.ArchivedItem
+				Group string `json:"group"`
+			}{item, "g"}, "", "  ")
+			if err != nil || got != string(wantJSON)+"\n" {
+				t.Fatalf("show json = %s\nwant %s\nerror: %v", got, wantJSON, err)
+			}
+		})
+	}
+	const unknownID = "20261101-0a0b0c0f"
+	if _, err := f.run("", "show", "--project", "ply", unknownID); err == nil || err.Error() != backlog.ClassItemNotFound+": "+unknownID {
+		t.Fatalf("show unknown = %v", err)
+	}
+	if _, err := f.run("New note", "note", "--project", "ply", textID); err == nil || err.Error() != backlog.ClassItemNotFound+": "+textID {
+		t.Fatalf("note archived = %v", err)
 	}
 }

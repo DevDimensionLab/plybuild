@@ -188,7 +188,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	listCommand.Flags().StringVar(&priorityFilter, "priority", "", "only items with this exact priority (p1, p2 or p3)")
 	showCommand := addFlags(&cobra.Command{
 		Use:   "show <item-id>",
-		Short: "Show one backlog item",
+		Short: "Show one active or archived backlog item",
 		Args:  validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := open()
@@ -197,7 +197,18 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			}
 			item, err := store.Read(args[0])
 			if err != nil {
-				return err
+				if failure, ok := errors.AsType[*backlog.Error](err); !ok || failure.Class != backlog.ClassItemNotFound {
+					return err
+				}
+				archive := backlog.OpenArchive(paths.archive, paths.wrapper)
+				archived, group, err := archive.FindItem(args[0])
+				if err != nil {
+					return err
+				}
+				if format == "json" {
+					return writeBacklogJSON(cmd.OutOrStdout(), backlogArchivedItemView{archived, group})
+				}
+				return writeBacklogArchivedItemsText(cmd.OutOrStdout(), archive, []backlog.ArchivedItem{archived}, group)
 			}
 			attachments, err := store.Attachments(item.ID)
 			if err != nil {
@@ -493,10 +504,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 				return err
 			}
 			if format == "json" {
-				return writeBacklogJSON(cmd.OutOrStdout(), struct {
-					backlog.ArchivedItem
-					Group string `json:"group"`
-				}{item, group})
+				return writeBacklogJSON(cmd.OutOrStdout(), backlogArchivedItemView{item, group})
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Archived %s to %s.\n", item.ID, group)
 			return err
@@ -543,7 +551,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 				_, err := cmd.OutOrStdout().Write(stored)
 				return err
 			}
-			return writeBacklogGroupText(cmd.OutOrStdout(), archive, read)
+			return writeBacklogArchivedItemsText(cmd.OutOrStdout(), archive, read.Items, "")
 		},
 	})
 	backlogCommand.AddCommand(listCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, tagsCommand, agentCommand, priorityCommand, archiveCommand, groupsCommand, groupCommand)
@@ -741,14 +749,23 @@ func writeBacklogGroupsText(out io.Writer, project string, result backlog.GroupL
 	return err
 }
 
-// writeBacklogGroupText shows each archived item as show does, with Archived in place of Status.
-func writeBacklogGroupText(out io.Writer, archive backlog.Archive, group backlog.ArchiveGroup) error {
+type backlogArchivedItemView struct {
+	backlog.ArchivedItem
+	Group string `json:"group"`
+}
+
+func writeBacklogArchivedItemsText(out io.Writer, archive backlog.Archive, items []backlog.ArchivedItem, group string) error {
 	var b strings.Builder
-	for i, item := range group.Items {
+	for i, item := range items {
 		if i > 0 {
 			b.WriteString("\n")
 		}
-		fmt.Fprintf(&b, "%s  %s\nCreated: %s\nArchived: %s\n%s", item.ID, item.Title, item.CreatedAt, item.ArchivedAt, backlogTagsText("Repos: ", "Topics: ", "\n", item.Repos, item.Topics))
+		fmt.Fprintf(&b, "%s  %s\nCreated: %s\nArchived: %s", item.ID, item.Title, item.CreatedAt, item.ArchivedAt)
+		if group != "" {
+			fmt.Fprintf(&b, " (group: %s)", group)
+		}
+		b.WriteByte('\n')
+		b.WriteString(backlogTagsText("Repos: ", "Topics: ", "\n", item.Repos, item.Topics))
 		if item.File != nil {
 			path, state, err := archive.FileState(item)
 			if err != nil {

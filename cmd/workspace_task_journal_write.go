@@ -79,6 +79,8 @@ func newJournalWriteCommand(d taskwork.Dependencies, verb string) *cobra.Command
 		"Step kinds: " + strings.Join(taskjournal.StepKinds, ", ") + ". Outcomes: " + strings.Join(taskjournal.Outcomes, ", ") + "."
 	if verb == "start" {
 		long += "\nA waiting step names what it waits for with --reason, --dependency and --next-actor."
+	} else if verb == "finish" {
+		long += "\nTo finish a waiting step, repeat its --id and --kind waiting. Ply already recorded the waiting details at start."
 	}
 	c := &cobra.Command{
 		Use:   use,
@@ -109,6 +111,8 @@ func newJournalWriteCommand(d taskwork.Dependencies, verb string) *cobra.Command
 				if parent != "" {
 					in.Step.ParentStepID = &parent
 				}
+			}
+			if verb == "start" {
 				w, err := stepWaiting(kind, reason, dependency, nextActor)
 				if err != nil {
 					return err

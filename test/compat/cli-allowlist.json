@@ -7758,7 +7758,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The record gets Ply's current time and needs no source; --source adds an existing file that Ply keeps a copy of.\nA finish repeats the --id and --kind of its start. A step inside another, such as a correction inside an implementation, names the outer step with --parent.\nStep kinds: clarification, planning, implementation, verification, review, correction, coordination, waiting. Outcomes: pass, fail, complete, blocked, unknown, deferred, declined.",
+        "long": "The record gets Ply's current time and needs no source; --source adds an existing file that Ply keeps a copy of.\nA finish repeats the --id and --kind of its start. A step inside another, such as a correction inside an implementation, names the outer step with --parent.\nStep kinds: clarification, planning, implementation, verification, review, correction, coordination, waiting. Outcomes: pass, fail, complete, blocked, unknown, deferred, declined.\nTo finish a waiting step, repeat its --id and --kind waiting. Ply already recorded the waiting details at start.",
         "path": "ply workspace task journal step finish",
         "runnable": true,
         "short": "Record that a work step finished now",
@@ -16695,7 +16695,7 @@
         "long": "",
         "path": "ply backlog show",
         "runnable": true,
-        "short": "Show one backlog item",
+        "short": "Show one active or archived backlog item",
         "suggest_for": null,
         "traverse_children": false,
         "use": "show <item-id>"

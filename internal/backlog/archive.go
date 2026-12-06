@@ -112,6 +112,22 @@ func (a Archive) ListGroups() (GroupListResult, error) {
 	return result, nil
 }
 
+// FindItem looks for id in the readable archive groups.
+func (a Archive) FindItem(id string) (ArchivedItem, string, error) {
+	groups, _, err := a.readAll()
+	if err != nil {
+		return ArchivedItem{}, "", err
+	}
+	for _, group := range groups {
+		for _, item := range group.Items {
+			if item.ID == id {
+				return item, group.Group, nil
+			}
+		}
+	}
+	return ArchivedItem{}, "", notFound(id)
+}
+
 // ReadGroup returns the validated group file of group.
 func (a Archive) ReadGroup(group string) (ArchiveGroup, error) {
 	read, _, err := a.ReadGroupFile(group)

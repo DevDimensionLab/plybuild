@@ -240,17 +240,43 @@ func (s Service) Append(task, file, kind string) (AppendResult, error) {
 	return s.appendInput(task, b, kind)
 }
 
-// AppendEvent publishes one event built by a caller instead of read from a
-// file, under the same rules as Append.
+// AppendEvent publishes an event built by a caller. A waiting finish may
+// inherit its start's metadata so the stored record still meets the v1 rules.
 func (s Service) AppendEvent(task string, in EventInput) (AppendResult, error) {
 	if in.Actor.Role == plyRole {
 		return AppendResult{}, invalid("records with role ply are written by Ply")
+	}
+	if in.Type == "step_finished" && in.Step != nil && in.Step.Kind == "waiting" && in.Waiting == nil {
+		waiting, err := s.startedWaiting(task, in.Step.ID)
+		if err != nil {
+			return AppendResult{}, err
+		}
+		in.Waiting = waiting
 	}
 	b, e := Canonical(in)
 	if e != nil {
 		return AppendResult{}, e
 	}
 	return s.appendInput(task, b, "event")
+}
+
+func (s Service) startedWaiting(task, stepID string) (*Waiting, error) {
+	basis, err := taskwork.ReadTaskJournalBasis(s.Workspace, taskwork.TaskID(task))
+	if err != nil {
+		return nil, err
+	}
+	records, err := readStore(basis.Work, task, workspaceID(basis.Workspace.Root, basis.Workspace.MarkerSHA256))
+	if err != nil {
+		return nil, err
+	}
+	start, ok := indexHistory(records).starts[stepID]
+	if !ok {
+		return nil, conflict("step requires an existing start")
+	}
+	if start.Waiting == nil {
+		return nil, conflict("step kind or parent differs")
+	}
+	return start.Waiting, nil
 }
 
 // attemptOperations are recorded once per attempt; every other operation is
