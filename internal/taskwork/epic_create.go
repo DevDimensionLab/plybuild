@@ -95,6 +95,9 @@ func CreateEpic(d Dependencies, in EpicCreateInput) (EpicCreateResult, error) {
 	if e := requireWorkMutationDependencies(d); e != nil {
 		return out, e
 	}
+	if e := requireAbsoluteWorktreePath(d.Files, in.Path); e != nil {
+		return out, e
+	}
 	// Reuse the native Git adapter, with a bounded environment for every read and write.
 	if g, ok := d.WorkGit.(*systemWorkItemGit); ok {
 		copy := *g
@@ -109,11 +112,7 @@ func CreateEpic(d Dependencies, in EpicCreateInput) (EpicCreateResult, error) {
 		return out, e
 	}
 	out.Workspace = root
-	cwd, e := workspace.ProjectPhysicalWorkingDirectory(d.Files)
-	if e != nil {
-		return out, e
-	}
-	target, exists, e := canonicalTaskTarget(d.Files, cwd, in.Path)
+	target, exists, e := canonicalWorktreeTarget(d.Files, in.Path)
 	if e != nil {
 		return out, e
 	}

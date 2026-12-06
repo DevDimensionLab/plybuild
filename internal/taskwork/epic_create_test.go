@@ -18,6 +18,21 @@ func epicCreateFixture(t *testing.T) (workItemJourneyFixture, EpicCreateInput) {
 	return f, in
 }
 
+func TestEpicCreateRequiresAbsoluteWorktreePath(t *testing.T) {
+	t.Parallel()
+	f, input := epicCreateFixture(t)
+	assertRelativeWorktreePathRejected(t, f, filepath.Join("ply", "new-epic"), func(path string) error {
+		relative := input
+		relative.Path = path
+		_, err := CreateEpic(f.dependencies, relative)
+		return err
+	})
+	result, err := CreateEpic(f.dependencies, input)
+	if err != nil || result.Outcome != "created" {
+		t.Fatalf("absolute path: outcome = %q, error = %v", result.Outcome, err)
+	}
+}
+
 func TestEpicCreateHistoricalRetryAndTaskAnchor(t *testing.T) {
 	t.Parallel()
 	f, in := epicCreateFixture(t)

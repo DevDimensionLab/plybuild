@@ -660,6 +660,9 @@ func CreateTaskWorktree(dependencies Dependencies, input TaskWorktreeCreateInput
 	if err := requireWorkMutationDependencies(dependencies); err != nil {
 		return TaskWorktreeMutationResult{}, err
 	}
+	if err := requireAbsoluteWorktreePath(dependencies.Files, input.Path); err != nil {
+		return TaskWorktreeMutationResult{}, err
+	}
 	if err := dependencies.WorkGit.ValidateBranch(input.Branch); err != nil {
 		return TaskWorktreeMutationResult{}, err
 	}
@@ -667,11 +670,7 @@ func CreateTaskWorktree(dependencies Dependencies, input TaskWorktreeCreateInput
 	if err != nil {
 		return TaskWorktreeMutationResult{}, err
 	}
-	cwd, err := workspace.ProjectPhysicalWorkingDirectory(dependencies.Files)
-	if err != nil {
-		return TaskWorktreeMutationResult{}, mapProjectWorkError(err)
-	}
-	target, targetExists, err := canonicalTaskTarget(dependencies.Files, cwd, input.Path)
+	target, targetExists, err := canonicalWorktreeTarget(dependencies.Files, input.Path)
 	if err != nil {
 		return TaskWorktreeMutationResult{}, err
 	}
@@ -707,12 +706,19 @@ func mapMutationError(err error) error {
 	return workspace.WorkError(workspace.ErrorWorkIO, err.Error(), err)
 }
 
-func canonicalTaskTarget(files workspace.FileSystem, cwd, value string) (string, bool, error) {
-	abs := value
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(cwd, abs)
+func requireAbsoluteWorktreePath(files workspace.FileSystem, path string) error {
+	if filepath.IsAbs(path) {
+		return nil
 	}
-	abs = filepath.Clean(abs)
+	cwd, err := workspace.ProjectPhysicalWorkingDirectory(files)
+	if err != nil {
+		return workspace.WorkInvalidArguments("--path must be absolute (could not resolve the working directory)")
+	}
+	return workspace.WorkInvalidArguments(fmt.Sprintf("--path must be absolute. Try %q", filepath.Join(cwd, path)))
+}
+
+func canonicalWorktreeTarget(files workspace.FileSystem, path string) (string, bool, error) {
+	abs := filepath.Clean(path)
 	leaf := filepath.Base(abs)
 	if leaf == "" || leaf == "." || leaf == string(filepath.Separator) {
 		return "", false, workspace.WorkError(workspace.ErrorWorkPathConflict, "Task worktree path has no ordinary leaf", nil)

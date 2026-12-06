@@ -48,7 +48,7 @@ func newWorkspaceEpicCreateCommand(d taskwork.Dependencies) *cobra.Command {
 	c.Flags().StringVar(&in.ParentRef, "parent-ref", "", "explicit full local ordinary parent ref")
 	c.Flags().StringVar(&in.ExpectedParentOID, "expected-parent-oid", "", "exact expected parent commit")
 	c.Flags().StringVar(&in.Branch, "branch", "", "new short local branch name")
-	c.Flags().StringVar(&in.Path, "path", "", "new worktree leaf under an existing physical parent")
+	c.Flags().StringVar(&in.Path, "path", "", "absolute path for the new worktree (parent directory must exist)")
 	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	for _, n := range []string{"title", "project", "repo", "parent-ref", "expected-parent-oid", "branch", "path"} {
 		_ = c.MarkFlagRequired(n)

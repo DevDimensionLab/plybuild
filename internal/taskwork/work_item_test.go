@@ -1,6 +1,7 @@
 package taskwork
 
 import (
+	"errors"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"os"
 	"path/filepath"
@@ -8,6 +9,52 @@ import (
 	"testing"
 	"time"
 )
+
+func TestTaskWorktreeCreateRequiresAbsolutePath(t *testing.T) {
+	t.Parallel()
+	f := newWorkItemJourneyFixture(t)
+	input := TaskWorktreeCreateInput{TaskID: "task", Branch: "task", ExpectedParentOID: f.oid}
+	assertRelativeWorktreePathRejected(t, f, filepath.Join("ply", "task"), func(path string) error {
+		relative := input
+		relative.Path = path
+		_, err := CreateTaskWorktree(f.dependencies, relative)
+		return err
+	})
+	input.Path = filepath.Join(f.wrapper, "task")
+	result, err := CreateTaskWorktree(f.dependencies, input)
+	if err != nil || result.Outcome != "created" {
+		t.Fatalf("absolute path: outcome = %q, error = %v", result.Outcome, err)
+	}
+}
+
+func assertRelativeWorktreePathRejected(t *testing.T, f workItemJourneyFixture, relative string, create func(string) error) {
+	t.Helper()
+	root := filepath.Dir(f.wrapper)
+	target := filepath.Join(root, relative)
+	repo := filepath.Join(f.wrapper, "main")
+	beforeRegistry := testWorkRegistryBytes(t, root, "ply")
+	beforeRefs := runLocalGit(t, repo, "show-ref")
+	beforeWorktrees := runLocalGit(t, repo, "worktree", "list", "--porcelain")
+
+	err := create(relative)
+	if !hasWorkErrorClass(err, workspace.ErrorWorkInvalidArguments) ||
+		!strings.Contains(err.Error(), "--path must be absolute") ||
+		!strings.Contains(err.Error(), target) {
+		t.Errorf("relative path %q: expected invalid arguments with suggestion %q, got %v", relative, target, err)
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("relative worktree target should be absent, stat error = %v", err)
+	}
+	if runLocalGit(t, repo, "show-ref") != beforeRefs || runLocalGit(t, repo, "worktree", "list", "--porcelain") != beforeWorktrees {
+		t.Error("relative path changed Git refs or worktrees")
+	}
+	if testWorkRegistryBytes(t, root, "ply") != beforeRegistry {
+		t.Error("relative path changed the work-item registry")
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+}
 
 func TestParseWorkItemInputsEnforceTypedIdentifiersAndText(t *testing.T) {
 	t.Parallel()
