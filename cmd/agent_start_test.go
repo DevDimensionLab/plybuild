@@ -81,6 +81,21 @@ func TestAgentPrintPromptNeedsNeitherHerdrNorQuota(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "First run: ply agent hello --name planner --role planner --project a --repo a-app") || !strings.Contains(out, "ply-knowledge-capture") || !strings.Contains(out, "Repository-specific instructions.") {
 		t.Fatalf("prompt %s %v", out, err)
 	}
+	previous := -1
+	for _, line := range []string{
+		"blocked: explain the blocker and the next actor; do no blocked work.",
+		"Then run: ply agent learning list planner",
+		"Record learning when it happens (a correction, a failed assumption, unexpected tool behaviour, a finished plan step):",
+		"ply agent learning add planner --what ... --evidence ... --next ...",
+		"Use ply-knowledge-capture only to share across agents or report something that does not work.",
+		"Do not start launchers, nested sessions or loops.",
+	} {
+		position := strings.Index(out, line)
+		if position <= previous {
+			t.Errorf("missing or out-of-order instruction %q in %s", line, out)
+		}
+		previous = position
+	}
 	if h.reads != 0 {
 		t.Fatal("read Herdr")
 	}

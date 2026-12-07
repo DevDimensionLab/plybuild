@@ -1,0 +1,220 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentlearning"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
+)
+
+func runAgentLearning(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	readers := systemAgentQuotaReaders()
+	readers.now = func() time.Time { return registerNow }
+	c := newAgentCommand(readers)
+	c.SilenceErrors, c.SilenceUsage = true, true
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&bytes.Buffer{})
+	c.SetArgs(append([]string{"learning"}, args...))
+	err := c.Execute()
+	return out.String(), err
+}
+
+func TestAgentLearningCommandsPreserveLearningAfterDefinitionRemoval(t *testing.T) {
+	root, _, _ := planAgentFixture(t)
+	out, err := runAgentLearning(t, "add", "planner", "--what", "correction\nmore", "--evidence", "test", "--next", "act", "--format", "json")
+	if err != nil {
+		t.Fatalf("add: %s %v", out, err)
+	}
+	var record struct{ ID, Kind, What string }
+	if err := json.Unmarshal([]byte(out), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.Kind != "PlyAgentLearning@1" || record.What != "correction\nmore" {
+		t.Fatalf("record: %+v", record)
+	}
+	if _, err := os.Stat(filepath.Join(root, "agent-data", "a", "planner", "learning", record.ID+".json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"list", "planner", "--format", "json"}, {"list", "planner", "--project", "a"}} {
+		out, err = runAgentLearning(t, args...)
+		if err != nil || !strings.Contains(out, record.ID) {
+			t.Fatalf("list: %s %v", out, err)
+		}
+	}
+	if _, err := runAgentDefinition(t, "definition", "remove", "planner"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"list", "planner", "--format", "json"}, {"list", "planner", "--project", "a", "--format", "json"}} {
+		out, err = runAgentLearning(t, args...)
+		if err != nil || !strings.Contains(out, record.ID) || !strings.Contains(out, "PlyAgentLearningList@1") {
+			t.Fatalf("removed list: %s %v", out, err)
+		}
+	}
+	if _, err := runAgentLearning(t, "add", "planner", "--project", "a", "--what", "w", "--evidence", "e", "--next", "n"); err == nil {
+		t.Fatal("add without definition accepted")
+	}
+	file := filepath.Join(root, "redefined-agent.json")
+	if err := os.WriteFile(file, []byte(`{"name":"planner","role":"planner","repo":"a-app","work":"expert","enabled":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runAgentDefinition(t, "define", "--file", file); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runAgentLearning(t, "list", "planner", "--format", "json")
+	if err != nil || !strings.Contains(out, record.ID) {
+		t.Fatalf("redefined list: %s %v", out, err)
+	}
+	out, err = runAgentLearning(t, "list", "new-name", "--project", "a", "--format", "json")
+	if err != nil || !strings.Contains(out, `"items": []`) {
+		t.Fatalf("new name: %s %v", out, err)
+	}
+}
+
+func TestAgentLearningListResolvesStoredAgentInRegisteredProjects(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		projects       []string
+		keepDefinition bool
+		wantErr        string
+	}{
+		{name: "unique", projects: []string{"a"}},
+		{name: "ambiguous", projects: []string{"a", "b"}, wantErr: "agent name planner is ambiguous; select --project"},
+		{name: "missing", wantErr: "agent planner not found"},
+		{name: "unregistered", projects: []string{"unknown"}, wantErr: "agent planner not found"},
+		{name: "definition takes precedence", projects: []string{"a", "b"}, keepDefinition: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _, _ := planAgentFixture(t)
+			if !tc.keepDefinition {
+				if _, err := runAgentDefinition(t, "definition", "remove", "planner"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, project := range tc.projects {
+				if err := os.MkdirAll(filepath.Join(root, "agent-data", project, "planner"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := runAgentLearning(t, "list", "planner", "--format", "json")
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("got %v, want %s", err, tc.wantErr)
+				}
+			} else if err != nil || !strings.Contains(out, `"items": []`) {
+				t.Fatalf("list: %s %v", out, err)
+			}
+			if !tc.keepDefinition {
+				if _, err := runAgentLearning(t, "add", "planner", "--what", "w", "--evidence", "e", "--next", "n"); err == nil {
+					t.Fatal("write resolved removed definition")
+				}
+			}
+		})
+	}
+}
+
+func TestAgentLearningRejectsProjectPathTraversalWithoutWriting(t *testing.T) {
+	for _, id := range []string{"", ".", "..", "../../escaped", "nested/project", `nested\project`} {
+		t.Run(id, func(t *testing.T) {
+			outer, _, _ := planAgentFixture(t)
+			defs, _, err := workspacedef.Read(outer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defs.Projects[0].ID = id
+			root := filepath.Join(outer, "nested")
+			if err := os.Mkdir(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(root)
+			if _, err := workspace.Init(workspace.SystemDependencies()); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(defs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, workspacedef.File), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = runAgentLearning(t, "add", "planner", "--what", "w", "--evidence", "e", "--next", "n")
+			if err == nil {
+				t.Error("accepted invalid registered project ID")
+			}
+			for _, path := range []string{filepath.Join(root, "agent-data"), filepath.Join(root, "planner"), filepath.Join(outer, "escaped")} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("invalid project wrote %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentLearningCommandRejectsInvalidInputWithoutWriting(t *testing.T) {
+	root, _, _ := planAgentFixture(t)
+	for _, args := range [][]string{
+		{"add", "planner", "--what", "w", "--evidence", "e"},
+		{"add", "planner", "--what", " ", "--evidence", "e", "--next", "n"},
+		{"add", "planner", "--what", strings.Repeat("x", 32768), "--evidence", "e", "--next", "n"},
+		{"add", "planner", "--what", "w", "--evidence", "e", "--next", "n", "--format", "bad"},
+		{"list", "../planner", "--project", "a"},
+		{"list", "planner", "--limit", "0"},
+		{"list", "planner", "--limit", "-1"},
+	} {
+		if _, err := runAgentLearning(t, args...); err == nil {
+			t.Fatalf("accepted %s", args[0])
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "agent-data")); !os.IsNotExist(err) {
+		t.Fatalf("invalid commands wrote data: %v", err)
+	}
+}
+
+func TestAgentLearningListDefaultAndExplicitLimit(t *testing.T) {
+	root, _, _ := planAgentFixture(t)
+	now := registerNow
+	store := agentlearning.Open(filepath.Join(root, "agent-data", "a", "planner", "learning"), func() time.Time { return now })
+	var newest agentlearning.Record
+	for i := 0; i < 21; i++ {
+		now = now.Add(time.Second)
+		var err error
+		newest, err = store.Add("what", "evidence", "next")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		args  []string
+		count int
+	}{
+		{[]string{"list", "planner", "--format", "json"}, 20},
+		{[]string{"list", "planner", "--format", "json", "--limit", "2"}, 2},
+	} {
+		out, err := runAgentLearning(t, tc.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result agentlearning.ListResult
+		if err := json.Unmarshal([]byte(out), &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Items) != tc.count || result.Items[0].ID != newest.ID {
+			t.Fatalf("limit: %+v", result)
+		}
+	}
+}
+
+func TestAgentLearningHelpNamesStorageDirectory(t *testing.T) {
+	out, err := runAgentLearning(t, "--help")
+	if err != nil || !strings.Contains(out, "<workspace>/agent-data/<project>/<name>/learning/<id>.json") {
+		t.Fatalf("storage help: %s %v", out, err)
+	}
+}

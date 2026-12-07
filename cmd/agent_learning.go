@@ -1,0 +1,150 @@
+package cmd
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentlearning"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
+	"github.com/spf13/cobra"
+)
+
+func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time) *cobra.Command {
+	var project, format, what, evidence, next string
+	var limit int
+	command := &cobra.Command{Use: "learning", Short: "Record and read an agent's learning",
+		Long: "Record and read an agent's learning in <workspace>/agent-data/<project>/<name>/learning/<id>.json."}
+	command.PersistentFlags().StringVar(&project, "project", "", "Project ID (default: the named agent's Project)")
+	command.PersistentFlags().StringVar(&format, "format", "text", "output format (text or json)")
+	validate := func(c *cobra.Command, args []string) error {
+		if err := cobra.ExactArgs(1)(c, args); err != nil {
+			return err
+		}
+		if !agentregister.NamePattern.MatchString(args[0]) {
+			return fmt.Errorf("agent name must match %s", agentregister.NamePattern)
+		}
+		if format != "text" && format != "json" {
+			return fmt.Errorf("--format must be text or json")
+		}
+		return nil
+	}
+	store := func(name string, writing bool) (agentlearning.Store, error) {
+		root, defs, err := agentDefinitions(d)
+		if err != nil {
+			return agentlearning.Store{}, err
+		}
+		p, err := selectAgentLearningProject(root, defs, project, name, writing)
+		if err != nil {
+			return agentlearning.Store{}, err
+		}
+		if err := validateAgentLearningProjectID(p.ID); err != nil {
+			return agentlearning.Store{}, err
+		}
+		if writing {
+			if _, err := findAgentDefinition(p, name); err != nil {
+				return agentlearning.Store{}, err
+			}
+		}
+		return agentlearning.Open(filepath.Join(root, "agent-data", p.ID, name, "learning"), now), nil
+	}
+	add := &cobra.Command{Use: "add <name>", Short: "Record learning for a defined agent", Args: validate, RunE: func(c *cobra.Command, args []string) error {
+		s, err := store(args[0], true)
+		if err != nil {
+			return err
+		}
+		record, err := s.Add(what, evidence, next)
+		if err != nil {
+			return err
+		}
+		if format == "json" {
+			return writeAssignmentJSON(c.OutOrStdout(), record)
+		}
+		return writeAgentLearningText(c.OutOrStdout(), record)
+	}}
+	add.Flags().StringVar(&what, "what", "", "what happened")
+	add.Flags().StringVar(&evidence, "evidence", "", "evidence for the observation")
+	add.Flags().StringVar(&next, "next", "", "what to do now")
+	list := &cobra.Command{Use: "list <name>", Short: "Read learning, including after the definition is removed", Args: validate, RunE: func(c *cobra.Command, args []string) error {
+		s, err := store(args[0], false)
+		if err != nil {
+			return err
+		}
+		result, err := s.List(limit)
+		if err != nil {
+			return err
+		}
+		if format == "json" {
+			return writeAssignmentJSON(c.OutOrStdout(), result)
+		}
+		for _, record := range result.Items {
+			if err := writeAgentLearningText(c.OutOrStdout(), record); err != nil {
+				return err
+			}
+		}
+		for _, invalid := range result.Invalid {
+			if _, err := fmt.Fprintf(c.OutOrStdout(), "Invalid %s: %s\n", invalid.File, invalid.Error); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	list.Flags().IntVar(&limit, "limit", 20, "maximum number of records, newest first")
+	command.AddCommand(add, list)
+	return command
+}
+
+func selectAgentLearningProject(root string, defs *workspacedef.Definitions, project, name string, writing bool) (*workspacedef.Project, error) {
+	if writing || project != "" {
+		return selectNamedAgentProject(defs, project, name)
+	}
+	// Definitions retain precedence, including their existing ambiguity error.
+	for _, p := range defs.Projects {
+		for _, a := range p.Agents {
+			if a.Name == name {
+				return selectNamedAgentProject(defs, project, name)
+			}
+		}
+	}
+	var found *workspacedef.Project
+	for i := range defs.Projects {
+		p := &defs.Projects[i]
+		if err := validateAgentLearningProjectID(p.ID); err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(filepath.Join(root, "agent-data", p.ID, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.IsDir() {
+			if found != nil {
+				return nil, fmt.Errorf("agent name %s is ambiguous; select --project", name)
+			}
+			found = p
+		}
+	}
+	if found == nil {
+		return nil, fmt.Errorf("agent %s not found", name)
+	}
+	return found, nil
+}
+
+func validateAgentLearningProjectID(id string) error {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+		return fmt.Errorf("project ID must be a single path segment: %q", id)
+	}
+	return nil
+}
+
+func writeAgentLearningText(w io.Writer, record agentlearning.Record) error {
+	_, err := fmt.Fprintf(w, "%s %s\nWhat: %s\nEvidence: %s\nNext: %s\n", record.ID, record.RecordedAt, record.What, record.Evidence, record.Next)
+	return err
+}

@@ -160,7 +160,9 @@ func (p agentStartPlan) prompt() string {
 		}
 		fmt.Fprintf(&b, "State: %s (from %s).\n", p.State, a.Handoff.File)
 	}
-	b.WriteString("ready: continue the selected task. idle: ask for an assignment and wait.\nblocked: explain the blocker and the next actor; do no blocked work.\nRecord learning with ply-knowledge-capture when it happens: a correction, a failed assumption, unexpected tool behaviour, a finished plan step.\nDo not start launchers, nested sessions or loops.\n")
+	b.WriteString("ready: continue the selected task. idle: ask for an assignment and wait.\nblocked: explain the blocker and the next actor; do no blocked work.\n")
+	fmt.Fprintf(&b, "Then run: ply agent learning list %s\nRecord learning when it happens (a correction, a failed assumption, unexpected tool behaviour, a finished plan step):\nply agent learning add %s --what ... --evidence ... --next ...\nUse ply-knowledge-capture only to share across agents or report something that does not work.\n", agentPromptArg(a.Name), agentPromptArg(a.Name))
+	b.WriteString("Do not start launchers, nested sessions or loops.\n")
 	b.WriteString(a.Prompt)
 	b.WriteByte('\n')
 	return b.String()
