@@ -23,7 +23,7 @@ const day = 24 * time.Hour
 
 func guard(t *testing.T, provider Source, codex, claude Reading, reports ...Report) Guard {
 	t.Helper()
-	return CheckStart(Assess(map[Source]Reading{SourceCodex: codex, SourceClaude: claude}, reports, nil, DefaultPolicy(), guardNow), provider, "the-model")
+	return CheckStart(Assess(map[Source]Reading{SourceCodex: codex, SourceClaude: claude}, reports, nil, nil, DefaultPolicy(), guardNow), provider, "the-model")
 }
 
 func TestGuardRefusesAModelReportedUsedUp(t *testing.T) {
@@ -89,8 +89,8 @@ func TestGuardReportsRateRemainingResetAndObservationOfEachProvider(t *testing.T
 		t.Fatalf("providers %+v", g.Providers)
 	}
 	want := []GuardProvider{
-		{Source: SourceCodex, RatePerDay: 30, RemainingPercent: 30, ResetsAt: "2026-12-07T14:00:00Z", ObservedAt: "2026-12-06T14:00:00Z"},
-		{Source: SourceClaude, RatePerDay: 5, RemainingPercent: 40, ResetsAt: "2026-12-14T14:00:00Z", ObservedAt: "2026-12-06T13:10:00Z"},
+		{Source: SourceCodex, RatePerDay: 30, CapacityPerDay: 30, CapacityRemainingPercent: 30, CapacityResetsAt: "2026-12-07T14:00:00Z", RemainingPercent: 30, ResetsAt: "2026-12-07T14:00:00Z", ObservedAt: "2026-12-06T14:00:00Z"},
+		{Source: SourceClaude, RatePerDay: 5, CapacityPerDay: 5, CapacityRemainingPercent: 40, CapacityResetsAt: "2026-12-14T14:00:00Z", RemainingPercent: 40, ResetsAt: "2026-12-14T14:00:00Z", ObservedAt: "2026-12-06T13:10:00Z"},
 	}
 	for i := range want {
 		if g.Providers[i] != want[i] {
@@ -186,13 +186,13 @@ func TestAssessFloorUsesEverySharedWindowAndCustomPolicyThreshold(t *testing.T) 
 	for _, remaining := range []float64{0, 4, 5} {
 		// The low-percent window has a higher rate than the weekly window.
 		readings := map[Source]Reading{SourceCodex: shared(SourceCodex, window(remaining, time.Hour), window(90, 7*day))}
-		a := Assess(readings, nil, preference(SourceCodex), policy, guardNow)
+		a := Assess(readings, nil, preference(SourceCodex), nil, policy, guardNow)
 		g := CheckStart(a, SourceCodex, "gpt-6-astra")
 		if (g.Code == CodeFloor) != (remaining <= 4) {
 			t.Fatalf("remaining %g: %+v", remaining, g)
 		}
 		report := Report{Provider: SourceCodex, Model: "gpt-6-astra", RemainingPercent: &remaining, ResetsAt: guardNow.Add(day)}
-		g = CheckStart(Assess(nil, []Report{report}, nil, policy, guardNow), SourceCodex, report.Model)
+		g = CheckStart(Assess(nil, []Report{report}, nil, nil, policy, guardNow), SourceCodex, report.Model)
 		if (g.Code == CodeModelExhausted) != (remaining <= 4) {
 			t.Fatalf("reported %g: %+v", remaining, g)
 		}
@@ -224,7 +224,7 @@ func TestAssessSkewRequiresAnAvailableAlternativeProvider(t *testing.T) {
 				case "provider omitted":
 					delete(policy.Providers, other)
 				}
-				a := Assess(readings, reports, nil, policy, guardNow)
+				a := Assess(readings, reports, nil, nil, policy, guardNow)
 				model := policy.Providers[chosen]["develop"][0].Model
 				if g := CheckStart(a, chosen, model); g.Status == GuardRefused {
 					t.Fatalf("no available alternative, but guard refused: %+v", g)
@@ -243,7 +243,7 @@ func TestAssessSkewStillCountsOneAvailableAlternativeModel(t *testing.T) {
 	readings := map[Source]Reading{SourceCodex: shared(SourceCodex, window(5, day)), SourceClaude: shared(SourceClaude, window(90, day))}
 	for _, expires := range []time.Time{guardNow, guardNow.Add(day)} {
 		reports := []Report{{Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: expires}}
-		a := Assess(readings, reports, nil, policy, guardNow)
+		a := Assess(readings, reports, nil, nil, policy, guardNow)
 		if g := CheckStart(a, SourceCodex, "gpt-6-astra"); g.Code != CodeSkewed {
 			t.Fatalf("available alternative ignored: %+v", g)
 		}

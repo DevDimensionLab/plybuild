@@ -125,7 +125,7 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 	history.Flags().StringVar(&since, "since", "", "first time, RFC 3339 (default: 8 days ago)")
 	history.Flags().StringVar(&until, "until", "", "last time, RFC 3339 (default: now)")
 	history.Flags().StringVar(&format, "format", "text", "output format (text or json)")
-	command.AddCommand(history, newQuotaReportCommand(env), newQuotaPreferCommand(env))
+	command.AddCommand(history, newQuotaReportCommand(env), newQuotaPreferCommand(env), newQuotaReserveCommand(env))
 	return command
 }
 
@@ -143,9 +143,8 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 			"ply workflow goal-start refuses a reported model at or below the policy floor; higher reports are displayed only. The model is compared as the exact\n" +
 			"text of the Goal's executor model. reporter is PLY_ACTOR when it is set.\n\n" +
 			"A report holds until --resets-at (RFC 3339, in the future) and is then no longer shown or counted. Without --resets-at Ply\n" +
-			"reads the provider's quota and uses the earliest future reset among its shared windows; the answer shows the chosen time.\n" +
-			"That can be the 5-hour reset although the model limit follows the weekly one: report again when the model is still used\n" +
-			"up. When no reset is known the command fails with resets_at_unknown. --clear removes a report that was wrong.",
+			"reads the provider's quota and uses its future shared weekly reset; the answer shows the chosen time.\n" +
+			"When no weekly reset is known the command fails with resets_at_unknown. --clear removes a report that was wrong.",
 		Example: "  ply quota report --provider claude --model claude-fable-5-2 --exhausted\n" +
 			"  ply quota report --provider codex --model gpt-6-astra --exhausted --resets-at 2026-12-07T09:00:00Z --format json\n" +
 			"  ply quota report --provider claude --model claude-fable-5-2 --clear",
@@ -205,7 +204,7 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 	report.Flags().StringVar(&model, "model", "", "model ID, exactly as in the Goal's executor model")
 	report.Flags().Float64Var(&remaining, "remaining", 0, "report the remaining model quota, from 0 to 100 percent")
 	report.Flags().BoolVar(&exhausted, "exhausted", false, "report the model as used up")
-	report.Flags().StringVar(&resetsAt, "resets-at", "", "when the model is available again, RFC 3339 (default: the provider's earliest shared reset)")
+	report.Flags().StringVar(&resetsAt, "resets-at", "", "when the model is available again, RFC 3339 (default: the provider's shared weekly reset)")
 	report.Flags().BoolVar(&clear, "clear", false, "remove the report for the model")
 	report.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	return report
@@ -233,7 +232,7 @@ type quotaReportDoc struct {
 }
 
 // quotaReportReset is the time a report holds until: --resets-at, or the
-// earliest future shared reset the provider reports now.
+// future shared weekly reset the provider reports now.
 func quotaReportReset(ctx context.Context, env quotaEnv, source quota.Source, resetsAt string, now time.Time) (time.Time, error) {
 	if resetsAt != "" {
 		resets, err := time.Parse(time.RFC3339, resetsAt)
@@ -257,7 +256,7 @@ func quotaReportReset(ctx context.Context, env quotaEnv, source quota.Source, re
 	}
 	resets, ok := quota.DefaultResetsAt(snapshot, now)
 	if !ok {
-		return resets, fmt.Errorf("resets_at_unknown: %s reports no future reset of a shared window; pass --resets-at <RFC 3339 time>", source)
+		return resets, fmt.Errorf("resets_at_unknown: %s reports no future reset of a shared weekly window; pass --resets-at <RFC 3339 time>", source)
 	}
 	return resets, nil
 }

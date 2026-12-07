@@ -37,7 +37,7 @@ func readAgentAssessment(ctx context.Context, stderr io.Writer, readers agentQuo
 	now := readers.now()
 	return quota.Assess(map[quota.Source]quota.Reading{
 		quota.SourceCodex: {Snapshot: codex, Err: codexErr}, quota.SourceClaude: {Snapshot: claude, Err: claudeErr},
-	}, readQuotaReports(stderr, now), readQuotaPreference(stderr, now), policy, now)
+	}, readQuotaReports(stderr, now), readQuotaPreference(stderr, now), readQuotaReserves(stderr, now), policy, now)
 }
 
 func newAgentChooseCommand(readers agentQuotaReaders) *cobra.Command {

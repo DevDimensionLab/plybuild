@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -118,5 +119,45 @@ func TestAgentChooseRejectsUnknownAuthorProviderBeforeReadingQuota(t *testing.T)
 				t.Fatal("invalid author read quota")
 			}
 		})
+	}
+}
+
+func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
+	quotaReportState(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	reserve, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(2 * 24 * time.Hour)}, agentNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakes := goalQuota(5, 90)
+	out, _, err := runAgent(t, fakes, "agent", "choose", "--work", "expert", "--format", "json")
+	var choice quota.AgentChoice
+	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Provider != quota.SourceCodex {
+		t.Fatalf("choice %s %v", out, err)
+	}
+	p := choice.Providers[0]
+	if p.RatePerDay != 5 || p.CapacityPerDay != 105 || p.CountedReserve == nil || p.CountedReserve.ID != reserve.ID || p.RefillPercent != 100 {
+		t.Fatalf("assessment %+v", p)
+	}
+	var stderr strings.Builder
+	g := checkGoalQuota(context.Background(), &stderr, fakes.readers(), string(choice.Provider), choice.Model)
+	if g.Status != quota.GuardOK || g.Providers[0].CapacityPerDay != 105 {
+		t.Fatalf("guard %+v %s", g, stderr.String())
+	}
+	view := goalQuotaView(g)
+	if view.Providers[0].CapacityPerDay == nil || *view.Providers[0].CapacityPerDay != 105 || *view.Providers[0].RatePerDay != 5 {
+		t.Fatalf("view %+v", view)
+	}
+	out, _, err = runAgent(t, fakes, "agent", "choose", "--work", "expert")
+	if err != nil || !strings.Contains(out, "105.0 %/day capacity") || !strings.Contains(out, reserve.ID) {
+		t.Fatalf("text %s %v", out, err)
+	}
+	if _, err := quota.UseReserve(quota.SourceCodex, quota.ReserveFull, "", reserve.ID, agentNow); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = runAgent(t, fakes, "agent", "choose", "--work", "expert", "--format", "json")
+	var after quota.AgentChoice
+	if err != nil || json.Unmarshal([]byte(out), &after) != nil || after.Provider != quota.SourceClaude || after.Providers[0].CapacityPerDay != 5 {
+		t.Fatalf("consumed %s %v", out, err)
 	}
 }

@@ -22,7 +22,7 @@ func TestPolicyReplacesDefaultsAndPreservesProviderOrder(t *testing.T) {
 	if err != nil || source != "file" || len(p.Providers) != 2 || p.ProviderOrder[0] != "future" {
 		t.Fatalf("file: %+v %s %v", p, source, err)
 	}
-	c, err := Choose(Assess(nil, nil, nil, p, guardNow), "new-work", "", "")
+	c, err := Choose(Assess(nil, nil, nil, nil, p, guardNow), "new-work", "", "")
 	if err != nil || c.Provider != "future" {
 		t.Fatalf("unknown provider/work: %+v %v", c, err)
 	}

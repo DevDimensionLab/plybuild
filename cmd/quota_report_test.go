@@ -101,7 +101,7 @@ func TestQuotaReportStoresTheGivenResetWithoutReadingQuota(t *testing.T) {
 	}
 }
 
-func TestQuotaReportWithoutResetUsesTheEarliestSharedResetOfThatProvider(t *testing.T) {
+func TestQuotaReportWithoutResetUsesTheSharedWeeklyResetOfThatProvider(t *testing.T) {
 	quotaReportState(t)
 	t.Setenv("PLY_ACTOR", "")
 	claude := &quota.Snapshot{Source: quota.SourceClaude, ObservedAt: reportNow, Windows: []quota.Window{
@@ -111,7 +111,7 @@ func TestQuotaReportWithoutResetUsesTheEarliestSharedResetOfThatProvider(t *test
 	}}
 	fakes := &agentFakes{claude: func() (*quota.Snapshot, error) { return claude, nil }}
 	doc := reportJSON(t, fakes, "--provider", "claude", "--model", "claude-fable-5-2", "--exhausted")
-	if doc.ResetsAt != "2026-12-06T17:02:00Z" || doc.Reporter != "" {
+	if doc.ResetsAt != "2026-12-08T14:02:00Z" || doc.Reporter != "" {
 		t.Fatalf("report %+v", doc)
 	}
 	if fakes.claudeCalls != 1 || fakes.codexCalls != 0 {
@@ -309,7 +309,7 @@ func TestQuotaReportExhaustedMatchesGuardThreshold(t *testing.T) {
 					t.Fatal(err)
 				}
 				doc := reportJSON(t, &agentFakes{}, "--provider", "claude", "--model", "claude-fable-5-2", "--remaining", fmt.Sprint(remaining), "--resets-at", "2026-12-07T14:02:00Z")
-				g := quota.CheckStart(quota.Assess(nil, storedReports(t, reportNow), nil, policy, reportNow), quota.SourceClaude, "claude-fable-5-2")
+				g := quota.CheckStart(quota.Assess(nil, storedReports(t, reportNow), nil, nil, policy, reportNow), quota.SourceClaude, "claude-fable-5-2")
 				if doc.Exhausted != (remaining <= threshold) || doc.Exhausted != (g.Code == quota.CodeModelExhausted) {
 					t.Fatalf("remaining %g: response exhausted=%v, guard=%+v", remaining, doc.Exhausted, g)
 				}

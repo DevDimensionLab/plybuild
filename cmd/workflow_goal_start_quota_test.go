@@ -160,7 +160,7 @@ func TestGoalStartRefusesAModelReportedUsedUpAlsoWhenQuotaCannotBeRead(t *testin
 	}
 }
 
-func TestGoalStartRefusesASkewedProviderAndNamesBothRates(t *testing.T) {
+func TestGoalStartRefusesASkewedProviderAndNamesBothCapacities(t *testing.T) {
 	d, _, _, _, _ := goalStartFixture(t)
 	log := fakeHerdrOnPath(t)
 	quotaReportState(t)
@@ -171,8 +171,8 @@ func TestGoalStartRefusesASkewedProviderAndNamesBothRates(t *testing.T) {
 		t.Fatalf("skewed provider started: %q %v", out, err)
 	}
 	for _, want := range []string{
-		"codex 9.0 %/day (9.0% remaining, resets 2026-11-08T18:00:00Z, observed 2026-11-07T17:59:55Z)",
-		"claude 30.0 %/day (30.0% remaining, resets 2026-11-08T18:00:00Z, observed 2026-11-07T17:10:00Z)",
+		"codex 9.0 %/day capacity (9.0% remaining, resets 2026-11-08T18:00:00Z, observed 2026-11-07T17:59:55Z)",
+		"claude 30.0 %/day capacity (30.0% remaining, resets 2026-11-08T18:00:00Z, observed 2026-11-07T17:10:00Z)",
 		"other provider", "another model", "new Goal revision", "--quota-override",
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -395,5 +395,36 @@ func TestGoalStartUsesDefaultPolicyWithWarningWhenFileIsBroken(t *testing.T) {
 				t.Fatalf("policy changed: %s %v", data, err)
 			}
 		})
+	}
+}
+
+func TestGoalQuotaTextKeepsCapacityAndRawWindowsSeparate(t *testing.T) {
+	weeklyReset, shortReset := agentNow.Add(24*time.Hour), agentNow.Add(5*time.Hour)
+	reading := quota.Reading{Snapshot: &quota.Snapshot{Source: quota.SourceCodex, ObservedAt: agentNow, Windows: []quota.Window{
+		{ID: quota.Weekly, UsedPercent: 90, ResetsAt: &weeklyReset},
+		{ID: quota.FiveHour, UsedPercent: 95, ResetsAt: &shortReset},
+	}}}
+	reserves := []quota.Reserve{{ID: "weekly-refill", Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: weeklyReset}}
+	a := quota.Assess(map[quota.Source]quota.Reading{quota.SourceCodex: reading}, nil, nil, reserves, quota.DefaultPolicy(), agentNow)
+	p := a.Providers[0].GuardProvider
+	if p.CapacityPerDay != 24 || p.RatePerDay != 10 {
+		t.Fatalf("fixture %+v", p)
+	}
+	lines := strings.Split(goalQuotaProviderText(p), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("capacity, raw rate and weekly refill need separate lines: %v", lines)
+	}
+	if !strings.Contains(lines[0], "24.0 %/day capacity (5.0% remaining, resets 2026-11-07T23:00:00Z") {
+		t.Errorf("capacity window: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], "raw 10.0 %/day (10.0% remaining, resets 2026-11-08T18:00:00Z") {
+		t.Errorf("raw window: %s", lines[1])
+	}
+	if !strings.Contains(lines[2], "weekly refill +100%") || !strings.Contains(lines[2], "weekly-refill") {
+		t.Errorf("refill: %s", lines[2])
+	}
+	data, err := json.Marshal(goalQuotaView(quota.CheckStart(a, quota.SourceCodex, "gpt-6-astra")))
+	if err != nil || !strings.Contains(string(data), `"capacity_remaining_percent":5`) || !strings.Contains(string(data), `"capacity_resets_at":"2026-11-07T23:00:00Z"`) || !strings.Contains(string(data), `"remaining_percent":10`) {
+		t.Fatalf("window metadata %s %v", data, err)
 	}
 }

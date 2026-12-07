@@ -47,16 +47,16 @@ func Choose(a Assessment, work string, author Source, authorModel string) (Agent
 		}
 	}
 	if !preferred {
-		bestRate := -1.0
+		bestCapacity := -1.0
 		for _, candidate := range candidates {
 			for _, p := range a.Providers {
-				if p.Source == candidate.Provider && p.Unknown == "" && p.RatePerDay > bestRate {
-					selected, bestRate = candidate, p.RatePerDay
+				if p.Source == candidate.Provider && p.Unknown == "" && p.CapacityPerDay > bestCapacity {
+					selected, bestCapacity = candidate, p.CapacityPerDay
 				}
 			}
 		}
-		if bestRate >= 0 {
-			reason = "highest eligible quota rate"
+		if bestCapacity >= 0 {
+			reason = "highest eligible quota capacity"
 			if a.Preference != nil {
 				reason = fmt.Sprintf("preferred %s has no eligible model; %s", a.Preference.Provider, reason)
 			}

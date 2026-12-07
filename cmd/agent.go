@@ -46,9 +46,11 @@ func systemAgentQuotaReaders() agentQuotaReaders {
 }
 
 type agentReport struct {
-	Preference    *quota.Preference `json:"preference"`
-	SchemaVersion int               `json:"schema_version"`
-	Providers     []agentProvider   `json:"providers"`
+	countedReserves map[string]bool
+	Reserves        []quota.Reserve   `json:"reserves"`
+	Preference      *quota.Preference `json:"preference"`
+	SchemaVersion   int               `json:"schema_version"`
+	Providers       []agentProvider   `json:"providers"`
 }
 
 type agentProvider struct {
@@ -175,11 +177,20 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 			recordAgentHistory(readers.record, codex, codexErr)
 			recordAgentHistory(readers.record, claude, claudeErr)
 			policy := readAgentPolicyOrDefault(cmd.ErrOrStderr())
-			report := agentReport{Preference: readQuotaPreference(cmd.ErrOrStderr(), now), SchemaVersion: 1, Providers: []agentProvider{
+			report := agentReport{Reserves: readQuotaReserves(cmd.ErrOrStderr(), now), Preference: readQuotaPreference(cmd.ErrOrStderr(), now), SchemaVersion: 1, Providers: []agentProvider{
 				agentProviderResult(quota.SourceCodex, codex, codexErr, now),
 				agentProviderResult(quota.SourceClaude, claude, claudeErr, now),
 			}}
 			reports := readQuotaReports(cmd.ErrOrStderr(), now)
+			assessment := quota.Assess(map[quota.Source]quota.Reading{
+				quota.SourceCodex: {Snapshot: codex, Err: codexErr}, quota.SourceClaude: {Snapshot: claude, Err: claudeErr},
+			}, reports, report.Preference, report.Reserves, policy, now)
+			report.countedReserves = map[string]bool{}
+			for _, p := range assessment.Providers {
+				if p.CountedReserve != nil {
+					report.countedReserves[p.CountedReserve.ID] = true
+				}
+			}
 			for i := range report.Providers {
 				report.Providers[i].Reports = agentModelReports(quota.Source(report.Providers[i].Source), reports, policy.MinRemainingPercent)
 			}
@@ -284,13 +295,30 @@ func writeAgentText(w io.Writer, report agentReport, now time.Time) error {
 	if p := report.Preference; p != nil {
 		fmt.Fprintf(&out, "Preference: %s until %s — %s\n", p.Provider, agentTime(p.Until), p.Reason)
 	}
+	if len(report.Reserves) > 0 {
+		out.WriteString("Reserves:\n")
+		for _, r := range report.Reserves {
+			status := "saved"
+			if report.countedReserves[r.ID] {
+				status = "counted"
+			}
+			fmt.Fprintf(&out, "%s %s %s\n", r.ID, status, quotaReserveDetails(r))
+		}
+	}
 	for _, provider := range report.Providers {
 		for _, r := range provider.Reports {
 			value := "exhausted"
 			if r.RemainingPercent != nil {
 				value = fmt.Sprintf("%g%% remaining", *r.RemainingPercent)
 			}
-			fmt.Fprintf(&out, "%s %s  %s (%s %s), resets %s\n", provider.Source, r.Model, value, r.Source, r.ReportedAt, r.ResetsAt)
+			fmt.Fprintf(&out, "%s %s  %s (%s %s), resets %s", provider.Source, r.Model, value, r.Source, r.ReportedAt, r.ResetsAt)
+			if r.Exhausted {
+				count, expiry := modelReserveStock(report.Reserves, quota.Source(provider.Source), r.Model)
+				if count > 0 {
+					fmt.Fprintf(&out, "; %d model resets in reserve, first until %s", count, agentTime(expiry))
+				}
+			}
+			out.WriteString("\n")
 		}
 	}
 	for _, provider := range report.Providers {
@@ -350,4 +378,20 @@ func writeAgentText(w io.Writer, report agentReport, now time.Time) error {
 
 func init() {
 	RootCmd.AddCommand(newAgentCommand(systemAgentQuotaReaders()))
+}
+
+// modelReserveStock summarizes matching model resets; the full inventory above
+// keeps every individual expiry visible.
+func modelReserveStock(reserves []quota.Reserve, provider quota.Source, model string) (int, time.Time) {
+	count := 0
+	var earliest time.Time
+	for _, r := range reserves {
+		if r.Provider == provider && r.Kind == quota.ReserveModel && r.Model == model {
+			count++
+			if earliest.IsZero() || r.ExpiresAt.Before(earliest) {
+				earliest = r.ExpiresAt
+			}
+		}
+	}
+	return count, earliest
 }

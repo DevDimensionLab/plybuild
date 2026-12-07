@@ -179,7 +179,7 @@ func TestAgentJSONDocument(t *testing.T) {
 	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return codex, nil }, claude: func() (*quota.Snapshot, error) { return nil, nil }}
 	for _, args := range [][]string{{"agent", "--json"}, {"--json", "agent"}} {
 		out, _, err := runAgent(t, fakes, args...)
-		want := `{"preference":null,"schema_version":1,"providers":[` +
+		want := `{"reserves":[],"preference":null,"schema_version":1,"providers":[` +
 			`{"source":"codex","status":"ok","snapshot":{"observed_at":"2026-11-07T17:59:55Z","plan":"pro","limit_reached":false,"windows":[` +
 			`{"id_minutes":300,"label":"5-hour","pool":"","used_percent":38,"remaining_percent":62,"resets_at":"2026-11-07T20:00:00Z","reset_pending":false},` +
 			`{"id_minutes":10080,"label":"Weekly","pool":"","used_percent":82,"remaining_percent":18,"reset_pending":false},` +
@@ -277,7 +277,7 @@ func TestAgentJSONListsTheReportsThatHoldPerProvider(t *testing.T) {
 	// Reports show without a snapshot too: Codex is not configured and Claude waits.
 	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrCLINotFound }, claude: func() (*quota.Snapshot, error) { return nil, nil }}
 	out, stderr, err := runAgent(t, fakes, "agent", "--json")
-	want := `{"preference":null,"schema_version":1,"providers":[` +
+	want := `{"reserves":[],"preference":null,"schema_version":1,"providers":[` +
 		`{"source":"codex","status":"not_configured","stale":false,"reports":[` +
 		`{"model":"gpt-6-astra","exhausted":true,"reported_at":"2026-11-07T17:59:00Z","resets_at":"2026-11-07T19:00:00Z","reporter":"","source":"agent-reported"}]},` +
 		`{"source":"claude","status":"waiting","stale":false,"reports":[` +
@@ -397,5 +397,57 @@ func TestAgentUsesDefaultPolicyWithWarningWhenFileIsBroken(t *testing.T) {
 	out, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "--work", "develop")
 	if err == nil || !strings.Contains(err.Error(), path) || out != "" {
 		t.Fatalf("choose ignored invalid policy: %s %v", out, err)
+	}
+}
+
+func TestAgentShowsReserveInventoryAndExhaustedModelStock(t *testing.T) {
+	quotaReportState(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	var ids []string
+	for i, kind := range []string{quota.ReserveModel, quota.ReserveModel, quota.ReserveWeekly} {
+		model := ""
+		if kind == quota.ReserveModel {
+			model = "claude-fable-5-2"
+		}
+		r, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceClaude, Kind: kind, Model: model, ExpiresAt: agentNow.Add(time.Duration(i+1) * 24 * time.Hour)}, agentNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, r.ID)
+	}
+	if err := quota.WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+		t.Fatal(err)
+	}
+	fakes := goalQuota(50, 50)
+	out, _, err := runAgent(t, fakes, "agent", "--json")
+	var report agentReport
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || len(report.Reserves) != 3 {
+		t.Fatalf("JSON %s %v", out, err)
+	}
+	out, _, err = runAgent(t, fakes, "agent")
+	for _, id := range ids {
+		if !strings.Contains(out, id) {
+			t.Fatalf("missing reserve %s: %s", id, out)
+		}
+	}
+	if err != nil || !strings.Contains(out, "2 model resets in reserve, first until 2026-11-08T18:00:00Z") {
+		t.Fatalf("model stock %s %v", out, err)
+	}
+}
+
+func TestAgentInventoryDistinguishesCountedAndSavedReserves(t *testing.T) {
+	quotaReportState(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	var ids []string
+	for _, days := range []int{2, 3} {
+		r, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(time.Duration(days) * 24 * time.Hour)}, agentNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, r.ID)
+	}
+	out, _, err := runAgent(t, goalQuota(10, 90), "agent")
+	if err != nil || !strings.Contains(out, ids[0]+" counted") || !strings.Contains(out, ids[1]+" saved") {
+		t.Fatalf("inventory %s %v", out, err)
 	}
 }

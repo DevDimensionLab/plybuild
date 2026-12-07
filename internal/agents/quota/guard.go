@@ -29,14 +29,20 @@ type Reading struct {
 // GuardProvider is one provider as the guard saw it. Unknown says why its
 // quota could not be compared; otherwise RatePerDay is its lowest shared
 // window rate, percent left per day until the reset, and RemainingPercent and
-// ResetsAt are that window's.
+// ResetsAt are that window's. CapacityRemainingPercent and CapacityResetsAt
+// describe the limiting capacity window, which can differ after a refill.
 type GuardProvider struct {
-	Source           Source  `json:"source"`
-	Unknown          string  `json:"unknown,omitempty"`
-	RatePerDay       float64 `json:"rate_per_day"`
-	RemainingPercent float64 `json:"remaining_percent"`
-	ResetsAt         string  `json:"resets_at,omitempty"`
-	ObservedAt       string  `json:"observed_at,omitempty"`
+	CapacityRemainingPercent float64  `json:"capacity_remaining_percent"`
+	CapacityResetsAt         string   `json:"capacity_resets_at,omitempty"`
+	CapacityPerDay           float64  `json:"capacity_per_day"`
+	RefillPercent            float64  `json:"refill_percent"`
+	CountedReserve           *Reserve `json:"counted_reserve,omitempty"`
+	Source                   Source   `json:"source"`
+	Unknown                  string   `json:"unknown,omitempty"`
+	RatePerDay               float64  `json:"rate_per_day"`
+	RemainingPercent         float64  `json:"remaining_percent"`
+	ResetsAt                 string   `json:"resets_at,omitempty"`
+	ObservedAt               string   `json:"observed_at,omitempty"`
 }
 
 // Guard is the outcome of CheckStart. Providers lists Codex, then Claude.

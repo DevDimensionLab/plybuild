@@ -584,7 +584,7 @@ func addAgentAdvice(agents []agentregister.Agent, assessment quota.Assessment) {
 		case quota.CodeModelExhausted:
 			deviation, reason = agentregister.DeviationModelNotAdvised, "model is reported exhausted"
 		case quota.CodeSkewed:
-			deviation, reason = agentregister.DeviationProviderNotAdvised, "provider has under a third of the other provider's quota rate"
+			deviation, reason = agentregister.DeviationProviderNotAdvised, "provider has under a third of the other provider's quota capacity"
 		}
 		if deviation == "" && assessment.Preference != nil && assessment.Preference.Provider != source {
 			deviation, reason = agentregister.DeviationProviderNotAdvised, "owner preference for "+string(assessment.Preference.Provider)

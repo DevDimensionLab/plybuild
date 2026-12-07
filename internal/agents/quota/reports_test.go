@@ -120,7 +120,7 @@ func TestReportFileIsReadTolerantly(t *testing.T) {
 	}
 }
 
-func TestDefaultResetIsTheEarliestFutureSharedReset(t *testing.T) {
+func TestDefaultResetIsTheFutureSharedWeeklyReset(t *testing.T) {
 	at := func(d time.Duration) *time.Time { t := reportNow.Add(d); return &t }
 	s := &Snapshot{Source: SourceClaude, Windows: []Window{
 		{ID: Weekly, ResetsAt: at(48 * time.Hour)},
@@ -129,7 +129,7 @@ func TestDefaultResetIsTheEarliestFutureSharedReset(t *testing.T) {
 		{ID: Weekly, Pool: "fable", ResetsAt: at(time.Hour)},
 		{ID: WindowID{Minutes: 120}},
 	}}
-	if got, ok := DefaultResetsAt(s, reportNow); !ok || !got.Equal(reportNow.Add(3*time.Hour)) {
+	if got, ok := DefaultResetsAt(s, reportNow); !ok || !got.Equal(reportNow.Add(48*time.Hour)) {
 		t.Fatalf("default reset %v %v", got, ok)
 	}
 	for _, none := range []*Snapshot{nil, {}, {Windows: []Window{{ID: Weekly, Pool: "fable", ResetsAt: at(time.Hour)}, {ID: FiveHour, ResetsAt: at(0)}}}} {

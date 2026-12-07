@@ -21,12 +21,17 @@ type goalQuotaGuardView struct {
 }
 
 type goalQuotaProviderView struct {
-	Source           string   `json:"source"`
-	Unknown          string   `json:"unknown,omitempty"`
-	RatePerDay       *float64 `json:"rate_per_day,omitempty"`
-	RemainingPercent *float64 `json:"remaining_percent,omitempty"`
-	ResetsAt         string   `json:"resets_at,omitempty"`
-	ObservedAt       string   `json:"observed_at,omitempty"`
+	CapacityRemainingPercent *float64       `json:"capacity_remaining_percent,omitempty"`
+	CapacityResetsAt         string         `json:"capacity_resets_at,omitempty"`
+	CapacityPerDay           *float64       `json:"capacity_per_day,omitempty"`
+	RefillPercent            *float64       `json:"refill_percent,omitempty"`
+	CountedReserve           *quota.Reserve `json:"counted_reserve,omitempty"`
+	Source                   string         `json:"source"`
+	Unknown                  string         `json:"unknown,omitempty"`
+	RatePerDay               *float64       `json:"rate_per_day,omitempty"`
+	RemainingPercent         *float64       `json:"remaining_percent,omitempty"`
+	ResetsAt                 string         `json:"resets_at,omitempty"`
+	ObservedAt               string         `json:"observed_at,omitempty"`
 }
 
 // checkGoalQuota reads the quota as ply agent does and the reports that
@@ -45,6 +50,8 @@ func goalQuotaView(g quota.Guard) goalQuotaGuardView {
 	for _, p := range g.Providers {
 		provider := goalQuotaProviderView{Source: string(p.Source), Unknown: p.Unknown, ResetsAt: p.ResetsAt, ObservedAt: p.ObservedAt}
 		if p.Unknown == "" {
+			provider.CapacityRemainingPercent, provider.CapacityResetsAt = &p.CapacityRemainingPercent, p.CapacityResetsAt
+			provider.CapacityPerDay, provider.RefillPercent, provider.CountedReserve = &p.CapacityPerDay, &p.RefillPercent, p.CountedReserve
 			provider.RatePerDay, provider.RemainingPercent = &p.RatePerDay, &p.RemainingPercent
 		}
 		view.Providers = append(view.Providers, provider)
@@ -69,7 +76,11 @@ func goalQuotaProviderText(p quota.GuardProvider) string {
 	if p.Unknown != "" {
 		return fmt.Sprintf("%s unknown (%s)", p.Source, p.Unknown)
 	}
-	return fmt.Sprintf("%s %.1f %%/day (%.1f%% remaining, resets %s, observed %s)", p.Source, p.RatePerDay, p.RemainingPercent, p.ResetsAt, p.ObservedAt)
+	text := fmt.Sprintf("%s %.1f %%/day capacity (%.1f%% remaining, resets %s, observed %s)\n%s raw %.1f %%/day (%.1f%% remaining, resets %s, observed %s)", p.Source, p.CapacityPerDay, p.CapacityRemainingPercent, p.CapacityResetsAt, p.ObservedAt, p.Source, p.RatePerDay, p.RemainingPercent, p.ResetsAt, p.ObservedAt)
+	if r := p.CountedReserve; r != nil {
+		text += fmt.Sprintf("\n%s weekly refill +%.0f%%, reserve %s expires %s", p.Source, p.RefillPercent, r.ID, agentTime(r.ExpiresAt))
+	}
+	return text
 }
 
 // goalQuotaRefusal is the error of a refused start: what was found for each
@@ -79,7 +90,7 @@ func goalQuotaRefusal(g quota.Guard, provider, model string) error {
 	for _, p := range g.Providers {
 		rates = append(rates, goalQuotaProviderText(p))
 	}
-	found := fmt.Sprintf("%s has under a third of the other provider's quota rate", provider)
+	found := fmt.Sprintf("%s has under a third of the other provider's quota capacity", provider)
 	if g.Code == quota.CodeFloor {
 		found = fmt.Sprintf("%s is at or below the policy quota floor", provider)
 	}
@@ -91,7 +102,7 @@ func goalQuotaRefusal(g quota.Guard, provider, model string) error {
 		found += ")"
 	}
 	return fmt.Errorf("%s: %s. Quota left per day until the reset: %s. Choose the other provider or another model with a new Goal revision, or start anyway with --quota-override \"<reason>\"",
-		g.Code, found, strings.Join(rates, "; "))
+		g.Code, found, strings.Join(rates, "\n"))
 }
 
 // quotaOverrideRefs are the journal references of a start that overrode the

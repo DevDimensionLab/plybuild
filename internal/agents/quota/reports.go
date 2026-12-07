@@ -110,7 +110,7 @@ func replaceReport(provider Source, model string, r *Report, now time.Time) (boo
 	return removed, atomicfile.Replace(path, append(data, '\n'), 0o600)
 }
 
-// DefaultResetsAt is the earliest future reset among the shared windows of a
+// DefaultResetsAt is the future reset of the shared weekly window of a
 // read snapshot; a snapshot without one gives false.
 func DefaultResetsAt(s *Snapshot, now time.Time) (time.Time, bool) {
 	var earliest time.Time
@@ -118,7 +118,7 @@ func DefaultResetsAt(s *Snapshot, now time.Time) (time.Time, bool) {
 		return earliest, false
 	}
 	for _, w := range s.Windows {
-		if w.Pool != "" || w.ResetsAt == nil || !w.ResetsAt.After(now) {
+		if w.Pool != "" || w.ID != Weekly || w.ResetsAt == nil || !w.ResetsAt.After(now) {
 			continue
 		}
 		if earliest.IsZero() || w.ResetsAt.Before(earliest) {

@@ -39,7 +39,7 @@ func TestChooseSourcesAndReview(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			a := Assess(map[Source]Reading{SourceCodex: c.codex, SourceClaude: c.claude}, c.reports, c.pref, DefaultPolicy(), guardNow)
+			a := Assess(map[Source]Reading{SourceCodex: c.codex, SourceClaude: c.claude}, c.reports, c.pref, nil, DefaultPolicy(), guardNow)
 			choice, err := Choose(a, c.work, c.author, c.authorModel)
 			if c.code != "" {
 				if err == nil || !strings.Contains(err.Error(), c.code) {
@@ -92,7 +92,7 @@ func TestEveryChoicePassesTheSameAssessmentGuard(t *testing.T) {
 							case "skewed":
 								readings[affected] = shared(affected, window(5, day))
 							}
-							a := Assess(readings, reports, pref, policy, guardNow)
+							a := Assess(readings, reports, pref, nil, policy, guardNow)
 							for _, author := range []Source{SourceCodex, SourceClaude} {
 								model := policy.Providers[author]["develop"][0].Model
 								c, err := Choose(a, work, author, model)
@@ -136,7 +136,7 @@ func TestChoosePrefersKnownQuotaWhenAvailableWithoutPreference(t *testing.T) {
 					pref = preference(unknown)
 				}
 				readings := map[Source]Reading{known: shared(known, window(remaining, day))}
-				choice, err := Choose(Assess(readings, nil, pref, DefaultPolicy(), guardNow), "develop", "", "")
+				choice, err := Choose(Assess(readings, nil, pref, nil, DefaultPolicy(), guardNow), "develop", "", "")
 				want := known
 				if remaining == 0 || preferUnknown {
 					want = unknown
@@ -152,7 +152,7 @@ func TestChoosePrefersKnownQuotaWhenAvailableWithoutPreference(t *testing.T) {
 func TestAssessRemainingReportThresholdAndPreferenceExpiry(t *testing.T) {
 	for _, remaining := range []float64{0, 1, 2, 40, 100} {
 		report := Report{Provider: SourceCodex, Model: "gpt-6-astra", RemainingPercent: &remaining, ResetsAt: guardNow.Add(day)}
-		a := Assess(nil, []Report{report}, preference(SourceCodex), DefaultPolicy(), guardNow)
+		a := Assess(nil, []Report{report}, preference(SourceCodex), nil, DefaultPolicy(), guardNow)
 		g := CheckStart(a, SourceCodex, report.Model)
 		if (g.Status == GuardRefused) != (remaining <= 1) {
 			t.Fatalf("remaining %v: %+v", remaining, g)
@@ -162,7 +162,7 @@ func TestAssessRemainingReportThresholdAndPreferenceExpiry(t *testing.T) {
 	readings := map[Source]Reading{SourceCodex: shared(SourceCodex, window(5, day)), SourceClaude: shared(SourceClaude, window(90, day))}
 	for _, until := range []time.Time{guardNow.Add(time.Second), guardNow, {}} {
 		p.Until = until
-		a := Assess(readings, nil, p, DefaultPolicy(), guardNow)
+		a := Assess(readings, nil, p, nil, DefaultPolicy(), guardNow)
 		g := CheckStart(a, SourceCodex, "unlisted-model")
 		if (g.Code == CodeSkewed) != !until.After(guardNow) {
 			t.Fatalf("until %v: %+v", until, g)

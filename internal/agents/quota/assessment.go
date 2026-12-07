@@ -29,7 +29,7 @@ type AssessedModel struct {
 	Code       string `json:"code,omitempty"`
 }
 
-func Assess(readings map[Source]Reading, reports []Report, preference *Preference, policy Policy, now time.Time) Assessment {
+func Assess(readings map[Source]Reading, reports []Report, preference *Preference, reserves []Reserve, policy Policy, now time.Time) Assessment {
 	a := Assessment{policy: policy}
 	if preference != nil && preference.Until.After(now) {
 		p := *preference
@@ -43,6 +43,7 @@ func Assess(readings map[Source]Reading, reports []Report, preference *Preferenc
 	}
 	for _, source := range sources {
 		p := AssessedProvider{GuardProvider: guardProvider(source, readings[source], now), Selectable: true, Reports: []Report{}, Models: []AssessedModel{}}
+		applyCapacity(&p.GuardProvider, readings[source], reserves, now)
 		p.Preferred = a.Preference != nil && a.Preference.Provider == source
 		for _, r := range reports {
 			if r.Provider != source || !r.ResetsAt.After(now) {
@@ -63,7 +64,7 @@ func Assess(readings map[Source]Reading, reports []Report, preference *Preferenc
 		}
 		a.Providers = append(a.Providers, p)
 	}
-	// The shared Codex/Claude guard compares their least generous rates. A
+	// The shared Codex/Claude guard compares their least generous capacities. A
 	// preference bypasses only skew, never the floor or an exhausted model.
 	for i := 0; i < 2; i++ {
 		p, other := &a.Providers[i], a.Providers[1-i]
@@ -76,7 +77,7 @@ func Assess(readings map[Source]Reading, reports []Report, preference *Preferenc
 				enough = false
 			}
 		}
-		if enough && 3*p.RatePerDay < other.RatePerDay {
+		if enough && 3*p.CapacityPerDay < other.CapacityPerDay {
 			p.Selectable, p.Code = false, CodeSkewed
 		}
 	}
