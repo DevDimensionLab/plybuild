@@ -392,3 +392,76 @@ func TestListMissingDirectoryIsEmpty(t *testing.T) {
 	}
 	requireAbsent(t, dir)
 }
+
+func TestAddMessageStoresRecipientAndSender(t *testing.T) {
+	s, dir := testStore(t)
+	added, err := s.AddMessage("Spørsmål om plan", "text\n", []string{"ply"}, nil, "ply-planner", "plyapp-plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added.To != "ply-planner" || added.From != "plyapp-plan" {
+		t.Fatalf("added %+v", added)
+	}
+	read, err := s.Read(added.ID)
+	if err != nil || !reflect.DeepEqual(read, added) {
+		t.Fatalf("read %+v, %v", read, err)
+	}
+	listed, err := s.List()
+	if err != nil || len(listed.Items) != 1 || listed.Items[0].To != "ply-planner" || listed.Items[0].From != "plyapp-plan" {
+		t.Fatalf("list %+v, %v", listed, err)
+	}
+	// An Assignment without a recipient keeps the file it always had.
+	plain := mustAdd(t, s, "Vanlig")
+	raw, err := os.ReadFile(filepath.Join(dir, plain.ID+".json"))
+	if err != nil || strings.Contains(string(raw), `"to"`) || strings.Contains(string(raw), `"from"`) {
+		t.Fatalf("plain file %s, %v", raw, err)
+	}
+}
+
+func TestAddMessageRefusesBeforeItWrites(t *testing.T) {
+	for name, tc := range map[string]struct{ title, to, from string }{
+		"control character in title": {"a\tb", "ply-planner", "plyapp-plan"},
+		"escape in title":            {"a\x1b[2Jb", "ply-planner", "plyapp-plan"},
+		"no recipient":               {"title", "", "plyapp-plan"},
+		"no sender":                  {"title", "ply-planner", ""},
+		"recipient on two lines":     {"title", "a\nb", "plyapp-plan"},
+		"sender with control":        {"title", "ply-planner", "a\x07"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, dir := testStore(t)
+			_, err := s.AddMessage(tc.title, "text\n", []string{"ply"}, nil, tc.to, tc.from)
+			var e *Error
+			if !errors.As(err, &e) || e.Class != ClassInvalidArguments {
+				t.Fatalf("error %v", err)
+			}
+			if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("directory was created: %v", err)
+			}
+		})
+	}
+	// Without a recipient a title may still hold a tab, as before.
+	s, _ := testStore(t)
+	if _, err := s.Add("a\tb", "text\n", []string{"ply"}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadRefusesHalfAMessage(t *testing.T) {
+	for name, fields := range map[string]string{
+		"to without from":  `"title": "x", "to": "ply-planner"`,
+		"from without to":  `"title": "x", "from": "plyapp-plan"`,
+		"empty to":         `"title": "x", "to": "", "from": "plyapp-plan"`,
+		"control in to":    `"title": "x", "to": "a\u0007", "from": "plyapp-plan"`,
+		"control in title": `"title": "a\tb", "to": "ply-planner", "from": "plyapp-plan"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, dir := testStore(t)
+			writeRaw(t, dir, "ASSIGNMENT-1.json", `{"id": "ASSIGNMENT-1", "text": "x", "created_at": "2026-11-12T08:14:03Z", "repos": ["ply"], `+fields+`}`)
+			_, err := s.Read("ASSIGNMENT-1")
+			var e *Error
+			if !errors.As(err, &e) || e.Class != ClassInvalid {
+				t.Fatalf("error %v", err)
+			}
+		})
+	}
+}

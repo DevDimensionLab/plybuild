@@ -1,0 +1,264 @@
+package cmd
+
+import (
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentmessage"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/spf13/cobra"
+)
+
+// classNotDelivered is the failure of send and deliver when the message is
+// stored but the attempt did not end as delivered.
+const classNotDelivered = "message_not_delivered"
+
+// agentMessageDependencies is what sending a message reads and writes.
+type agentMessageDependencies struct {
+	workspace workspace.Dependencies
+	herdr     agentmessage.Herdr
+	now       func() time.Time
+}
+
+func systemAgentMessageDependencies() agentMessageDependencies {
+	return agentMessageDependencies{workspace: workspace.SystemDependencies(), herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now}
+}
+
+// records are the posts of the agent register of this machine.
+func (d agentMessageDependencies) records() ([]agentregister.Record, error) {
+	state, err := plyStateDir()
+	if err != nil {
+		return nil, &agentregister.Error{Class: agentregister.ClassIOError, Detail: "could not resolve the state directory"}
+	}
+	records, _, err := agentregister.Open(filepath.Join(state, "agents"), d.now).List()
+	return records, err
+}
+
+// deliver makes one delivery attempt for a stored message.
+func (d agentMessageDependencies) deliver(project workspace.ProjectRecord, records []agentregister.Record, id string) (agentmessage.Result, error) {
+	directory, err := project.Data().Assignments()
+	if err != nil {
+		return agentmessage.Result{}, err
+	}
+	return agentmessage.Delivery{Dir: directory, Project: string(project.ID), Records: records, Herdr: d.herdr, Now: d.now}.Deliver(id)
+}
+
+// notDelivered is the failure of an attempt that did not end as delivered,
+// with the command that tries the same message again.
+func notDelivered(id, project string, result agentmessage.Result) error {
+	if result.Attempted && result.Outcome != agentmessage.OutcomeDelivered {
+		return &assignment.Error{Class: classNotDelivered, Detail: id + " " + deliveryText(result.Attempt) + "; run ply agent message deliver " + id + " --project " + project}
+	}
+	return nil
+}
+
+// storedError is a failure after the message was stored. It keeps the class
+// of the cause and says which Assignment to deliver, so the sender does not
+// send the message again.
+type storedError struct {
+	cause       error
+	id, project string
+}
+
+func (e *storedError) Error() string {
+	return e.cause.Error() + "; " + e.id + " is stored in project " + e.project + ": run ply agent message deliver " + e.id + " --project " + e.project
+}
+
+func (e *storedError) Unwrap() error { return e.cause }
+
+// deliveryText is one attempt as "<outcome> [<reason>]", or no_attempt.
+func deliveryText(a agentmessage.Attempt) string {
+	switch {
+	case a.Outcome == "":
+		return "no_attempt"
+	case a.Reason == "":
+		return a.Outcome
+	}
+	return a.Outcome + " " + a.Reason
+}
+
+// newAgentMessageCommand is ply agent message: send and deliver.
+func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
+	command := &cobra.Command{
+		Use:   "message",
+		Short: "Send a message to another agent by its name",
+		Long: "A message is an Assignment with to and from, stored in the recipient's Project (<project wrapper>/data/assignments/). The recipient reads it with ply assignment show, takes it when it starts and marks it done; an answer is a new message whose title names the ID it answers.\n" +
+			"Ply delivers a message by typing one line that names the Assignment into the recipient's terminal through Herdr, and only when that is safe. Every attempt is logged in data/assignments/.delivery/ and shown by ply assignment show.\n" +
+			"Ply never tries again by itself: a message that is not delivered fails with the reason, and the sender decides what happens next.",
+		Example: "  printf '%s\\n' 'Kan du se på PLAN-12?' | ply agent message send plybuild-plan --title 'Spørsmål om PLAN-12'\n" +
+			"  ply agent message deliver ASSIGNMENT-9 --project ply",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return assignmentInvalidArguments("unknown message command")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
+	}
+	var format, title, project string
+	var repos []string
+	validate := func(cmd *cobra.Command, args []string) error {
+		if len(args) != 1 {
+			return assignmentInvalidArguments(fmt.Sprintf("expected 1 positional argument, got %d", len(args)))
+		}
+		if format != "text" && format != "json" {
+			return assignmentInvalidArguments("--format must be text or json")
+		}
+		return nil
+	}
+	add := func(c *cobra.Command) *cobra.Command {
+		c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+		// Flag errors from pflag repeat the raw input, so only a fixed detail is kept.
+		c.SetFlagErrorFunc(func(*cobra.Command, error) error { return assignmentInvalidArguments("invalid flag") })
+		command.AddCommand(c)
+		return c
+	}
+
+	send := add(&cobra.Command{
+		Use:   "send <name> --title <title> [--repo <repo-id>]...",
+		Short: "Store a message to the agent with that name and deliver it once",
+		Long: "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is the name this session is registered with (ply agent hello).\n" +
+			"The posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\n" +
+			"The message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types «<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>».\n" +
+			"Output is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>. When it is not delivered send exits with " + classNotDelivered + " and the message stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\n" +
+			"Once the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\n" +
+			"Reasons when nothing was typed: recipient_not_running, recipient_ambiguous (several live sessions with the name), recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), herdr_unavailable, recipient_blocked, recipient_state_unknown, recipient_working (a working Codex), input_has_text, input_unreadable, delivery_in_progress. After unknown the line may have been typed. Readers must accept reasons they do not know.\n" +
+			"delivered means Herdr accepted the line and Ply saw a sign of it; that the recipient has read it shows only when it takes the Assignment.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := validate(cmd, args); err != nil {
+				return err
+			}
+			if strings.TrimSpace(title) == "" {
+				return assignmentInvalidArguments("--title is required")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			to := args[0]
+			// Everything about the recipient and the sender is settled before
+			// anything is stored.
+			records, err := d.records()
+			if err != nil {
+				return err
+			}
+			recipientProject, repo, err := agentmessage.Recipient(records, to)
+			if err != nil {
+				return err
+			}
+			resolved, err := resolveAssignmentProject(d.workspace, recipientProject)
+			if err != nil {
+				return err
+			}
+			if len(repos) == 0 {
+				if repo == "" {
+					return assignmentInvalidArguments("--repo is required: " + to + " is not registered with one repo")
+				}
+				repos = []string{repo}
+			}
+			for _, repo := range repos {
+				if !slices.Contains(resolved.RepoIDs, workspace.RepoID(strings.TrimSpace(repo))) {
+					return assignmentInvalidArguments("--repo must be a repo ID of project " + string(resolved.ID))
+				}
+			}
+			provider, session, err := agentSession()
+			if err != nil {
+				return err
+			}
+			var from string
+			for _, r := range records {
+				if r.Actor == provider+":"+session {
+					from = r.Name
+				}
+			}
+			if from == "" {
+				return assignmentInvalidArguments("this session is not in the agent register; run ply agent hello first")
+			}
+			text, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), assignmentStdinLimit))
+			if err != nil {
+				return &assignment.Error{Class: assignment.ClassIOError, Detail: "read stdin"}
+			}
+			directory, err := resolved.Data().Assignments()
+			if err != nil {
+				return err
+			}
+			added, err := assignment.Open(directory).AddMessage(title, string(text), repos, nil, to, from)
+			if err != nil {
+				return err
+			}
+			// From here the message is stored: every answer names it.
+			result, failed := d.deliver(resolved, records, added.ID)
+			var delivery *agentmessage.Result
+			answer := added.ID + "\n"
+			if failed == nil {
+				delivery, answer = &result, answer+deliveryText(result.Attempt)+"\n"
+			}
+			if format == "json" {
+				err = writeAssignmentJSON(cmd.OutOrStdout(), struct {
+					Project    workspace.ProjectID   `json:"project"`
+					Assignment assignment.Assignment `json:"assignment"`
+					Delivery   *agentmessage.Result  `json:"delivery,omitempty"`
+				}{resolved.ID, added, delivery})
+			} else {
+				_, err = io.WriteString(cmd.OutOrStdout(), answer)
+			}
+			switch {
+			case failed != nil:
+				return &storedError{cause: failed, id: added.ID, project: string(resolved.ID)}
+			case err != nil:
+				return &storedError{cause: err, id: added.ID, project: string(resolved.ID)}
+			}
+			return notDelivered(added.ID, string(resolved.ID), result)
+		},
+	})
+	send.Flags().StringVar(&title, "title", "", "one-line title (required)")
+	send.Flags().StringArrayVar(&repos, "repo", nil, "repo ID of the recipient's Project the message concerns (repeatable; default: the repo of the recipient's register post)")
+
+	deliver := add(&cobra.Command{
+		Use:   "deliver <ASSIGNMENT-n>",
+		Short: "Try once more to deliver a message that is not delivered",
+		Long: "Make one delivery attempt for a stored message, under the rules of send. It sends only when the message is still available and its last attempt is not delivered; otherwise it prints <id> not sent (<state>): <last outcome> and exits 0. After unknown the line may already be in the recipient's terminal: look before you deliver again.\n" +
+			"It prints <id> <outcome> [<reason>] and exits with " + classNotDelivered + " when the attempt did not end as delivered; the error ends with the command to run again.\n" +
+			"Without --project the single Project whose wrapper contains the current directory is used; the ID is the one send printed, in the recipient's Project.",
+		Args: validate,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			resolved, err := resolveAssignmentProject(d.workspace, project)
+			if err != nil {
+				return err
+			}
+			records, err := d.records()
+			if err != nil {
+				return err
+			}
+			result, err := d.deliver(resolved, records, args[0])
+			if err != nil {
+				return err
+			}
+			if format == "json" {
+				err = writeAssignmentJSON(cmd.OutOrStdout(), struct {
+					Project  workspace.ProjectID `json:"project"`
+					ID       string              `json:"id"`
+					Delivery agentmessage.Result `json:"delivery"`
+				}{resolved.ID, args[0], result})
+			} else {
+				line := args[0] + " " + deliveryText(result.Attempt)
+				if !result.Attempted {
+					line = fmt.Sprintf("%s not sent (%s): %s", args[0], result.State, deliveryText(result.Attempt))
+				}
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), line)
+			}
+			if err != nil {
+				return err
+			}
+			return notDelivered(args[0], string(resolved.ID), result)
+		},
+	})
+	deliver.Flags().StringVar(&project, "project", "", "the recipient's Project ID (default: the Project whose wrapper contains the current directory)")
+	return command
+}

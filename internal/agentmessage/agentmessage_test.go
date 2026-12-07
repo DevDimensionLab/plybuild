@@ -1,0 +1,490 @@
+package agentmessage
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
+)
+
+var now = time.Date(2026, 12, 7, 19, 30, 0, 0, time.UTC)
+
+const (
+	rule          = "\x1b[0m\x1b[38;2;136;136;136m────────────────────\x1b[0m"
+	claudeEmpty   = rule + "\r\n❯ \r\n" + rule + "\r\n  Opus 5.5 · ctx 5%"
+	claudeDim     = rule + "\r\n❯ \x1b[0m\x1b[2m1 og 1\x1b[0m\r\n" + rule
+	claudeTyped   = rule + "\r\n❯ hei verden\r\n" + rule
+	pad           = "\x1b[0m\x1b[48;2;65;69;76m                    \x1b[0m"
+	codexEmpty    = pad + "\r\n\x1b[0m\x1b[1m\x1b[48;2;65;69;76m›\x1b[0m\x1b[48;2;65;69;76m \x1b[0m\x1b[2m\x1b[48;2;65;69;76mAsk Codex to do anything\x1b[0m\r\n" + pad
+	messageLine   = "plyapp-plan: message ASSIGNMENT-1: Spørsmål om plan. Run: ply assignment show ASSIGNMENT-1 --project ply"
+	recipientName = "ply-planner"
+)
+
+// fakeHerdr is Herdr as the delivery sees it: one agent list, the screen of
+// the recipient's pane and what was submitted.
+type fakeHerdr struct {
+	agents           []agentwork.Observation
+	listErr, getErr  error
+	readErr, waitErr error
+	promptErr        error
+	screen, after    string
+	sent             []string
+	reads            [][2]any
+	beforeSend       func()
+	// getAs is what Get answers instead of the listed agent.
+	getAs *agentwork.Observation
+}
+
+func (f *fakeHerdr) List() ([]agentwork.Observation, error) { return f.agents, f.listErr }
+
+func (f *fakeHerdr) Get(i agentwork.Identity) (agentwork.Observation, error) {
+	if f.getAs != nil {
+		return *f.getAs, nil
+	}
+	for _, a := range f.agents {
+		if a.Pane == i.Pane {
+			return a, f.getErr
+		}
+	}
+	return agentwork.Observation{}, errors.New("agent_not_found")
+}
+
+func (f *fakeHerdr) PaneText(pane string, lines int, ansi bool) (string, error) {
+	f.reads = append(f.reads, [2]any{pane, ansi})
+	if !ansi {
+		return f.after, f.readErr
+	}
+	return f.screen, f.readErr
+}
+
+func (f *fakeHerdr) Prompt(i agentwork.Identity, message string) error {
+	if f.beforeSend != nil {
+		f.beforeSend()
+	}
+	f.sent = append(f.sent, "queue "+i.Pane+" "+message)
+	return f.promptErr
+}
+
+func (f *fakeHerdr) PromptUntilWorking(i agentwork.Identity, message string) error {
+	if f.beforeSend != nil {
+		f.beforeSend()
+	}
+	if f.waitErr != agentwork.ErrAgentBlocked {
+		f.sent = append(f.sent, "wait "+i.Pane+" "+message)
+	}
+	return f.waitErr
+}
+
+func live(provider, session, pane, status string) agentwork.Observation {
+	return agentwork.Observation{Identity: agentwork.Identity{Provider: provider, Session: session, Workspace: "w1", Tab: "w1:t1", Pane: pane, Terminal: "term"}, Status: status}
+}
+
+func post(provider, session, name string) agentregister.Record {
+	return agentregister.Record{Actor: provider + ":" + session, Name: name, Provider: provider, Project: "ply", Repo: "ply-planner"}
+}
+
+// fixture is one stored message to ply-planner, registered as the Claude
+// session s1 in pane w1:p1 with an empty field.
+func fixture(t *testing.T, status string) (Delivery, *fakeHerdr, assignment.Store) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "assignments")
+	store := assignment.Open(dir)
+	if _, err := store.AddMessage("Spørsmål om plan", "text\n", []string{"ply-planner"}, nil, recipientName, "plyapp-plan"); err != nil {
+		t.Fatal(err)
+	}
+	herdr := &fakeHerdr{agents: []agentwork.Observation{live("claude", "s1", "w1:p1", status)}, screen: claudeEmpty}
+	return Delivery{Dir: dir, Project: "ply", Records: []agentregister.Record{post("claude", "s1", recipientName), post("claude", "s9", "other")},
+		Herdr: herdr, Now: func() time.Time { return now }}, herdr, store
+}
+
+func deliver(t *testing.T, d Delivery) Result {
+	t.Helper()
+	result, err := d.Deliver("ASSIGNMENT-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func requireOutcome(t *testing.T, got Result, outcome, reason string) {
+	t.Helper()
+	if got.Outcome != outcome || got.Reason != reason || !got.Attempted {
+		t.Fatalf("result %+v, want %s %s", got, outcome, reason)
+	}
+}
+
+func requireLog(t *testing.T, d Delivery, want ...Attempt) {
+	t.Helper()
+	got, err := Log(d.Dir, "ASSIGNMENT-1")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("log %+v, %v\nwant %+v", got, err, want)
+	}
+}
+
+func TestDeliverToAnIdleClaudeSubmitsOneLineAndLogsIt(t *testing.T) {
+	d, herdr, _ := fixture(t, "idle")
+	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+	if want := []string{"wait w1:p1 " + messageLine}; !reflect.DeepEqual(herdr.sent, want) {
+		t.Fatalf("sent %q", herdr.sent)
+	}
+	requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeDelivered})
+	// The field was read with styles, right before sending.
+	if want := [][2]any{{"w1:p1", true}}; !reflect.DeepEqual(herdr.reads, want) {
+		t.Fatalf("reads %v", herdr.reads)
+	}
+}
+
+func TestDeliverToADoneCodex(t *testing.T) {
+	d, herdr, _ := fixture(t, "done")
+	herdr.agents = []agentwork.Observation{live("codex", "t1", "w2:p4", "done")}
+	herdr.screen = codexEmpty
+	d.Records = []agentregister.Record{post("codex", "t1", recipientName)}
+	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+	if want := []string{"wait w2:p4 " + messageLine}; !reflect.DeepEqual(herdr.sent, want) {
+		t.Fatalf("sent %q", herdr.sent)
+	}
+	requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "codex:t1", Pane: "w2:p4", State: "done", Outcome: OutcomeDelivered})
+}
+
+func TestDeliverToAWorkingClaudeQueuesAndLooksForTheMessage(t *testing.T) {
+	for name, tc := range map[string]struct {
+		screen, after   string
+		promptErr       error
+		outcome, reason string
+		sends           int
+	}{
+		"in the queue":        {claudeEmpty, "  svar\n❯ " + messageLine + "\n", nil, OutcomeDelivered, "", 1},
+		"not in the queue":    {claudeEmpty, "  svar\n", nil, OutcomeUnknown, ReasonNotInQueue, 1},
+		"prompt failed":       {claudeEmpty, "❯ " + messageLine, errors.New("herdr_ack_unknown"), OutcomeUnknown, ReasonPromptFailed, 1},
+		"already on screen":   {"❯ \x1b[0m\x1b[48;2;55;55;55m" + messageLine + "\x1b[0m\r\n" + claudeEmpty, "❯ " + messageLine, nil, OutcomeUnknown, ReasonAlreadyOnScreen, 0},
+		"reread failed":       {claudeEmpty, "", nil, OutcomeUnknown, ReasonNotInQueue, 1},
+		"other message there": {claudeEmpty, "❯ plyapp-plan: message ASSIGNMENT-11: x", nil, OutcomeUnknown, ReasonNotInQueue, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, herdr, _ := fixture(t, "working")
+			herdr.screen, herdr.after, herdr.promptErr = tc.screen, tc.after, tc.promptErr
+			requireOutcome(t, deliver(t, d), tc.outcome, tc.reason)
+			if len(herdr.sent) != tc.sends || tc.sends == 1 && herdr.sent[0] != "queue w1:p1 "+messageLine {
+				t.Fatalf("sent %q", herdr.sent)
+			}
+			requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: "working", Outcome: tc.outcome, Reason: tc.reason})
+		})
+	}
+}
+
+func TestDeliverRefusesWithoutSending(t *testing.T) {
+	no, yes := false, true
+	for name, tc := range map[string]struct {
+		change func(*Delivery, *fakeHerdr)
+		reason string
+		logged Attempt
+	}{
+		"codex working": {func(d *Delivery, h *fakeHerdr) {
+			h.agents = []agentwork.Observation{live("codex", "t1", "w1:p1", "working")}
+			h.screen = codexEmpty
+			d.Records = []agentregister.Record{post("codex", "t1", recipientName)}
+		}, ReasonRecipientWorking, Attempt{Session: "codex:t1", Pane: "w1:p1", State: "working"}},
+		"blocked":          {func(_ *Delivery, h *fakeHerdr) { h.agents[0].Status = "blocked" }, ReasonRecipientBlocked, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "blocked"}},
+		"refused by herdr": {func(_ *Delivery, h *fakeHerdr) { h.waitErr = agentwork.ErrAgentBlocked }, ReasonRecipientBlocked, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
+		"state unknown":    {func(_ *Delivery, h *fakeHerdr) { h.agents[0].Status = "unknown" }, ReasonRecipientStateUnknown, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "unknown"}},
+		"state not known":  {func(_ *Delivery, h *fakeHerdr) { h.agents[0].Status = "napping" }, ReasonRecipientStateUnknown, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "napping"}},
+		"launch pending":   {func(_ *Delivery, h *fakeHerdr) { h.agents[0].LaunchPending = true }, ReasonRecipientStateUnknown, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
+		"not ready":        {func(_ *Delivery, h *fakeHerdr) { h.agents[0].Ready = &no }, ReasonRecipientStateUnknown, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
+		"field has text":   {func(_ *Delivery, h *fakeHerdr) { h.screen = claudeTyped }, ReasonInputHasText, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
+		"unknown screen":   {func(_ *Delivery, h *fakeHerdr) { h.screen = "user@host % ls\r\n" }, ReasonInputUnreadable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
+		"dialog": {func(_ *Delivery, h *fakeHerdr) {
+			h.screen = "  ❯ No, exit\r\n    Yes\r\n\r\n  Enter to confirm · Esc to cancel"
+		}, ReasonInputUnreadable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
+		"codex screen in a claude pane": {func(_ *Delivery, h *fakeHerdr) { h.screen = codexEmpty }, ReasonInputUnreadable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
+		"field not read":                {func(_ *Delivery, h *fakeHerdr) { h.readErr = errors.New("herdr_source_unavailable") }, ReasonInputUnreadable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
+		"no live session": {func(_ *Delivery, h *fakeHerdr) {
+			h.agents = []agentwork.Observation{live("claude", "s2", "w1:p2", "idle")}
+		}, ReasonRecipientNotRunning, Attempt{}},
+		"no post with the name": {func(d *Delivery, _ *fakeHerdr) { d.Records = d.Records[1:] }, ReasonRecipientNotRunning, Attempt{}},
+		"two live sessions with the name": {func(d *Delivery, h *fakeHerdr) {
+			h.agents = append(h.agents, live("codex", "t1", "w1:p2", "idle"))
+			d.Records = append(d.Records, post("codex", "t1", recipientName))
+		}, ReasonRecipientAmbiguous, Attempt{}},
+		// The register changed after the message was stored in Project ply.
+		"name also registered in another project": {func(d *Delivery, _ *fakeHerdr) {
+			elsewhere := post("codex", "t7", recipientName)
+			elsewhere.Project = "plyapp"
+			d.Records = append(d.Records, elsewhere)
+		}, ReasonRecipientProjectChanged, Attempt{}},
+		"recipient moved to another project": {func(d *Delivery, _ *fakeHerdr) { d.Records[0].Project = "plyapp" }, ReasonRecipientProjectChanged, Attempt{}},
+		"recipient without project":          {func(d *Delivery, _ *fakeHerdr) { d.Records[0].Project = "" }, ReasonRecipientProjectChanged, Attempt{}},
+		"herdr does not answer":              {func(_ *Delivery, h *fakeHerdr) { h.listErr = errors.New("herdr_source_unavailable") }, ReasonHerdrUnavailable, Attempt{}},
+		"herdr does not answer get":          {func(_ *Delivery, h *fakeHerdr) { h.getErr = errors.New("herdr_source_unavailable") }, ReasonHerdrUnavailable, Attempt{Session: "claude:s1", Pane: "w1:p1"}},
+		"session changed in the pane": {func(_ *Delivery, h *fakeHerdr) {
+			changed := live("claude", "s3", "w1:p1", "idle")
+			h.getAs = &changed
+		}, ReasonRecipientStateUnknown, Attempt{Session: "claude:s1", Pane: "w1:p1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, herdr, _ := fixture(t, "idle")
+			herdr.agents[0].Ready = &yes
+			tc.change(&d, herdr)
+			requireOutcome(t, deliver(t, d), OutcomeNotDelivered, tc.reason)
+			if len(herdr.sent) != 0 {
+				t.Fatalf("sent %q", herdr.sent)
+			}
+			tc.logged.At, tc.logged.Outcome, tc.logged.Reason = "2026-12-07T19:30:00Z", OutcomeNotDelivered, tc.reason
+			requireLog(t, d, tc.logged)
+		})
+	}
+}
+
+func TestDeliverSendsWhenTheFieldIsEmptyOrOnlyDim(t *testing.T) {
+	for name, screen := range map[string]string{"empty": claudeEmpty, "suggestion": claudeDim} {
+		t.Run(name, func(t *testing.T) {
+			d, herdr, _ := fixture(t, "done")
+			herdr.screen = screen
+			requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+		})
+	}
+}
+
+// A pane a human started has no interactive_ready in Herdr; only an explicit
+// false stops the delivery.
+func TestDeliverAcceptsAMissingInteractiveReady(t *testing.T) {
+	d, herdr, _ := fixture(t, "idle")
+	if herdr.agents[0].Ready != nil {
+		t.Fatal("fixture must leave Ready unset")
+	}
+	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+}
+
+func TestDeliverWritesUnknownBeforeItSends(t *testing.T) {
+	d, herdr, _ := fixture(t, "idle")
+	herdr.beforeSend = func() {
+		requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeUnknown, Reason: ReasonSending})
+	}
+	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+}
+
+func TestDeliverAgainSendsUntilDeliveredAndNeverAfter(t *testing.T) {
+	d, herdr, _ := fixture(t, "idle")
+	herdr.waitErr = errors.New("herdr_source_unavailable")
+	requireOutcome(t, deliver(t, d), OutcomeUnknown, ReasonWorkingNotObserved)
+	herdr.screen = claudeTyped
+	d.Now = func() time.Time { return now.Add(time.Minute) }
+	requireOutcome(t, deliver(t, d), OutcomeNotDelivered, ReasonInputHasText)
+	herdr.screen, herdr.waitErr = claudeEmpty, nil
+	d.Now = func() time.Time { return now.Add(2 * time.Minute) }
+	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+	if len(herdr.sent) != 2 {
+		t.Fatalf("sent %q", herdr.sent)
+	}
+	again := deliver(t, d)
+	if again.Attempted || again.Outcome != OutcomeDelivered || again.At != "2026-12-07T19:32:00Z" || len(herdr.sent) != 2 {
+		t.Fatalf("after delivered: %+v, sent %q", again, herdr.sent)
+	}
+	requireLog(t, d,
+		Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeUnknown, Reason: ReasonWorkingNotObserved},
+		Attempt{At: "2026-12-07T19:31:00Z", Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeNotDelivered, Reason: ReasonInputHasText},
+		Attempt{At: "2026-12-07T19:32:00Z", Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeDelivered})
+}
+
+func TestTwoDeliveriesAtOnceSendOnce(t *testing.T) {
+	d, herdr, _ := fixture(t, "idle")
+	var second Result
+	herdr.beforeSend = func() {
+		other := d
+		other.Herdr = &fakeHerdr{agents: herdr.agents, screen: claudeEmpty}
+		second = deliver(t, other)
+		if sent := other.Herdr.(*fakeHerdr).sent; len(sent) != 0 {
+			t.Errorf("second delivery sent %q", sent)
+		}
+	}
+	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+	requireOutcome(t, second, OutcomeNotDelivered, ReasonDeliveryInProgress)
+	if len(herdr.sent) != 1 {
+		t.Fatalf("sent %q", herdr.sent)
+	}
+	requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeDelivered})
+}
+
+func TestDeliveryLeavesTheLifecycleUntouched(t *testing.T) {
+	d, herdr, store := fixture(t, "idle")
+	before, err := store.Lifecycle("ASSIGNMENT-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	herdr.screen = claudeTyped
+	requireOutcome(t, deliver(t, d), OutcomeNotDelivered, ReasonInputHasText)
+	herdr.screen = claudeEmpty
+	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+	if _, err := os.Stat(filepath.Join(d.Dir, ".lifecycle")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lifecycle directory: %v", err)
+	}
+	// A take with the revision read before the attempts succeeds.
+	taken, err := store.Take("ASSIGNMENT-1", before.Revision, "claude:s1")
+	if err != nil || taken.State != assignment.StateTaken {
+		t.Fatalf("take %+v, %v", taken, err)
+	}
+	// The delivery files are not Assignments.
+	listed, err := store.ListView(assignment.ViewAll)
+	if err != nil || len(listed.Items) != 1 || len(listed.Invalid) != 0 {
+		t.Fatalf("list %+v, %v", listed, err)
+	}
+}
+
+func TestDeliverSendsOnlyAnAvailableMessage(t *testing.T) {
+	d, herdr, store := fixture(t, "idle")
+	herdr.screen = claudeTyped
+	requireOutcome(t, deliver(t, d), OutcomeNotDelivered, ReasonInputHasText)
+	herdr.screen = claudeEmpty
+	if _, err := store.Take("ASSIGNMENT-1", 0, "claude:s1"); err != nil {
+		t.Fatal(err)
+	}
+	got := deliver(t, d)
+	if got.Attempted || got.State != assignment.StateTaken || got.Outcome != OutcomeNotDelivered || got.Reason != ReasonInputHasText || len(herdr.sent) != 0 {
+		t.Fatalf("result %+v, sent %q", got, herdr.sent)
+	}
+}
+
+func TestDeliverRefusesWhatIsNotAMessage(t *testing.T) {
+	d, herdr, store := fixture(t, "idle")
+	plain, err := store.Add("Vanlig", "text\n", []string{"ply"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, class := range map[string]string{plain.ID: assignment.ClassInvalidArguments, "ASSIGNMENT-9": assignment.ClassNotFound, "../x": assignment.ClassInvalidArguments} {
+		_, err := d.Deliver(id)
+		var e *assignment.Error
+		if !errors.As(err, &e) || e.Class != class {
+			t.Fatalf("%s: %v", id, err)
+		}
+	}
+	if len(herdr.sent) != 0 {
+		t.Fatalf("sent %q", herdr.sent)
+	}
+}
+
+func TestLogToleratesWhatALaterVersionWrites(t *testing.T) {
+	d, herdr, _ := fixture(t, "idle")
+	if got, err := Log(d.Dir, "ASSIGNMENT-1"); err != nil || len(got) != 0 {
+		t.Fatalf("no file: %+v, %v", got, err)
+	}
+	path := filepath.Join(d.Dir, ".delivery", "ASSIGNMENT-1.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	later := `{"attempts": [{"at": "2026-12-07T19:00:00Z", "outcome": "postponed", "reason": "new_reason", "extra": 1}], "more": true}`
+	if err := os.WriteFile(path, []byte(later), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	requireLog(t, d, Attempt{At: "2026-12-07T19:00:00Z", Outcome: "postponed", Reason: "new_reason"})
+	// An outcome this version does not know is not delivered: deliver sends.
+	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+	if len(herdr.sent) != 1 {
+		t.Fatalf("sent %q", herdr.sent)
+	}
+}
+
+func TestAnUnreadableLogFailsThatMessageAndSendsNothing(t *testing.T) {
+	for name, contents := range map[string]string{"not JSON": "{", "no list": `{"attempts": "x"}`, "empty": "",
+		"null": "null", "empty object": "{}", "null list": `{"attempts": null}`, "other keys only": `{"more": true}`, "a list": "[]",
+		"null attempt": `{"attempts": [null]}`, "attempt without outcome": `{"attempts": [{"at": "2026-12-07T19:00:00Z"}]}`,
+		"attempt without time": `{"attempts": [{"outcome": "delivered"}]}`, "data after the log": `{"attempts": []} {}`} {
+		t.Run(name, func(t *testing.T) {
+			d, herdr, store := fixture(t, "idle")
+			path := filepath.Join(d.Dir, ".delivery", "ASSIGNMENT-1.json")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := d.Deliver("ASSIGNMENT-1")
+			var e *assignment.Error
+			if !errors.As(err, &e) || e.Class != ClassDeliveryInvalid || strings.Contains(err.Error(), d.Dir) || len(herdr.sent) != 0 {
+				t.Fatalf("error %v, sent %q", err, herdr.sent)
+			}
+			if _, err := Log(d.Dir, "ASSIGNMENT-1"); !errors.As(err, &e) || e.Class != ClassDeliveryInvalid {
+				t.Fatalf("log error %v", err)
+			}
+			if listed, err := store.ListView(assignment.ViewAll); err != nil || len(listed.Items) != 1 {
+				t.Fatalf("list %+v, %v", listed, err)
+			}
+		})
+	}
+}
+
+func TestRecipientComesFromThePostsWithTheName(t *testing.T) {
+	planner := post("claude", "s1", recipientName)
+	old := post("codex", "t0", recipientName)
+	elsewhere := post("claude", "s2", recipientName)
+	elsewhere.Project = "plyapp"
+	homeless := post("claude", "s3", "homeless")
+	homeless.Project, homeless.Repo = "", ""
+	otherRepo := post("codex", "t4", recipientName)
+	otherRepo.Repo = "ply"
+	noRepo := post("codex", "t5", "norepo")
+	noRepo.Repo = ""
+
+	project, repo, err := Recipient([]agentregister.Record{planner, old, homeless}, recipientName)
+	if err != nil || project != "ply" || repo != "ply-planner" {
+		t.Fatalf("%q %q %v", project, repo, err)
+	}
+	// Posts that disagree on the repo, or have none, leave it to --repo.
+	for _, records := range [][]agentregister.Record{{planner, otherRepo}, {noRepo}} {
+		project, repo, err = Recipient(records, records[len(records)-1].Name)
+		if err != nil || project != "ply" || repo != "" {
+			t.Fatalf("%q %q %v", project, repo, err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		records []agentregister.Record
+		to      string
+		class   string
+	}{
+		"unknown name":         {[]agentregister.Record{planner}, "nobody", ClassRecipientUnknown},
+		"empty register":       {nil, recipientName, ClassRecipientUnknown},
+		"several projects":     {[]agentregister.Record{planner, elsewhere}, recipientName, ClassRecipientProject},
+		"post without project": {[]agentregister.Record{homeless}, "homeless", ClassRecipientProject},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := Recipient(tc.records, tc.to)
+			var e *assignment.Error
+			if !errors.As(err, &e) || e.Class != tc.class {
+				t.Fatalf("error %v", err)
+			}
+		})
+	}
+}
+
+// A log replaced with null after a delivery is not an empty history.
+func TestDeliverDoesNotSendAgainWhenTheLogLostItsEnvelope(t *testing.T) {
+	d, herdr, _ := fixture(t, "idle")
+	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+	if err := os.WriteFile(filepath.Join(d.Dir, ".delivery", "ASSIGNMENT-1.json"), []byte("null"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.Deliver("ASSIGNMENT-1")
+	var e *assignment.Error
+	if !errors.As(err, &e) || e.Class != ClassDeliveryInvalid || len(herdr.sent) != 1 {
+		t.Fatalf("error %v, sent %q", err, herdr.sent)
+	}
+}
+
+func TestAnEmptyLogIsAValidHistoryWithoutAttempts(t *testing.T) {
+	d, herdr, _ := fixture(t, "idle")
+	if err := os.MkdirAll(filepath.Join(d.Dir, ".delivery"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Dir, ".delivery", "ASSIGNMENT-1.json"), []byte(`{"attempts": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+	if len(herdr.sent) != 1 {
+		t.Fatalf("sent %q", herdr.sent)
+	}
+}

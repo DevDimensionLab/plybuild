@@ -49,6 +49,9 @@ type Assignment struct {
 	CreatedAt string   `json:"created_at"`
 	Repos     []string `json:"repos"`
 	Topics    []string `json:"topics,omitempty"`
+	// To and From are the agent names of a message; both are empty otherwise.
+	To   string `json:"to,omitempty"`
+	From string `json:"from,omitempty"`
 }
 
 // Summary is one Assignment as shown by List, without its text.
@@ -58,6 +61,8 @@ type Summary struct {
 	CreatedAt string   `json:"created_at"`
 	Repos     []string `json:"repos"`
 	Topics    []string `json:"topics,omitempty"`
+	To        string   `json:"to,omitempty"`
+	From      string   `json:"from,omitempty"`
 }
 
 // InvalidFile is a *.json file that cannot be read as an Assignment.
@@ -97,6 +102,7 @@ const (
 	maxFileBytes  = 1 << 20
 	maxTags       = 32
 	maxTopicRunes = 100
+	maxNameRunes  = 64
 	timeLayout    = "2006-01-02T15:04:05Z"
 )
 
@@ -109,6 +115,23 @@ var (
 // Add validates everything before any effect, then stores a new Assignment
 // numbered one above the highest ASSIGNMENT-<n>.json name in the directory.
 func (s Store) Add(title, text string, repos, topics []string) (Assignment, error) {
+	return s.add(title, text, repos, topics, "", "")
+}
+
+// AddMessage is Add for a message from the agent named from to the agent
+// named to. The title becomes part of a line typed into the recipient's
+// terminal, so it holds no control characters.
+func (s Store) AddMessage(title, text string, repos, topics []string, to, from string) (Assignment, error) {
+	if !validLine(to, maxNameRunes) || !validLine(from, maxNameRunes) {
+		return Assignment{}, invalidArguments("to and from must be agent names of at most 64 characters")
+	}
+	if strings.ContainsFunc(title, unicode.IsControl) {
+		return Assignment{}, invalidArguments("the title of a message must not contain control characters")
+	}
+	return s.add(title, text, repos, topics, to, from)
+}
+
+func (s Store) add(title, text string, repos, topics []string, to, from string) (Assignment, error) {
 	if !filepath.IsAbs(s.dir) {
 		return Assignment{}, invalidArguments("assignment directory must be absolute")
 	}
@@ -134,14 +157,14 @@ func (s Store) Add(title, text string, repos, topics []string) (Assignment, erro
 	if err != nil {
 		return Assignment{}, &Error{Class: ClassIOError, Detail: "lock assignments"}
 	}
-	assignment, err := s.addLocked(title, text, repos, topics)
+	assignment, err := s.addLocked(Assignment{Title: title, Text: text, Repos: repos, Topics: topics, To: to, From: from})
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
 		return Assignment{}, ioError("release assignments lock after writing "+assignment.ID, releaseErr)
 	}
 	return assignment, err
 }
 
-func (s Store) addLocked(title, text string, repos, topics []string) (Assignment, error) {
+func (s Store) addLocked(assignment Assignment) (Assignment, error) {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return Assignment{}, ioError("read assignments directory", err)
@@ -157,14 +180,8 @@ func (s Store) addLocked(title, text string, repos, topics []string) (Assignment
 	if highest >= maxNumber {
 		return Assignment{}, &Error{Class: ClassIOError, Detail: "id space exhausted"}
 	}
-	assignment := Assignment{
-		ID:        fmt.Sprintf("ASSIGNMENT-%d", highest+1),
-		Title:     title,
-		Text:      text,
-		CreatedAt: s.now().UTC().Format(timeLayout),
-		Repos:     repos,
-		Topics:    topics,
-	}
+	assignment.ID = fmt.Sprintf("ASSIGNMENT-%d", highest+1)
+	assignment.CreatedAt = s.now().UTC().Format(timeLayout)
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
@@ -214,7 +231,7 @@ func (s Store) List() (ListResult, error) {
 			continue
 		}
 		numbers[a.ID], _ = strconv.Atoi(match[1])
-		result.Items = append(result.Items, Summary{ID: a.ID, Title: a.Title, CreatedAt: a.CreatedAt, Repos: a.Repos, Topics: a.Topics})
+		result.Items = append(result.Items, Summary{ID: a.ID, Title: a.Title, CreatedAt: a.CreatedAt, Repos: a.Repos, Topics: a.Topics, To: a.To, From: a.From})
 	}
 	sort.Slice(result.Items, func(i, j int) bool { return numbers[result.Items[i].ID] < numbers[result.Items[j].ID] })
 	sort.Slice(result.Invalid, func(i, j int) bool { return result.Invalid[i].File < result.Invalid[j].File })
@@ -259,7 +276,7 @@ func (s Store) read(id string) (Assignment, error) {
 }
 
 // fileFields are the exact top-level keys of an Assignment file.
-var fileFields = map[string]bool{"id": true, "title": true, "text": true, "created_at": true, "repos": true, "topics": true}
+var fileFields = map[string]bool{"id": true, "title": true, "text": true, "created_at": true, "repos": true, "topics": true, "to": true, "from": true}
 
 // checkKeys rejects keys that encoding/json would accept by case folding or
 // by letting the last duplicate win, so no content is silently replaced.
@@ -329,6 +346,10 @@ func decode(id string, contents []byte) (Assignment, error) {
 		return Assignment{}, invalid("invalid repos")
 	case !validTags(a.Topics, validTopic):
 		return Assignment{}, invalid("invalid topics")
+	case (a.To != "" || a.From != "") && (!validLine(a.To, maxNameRunes) || !validLine(a.From, maxNameRunes)):
+		return Assignment{}, invalid("invalid to or from")
+	case a.To != "" && strings.ContainsFunc(a.Title, unicode.IsControl):
+		return Assignment{}, invalid("invalid title")
 	}
 	if len(a.Topics) == 0 {
 		a.Topics = nil

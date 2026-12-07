@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/knowledge"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -29,7 +30,8 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			"Without --project the single Project whose wrapper contains the current directory is used.\n" +
 			"--workspace selects a workspace by its physical root instead of the current directory, for an agent working outside it.\n" +
 			"An agent takes an Assignment before working on it and marks it done when finished; done puts it in the archive view of list. The original file is never changed: the lifecycle is kept in data/assignments/.lifecycle/.\n" +
-			"An agent session starts on one with the ply-assignment skill: /ply-assignment ASSIGNMENT-<n>.",
+			"An agent session starts on one with the ply-assignment skill: /ply-assignment ASSIGNMENT-<n>.\n" +
+			"A message between agents (ply agent message send) is an Assignment with to and from; show and list show them.",
 		Example: "  printf '%s\\n' 'Vis repo-tags i backlog list.' | ply assignment add --title 'Vis repo-tags' --repo ply --topic backlog\n" +
 			"  ply assignment show ASSIGNMENT-7 --format json\n" +
 			"  ply assignment take ASSIGNMENT-7 --revision 0 --as claude:<session-id>\n" +
@@ -73,6 +75,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 		}
 	}
 	var resolved workspace.ProjectRecord
+	var directory string
 	open := func() (assignment.Store, error) {
 		rooted := d
 		if root != "" {
@@ -85,8 +88,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 		if resolved, err = resolveAssignmentProject(rooted, project); err != nil {
 			return assignment.Store{}, err
 		}
-		directory, err := resolved.Data().Assignments()
-		if err != nil {
+		if directory, err = resolved.Data().Assignments(); err != nil {
 			return assignment.Store{}, err
 		}
 		return assignment.Open(directory), nil
@@ -149,6 +151,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	addFlags(&cobra.Command{
 		Use:   "show <ASSIGNMENT-n>",
 		Short: "Show one Assignment with its text",
+		Long:  "Show one Assignment with its text and lifecycle. A message also has to and from and, under delivery, every delivery attempt: at, session, pane, state, outcome and reason. Readers must accept outcomes and reasons they do not know.",
 		Args:  validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := open()
@@ -163,16 +166,23 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var attempts []agentmessage.Attempt
+			if a.To != "" {
+				if attempts, err = agentmessage.Log(directory, a.ID); err != nil {
+					return err
+				}
+			}
 			shared := sharedExperience(resolved, strings.Join(append([]string{a.Title, a.Text}, a.Topics...), "\n"), a.Repos...)
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
-					Project    workspace.ProjectID   `json:"project"`
-					Assignment assignment.Assignment `json:"assignment"`
-					Lifecycle  assignment.Lifecycle  `json:"lifecycle"`
-					Knowledge  []knowledge.Item      `json:"knowledge,omitempty"`
-				}{resolved.ID, a, lifecycle, shared})
+					Project    workspace.ProjectID    `json:"project"`
+					Assignment assignment.Assignment  `json:"assignment"`
+					Lifecycle  assignment.Lifecycle   `json:"lifecycle"`
+					Delivery   []agentmessage.Attempt `json:"delivery,omitempty"`
+					Knowledge  []knowledge.Item       `json:"knowledge,omitempty"`
+				}{resolved.ID, a, lifecycle, attempts, shared})
 			}
-			return writeAssignmentText(cmd.OutOrStdout(), a, lifecycle, shared)
+			return writeAssignmentText(cmd.OutOrStdout(), a, lifecycle, attempts, shared)
 		},
 	})
 
@@ -292,7 +302,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 		Use:   "list [--view available|taken|archive|all]",
 		Short: "List Assignments by number, and files that cannot be read",
 		Long: "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\n" +
-			"Text lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title.",
+			"Text lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
 				return err
@@ -319,12 +329,16 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			}
 			var out strings.Builder
 			for _, item := range result.Items {
+				title := item.Title
+				if item.To != "" {
+					title = "to:" + item.To + " from:" + item.From + " " + title
+				}
 				if result.View == assignment.ViewAvailable {
-					fmt.Fprintf(&out, "%s %s %s %s\n", item.ID, item.CreatedAt, strings.Join(item.Repos, ","), item.Title)
+					fmt.Fprintf(&out, "%s %s %s %s\n", item.ID, item.CreatedAt, strings.Join(item.Repos, ","), title)
 					continue
 				}
 				at := cmp.Or(item.TakenAt, item.DoneAt, "-")
-				fmt.Fprintf(&out, "%s %s %s %s %s %s\n", item.ID, item.CreatedAt, strings.Join(item.Repos, ","), item.State, at, item.Title)
+				fmt.Fprintf(&out, "%s %s %s %s %s %s\n", item.ID, item.CreatedAt, strings.Join(item.Repos, ","), item.State, at, title)
 			}
 			for _, invalid := range result.Invalid {
 				fmt.Fprintf(&out, "invalid: %s: %s\n", invalid.File, invalid.Error)
@@ -362,10 +376,18 @@ func resolveAssignmentProject(d workspace.Dependencies, value string) (workspace
 }
 
 // writeAssignmentText writes a with its text and, after a blank line, any
-// shared experience.
-func writeAssignmentText(out io.Writer, a assignment.Assignment, l assignment.Lifecycle, shared []knowledge.Item) error {
+// shared experience. A message also has its recipient, sender and attempts.
+func writeAssignmentText(out io.Writer, a assignment.Assignment, l assignment.Lifecycle, attempts []agentmessage.Attempt, shared []knowledge.Item) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %s\nrepos: %s\ntopics: %s\ncreated: %s\nstate: %s\n\n%s", a.ID, a.Title, strings.Join(a.Repos, ", "), strings.Join(a.Topics, ", "), a.CreatedAt, lifecycleText(l), a.Text)
+	fmt.Fprintf(&b, "%s %s\nrepos: %s\ntopics: %s\n", a.ID, a.Title, strings.Join(a.Repos, ", "), strings.Join(a.Topics, ", "))
+	if a.To != "" {
+		fmt.Fprintf(&b, "to: %s\nfrom: %s\n", a.To, a.From)
+	}
+	fmt.Fprintf(&b, "created: %s\nstate: %s\n", a.CreatedAt, lifecycleText(l))
+	for _, attempt := range attempts {
+		fmt.Fprintf(&b, "delivery: %s %s\n", attempt.At, deliveryText(attempt))
+	}
+	fmt.Fprintf(&b, "\n%s", a.Text)
 	if len(shared) > 0 {
 		if !strings.HasSuffix(a.Text, "\n") {
 			b.WriteString("\n")

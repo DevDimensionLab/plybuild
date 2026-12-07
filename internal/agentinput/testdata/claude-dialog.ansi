@@ -1,0 +1,6 @@
+  [0m[38;2;153;153;153mImportant: Only use Claude Code with files you trust. Accessing untrusted files may pose security risks https://code.claude.com/docs/en/security[0m
+
+  [0m[38;2;177;185;249m❯ No, disable external imports[0m
+    Yes, allow external imports
+
+  [0m[3m[38;2;153;153;153mEnter to confirm · Esc to disable[0m

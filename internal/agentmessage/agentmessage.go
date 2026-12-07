@@ -1,0 +1,344 @@
+// Package agentmessage delivers a message, an Assignment with a recipient, to
+// the recipient's terminal through Herdr: one line that names the Assignment.
+// A delivery is one attempt under a lock per recipient name; nothing is ever
+// tried again by itself. Every attempt is logged in
+// <assignments>/.delivery/ASSIGNMENT-<n>.json, a list that only grows. The
+// Assignment and its lifecycle are never written.
+package agentmessage
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentinput"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/atomicfile"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
+)
+
+// Error classes of the recipient lookup and the delivery log.
+const (
+	ClassRecipientUnknown = "recipient_unknown"
+	ClassRecipientProject = "recipient_project_invalid"
+	ClassDeliveryInvalid  = "assignment_delivery_invalid"
+)
+
+// Outcomes of an attempt. Delivered means Herdr accepted the line and Ply saw
+// a sign of it; that the recipient has read it shows only as a take.
+const (
+	OutcomeDelivered    = "delivered"
+	OutcomeNotDelivered = "not_delivered"
+	OutcomeUnknown      = "unknown"
+)
+
+// Reasons of an attempt that is not delivered. Nothing was sent for the
+// first group; after the second the line may have been sent.
+const (
+	ReasonDeliveryInProgress      = "delivery_in_progress"
+	ReasonHerdrUnavailable        = "herdr_unavailable"
+	ReasonRecipientNotRunning     = "recipient_not_running"
+	ReasonRecipientAmbiguous      = "recipient_ambiguous"
+	ReasonRecipientProjectChanged = "recipient_project_changed"
+	ReasonRecipientBlocked        = "recipient_blocked"
+	ReasonRecipientStateUnknown   = "recipient_state_unknown"
+	ReasonRecipientWorking        = "recipient_working"
+	ReasonInputHasText            = "input_has_text"
+	ReasonInputUnreadable         = "input_unreadable"
+
+	ReasonSending            = "sending"
+	ReasonWorkingNotObserved = "working_not_observed"
+	ReasonPromptFailed       = "prompt_failed"
+	ReasonNotInQueue         = "not_in_queue"
+	ReasonAlreadyOnScreen    = "already_on_screen"
+)
+
+// Herdr is what a delivery reads from and sends through Herdr;
+// agentwork.HerdrRuntime is the real one.
+type Herdr interface {
+	List() ([]agentwork.Observation, error)
+	Get(agentwork.Identity) (agentwork.Observation, error)
+	PaneText(pane string, lines int, ansi bool) (string, error)
+	Prompt(agentwork.Identity, string) error
+	PromptUntilWorking(agentwork.Identity, string) error
+}
+
+// Attempt is one logged delivery attempt: when, the recipient's session and
+// pane and the Herdr state as far as they were found, and how it ended.
+// Readers must accept outcomes and reasons they do not know.
+type Attempt struct {
+	At      string `json:"at"`
+	Session string `json:"session,omitempty"`
+	Pane    string `json:"pane,omitempty"`
+	State   string `json:"state,omitempty"`
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// Result is the attempt Deliver made, or the last logged one when it made
+// none because the message is not available or is already delivered.
+type Result struct {
+	Attempt
+	Attempted bool             `json:"attempted"`
+	State     assignment.State `json:"state"`
+}
+
+// Delivery delivers the messages of one assignments directory. Records are
+// the posts of the agent register, read by the caller.
+type Delivery struct {
+	Dir     string
+	Project string
+	Records []agentregister.Record
+	Herdr   Herdr
+	Now     func() time.Time
+}
+
+const (
+	deliveryDir = ".delivery"
+	timeLayout  = "2006-01-02T15:04:05Z"
+	// fieldLines is how much of the pane the field is read from: the prompt
+	// box, what stands below it and a dialog in its place.
+	fieldLines = 30
+)
+
+// logFile is the envelope of a delivery log. Attempts must be there: a file
+// without the list is not a log, and never an empty history.
+type logFile struct {
+	Attempts *[]Attempt `json:"attempts"`
+}
+
+// Recipient returns the Project a message to name is stored in and the repo
+// it concerns, from the register posts with that name: they must share one
+// Project, and repo is "" unless they also share one repo.
+func Recipient(records []agentregister.Record, name string) (project, repo string, err error) {
+	found, repos := false, map[string]bool{}
+	for _, r := range records {
+		if r.Name != name {
+			continue
+		}
+		if found && r.Project != project {
+			return "", "", &assignment.Error{Class: ClassRecipientProject, Detail: "the agents registered as " + name + " are in several Projects"}
+		}
+		found, project = true, r.Project
+		repos[r.Repo] = true
+		repo = r.Repo
+	}
+	switch {
+	case !found:
+		return "", "", &assignment.Error{Class: ClassRecipientUnknown, Detail: "no agent is registered as " + name}
+	case project == "":
+		return "", "", &assignment.Error{Class: ClassRecipientProject, Detail: name + " is registered without a Project; it must run ply agent hello with --project"}
+	case len(repos) != 1:
+		repo = ""
+	}
+	return project, repo, nil
+}
+
+// Log returns the attempts logged for one Assignment, oldest first; none when
+// nothing is logged. A file that is not a log (no attempts list, or an attempt
+// without time or outcome) fails this Assignment only; outcomes and reasons
+// this version does not know are kept as they are.
+func Log(dir, id string) ([]Attempt, error) {
+	contents, err := os.ReadFile(logPath(dir, id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var log logFile
+	unreadable := &assignment.Error{Class: ClassDeliveryInvalid, Detail: "the delivery log of " + id + " cannot be read"}
+	if err != nil || json.Unmarshal(contents, &log) != nil || log.Attempts == nil {
+		return nil, unreadable
+	}
+	for _, attempt := range *log.Attempts {
+		if attempt.At == "" || attempt.Outcome == "" {
+			return nil, unreadable
+		}
+	}
+	return *log.Attempts, nil
+}
+
+func logPath(dir, id string) string { return filepath.Join(dir, deliveryDir, id+".json") }
+
+// Deliver makes one attempt to deliver the message id when it is available
+// and not already delivered; otherwise it answers with the last attempt. A
+// second delivery to the same recipient at the same time is not delivered
+// and not logged: the log belongs to the one that holds the lock.
+func (d Delivery) Deliver(id string) (Result, error) {
+	store := assignment.Open(d.Dir)
+	message, err := store.Read(id)
+	if err != nil {
+		return Result{}, err
+	}
+	if message.To == "" {
+		return Result{}, &assignment.Error{Class: assignment.ClassInvalidArguments, Detail: id + " is not a message: it has no recipient"}
+	}
+	if err := os.MkdirAll(filepath.Join(d.Dir, deliveryDir), 0o755); err != nil {
+		return Result{}, ioError("create the delivery directory")
+	}
+	lock, err := filelock.Acquire(filepath.Join(d.Dir, deliveryDir, message.To+".lock"), filelock.Options{Nonblocking: true})
+	if errors.Is(err, filelock.ErrBusy) {
+		return Result{Attempt: Attempt{At: d.at(), Outcome: OutcomeNotDelivered, Reason: ReasonDeliveryInProgress}, Attempted: true, State: assignment.StateAvailable}, nil
+	}
+	if err != nil {
+		return Result{}, ioError("lock the delivery to " + message.To)
+	}
+	result, err := d.deliverLocked(store, message)
+	if lock.Release() != nil && err == nil {
+		err = ioError("release the delivery lock of " + message.To)
+	}
+	return result, err
+}
+
+func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assignment) (Result, error) {
+	attempts, err := Log(d.Dir, message.ID)
+	if err != nil {
+		return Result{}, err
+	}
+	lifecycle, err := store.Lifecycle(message.ID)
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{State: lifecycle.State}
+	if len(attempts) > 0 {
+		result.Attempt = attempts[len(attempts)-1]
+	}
+	if lifecycle.State != assignment.StateAvailable || result.Outcome == OutcomeDelivered {
+		return result, nil
+	}
+	save := func(a Attempt) error {
+		all := append(attempts[:len(attempts):len(attempts)], a)
+		contents, err := json.MarshalIndent(logFile{&all}, "", "  ")
+		if err != nil || atomicfile.Replace(logPath(d.Dir, message.ID), append(contents, '\n'), 0o644) != nil {
+			return ioError("write the delivery log of " + message.ID)
+		}
+		return nil
+	}
+	attempt := Attempt{At: d.at()}
+	target, screen, reason := d.prepare(&attempt, message.To)
+	if reason == "" {
+		// The attempt stands as unknown while the line is sent, so a crash
+		// here never looks like nothing was sent.
+		attempt.Outcome, attempt.Reason = OutcomeUnknown, ReasonSending
+		if err := save(attempt); err != nil {
+			return Result{}, err
+		}
+		attempt.Outcome, attempt.Reason = d.send(target, attempt.State, screen, message)
+	} else {
+		attempt.Outcome, attempt.Reason = OutcomeNotDelivered, reason
+	}
+	if err := save(attempt); err != nil {
+		return Result{}, err
+	}
+	return Result{Attempt: attempt, Attempted: true, State: lifecycle.State}, nil
+}
+
+// prepare checks the recipient's posts, finds its pane, checks its state and
+// reads its input field. It fills in the attempt as far as it gets and returns
+// the reason nothing can be sent, or "" with the pane and the screen it read.
+func (d Delivery) prepare(attempt *Attempt, to string) (agentwork.Identity, string, string) {
+	// The register may have changed since the message was stored: the posts
+	// with the name must still agree on the Project it is stored in.
+	for _, r := range d.Records {
+		if r.Name == to && r.Project != d.Project {
+			return agentwork.Identity{}, "", ReasonRecipientProjectChanged
+		}
+	}
+	agents, err := d.Herdr.List()
+	if err != nil {
+		return agentwork.Identity{}, "", ReasonHerdrUnavailable
+	}
+	var live []agentwork.Observation
+	for _, r := range d.Records {
+		_, session, _ := strings.Cut(r.Actor, ":")
+		for _, a := range agents {
+			if r.Name == to && a.Provider == r.Provider && a.Session == session {
+				live = append(live, a)
+			}
+		}
+	}
+	switch {
+	case len(live) == 0:
+		return agentwork.Identity{}, "", ReasonRecipientNotRunning
+	case len(live) > 1:
+		return agentwork.Identity{}, "", ReasonRecipientAmbiguous
+	}
+	target := live[0].Identity
+	attempt.Session, attempt.Pane = target.Provider+":"+target.Session, target.Pane
+	seen, err := d.Herdr.Get(target)
+	switch {
+	case err != nil:
+		return target, "", ReasonHerdrUnavailable
+	case seen.Provider != target.Provider || seen.Session != target.Session || seen.Pane != target.Pane:
+		return target, "", ReasonRecipientStateUnknown
+	}
+	attempt.State = seen.Status
+	switch {
+	case seen.Status == "blocked":
+		return target, "", ReasonRecipientBlocked
+	// Only an explicit interactive_ready false stops the delivery. A pane a
+	// human started, such as a plan agent's, has no such field in Herdr, and a
+	// missing field is accepted (owner's choice through plybuild-plan, 7.12.2026).
+	case seen.LaunchPending || seen.Ready != nil && !*seen.Ready,
+		seen.Status != "idle" && seen.Status != "done" && seen.Status != "working":
+		return target, "", ReasonRecipientStateUnknown
+	// Text sent to a working Codex is not queued before Tab; not built yet.
+	case seen.Status == "working" && seen.Provider == agentregister.Providers[1]:
+		return target, "", ReasonRecipientWorking
+	}
+	screen, err := d.Herdr.PaneText(target.Pane, fieldLines, true)
+	if err != nil {
+		return target, "", ReasonInputUnreadable
+	}
+	read := agentinput.Claude
+	if seen.Provider == agentregister.Providers[1] {
+		read = agentinput.Codex
+	}
+	switch read(screen) {
+	case agentinput.Empty, agentinput.Suggestion:
+		return target, screen, ""
+	case agentinput.Typed:
+		return target, "", ReasonInputHasText
+	}
+	return target, "", ReasonInputUnreadable
+}
+
+var style = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+// send submits the one line and returns the outcome with its reason.
+func (d Delivery) send(target agentwork.Identity, state, screen string, message assignment.Assignment) (string, string) {
+	mark := message.From + ": message " + message.ID + ": "
+	line := mark + message.Title + ". Run: ply assignment show " + message.ID + " --project " + d.Project
+	if state != "working" {
+		switch err := d.Herdr.PromptUntilWorking(target, line); {
+		case err == nil:
+			return OutcomeDelivered, ""
+		case errors.Is(err, agentwork.ErrAgentBlocked):
+			return OutcomeNotDelivered, ReasonRecipientBlocked
+		}
+		return OutcomeUnknown, ReasonWorkingNotObserved
+	}
+	// A working Claude queues the line. It is delivered when it then stands
+	// on the screen; a line from an earlier attempt would prove nothing.
+	if strings.Contains(style.ReplaceAllString(screen, ""), mark) {
+		return OutcomeUnknown, ReasonAlreadyOnScreen
+	}
+	if d.Herdr.Prompt(target, line) != nil {
+		return OutcomeUnknown, ReasonPromptFailed
+	}
+	if after, err := d.Herdr.PaneText(target.Pane, fieldLines, false); err == nil && strings.Contains(after, mark) {
+		return OutcomeDelivered, ""
+	}
+	return OutcomeUnknown, ReasonNotInQueue
+}
+
+func (d Delivery) at() string { return d.Now().UTC().Format(timeLayout) }
+
+func ioError(detail string) error {
+	return &assignment.Error{Class: assignment.ClassIOError, Detail: detail}
+}

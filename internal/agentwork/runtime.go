@@ -3,9 +3,11 @@ package agentwork
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
+	"strconv"
 	"time"
 )
 
@@ -146,6 +148,54 @@ func (h HerdrRuntime) Prompt(i Identity, message string) error {
 	}
 	if json.Unmarshal(raw, &v) != nil || v.Type != "agent_prompted" {
 		return fmt.Errorf("herdr_ack_unknown")
+	}
+	return nil
+}
+
+// ErrAgentBlocked is Herdr's refusal to submit to a blocked agent; no input
+// was sent.
+var ErrAgentBlocked = errors.New("agent_blocked")
+
+// promptWorkingTimeout bounds the wait for working after a submission. Herdr
+// itself gives up after 5 s without an observed working or blocked state.
+const promptWorkingTimeout = 10 * time.Second
+
+// PaneText reads the last lines of a pane, with styles as SGR sequences when
+// ansi is set. The text is the screen as it stands, not a Herdr envelope.
+func (h HerdrRuntime) PaneText(pane string, lines int, ansi bool) (string, error) {
+	args := []string{"pane", "read", pane, "--lines", strconv.Itoa(lines)}
+	if ansi {
+		args = append(args, "--ansi")
+	}
+	data, e := h.callBytes(args...)
+	return string(data), e
+}
+
+// PromptUntilWorking submits message to an agent that is not working and
+// returns nil when Herdr then observed it working. ErrAgentBlocked means
+// nothing was sent; after any other error the input may have been sent.
+func (h HerdrRuntime) PromptUntilWorking(i Identity, message string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), promptWorkingTimeout+5*time.Second)
+	defer cancel()
+	var out, errout limitedOutput
+	args := []string{"agent", "prompt", i.Pane, message, "--wait", "--until", "working", "--timeout", strconv.FormatInt(promptWorkingTimeout.Milliseconds(), 10)}
+	if e := h.start(ctx, time.Second, false, &out, &errout, args...); e != nil || ctx.Err() != nil || out.overflow || errout.overflow {
+		var refused struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if e != nil && json.Unmarshal(errout.data, &refused) == nil && refused.Error.Code == ErrAgentBlocked.Error() {
+			return ErrAgentBlocked
+		}
+		return fmt.Errorf("herdr_source_unavailable")
+	}
+	var env struct {
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(out.data, &env) != nil || len(env.Result) == 0 || string(env.Result) == "null" || len(env.Error) > 0 && string(env.Error) != "null" {
+		return fmt.Errorf("herdr_response_invalid")
 	}
 	return nil
 }

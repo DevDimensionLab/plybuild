@@ -10374,6 +10374,50 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  printf '%s\\n' 'Kan du se p\u00e5 PLAN-12?' | ply agent message send plybuild-plan --title 'Sp\u00f8rsm\u00e5l om PLAN-12'\n  ply agent message deliver ASSIGNMENT-9 --project ply",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for message"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "A message is an Assignment with to and from, stored in the recipient's Project (<project wrapper>/data/assignments/). The recipient reads it with ply assignment show, takes it when it starts and marks it done; an answer is a new message whose title names the ID it answers.\nPly delivers a message by typing one line that names the Assignment into the recipient's terminal through Herdr, and only when that is safe. Every attempt is logged in data/assignments/.delivery/ and shown by ply assignment show.\nPly never tries again by itself: a message that is not delivered fails with the reason, and the sender decides what happens next.",
+        "path": "ply agent message",
+        "runnable": true,
+        "short": "Send a message to another agent by its name",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "message"
+      },
+      "kind": "command_added",
+      "path": "ply agent message"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  printf '%s\\n' 'Vis repo-tags i backlog list.' | ply assignment add --title 'Vis repo-tags' --repo ply --topic backlog\n  ply assignment show ASSIGNMENT-7 --format json\n  ply assignment take ASSIGNMENT-7 --revision 0 --as claude:<session-id>\n  ply assignment done ASSIGNMENT-7 --claim <claim>\n  ply assignment list --project ply --view archive",
         "flags": [
           {
@@ -10413,7 +10457,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "An Assignment is a short work description stored in a Project of the containing Ply workspace: ASSIGNMENT-<n>, a title, text read from stdin, one or more repo IDs of the Project and optional topics. It is never changed after add.\nAssignments live as one JSON file each in <project wrapper>/data/assignments/.\nWithout --project the single Project whose wrapper contains the current directory is used.\n--workspace selects a workspace by its physical root instead of the current directory, for an agent working outside it.\nAn agent takes an Assignment before working on it and marks it done when finished; done puts it in the archive view of list. The original file is never changed: the lifecycle is kept in data/assignments/.lifecycle/.\nAn agent session starts on one with the ply-assignment skill: /ply-assignment ASSIGNMENT-<n>.",
+        "long": "An Assignment is a short work description stored in a Project of the containing Ply workspace: ASSIGNMENT-<n>, a title, text read from stdin, one or more repo IDs of the Project and optional topics. It is never changed after add.\nAssignments live as one JSON file each in <project wrapper>/data/assignments/.\nWithout --project the single Project whose wrapper contains the current directory is used.\n--workspace selects a workspace by its physical root instead of the current directory, for an agent working outside it.\nAn agent takes an Assignment before working on it and marks it done when finished; done puts it in the archive view of list. The original file is never changed: the lifecycle is kept in data/assignments/.lifecycle/.\nAn agent session starts on one with the ply-assignment skill: /ply-assignment ASSIGNMENT-<n>.\nA message between agents (ply agent message send) is an Assignment with to and from; show and list show them.",
         "path": "ply assignment",
         "runnable": true,
         "short": "Add, show, list, take, release and finish the Assignments of a Project",
@@ -17482,6 +17526,76 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for deliver"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "the recipient's Project ID (default: the Project whose wrapper contains the current directory)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Make one delivery attempt for a stored message, under the rules of send. It sends only when the message is still available and its last attempt is not delivered; otherwise it prints <id> not sent (<state>): <last outcome> and exits 0. After unknown the line may already be in the recipient's terminal: look before you deliver again.\nIt prints <id> <outcome> [<reason>] and exits with message_not_delivered when the attempt did not end as delivered; the error ends with the command to run again.\nWithout --project the single Project whose wrapper contains the current directory is used; the ID is the one send printed, in the recipient's Project.",
+        "path": "ply agent message deliver",
+        "runnable": true,
+        "short": "Try once more to deliver a message that is not delivered",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "deliver <ASSIGNMENT-n>"
+      },
+      "kind": "command_added",
+      "path": "ply agent message deliver"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for group"
           },
           {
@@ -17810,7 +17924,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title.",
+        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title.",
         "path": "ply assignment list",
         "runnable": true,
         "short": "List Assignments by number, and files that cannot be read",
@@ -18475,20 +18589,33 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
-            "usage": "help for show"
+            "usage": "help for send"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "repo",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "repo ID of the recipient's Project the message concerns (repeatable; default: the repo of the recipient's register post)"
           },
           {
             "annotations": {},
             "default": "",
             "deprecated": "",
             "hidden": false,
-            "name": "project",
+            "name": "title",
             "no_opt_default": "",
             "scope": "local",
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+            "usage": "one-line title (required)"
           }
         ],
         "has_args_validator": true,
@@ -18497,16 +18624,16 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "",
-        "path": "ply assignment show",
+        "long": "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is the name this session is registered with (ply agent hello).\nThe posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\nThe message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types \u00ab<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>\u00bb.\nOutput is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>. When it is not delivered send exits with message_not_delivered and the message stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\nOnce the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\nReasons when nothing was typed: recipient_not_running, recipient_ambiguous (several live sessions with the name), recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), herdr_unavailable, recipient_blocked, recipient_state_unknown, recipient_working (a working Codex), input_has_text, input_unreadable, delivery_in_progress. After unknown the line may have been typed. Readers must accept reasons they do not know.\ndelivered means Herdr accepted the line and Ply saw a sign of it; that the recipient has read it shows only when it takes the Assignment.",
+        "path": "ply agent message send",
         "runnable": true,
-        "short": "Show one Assignment with its text",
+        "short": "Store a message to the agent with that name and deliver it once",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "show <ASSIGNMENT-n>"
+        "use": "send <name> --title <title> [--repo <repo-id>]..."
       },
       "kind": "command_added",
-      "path": "ply assignment show"
+      "path": "ply agent message send"
     },
     {
       "after": {
@@ -18577,6 +18704,76 @@
       },
       "kind": "command_added",
       "path": "ply intelligence show"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for show"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Show one Assignment with its text and lifecycle. A message also has to and from and, under delivery, every delivery attempt: at, session, pane, state, outcome and reason. Readers must accept outcomes and reasons they do not know.",
+        "path": "ply assignment show",
+        "runnable": true,
+        "short": "Show one Assignment with its text",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "show <ASSIGNMENT-n>"
+      },
+      "kind": "command_added",
+      "path": "ply assignment show"
     },
     {
       "after": {
