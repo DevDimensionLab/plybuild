@@ -40,8 +40,9 @@ func newRepoCreateCommand(env repoCreateEnv) *cobra.Command {
 		Long: "Establish the repository <repo-name> of a Project in fixed order: wrapper directory <Project root>/<repo-name>,\n" +
 			"local Git repository, a first commit with README.md when the branch has none, private GitHub repository, remote,\n" +
 			"workspace definition, wrapper metadata and the local planning repository <repo-name>-plan in the wrapper.\n" +
-			"The planning repository is made from the template ~/.agents/templates/plan-repo ({{repo}} and {{date}} filled in,\n" +
-			"gitignore named .gitignore, the template's README.md left out), committed once on main and has no remote.\n" +
+			"The planning repository is made from the template ~/.agents/templates/plan-repo ({{repo}}, {{project}} and\n" +
+			"{{date}} filled in, {{project}} with the Project ID, gitignore named .gitignore, the template's README.md\n" +
+			"left out), committed once on main and has no remote.\n" +
 			"The command creates a private GitHub repository through gh when it is not visible.\n" +
 			"The repository name is the repository ID, the wrapper name and the GitHub name. The Project is the one whose\n" +
 			"root is the current directory unless --project is given; github_owner, leaf, branch and remote come from\n" +

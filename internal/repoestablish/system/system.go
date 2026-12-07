@@ -60,7 +60,7 @@ func New(runner process.Runner, planTemplate string) repoestablish.Dependencies 
 
 func newDependencies(runner process.Runner, planTemplate string, h hooks) repoestablish.Dependencies {
 	plan := func(r repoestablish.Resolved) wrapperplan.Request {
-		return planRequest(planTemplate, r.Wrapper, r.RepoName, h.today())
+		return planRequest(planTemplate, r.Wrapper, r.RepoName, r.Project, h.today())
 	}
 	return repoestablish.Dependencies{
 		Prepare: prepare,
@@ -110,13 +110,13 @@ func newDependencies(runner process.Runner, planTemplate string, h hooks) repoes
 }
 
 // EnsurePlan creates or verifies the planning repository of repo in wrapper
-// from planTemplate, as the plan step of ply repo create does.
-func EnsurePlan(ctx context.Context, runner process.Runner, planTemplate, wrapper, repo string) (bool, error) {
-	return ensurePlan(ctx, runner, planRequest(planTemplate, wrapper, repo, time.Now().Format(time.DateOnly)))
+// from planTemplate, filled in for project, as the plan step of ply repo create does.
+func EnsurePlan(ctx context.Context, runner process.Runner, planTemplate, wrapper, repo, project string) (bool, error) {
+	return ensurePlan(ctx, runner, planRequest(planTemplate, wrapper, repo, project, time.Now().Format(time.DateOnly)))
 }
 
-func planRequest(planTemplate, wrapper, repo, date string) wrapperplan.Request {
-	return wrapperplan.Request{Template: planTemplate, Wrapper: wrapper, Repo: repo, Date: date, Branch: wrapperplan.DefaultBranch}
+func planRequest(planTemplate, wrapper, repo, project, date string) wrapperplan.Request {
+	return wrapperplan.Request{Template: planTemplate, Wrapper: wrapper, Repo: repo, Project: project, Date: date, Branch: wrapperplan.DefaultBranch}
 }
 
 func ensurePlan(ctx context.Context, runner process.Runner, req wrapperplan.Request) (bool, error) {

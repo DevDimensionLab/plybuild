@@ -31,7 +31,7 @@ func planWorkspace(t *testing.T) string {
 	if err := os.MkdirAll(template, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(template, "AGENTS.md"), []byte("# {{repo}}-plan\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(template, "AGENTS.md"), []byte("# {{repo}}-plan in {{project}}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{"a/struct_diagram/main", "a/shared"} {
@@ -61,7 +61,7 @@ func TestRepoPlanCreatesPlanningRepositoryNamedByRepositoryID(t *testing.T) {
 	if err != nil || stdout != "Planning repository "+plan+": created\n" {
 		t.Fatalf("stdout %q, error %v", stdout, err)
 	}
-	if data, err := os.ReadFile(filepath.Join(plan, "AGENTS.md")); err != nil || string(data) != "# struct-diagram-plan\n" {
+	if data, err := os.ReadFile(filepath.Join(plan, "AGENTS.md")); err != nil || string(data) != "# struct-diagram-plan in a\n" {
 		t.Fatalf("AGENTS.md %q, error %v", data, err)
 	}
 	if out, err := exec.Command("git", "-C", plan, "rev-list", "--count", "HEAD").Output(); err != nil || string(out) != "1\n" {

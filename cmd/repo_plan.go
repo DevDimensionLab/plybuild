@@ -21,8 +21,9 @@ func newRepoPlanCommand(runner process.Runner) *cobra.Command {
 		Short: "Create the planning repository of the repository whose wrapper is the current directory",
 		Long: "Create the local planning repository <repo-id>-plan in the current directory, as the last step of ply repo create does.\n" +
 			"The current directory must be the wrapper of exactly one repository in ply-workspace.json; its ID names the\n" +
-			"planning repository. The planning repository is made from the template ~/.agents/templates/plan-repo, committed\n" +
-			"once on main and has no remote. An existing planning repository is left unchanged; a conflict is never overwritten.",
+			"planning repository. The planning repository is made from the template ~/.agents/templates/plan-repo ({{repo}},\n" +
+			"{{project}} and {{date}} filled in, {{project}} with the ID of the repository's Project), committed once on main\n" +
+			"and has no remote. An existing planning repository is left unchanged; a conflict is never overwritten.",
 		Example: "  cd ply_projects/ply_structurizr && ply repo plan",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -40,7 +41,7 @@ func newRepoPlanCommand(runner process.Runner) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("%w: working directory: %v", repoestablish.ErrInvalid, err)
 			}
-			repo, err := repoAtWrapper(observed.Root, cwd)
+			repo, project, err := repoAtWrapper(observed.Root, cwd)
 			if err != nil {
 				return err
 			}
@@ -48,7 +49,7 @@ func newRepoPlanCommand(runner process.Runner) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("%w: home directory for the planning template: %v", repoestablish.ErrInvalid, err)
 			}
-			changed, err := system.EnsurePlan(cmd.Context(), runner, filepath.Join(home, system.PlanTemplate), cwd, repo)
+			changed, err := system.EnsurePlan(cmd.Context(), runner, filepath.Join(home, system.PlanTemplate), cwd, repo, project)
 			if err != nil {
 				return err
 			}
@@ -63,26 +64,28 @@ func newRepoPlanCommand(runner process.Runner) *cobra.Command {
 }
 
 // repoAtWrapper returns the ID of the one defined repository whose wrapper is
-// the physical directory cwd.
-func repoAtWrapper(root, cwd string) (string, error) {
+// the physical directory cwd, and the ID of its Project.
+func repoAtWrapper(root, cwd string) (string, string, error) {
 	defs, _, err := workspacedef.Read(root)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if defs == nil {
-		return "", fmt.Errorf("%w: %s is missing in %s", repoestablish.ErrInvalid, workspacedef.File, root)
+		return "", "", fmt.Errorf("%w: %s is missing in %s", repoestablish.ErrInvalid, workspacedef.File, root)
 	}
 	var ids []string
+	var project string
 	for _, p := range defs.Projects {
 		for _, r := range p.Repos {
 			if r.Wrapper != "" && workspace.ResolveDefinitionPath(root, r.Wrapper) == cwd {
 				ids = append(ids, r.ID)
+				project = p.ID
 			}
 		}
 	}
 	if len(ids) != 1 {
-		return "", fmt.Errorf("%w: %d repositories (%s) have wrapper %s; run from the wrapper of exactly one repository",
+		return "", "", fmt.Errorf("%w: %d repositories (%s) have wrapper %s; run from the wrapper of exactly one repository",
 			repoestablish.ErrInvalid, len(ids), strings.Join(ids, ", "), cwd)
 	}
-	return ids[0], nil
+	return ids[0], project, nil
 }

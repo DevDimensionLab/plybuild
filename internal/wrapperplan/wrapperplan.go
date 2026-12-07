@@ -1,7 +1,7 @@
 // Package wrapperplan creates the local planning repository <repo>-plan in a
 // repository wrapper from a template directory: the template's files with
-// {{repo}} and {{date}} filled in, gitignore named .gitignore and the
-// template's own README.md left out, committed once on a branch without
+// {{repo}}, {{project}} and {{date}} filled in, gitignore named .gitignore and
+// the template's own README.md left out, committed once on a branch without
 // remote. The repository is built beside the target and renamed into place,
 // so the target is either absent or complete.
 package wrapperplan
@@ -37,7 +37,7 @@ const (
 
 // Request names the template, the wrapper and the values filled in.
 type Request struct {
-	Template, Wrapper, Repo, Date, Branch string
+	Template, Wrapper, Repo, Project, Date, Branch string
 }
 
 var (
@@ -145,13 +145,21 @@ type file struct {
 	mode fs.FileMode
 }
 
+// pathElement accepts a value that is one path element without braces, so
+// that a filled-in value never forms a path or a placeholder.
+func pathElement(value string) bool {
+	return value != "" && value != "." && value != ".." && !strings.ContainsAny(value, "/{}")
+}
+
 // files reads the template as the planning repository's files by relative path.
 func files(req Request) (map[string]file, error) {
 	switch {
 	case !filepath.IsAbs(req.Template) || !filepath.IsAbs(req.Wrapper):
 		return nil, fail(ErrInvalid, "template and wrapper must be absolute paths")
-	case req.Repo == "" || strings.ContainsAny(req.Repo, "/{}") || req.Repo == "." || req.Repo == "..":
+	case !pathElement(req.Repo):
 		return nil, fail(ErrInvalid, "repository name %q must be one path element", req.Repo)
+	case !pathElement(req.Project):
+		return nil, fail(ErrInvalid, "Project ID %q must be one path element", req.Project)
 	case !datePattern.MatchString(req.Date):
 		return nil, fail(ErrInvalid, "date %q must be YYYY-MM-DD", req.Date)
 	case req.Branch == "":
@@ -181,7 +189,9 @@ func files(req Request) (map[string]file, error) {
 		if err != nil {
 			return err
 		}
-		data = bytes.ReplaceAll(bytes.ReplaceAll(data, []byte("{{repo}}"), []byte(req.Repo)), []byte("{{date}}"), []byte(req.Date))
+		for name, value := range map[string]string{"{{repo}}": req.Repo, "{{project}}": req.Project, "{{date}}": req.Date} {
+			data = bytes.ReplaceAll(data, []byte(name), []byte(value))
+		}
 		if left := placeholder.Find(data); left != nil {
 			return fmt.Errorf("%s has the unknown placeholder %s", rel, left)
 		}

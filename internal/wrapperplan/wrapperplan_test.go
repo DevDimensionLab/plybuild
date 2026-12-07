@@ -31,7 +31,7 @@ func setup(t *testing.T) (string, string, process.Runner) {
 		"README.md":           "# Mal: planrepo\n",
 		"gitignore":           ".build/\n",
 		"claude-dev-start.sh": "#!/bin/sh\nexec python3 scripts/start.py \"$@\"\n",
-		"scripts/start.py":    "OWNER = \"{{repo}}-plan\"\n",
+		"scripts/start.py":    "OWNER = \"{{repo}}-plan\"\nPROJECT = \"{{project}}\"\n",
 	} {
 		path := filepath.Join(template, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -61,7 +61,7 @@ func git(t *testing.T, dir string, args ...string) string {
 }
 
 func request(template, wrapper string) Request {
-	return Request{Template: template, Wrapper: wrapper, Repo: "demo", Date: "2026-11-15", Branch: DefaultBranch}
+	return Request{Template: template, Wrapper: wrapper, Repo: "demo", Project: "demo-project", Date: "2026-11-15", Branch: DefaultBranch}
 }
 
 func TestEnsureCreatesTheFilledPlanningRepositoryOnce(t *testing.T) {
@@ -76,7 +76,7 @@ func TestEnsureCreatesTheFilledPlanningRepositoryOnce(t *testing.T) {
 	for name, want := range map[string]string{
 		"AGENTS.md":        "# demo-plan\n\nLaget 2026-11-15.\n",
 		".gitignore":       ".build/\n",
-		"scripts/start.py": "OWNER = \"demo-plan\"\n",
+		"scripts/start.py": "OWNER = \"demo-plan\"\nPROJECT = \"demo-project\"\n",
 	} {
 		if got, err := os.ReadFile(filepath.Join(target, name)); err != nil || string(got) != want {
 			t.Fatalf("%s = %q, %v", name, got, err)
@@ -133,6 +133,17 @@ func TestCheckRejectsAnUnusableTemplateBeforeAnyEffect(t *testing.T) {
 				t.Fatalf("effect despite unusable template: %v", entries)
 			}
 		})
+	}
+}
+
+func TestCheckRejectsAProjectThatIsNotOnePathElement(t *testing.T) {
+	for _, project := range []string{"", ".", "..", "a/b", "{{repo}}"} {
+		template, wrapper, _ := setup(t)
+		req := request(template, wrapper)
+		req.Project = project
+		if err := Check(req); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("Check with Project %q = %v, want ErrInvalid", project, err)
+		}
 	}
 }
 

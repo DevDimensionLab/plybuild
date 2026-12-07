@@ -98,7 +98,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
 	f.template = filepath.Join(home, ".agents", "templates", "plan-repo")
-	write(t, filepath.Join(f.template, "AGENTS.md"), "# {{repo}}-plan {{date}}\n")
+	write(t, filepath.Join(f.template, "AGENTS.md"), "# {{repo}}-plan {{date}} {{project}}\n")
 	write(t, filepath.Join(f.template, "gitignore"), ".build/\n")
 	for _, dir := range []string{"projects/ply/main", "apps/app/main"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
@@ -270,7 +270,7 @@ func TestRunEstablishesUnderExplicitWorkspaceOnly(t *testing.T) {
 		t.Fatalf("first commit %q, error %v", tree, err)
 	}
 	plan := filepath.Join(wrapper, "code-map-plan")
-	if agents := f.read(filepath.Join(plan, "AGENTS.md")); agents != "# code-map-plan 2026-11-15\n" {
+	if agents := f.read(filepath.Join(plan, "AGENTS.md")); agents != "# code-map-plan 2026-11-15 ply\n" {
 		t.Fatalf("planning AGENTS.md %q", agents)
 	}
 	if log, err := exec.Command("git", "-C", plan, "log", "--format=%s", "main").Output(); err != nil || strings.Count(string(log), "\n") != 1 {
