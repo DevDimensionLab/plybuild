@@ -96,6 +96,23 @@ func (d agentStartDependencies) plan(name, project string) (agentStartPlan, erro
 	return plan, err
 }
 
+// folderAgent names the agent of the shell's physical working directory.
+func (d agentStartDependencies) folderAgent(project string) (agentStartPlan, error) {
+	root, defs, err := agentDefinitions(d.register.workspace)
+	if err != nil {
+		return agentStartPlan{}, err
+	}
+	cwd, err := workspace.ProjectPhysicalWorkingDirectory(d.register.workspace.Files)
+	if err != nil {
+		return agentStartPlan{}, err
+	}
+	p, name, err := selectFolderAgent(root, defs, project, cwd)
+	if err != nil {
+		return agentStartPlan{}, err
+	}
+	return agentStartPlan{Name: name, Project: p.ID}, nil
+}
+
 func readAgentHandoff(cwd string, h workspacedef.AgentHandoff) (string, error) {
 	path := h.File
 	if !filepath.IsAbs(path) {
@@ -307,13 +324,35 @@ func readAgentStartReceipt(path string) (agentstart.Receipt, error) {
 func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 	var project, herdrWorkspace, override string
 	var check, printPrompt, here, resume bool
-	c := &cobra.Command{Use: "start <name>", Short: "Start a defined agent with quota and workspace checks", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell.", Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
+		fromFolder := len(args) == 0
 		if (check && printPrompt) || (here && (check || printPrompt || resume)) || (printPrompt && resume) {
 			return fmt.Errorf("--check, --print-prompt and --here are mutually exclusive")
 		}
-		p, err := d.plan(args[0], project)
+		name := ""
+		if fromFolder {
+			if resume || c.Flags().Changed("herdr-workspace") {
+				return fmt.Errorf("--resume and --herdr-workspace require an agent name")
+			}
+			// The live check skips the own pane, so an agent would start itself again.
+			if !printPrompt && (os.Getenv("CLAUDE_CODE_SESSION_ID") != "" || os.Getenv("CODEX_THREAD_ID") != "") {
+				return fmt.Errorf("agent_start_inside_agent: this is an agent session; start with the agent name, which opens a new tab")
+			}
+			found, err := d.folderAgent(project)
+			if err != nil {
+				return err
+			}
+			name, project = found.Name, found.Project
+			here = !check && !printPrompt
+		} else {
+			name = args[0]
+		}
+		p, err := d.plan(name, project)
 		if err != nil {
 			return err
+		}
+		if fromFolder {
+			fmt.Fprintf(c.ErrOrStderr(), "Agent %s, Project %s, working directory %s\n", p.Name, p.Project, p.Cwd)
 		}
 		if printPrompt {
 			_, err = fmt.Fprint(c.OutOrStdout(), p.prompt())
@@ -371,7 +410,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			}
 			warnUnknownQuota(c.ErrOrStderr(), guard)
 		}
-		if here {
+		if here || (check && fromFolder) {
 			hereTab := ""
 			herePane := os.Getenv("HERDR_PANE_ID")
 			if herePane != "" {
@@ -385,6 +424,9 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 					return err
 				}
 				fmt.Fprintf(c.ErrOrStderr(), "Warning: cannot check whether %s is running: %v\n", p.Name, err)
+			}
+			if check {
+				return writeAssignmentJSON(c.OutOrStdout(), p)
 			}
 			if hereTab != "" {
 				tabs, err := d.register.herdr.Tabs()

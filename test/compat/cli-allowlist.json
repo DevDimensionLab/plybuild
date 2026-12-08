@@ -16635,13 +16635,13 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "",
+        "long": "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell.",
         "path": "ply agent start",
         "runnable": true,
         "short": "Start a defined agent with quota and workspace checks",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "start <name>"
+        "use": "start [name]"
       },
       "kind": "command_added",
       "path": "ply agent start"

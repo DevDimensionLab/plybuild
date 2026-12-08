@@ -900,3 +900,376 @@ func TestAgentHereWarnsAndExecutesWhenTabRenameFails(t *testing.T) {
 		t.Fatalf("rename not attempted: %v", h.renames)
 	}
 }
+
+// folderAgentFixture is planAgentFixture with the shell outside any agent
+// session, as when the owner types the command.
+func folderAgentFixture(t *testing.T) (string, agentStartDependencies, *fakeAgentHerdr) {
+	t.Helper()
+	root, d, h := planAgentFixture(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	return root, d, h
+}
+
+func editFolderAgentDefinitions(t *testing.T, root string, edit func(*workspacedef.Definitions)) {
+	t.Helper()
+	_, err := workspacedef.Apply(root, func(f *workspacedef.Definitions) (bool, error) {
+		edit(f)
+		return true, nil
+	}, func(workspacedef.Definitions) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func folderAgent(name, repo string) workspacedef.Agent {
+	return workspacedef.Agent{Name: name, Role: "planner", Repo: repo, Work: "expert", Enabled: true, Read: []string{}, Prompt: ""}
+}
+
+type folderAgentStart struct{ cwd, name, prompt string }
+
+func captureFolderAgentStart(d *agentStartDependencies) *folderAgentStart {
+	started := &folderAgentStart{}
+	d.here = func(cwd, _, _, _, prompt, name string) error {
+		*started = folderAgentStart{cwd: cwd, name: name, prompt: prompt}
+		return nil
+	}
+	return started
+}
+
+func TestAgentStartWithoutNameStartsTheAgentOfTheFolderHere(t *testing.T) {
+	for _, dir := range []string{"a/app", "a/app/docs/deep"} {
+		t.Run(dir, func(t *testing.T) {
+			root, d, _ := folderAgentFixture(t)
+			t.Setenv("HERDR_WORKSPACE_ID", "")
+			if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(filepath.Join(root, dir))
+			started := captureFolderAgentStart(&d)
+			out, stderr, err := runPlanAgentWithStderr(t, d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if started.cwd != filepath.Join(root, "a/app") || started.name != "planner" || !strings.Contains(started.prompt, "ply agent hello --name planner --role planner --project a --repo a-app") {
+				t.Fatalf("started %+v", started)
+			}
+			if !strings.Contains(stderr, "Agent planner, Project a, working directory "+filepath.Join(root, "a/app")+"\n") {
+				t.Fatalf("stderr %q", stderr)
+			}
+			if out != "" {
+				t.Fatalf("stdout %q", out)
+			}
+			state, _ := plyStateDir()
+			if _, err := os.Stat(state); !os.IsNotExist(err) {
+				t.Fatalf("start here wrote a receipt: %v", err)
+			}
+		})
+	}
+}
+
+func TestAgentStartWithoutNameAcceptsExplicitHere(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	t.Chdir(filepath.Join(root, "a/app"))
+	started := captureFolderAgentStart(&d)
+	if _, err := runPlanAgent(t, d, "--here"); err != nil || started.name != "planner" {
+		t.Fatalf("started %+v, error %v", started, err)
+	}
+}
+
+func TestAgentStartWithoutNameRunsTheChecksOfStartHere(t *testing.T) {
+	root, d, h := folderAgentFixture(t)
+	t.Chdir(filepath.Join(root, "a/app"))
+	h.tabs = []agentwork.Tab{{ID: "w1:t1", Label: "planner", PaneCount: 1}}
+	h.agents = []agentwork.Observation{herdrAgent("claude", "", "w1:p1", "w1:t1", "")}
+	_, err := runPlanAgent(t, d)
+	if err == nil || !strings.Contains(err.Error(), "agent_running") {
+		t.Fatalf("running agent: %v", err)
+	}
+	h.agents, h.tabs = nil, nil
+	editFolderAgentDefinitions(t, root, func(f *workspacedef.Definitions) { f.Projects[0].Agents[0].Enabled = false })
+	_, err = runPlanAgent(t, d)
+	if err == nil || !strings.Contains(err.Error(), "agent_disabled: planner") {
+		t.Fatalf("disabled agent: %v", err)
+	}
+}
+
+func TestAgentStartWithoutNameFindsNoAgentOutsideEveryRepo(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	for _, dir := range []string{root, filepath.Join(root, "a"), filepath.Join(root, "a/lib")} {
+		t.Chdir(dir)
+		_, err := runPlanAgent(t, d)
+		if err == nil || err.Error() != "agent_not_found_for_folder: "+dir {
+			t.Fatalf("%s: %v", dir, err)
+		}
+	}
+}
+
+func TestAgentStartWithoutNameUsesTheDeepestRepo(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	if err := os.MkdirAll(filepath.Join(root, "a/app/inner/sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	editFolderAgentDefinitions(t, root, func(f *workspacedef.Definitions) {
+		f.Projects[1].Repos = append(f.Projects[1].Repos, workspacedef.Repo{ID: "b-inner", Path: "a/app/inner"})
+		f.Projects[1].Agents = []workspacedef.Agent{folderAgent("inner", "b-inner")}
+	})
+	for dir, want := range map[string]string{"a/app/inner/sub": "inner", "a/app/inner": "inner", "a/app": "planner"} {
+		t.Chdir(filepath.Join(root, dir))
+		started := captureFolderAgentStart(&d)
+		if _, err := runPlanAgent(t, d); err != nil || started.name != want {
+			t.Fatalf("%s: started %+v, error %v, want %s", dir, started, err, want)
+		}
+	}
+}
+
+func TestAgentStartWithoutNameListsCandidatesOfAnAmbiguousFolder(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	editFolderAgentDefinitions(t, root, func(f *workspacedef.Definitions) {
+		f.Projects[0].Agents = append(f.Projects[0].Agents, folderAgent("reviewer", "a-app"))
+		f.Projects[1].Repos = append(f.Projects[1].Repos, workspacedef.Repo{ID: "b-shared", Path: "a/app"})
+		f.Projects[1].Agents = []workspacedef.Agent{folderAgent("guest", "b-shared")}
+	})
+	t.Chdir(filepath.Join(root, "a/app"))
+	_, err := runPlanAgent(t, d)
+	if err == nil || !strings.HasPrefix(err.Error(), "agent_ambiguous_for_folder: ") {
+		t.Fatalf("ambiguous: %v", err)
+	}
+	for _, candidate := range []string{"planner (Project a)", "reviewer (Project a)", "guest (Project b)"} {
+		if !strings.Contains(err.Error(), candidate) {
+			t.Fatalf("missing candidate %q in %v", candidate, err)
+		}
+	}
+	started := captureFolderAgentStart(&d)
+	if _, err = runPlanAgent(t, d, "--project", "b"); err != nil || started.name != "guest" || !strings.Contains(started.prompt, "--project b") {
+		t.Fatalf("--project b: started %+v, error %v", started, err)
+	}
+	_, err = runPlanAgent(t, d, "--project", "a")
+	if err == nil || !strings.Contains(err.Error(), "agent_ambiguous_for_folder") || strings.Contains(err.Error(), "guest") {
+		t.Fatalf("--project a: %v", err)
+	}
+}
+
+// skipUnlessCaseAlias skips when the volume is case-sensitive: there alias
+// names another directory, or none, and not dir itself.
+func skipUnlessCaseAlias(t *testing.T, dir, alias string) {
+	t.Helper()
+	want, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.Stat(alias)
+	if err != nil || !os.SameFile(want, got) {
+		t.Skip("case-sensitive volume: " + alias + " is not " + dir)
+	}
+}
+
+func TestAgentStartWithoutNameUsesTheDeepestRepoThroughACaseAlias(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	if err := os.MkdirAll(filepath.Join(root, "a/app/inner/sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skipUnlessCaseAlias(t, filepath.Join(root, "a/app/inner"), filepath.Join(root, "a/app/INNER"))
+	editFolderAgentDefinitions(t, root, func(f *workspacedef.Definitions) {
+		f.Projects[1].Repos = append(f.Projects[1].Repos, workspacedef.Repo{ID: "b-inner", Path: "a/app/INNER"})
+		f.Projects[1].Agents = []workspacedef.Agent{folderAgent("inner", "b-inner")}
+	})
+	t.Chdir(filepath.Join(root, "a/app/inner/sub"))
+	started := captureFolderAgentStart(&d)
+	if _, err := runPlanAgent(t, d); err != nil || started.name != "inner" {
+		t.Fatalf("started %+v, error %v, want inner", started, err)
+	}
+}
+
+func TestAgentStartWithoutNameListsCandidatesOfACaseAliasedFolder(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	skipUnlessCaseAlias(t, filepath.Join(root, "a/app"), filepath.Join(root, "a/APP"))
+	editFolderAgentDefinitions(t, root, func(f *workspacedef.Definitions) {
+		f.Projects[1].Repos = append(f.Projects[1].Repos, workspacedef.Repo{ID: "b-shared", Path: "a/APP"})
+		f.Projects[1].Agents = []workspacedef.Agent{folderAgent("other", "b-shared")}
+	})
+	t.Chdir(filepath.Join(root, "a/app"))
+	started := captureFolderAgentStart(&d)
+	_, err := runPlanAgent(t, d)
+	if err == nil || !strings.HasPrefix(err.Error(), "agent_ambiguous_for_folder: ") || started.name != "" {
+		t.Fatalf("ambiguous: started %+v, error %v", started, err)
+	}
+	for _, candidate := range []string{"planner (Project a)", "other (Project b)"} {
+		if !strings.Contains(err.Error(), candidate) {
+			t.Fatalf("missing candidate %q in %v", candidate, err)
+		}
+	}
+}
+
+func TestAgentStartWithoutNameProjectNarrowsTheLookup(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	t.Chdir(filepath.Join(root, "a/app"))
+	_, err := runPlanAgent(t, d, "--project", "b")
+	if err == nil || !strings.Contains(err.Error(), "agent_not_found_for_folder") {
+		t.Fatalf("other Project: %v", err)
+	}
+	_, err = runPlanAgent(t, d, "--project", "missing")
+	if err == nil || !strings.Contains(err.Error(), "--project") {
+		t.Fatalf("unknown Project: %v", err)
+	}
+}
+
+func TestAgentCheckAndPrintPromptWithoutNameShowTheAgentOfTheFolder(t *testing.T) {
+	root, d, h := folderAgentFixture(t)
+	t.Chdir(filepath.Join(root, "a/app"))
+	out, stderr, err := runPlanAgentWithStderr(t, d, "--print-prompt")
+	if err != nil || !strings.HasPrefix(out, "First run: ply agent hello --name planner --role planner --project a --repo a-app") || !strings.Contains(stderr, "Agent planner, Project a") {
+		t.Fatalf("prompt %s %s %v", out, stderr, err)
+	}
+	if h.reads != 0 {
+		t.Fatal("print-prompt read Herdr")
+	}
+	out, stderr, err = runPlanAgentWithStderr(t, d, "--check")
+	if err != nil || !strings.Contains(out, `"name": "planner"`) || !strings.Contains(out, `"project": "a"`) || !strings.Contains(out, filepath.Join(root, "a/app")) || !strings.Contains(stderr, "Agent planner, Project a") {
+		t.Fatalf("check %s %s %v", out, stderr, err)
+	}
+	state, _ := plyStateDir()
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("check wrote state: %v", err)
+	}
+	if len(h.renames) != 0 {
+		t.Fatalf("check renamed a tab: %v", h.renames)
+	}
+}
+
+func TestAgentCheckWithoutNameChecksStartHere(t *testing.T) {
+	root, d, h := folderAgentFixture(t)
+	t.Chdir(filepath.Join(root, "a/app"))
+	t.Setenv("HERDR_WORKSPACE_ID", "")
+	t.Setenv("HERDR_PANE_ID", "w1:p2")
+	h.paneTabs = map[string]string{"w1:p2": "w1:t2"}
+	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner", PaneCount: 1}}
+	h.agents = []agentwork.Observation{herdrAgent("claude", "", "w1:p2", "w1:t2", "")}
+	out, err := runPlanAgent(t, d, "--check")
+	if err != nil || !strings.Contains(out, `"name": "planner"`) {
+		t.Fatalf("own pane or missing HERDR_WORKSPACE_ID stopped the check: %s %v", out, err)
+	}
+	if len(h.renames) != 0 {
+		t.Fatalf("check renamed a tab: %v", h.renames)
+	}
+	h.agents = append(h.agents, herdrAgent("claude", "", "w1:p3", "w1:t2", ""))
+	_, err = runPlanAgent(t, d, "--check")
+	if err == nil || !strings.Contains(err.Error(), "agent_running") || !strings.Contains(err.Error(), "w1:p3") {
+		t.Fatalf("other live pane: %v", err)
+	}
+}
+
+func TestAgentStartWithoutNameRefusesTabStartFlags(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	t.Chdir(filepath.Join(root, "a/app"))
+	for _, args := range [][]string{{"--resume"}, {"--herdr-workspace", "w1"}, {"--check", "--herdr-workspace", "w1"}} {
+		_, err := runPlanAgent(t, d, args...)
+		if err == nil || !strings.Contains(err.Error(), "--resume and --herdr-workspace require an agent name") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if _, err := runPlanAgent(t, d, "planner", "extra"); err == nil {
+		t.Fatal("two names accepted")
+	}
+}
+
+func TestAgentStartWithoutNameResolvesSymlinks(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	real := filepath.Join(root, "real-b")
+	if err := os.MkdirAll(filepath.Join(real, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "b/app")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(root, "b/app")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "a/app"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	editFolderAgentDefinitions(t, root, func(f *workspacedef.Definitions) {
+		f.Projects[1].Agents = []workspacedef.Agent{folderAgent("b-planner", "b-app")}
+	})
+	for dir, want := range map[string][2]string{
+		filepath.Join(root, "link"):      {"planner", filepath.Join(root, "a/app")},
+		filepath.Join(real, "sub"):       {"b-planner", real},
+		filepath.Join(root, "b/app/sub"): {"b-planner", real},
+	} {
+		t.Chdir(dir)
+		started := captureFolderAgentStart(&d)
+		if _, err := runPlanAgent(t, d); err != nil || started.name != want[0] || started.cwd != want[1] {
+			t.Fatalf("%s: started %+v, error %v, want %v", dir, started, err, want)
+		}
+	}
+}
+
+func TestAgentStartWithoutNameSeparatesSameNameInTwoProjectsByFolder(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	editFolderAgentDefinitions(t, root, func(f *workspacedef.Definitions) {
+		f.Projects[1].Agents = []workspacedef.Agent{folderAgent("planner", "b-app")}
+	})
+	for dir, project := range map[string]string{"a/app": "a", "b/app": "b"} {
+		t.Chdir(filepath.Join(root, dir))
+		started := captureFolderAgentStart(&d)
+		_, stderr, err := runPlanAgentWithStderr(t, d)
+		if err != nil || started.cwd != filepath.Join(root, dir) || !strings.Contains(started.prompt, "--project "+project+" ") || !strings.Contains(stderr, "Agent planner, Project "+project+",") {
+			t.Fatalf("%s: started %+v, stderr %q, error %v", dir, started, stderr, err)
+		}
+	}
+	_, err := runPlanAgent(t, d, "planner", "--check")
+	if err == nil || !strings.Contains(err.Error(), "ambiguous; select --project") {
+		t.Fatalf("named start changed: %v", err)
+	}
+}
+
+func TestAgentStartWithoutNameSkipsBrokenDefinitions(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	editFolderAgentDefinitions(t, root, func(f *workspacedef.Definitions) {
+		f.Projects[1].Repos = append(f.Projects[1].Repos, workspacedef.Repo{ID: "b-gone", Path: "b/gone"})
+		f.Projects[1].Agents = []workspacedef.Agent{folderAgent("unknown-repo", "no-such-repo"), folderAgent("missing-folder", "b-gone")}
+	})
+	t.Chdir(filepath.Join(root, "a/app"))
+	started := captureFolderAgentStart(&d)
+	if _, err := runPlanAgent(t, d); err != nil || started.name != "planner" {
+		t.Fatalf("started %+v, error %v", started, err)
+	}
+}
+
+func TestAgentStartWithoutNameIsRefusedInsideAnAgentSession(t *testing.T) {
+	for _, variable := range []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"} {
+		t.Run(variable, func(t *testing.T) {
+			root, d, _ := folderAgentFixture(t)
+			t.Chdir(filepath.Join(root, "a/app"))
+			t.Setenv(variable, "session-1")
+			for _, args := range [][]string{{}, {"--here"}, {"--check"}} {
+				_, err := runPlanAgent(t, d, args...)
+				if err == nil || !strings.HasPrefix(err.Error(), "agent_start_inside_agent: ") {
+					t.Fatalf("%v: %v", args, err)
+				}
+			}
+			if out, err := runPlanAgent(t, d, "--print-prompt"); err != nil || !strings.Contains(out, "--name planner") {
+				t.Fatalf("print-prompt: %s %v", out, err)
+			}
+		})
+	}
+}
+
+func TestAgentStartWithNameIsUnchangedByFolderAndAgentSession(t *testing.T) {
+	root, d, _ := folderAgentFixture(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "session-1")
+	t.Setenv("HERDR_WORKSPACE_ID", "")
+	t.Chdir(filepath.Join(root, "b/app"))
+	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--check")
+	if err == nil || !strings.Contains(err.Error(), "--herdr-workspace or HERDR_WORKSPACE_ID is required") {
+		t.Fatalf("named check without Herdr workspace: %v", err)
+	}
+	out, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--check", "--herdr-workspace", "w1")
+	if err != nil || !strings.Contains(out, `"herdr_workspace": "w1"`) || !strings.Contains(out, filepath.Join(root, "a/app")) || strings.Contains(stderr, "Agent planner") {
+		t.Fatalf("named check %s %q %v", out, stderr, err)
+	}
+	started := captureFolderAgentStart(&d)
+	if _, err = runPlanAgent(t, d, "planner", "--here"); err != nil || started.cwd != filepath.Join(root, "a/app") {
+		t.Fatalf("named start here: %+v %v", started, err)
+	}
+}

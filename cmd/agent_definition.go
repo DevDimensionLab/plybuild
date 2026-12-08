@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"unicode"
@@ -231,4 +232,67 @@ func selectNamedAgentProject(defs *workspacedef.Definitions, project, name strin
 		return nil, fmt.Errorf("agent %s not found", name)
 	}
 	return found, nil
+}
+
+// selectFolderAgent finds the definition whose repo directory is cwd or most
+// deeply contains it. Directories are compared by physical identity, so a
+// symlink or another spelling of the same directory still matches. cwd is
+// physical; a definition whose repo or directory cannot be resolved does not
+// stop the lookup.
+func selectFolderAgent(root string, defs *workspacedef.Definitions, project, cwd string) (*workspacedef.Project, string, error) {
+	projects := defs.Projects
+	if project != "" {
+		p, err := selectAgentProject(defs, project)
+		if err != nil {
+			return nil, "", err
+		}
+		projects = []workspacedef.Project{*p}
+	}
+	type folderAgent struct {
+		project *workspacedef.Project
+		name    string
+		dir     os.FileInfo
+	}
+	var agents []folderAgent
+	for i := range projects {
+		for _, a := range projects[i].Agents {
+			for _, r := range projects[i].Repos {
+				if r.ID != a.Repo {
+					continue
+				}
+				dir := r.Path
+				if !filepath.IsAbs(dir) {
+					dir = filepath.Join(root, dir)
+				}
+				// os.Stat follows symlinks.
+				if info, err := os.Stat(dir); err == nil {
+					agents = append(agents, folderAgent{&projects[i], a.Name, info})
+				}
+				break
+			}
+		}
+	}
+	var found *workspacedef.Project
+	var name, deepest string
+	var candidates []string
+	for level := cwd; len(candidates) == 0; level = filepath.Dir(level) {
+		if info, err := os.Stat(level); err == nil {
+			for _, a := range agents {
+				if os.SameFile(info, a.dir) {
+					found, name, deepest = a.project, a.name, level
+					candidates = append(candidates, fmt.Sprintf("%s (Project %s)", a.name, a.project.ID))
+				}
+			}
+		}
+		if filepath.Dir(level) == level {
+			break
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, "", fmt.Errorf("agent_not_found_for_folder: %s", cwd)
+	}
+	if len(candidates) > 1 {
+		return nil, "", fmt.Errorf("agent_ambiguous_for_folder: %s is the repo of %s; start with the name, and --project when needed", deepest, strings.Join(candidates, ", "))
+	}
+	return found, name, nil
 }
