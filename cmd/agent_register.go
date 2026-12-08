@@ -35,11 +35,10 @@ type agentListSource struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// agentHerdr is what the agent register reads from and writes to Herdr.
+// agentHerdr is what the agent register reads from Herdr.
 type agentHerdr interface {
 	List() ([]agentwork.Observation, error)
 	Tabs() ([]agentwork.Tab, error)
-	RenameTab(tab, label string) error
 }
 
 type agentRegisterDependencies struct {
@@ -91,11 +90,11 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 
 	hello := prepare(&cobra.Command{
 		Use:   "hello --name <name> --role <role> [--project <project-id>] [--repo <repo-id>]",
-		Short: "Register this agent session on this machine and name its Herdr tab",
+		Short: "Register this agent session on this machine",
 		Long: "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\n" +
 			"working directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n" +
 			"~/.local/state); hello again from the same session replaces it. The name matches " + agentregister.NamePattern.String() + ".\n" +
-			"When Herdr shows the session in a tab with one pane, the tab is renamed to the name. Outside Herdr nothing is renamed.\n" +
+			"The Herdr tab keeps its label: a label is display only and never identifies an agent.\n" +
 			"In a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\n" +
 			"The answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\n" +
 			"A deviation is a warning, never a refusal.",
@@ -120,17 +119,13 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			var out strings.Builder
 			fmt.Fprintf(&out, "%s %s registered\n", agent.Name, agent.Actor)
 			for _, deviation := range agent.Deviations {
-				text := agentDeviationText[deviation]
-				if deviation == agentregister.DeviationNameMismatch {
-					text = fmt.Sprintf("the Herdr tab is labeled %q", agent.Observed.TabLabel)
-				}
-				fmt.Fprintf(&out, "deviation %s: %s\n", deviation, text)
+				fmt.Fprintf(&out, "deviation %s: %s\n", deviation, agentDeviationText[deviation])
 			}
 			_, err = io.WriteString(cmd.OutOrStdout(), out.String())
 			return err
 		},
 	})
-	hello.Flags().StringVar(&name, "name", "", "the agent's name, as its Herdr tab, plan owner and PLY_ACTOR use it (required)")
+	hello.Flags().StringVar(&name, "name", "", "the agent's name, as its plan owner and PLY_ACTOR use it (required)")
 	hello.Flags().StringVar(&role, "role", "", "the agent's role, such as planner or developer (required)")
 	hello.Flags().StringVar(&project, "project", "", "Project ID the agent works in")
 	hello.Flags().StringVar(&model, "model", "", "current native model")
@@ -147,13 +142,12 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"  cwd_outside_repo  the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n" +
 			"  unregistered      Herdr answered and has a Claude or Codex agent without a post\n" +
 			"  gone              Herdr answered and does not know the registered session\n" +
-			"  name_mismatch     the Herdr tab is labeled otherwise than the registered name\n" +
 			"  duplicate_name    two live sessions are registered with the same name\n" +
 			"With --project only agents registered in that Project are listed; unregistered agents are listed only without it.\n" +
 			"sources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\n" +
 			"Project. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\n" +
 			"Files that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\n" +
-			"Nothing is written and no tab is renamed.\n" +
+			"Nothing is written.\n" +
 			"Text lines are <name> <actor> <role> <project> <state> <pane> [<deviations>], with - for what is not known, then\n" +
 			"invalid <file>: <error> and unavailable <source>: <error>.",
 		Example: "  ply agent list --format json\n  ply agent list --project ply",
@@ -294,8 +288,7 @@ type agentHello struct {
 	Deviations []string               `json:"deviations"`
 }
 
-// hello writes the post of this session, renames its Herdr tab when it can and
-// returns the agent as list shows it.
+// hello writes the post of this session and returns the agent as list shows it.
 func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[string]bool) (agentHello, error) {
 	provider, session, err := agentSession()
 	if err != nil {
@@ -336,13 +329,7 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	if err != nil {
 		return agentHello{}, err
 	}
-	herdr := d.readHerdr()
-	if tab, ok := herdr.renamable(provider, session, r.Name); ok {
-		// A refused rename leaves the label, which then shows as name_mismatch.
-		_ = d.herdr.RenameTab(tab, r.Name)
-		herdr.readTabs(d.herdr)
-	}
-	for _, agent := range agentregister.Merge(records, herdr.register(), nil, inRepo) {
+	for _, agent := range agentregister.Merge(records, d.readHerdr().register(), nil, inRepo) {
 		if agent.Actor == r.Actor {
 			return agentHello{agent.Record, agent.Observed, agent.Deviations}, nil
 		}
@@ -510,26 +497,6 @@ func (r *agentHerdrReading) readTabs(herdr agentHerdr) {
 	if err != nil {
 		r.tabs, r.err = nil, err.Error()
 	}
-}
-
-// renamable returns the tab of the session when Herdr shows the session in
-// exactly one pane, of a tab with only that pane and another label than name.
-func (r *agentHerdrReading) renamable(provider, session, name string) (string, bool) {
-	tab, panes := "", 0
-	for _, agent := range r.agents {
-		if agent.Provider == provider && agent.Session == session {
-			tab, panes = agent.Tab, panes+1
-		}
-	}
-	if panes != 1 {
-		return "", false
-	}
-	for _, candidate := range r.tabs {
-		if candidate.ID == tab {
-			return tab, candidate.PaneCount == 1 && candidate.Label != name
-		}
-	}
-	return "", false
 }
 
 func (r *agentHerdrReading) register() agentregister.Herdr {

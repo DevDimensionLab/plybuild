@@ -87,7 +87,7 @@ func TestMergeDeviations(t *testing.T) {
 		"claude:outside":    {DeviationCwdOutsideRepo},
 		"claude:moved":      {DeviationCwdOutsideRepo},
 		"claude:gone":       {DeviationGone},
-		"claude:mislabeled": {DeviationNameMismatch},
+		"claude:mislabeled": {}, // the tab label is display only
 		"claude:twin-a":     {DeviationDuplicateName},
 		"codex:twin-b":      {DeviationDuplicateName},
 		// A session Herdr does not know is not live, so it is no duplicate.
@@ -97,6 +97,9 @@ func TestMergeDeviations(t *testing.T) {
 		if got := byActor(t, agents, actor).Deviations; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s deviations %v, want %v", actor, got, want)
 		}
+	}
+	if label := byActor(t, agents, "claude:mislabeled").Observed.TabLabel; label != "review go" {
+		t.Errorf("tab label %q is not shown as Herdr has it", label)
 	}
 	sessionless := byActor(t, agents, "")
 	if sessionless.Provider != "claude" || sessionless.Observed.Pane != "w1:p7" ||
@@ -128,7 +131,7 @@ func TestMergeWithoutAnAnswerFromHerdrKnowsNoLiveness(t *testing.T) {
 	}
 }
 
-func TestMergeWithoutTabLabelsKnowsNoNameMismatch(t *testing.T) {
+func TestMergeWithoutTabLabelsLeavesTheLabelOut(t *testing.T) {
 	herdr := Herdr{Agents: []LiveAgent{live("claude", "a", "w1:p1", "w1:t1", "/work/ply/main")}, Error: "herdr_tabs_invalid"}
 	a := Merge([]Record{registered("claude:a", "planner", "/work/ply/main")}, herdr, nil, underWork)[0]
 	want := Observed{Pane: "w1:p1", TabID: "w1:t1", ForegroundCwd: "/work/ply/main", State: "working", Error: "herdr_tabs_invalid"}

@@ -1094,8 +1094,8 @@ ply agent forget --actor claude:<session-id>
   workspace `--project` and `--repo` must be registered there; outside one any
   valid ID is accepted. The answer is the post, `observed` and `deviations`,
   without the status post.
-- `hello` renames the Herdr tab to the name when Herdr shows the session in a
-  tab with one pane. Outside Herdr nothing is renamed.
+- The Herdr tab label is display only and never identifies an agent: `hello`
+  leaves it as it is, and `observed.tab_label` shows it.
 - A post has no expiry and Ply never removes one; `forget` does.
 - `list` gives each agent its post, `observed` (`pane`, `tab_id`, `tab_label`,
   `foreground_cwd`, `state`; left out when unknown, and `error` when a Herdr
@@ -1108,7 +1108,6 @@ ply agent forget --actor claude:<session-id>
   | `cwd_outside_repo` | the directory is under no path the workspace registry resolves: a Project's wrapper or companion, or a repository's path or wrapper. Herdr's `foreground_cwd` counts when there is one, else the post's `cwd` |
   | `unregistered` | Herdr answered and has a Claude or Codex agent without a post |
   | `gone` | Herdr answered and does not know the registered session |
-  | `name_mismatch` | the Herdr tab is labeled otherwise than the registered name |
   | `duplicate_name` | two live sessions are registered with the same name |
 
   With `--project` only agents registered in that Project are listed;

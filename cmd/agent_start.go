@@ -15,7 +15,6 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
-	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
@@ -29,11 +28,10 @@ type agentStartDependencies struct {
 	register     agentRegisterDependencies
 	quota        agentQuotaReaders
 	here         func(cwd, provider, model, effort, prompt, name string) error
-	paneTab      func(pane string) (string, error)
 }
 
 func systemAgentStartDependencies(readers agentQuotaReaders) agentStartDependencies {
-	return agentStartDependencies{register: systemAgentRegisterDependencies(), quota: readers, here: execAgentHere, paneTab: (agentwork.HerdrRuntime{Executable: "herdr"}).PaneTab, resolveHerdr: agentstart.ResolveHerdr, start: agentstart.StartAgent, resume: agentstart.ResumeAgent}
+	return agentStartDependencies{register: systemAgentRegisterDependencies(), quota: readers, here: execAgentHere, resolveHerdr: agentstart.ResolveHerdr, start: agentstart.StartAgent, resume: agentstart.ResumeAgent}
 }
 
 type agentStartPlan struct {
@@ -48,6 +46,8 @@ type agentStartPlan struct {
 	Guard      goalQuotaGuardView `json:"quota_guard"`
 	definition workspacedef.Agent
 	receipt    string
+	// warning is what checkRunning warned the started agent about, or "".
+	warning string
 }
 
 func (d agentStartDependencies) plan(name, project string) (agentStartPlan, error) {
@@ -183,6 +183,7 @@ func (p agentStartPlan) prompt() string {
 	b.WriteString("Do not start launchers, nested sessions or loops.\n")
 	b.WriteString(a.Prompt)
 	b.WriteByte('\n')
+	b.WriteString(p.warning)
 	return b.String()
 }
 func containsAgentRead(read []string, file string) bool {
@@ -232,24 +233,26 @@ func chooseDefinedAgent(a workspacedef.Agent, assessment quota.Assessment, polic
 
 var errAgentHerdrUnavailable = errors.New("Herdr unavailable")
 
-// A read failure is not evidence that a previous agent has stopped.
-func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, hereTab, herePane string, warn io.Writer) error {
+// A read failure is not evidence that a previous agent has stopped. A tab
+// label is display only and never evidence of a running agent. The returned
+// warning, already written to warn, is also for the prompt of the started agent.
+func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, herePane string, warn io.Writer) (string, error) {
 	agents, listErr := d.register.herdr.List()
 	tabs, tabsErr := d.register.herdr.Tabs()
 	store, err := d.register.store()
 	if err != nil {
-		return err
+		return "", err
 	}
 	records, invalid, err := store.List()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(invalid) > 0 {
-		return fmt.Errorf("agent register has unreadable posts; cannot establish whether %s is running; run ply agent list, then repair the post with ply agent hello or remove it with ply agent forget --actor <provider:session>", p.Name)
+		return "", fmt.Errorf("agent register has unreadable posts; cannot establish whether %s is running; run ply agent list, then repair the post with ply agent hello or remove it with ply agent forget --actor <provider:session>", p.Name)
 	}
 	receipt, err := readAgentStartReceipt(p.receipt)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return "", err
 	}
 	for _, live := range agents {
 		if herePane != "" && live.Pane == herePane {
@@ -262,21 +265,17 @@ func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, here
 			continue
 		}
 		if receipt.Pane != "" && live.Pane == receipt.Pane {
-			return agentRunningError(p.Name, live.Pane)
+			return "", agentRunningError(p.Name, live.Pane)
 		}
 		liveTab := live.Tab
 		for _, tab := range tabs {
-			if tab.ID != live.Tab {
-				continue
+			if tab.ID == live.Tab {
+				liveTab = fmt.Sprintf("%s %q", tab.ID, tab.Label)
 			}
-			if tab.Label == p.Name {
-				return agentRunningError(p.Name, live.Pane)
-			}
-			liveTab = fmt.Sprintf("%s %q", tab.ID, tab.Label)
 		}
 		for _, r := range records {
 			if r.Name == p.Name && live.Session != "" && r.Actor == live.Provider+":"+live.Session {
-				return agentRunningError(p.Name, live.Pane)
+				return "", agentRunningError(p.Name, live.Pane)
 			}
 		}
 		// Herdr reports the directory of the pane's last shell cd, not the
@@ -285,28 +284,21 @@ func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, here
 			fmt.Fprintf(warn, "Warning: the agent in pane %s (tab %s) has its shell in the working directory of %s; it does not stop this start\n", live.Pane, liveTab, p.Name)
 		}
 	}
-	unknown := err == nil && receipt.EffectUnknown() && receipt.Pane == ""
+	// An earlier start with an unknown effect and no pane never stops the start
+	// (owner's choice 2026-12-08: an agent that cannot start is the crisis), so
+	// the started agent is told and can help locate a duplicate.
+	warning := ""
+	if err == nil && receipt.EffectUnknown() && receipt.Pane == "" {
+		if resume {
+			return "", fmt.Errorf("agent_start_unknown: the earlier start of %s left no tab to resume; run the start again without --resume", p.Name)
+		}
+		warning = fmt.Sprintf("Warning: an earlier start of %s has an unknown effect and may have left an agent tab running; check `herdr agent list` and `herdr tab list` and close a duplicate\n", p.Name)
+		fmt.Fprint(warn, warning)
+	}
 	if listErr != nil || tabsErr != nil {
-		unavailable := errors.Join(errAgentHerdrUnavailable, listErr, tabsErr)
-		if unknown {
-			return fmt.Errorf("agent_start_unknown: an earlier start of %s has no resolved pane and Herdr cannot be read; check `herdr agent list` and `herdr tab list` for a tab named %s, close it if present, then run the start again: %w", p.Name, p.Name, unavailable)
-		}
-		return unavailable
+		return warning, errors.Join(errAgentHerdrUnavailable, listErr, tabsErr)
 	}
-	if !unknown {
-		return nil
-	}
-	// Only the tab_create of that start can be unknown; Herdr has answered.
-	for _, tab := range tabs {
-		if tab.ID != hereTab && tab.Label == p.Name {
-			return fmt.Errorf("agent_start_unknown: an earlier start of %s may have created tab %s; close it, then run the start again", p.Name, tab.ID)
-		}
-	}
-	if resume {
-		return fmt.Errorf("agent_start_unknown: the earlier start of %s left no tab to resume; run the start again without --resume", p.Name)
-	}
-	fmt.Fprintf(warn, "Warning: the earlier start of %s has an unknown effect, but Herdr shows no tab named %s; its receipt no longer stops the start\n", p.Name, p.Name)
-	return nil
+	return warning, nil
 }
 
 func agentRunningError(name, pane string) error {
@@ -411,15 +403,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			warnUnknownQuota(c.ErrOrStderr(), guard)
 		}
 		if here || (check && fromFolder) {
-			hereTab := ""
-			herePane := os.Getenv("HERDR_PANE_ID")
-			if herePane != "" {
-				hereTab, err = d.paneTab(herePane)
-				if err != nil {
-					fmt.Fprintf(c.ErrOrStderr(), "Warning: cannot identify this Herdr tab: %v\n", err)
-				}
-			}
-			if err := d.checkRunning(p, false, hereTab, herePane, c.ErrOrStderr()); err != nil {
+			if p.warning, err = d.checkRunning(p, false, os.Getenv("HERDR_PANE_ID"), c.ErrOrStderr()); err != nil {
 				if !errors.Is(err, errAgentHerdrUnavailable) {
 					return err
 				}
@@ -427,19 +411,6 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			}
 			if check {
 				return writeAssignmentJSON(c.OutOrStdout(), p)
-			}
-			if hereTab != "" {
-				tabs, err := d.register.herdr.Tabs()
-				if err != nil {
-					fmt.Fprintf(c.ErrOrStderr(), "Warning: cannot inspect this Herdr tab before rename: %v\n", err)
-				}
-				for _, tab := range tabs {
-					if tab.ID == hereTab && tab.PaneCount == 1 && tab.Label != p.Name {
-						if err := d.register.herdr.RenameTab(tab.ID, p.Name); err != nil {
-							fmt.Fprintf(c.ErrOrStderr(), "Warning: cannot rename this Herdr tab: %v\n", err)
-						}
-					}
-				}
 			}
 			if p.QuotaOverride != nil {
 				if err := writeAssignmentJSON(c.OutOrStdout(), p); err != nil {
@@ -455,7 +426,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 		if p.Workspace == "" {
 			return fmt.Errorf("--herdr-workspace or HERDR_WORKSPACE_ID is required")
 		}
-		if err = d.checkRunning(p, resume, "", "", c.ErrOrStderr()); err != nil {
+		if _, err = d.checkRunning(p, resume, "", c.ErrOrStderr()); err != nil {
 			return err
 		}
 		if check {
@@ -503,7 +474,7 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 		}
 	}()
 	// The command has already stated the warnings of this check.
-	if err = d.checkRunning(p, resume, "", "", io.Discard); err != nil {
+	if p.warning, err = d.checkRunning(p, resume, "", io.Discard); err != nil {
 		return agentstart.Receipt{}, err
 	}
 	herdr, err := d.resolveHerdr()

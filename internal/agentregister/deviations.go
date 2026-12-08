@@ -15,8 +15,6 @@ const (
 	DeviationUnregistered = "unregistered"
 	// DeviationGone: Herdr answered and does not know the registered session.
 	DeviationGone = "gone"
-	// DeviationNameMismatch: the Herdr tab is labeled otherwise than the name.
-	DeviationNameMismatch = "name_mismatch"
 	// DeviationDuplicateName: two live sessions are registered with the name.
 	DeviationDuplicateName      = "duplicate_name"
 	DeviationModelNotAdvised    = "model_not_advised"
@@ -29,7 +27,8 @@ type LiveAgent struct {
 	Provider, Session, State, Pane, Tab, ForegroundCwd string
 }
 
-// Herdr is one reading of Herdr. Tabs holds the label of each tab by tab ID.
+// Herdr is one reading of Herdr. Tabs holds the label of each tab by tab ID;
+// a label is display only and never identifies an agent.
 // Error names a failed read; Agents is then unknown when it is nil, and Tabs
 // may be incomplete.
 type Herdr struct {
@@ -125,15 +124,11 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 		case !found:
 			add(r, Observed{Error: herdr.Error}, DeviationGone)
 		default:
-			observed := observe(a)
 			var deviations []string
-			if observed.TabLabel != "" && observed.TabLabel != r.Name {
-				deviations = append(deviations, DeviationNameMismatch)
-			}
 			if liveByName[r.Name] > 1 {
 				deviations = append(deviations, DeviationDuplicateName)
 			}
-			add(r, observed, deviations...)
+			add(r, observe(a), deviations...)
 		}
 	}
 	for actor, a := range live {

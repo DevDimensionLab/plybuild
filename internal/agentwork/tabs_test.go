@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestTabsReadsLabelAndPaneCountOfEveryTab(t *testing.T) {
+func TestTabsReadsTheLabelOfEveryTab(t *testing.T) {
 	var calls [][]string
 	h := fakeHerdr(func(_ context.Context, args []string) (string, error) {
 		calls = append(calls, args)
@@ -20,7 +20,7 @@ func TestTabsReadsLabelAndPaneCountOfEveryTab(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Tab{{Workspace: "wM", ID: "wM:t7S", Label: "plybuild", PaneCount: 1}, {Workspace: "w7", ID: "w7:t1", Label: "review go", PaneCount: 2}}
+	want := []Tab{{Workspace: "wM", ID: "wM:t7S", Label: "plybuild"}, {Workspace: "w7", ID: "w7:t1", Label: "review go"}}
 	if !reflect.DeepEqual(tabs, want) {
 		t.Fatalf("tabs %+v, want %+v", tabs, want)
 	}
@@ -45,41 +45,6 @@ func TestTabsFailsWithoutSourceTextWhenHerdrDoesNotAnswer(t *testing.T) {
 	}
 }
 
-func TestRenameTabSendsTheTabAndTheLabel(t *testing.T) {
-	var calls [][]string
-	h := fakeHerdr(func(_ context.Context, args []string) (string, error) {
-		calls = append(calls, args)
-		return `{"id":"cli:tab:rename","result":{"type":"tab_info","tab":{"tab_id":"wM:t84","label":"ply-planner"}}}`, nil
-	})
-	if err := h.RenameTab("wM:t84", "ply-planner"); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(calls, [][]string{{"tab", "rename", "wM:t84", "ply-planner"}}) {
-		t.Fatalf("calls %v", calls)
-	}
-}
-
-func TestRenameTabFailsWhenHerdrRefuses(t *testing.T) {
-	h := fakeHerdr(func(context.Context, []string) (string, error) {
-		return `{"error":{"code":"tab_not_found","message":"synthetic-private"}}`, nil
-	})
-	if err := h.RenameTab("wM:t84", "ply-planner"); err == nil || strings.Contains(err.Error(), "synthetic-private") {
-		t.Fatalf("error %v", err)
-	}
-}
-
-func TestRenameTabRefusesAnIDOrLabelHerdrWouldReadAsAnOption(t *testing.T) {
-	h := fakeHerdr(func(context.Context, []string) (string, error) {
-		t.Fatal("Herdr was called")
-		return "", nil
-	})
-	for _, c := range [][2]string{{"", "name"}, {"-t", "name"}, {"wM:t84", ""}, {"wM:t84", "--help"}} {
-		if err := h.RenameTab(c[0], c[1]); err == nil {
-			t.Fatalf("accepted %q", c)
-		}
-	}
-}
-
 func TestListCarriesTheForegroundDirectoryOfEachAgent(t *testing.T) {
 	h := fakeHerdr(func(context.Context, []string) (string, error) {
 		return `{"result":{"agents":[` +
@@ -92,32 +57,5 @@ func TestListCarriesTheForegroundDirectoryOfEachAgent(t *testing.T) {
 	}
 	if agents[0].ForegroundCwd != "/work/ply/main" || agents[0].Session != "s-1" || agents[1].ForegroundCwd != "" || agents[1].Session != "" {
 		t.Fatalf("agents %+v", agents)
-	}
-}
-
-func TestPaneTabResolvesShellPaneAndRejectsUnverifiedIdentity(t *testing.T) {
-	for name, reply := range map[string]string{
-		"shell":        `{"result":{"pane":{"pane_id":"w1:p2","tab_id":"w1:t2","agent":null}}}`,
-		"missing pane": `{"result":{}}`,
-		"wrong pane":   `{"result":{"pane":{"pane_id":"w1:p3","tab_id":"w1:t2"}}}`,
-		"missing tab":  `{"result":{"pane":{"pane_id":"w1:p2"}}}`,
-		"unavailable":  `{"error":{"code":"pane_not_found"}}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := fakeHerdr(func(_ context.Context, args []string) (string, error) {
-				if !reflect.DeepEqual(args, []string{"pane", "get", "w1:p2"}) {
-					t.Fatalf("args %v", args)
-				}
-				return reply, nil
-			})
-			tab, err := h.PaneTab("w1:p2")
-			if name == "shell" {
-				if err != nil || tab != "w1:t2" {
-					t.Fatalf("tab %q: %v", tab, err)
-				}
-			} else if err == nil || tab != "" {
-				t.Fatalf("accepted unverified pane: %q %v", tab, err)
-			}
-		})
 	}
 }

@@ -148,7 +148,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "the agent's name, as its Herdr tab, plan owner and PLY_ACTOR use it (required)"
+            "usage": "the agent's name, as its plan owner and PLY_ACTOR use it (required)"
           },
           {
             "annotations": {},
@@ -196,10 +196,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\nworking directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n~/.local/state); hello again from the same session replaces it. The name matches ^[a-z0-9][a-z0-9-]{0,63}$.\nWhen Herdr shows the session in a tab with one pane, the tab is renamed to the name. Outside Herdr nothing is renamed.\nIn a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\nThe answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\nA deviation is a warning, never a refusal.",
+        "long": "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\nworking directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n~/.local/state); hello again from the same session replaces it. The name matches ^[a-z0-9][a-z0-9-]{0,63}$.\nThe Herdr tab keeps its label: a label is display only and never identifies an agent.\nIn a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\nThe answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\nA deviation is a warning, never a refusal.",
         "path": "ply agent hello",
         "runnable": true,
-        "short": "Register this agent session on this machine and name its Herdr tab",
+        "short": "Register this agent session on this machine",
         "suggest_for": null,
         "traverse_children": false,
         "use": "hello --name <name> --role <role> [--project <project-id>] [--repo <repo-id>]"
@@ -279,7 +279,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by), observed\n(pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed), status\n(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\ndeviations they do not know:\n  cwd_outside_repo  the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n  unregistered      Herdr answered and has a Claude or Codex agent without a post\n  gone              Herdr answered and does not know the registered session\n  name_mismatch     the Herdr tab is labeled otherwise than the registered name\n  duplicate_name    two live sessions are registered with the same name\nWith --project only agents registered in that Project are listed; unregistered agents are listed only without it.\nsources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\nProject. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\nFiles that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\nNothing is written and no tab is renamed.\nText lines are <name> <actor> <role> <project> <state> <pane> [<deviations>], with - for what is not known, then\ninvalid <file>: <error> and unavailable <source>: <error>.",
+        "long": "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by), observed\n(pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed), status\n(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\ndeviations they do not know:\n  cwd_outside_repo  the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n  unregistered      Herdr answered and has a Claude or Codex agent without a post\n  gone              Herdr answered and does not know the registered session\n  duplicate_name    two live sessions are registered with the same name\nWith --project only agents registered in that Project are listed; unregistered agents are listed only without it.\nsources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\nProject. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\nFiles that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\nNothing is written.\nText lines are <name> <actor> <role> <project> <state> <pane> [<deviations>], with - for what is not known, then\ninvalid <file>: <error> and unavailable <source>: <error>.",
         "path": "ply agent list",
         "runnable": true,
         "short": "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",

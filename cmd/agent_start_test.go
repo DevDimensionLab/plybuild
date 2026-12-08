@@ -53,8 +53,7 @@ func planAgentFixture(t *testing.T) (string, agentStartDependencies, *fakeAgentH
 			t.Fatal("unexpected resume")
 			return agentstart.Receipt{}, nil
 		},
-		here:    func(string, string, string, string, string, string) error { t.Fatal("unexpected exec"); return nil },
-		paneTab: h.PaneTab,
+		here: func(string, string, string, string, string, string) error { t.Fatal("unexpected exec"); return nil },
 	}
 	d.register = agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: h, now: func() time.Time { return registerNow }}
 	return root, d, h
@@ -273,30 +272,37 @@ func TestAgentResumeKeepsReceiptAndDoesNotCreateAnotherTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.agents = append(h.agents, herdrAgent("claude", "s1", "w1:p2", "w1:t2", ""))
-	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner", PaneCount: 1}}
+	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 	out, err := runPlanAgent(t, d, "planner", "--project", "a", "--resume")
 	if err != nil || !strings.Contains(out, `"reached": "prompt_submitted"`) || strings.Count(planAgentCalls(t, log), "tab create") != 1 {
 		t.Fatalf("resume %s %v, calls %s", out, err, planAgentCalls(t, log))
 	}
 }
 
-// An unknown tab_create leaves a receipt without pane; only Herdr can tell
-// whether the tab exists (backlog 20261207-bb45a507).
-func TestAgentUnknownStartWithoutPaneIsReleasedOnlyWhenHerdrShowsNoTab(t *testing.T) {
+// An unknown tab_create leaves a receipt without pane. An agent that cannot
+// start is worse than a possible duplicate, so it only warns: on stderr and in
+// the prompt of the started agent (backlog 20261207-bb45a507).
+func TestAgentUnknownStartWithoutPaneWarnsAndStarts(t *testing.T) {
 	const raw = `{"key":"agent-start:planner","provider":"claude","model":"claude-fable-5-2","effort":"high","input_sha256":"unknown","reached":"reserved","pending":"tab_create"}`
+	const warning = "Warning: an earlier start of planner has an unknown effect and may have left an agent tab running; check `herdr agent list` and `herdr tab list` and close a duplicate\n"
+	offline := func(h *fakeAgentHerdr) { h.listErr = errors.New("offline") }
 	for _, tc := range []struct {
 		name, mode string
 		arrange    func(*fakeAgentHerdr)
 		refusal    []string
 	}{
-		{name: "no tab", mode: "start"},
-		{name: "no tab check", mode: "--check"},
-		{name: "no tab resume", mode: "--resume", refusal: []string{"agent_start_unknown", "without --resume"}},
-		{name: "agent list fails", mode: "start", arrange: func(h *fakeAgentHerdr) { h.listErr = errors.New("offline") }, refusal: []string{"agent_start_unknown", "herdr agent list", "herdr tab list", "tab named planner", "offline"}},
-		{name: "tab list fails", mode: "start", arrange: func(h *fakeAgentHerdr) { h.tabsErr = errors.New("offline") }, refusal: []string{"agent_start_unknown", "herdr agent list", "herdr tab list", "tab named planner", "offline"}},
-		{name: "named tab exists", mode: "start", arrange: func(h *fakeAgentHerdr) {
-			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner", PaneCount: 1}}
-		}, refusal: []string{"agent_start_unknown", "w1:t2", "close"}},
+		{name: "tab", mode: "start"},
+		{name: "tab, a tab has the name", mode: "start", arrange: func(h *fakeAgentHerdr) {
+			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
+		}},
+		{name: "here", mode: "--here"},
+		{name: "here, agent list fails", mode: "--here", arrange: offline},
+		{name: "here, tab list fails", mode: "--here", arrange: func(h *fakeAgentHerdr) { h.tabsErr = errors.New("offline") }},
+		{name: "check", mode: "--check"},
+		{name: "resume", mode: "--resume", refusal: []string{"agent_start_unknown", "without --resume"}},
+		{name: "resume, agent list fails", mode: "--resume", arrange: offline, refusal: []string{"agent_start_unknown", "without --resume"}},
+		// Without Herdr no tab can be created, with or without the receipt.
+		{name: "tab, agent list fails", mode: "start", arrange: offline, refusal: []string{"Herdr unavailable", "offline"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, d, h := planAgentFixture(t)
@@ -304,11 +310,12 @@ func TestAgentUnknownStartWithoutPaneIsReleasedOnlyWhenHerdrShowsNoTab(t *testin
 			if tc.arrange != nil {
 				tc.arrange(h)
 			}
-			started := false
+			prompt := ""
+			d.here = func(_, _, _, _, text, _ string) error { prompt = text; return nil }
 			if tc.refusal == nil && tc.mode == "start" {
 				d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
-				d.start = func(context.Context, agentstart.StartInput) (agentstart.Receipt, error) {
-					started = true
+				d.start = func(_ context.Context, in agentstart.StartInput) (agentstart.Receipt, error) {
+					prompt = in.Prompt
 					if _, err := os.Stat(path); !os.IsNotExist(err) {
 						t.Errorf("unknown receipt was not released before the start: %v", err)
 					}
@@ -320,17 +327,7 @@ func TestAgentUnknownStartWithoutPaneIsReleasedOnlyWhenHerdrShowsNoTab(t *testin
 				args = append(args, tc.mode)
 			}
 			_, stderr, err := runPlanAgentWithStderr(t, d, args...)
-			if tc.refusal == nil {
-				if err != nil || started != (tc.mode == "start") {
-					t.Fatalf("started=%v err=%v", started, err)
-				}
-				if strings.Count(stderr, "earlier start of planner") != 1 {
-					t.Fatalf("release not stated once on stderr: %s", stderr)
-				}
-				if tc.mode == "start" {
-					return
-				}
-			} else {
+			if tc.refusal != nil {
 				if err == nil {
 					t.Fatal("expected refusal")
 				}
@@ -338,6 +335,22 @@ func TestAgentUnknownStartWithoutPaneIsReleasedOnlyWhenHerdrShowsNoTab(t *testin
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("missing %q in %v", want, err)
 					}
+				}
+				if strings.Contains(err.Error(), "agent_start_unknown") != (tc.mode == "--resume") {
+					t.Errorf("only --resume is refused for the unknown start: %v", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Count(stderr, warning) != 1 {
+					t.Fatalf("warning not stated once on stderr: %s", stderr)
+				}
+				if started := tc.mode != "--check"; started != strings.HasSuffix(prompt, warning) {
+					t.Fatalf("started=%v, prompt %q", started, prompt)
+				}
+				if tc.mode == "start" {
+					return
 				}
 			}
 			if after, _ := os.ReadFile(path); string(after) != raw {
@@ -480,16 +493,31 @@ func TestAgentResumeMismatchDoesNotRewriteTheExistingRegistration(t *testing.T) 
 	}
 }
 
-func TestAgentStartRefusesNamedTabWithoutBoundSession(t *testing.T) {
-	for _, mode := range []string{"--check", "--here"} {
+// The tab label is display only: a live agent in a tab labeled with the name
+// is no evidence that the named agent runs.
+func TestAgentStartIgnoresLiveAgentInTabLabeledWithTheName(t *testing.T) {
+	for _, mode := range []string{"--check", "--here", "start"} {
 		t.Run(mode, func(t *testing.T) {
 			_, d, h := planAgentFixture(t)
-			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner", PaneCount: 1}}
+			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 			h.agents = []agentwork.Observation{herdrAgent("codex", "", "w1:p2", "w1:t2", "")}
-			d.here = func(string, string, string, string, string, string) error { return nil }
-			_, err := runPlanAgent(t, d, "planner", mode)
-			if err == nil || !strings.Contains(err.Error(), "agent_running") || !strings.Contains(err.Error(), "w1:p2") || !strings.Contains(err.Error(), "close") {
-				t.Fatalf("duplicate: %v", err)
+			called := false
+			d.here = func(string, string, string, string, string, string) error { called = true; return nil }
+			d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
+			d.start = func(context.Context, agentstart.StartInput) (agentstart.Receipt, error) {
+				called = true
+				return agentstart.Receipt{}, nil
+			}
+			args := []string{"planner"}
+			if mode != "start" {
+				args = append(args, mode)
+			}
+			_, stderr, err := runPlanAgentWithStderr(t, d, args...)
+			if err != nil || called != (mode != "--check") {
+				t.Fatalf("the tab label stopped the start: called=%v err=%v", called, err)
+			}
+			if strings.Contains(stderr, "Warning:") {
+				t.Fatalf("the tab label gave a warning: %s", stderr)
 			}
 		})
 	}
@@ -639,7 +667,7 @@ func TestAgentHereUsesLiveEvidenceWhenOtherHerdrReadFails(t *testing.T) {
 			}
 			if failList {
 				h.listErr = errors.New("offline")
-				h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner", PaneCount: 1}}
+				h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 			} else {
 				h.tabsErr = errors.New("offline")
 				h.agents = []agentwork.Observation{herdrAgent("claude", "s-live", "w1:p2", "w1:t2", "")}
@@ -669,7 +697,7 @@ func TestAgentStartWarnsAboutUnboundAgentInWorkingDirectory(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "old-launcher", PaneCount: 1}}
+					h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "old-launcher"}}
 					h.agents = []agentwork.Observation{herdrAgent(provider, "", "w1:p2", "w1:t2", filepath.Join(p.Cwd, subdir))}
 					called := false
 					d.here = func(string, string, string, string, string, string) error { called = true; return nil }
@@ -695,34 +723,24 @@ func TestAgentStartWarnsAboutUnboundAgentInWorkingDirectory(t *testing.T) {
 	}
 }
 
-func TestAgentStartRefusesLabelAndRegisterAlsoInWorkingDirectory(t *testing.T) {
-	for _, evidence := range []string{"label", "register"} {
-		t.Run(evidence, func(t *testing.T) {
-			root, d, h := planAgentFixture(t)
-			p, err := d.plan("planner", "a")
-			if err != nil {
-				t.Fatal(err)
-			}
-			live := herdrAgent("claude", "", "w1:p2", "w1:t2", p.Cwd)
-			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "old-launcher", PaneCount: 1}}
-			if evidence == "label" {
-				h.tabs[0].Label = "planner"
-			} else {
-				live.Session = "s-live"
-				store, _ := d.register.store()
-				if _, err := store.Put(agentRecordForTest(root)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			h.agents = []agentwork.Observation{live}
-			_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--check")
-			if err == nil || !strings.Contains(err.Error(), "agent_running") || !strings.Contains(err.Error(), "w1:p2") {
-				t.Fatalf("live agent: %v", err)
-			}
-			if strings.Contains(stderr, "Warning:") {
-				t.Fatalf("refusal also warned: %s", stderr)
-			}
-		})
+func TestAgentStartRefusesRegisteredSessionAlsoInWorkingDirectory(t *testing.T) {
+	root, d, h := planAgentFixture(t)
+	p, err := d.plan("planner", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "old-launcher"}}
+	store, _ := d.register.store()
+	if _, err := store.Put(agentRecordForTest(root)); err != nil {
+		t.Fatal(err)
+	}
+	h.agents = []agentwork.Observation{herdrAgent("claude", "s-live", "w1:p2", "w1:t2", p.Cwd)}
+	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--check")
+	if err == nil || !strings.Contains(err.Error(), "agent_running") || !strings.Contains(err.Error(), "w1:p2") {
+		t.Fatalf("live agent: %v", err)
+	}
+	if strings.Contains(stderr, "Warning:") {
+		t.Fatalf("refusal also warned: %s", stderr)
 	}
 }
 
@@ -735,14 +753,13 @@ func TestAgentStartAllowsNamedTabWithoutLiveAgent(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner", PaneCount: 1}}
+				h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 				if shellRow {
 					h.agents = []agentwork.Observation{herdrAgent("", "", "w1:p2", "w1:t2", p.Cwd)}
 				}
 				writePlanReceipt(t, `{"pane":"w1:p2","tab":"w1:t2","input_sha256":"test","reached":"prompt_submitted"}`)
 				if mode == "--here" {
 					t.Setenv("HERDR_PANE_ID", "w1:p2")
-					h.paneTabs = map[string]string{"w1:p2": "w1:t2"}
 				}
 				called := false
 				d.here = func(string, string, string, string, string, string) error { called = true; return nil }
@@ -766,32 +783,21 @@ func TestAgentStartAllowsNamedTabWithoutLiveAgent(t *testing.T) {
 	}
 }
 
-func TestAgentHereRenamesOnlyOwnSinglePaneTabBeforeExec(t *testing.T) {
-	for _, panes := range []int{1, 2} {
-		t.Run(fmt.Sprint(panes), func(t *testing.T) {
-			_, d, h := planAgentFixture(t)
-			t.Setenv("HERDR_PANE_ID", "w1:p2")
-			h.paneTabs = map[string]string{"w1:p2": "w1:t2"}
-			h.tabs = []agentwork.Tab{{ID: "w1:t1", Label: "other", PaneCount: 1}, {ID: "w1:t2", Label: "shell", PaneCount: panes}}
-			called := false
-			d.here = func(string, string, string, string, string, string) error {
-				called = true
-				var want [][2]string
-				if panes == 1 {
-					want = [][2]string{{"w1:t2", "planner"}}
-				}
-				if !reflect.DeepEqual(h.renames, want) {
-					t.Errorf("renames before exec = %v, want %v", h.renames, want)
-				}
-				return nil
-			}
-			if _, err := runPlanAgent(t, d, "planner", "--here"); err != nil {
-				t.Fatal(err)
-			}
-			if !called {
-				t.Fatal("agent was not started")
-			}
-		})
+func TestAgentHereLeavesTheLabelOfItsOwnTab(t *testing.T) {
+	_, d, h := planAgentFixture(t)
+	t.Setenv("HERDR_PANE_ID", "w1:p2")
+	h.tabs = []agentwork.Tab{{ID: "w1:t1", Label: "other"}, {ID: "w1:t2", Label: "shell"}}
+	called := false
+	d.here = func(string, string, string, string, string, string) error { called = true; return nil }
+	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--here")
+	if err != nil || !called {
+		t.Fatalf("called=%v err=%v", called, err)
+	}
+	if h.tabs[0].Label != "other" || h.tabs[1].Label != "shell" {
+		t.Fatalf("start here changed a tab label: %+v", h.tabs)
+	}
+	if strings.Contains(stderr, "Warning:") {
+		t.Fatalf("stderr %q", stderr)
 	}
 }
 
@@ -807,36 +813,10 @@ func TestAgentStartAllowsAgentInSiblingDirectory(t *testing.T) {
 	}
 }
 
-func TestAgentHereRefusesOtherLivePaneInOwnNamedTab(t *testing.T) {
-	for _, provider := range agentregister.Providers {
-		t.Run(provider, func(t *testing.T) {
-			_, d, h := planAgentFixture(t)
-			p, err := d.plan("planner", "a")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("HERDR_PANE_ID", "w1:p2")
-			h.paneTabs = map[string]string{"w1:p2": "w1:t2"}
-			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner", PaneCount: 2}}
-			h.agents = []agentwork.Observation{herdrAgent(provider, "", "w1:p3", "w1:t2", p.Cwd+"-other")}
-			called := false
-			d.here = func(string, string, string, string, string, string) error { called = true; return nil }
-			_, err = runPlanAgent(t, d, "planner", "--here")
-			if err == nil || !strings.Contains(err.Error(), "agent_running") || !strings.Contains(err.Error(), "w1:p3") {
-				t.Fatalf("error = %v, want agent_running for w1:p3", err)
-			}
-			if called {
-				t.Fatal("agent was started beside a live pane in its own named tab")
-			}
-		})
-	}
-}
-
 func TestAgentHereStartsInOwnNamedTabWithOnlyItsShell(t *testing.T) {
 	_, d, h := planAgentFixture(t)
 	t.Setenv("HERDR_PANE_ID", "w1:p2")
-	h.paneTabs = map[string]string{"w1:p2": "w1:t2"}
-	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner", PaneCount: 1}}
+	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 	called := false
 	d.here = func(string, string, string, string, string, string) error { called = true; return nil }
 	if _, err := runPlanAgent(t, d, "planner", "--here"); err != nil || !called {
@@ -845,12 +825,11 @@ func TestAgentHereStartsInOwnNamedTabWithOnlyItsShell(t *testing.T) {
 }
 
 func TestAgentHereExcludesOwnPaneFromLiveChecks(t *testing.T) {
-	for _, evidence := range []string{"directory", "receipt", "session", "tab"} {
+	for _, evidence := range []string{"directory", "receipt", "session"} {
 		t.Run(evidence, func(t *testing.T) {
 			root, d, h := planAgentFixture(t)
 			t.Setenv("HERDR_PANE_ID", "w1:p2")
-			h.paneTabs = map[string]string{"w1:p2": "w1:t2"}
-			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner", PaneCount: 1}}
+			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 			live := herdrAgent("claude", "", "w1:p2", "w1:t2", "")
 			switch evidence {
 			case "directory":
@@ -874,30 +853,6 @@ func TestAgentHereExcludesOwnPaneFromLiveChecks(t *testing.T) {
 				t.Fatalf("own pane blocked exec: called=%v err=%v", called, err)
 			}
 		})
-	}
-}
-
-func TestAgentHereWarnsAndExecutesWhenTabRenameFails(t *testing.T) {
-	_, d, h := planAgentFixture(t)
-	t.Setenv("HERDR_PANE_ID", "w1:p2")
-	h.paneTabs = map[string]string{"w1:p2": "w1:t2"}
-	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "shell", PaneCount: 1}}
-	h.renameErr = errors.New("rename failed")
-	called := false
-	d.here = func(string, string, string, string, string, string) error { called = true; return nil }
-	c := newAgentStartCommand(d)
-	var stderr bytes.Buffer
-	c.SetOut(&bytes.Buffer{})
-	c.SetErr(&stderr)
-	c.SetArgs([]string{"planner", "--here"})
-	if err := c.Execute(); err != nil || !called {
-		t.Fatalf("rename failure blocked exec: called=%v err=%v", called, err)
-	}
-	if !strings.Contains(stderr.String(), "Warning: cannot rename this Herdr tab") || !strings.Contains(stderr.String(), h.renameErr.Error()) {
-		t.Fatalf("missing rename warning: %s", stderr.String())
-	}
-	if !reflect.DeepEqual(h.renames, [][2]string{{"w1:t2", "planner"}}) {
-		t.Fatalf("rename not attempted: %v", h.renames)
 	}
 }
 
@@ -980,13 +935,16 @@ func TestAgentStartWithoutNameAcceptsExplicitHere(t *testing.T) {
 func TestAgentStartWithoutNameRunsTheChecksOfStartHere(t *testing.T) {
 	root, d, h := folderAgentFixture(t)
 	t.Chdir(filepath.Join(root, "a/app"))
-	h.tabs = []agentwork.Tab{{ID: "w1:t1", Label: "planner", PaneCount: 1}}
-	h.agents = []agentwork.Observation{herdrAgent("claude", "", "w1:p1", "w1:t1", "")}
+	store, _ := d.register.store()
+	if _, err := store.Put(agentRecordForTest(root)); err != nil {
+		t.Fatal(err)
+	}
+	h.agents = []agentwork.Observation{herdrAgent("claude", "s-live", "w1:p1", "w1:t1", "")}
 	_, err := runPlanAgent(t, d)
 	if err == nil || !strings.Contains(err.Error(), "agent_running") {
 		t.Fatalf("running agent: %v", err)
 	}
-	h.agents, h.tabs = nil, nil
+	h.agents = nil
 	editFolderAgentDefinitions(t, root, func(f *workspacedef.Definitions) { f.Projects[0].Agents[0].Enabled = false })
 	_, err = runPlanAgent(t, d)
 	if err == nil || !strings.Contains(err.Error(), "agent_disabled: planner") {
@@ -1132,9 +1090,6 @@ func TestAgentCheckAndPrintPromptWithoutNameShowTheAgentOfTheFolder(t *testing.T
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Fatalf("check wrote state: %v", err)
 	}
-	if len(h.renames) != 0 {
-		t.Fatalf("check renamed a tab: %v", h.renames)
-	}
 }
 
 func TestAgentCheckWithoutNameChecksStartHere(t *testing.T) {
@@ -1142,17 +1097,17 @@ func TestAgentCheckWithoutNameChecksStartHere(t *testing.T) {
 	t.Chdir(filepath.Join(root, "a/app"))
 	t.Setenv("HERDR_WORKSPACE_ID", "")
 	t.Setenv("HERDR_PANE_ID", "w1:p2")
-	h.paneTabs = map[string]string{"w1:p2": "w1:t2"}
-	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner", PaneCount: 1}}
+	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 	h.agents = []agentwork.Observation{herdrAgent("claude", "", "w1:p2", "w1:t2", "")}
 	out, err := runPlanAgent(t, d, "--check")
 	if err != nil || !strings.Contains(out, `"name": "planner"`) {
 		t.Fatalf("own pane or missing HERDR_WORKSPACE_ID stopped the check: %s %v", out, err)
 	}
-	if len(h.renames) != 0 {
-		t.Fatalf("check renamed a tab: %v", h.renames)
+	store, _ := d.register.store()
+	if _, err := store.Put(agentRecordForTest(root)); err != nil {
+		t.Fatal(err)
 	}
-	h.agents = append(h.agents, herdrAgent("claude", "", "w1:p3", "w1:t2", ""))
+	h.agents = append(h.agents, herdrAgent("claude", "s-live", "w1:p3", "w1:t2", ""))
 	_, err = runPlanAgent(t, d, "--check")
 	if err == nil || !strings.Contains(err.Error(), "agent_running") || !strings.Contains(err.Error(), "w1:p3") {
 		t.Fatalf("other live pane: %v", err)
