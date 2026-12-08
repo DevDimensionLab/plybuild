@@ -78,7 +78,9 @@ func newAgentAssignmentCommand(start func(context.Context, agentlaunch.Request) 
 			if label == "" {
 				label = args[0]
 			}
-			result, startErr := start(cmd.Context(), agentlaunch.Request{Agent: provider, Herdr: runtime, Executable: executable, Args: launchArgs, Cwd: physical, Workspace: herdrWorkspace, Label: label, InitialPrompt: mention + " " + args[0] + " --project " + project + " --workspace " + observed.Root, Timeout: timeout})
+			env, bindTemp := agentBuildEnv(physical, observed.Root, "", cmd.ErrOrStderr())
+			result, startErr := start(cmd.Context(), agentlaunch.Request{Agent: provider, Herdr: runtime, Executable: executable, Args: launchArgs, Cwd: physical, Workspace: herdrWorkspace, Label: label, Env: env, InitialPrompt: mention + " " + args[0] + " --project " + project + " --workspace " + observed.Root, Timeout: timeout})
+			bindTemp(result.Terminal)
 			if err = json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
 				return err
 			}

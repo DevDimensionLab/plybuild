@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -142,5 +143,28 @@ func TestPublicationShareChecksBeforeAnyEffect(t *testing.T) {
 	}
 	if len(launch.calls) != 0 {
 		t.Fatal("launched")
+	}
+}
+
+// A stored run is data, not a working directory: the share agent gets no
+// write locations in it, also where Git ignores .build/ in the run directory.
+func TestPublicationShareCreatesNoBuildDirInTheRunDirectory(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	ignoreBuildDir(t, root)
+	dir := producerDir(t, root, "graf", map[string]string{"index.html": "graf"})
+	v := publishJSON(t, root, "--repo", "a-app", "--category", "code-health-history", "--dir", dir, "--entry", "index.html", "--title", "graf")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := &fakeLaunch{result: agentlaunch.Result{State: "agent_observed", Pane: "p1", Tab: "t1", Agent: "claude", Session: "s1"}}
+	if _, err := runShare(t, root, launch, "share", "--project", "a", "--repo", "a-app", "--category", "code-health-history", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe); err != nil {
+		t.Fatal(err)
+	}
+	if len(launch.calls) != 1 || !slices.Equal(launch.calls[0].Env, []string{"PLY_ACTOR=claude:publication-share"}) {
+		t.Fatalf("launches %+v", launch.calls)
+	}
+	if _, err := os.Lstat(filepath.Join(v.Path, ".build")); !os.IsNotExist(err) {
+		t.Fatalf("the run directory got .build: %v", err)
 	}
 }

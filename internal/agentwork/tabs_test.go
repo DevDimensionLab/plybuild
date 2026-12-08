@@ -45,6 +45,43 @@ func TestTabsFailsWithoutSourceTextWhenHerdrDoesNotAnswer(t *testing.T) {
 	}
 }
 
+func TestPanesReadsTheTerminalOfEveryPane(t *testing.T) {
+	var calls [][]string
+	h := fakeHerdr(func(_ context.Context, args []string) (string, error) {
+		calls = append(calls, args)
+		return `{"id":"cli:pane:list","result":{"panes":[` +
+			`{"agent_status":"unknown","cwd":"/work","pane_id":"wX:p5","tab_id":"wX:t4","terminal_id":"term_66207ff3f5b971df","workspace_id":"wX"},` +
+			`{"agent":"claude","pane_id":"w7:p1","tab_id":"w7:t1","terminal_id":"term_2","workspace_id":"w7"}]}}`, nil
+	})
+	panes, err := h.Panes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Pane{{ID: "wX:p5", Terminal: "term_66207ff3f5b971df"}, {ID: "w7:p1", Terminal: "term_2"}}
+	if !reflect.DeepEqual(panes, want) {
+		t.Fatalf("panes %+v, want %+v", panes, want)
+	}
+	if !reflect.DeepEqual(calls, [][]string{{"pane", "list"}}) {
+		t.Fatalf("calls %v", calls)
+	}
+}
+
+func TestPanesFailsWithoutSourceTextWhenHerdrDoesNotAnswer(t *testing.T) {
+	for name, answer := range map[string]func(context.Context, []string) (string, error){
+		"unavailable": func(context.Context, []string) (string, error) { return "", fmt.Errorf("synthetic-private-error") },
+		"error reply": func(context.Context, []string) (string, error) {
+			return `{"error":{"code":"x","message":"synthetic-private"}}`, nil
+		},
+		"no panes": func(context.Context, []string) (string, error) { return `{"result":{"ok":true}}`, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if panes, err := fakeHerdr(answer).Panes(); err == nil || panes != nil || strings.Contains(err.Error(), "synthetic-private") {
+				t.Fatalf("panes %+v error %v", panes, err)
+			}
+		})
+	}
+}
+
 func TestListCarriesTheForegroundDirectoryOfEachAgent(t *testing.T) {
 	h := fakeHerdr(func(context.Context, []string) (string, error) {
 		return `{"result":{"agents":[` +

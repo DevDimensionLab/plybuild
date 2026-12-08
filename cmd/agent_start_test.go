@@ -29,6 +29,7 @@ func planAgentFixture(t *testing.T) (string, agentStartDependencies, *fakeAgentH
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("HERDR_WORKSPACE_ID", "w1")
 	t.Setenv("HERDR_PANE_ID", "")
+	t.Setenv("HERDR_SOCKET_PATH", "")
 	_, err := workspacedef.Apply(root, func(d *workspacedef.Definitions) (bool, error) {
 		d.Projects[0].Agents = []workspacedef.Agent{{Name: "planner", Role: "planner", Repo: "a-app", Work: "expert", Enabled: true, Read: []string{"next.md"}, Prompt: "Repository-specific instructions."}}
 		return true, nil
@@ -53,7 +54,10 @@ func planAgentFixture(t *testing.T) (string, agentStartDependencies, *fakeAgentH
 			t.Fatal("unexpected resume")
 			return agentstart.Receipt{}, nil
 		},
-		here: func(string, string, string, string, string, string) error { t.Fatal("unexpected exec"); return nil },
+		here: func(string, string, string, string, string, string, []string) error {
+			t.Fatal("unexpected exec")
+			return nil
+		},
 	}
 	d.register = agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: h, now: func() time.Time { return registerNow }}
 	return root, d, h
@@ -177,7 +181,7 @@ func TestAgentHereWarnsAndExecutesWhenHerdrIsOffline(t *testing.T) {
 	h.listErr = errors.New("offline")
 	t.Setenv("HERDR_WORKSPACE_ID", "")
 	called := false
-	d.here = func(cwd, provider, model, effort, prompt, name string) error {
+	d.here = func(cwd, provider, model, effort, prompt, name string, _ []string) error {
 		called = true
 		if cwd != filepath.Join(root, "a/app") || provider != "claude" || model != "claude-fable-5-2" || effort != "high" || name != "planner" || !strings.Contains(prompt, "--model claude-fable-5-2 --effort high") {
 			t.Fatalf("here args: %s %s %s %s %s %s", cwd, provider, model, effort, name, prompt)
@@ -311,7 +315,7 @@ func TestAgentUnknownStartWithoutPaneWarnsAndStarts(t *testing.T) {
 				tc.arrange(h)
 			}
 			prompt := ""
-			d.here = func(_, _, _, _, text, _ string) error { prompt = text; return nil }
+			d.here = func(_, _, _, _, text, _ string, _ []string) error { prompt = text; return nil }
 			if tc.refusal == nil && tc.mode == "start" {
 				d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
 				d.start = func(_ context.Context, in agentstart.StartInput) (agentstart.Receipt, error) {
@@ -498,11 +502,12 @@ func TestAgentResumeMismatchDoesNotRewriteTheExistingRegistration(t *testing.T) 
 func TestAgentStartIgnoresLiveAgentInTabLabeledWithTheName(t *testing.T) {
 	for _, mode := range []string{"--check", "--here", "start"} {
 		t.Run(mode, func(t *testing.T) {
-			_, d, h := planAgentFixture(t)
+			root, d, h := planAgentFixture(t)
+			ignoreBuildDir(t, root)
 			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 			h.agents = []agentwork.Observation{herdrAgent("codex", "", "w1:p2", "w1:t2", "")}
 			called := false
-			d.here = func(string, string, string, string, string, string) error { called = true; return nil }
+			d.here = func(string, string, string, string, string, string, []string) error { called = true; return nil }
 			d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
 			d.start = func(context.Context, agentstart.StartInput) (agentstart.Receipt, error) {
 				called = true
@@ -536,7 +541,7 @@ func TestAgentHereRefusesLiveSessionAndReceiptPane(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			d.here = func(string, string, string, string, string, string) error { return nil }
+			d.here = func(string, string, string, string, string, string, []string) error { return nil }
 			_, err := runPlanAgent(t, d, "planner", "--here")
 			if err == nil || !strings.Contains(err.Error(), "agent_running") {
 				t.Fatalf("duplicate: %v", err)
@@ -646,7 +651,7 @@ func TestAgentQuotaOverrideReturnedAndRegistered(t *testing.T) {
 
 func TestAgentHerePassesQuotaOverrideToHello(t *testing.T) {
 	_, d, _ := planAgentFixture(t)
-	d.here = func(cwd, provider, model, effort, prompt, name string) error {
+	d.here = func(cwd, provider, model, effort, prompt, name string, _ []string) error {
 		if !strings.Contains(prompt, "PLY_AGENT_QUOTA_OVERRIDE=") || !strings.Contains(prompt, "owner chose this") {
 			t.Errorf("hello has no override: %s", prompt)
 		}
@@ -672,7 +677,7 @@ func TestAgentHereUsesLiveEvidenceWhenOtherHerdrReadFails(t *testing.T) {
 				h.tabsErr = errors.New("offline")
 				h.agents = []agentwork.Observation{herdrAgent("claude", "s-live", "w1:p2", "w1:t2", "")}
 			}
-			d.here = func(string, string, string, string, string, string) error { return nil }
+			d.here = func(string, string, string, string, string, string, []string) error { return nil }
 			_, err := runPlanAgent(t, d, "planner", "--here")
 			if failList {
 				if err != nil {
@@ -692,15 +697,16 @@ func TestAgentStartWarnsAboutUnboundAgentInWorkingDirectory(t *testing.T) {
 		for _, provider := range []string{"codex", "claude"} {
 			for _, subdir := range []string{"", "nested"} {
 				t.Run(mode+"/"+provider+"/"+subdir, func(t *testing.T) {
-					_, d, h := planAgentFixture(t)
+					root, d, h := planAgentFixture(t)
 					p, err := d.plan("planner", "a")
 					if err != nil {
 						t.Fatal(err)
 					}
+					ignoreBuildDir(t, root)
 					h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "old-launcher"}}
 					h.agents = []agentwork.Observation{herdrAgent(provider, "", "w1:p2", "w1:t2", filepath.Join(p.Cwd, subdir))}
 					called := false
-					d.here = func(string, string, string, string, string, string) error { called = true; return nil }
+					d.here = func(string, string, string, string, string, string, []string) error { called = true; return nil }
 					d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
 					d.start = func(context.Context, agentstart.StartInput) (agentstart.Receipt, error) {
 						called = true
@@ -762,7 +768,7 @@ func TestAgentStartAllowsNamedTabWithoutLiveAgent(t *testing.T) {
 					t.Setenv("HERDR_PANE_ID", "w1:p2")
 				}
 				called := false
-				d.here = func(string, string, string, string, string, string) error { called = true; return nil }
+				d.here = func(string, string, string, string, string, string, []string) error { called = true; return nil }
 				d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
 				d.start = func(context.Context, agentstart.StartInput) (agentstart.Receipt, error) {
 					called = true
@@ -784,11 +790,12 @@ func TestAgentStartAllowsNamedTabWithoutLiveAgent(t *testing.T) {
 }
 
 func TestAgentHereLeavesTheLabelOfItsOwnTab(t *testing.T) {
-	_, d, h := planAgentFixture(t)
+	root, d, h := planAgentFixture(t)
+	ignoreBuildDir(t, root)
 	t.Setenv("HERDR_PANE_ID", "w1:p2")
 	h.tabs = []agentwork.Tab{{ID: "w1:t1", Label: "other"}, {ID: "w1:t2", Label: "shell"}}
 	called := false
-	d.here = func(string, string, string, string, string, string) error { called = true; return nil }
+	d.here = func(string, string, string, string, string, string, []string) error { called = true; return nil }
 	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--here")
 	if err != nil || !called {
 		t.Fatalf("called=%v err=%v", called, err)
@@ -818,7 +825,7 @@ func TestAgentHereStartsInOwnNamedTabWithOnlyItsShell(t *testing.T) {
 	t.Setenv("HERDR_PANE_ID", "w1:p2")
 	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 	called := false
-	d.here = func(string, string, string, string, string, string) error { called = true; return nil }
+	d.here = func(string, string, string, string, string, string, []string) error { called = true; return nil }
 	if _, err := runPlanAgent(t, d, "planner", "--here"); err != nil || !called {
 		t.Fatalf("own shell tab blocked exec: called=%v err=%v", called, err)
 	}
@@ -848,7 +855,7 @@ func TestAgentHereExcludesOwnPaneFromLiveChecks(t *testing.T) {
 			}
 			h.agents = []agentwork.Observation{live}
 			called := false
-			d.here = func(string, string, string, string, string, string) error { called = true; return nil }
+			d.here = func(string, string, string, string, string, string, []string) error { called = true; return nil }
 			if _, err := runPlanAgent(t, d, "planner", "--here"); err != nil || !called {
 				t.Fatalf("own pane blocked exec: called=%v err=%v", called, err)
 			}
@@ -885,7 +892,7 @@ type folderAgentStart struct{ cwd, name, prompt string }
 
 func captureFolderAgentStart(d *agentStartDependencies) *folderAgentStart {
 	started := &folderAgentStart{}
-	d.here = func(cwd, _, _, _, prompt, name string) error {
+	d.here = func(cwd, _, _, _, prompt, name string, _ []string) error {
 		*started = folderAgentStart{cwd: cwd, name: name, prompt: prompt}
 		return nil
 	}
@@ -1226,5 +1233,114 @@ func TestAgentStartWithNameIsUnchangedByFolderAndAgentSession(t *testing.T) {
 	started := captureFolderAgentStart(&d)
 	if _, err = runPlanAgent(t, d, "planner", "--here"); err != nil || started.cwd != filepath.Join(root, "a/app") {
 		t.Fatalf("named start here: %+v %v", started, err)
+	}
+}
+
+func TestAgentHereEnvironmentReplacesInheritedIdentityAndWriteLocations(t *testing.T) {
+	inherited := []string{"PATH=/bin", "TMPDIR=/old", "PLY_ACTOR=other", "PLY_AGENT_STARTED_BY=human", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=c", "GOCACHE=/shared"}
+	got := agentHereEnv(inherited, "planner", []string{"TMPDIR=/r/.build/tmp", "GOCACHE=/r/.build/go-build"})
+	if want := []string{"PATH=/bin", "PLY_ACTOR=planner", "PLY_AGENT_STARTED_BY=ply", "TMPDIR=/r/.build/tmp", "GOCACHE=/r/.build/go-build"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("env %q; want %q", got, want)
+	}
+	got = agentHereEnv(inherited, "planner", nil)
+	if want := []string{"PATH=/bin", "TMPDIR=/old", "GOCACHE=/shared", "PLY_ACTOR=planner", "PLY_AGENT_STARTED_BY=ply"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("env without write locations %q; want %q", got, want)
+	}
+}
+
+func TestAgentStartPreviewsCreateNoBuildDir(t *testing.T) {
+	root, d, _ := planAgentFixture(t)
+	ignoreBuildDir(t, root)
+	herdr := paneHerdr(t)
+	leaveAgentTemp(t, filepath.Join(root, "left"), "0000aaaa", agentTempMarkerJSON("term-gone", testHerdrSocket))
+	if err := os.Rename(filepath.Join(root, "left"), filepath.Join(root, ".build")); err != nil {
+		t.Fatal(err)
+	}
+	for _, preview := range []string{"--check", "--print-prompt"} {
+		if _, _, err := runPlanAgentWithStderr(t, d, "planner", "--project", "a", preview); err != nil {
+			t.Fatalf("%s: %v", preview, err)
+		}
+		if _, err := os.Lstat(filepath.Join(root, "a/app", ".build")); !os.IsNotExist(err) {
+			t.Fatalf("%s created .build: %v", preview, err)
+		}
+		entries, err := os.ReadDir(filepath.Join(root, ".build"))
+		if err != nil || len(entries) != 2 || herdr.calls() != "" {
+			t.Fatalf("%s changed the temp dirs of the workspace or read Herdr: %v %v, calls %q", preview, entries, err, herdr.calls())
+		}
+	}
+}
+
+func TestAgentHereGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
+	const key = "agent-start:planner"
+	root, d, _ := planAgentFixture(t)
+	cwd := filepath.Join(root, "a/app")
+	marker := filepath.Join(root, ".build", "tmp", agentTempIDOf(key)+".json")
+	var got [][]string
+	var bound []string
+	d.here = func(_, _, _, _, _, _ string, env []string) error {
+		raw, _ := os.ReadFile(marker)
+		got, bound = append(got, env), append(bound, string(raw))
+		return nil
+	}
+	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--project", "a", "--here")
+	if err != nil || len(got) != 1 || got[0] != nil || strings.Count(stderr, "Warning: ") != 2 || !strings.Contains(stderr, cwd) || !strings.Contains(stderr, "the line .build/ in .gitignore") {
+		t.Fatalf("no build dir ignored: env %q, stderr %q, %v", got, stderr, err)
+	}
+	ignoreBuildDir(t, cwd)
+	_, stderr, err = runPlanAgentWithStderr(t, d, "planner", "--project", "a", "--here")
+	if err != nil || len(got) != 2 || !reflect.DeepEqual(got[1], wantAgentBuildEnv("", cwd, key)) || strings.Count(stderr, "Warning: ") != 1 || !strings.Contains(stderr, root+":") {
+		t.Fatalf("build dir ignored in cwd only: env %q, stderr %q, %v", got, stderr, err)
+	}
+	ignoreBuildDir(t, root)
+	paneHerdr(t).panes(t, "w1:p1=term-1")
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	_, stderr, err = runPlanAgentWithStderr(t, d, "planner", "--project", "a", "--here")
+	if err != nil || len(got) != 3 || !reflect.DeepEqual(got[2], wantAgentBuildEnv(root, cwd, key)) || strings.Contains(stderr, "Warning: ") {
+		t.Fatalf("build dir ignored: env %q, stderr %q, %v", got, stderr, err)
+	}
+	// The agent replaces this process, so its terminal is bound before it starts.
+	if bound[2] != agentTempMarkerJSON("term-1", testHerdrSocket) {
+		t.Fatalf("marker when the agent starts: %q", bound[2])
+	}
+	for _, dir := range []string{filepath.Join(cwd, ".build", "tmp"), filepath.Join(root, ".build", "tmp", agentTempIDOf(key))} {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			t.Fatalf("temp dir: %v", err)
+		}
+	}
+}
+
+func TestAgentTabGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
+	const key = "agent-start:planner"
+	root, d, _ := planAgentFixture(t)
+	cwd := filepath.Join(root, "a/app")
+	d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
+	binary, log := fakeHerdrBinary(t)
+	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
+	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--project", "a")
+	if err != nil || !strings.Contains(planAgentCalls(t, log), "--env PLY_ACTOR=planner --env PLY_AGENT_STARTED_BY=ply --no-focus") || strings.Count(stderr, "Warning: ") != 2 || !strings.Contains(stderr, cwd) {
+		t.Fatalf("no build dir ignored: %s, stderr %q, %v", planAgentCalls(t, log), stderr, err)
+	}
+	ignoreBuildDir(t, root)
+	paneHerdr(t)
+	_, stderr, err = runPlanAgentWithStderr(t, d, "planner", "--project", "a")
+	want := "--env PLY_ACTOR=planner --env PLY_AGENT_STARTED_BY=ply --env " + strings.Join(wantAgentBuildEnv(root, cwd, key), " --env ") + " --no-focus"
+	if err != nil || !strings.Contains(planAgentCalls(t, log), want) || strings.Contains(stderr, "Warning: ") {
+		t.Fatalf("build dir ignored: %s, stderr %q, %v", planAgentCalls(t, log), stderr, err)
+	}
+	if info, err := os.Stat(filepath.Join(cwd, ".build", "go-build")); err != nil || !info.IsDir() {
+		t.Fatalf("Go build cache dir: %v", err)
+	}
+	// The temp dir is bound to the terminal of the new tab.
+	own := filepath.Join(root, ".build", "tmp", agentTempIDOf(key))
+	if raw, err := os.ReadFile(own + ".json"); err != nil || string(raw) != agentTempMarkerJSON("term-2", testHerdrSocket) {
+		t.Fatalf("marker %s %v", raw, err)
+	}
+	// A resume is the same start, also when the temp dir is gone.
+	if err = os.RemoveAll(own); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--project", "a", "--resume")
+	if err != nil || !strings.Contains(out, `"reached": "prompt_submitted"`) || strings.Contains(stderr, "Warning: ") || !exists(own) || !exists(own+".json") {
+		t.Fatalf("resume %s, stderr %q, %v", out, stderr, err)
 	}
 }

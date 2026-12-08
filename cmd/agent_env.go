@@ -1,0 +1,260 @@
+package cmd
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/atomicfile"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
+)
+
+// agentBuildEnv returns the environment that moves the write locations of an
+// agent starting in cwd to .build/, and bind, which the caller gives the Herdr
+// terminal the agent got. Call it only when the agent really starts: it
+// creates the directories and removes the temp dirs of agents that are done.
+//
+// Two parts are set independently, each only where Git ignores .build/:
+//   - in cwd: GOCACHE and CLAUDE_CODE_TMPDIR;
+//   - in the workspace root: TMPDIR and GOTMPDIR, a directory of the agent's
+//     own under <root>/.build/tmp. It is short, so that a Unix socket fits
+//     below it, and named from key, so that the same start gets the same one.
+//     An empty key gives a random name.
+//
+// A part that is left out gives one warning on stderr and never stops the
+// start. The order is fixed and no value depends on what exists on disk: the
+// environment is part of the start input a resume is compared with.
+func agentBuildEnv(cwd, workspaceRoot, key string, stderr io.Writer) ([]string, func(terminal string)) {
+	return agentWriteLocations(cwd, workspaceRoot, key, "", stderr)
+}
+
+// agentBuildEnvHere is agentBuildEnv of an agent that replaces this process
+// in its Herdr pane: the agents that ran in the pane's terminal before are
+// done, and the terminal is bound before the agent starts.
+func agentBuildEnvHere(cwd, workspaceRoot, key string, stderr io.Writer) []string {
+	env, _ := agentWriteLocations(cwd, workspaceRoot, key, os.Getenv("HERDR_PANE_ID"), stderr)
+	return env
+}
+
+func agentWriteLocations(cwd, workspaceRoot, key, herePane string, stderr io.Writer) ([]string, func(string)) {
+	var env, ceilings []string
+	bind := func(string) {}
+	temp := &agentTemp{id: agentTempID(key), socket: os.Getenv("HERDR_SOCKET_PATH"), stderr: stderr}
+	if workspaceRoot == "" {
+		temp.warn("the agent's temp files are not moved: the start has no workspace root")
+	} else if terminal, err := temp.prepare(workspaceRoot, herePane); err != nil {
+		temp.warn("the agent's temp files are not moved to .build/tmp/ in the workspace root %s: %v", workspaceRoot, err)
+	} else {
+		env, ceilings, bind = append(env, "TMPDIR="+temp.dir(temp.id), "GOTMPDIR="+temp.dir(temp.id)), append(ceilings, temp.root), temp.bind
+		bind(terminal)
+	}
+	if scratch, cache, err := agentCwdDirs(cwd); err != nil {
+		temp.warn("the agent's Go build cache and Claude Code temp files are not moved to .build/ in %s: %v", cwd, err)
+	} else {
+		env = append(env, "GOCACHE="+cache, "CLAUDE_CODE_TMPDIR="+scratch)
+		if len(ceilings) == 0 || ceilings[0] != scratch {
+			ceilings = append(ceilings, scratch)
+		}
+	}
+	if env == nil {
+		return nil, bind
+	}
+	// The ceilings keep Git started in a temp dir from finding the repo above
+	// it; a ceiling on the agent's own dir would not. The caller's own value
+	// is not carried over: a new tab does not inherit the caller's
+	// environment, and the start input must not depend on who starts.
+	return append(env, "GIT_CEILING_DIRECTORIES="+strings.Join(ceilings, string(os.PathListSeparator))), bind
+}
+
+// ignoredBuildDir returns the physical path of dir when Git ignores .build/
+// there. Ply writes no ignore rule itself.
+func ignoredBuildDir(dir string) (string, error) {
+	physical, err := filepath.Abs(dir)
+	if err == nil {
+		physical, err = filepath.EvalSymlinks(physical)
+	}
+	if err != nil {
+		return "", err
+	}
+	if err = exec.Command("git", "-C", physical, "check-ignore", "-q", ".build/").Run(); err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			return "", fmt.Errorf("cannot run git: %w", err)
+		}
+		return "", errors.New("Git does not ignore .build/ there; the line .build/ in .gitignore enables it")
+	}
+	return physical, nil
+}
+
+// agentCwdDirs creates and returns <cwd>/.build/tmp and <cwd>/.build/go-build.
+func agentCwdDirs(cwd string) (scratch, cache string, err error) {
+	physical, err := ignoredBuildDir(cwd)
+	if err != nil {
+		return "", "", err
+	}
+	scratch, cache = filepath.Join(physical, ".build", "tmp"), filepath.Join(physical, ".build", "go-build")
+	for _, dir := range []string{scratch, cache} {
+		if err = os.MkdirAll(dir, 0o700); err != nil {
+			return "", "", err
+		}
+	}
+	return scratch, cache, nil
+}
+
+// agentTempID names the temp dir of a start: the same key gives the same
+// name, and a start without key gets a random one.
+func agentTempID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	id := sum[:4]
+	if key == "" {
+		_, _ = rand.Read(id)
+	}
+	return hex.EncodeToString(id)
+}
+
+var agentTempIDPattern = regexp.MustCompile(`^[0-9a-f]{8}$`)
+
+// agentTempMarker is the file <id>.json next to the temp dir <id>. It names
+// the Herdr terminal the agent of the dir runs in; when Herdr no longer lists
+// the terminal, the agent is done and the dir can go. A dir without marker
+// belongs to a start in progress or to an agent outside Herdr and is kept.
+type agentTempMarker struct {
+	Terminal    string `json:"terminal"`
+	HerdrSocket string `json:"herdr_socket"`
+}
+
+// readAgentTempMarker reads the marker at path; one that names no terminal
+// is unreadable.
+func readAgentTempMarker(path string) (agentTempMarker, error) {
+	var marker agentTempMarker
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(raw, &marker)
+	}
+	if err == nil && marker.Terminal == "" {
+		err = errors.New("no terminal")
+	}
+	return marker, err
+}
+
+// agentTemp is the temp dir id of one start under root, <workspace
+// root>/.build/tmp, started by a process on the Herdr socket.
+type agentTemp struct {
+	root, id, socket string
+	stderr           io.Writer
+}
+
+func (t *agentTemp) dir(id string) string    { return filepath.Join(t.root, id) }
+func (t *agentTemp) marker(id string) string { return filepath.Join(t.root, id+".json") }
+
+func (t *agentTemp) warn(format string, args ...any) {
+	fmt.Fprintf(t.stderr, "Warning: "+format+"\n", args...)
+}
+
+// prepare sets root to <workspace root>/.build/tmp, removes the temp dirs of
+// done agents there and makes the own dir this start's, under one lock: a
+// start and a cleanup with the same id never interleave. The own dir is left
+// without marker, so no other cleanup removes it before bind. A failed
+// cleanup only warns. With herePane, the pane this process runs in, prepare
+// returns its terminal when Herdr lists it.
+func (t *agentTemp) prepare(workspaceRoot, herePane string) (terminal string, err error) {
+	physical, err := ignoredBuildDir(workspaceRoot)
+	if err != nil {
+		return "", err
+	}
+	t.root = filepath.Join(physical, ".build", "tmp")
+	if err = os.MkdirAll(t.root, 0o700); err != nil {
+		return "", err
+	}
+	lock, lockErr := filelock.Acquire(filepath.Join(t.root, ".lock"), filelock.Options{})
+	if lockErr != nil {
+		t.warn("temp dirs of done agents are not removed from %s: %v", t.root, lockErr)
+	} else {
+		defer func() {
+			if releaseErr := lock.Release(); releaseErr != nil {
+				t.warn("%v", releaseErr)
+			}
+		}()
+		terminal = t.removeDone(herePane)
+	}
+	if err = os.MkdirAll(t.dir(t.id), 0o700); err != nil {
+		return "", err
+	}
+	if err = os.Remove(t.marker(t.id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return terminal, nil
+}
+
+// removeDone removes each temp dir whose marker names a terminal that this
+// process' Herdr no longer lists, and then the marker. The terminal of
+// herePane counts as gone: this start takes it over. Everything else is kept.
+func (t *agentTemp) removeDone(herePane string) (hereTerminal string) {
+	if t.socket == "" {
+		return ""
+	}
+	panes, err := agentwork.HerdrRuntime{Executable: "herdr"}.Panes()
+	if err != nil {
+		t.warn("temp dirs of done agents are not removed from %s: Herdr did not list its panes (%v)", t.root, err)
+		return ""
+	}
+	live := map[string]bool{}
+	for _, pane := range panes {
+		if herePane != "" && pane.ID == herePane {
+			hereTerminal = pane.Terminal
+		} else {
+			live[pane.Terminal] = true
+		}
+	}
+	entries, err := os.ReadDir(t.root)
+	if err != nil {
+		t.warn("temp dirs of done agents are not removed from %s: %v", t.root, err)
+		return hereTerminal
+	}
+	for _, entry := range entries {
+		id, isMarker := strings.CutSuffix(entry.Name(), ".json")
+		if !isMarker || !agentTempIDPattern.MatchString(id) {
+			continue
+		}
+		marker, err := readAgentTempMarker(t.marker(id))
+		if err != nil {
+			t.warn("cannot read %s, so the temp dir %s is kept: %v", t.marker(id), id, err)
+			continue
+		}
+		if marker.HerdrSocket != t.socket || live[marker.Terminal] {
+			continue
+		}
+		if err = os.RemoveAll(t.dir(id)); err == nil {
+			err = os.Remove(t.marker(id))
+		}
+		if err != nil {
+			t.warn("cannot remove the temp dir of a done agent: %v", err)
+		}
+	}
+	return hereTerminal
+}
+
+// bind records the Herdr terminal the agent of the own dir runs in. Outside
+// Herdr, and without a terminal, the dir stays unmarked and is never removed.
+func (t *agentTemp) bind(terminal string) {
+	if terminal == "" || t.socket == "" {
+		return
+	}
+	raw, err := json.Marshal(agentTempMarker{Terminal: terminal, HerdrSocket: t.socket})
+	if err == nil {
+		err = atomicfile.Replace(t.marker(t.id), raw, 0o600)
+	}
+	if err != nil {
+		t.warn("the temp dir %s is not removed when the agent is done: %v", t.dir(t.id), err)
+	}
+}

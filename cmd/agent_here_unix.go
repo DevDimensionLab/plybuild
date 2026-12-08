@@ -6,11 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 )
 
-func execAgentHere(cwd, provider, model, effort, prompt, name string) error {
+func execAgentHere(cwd, provider, model, effort, prompt, name string, env []string) error {
 	path, err := exec.LookPath(provider)
 	if err != nil {
 		return err
@@ -26,16 +25,7 @@ func execAgentHere(cwd, provider, model, effort, prompt, name string) error {
 	if err = os.Chdir(cwd); err != nil {
 		return err
 	}
-	// The new session must not inherit the caller's session identity.
-	env := []string{}
-	for _, value := range os.Environ() {
-		key, _, _ := strings.Cut(value, "=")
-		if key != "PLY_ACTOR" && key != "PLY_AGENT_STARTED_BY" && key != "CLAUDE_CODE_SESSION_ID" && key != "CODEX_THREAD_ID" {
-			env = append(env, value)
-		}
-	}
-	env = append(env, "PLY_ACTOR="+name, "PLY_AGENT_STARTED_BY=ply")
-	err = syscall.Exec(path, agentHereArgs(provider, model, effort, prompt), env)
+	err = syscall.Exec(path, agentHereArgs(provider, model, effort, prompt), agentHereEnv(os.Environ(), name, env))
 	if restore := os.Chdir(previous); restore != nil {
 		return restore
 	}

@@ -9,7 +9,8 @@ import (
 
 // Isolate runs the tests of one test binary inside a fresh directory: HOME,
 // the XDG directories, TMPDIR and GOTMPDIR (which t.TempDir prefers) point
-// into it, and PLY_WORKSPACE_CEILING keeps workspace discovery inside it.
+// into it, and PLY_WORKSPACE_CEILING and GIT_CEILING_DIRECTORIES keep
+// workspace and Git repository discovery inside it.
 // No test, and no command a test starts, can then reach a real workspace,
 // store or home, wherever the suite runs.
 // The Go environment file, build cache and module cache stay the caller's.
@@ -98,6 +99,9 @@ func isolate() (string, error) {
 		}
 	}
 	if err := os.Setenv(isolatedVariable, root); err != nil {
+		return "", err
+	}
+	if err := os.Setenv("GIT_CEILING_DIRECTORIES", root); err != nil {
 		return "", err
 	}
 	return root, os.Setenv("PLY_WORKSPACE_CEILING", root)

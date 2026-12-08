@@ -306,6 +306,7 @@ case "$1 $2" in
 "tab create")
   p=; for a in "$@"; do [ "$p" = --cwd ] && echo "$a" > $state/cwd; p=$a; done
   echo '{"result":{"root_pane":{"pane_id":"w1:p2","tab_id":"w1:t2","terminal_id":"term-2","workspace_id":"w1"}}}';;
+"pane list") echo '{"result":{"panes":[]}}';;
 "pane process-info") echo '{"result":{"process_info":{"pane_id":"w1:p2","shell_pid":40,"foreground_process_group_id":40,"foreground_processes":[{"pid":40}]}}}';;
 "agent start") echo "$3" > $state/name; echo "$5" > $state/kind; [ -f $state/fail-start ] && exit 1; echo '{"result":{"ok":true}}';;
 "agent get")
@@ -1054,5 +1055,56 @@ func TestGoalStartResumePreservesHelloModel(t *testing.T) {
 	records, _, _ = store.List()
 	if records[0].Model != r.Model || records[0].Effort != r.Effort {
 		t.Fatalf("overwrote hello: %+v", records)
+	}
+}
+
+func TestGoalStartMovesTempAndGoCacheToTheBuildDirsOnlyOnApply(t *testing.T) {
+	d, git, worktree, _, _ := goalStartFixture(t)
+	if err := os.WriteFile(filepath.Join(worktree, ".gitignore"), []byte(".build/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(worktree, "add", ".gitignore")
+	git(worktree, "commit", "-q", "-m", "ignore the build dir")
+	physical, err := filepath.EvalSymlinks(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Dir(physical)
+	ignoreBuildDir(t, root)
+	log := fakeHerdrOnPath(t)
+	t.Setenv("HERDR_SOCKET_PATH", testHerdrSocket)
+	if _, err := previewGoalStart(t, d); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{root, physical} {
+		if _, err := os.Lstat(filepath.Join(dir, ".build")); !os.IsNotExist(err) {
+			t.Fatalf("the preview created .build in %s: %v", dir, err)
+		}
+	}
+	if calls, _ := os.ReadFile(log); len(calls) != 0 {
+		t.Fatalf("the preview called Herdr: %s", calls)
+	}
+	r, err := applyGoalStart(t, d, "1")
+	if err != nil || r.Reached != agentstart.ReachedPromptSubmitted {
+		t.Fatalf("start: %+v %v", r, err)
+	}
+	// The temp dir is named from the key of the start, as in its receipt.
+	key := taskwork.GoalStartKey("moved", "moved-v1", 1)
+	calls, _ := os.ReadFile(log)
+	if want := "--env PLY_ACTOR=codex:moved --env " + strings.Join(wantAgentBuildEnv(root, physical, key), " --env ") + " --no-focus"; !strings.Contains(string(calls), want) {
+		t.Fatalf("calls: %s; want %s", calls, want)
+	}
+	own := filepath.Join(root, ".build", "tmp", agentTempIDOf(key))
+	for _, dir := range []string{own, filepath.Join(physical, ".build", "tmp")} {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			t.Fatalf("temp dir: %v", err)
+		}
+	}
+	if raw, err := os.ReadFile(own + ".json"); err != nil || string(raw) != agentTempMarkerJSON("term-2", testHerdrSocket) {
+		t.Fatalf("marker %s %v", raw, err)
+	}
+	// The same input again is the same start, not another one.
+	if again, err := applyGoalStart(t, d, "1"); err != nil || again != r {
+		t.Fatalf("repeated start: %+v %v", again, err)
 	}
 }

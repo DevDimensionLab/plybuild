@@ -27,7 +27,7 @@ type agentStartDependencies struct {
 	resume       func(context.Context, agentstart.StartInput) (agentstart.Receipt, error)
 	register     agentRegisterDependencies
 	quota        agentQuotaReaders
-	here         func(cwd, provider, model, effort, prompt, name string) error
+	here         func(cwd, provider, model, effort, prompt, name string, env []string) error
 }
 
 func systemAgentStartDependencies(readers agentQuotaReaders) agentStartDependencies {
@@ -45,7 +45,9 @@ type agentStartPlan struct {
 	Choice     quota.AgentChoice  `json:"choice"`
 	Guard      goalQuotaGuardView `json:"quota_guard"`
 	definition workspacedef.Agent
-	receipt    string
+	// root is the workspace root.
+	root    string
+	receipt string
 	// warning is what checkRunning warned the started agent about, or "".
 	warning string
 }
@@ -69,7 +71,7 @@ func (d agentStartDependencies) plan(name, project string) (agentStartPlan, erro
 	if !a.Enabled {
 		return agentStartPlan{}, fmt.Errorf("agent_disabled: %s", name)
 	}
-	plan := agentStartPlan{Name: a.Name, Project: p.ID, definition: a}
+	plan := agentStartPlan{Name: a.Name, Project: p.ID, definition: a, root: root}
 	for _, r := range p.Repos {
 		if r.ID == a.Repo {
 			plan.Cwd = r.Path
@@ -417,7 +419,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 					return err
 				}
 			}
-			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.prompt(), p.Name)
+			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.prompt(), p.Name, agentBuildEnvHere(p.Cwd, p.root, agentStartKey(p.Name), c.ErrOrStderr()))
 		}
 		p.Workspace = herdrWorkspace
 		if p.Workspace == "" {
@@ -432,7 +434,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 		if check {
 			return writeAssignmentJSON(c.OutOrStdout(), p)
 		}
-		receipt, err := d.startTab(c.Context(), p, resume)
+		receipt, err := d.startTab(c.Context(), p, resume, c.ErrOrStderr())
 		if writeErr := writeAssignmentJSON(c.OutOrStdout(), receipt); writeErr != nil {
 			return errors.Join(err, writeErr)
 		}
@@ -448,6 +450,10 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 	return c
 }
 
+// agentStartKey names the start of a defined agent, in its receipt and for
+// its temp dir; a start in a new tab and a start here share it.
+func agentStartKey(name string) string { return "agent-start:" + name }
+
 func agentHereArgs(provider, model, effort, prompt string) []string {
 	args := []string{provider, "--model", model}
 	if provider == "claude" {
@@ -458,9 +464,28 @@ func agentHereArgs(provider, model, effort, prompt string) []string {
 	return append(args, prompt)
 }
 
+// agentHereEnv is the environment of an agent that replaces this process:
+// the inherited one without the caller's session identity, where the agent's
+// own identity and the write locations in set replace inherited values.
+func agentHereEnv(inherited []string, name string, set []string) []string {
+	set = append([]string{"PLY_ACTOR=" + name, "PLY_AGENT_STARTED_BY=ply"}, set...)
+	replaced := map[string]bool{"CLAUDE_CODE_SESSION_ID": true, "CODEX_THREAD_ID": true}
+	for _, value := range set {
+		key, _, _ := strings.Cut(value, "=")
+		replaced[key] = true
+	}
+	env := []string{}
+	for _, value := range inherited {
+		if key, _, _ := strings.Cut(value, "="); !replaced[key] {
+			env = append(env, value)
+		}
+	}
+	return append(env, set...)
+}
+
 // The outer lock serializes the live check and replacement of a finished receipt.
 // agentstart owns its separate receipt/resume lock and every startup effect.
-func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, resume bool) (_ agentstart.Receipt, err error) {
+func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, resume bool, stderr io.Writer) (_ agentstart.Receipt, err error) {
 	if err = os.MkdirAll(filepath.Dir(p.receipt), 0700); err != nil {
 		return agentstart.Receipt{}, err
 	}
@@ -481,7 +506,7 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 	if err != nil {
 		return agentstart.Receipt{}, err
 	}
-	in := agentstart.StartInput{Key: "agent-start:" + p.Name, ReceiptPath: p.receipt, Provider: string(p.Choice.Provider), Model: &p.Choice.Model, Effort: &p.Choice.Effort, Cwd: p.Cwd, Workspace: p.Workspace, Label: p.Name, Env: []string{"PLY_ACTOR=" + p.Name, "PLY_AGENT_STARTED_BY=ply"}, Prompt: p.prompt(), Herdr: herdr}
+	in := agentstart.StartInput{Key: agentStartKey(p.Name), ReceiptPath: p.receipt, Provider: string(p.Choice.Provider), Model: &p.Choice.Model, Effort: &p.Choice.Effort, Cwd: p.Cwd, Workspace: p.Workspace, Label: p.Name, Env: []string{"PLY_ACTOR=" + p.Name, "PLY_AGENT_STARTED_BY=ply"}, Prompt: p.prompt(), Herdr: herdr}
 	if p.QuotaOverride != nil {
 		raw, _ := json.Marshal(p.QuotaOverride)
 		audit := json.RawMessage(raw)
@@ -493,7 +518,10 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 	} else if e := os.Remove(p.receipt); e != nil && !errors.Is(e, fs.ErrNotExist) {
 		return agentstart.Receipt{}, e
 	}
+	env, bindTemp := agentBuildEnv(p.Cwd, p.root, in.Key, stderr)
+	in.Env = append(in.Env, env...)
 	receipt, startErr := run(ctx, in)
+	bindTemp(receipt.Terminal)
 	if agentStartRegistrationMatches(receipt, startErr) {
 		store, e := d.register.store()
 		if e != nil {

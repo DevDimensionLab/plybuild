@@ -20,6 +20,9 @@ func TestIsolateKeepsHomeTemporaryAndWorkspaceInsideOneDirectory(t *testing.T) {
 			t.Fatalf("%s = %q, not inside %s", name, dir, ceiling)
 		}
 	}
+	if git := os.Getenv("GIT_CEILING_DIRECTORIES"); git != ceiling {
+		t.Fatalf("GIT_CEILING_DIRECTORIES = %q, want %s", git, ceiling)
+	}
 	if home, err := os.UserHomeDir(); err != nil || !strings.HasPrefix(home, ceiling) {
 		t.Fatalf("home %q, %v", home, err)
 	}
