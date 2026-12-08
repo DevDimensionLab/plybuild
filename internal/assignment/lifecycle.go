@@ -569,10 +569,15 @@ func replay(events []Event) (Lifecycle, error) {
 
 // ListView returns the valid Assignments in view, by ascending number, and
 // every unreadable Assignment or lifecycle file. An Assignment whose
-// lifecycle cannot be read appears in no view.
-func (s Store) ListView(view View) (ViewResult, error) {
+// lifecycle cannot be read appears in no view. With refs, only Assignments
+// that carry every ref are returned; an Assignment's own ID counts as carried.
+func (s Store) ListView(view View, refs ...string) (ViewResult, error) {
 	if !slices.Contains(Views, view) {
 		return ViewResult{}, invalidArguments("view must be available, taken, archive or all")
+	}
+	refs = trimAll(refs)
+	if slices.ContainsFunc(refs, func(ref string) bool { return !validLine(ref, maxRefRunes) }) {
+		return ViewResult{}, invalidArguments(refsRule)
 	}
 	base, err := s.List()
 	if err != nil {
@@ -598,7 +603,7 @@ func (s Store) ListView(view View) (ViewResult, error) {
 		case l.Done != nil:
 			item.DoneAt, item.Actor = l.Done.At, l.Done.Actor
 		}
-		if view == ViewAll || stateViews[l.State] == view {
+		if (view == ViewAll || stateViews[l.State] == view) && summary.hasRefs(refs) {
 			result.Items = append(result.Items, item)
 		}
 	}

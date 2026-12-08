@@ -465,3 +465,115 @@ func TestReadRefusesHalfAMessage(t *testing.T) {
 		})
 	}
 }
+
+func TestAddWithRefsRoundTripsInOrder(t *testing.T) {
+	s, dir := testStore(t)
+	refs := []string{"ASSIGNMENT-621", "plyapp:ASSIGNMENT-12", "PLAN-352 c3", "backlog:20261208-ddb72c6e", "publication:review/20261208t202348855z-4549655d"}
+	added, err := s.Add("T", "x", []string{"ply"}, nil, append([]string{"  " + refs[0] + " "}, refs[1:]...)...)
+	if err != nil || !reflect.DeepEqual(added.Refs, refs) {
+		t.Fatalf("add %+v %v", added, err)
+	}
+	read, err := s.Read(added.ID)
+	if err != nil || !reflect.DeepEqual(read, added) {
+		t.Fatalf("read %+v %v", read, err)
+	}
+	message, err := s.AddMessage("M", "x", []string{"ply"}, nil, "ply-planner", "plyapp-plan", "ASSIGNMENT-1")
+	if err != nil || !reflect.DeepEqual(message.Refs, []string{"ASSIGNMENT-1"}) {
+		t.Fatalf("message %+v %v", message, err)
+	}
+	listed, err := s.List()
+	if err != nil || len(listed.Items) != 2 || !reflect.DeepEqual(listed.Items[0].Refs, refs) || !reflect.DeepEqual(listed.Items[1].Refs, []string{"ASSIGNMENT-1"}) {
+		t.Fatalf("list %+v %v", listed, err)
+	}
+	// An Assignment without refs keeps exactly the file it always had.
+	plain, err := s.Add("Vanlig", "x", []string{"ply"}, []string{"web"})
+	if err != nil || plain.Refs != nil {
+		t.Fatalf("plain %+v %v", plain, err)
+	}
+	want := "{\n  \"id\": \"ASSIGNMENT-3\",\n  \"title\": \"Vanlig\",\n  \"text\": \"x\",\n  \"created_at\": \"2026-11-12T08:14:03Z\",\n  \"repos\": [\n    \"ply\"\n  ],\n  \"topics\": [\n    \"web\"\n  ]\n}\n"
+	if raw, err := os.ReadFile(filepath.Join(dir, plain.ID+".json")); err != nil || string(raw) != want {
+		t.Fatalf("plain file %s, %v", raw, err)
+	}
+}
+
+func TestAddRejectsInvalidRefsWithoutEffect(t *testing.T) {
+	many := func(n int) []string {
+		out := []string{}
+		for i := 0; i < n; i++ {
+			out = append(out, fmt.Sprintf("PLAN-%d", i))
+		}
+		return out
+	}
+	for name, refs := range map[string][]string{
+		"blank":          {" "},
+		"empty":          {""},
+		"two lines":      {"a\nb"},
+		"control":        {"a\x1b[2Jb"},
+		"tab":            {"a\tb"},
+		"invalid UTF-8":  {"\xff"},
+		"201 characters": {strings.Repeat("ø", 201)},
+		"duplicate":      {"PLAN-1", " PLAN-1"},
+		"33 refs":        many(33),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, dir := testStore(t)
+			_, err := s.Add("T", "x", []string{"ply"}, nil, refs...)
+			if e := requireClass(t, err, ClassInvalidArguments); !strings.HasPrefix(e.Detail, "refs must be ") {
+				t.Fatalf("detail %q", e.Detail)
+			}
+			_, err = s.AddMessage("T", "x", []string{"ply"}, nil, "ply-planner", "plyapp-plan", refs...)
+			requireClass(t, err, ClassInvalidArguments)
+			requireAbsent(t, dir)
+		})
+	}
+	s, _ := testStore(t)
+	limits := append(many(31), strings.Repeat("ø", 200))
+	if added, err := s.Add("T", "x", []string{"ply"}, nil, limits...); err != nil || len(added.Refs) != 32 {
+		t.Fatalf("limits: %v", err)
+	}
+	// Refs differing only in case are different references.
+	if _, err := s.Add("T", "x", []string{"ply"}, nil, "plan-1", "PLAN-1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadFilesWithAndWithoutRefs(t *testing.T) {
+	withRefs := func(refs string) string {
+		return strings.Replace(validFile("ASSIGNMENT-1"), `["ply"]`, `["ply"],"refs":`+refs, 1)
+	}
+	s, dir := testStore(t)
+	writeRaw(t, dir, "ASSIGNMENT-1.json", validFile("ASSIGNMENT-1"))
+	if a, err := s.Read("ASSIGNMENT-1"); err != nil || a.Refs != nil {
+		t.Fatalf("without refs %+v %v", a, err)
+	}
+	for contents, want := range map[string][]string{
+		withRefs(`["ASSIGNMENT-621","PLAN-352 c3"]`): {"ASSIGNMENT-621", "PLAN-352 c3"},
+		withRefs(`[]`): nil,
+	} {
+		writeRaw(t, dir, "ASSIGNMENT-1.json", contents)
+		if a, err := s.Read("ASSIGNMENT-1"); err != nil || !reflect.DeepEqual(a.Refs, want) {
+			t.Fatalf("%s: %+v %v", contents, a, err)
+		}
+	}
+	// The reader is as strict as before: refs is known, anything else is not.
+	for name, tc := range map[string]struct{ contents, detail string }{
+		"unknown field beside refs": {strings.Replace(withRefs(`["PLAN-1"]`), `"refs"`, `"reply_to":"x","refs"`, 1), "unknown field"},
+		"case-folded refs":          {strings.Replace(withRefs(`["PLAN-1"]`), `"refs"`, `"Refs"`, 1), "unknown field"},
+		"duplicate refs key":        {withRefs(`["PLAN-1"],"refs":["PLAN-2"]`), "duplicate field"},
+		"refs of wrong type":        {withRefs(`"PLAN-1"`), "invalid JSON"},
+		"blank ref":                 {withRefs(`[""]`), "invalid refs"},
+		"untrimmed ref":             {withRefs(`[" PLAN-1"]`), "invalid refs"},
+		"two-line ref":              {withRefs(`["a\nb"]`), "invalid refs"},
+		"duplicate ref":             {withRefs(`["PLAN-1","PLAN-1"]`), "invalid refs"},
+		"ref over 200 characters":   {withRefs(`["` + strings.Repeat("a", 201) + `"]`), "invalid refs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, dir := testStore(t)
+			writeRaw(t, dir, "ASSIGNMENT-1.json", tc.contents)
+			_, err := s.Read("ASSIGNMENT-1")
+			if e := requireClass(t, err, ClassInvalid); e.Detail != tc.detail {
+				t.Fatalf("detail %q, want %q", e.Detail, tc.detail)
+			}
+		})
+	}
+}

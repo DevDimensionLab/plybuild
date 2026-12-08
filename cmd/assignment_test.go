@@ -261,3 +261,180 @@ func TestAssignmentWorkspaceFlagReadsFromOutsideTheWorkspace(t *testing.T) {
 	_, err = runAssignment(t, outside, "", "--workspace", filepath.Join(root, "a"), "show", "ASSIGNMENT-1", "--project", "a")
 	requireAssignmentError(t, err, "assignment_invalid_arguments: workspace must be its physical root")
 }
+
+// refsWorkspace has in Project a: ASSIGNMENT-1 written by an earlier Ply
+// (no refs), ASSIGNMENT-2 and 3 added with refs, and returns the a wrapper.
+func refsWorkspace(t *testing.T) (string, string) {
+	t.Helper()
+	root := newAssignmentWorkspace(t)
+	a := filepath.Join(root, "a")
+	dir := filepath.Join(a, "data", "assignments")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ASSIGNMENT-1.json"), []byte(assignmentBeforeRefs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "--title", "Oppfølging", "--repo", "a-app", "--ref", " ASSIGNMENT-1 ", "--ref", "PLAN-352 c3"},
+		{"add", "--title", "Review", "--repo", "a-app", "--ref", "PLAN-352 c3"},
+	} {
+		if _, err := runAssignment(t, a, "x", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, a
+}
+
+const assignmentBeforeRefs = `{
+  "id": "ASSIGNMENT-1",
+  "title": "Original",
+  "text": "x\n",
+  "created_at": "2026-11-10T18:00:00Z",
+  "repos": [
+    "a-app"
+  ],
+  "topics": [
+    "web"
+  ]
+}
+`
+
+func TestAssignmentWithoutRefsReadsAndListsAsBefore(t *testing.T) {
+	_, a := refsWorkspace(t)
+	want := "{\n  \"project\": \"a\",\n  \"assignment\": " + strings.ReplaceAll(strings.TrimSuffix(assignmentBeforeRefs, "\n"), "\n", "\n  ") + `,
+  "lifecycle": {
+    "state": "available",
+    "revision": 0,
+    "holder": null,
+    "done": null,
+    "events": []
+  }
+}
+`
+	if out := mustRun(t, a, "show", "ASSIGNMENT-1", "--format", "json"); out != want {
+		t.Fatalf("show json\n%s\nwant\n%s", out, want)
+	}
+	if out, want := mustRun(t, a, "show", "ASSIGNMENT-1"), "ASSIGNMENT-1 Original\nrepos: a-app\ntopics: web\ncreated: 2026-11-10T18:00:00Z\nstate: available (revision 0)\n\nx\n"; out != want {
+		t.Fatalf("show %q", out)
+	}
+	if out := mustRun(t, a, "list"); !strings.HasPrefix(out, "ASSIGNMENT-1 2026-11-10T18:00:00Z a-app Original\n") {
+		t.Fatalf("list %q", out)
+	}
+	var listed struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	decodeAssignmentJSON(t, mustRun(t, a, "list", "--format", "json"), &listed)
+	if len(listed.Items) != 3 || len(listed.Items[0]) != 7 || listed.Items[0]["refs"] != nil {
+		t.Fatalf("list json %v", listed.Items)
+	}
+	// The file is still the one the earlier Ply wrote.
+	if raw, err := os.ReadFile(filepath.Join(a, "data", "assignments", "ASSIGNMENT-1.json")); err != nil || string(raw) != assignmentBeforeRefs {
+		t.Fatalf("file %s %v", raw, err)
+	}
+}
+
+func TestAssignmentAddWithRefsShowsThemInShowAndList(t *testing.T) {
+	root, a := refsWorkspace(t)
+	refs := []string{"ASSIGNMENT-1", "PLAN-352 c3"}
+	out, err := runAssignment(t, a, "x", "add", "--title", "T", "--repo", "a-app", "--ref", "publication:review/20261208t202348855z-4549655d", "--ref", "backlog:20261208-ddb72c6e", "--format", "json")
+	var added assignmentEnvelope
+	if err != nil || decodeAssignmentJSON(t, out, &added) == nil || !reflect.DeepEqual(added.Assignment.Refs, []string{"publication:review/20261208t202348855z-4549655d", "backlog:20261208-ddb72c6e"}) {
+		t.Fatalf("add %q %v", out, err)
+	}
+	var shown assignmentEnvelope
+	out = mustRun(t, a, "show", "ASSIGNMENT-2", "--format", "json")
+	if decodeAssignmentJSON(t, out, &shown); !reflect.DeepEqual(shown.Assignment.Refs, refs) || !strings.Contains(out, "    \"refs\": [\n      \"ASSIGNMENT-1\",\n      \"PLAN-352 c3\"\n    ]\n") {
+		t.Fatalf("show json %s", out)
+	}
+	if out, want := mustRun(t, a, "show", "ASSIGNMENT-2"), "ASSIGNMENT-2 Oppfølging\nrepos: a-app\ntopics: \nrefs: ASSIGNMENT-1, PLAN-352 c3\ncreated: "; !strings.HasPrefix(out, want) {
+		t.Fatalf("show %q", out)
+	}
+	lines := strings.Split(mustRun(t, a, "list"), "\n")
+	if !strings.HasSuffix(lines[1], " a-app refs:ASSIGNMENT-1,PLAN-352 c3 Oppfølging") || !strings.HasSuffix(lines[2], " a-app refs:PLAN-352 c3 Review") {
+		t.Fatalf("list %q", lines)
+	}
+	var listed struct {
+		Items []assignment.ViewItem `json:"items"`
+	}
+	decodeAssignmentJSON(t, mustRun(t, root, "list", "--project", "a", "--format", "json"), &listed)
+	if len(listed.Items) != 4 || listed.Items[0].Refs != nil || !reflect.DeepEqual(listed.Items[1].Refs, refs) {
+		t.Fatalf("list json %+v", listed.Items)
+	}
+	// The stored file has refs as its last field, in the order given.
+	raw, err := os.ReadFile(filepath.Join(a, "data", "assignments", "ASSIGNMENT-2.json"))
+	if err != nil || !strings.HasSuffix(string(raw), "  \"repos\": [\n    \"a-app\"\n  ],\n  \"refs\": [\n    \"ASSIGNMENT-1\",\n    \"PLAN-352 c3\"\n  ]\n}\n") {
+		t.Fatalf("file %s %v", raw, err)
+	}
+}
+
+func TestAssignmentListFiltersByRef(t *testing.T) {
+	_, a := refsWorkspace(t)
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"--ref", "ASSIGNMENT-1"}, []string{"ASSIGNMENT-1", "ASSIGNMENT-2"}},
+		{[]string{"--ref", "PLAN-352 c3"}, []string{"ASSIGNMENT-2", "ASSIGNMENT-3"}},
+		{[]string{"--ref", "PLAN-352 c3", "--ref", "ASSIGNMENT-1"}, []string{"ASSIGNMENT-2"}},
+		{[]string{"--ref", "PLAN-352"}, []string{}},
+		{[]string{"--ref", "ASSIGNMENT-1", "--view", "archive"}, []string{}},
+	} {
+		if got := listIDs(t, a, tc.args...); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("list %v = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+	claim := takenLine.FindStringSubmatch(mustRun(t, a, "take", "ASSIGNMENT-2", "--revision", "0", "--as", "claude:9f2c"))[1]
+	mustRun(t, a, "done", "ASSIGNMENT-2", "--claim", claim)
+	for view, want := range map[string][]string{
+		"available": {"ASSIGNMENT-1"},
+		"taken":     {},
+		"archive":   {"ASSIGNMENT-2"},
+		"all":       {"ASSIGNMENT-1", "ASSIGNMENT-2"},
+	} {
+		if got := listIDs(t, a, "--ref", "ASSIGNMENT-1", "--view", view); !reflect.DeepEqual(got, want) {
+			t.Fatalf("view %s = %v, want %v", view, got, want)
+		}
+	}
+	out := mustRun(t, a, "list", "--ref", "ASSIGNMENT-1", "--view", "archive", "--format", "json")
+	var listed struct {
+		View  string                `json:"view"`
+		Items []assignment.ViewItem `json:"items"`
+	}
+	if keys := decodeAssignmentJSON(t, out, &listed); len(keys) != 4 || listed.View != "archive" || len(listed.Items) != 1 || listed.Items[0].State != assignment.StateDone || !reflect.DeepEqual(listed.Items[0].Refs, []string{"ASSIGNMENT-1", "PLAN-352 c3"}) {
+		t.Fatalf("archive json %s", out)
+	}
+}
+
+func TestAssignmentRefArgumentErrors(t *testing.T) {
+	_, a := refsWorkspace(t)
+	const detail = "assignment_invalid_arguments: refs must be at most 32 distinct one-line references of at most 200 characters without control characters"
+	before := treeState(t, a)
+	for _, ref := range []string{"", " ", "a\nb", "a\x1b[2Jb", strings.Repeat("ø", 201)} {
+		_, err := runAssignment(t, a, "x", "add", "--title", "T", "--repo", "a-app", "--ref", ref)
+		requireAssignmentError(t, err, detail)
+		_, err = runAssignment(t, a, "", "list", "--ref", ref)
+		requireAssignmentError(t, err, detail)
+	}
+	_, err := runAssignment(t, a, "x", "add", "--title", "T", "--repo", "a-app", "--ref", "PLAN-1", "--ref", "PLAN-1")
+	requireAssignmentError(t, err, detail)
+	if changed := changedFiles(before, treeState(t, a)); len(changed) != 0 {
+		t.Fatalf("refused commands changed %v", changed)
+	}
+	for _, command := range []string{"show", "take", "done", "release"} {
+		_, err := runAssignment(t, a, "", command, "ASSIGNMENT-1", "--ref", "PLAN-1")
+		requireAssignmentError(t, err, "assignment_invalid_arguments: invalid flag")
+	}
+}
+
+func TestAssignmentHelpStatesTheRefLimits(t *testing.T) {
+	for _, command := range []string{"add", "list"} {
+		out := mustRun(t, t.TempDir(), command, "--help")
+		if !strings.Contains(out, "--ref") || !strings.Contains(out, "200 characters") {
+			t.Fatalf("%s help %q", command, out)
+		}
+	}
+	if out := mustRun(t, t.TempDir(), "add", "--help"); !strings.Contains(out, "at most 32") {
+		t.Fatalf("add help %q", out)
+	}
+}

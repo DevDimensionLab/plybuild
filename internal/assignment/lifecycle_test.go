@@ -1059,3 +1059,90 @@ func TestTransitionSyncsAssignmentDirectoryBeforeWritingRecord(t *testing.T) {
 		t.Fatalf("retry after failed sync %+v", l)
 	}
 }
+
+func TestListViewFiltersByRefs(t *testing.T) {
+	s, _ := lifecycleStore(t, 1) // ASSIGNMENT-1 without refs
+	add := func(title string, refs ...string) {
+		t.Helper()
+		if _, err := s.Add(title, "x", []string{"ply"}, nil, refs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("T2", "ASSIGNMENT-1", "PLAN-352 c3")
+	add("T3", "PLAN-352 c3")
+	add("T4", "plyapp:ASSIGNMENT-1", "assignment-1")
+	if _, err := s.AddMessage("T5", "x", []string{"ply"}, nil, "ply-planner", "plyapp-plan", "ASSIGNMENT-1"); err != nil {
+		t.Fatal(err)
+	}
+	ids := func(view View, refs ...string) []string {
+		t.Helper()
+		result, err := s.ListView(view, refs...)
+		if err != nil || result.View != view {
+			t.Fatalf("list %s %v: %+v %v", view, refs, result, err)
+		}
+		out := []string{}
+		for _, item := range result.Items {
+			out = append(out, item.ID)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		view View
+		refs []string
+		want []string
+	}{
+		{ViewAvailable, nil, []string{"ASSIGNMENT-1", "ASSIGNMENT-2", "ASSIGNMENT-3", "ASSIGNMENT-4", "ASSIGNMENT-5"}},
+		// The Assignment that is R itself and everything that refers to it.
+		{ViewAvailable, []string{"ASSIGNMENT-1"}, []string{"ASSIGNMENT-1", "ASSIGNMENT-2", "ASSIGNMENT-5"}},
+		{ViewAvailable, []string{" ASSIGNMENT-1 "}, []string{"ASSIGNMENT-1", "ASSIGNMENT-2", "ASSIGNMENT-5"}},
+		{ViewAvailable, []string{"PLAN-352 c3"}, []string{"ASSIGNMENT-2", "ASSIGNMENT-3"}},
+		// Repeated: all must be present.
+		{ViewAvailable, []string{"ASSIGNMENT-1", "PLAN-352 c3"}, []string{"ASSIGNMENT-2"}},
+		{ViewAvailable, []string{"PLAN-352 c3", "ASSIGNMENT-3"}, []string{"ASSIGNMENT-3"}},
+		// A ref is compared exactly: no prefix, case or other Project match.
+		{ViewAvailable, []string{"PLAN-352"}, []string{}},
+		{ViewAvailable, []string{"plan-352 c3"}, []string{}},
+		{ViewAvailable, []string{"plyapp:ASSIGNMENT-1"}, []string{"ASSIGNMENT-4"}},
+		{ViewAvailable, []string{"ASSIGNMENT-9"}, []string{}},
+		{ViewArchive, []string{"ASSIGNMENT-1"}, []string{}},
+	} {
+		if got := ids(tc.view, tc.refs...); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("view %s refs %q = %v, want %v", tc.view, tc.refs, got, tc.want)
+		}
+	}
+	taken := mustTake(t, s, "ASSIGNMENT-2", 0, "a")
+	if _, err := s.Done("ASSIGNMENT-2", taken.Holder.Claim); err != nil {
+		t.Fatal(err)
+	}
+	mustTake(t, s, "ASSIGNMENT-5", 0, "b")
+	for _, tc := range []struct {
+		view View
+		want []string
+	}{
+		{ViewAvailable, []string{"ASSIGNMENT-1"}},
+		{ViewTaken, []string{"ASSIGNMENT-5"}},
+		{ViewArchive, []string{"ASSIGNMENT-2"}},
+		{ViewAll, []string{"ASSIGNMENT-1", "ASSIGNMENT-2", "ASSIGNMENT-5"}},
+	} {
+		if got := ids(tc.view, "ASSIGNMENT-1"); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("view %s = %v, want %v", tc.view, got, tc.want)
+		}
+	}
+	result, err := s.ListView(ViewArchive, "ASSIGNMENT-1")
+	if err != nil || !reflect.DeepEqual(result.Items[0].Refs, []string{"ASSIGNMENT-1", "PLAN-352 c3"}) || result.Items[0].State != StateDone {
+		t.Fatalf("archive item %+v %v", result, err)
+	}
+	for _, ref := range []string{"", " ", "a\nb", strings.Repeat("a", 201)} {
+		_, err := s.ListView(ViewAll, ref)
+		requireClass(t, err, ClassInvalidArguments)
+	}
+}
+
+func TestListViewWithRefsStillReportsInvalidFiles(t *testing.T) {
+	s, dir := lifecycleStore(t, 1)
+	writeRaw(t, dir, "ASSIGNMENT-2.json", "{broken")
+	result, err := s.ListView(ViewAll, "PLAN-1")
+	if err != nil || len(result.Items) != 0 || result.Items == nil || !reflect.DeepEqual(result.Invalid, []InvalidFile{{File: "ASSIGNMENT-2.json", Error: "invalid JSON"}}) {
+		t.Fatalf("list %+v %v", result, err)
+	}
+}

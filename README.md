@@ -850,6 +850,16 @@ is used. Files live in `<project wrapper>/data/assignments/`. `list` reports unr
 still exits 0. If `add` loses its answer, run `list` and look up the title before
 trying again.
 
+An Assignment may carry refs: free-text references to other work, given with a
+repeatable `--ref` on `add` and on `ply agent message send` and kept in that order,
+for example `ASSIGNMENT-7`, `plyapp:ASSIGNMENT-12`, `PLAN-352 c3` or
+`backlog:20261208-ddb72c6e`. Ply stores, shows and filters them and never resolves
+them; what a ref means is up to the agents. `ply assignment list --ref ASSIGNMENT-7`
+lists ASSIGNMENT-7 itself and every Assignment that carries that ref, compared
+exactly; repeated `--ref` means all must be present, and `--view` works as usual. At
+most 32 distinct refs, each one line of at most 200 characters without control
+characters. A file without refs is written exactly as before.
+
 An agent takes an Assignment before working on it and marks it done when finished.
 `done` itself moves it to the archive view; there is no archive command:
 

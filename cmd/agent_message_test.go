@@ -249,6 +249,8 @@ func TestAgentMessageSendRefusesBeforeItStores(t *testing.T) {
 			registerPost(t, agentregister.Record{Actor: "codex:norepo", Name: "c-plan", Project: "b"})
 		}, []string{"c-plan", "--title", "T"}, "assignment_invalid_arguments: --repo is required: c-plan is not registered with one repo"},
 		"no title": {nil, []string{"b-plan"}, "assignment_invalid_arguments: --title is required"},
+		"ref on two lines": {nil, []string{"b-plan", "--title", "T", "--ref", "a\nb"},
+			"assignment_invalid_arguments: refs must be at most 32 distinct one-line references of at most 200 characters without control characters"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, herdr := messageWorld(t)
@@ -262,6 +264,48 @@ func TestAgentMessageSendRefusesBeforeItStores(t *testing.T) {
 			}
 			requireNoMessages(t, herdr, root)
 		})
+	}
+}
+
+// Refs tie a message to what it answers; the line typed into the recipient's
+// tab is the same with and without them.
+func TestAgentMessageSendWithRefsStoresThemAndTypesTheSameLine(t *testing.T) {
+	root, herdr := messageWorld(t)
+	out, err := runMessage(t, herdr, root+"/a/app", "Svar.\n", "agent", "message", "send", "b-plan", "--title", "Svar om plan", "--ref", " a:ASSIGNMENT-7 ", "--ref", "PLAN-352 c3", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var added struct {
+		Assignment assignment.Assignment
+		Delivery   agentmessage.Result
+	}
+	decodeAssignmentJSON(t, out, &added)
+	refs := []string{"a:ASSIGNMENT-7", "PLAN-352 c3"}
+	if a := added.Assignment; !reflect.DeepEqual(a.Refs, refs) || a.To != "b-plan" || a.From != "a-plan" || added.Delivery.Outcome != agentmessage.OutcomeDelivered {
+		t.Fatalf("added %+v", added)
+	}
+	if out, err = runMessage(t, herdr, root+"/a/app", "Svar.\n", "agent", "message", "send", "b-plan", "--title", "Svar om plan"); err != nil || out != "ASSIGNMENT-2\ndelivered\n" {
+		t.Fatalf("send without refs %q, %v", out, err)
+	}
+	want := []string{
+		"a-plan: message ASSIGNMENT-1: Svar om plan. Run: ply assignment show ASSIGNMENT-1 --project b",
+		"a-plan: message ASSIGNMENT-2: Svar om plan. Run: ply assignment show ASSIGNMENT-2 --project b",
+	}
+	if !reflect.DeepEqual(herdr.sent, want) {
+		t.Fatalf("sent %q", herdr.sent)
+	}
+	out, err = runMessage(t, herdr, root, "", "assignment", "show", "ASSIGNMENT-1", "--project", "b")
+	if err != nil || !strings.Contains(out, "\nto: b-plan\nfrom: a-plan\nrefs: a:ASSIGNMENT-7, PLAN-352 c3\ncreated: ") {
+		t.Fatalf("show %q, %v", out, err)
+	}
+	out, err = runMessage(t, herdr, root, "", "assignment", "list", "--project", "b", "--ref", "PLAN-352 c3")
+	if err != nil || strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, " b-app to:b-plan from:a-plan refs:a:ASSIGNMENT-7,PLAN-352 c3 Svar om plan\n") {
+		t.Fatalf("list %q, %v", out, err)
+	}
+	// The message without refs has the file a message always had.
+	raw, err := os.ReadFile(root + "/b/data/assignments/ASSIGNMENT-2.json")
+	if err != nil || strings.Contains(string(raw), "refs") || !strings.HasSuffix(string(raw), "  \"to\": \"b-plan\",\n  \"from\": \"a-plan\"\n}\n") {
+		t.Fatalf("file %s, %v", raw, err)
 	}
 }
 

@@ -103,7 +103,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
 	var format, title, project string
-	var repos []string
+	var repos, refs []string
 	validate := func(cmd *cobra.Command, args []string) error {
 		if len(args) != 1 {
 			return assignmentInvalidArguments(fmt.Sprintf("expected 1 positional argument, got %d", len(args)))
@@ -122,10 +122,11 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	}
 
 	send := add(&cobra.Command{
-		Use:   "send <name> --title <title> [--repo <repo-id>]...",
+		Use:   "send <name> --title <title> [--repo <repo-id>]... [--ref <ref>]...",
 		Short: "Store a message to the agent with that name and deliver it once",
 		Long: "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is the name this session is registered with (ply agent hello).\n" +
 			"The posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\n" +
+			"Each --ref is one free-text reference to what the message is about or answers, such as ASSIGNMENT-7 or plyapp:ASSIGNMENT-12, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters. Ply stores them and never resolves them; ply assignment list --ref finds the message. The line typed into the recipient's terminal does not change.\n" +
 			"The message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types «<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>».\n" +
 			"Output is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>. When it is not delivered send exits with " + classNotDelivered + " and the message stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\n" +
 			"Once the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\n" +
@@ -188,7 +189,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			added, err := assignment.Open(directory).AddMessage(title, string(text), repos, nil, to, from)
+			added, err := assignment.Open(directory).AddMessage(title, string(text), repos, nil, to, from, refs...)
 			if err != nil {
 				return err
 			}
@@ -218,6 +219,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 		},
 	})
 	send.Flags().StringVar(&title, "title", "", "one-line title (required)")
+	send.Flags().StringArrayVar(&refs, "ref", nil, "free-text reference to other work (repeatable)")
 	send.Flags().StringArrayVar(&repos, "repo", nil, "repo ID of the recipient's Project the message concerns (repeatable; default: the repo of the recipient's register post)")
 
 	deliver := add(&cobra.Command{

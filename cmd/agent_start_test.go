@@ -90,9 +90,15 @@ func TestAgentPrintPromptNeedsNeitherHerdrNorQuota(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "First run: ply agent hello --name planner --role planner --project a --repo a-app") || !strings.Contains(out, "ply-knowledge-capture") || !strings.Contains(out, "Repository-specific instructions.") {
 		t.Fatalf("prompt %s %v", out, err)
 	}
+	// The definition's own prompt says what the agent does without a selected
+	// task; Ply adds no fixed text about handoff states.
+	for _, fixed := range []string{"ready: continue the selected task", "idle: ask for an assignment", "do no blocked work"} {
+		if strings.Contains(out, fixed) {
+			t.Errorf("prompt has the fixed state text %q: %s", fixed, out)
+		}
+	}
 	previous := -1
 	for _, line := range []string{
-		"blocked: explain the blocker and the next actor; do no blocked work.",
 		"Then run: ply agent learning list planner",
 		"Record learning when it happens (a correction, a failed assumption, unexpected tool behaviour, a finished plan step):",
 		"ply agent learning add planner --what ... --evidence ... --next ...",

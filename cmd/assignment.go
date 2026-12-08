@@ -31,7 +31,8 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			"--workspace selects a workspace by its physical root instead of the current directory, for an agent working outside it.\n" +
 			"An agent takes an Assignment before working on it and marks it done when finished; done puts it in the archive view of list. The original file is never changed: the lifecycle is kept in data/assignments/.lifecycle/.\n" +
 			"An agent session starts on one with the ply-assignment skill: /ply-assignment ASSIGNMENT-<n>.\n" +
-			"A message between agents (ply agent message send) is an Assignment with to and from; show and list show them.",
+			"A message between agents (ply agent message send) is an Assignment with to and from; show and list show them.\n" +
+			"An Assignment may carry refs: free-text references to other work, such as ASSIGNMENT-7, plyapp:ASSIGNMENT-12 or PLAN-352 c3. Ply stores, shows and filters them (list --ref) and never resolves them.",
 		Example: "  printf '%s\\n' 'Vis repo-tags i backlog list.' | ply assignment add --title 'Vis repo-tags' --repo ply --topic backlog\n" +
 			"  ply assignment show ASSIGNMENT-7 --format json\n" +
 			"  ply assignment take ASSIGNMENT-7 --revision 0 --as claude:<session-id>\n" +
@@ -53,7 +54,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	})
 
 	var root, project, format, title, actor, claim, reason, view string
-	var repos, topics []string
+	var repos, topics, refs []string
 	var revision int
 	var revoke bool
 	command.PersistentFlags().StringVar(&root, "workspace", "", "physical workspace root (default: the workspace containing the current directory)")
@@ -104,9 +105,10 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	}
 
 	addCommand := addFlags(&cobra.Command{
-		Use:   "add --title <title> --repo <repo-id>... [--topic <topic>]...",
+		Use:   "add --title <title> --repo <repo-id>... [--topic <topic>]... [--ref <ref>]...",
 		Short: "Add an Assignment with text from stdin",
 		Long: "Add an Assignment with the text read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). Each --repo must be a repo ID of the Project. It prints the new ID.\n" +
+			"Each --ref is one free-text reference, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters.\n" +
 			"If the answer is lost, or add fails after the file may have been written, run list and look up the title before trying again.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
@@ -134,7 +136,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return &assignment.Error{Class: assignment.ClassIOError, Detail: "read stdin"}
 			}
-			added, err := store.Add(title, string(text), repos, topics)
+			added, err := store.Add(title, string(text), repos, topics, refs...)
 			if err != nil {
 				return err
 			}
@@ -147,11 +149,12 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	addCommand.Flags().StringVar(&title, "title", "", "one-line title")
 	addCommand.Flags().StringArrayVar(&repos, "repo", nil, "repo ID of the Project the Assignment concerns (repeatable, at least one)")
 	addCommand.Flags().StringArrayVar(&topics, "topic", nil, "topic (repeatable)")
+	addCommand.Flags().StringArrayVar(&refs, "ref", nil, "free-text reference to other work (repeatable)")
 
 	addFlags(&cobra.Command{
 		Use:   "show <ASSIGNMENT-n>",
 		Short: "Show one Assignment with its text",
-		Long:  "Show one Assignment with its text and lifecycle. A message also has to and from and, under delivery, every delivery attempt: at, session, pane, state, outcome and reason. Readers must accept outcomes and reasons they do not know.",
+		Long:  "Show one Assignment with its text, refs and lifecycle. A message also has to and from and, under delivery, every delivery attempt: at, session, pane, state, outcome and reason. Readers must accept outcomes and reasons they do not know.",
 		Args:  validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := open()
@@ -299,10 +302,11 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	doneCommand.Flags().StringVar(&claim, "claim", "", "claim printed by take (required)")
 
 	listCommand := addFlags(&cobra.Command{
-		Use:   "list [--view available|taken|archive|all]",
+		Use:   "list [--view available|taken|archive|all] [--ref <ref>]...",
 		Short: "List Assignments by number, and files that cannot be read",
 		Long: "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\n" +
-			"Text lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title.",
+			"Text lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\n" +
+			"With --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
 				return err
@@ -317,7 +321,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := store.ListView(assignment.View(view))
+			result, err := store.ListView(assignment.View(view), refs...)
 			if err != nil {
 				return err
 			}
@@ -330,6 +334,9 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			var out strings.Builder
 			for _, item := range result.Items {
 				title := item.Title
+				if len(item.Refs) > 0 {
+					title = "refs:" + strings.Join(item.Refs, ",") + " " + title
+				}
 				if item.To != "" {
 					title = "to:" + item.To + " from:" + item.From + " " + title
 				}
@@ -348,6 +355,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 		},
 	})
 	listCommand.Flags().StringVar(&view, "view", string(assignment.ViewAvailable), "available, taken, archive or all")
+	listCommand.Flags().StringArrayVar(&refs, "ref", nil, "only Assignments that carry this ref or have it as ID (repeatable: all must be present)")
 	return command
 }
 
@@ -382,6 +390,9 @@ func writeAssignmentText(out io.Writer, a assignment.Assignment, l assignment.Li
 	fmt.Fprintf(&b, "%s %s\nrepos: %s\ntopics: %s\n", a.ID, a.Title, strings.Join(a.Repos, ", "), strings.Join(a.Topics, ", "))
 	if a.To != "" {
 		fmt.Fprintf(&b, "to: %s\nfrom: %s\n", a.To, a.From)
+	}
+	if len(a.Refs) > 0 {
+		fmt.Fprintf(&b, "refs: %s\n", strings.Join(a.Refs, ", "))
 	}
 	fmt.Fprintf(&b, "created: %s\nstate: %s\n", a.CreatedAt, lifecycleText(l))
 	for _, attempt := range attempts {

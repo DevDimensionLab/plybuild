@@ -52,6 +52,9 @@ type Assignment struct {
 	// To and From are the agent names of a message; both are empty otherwise.
 	To   string `json:"to,omitempty"`
 	From string `json:"from,omitempty"`
+	// Refs are free-text references to other work, in the order given. Ply
+	// stores and filters them and never resolves them.
+	Refs []string `json:"refs,omitempty"`
 }
 
 // Summary is one Assignment as shown by List, without its text.
@@ -63,6 +66,7 @@ type Summary struct {
 	Topics    []string `json:"topics,omitempty"`
 	To        string   `json:"to,omitempty"`
 	From      string   `json:"from,omitempty"`
+	Refs      []string `json:"refs,omitempty"`
 }
 
 // InvalidFile is a *.json file that cannot be read as an Assignment.
@@ -103,6 +107,7 @@ const (
 	maxTags       = 32
 	maxTopicRunes = 100
 	maxNameRunes  = 64
+	maxRefRunes   = 200
 	timeLayout    = "2006-01-02T15:04:05Z"
 )
 
@@ -114,24 +119,25 @@ var (
 
 // Add validates everything before any effect, then stores a new Assignment
 // numbered one above the highest ASSIGNMENT-<n>.json name in the directory.
-func (s Store) Add(title, text string, repos, topics []string) (Assignment, error) {
-	return s.add(title, text, repos, topics, "", "")
+// refs are stored only when there are any.
+func (s Store) Add(title, text string, repos, topics []string, refs ...string) (Assignment, error) {
+	return s.add(title, text, repos, topics, "", "", refs)
 }
 
 // AddMessage is Add for a message from the agent named from to the agent
 // named to. The title becomes part of a line typed into the recipient's
 // terminal, so it holds no control characters.
-func (s Store) AddMessage(title, text string, repos, topics []string, to, from string) (Assignment, error) {
+func (s Store) AddMessage(title, text string, repos, topics []string, to, from string, refs ...string) (Assignment, error) {
 	if !validLine(to, maxNameRunes) || !validLine(from, maxNameRunes) {
 		return Assignment{}, invalidArguments("to and from must be agent names of at most 64 characters")
 	}
 	if strings.ContainsFunc(title, unicode.IsControl) {
 		return Assignment{}, invalidArguments("the title of a message must not contain control characters")
 	}
-	return s.add(title, text, repos, topics, to, from)
+	return s.add(title, text, repos, topics, to, from, refs)
 }
 
-func (s Store) add(title, text string, repos, topics []string, to, from string) (Assignment, error) {
+func (s Store) add(title, text string, repos, topics []string, to, from string, refs []string) (Assignment, error) {
 	if !filepath.IsAbs(s.dir) {
 		return Assignment{}, invalidArguments("assignment directory must be absolute")
 	}
@@ -150,6 +156,10 @@ func (s Store) add(title, text string, repos, topics []string, to, from string) 
 	if !validTags(topics, validTopic) {
 		return Assignment{}, invalidArguments("topics must be at most 32 distinct non-blank lines of at most 100 characters")
 	}
+	refs = trimAll(refs)
+	if !validRefs(refs) {
+		return Assignment{}, invalidArguments(refsRule)
+	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return Assignment{}, ioError("create assignments directory", err)
 	}
@@ -157,7 +167,7 @@ func (s Store) add(title, text string, repos, topics []string, to, from string) 
 	if err != nil {
 		return Assignment{}, &Error{Class: ClassIOError, Detail: "lock assignments"}
 	}
-	assignment, err := s.addLocked(Assignment{Title: title, Text: text, Repos: repos, Topics: topics, To: to, From: from})
+	assignment, err := s.addLocked(Assignment{Title: title, Text: text, Repos: repos, Topics: topics, To: to, From: from, Refs: refs})
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
 		return Assignment{}, ioError("release assignments lock after writing "+assignment.ID, releaseErr)
 	}
@@ -231,7 +241,7 @@ func (s Store) List() (ListResult, error) {
 			continue
 		}
 		numbers[a.ID], _ = strconv.Atoi(match[1])
-		result.Items = append(result.Items, Summary{ID: a.ID, Title: a.Title, CreatedAt: a.CreatedAt, Repos: a.Repos, Topics: a.Topics, To: a.To, From: a.From})
+		result.Items = append(result.Items, Summary{ID: a.ID, Title: a.Title, CreatedAt: a.CreatedAt, Repos: a.Repos, Topics: a.Topics, To: a.To, From: a.From, Refs: a.Refs})
 	}
 	sort.Slice(result.Items, func(i, j int) bool { return numbers[result.Items[i].ID] < numbers[result.Items[j].ID] })
 	sort.Slice(result.Invalid, func(i, j int) bool { return result.Invalid[i].File < result.Invalid[j].File })
@@ -276,7 +286,7 @@ func (s Store) read(id string) (Assignment, error) {
 }
 
 // fileFields are the exact top-level keys of an Assignment file.
-var fileFields = map[string]bool{"id": true, "title": true, "text": true, "created_at": true, "repos": true, "topics": true, "to": true, "from": true}
+var fileFields = map[string]bool{"id": true, "title": true, "text": true, "created_at": true, "repos": true, "topics": true, "to": true, "from": true, "refs": true}
 
 // checkKeys rejects keys that encoding/json would accept by case folding or
 // by letting the last duplicate win, so no content is silently replaced.
@@ -350,9 +360,14 @@ func decode(id string, contents []byte) (Assignment, error) {
 		return Assignment{}, invalid("invalid to or from")
 	case a.To != "" && strings.ContainsFunc(a.Title, unicode.IsControl):
 		return Assignment{}, invalid("invalid title")
+	case !validRefs(a.Refs):
+		return Assignment{}, invalid("invalid refs")
 	}
 	if len(a.Topics) == 0 {
 		a.Topics = nil
+	}
+	if len(a.Refs) == 0 {
+		a.Refs = nil
 	}
 	return a, nil
 }
@@ -393,6 +408,29 @@ func validRepo(value string) bool { return repoPattern.MatchString(value) }
 func validTopic(value string) bool {
 	return value != "" && value == strings.TrimSpace(value) && utf8.ValidString(value) &&
 		utf8.RuneCountInString(value) <= maxTopicRunes && strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
+// refsRule is the refusal of refs that validRefs does not accept.
+const refsRule = "refs must be at most 32 distinct one-line references of at most 200 characters without control characters"
+
+// validRefs allows at most 32 distinct trimmed lines of at most 200 characters.
+func validRefs(refs []string) bool {
+	for i, ref := range refs {
+		if !validLine(ref, maxRefRunes) || slices.Contains(refs[:i], ref) {
+			return false
+		}
+	}
+	return len(refs) <= maxTags
+}
+
+// hasRefs reports whether every ref is carried by the Assignment or is its own ID.
+func (s Summary) hasRefs(refs []string) bool {
+	for _, ref := range refs {
+		if ref != s.ID && !slices.Contains(s.Refs, ref) {
+			return false
+		}
+	}
+	return true
 }
 
 func invalidArguments(detail string) error {
