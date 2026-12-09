@@ -323,3 +323,22 @@ func TestAdoptEpicNeedsNoDefinition(t *testing.T) {
 		t.Fatalf("adoption changed the definitions: %s", after)
 	}
 }
+
+func TestTaskWorktreeCreateOnMovedEpicNamesTheBaseUpdateCommand(t *testing.T) {
+	t.Parallel()
+	fixture := newWorkItemJourneyFixture(t)
+	epic := filepath.Join(fixture.wrapper, "epic")
+	if err := os.WriteFile(filepath.Join(epic, "integrated.txt"), []byte("integrated Task\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, epic, "add", "integrated.txt")
+	runLocalGit(t, epic, "commit", "-m", "integrated Task")
+	head := runLocalGit(t, epic, "rev-parse", "HEAD")
+	for name, parent := range map[string]string{"new Epic head": head, "recorded Epic base": fixture.oid} {
+		input, _ := ParseTaskWorktreeCreateInput("task", "task", filepath.Join(fixture.wrapper, "task"), parent)
+		_, err := CreateTaskWorktree(fixture.dependencies, input)
+		if !hasWorkErrorClass(err, workspace.ErrorWorkParentStale) || !strings.Contains(err.Error(), "ply workspace epic base update epic --repo ply") || !strings.Contains(err.Error(), "--apply") {
+			t.Errorf("%s: error = %v", name, err)
+		}
+	}
+}

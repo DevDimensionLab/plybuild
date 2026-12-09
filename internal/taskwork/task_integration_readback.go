@@ -500,7 +500,21 @@ func RenderTaskIntegrationText(r WorkspaceTaskIntegrationReadback) string {
 	} else if len(r.NextAction.Argv) > 0 {
 		next += " Run `" + strings.Join(r.NextAction.Argv, " ") + "`."
 	}
-	return fmt.Sprintf("Status: %s\nTask: %s / %s\nParent: %s / %s@%s\nGit changed: %s\nRecovery: %s\nNext action: %s\n", status, r.TaskID, r.ResultOID, r.EpicID, r.ParentRef, r.ParentOID, changed, r.RecoveryStatus, next)
+	confirm := ""
+	if digest := integrationConfirmDigest(r.NextAction.Argv); digest != "" {
+		confirm = "Confirm: " + digest + "\n"
+	}
+	return fmt.Sprintf("Status: %s\n%sTask: %s / %s\nParent: %s / %s@%s\nGit changed: %s\nRecovery: %s\nNext action: %s\n", status, confirm, r.TaskID, r.ResultOID, r.EpicID, r.ParentRef, r.ParentOID, changed, r.RecoveryStatus, next)
+}
+
+// integrationConfirmDigest returns the digest the next action asks the human to confirm, if any.
+func integrationConfirmDigest(argv []string) string {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "--confirm" {
+			return argv[i+1]
+		}
+	}
+	return ""
 }
 
 func canonicalFromReflect(value any) canonicaljson.Value {

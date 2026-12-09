@@ -741,7 +741,12 @@ func canonicalWorktreeTarget(files workspace.FileSystem, path string) (string, b
 	return target, true, nil
 }
 
-func precheckParentAndResources(dependencies Dependencies, repository workspace.RepoRecord, binding EpicRepoBinding, sourceRef, target string) error {
+// epicBaseUpdateHint names the command that records a moved Epic head as the new base.
+func epicBaseUpdateHint(epicID EpicID, repoID workspace.RepoID) string {
+	return fmt.Sprintf("; if the Epic moved (for example after task integrate), run `ply workspace epic base update %s --repo %s` to preview, then again with --apply --confirm <digest>", epicID, repoID)
+}
+
+func precheckParentAndResources(dependencies Dependencies, repository workspace.RepoRecord, epicID EpicID, binding EpicRepoBinding, sourceRef, target string) error {
 	repo, err := dependencies.WorkGit.ObserveRepo(repository)
 	if err != nil {
 		return err
@@ -757,14 +762,14 @@ func precheckParentAndResources(dependencies Dependencies, repository workspace.
 		return workspace.WorkError(workspace.ErrorWorkParentDirty, fmt.Sprintf("Epic parent worktree %s is not clean", binding.Worktree.Locator), nil)
 	}
 	if parent.Ref != binding.Worktree.Ref || parent.OID != binding.Worktree.OID || parent.Tree != binding.Worktree.Tree || parent.GitCommonDir != binding.GitCommonDir || !parent.InventoryMatch {
-		return workspace.WorkError(workspace.ErrorWorkParentStale, "Epic parent worktree differs from the recorded binding", nil)
+		return workspace.WorkError(workspace.ErrorWorkParentStale, "Epic parent worktree differs from the recorded binding"+epicBaseUpdateHint(epicID, binding.RepoID), nil)
 	}
 	parentRef, err := dependencies.WorkGit.ObserveRef(repository, binding.Worktree.Ref)
 	if err != nil {
 		return err
 	}
 	if !parentRef.Exists || parentRef.OID != binding.Worktree.OID || parentRef.Tree != binding.Worktree.Tree || parentRef.CheckedOutAt != binding.Worktree.Locator {
-		return workspace.WorkError(workspace.ErrorWorkParentStale, "Epic parent ref differs from the recorded binding", nil)
+		return workspace.WorkError(workspace.ErrorWorkParentStale, "Epic parent ref differs from the recorded binding"+epicBaseUpdateHint(epicID, binding.RepoID), nil)
 	}
 	source, err := dependencies.WorkGit.ObserveRef(repository, sourceRef)
 	if err != nil {
@@ -1080,9 +1085,9 @@ func createTaskWorktreeLocked(dependencies Dependencies, root string, projects w
 			return workspace.WorkError(workspace.ErrorWorkPathConflict, fmt.Sprintf("target path %s already exists", target), nil)
 		}
 		if input.ExpectedParentOID != binding.Worktree.OID {
-			return workspace.WorkError(workspace.ErrorWorkParentStale, fmt.Sprintf("expected parent %s differs from recorded Epic commit %s", input.ExpectedParentOID, binding.Worktree.OID), nil)
+			return workspace.WorkError(workspace.ErrorWorkParentStale, fmt.Sprintf("expected parent %s differs from recorded Epic commit %s", input.ExpectedParentOID, binding.Worktree.OID)+epicBaseUpdateHint(epic.ID, binding.RepoID), nil)
 		}
-		if err := precheckParentAndResources(dependencies, repository, *binding, sourceRef, target); err != nil {
+		if err := precheckParentAndResources(dependencies, repository, epic.ID, *binding, sourceRef, target); err != nil {
 			return err
 		}
 		for _, candidate := range registry.WorktreeOperations {

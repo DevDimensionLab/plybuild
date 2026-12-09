@@ -2,6 +2,7 @@ package taskwork
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -24,7 +25,35 @@ func TestTaskIntegrationReadbackIsCanonicalAndHasOneAction(t *testing.T) {
 		t.Fatalf("readback = %s, error = %v", encoded, err)
 	}
 	text := RenderTaskIntegrationText(result.Readback)
-	if strings.Count(text, "\n") != 6 || !strings.Contains(text, "Git changed: no") || !strings.Contains(text, "--confirm sha256:") {
+	if strings.Count(text, "\n") != 7 || !strings.Contains(text, "Git changed: no") || !strings.Contains(text, "--confirm sha256:") {
+		t.Fatalf("text = %q", text)
+	}
+}
+
+func TestTaskIntegrationTextLabelsTheConfirmDigestBeforeCommitHashes(t *testing.T) {
+	t.Parallel()
+	fixture := newIntegrationJourneyFixture(t)
+	input := TaskIntegrationInput{TaskID: "task", ExpectedResultOID: fixture.resultOID, ExpectedParentOID: fixture.oid}
+	result, err := CheckTaskIntegration(fixture.dependencies, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := integrationDigest(t, result.Readback)
+	text := RenderTaskIntegrationText(result.Readback)
+	lines := strings.Split(text, "\n")
+	if len(lines) < 2 || lines[1] != "Confirm: "+digest || strings.Count(text, "Confirm: ") != 1 {
+		t.Fatalf("text = %q", text)
+	}
+	firstHash := regexp.MustCompile(`[0-9a-f]{40,64}`).FindString(text)
+	if "sha256:"+firstHash != digest {
+		t.Fatalf("first hash %q is not the confirm digest %q in %q", firstHash, digest, text)
+	}
+}
+
+func TestTaskIntegrationTextHasNoConfirmLineWithoutADigestToConfirm(t *testing.T) {
+	t.Parallel()
+	readback := WorkspaceTaskIntegrationReadback{Classification: "blocked", RecoveryStatus: "blocked", NextAction: IntegrationNextAction{Kind: "resolve_blocker", Reason: "Resolve it.", Argv: []string{}}}
+	if text := RenderTaskIntegrationText(readback); strings.Contains(text, "Confirm:") {
 		t.Fatalf("text = %q", text)
 	}
 }
