@@ -371,6 +371,13 @@ func metadataProjects(d Dependencies, root string) (ProjectSnapshot, error) {
 	return snapshot, nil
 }
 
+// DefinedProjects is the Project lookup without Git of the workspace at the
+// physical root: ply-workspace.json projected statically, repositories
+// without GitCommonDir.
+func DefinedProjects(d Dependencies, root string) (ProjectSnapshot, error) {
+	return metadataProjects(d, root)
+}
+
 // checkHistoricalIdentity rejects a repository ID that live work in the
 // Project's work-item registry recorded with another Git common directory than
 // the one observed now.

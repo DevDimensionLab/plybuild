@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
@@ -876,4 +877,66 @@ func registryBytes(root string) ([]byte, error) {
 		all = append(append(all, work.Registry()...), b...)
 	}
 	return all, nil
+}
+
+// An answer reads only Ply's own files: preview and apply start no Git
+// process, also for a Task question (PLAN-354 b4). Every git on PATH is
+// logged and fails.
+func TestAnswerPreviewAndApplyStartNoGitProcess(t *testing.T) {
+	f := newFixture(t)
+	draft := f.choice("nogit/task")
+	draft.RepoID, draft.TaskID = ptr("ply"), ptr("task")
+	q := f.ask(draft)
+
+	bin := t.TempDir()
+	calls := filepath.Join(t.TempDir(), "git-calls")
+	fake := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	p, err := PreviewAnswer(f.d, f.root, q.QuestionID, "request-nogit-1", AnswerValue{AnswerKind: AnswerChoice, OptionID: ptr("full")})
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	s, err := Apply(f.d, f.root, p.Request)
+	if err != nil || s.State != StatusRecorded {
+		t.Fatalf("apply: %+v %v", s, err)
+	}
+	if b, err := os.ReadFile(calls); !os.IsNotExist(err) {
+		t.Fatalf("an answer started git:\n%s", b)
+	}
+}
+
+// countingWorkItems counts reads of the work-item registers.
+type countingWorkItems struct {
+	taskwork.WorkItemStore
+	reads int
+}
+
+func (c *countingWorkItems) SnapshotRegistrations(work workspace.ProjectWork) (taskwork.WorkItemRegistry, error) {
+	c.reads++
+	return c.WorkItemStore.SnapshotRegistrations(work)
+}
+
+// Only a Task question needs the work-item registers to check its scope: an
+// answer to a question without a Task does not read them (PLAN-354 b4).
+func TestAnswerReadsWorkItemsOnlyForATaskQuestion(t *testing.T) {
+	f := newFixture(t)
+	plain := f.ask(f.choice("workitems/plain"))
+	draft := f.choice("workitems/task")
+	draft.RepoID, draft.TaskID = ptr("ply"), ptr("task")
+	task := f.ask(draft)
+
+	counter := &countingWorkItems{WorkItemStore: f.d.Workspace.WorkItems}
+	f.d.Workspace.WorkItems = counter
+	f.answer(plain.QuestionID, "request-plain-1", "full")
+	if counter.reads != 0 {
+		t.Fatalf("an answer without a Task read the work-item registers %d times", counter.reads)
+	}
+	f.answer(task.QuestionID, "request-task-1", "full")
+	if counter.reads == 0 {
+		t.Fatal("an answer to a Task question did not read the work-item registers")
+	}
 }

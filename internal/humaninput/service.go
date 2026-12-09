@@ -38,12 +38,36 @@ func readRegistrations(d Dependencies, root string) (registrations, error) {
 	if r.projects, r.repos, e = d.Workspace.Projects.Snapshot(root); e != nil {
 		return r, invalidState("project registrations cannot be read")
 	}
+	r.registry, e = readWorkItems(d, root)
+	return r, e
+}
+
+// readScope reads what checkScope needs for s without Git: Project and
+// repository IDs from the definitions, and the work-item registers only when
+// s names a Task. It has no repos.
+func readScope(d Dependencies, root string, s Scope) (registrations, error) {
+	var r registrations
+	defined, e := workspace.DefinedProjects(d.Workspace.Dependencies, root)
+	if e != nil {
+		return r, invalidState("project registrations cannot be read")
+	}
+	r.projects = defined.Projects
+	if s.TaskID == nil {
+		return r, nil
+	}
+	if d.Workspace.WorkItems == nil {
+		return r, invalidState("workspace registration readers are unavailable")
+	}
+	r.registry, e = readWorkItems(d, root)
+	return r, e
+}
+
+func readWorkItems(d Dependencies, root string) (taskwork.WorkItemRegistry, error) {
 	registries, e := taskwork.SnapshotWorkspace(d.Workspace, root)
 	if e != nil {
-		return r, invalidState("work-item registrations cannot be read")
+		return taskwork.WorkItemRegistry{}, invalidState("work-item registrations cannot be read")
 	}
-	r.registry = taskwork.MergeRegistries(registries)
-	return r, nil
+	return taskwork.MergeRegistries(registries), nil
 }
 
 // checkScope validates the project, optional repository and optional existing
@@ -315,7 +339,7 @@ func openForAnswer(q Question) error {
 }
 
 func scopeAvailable(d Dependencies, root string, q Question) error {
-	regs, e := readRegistrations(d, root)
+	regs, e := readScope(d, root, q.Scope)
 	if e != nil {
 		return e
 	}
