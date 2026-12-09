@@ -96,3 +96,16 @@ func TestListCarriesTheForegroundDirectoryOfEachAgent(t *testing.T) {
 		t.Fatalf("agents %+v", agents)
 	}
 }
+
+// Herdr gives an agent a name with herdr agent rename and null without one.
+func TestListCarriesTheHerdrNameOfEachAgent(t *testing.T) {
+	h := fakeHerdr(func(context.Context, []string) (string, error) {
+		return `{"result":{"agents":[` +
+			`{"agent":"claude","agent_status":"idle","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","terminal_id":"term","name":"plybuild-plan"},` +
+			`{"agent":"codex","agent_status":"idle","workspace_id":"w1","tab_id":"w1:t2","pane_id":"w1:p2","terminal_id":"term2","name":null}]}}`, nil
+	})
+	agents, err := h.List()
+	if err != nil || len(agents) != 2 || agents[0].Name != "plybuild-plan" || agents[1].Name != "" {
+		t.Fatalf("agents %+v, %v", agents, err)
+	}
+}

@@ -21,6 +21,7 @@ const (
 	claudeEmpty   = rule + "\r\n❯ \r\n" + rule + "\r\n  Opus 5.5 · ctx 5%"
 	claudeDim     = rule + "\r\n❯ \x1b[0m\x1b[2m1 og 1\x1b[0m\r\n" + rule
 	claudeTyped   = rule + "\r\n❯ hei verden\r\n" + rule
+	claudeSent    = rule + "\r\n❯ " + messageLine + "\r\n" + rule
 	pad           = "\x1b[0m\x1b[48;2;65;69;76m                    \x1b[0m"
 	codexEmpty    = pad + "\r\n\x1b[0m\x1b[1m\x1b[48;2;65;69;76m›\x1b[0m\x1b[48;2;65;69;76m \x1b[0m\x1b[2m\x1b[48;2;65;69;76mAsk Codex to do anything\x1b[0m\r\n" + pad
 	messageLine   = "plyapp-plan: message ASSIGNMENT-1: Spørsmål om plan. Run: ply assignment show ASSIGNMENT-1 --project ply"
@@ -35,9 +36,14 @@ type fakeHerdr struct {
 	readErr, waitErr error
 	promptErr        error
 	screen, after    string
-	sent             []string
-	reads            [][2]any
-	beforeSend       func()
+	// afterSend are the screens read with styles after a line was sent,
+	// one per read; the last one stays.
+	afterSend  []string
+	sent       []string
+	reads      [][2]any
+	tabs       []agentwork.Tab
+	tabsErr    error
+	beforeSend func()
 	// getAs is what Get answers instead of the listed agent.
 	getAs *agentwork.Observation
 }
@@ -56,10 +62,19 @@ func (f *fakeHerdr) Get(i agentwork.Identity) (agentwork.Observation, error) {
 	return agentwork.Observation{}, errors.New("agent_not_found")
 }
 
+func (f *fakeHerdr) Tabs() ([]agentwork.Tab, error) { return f.tabs, f.tabsErr }
+
 func (f *fakeHerdr) PaneText(pane string, lines int, ansi bool) (string, error) {
 	f.reads = append(f.reads, [2]any{pane, ansi})
-	if !ansi {
+	switch {
+	case !ansi:
 		return f.after, f.readErr
+	case len(f.sent) > 0 && len(f.afterSend) > 0:
+		screen := f.afterSend[0]
+		if len(f.afterSend) > 1 {
+			f.afterSend = f.afterSend[1:]
+		}
+		return screen, f.readErr
 	}
 	return f.screen, f.readErr
 }
@@ -100,8 +115,9 @@ func fixture(t *testing.T, status string) (Delivery, *fakeHerdr, assignment.Stor
 		t.Fatal(err)
 	}
 	herdr := &fakeHerdr{agents: []agentwork.Observation{live("claude", "s1", "w1:p1", status)}, screen: claudeEmpty}
+	clock := now
 	return Delivery{Dir: dir, Project: "ply", Records: []agentregister.Record{post("claude", "s1", recipientName), post("claude", "s9", "other")},
-		Herdr: herdr, Now: func() time.Time { return now }}, herdr, store
+		Herdr: herdr, Now: func() time.Time { return clock }, Sleep: func(d time.Duration) { clock = clock.Add(d) }}, herdr, store
 }
 
 func deliver(t *testing.T, d Delivery) Result {
@@ -135,8 +151,8 @@ func TestDeliverToAnIdleClaudeSubmitsOneLineAndLogsIt(t *testing.T) {
 		t.Fatalf("sent %q", herdr.sent)
 	}
 	requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeDelivered})
-	// The field was read with styles, right before sending.
-	if want := [][2]any{{"w1:p1", true}}; !reflect.DeepEqual(herdr.reads, want) {
+	// The field was read with styles right before sending and once after.
+	if want := [][2]any{{"w1:p1", true}, {"w1:p1", true}}; !reflect.DeepEqual(herdr.reads, want) {
 		t.Fatalf("reads %v", herdr.reads)
 	}
 }
@@ -234,6 +250,97 @@ func TestDeliverRefusesWithoutSending(t *testing.T) {
 			requireOutcome(t, deliver(t, d), OutcomeNotDelivered, tc.reason)
 			if len(herdr.sent) != 0 {
 				t.Fatalf("sent %q", herdr.sent)
+			}
+			tc.logged.At, tc.logged.Outcome, tc.logged.Reason = "2026-12-07T19:30:00Z", OutcomeNotDelivered, tc.reason
+			requireLog(t, d, tc.logged)
+		})
+	}
+}
+
+// Herdr seeing the agent working is not proof: the line is delivered only
+// when the field no longer holds it.
+func TestDeliverToAnIdleAgentReadsTheFieldAgainAfterSending(t *testing.T) {
+	codexSent := pad + "\r\n\x1b[0m\x1b[1m\x1b[48;2;65;69;76m›\x1b[0m\x1b[48;2;65;69;76m " + messageLine + "\x1b[0m\r\n" + pad
+	for name, tc := range map[string]struct {
+		provider, empty string
+		afterSend       []string
+		outcome, reason string
+		waited          bool
+	}{
+		"field empty":                 {"claude", claudeEmpty, []string{claudeEmpty}, OutcomeDelivered, "", false},
+		"only a suggestion":           {"claude", claudeEmpty, []string{claudeDim}, OutcomeDelivered, "", false},
+		"line leaves after a while":   {"claude", claudeEmpty, []string{claudeSent, claudeSent, claudeEmpty}, OutcomeDelivered, "", false},
+		"line stays in the field":     {"claude", claudeEmpty, []string{claudeSent}, OutcomeUnknown, ReasonInputStillHasMessage, true},
+		"line stays in a codex field": {"codex", codexEmpty, []string{codexSent}, OutcomeUnknown, ReasonInputStillHasMessage, true},
+		"field unreadable after":      {"claude", claudeEmpty, []string{"user@host % \r\n"}, OutcomeUnknown, ReasonInputUnreadable, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, herdr, _ := fixture(t, "idle")
+			herdr.agents = []agentwork.Observation{live(tc.provider, "s1", "w1:p1", "idle")}
+			d.Records = []agentregister.Record{post(tc.provider, "s1", recipientName)}
+			herdr.screen, herdr.afterSend = tc.empty, tc.afterSend
+			var waited time.Duration
+			sleep := d.Sleep
+			d.Sleep = func(step time.Duration) { waited += step; sleep(step) }
+			requireOutcome(t, deliver(t, d), tc.outcome, tc.reason)
+			if want := []string{"wait w1:p1 " + messageLine}; !reflect.DeepEqual(herdr.sent, want) {
+				t.Fatalf("sent %q", herdr.sent)
+			}
+			// The wait is bounded and polls: it ends at the first empty field.
+			if tc.waited && (waited < fieldSettle || waited > fieldSettle+fieldPoll) || !tc.waited && waited > 2*fieldPoll {
+				t.Fatalf("waited %v", waited)
+			}
+			requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: tc.provider + ":s1", Pane: "w1:p1", State: "idle", Outcome: tc.outcome, Reason: tc.reason})
+		})
+	}
+}
+
+// A Herdr agent pane with the recipient's name or tab label, whose session
+// does not match the register, is named in the attempt; nothing is typed.
+func TestDeliverNamesAPaneWithTheNameWhenTheSessionIsNotBound(t *testing.T) {
+	unbound := live("claude", "s2", "w1:p2", "idle")
+	unbound.Tab = "w1:t2"
+	for name, tc := range map[string]struct {
+		change func(*fakeHerdr)
+		reason string
+		logged Attempt
+	}{
+		"agent named like the recipient": {func(h *fakeHerdr) {
+			named := unbound
+			named.Name = recipientName
+			h.agents = []agentwork.Observation{named}
+		}, ReasonSessionNotBound, Attempt{Pane: "w1:p2"}},
+		"tab labelled like the recipient": {func(h *fakeHerdr) {
+			h.agents = []agentwork.Observation{unbound}
+			h.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t1", Label: "other"}, {Workspace: "w1", ID: "w1:t2", Label: recipientName}}
+		}, ReasonSessionNotBound, Attempt{Pane: "w1:p2"}},
+		"agent without session in a labelled tab": {func(h *fakeHerdr) {
+			bare := unbound
+			bare.Session = ""
+			h.agents = []agentwork.Observation{bare}
+			h.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2", Label: recipientName}}
+		}, ReasonSessionNotBound, Attempt{Pane: "w1:p2"}},
+		"two panes with the name": {func(h *fakeHerdr) {
+			named, other := unbound, live("codex", "", "w1:p3", "idle")
+			named.Name, other.Name = recipientName, recipientName
+			h.agents = []agentwork.Observation{named, other}
+		}, ReasonSessionNotBound, Attempt{Pane: "w1:p2,w1:p3"}},
+		"no pane with the name": {func(h *fakeHerdr) {
+			h.agents = []agentwork.Observation{unbound}
+			h.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2", Label: "ply-planner-old"}}
+		}, ReasonRecipientNotRunning, Attempt{}},
+		"no agent at all": {func(h *fakeHerdr) { h.agents = nil }, ReasonRecipientNotRunning, Attempt{}},
+		"herdr gives no tab list": {func(h *fakeHerdr) {
+			h.agents = []agentwork.Observation{unbound}
+			h.tabsErr = errors.New("herdr_source_unavailable")
+		}, ReasonHerdrUnavailable, Attempt{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, herdr, _ := fixture(t, "idle")
+			tc.change(herdr)
+			requireOutcome(t, deliver(t, d), OutcomeNotDelivered, tc.reason)
+			if len(herdr.sent) != 0 || len(herdr.reads) != 0 {
+				t.Fatalf("sent %q, reads %v", herdr.sent, herdr.reads)
 			}
 			tc.logged.At, tc.logged.Outcome, tc.logged.Reason = "2026-12-07T19:30:00Z", OutcomeNotDelivered, tc.reason
 			requireLog(t, d, tc.logged)

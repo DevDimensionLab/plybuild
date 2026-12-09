@@ -43,6 +43,7 @@ func (f *fakeMessageHerdr) Get(i agentwork.Identity) (agentwork.Observation, err
 	return agentwork.Observation{}, errors.New("agent_not_found")
 }
 func (f *fakeMessageHerdr) PaneText(string, int, bool) (string, error) { return f.screen, nil }
+func (f *fakeMessageHerdr) Tabs() ([]agentwork.Tab, error)             { return nil, nil }
 func (f *fakeMessageHerdr) Prompt(_ agentwork.Identity, message string) error {
 	f.sent = append(f.sent, message)
 	return nil
@@ -169,6 +170,18 @@ func TestAgentMessageSendPrintsTheDeliveryAsJSON(t *testing.T) {
 	decodeAssignmentJSON(t, out, &added)
 	if added.Project != "b" || added.Assignment.ID != "ASSIGNMENT-1" || added.Delivery.Outcome != agentmessage.OutcomeDelivered || !added.Delivery.Attempted {
 		t.Fatalf("added %+v", added)
+	}
+}
+
+// A pane named like the recipient whose session the register does not know
+// is named in the failure; nothing is typed.
+func TestAgentMessageSendNamesThePaneOfAnUnboundSession(t *testing.T) {
+	root, herdr := messageWorld(t)
+	herdr.agents[0].Session, herdr.agents[0].Name = "other-session", "b-plan"
+	out, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T")
+	requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 not_delivered session_not_bound w1:p2; run ply agent message deliver ASSIGNMENT-1 --project b")
+	if out != "ASSIGNMENT-1\nnot_delivered session_not_bound w1:p2\n" || len(herdr.sent) != 0 {
+		t.Fatalf("out %q, sent %q", out, herdr.sent)
 	}
 }
 

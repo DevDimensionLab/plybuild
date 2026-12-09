@@ -45,6 +45,9 @@ type Observation struct {
 	// ForegroundCwd is the directory Herdr reports for the pane's foreground
 	// process, or "" when it reports none.
 	ForegroundCwd string
+	// Name is the name Herdr shows for the agent (herdr agent rename), or ""
+	// when it has none. It is display only, never an identity.
+	Name string
 }
 type Runtime interface {
 	List() ([]Observation, error)

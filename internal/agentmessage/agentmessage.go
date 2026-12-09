@@ -40,7 +40,8 @@ const (
 )
 
 // Reasons of an attempt that is not delivered. Nothing was sent for the
-// first group; after the second the line may have been sent.
+// first group; after the second the line may have been sent. input_unreadable
+// also follows unknown, when the field could not be read after sending.
 const (
 	ReasonDeliveryInProgress      = "delivery_in_progress"
 	ReasonHerdrUnavailable        = "herdr_unavailable"
@@ -58,6 +59,12 @@ const (
 	ReasonPromptFailed       = "prompt_failed"
 	ReasonNotInQueue         = "not_in_queue"
 	ReasonAlreadyOnScreen    = "already_on_screen"
+	// The line still stood in the field after Herdr saw the agent working.
+	ReasonInputStillHasMessage = "input_still_has_message"
+
+	// Nothing was sent: no live session has the name, but Herdr has agent
+	// panes with it as name or tab label; they are the attempt's pane.
+	ReasonSessionNotBound = "session_not_bound"
 )
 
 // Herdr is what a delivery reads from and sends through Herdr;
@@ -68,6 +75,7 @@ type Herdr interface {
 	PaneText(pane string, lines int, ansi bool) (string, error)
 	Prompt(agentwork.Identity, string) error
 	PromptUntilWorking(agentwork.Identity, string) error
+	Tabs() ([]agentwork.Tab, error)
 }
 
 // Attempt is one logged delivery attempt: when, the recipient's session and
@@ -98,6 +106,7 @@ type Delivery struct {
 	Records []agentregister.Record
 	Herdr   Herdr
 	Now     func() time.Time
+	Sleep   func(time.Duration)
 }
 
 const (
@@ -106,6 +115,10 @@ const (
 	// fieldLines is how much of the pane the field is read from: the prompt
 	// box, what stands below it and a dialog in its place.
 	fieldLines = 30
+	// fieldSettle bounds how long the field is read again, every fieldPoll,
+	// for the sent line to leave it.
+	fieldSettle = 2 * time.Second
+	fieldPoll   = 250 * time.Millisecond
 )
 
 // logFile is the envelope of a delivery log. Attempts must be there: a file
@@ -264,7 +277,7 @@ func (d Delivery) prepare(attempt *Attempt, to string) (agentwork.Identity, stri
 	}
 	switch {
 	case len(live) == 0:
-		return agentwork.Identity{}, "", ReasonRecipientNotRunning
+		return agentwork.Identity{}, "", d.unbound(attempt, to, agents)
 	case len(live) > 1:
 		return agentwork.Identity{}, "", ReasonRecipientAmbiguous
 	}
@@ -295,17 +308,47 @@ func (d Delivery) prepare(attempt *Attempt, to string) (agentwork.Identity, stri
 	if err != nil {
 		return target, "", ReasonInputUnreadable
 	}
-	read := agentinput.Claude
-	if seen.Provider == agentregister.Providers[1] {
-		read = agentinput.Codex
-	}
-	switch read(screen) {
+	switch reader(seen.Provider)(screen) {
 	case agentinput.Empty, agentinput.Suggestion:
 		return target, screen, ""
 	case agentinput.Typed:
 		return target, "", ReasonInputHasText
 	}
 	return target, "", ReasonInputUnreadable
+}
+
+// unbound is the reason when no live session has the name: session_not_bound
+// with the panes in the attempt when Herdr has agent panes named or in a tab
+// labelled like the recipient, so the agent may run without the session the
+// register knows; otherwise recipient_not_running.
+func (d Delivery) unbound(attempt *Attempt, to string, agents []agentwork.Observation) string {
+	tabs, err := d.Herdr.Tabs()
+	if err != nil {
+		return ReasonHerdrUnavailable
+	}
+	labels := map[string]string{}
+	for _, t := range tabs {
+		labels[t.ID] = t.Label
+	}
+	var panes []string
+	for _, a := range agents {
+		if a.Name == to || labels[a.Tab] == to {
+			panes = append(panes, a.Pane)
+		}
+	}
+	if len(panes) == 0 {
+		return ReasonRecipientNotRunning
+	}
+	attempt.Pane = strings.Join(panes, ",")
+	return ReasonSessionNotBound
+}
+
+// reader is the input field reader of the provider.
+func reader(provider string) func(string) agentinput.Reading {
+	if provider == agentregister.Providers[1] {
+		return agentinput.Codex
+	}
+	return agentinput.Claude
 }
 
 var style = regexp.MustCompile(`\x1b\[[0-9;]*m`)
@@ -317,7 +360,7 @@ func (d Delivery) send(target agentwork.Identity, state, screen string, message 
 	if state != "working" {
 		switch err := d.Herdr.PromptUntilWorking(target, line); {
 		case err == nil:
-			return OutcomeDelivered, ""
+			return d.submitted(target)
 		case errors.Is(err, agentwork.ErrAgentBlocked):
 			return OutcomeNotDelivered, ReasonRecipientBlocked
 		}
@@ -335,6 +378,32 @@ func (d Delivery) send(target agentwork.Identity, state, screen string, message 
 		return OutcomeDelivered, ""
 	}
 	return OutcomeUnknown, ReasonNotInQueue
+}
+
+// submitted reads the field of an agent Herdr saw working after the line was
+// sent to it, with the reader used before sending, until the field is empty
+// or holds only a suggestion, for at most fieldSettle. The field was empty
+// before, so text in it is the line. Nothing is sent again and the field is
+// never cleared.
+func (d Delivery) submitted(target agentwork.Identity) (string, string) {
+	read := reader(target.Provider)
+	deadline := d.Now().Add(fieldSettle)
+	for {
+		reading := agentinput.Unreadable
+		if screen, err := d.Herdr.PaneText(target.Pane, fieldLines, true); err == nil {
+			reading = read(screen)
+		}
+		switch {
+		case reading == agentinput.Empty || reading == agentinput.Suggestion:
+			return OutcomeDelivered, ""
+		case d.Now().Before(deadline):
+			d.Sleep(fieldPoll)
+		case reading == agentinput.Typed:
+			return OutcomeUnknown, ReasonInputStillHasMessage
+		default:
+			return OutcomeUnknown, ReasonInputUnreadable
+		}
+	}
 }
 
 func (d Delivery) at() string { return d.Now().UTC().Format(timeLayout) }

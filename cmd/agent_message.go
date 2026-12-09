@@ -25,10 +25,11 @@ type agentMessageDependencies struct {
 	workspace workspace.Dependencies
 	herdr     agentmessage.Herdr
 	now       func() time.Time
+	sleep     func(time.Duration)
 }
 
 func systemAgentMessageDependencies() agentMessageDependencies {
-	return agentMessageDependencies{workspace: workspace.SystemDependencies(), herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now}
+	return agentMessageDependencies{workspace: workspace.SystemDependencies(), herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now, sleep: time.Sleep}
 }
 
 // records are the posts of the agent register of this machine.
@@ -47,7 +48,7 @@ func (d agentMessageDependencies) deliver(project workspace.ProjectRecord, recor
 	if err != nil {
 		return agentmessage.Result{}, err
 	}
-	return agentmessage.Delivery{Dir: directory, Project: string(project.ID), Records: records, Herdr: d.herdr, Now: d.now}.Deliver(id)
+	return agentmessage.Delivery{Dir: directory, Project: string(project.ID), Records: records, Herdr: d.herdr, Now: d.now, Sleep: d.sleep}.Deliver(id)
 }
 
 // notDelivered is the failure of an attempt that did not end as delivered,
@@ -73,13 +74,16 @@ func (e *storedError) Error() string {
 
 func (e *storedError) Unwrap() error { return e.cause }
 
-// deliveryText is one attempt as "<outcome> [<reason>]", or no_attempt.
+// deliveryText is one attempt as "<outcome> [<reason>]", or no_attempt;
+// session_not_bound is followed by the panes with the name.
 func deliveryText(a agentmessage.Attempt) string {
 	switch {
 	case a.Outcome == "":
 		return "no_attempt"
 	case a.Reason == "":
 		return a.Outcome
+	case a.Reason == agentmessage.ReasonSessionNotBound:
+		return a.Outcome + " " + a.Reason + " " + a.Pane
 	}
 	return a.Outcome + " " + a.Reason
 }
@@ -130,7 +134,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			"The message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types «<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>».\n" +
 			"Output is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>. When it is not delivered send exits with " + classNotDelivered + " and the message stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\n" +
 			"Once the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\n" +
-			"Reasons when nothing was typed: recipient_not_running, recipient_ambiguous (several live sessions with the name), recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), herdr_unavailable, recipient_blocked, recipient_state_unknown, recipient_working (a working Codex), input_has_text, input_unreadable, delivery_in_progress. After unknown the line may have been typed. Readers must accept reasons they do not know.\n" +
+			"Reasons when nothing was typed: recipient_not_running, session_not_bound <panes> (no live session has the name, but Herdr has agent panes with the name or in a tab with it as label: the agent may run without the session it registered), recipient_ambiguous (several live sessions with the name), recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), herdr_unavailable, recipient_blocked, recipient_state_unknown, recipient_working (a working Codex), input_has_text, input_unreadable, delivery_in_progress. After unknown the line may have been typed; input_still_has_message means the line still stood in the input field after Herdr saw the agent working. Readers must accept reasons they do not know.\n" +
 			"delivered means Herdr accepted the line and Ply saw a sign of it; that the recipient has read it shows only when it takes the Assignment.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(cmd, args); err != nil {
