@@ -605,6 +605,39 @@ func TestAgentHelloRecordsSelectedModelAndEffort(t *testing.T) {
 	}
 }
 
+func TestAgentHelloUsesLaunchModelAndEffortForItsPlyAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name, startedBy, actor, wantModel, wantEffort string
+		flags                                         []string
+	}{
+		{name: "Ply launch", startedBy: "ply", actor: "planner", wantModel: "launch-model", wantEffort: "medium"},
+		{name: "explicit model", startedBy: "ply", actor: "planner", wantModel: "flag-model", wantEffort: "medium", flags: []string{"--model", "flag-model"}},
+		{name: "explicit empty effort", startedBy: "ply", actor: "planner", wantModel: "launch-model", flags: []string{"--effort", ""}},
+		{name: "started elsewhere", actor: "planner", wantModel: "original-model", wantEffort: "high"},
+		{name: "different agent", startedBy: "ply", actor: "other", wantModel: "original-model", wantEffort: "high"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newAssignmentWorkspace(t)
+			directory := registerSession(t, "s-live", "")
+			t.Setenv("PLY_AGENT_STARTED_BY", tc.startedBy)
+			t.Setenv("PLY_ACTOR", tc.actor)
+			t.Setenv("PLY_AGENT_MODEL", "launch-model")
+			t.Setenv("PLY_AGENT_EFFORT", "medium")
+			store := agentregister.Open(directory, func() time.Time { return registerNow })
+			record := agentRecordForTest(root)
+			record.Model, record.Effort = "original-model", "high"
+			if _, err := store.Put(record); err != nil {
+				t.Fatal(err)
+			}
+			args := append([]string{"--name", "planner", "--role", "planner"}, tc.flags...)
+			hello := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a/app"), args...)
+			if hello.Agent.Model != tc.wantModel || hello.Agent.Effort != tc.wantEffort {
+				t.Fatalf("got model %q and effort %q; want %q and %q", hello.Agent.Model, hello.Agent.Effort, tc.wantModel, tc.wantEffort)
+			}
+		})
+	}
+}
+
 func TestAgentHelloPreservesOmittedFieldsAndPlyOrigin(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	directory := registerSession(t, "s-live", "")

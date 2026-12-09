@@ -27,6 +27,12 @@ const (
 	agentRegisterSchemaVersion = 1
 )
 
+const (
+	agentModelEnv         = "PLY_AGENT_MODEL"
+	agentEffortEnv        = "PLY_AGENT_EFFORT"
+	agentQuotaOverrideEnv = "PLY_AGENT_QUOTA_OVERRIDE"
+)
+
 // agentListSource is one source ply agent list read, and why it gave nothing
 // when it is unavailable.
 type agentListSource struct {
@@ -316,7 +322,13 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	}
 	if os.Getenv("PLY_AGENT_STARTED_BY") == agentregister.StartedByPly && os.Getenv("PLY_ACTOR") == r.Name {
 		r.StartedBy = agentregister.StartedByPly
-		if raw := os.Getenv("PLY_AGENT_QUOTA_OVERRIDE"); raw != "" {
+		if model := os.Getenv(agentModelEnv); !supplied["model"] && model != "" {
+			r.Model, supplied["model"] = model, true
+		}
+		if effort := os.Getenv(agentEffortEnv); !supplied["effort"] && effort != "" {
+			r.Effort, supplied["effort"] = effort, true
+		}
+		if raw := os.Getenv(agentQuotaOverrideEnv); raw != "" {
 			if err := json.Unmarshal([]byte(raw), &r.QuotaOverride); err != nil {
 				return agentHello{}, fmt.Errorf("invalid launch quota override: %w", err)
 			}

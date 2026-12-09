@@ -1133,6 +1133,14 @@ ply agent forget --actor claude:<session-id>
 - `ply agent` without a subcommand is still the quota view, and
   `ply agent-status` is unchanged.
 
+`ply agent start` sends `/ply-agent-start <name> --project <project>` to Claude
+or `$ply-agent-start <name> --project <project>` to Codex. If an earlier start
+may have left a tab behind, Ply adds `--earlier-start-unknown` and warns on stderr.
+Ply passes the selected model, reasoning effort and any quota override to
+`ply agent hello` through the launch environment.
+`--print-prompt` uses the pinned provider, or the Claude form for an unpinned
+definition, without reading Herdr or quota.
+
 An agent Ply starts with `ply agent start` (also `--here`), `ply workflow goal-start
 --apply` or `ply agent assignment` writes below `.build/` where Git ignores `.build/`.
 Ply writes no ignore rule itself. Two parts are set independently:

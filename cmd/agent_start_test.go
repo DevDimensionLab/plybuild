@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,40 +84,40 @@ func runPlanAgentWithStderr(t *testing.T, d agentStartDependencies, args ...stri
 }
 
 func TestAgentPrintPromptNeedsNeitherHerdrNorQuota(t *testing.T) {
-	_, d, h := planAgentFixture(t)
-	d.quota.codex = func(context.Context) (*quota.Snapshot, error) { t.Fatal("quota read"); return nil, nil }
-	h.listErr = errors.New("offline")
-	out, err := runPlanAgent(t, d, "planner", "--project", "a", "--print-prompt")
-	if err != nil || !strings.HasPrefix(out, "First run: ply agent hello --name planner --role planner --project a --repo a-app") || !strings.Contains(out, "ply-knowledge-capture") || !strings.Contains(out, "Repository-specific instructions.") {
-		t.Fatalf("prompt %s %v", out, err)
-	}
-	// The definition's own prompt says what the agent does without a selected
-	// task; Ply adds no fixed text about handoff states.
-	for _, fixed := range []string{"ready: continue the selected task", "idle: ask for an assignment", "do no blocked work"} {
-		if strings.Contains(out, fixed) {
-			t.Errorf("prompt has the fixed state text %q: %s", fixed, out)
-		}
-	}
-	previous := -1
-	for _, line := range []string{
-		"Then run: ply agent learning list planner",
-		"Record learning when it happens (a correction, a failed assumption, unexpected tool behaviour, a finished plan step):",
-		"ply agent learning add planner --what ... --evidence ... --next ...",
-		"Use ply-knowledge-capture only to share across agents or report something that does not work.",
-		"Do not start launchers, nested sessions or loops.",
+	for _, tc := range []struct{ name, provider, want string }{
+		{"unpinned", "", "/ply-agent-start planner --project a"},
+		{"pinned claude", "claude", "/ply-agent-start planner --project a"},
+		{"pinned codex", "codex", "$ply-agent-start planner --project a"},
 	} {
-		position := strings.Index(out, line)
-		if position <= previous {
-			t.Errorf("missing or out-of-order instruction %q in %s", line, out)
-		}
-		previous = position
-	}
-	if h.reads != 0 {
-		t.Fatal("read Herdr")
+		t.Run(tc.name, func(t *testing.T) {
+			root, d, h := planAgentFixture(t)
+			pinPlanAgentProvider(t, root, tc.provider)
+			d.quota.codex = func(context.Context) (*quota.Snapshot, error) { t.Fatal("quota read"); return nil, nil }
+			d.quota.claude = func() (*quota.Snapshot, error) { t.Fatal("quota read"); return nil, nil }
+			h.listErr = errors.New("offline")
+			out, err := runPlanAgent(t, d, "planner", "--project", "a", "--print-prompt")
+			if err != nil || out != tc.want+"\n" {
+				t.Fatalf("prompt %q %v", out, err)
+			}
+			if h.reads != 0 {
+				t.Fatal("read Herdr")
+			}
+		})
 	}
 }
 
-func TestAgentHandoffReadsOneStateWithoutEmbeddingContents(t *testing.T) {
+func pinPlanAgentProvider(t *testing.T, root, provider string) {
+	t.Helper()
+	_, err := workspacedef.Apply(root, func(f *workspacedef.Definitions) (bool, error) {
+		f.Projects[0].Agents[0].Provider = provider
+		return true, nil
+	}, func(workspacedef.Definitions) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentHandoffStillRequiresOneValidState(t *testing.T) {
 	root, d, _ := planAgentFixture(t)
 	_, err := workspacedef.Apply(root, func(f *workspacedef.Definitions) (bool, error) {
 		f.Projects[0].Agents[0].Handoff = &workspacedef.AgentHandoff{File: "next.md", Form: "status_line"}
@@ -127,12 +128,12 @@ func TestAgentHandoffReadsOneStateWithoutEmbeddingContents(t *testing.T) {
 	}
 	file := filepath.Join(root, "a/app/next.md")
 	for _, tc := range []struct {
-		raw, state string
-		bad        bool
+		raw string
+		bad bool
 	}{
-		{"Status: ready\n" + strings.Repeat("private context\n", 2000), "ready", false},
-		{"Status: idle\n", "idle", false}, {"Status: blocked\n", "blocked", false},
-		{"Status: ready\nStatus: ready\n", "", true}, {"Status: invalid\n", "", true}, {"no state", "", true},
+		{"Status: ready\n" + strings.Repeat("private context\n", 2000), false},
+		{"Status: idle\n", false}, {"Status: blocked\n", false},
+		{"Status: ready\nStatus: ready\n", true}, {"Status: invalid\n", true}, {"no state", true},
 	} {
 		if err := os.WriteFile(file, []byte(tc.raw), 0600); err != nil {
 			t.Fatal(err)
@@ -144,7 +145,7 @@ func TestAgentHandoffReadsOneStateWithoutEmbeddingContents(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || !strings.Contains(out, "State: "+tc.state) || strings.Contains(out, "private context") {
+		if err != nil || out != "/ply-agent-start planner --project a\n" {
 			t.Fatalf("prompt %s %v", out, err)
 		}
 	}
@@ -189,7 +190,7 @@ func TestAgentHereWarnsAndExecutesWhenHerdrIsOffline(t *testing.T) {
 	called := false
 	d.here = func(cwd, provider, model, effort, prompt, name string, _ []string) error {
 		called = true
-		if cwd != filepath.Join(root, "a/app") || provider != "claude" || model != "claude-fable-5-2" || effort != "high" || name != "planner" || !strings.Contains(prompt, "--model claude-fable-5-2 --effort high") {
+		if cwd != filepath.Join(root, "a/app") || provider != "claude" || model != "claude-fable-5-2" || effort != "high" || name != "planner" || prompt != "/ply-agent-start planner --project a" {
 			t.Fatalf("here args: %s %s %s %s %s %s", cwd, provider, model, effort, name, prompt)
 		}
 		return nil
@@ -225,16 +226,10 @@ func TestAgentHereArgumentsKeepPromptAsOneArgument(t *testing.T) {
 }
 
 func TestAgentTabStartsBothProvidersAndRestartsAfterTheyLeave(t *testing.T) {
-	for _, provider := range []string{"claude", "codex"} {
+	for provider, mention := range map[string]string{"claude": "/ply-agent-start", "codex": "$ply-agent-start"} {
 		t.Run(provider, func(t *testing.T) {
 			root, d, h := planAgentFixture(t)
-			_, err := workspacedef.Apply(root, func(f *workspacedef.Definitions) (bool, error) {
-				f.Projects[0].Agents[0].Provider = provider
-				return true, nil
-			}, func(workspacedef.Definitions) error { return nil })
-			if err != nil {
-				t.Fatal(err)
-			}
+			pinPlanAgentProvider(t, root, provider)
 			d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
 			binary, log := fakeHerdrBinary(t)
 			d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
@@ -245,6 +240,9 @@ func TestAgentTabStartsBothProvidersAndRestartsAfterTheyLeave(t *testing.T) {
 			calls := planAgentCalls(t, log)
 			if !strings.Contains(calls, "--label planner --env PLY_ACTOR=planner") || !strings.Contains(calls, "--kind "+provider) {
 				t.Fatalf("calls %s", calls)
+			}
+			if !strings.Contains(calls, "agent prompt w1:p2 "+mention+" planner --project a --wait --until working --timeout 10000\n") {
+				t.Fatalf("start prompt calls: %s", calls)
 			}
 			store, _ := d.register.store()
 			records, _, err := store.List()
@@ -266,26 +264,34 @@ func TestAgentTabStartsBothProvidersAndRestartsAfterTheyLeave(t *testing.T) {
 }
 
 func TestAgentResumeKeepsReceiptAndDoesNotCreateAnotherTab(t *testing.T) {
-	_, d, h := planAgentFixture(t)
-	d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
-	binary, log := fakeHerdrBinary(t)
-	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
-	marker := filepath.Join(filepath.Dir(binary.Path), "fail-start")
-	if err := os.WriteFile(marker, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, err := runPlanAgent(t, d, "planner", "--project", "a")
-	if err == nil {
-		t.Fatal("expected fake start failure")
-	}
-	if err := os.Remove(marker); err != nil {
-		t.Fatal(err)
-	}
-	h.agents = append(h.agents, herdrAgent("claude", "s1", "w1:p2", "w1:t2", ""))
-	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
-	out, err := runPlanAgent(t, d, "planner", "--project", "a", "--resume")
-	if err != nil || !strings.Contains(out, `"reached": "prompt_submitted"`) || strings.Count(planAgentCalls(t, log), "tab create") != 1 {
-		t.Fatalf("resume %s %v, calls %s", out, err, planAgentCalls(t, log))
+	for provider, mention := range map[string]string{"claude": "/ply-agent-start", "codex": "$ply-agent-start"} {
+		t.Run(provider, func(t *testing.T) {
+			root, d, h := planAgentFixture(t)
+			pinPlanAgentProvider(t, root, provider)
+			d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
+			binary, log := fakeHerdrBinary(t)
+			d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
+			marker := filepath.Join(filepath.Dir(binary.Path), "fail-start")
+			if err := os.WriteFile(marker, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := runPlanAgent(t, d, "planner", "--project", "a")
+			if err == nil {
+				t.Fatal("expected fake start failure")
+			}
+			if err := os.Remove(marker); err != nil {
+				t.Fatal(err)
+			}
+			h.agents = append(h.agents, herdrAgent(provider, "s1", "w1:p2", "w1:t2", ""))
+			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
+			out, err := runPlanAgent(t, d, "planner", "--project", "a", "--resume")
+			if err != nil || !strings.Contains(out, `"reached": "prompt_submitted"`) || strings.Count(planAgentCalls(t, log), "tab create") != 1 {
+				t.Fatalf("resume %s %v, calls %s", out, err, planAgentCalls(t, log))
+			}
+			if calls := planAgentCalls(t, log); !strings.Contains(calls, "agent prompt w1:p2 "+mention+" planner --project a --wait --until working --timeout 10000\n") {
+				t.Fatalf("resume prompt calls: %s", calls)
+			}
+		})
 	}
 }
 
@@ -297,11 +303,12 @@ func TestAgentUnknownStartWithoutPaneWarnsAndStarts(t *testing.T) {
 	const warning = "Warning: an earlier start of planner has an unknown effect and may have left an agent tab running; check `herdr agent list` and `herdr tab list` and close a duplicate\n"
 	offline := func(h *fakeAgentHerdr) { h.listErr = errors.New("offline") }
 	for _, tc := range []struct {
-		name, mode string
-		arrange    func(*fakeAgentHerdr)
-		refusal    []string
+		name, mode, provider string
+		arrange              func(*fakeAgentHerdr)
+		refusal              []string
 	}{
 		{name: "tab", mode: "start"},
+		{name: "tab, codex", mode: "start", provider: "codex"},
 		{name: "tab, a tab has the name", mode: "start", arrange: func(h *fakeAgentHerdr) {
 			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 		}},
@@ -315,7 +322,8 @@ func TestAgentUnknownStartWithoutPaneWarnsAndStarts(t *testing.T) {
 		{name: "tab, agent list fails", mode: "start", arrange: offline, refusal: []string{"Herdr unavailable", "offline"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, d, h := planAgentFixture(t)
+			root, d, h := planAgentFixture(t)
+			pinPlanAgentProvider(t, root, tc.provider)
 			path := writePlanReceipt(t, raw)
 			if tc.arrange != nil {
 				tc.arrange(h)
@@ -356,8 +364,15 @@ func TestAgentUnknownStartWithoutPaneWarnsAndStarts(t *testing.T) {
 				if strings.Count(stderr, warning) != 1 {
 					t.Fatalf("warning not stated once on stderr: %s", stderr)
 				}
-				if started := tc.mode != "--check"; started != strings.HasSuffix(prompt, warning) {
-					t.Fatalf("started=%v, prompt %q", started, prompt)
+				want := ""
+				if tc.mode != "--check" {
+					want = "/ply-agent-start planner --project a --earlier-start-unknown"
+					if tc.provider == "codex" {
+						want = "$ply-agent-start planner --project a --earlier-start-unknown"
+					}
+				}
+				if prompt != want {
+					t.Fatalf("prompt %q; want %q", prompt, want)
 				}
 				if tc.mode == "start" {
 					return
@@ -379,12 +394,60 @@ func planAgentCalls(t *testing.T, path string) string {
 	return string(raw)
 }
 
-func TestAgentTabWithoutSessionLeavesRegistrationToHello(t *testing.T) {
-	_, d, _ := planAgentFixture(t)
+func TestAgentTabPassesSelectedMetadataToHello(t *testing.T) {
+	for _, provider := range []string{"claude", "codex"} {
+		for _, override := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/override=%t", provider, override), func(t *testing.T) {
+				root, d, _ := planAgentFixture(t)
+				pinPlanAgentProvider(t, root, provider)
+				d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
+				d.start = func(_ context.Context, in agentstart.StartInput) (agentstart.Receipt, error) {
+					for _, want := range []string{"PLY_AGENT_MODEL=" + *in.Model, "PLY_AGENT_EFFORT=" + *in.Effort} {
+						if !slices.Contains(in.Env, want) {
+							t.Errorf("missing %q in tab environment: %q", want, in.Env)
+						}
+					}
+					if override {
+						if in.QuotaOverride == nil || !slices.Contains(in.Env, "PLY_AGENT_QUOTA_OVERRIDE="+string(*in.QuotaOverride)) {
+							t.Errorf("tab environment lacks the receipt's quota override: %q", in.Env)
+						}
+					} else {
+						for _, entry := range in.Env {
+							if strings.HasPrefix(entry, "PLY_AGENT_QUOTA_OVERRIDE=") {
+								t.Errorf("unexpected quota override in tab environment: %q", entry)
+							}
+						}
+					}
+					return agentstart.Receipt{}, nil
+				}
+				args := []string{"planner", "--project", "a"}
+				if override {
+					args = append(args, "--quota-override", "owner chose this")
+				}
+				if _, err := runPlanAgent(t, d, args...); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
+func TestAgentTabWithoutSessionRegistersLaunchMetadataThroughHello(t *testing.T) {
+	root, d, h := planAgentFixture(t)
+	pinPlanAgentProvider(t, root, "codex")
+	registerSession(t, "", "codex-session")
+	t.Setenv("PLY_AGENT_MODEL", "")
+	t.Setenv("PLY_AGENT_EFFORT", "")
 	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
+	var model, effort string
 	d.start = func(_ context.Context, in agentstart.StartInput) (agentstart.Receipt, error) {
-		if !strings.HasPrefix(in.Prompt, "First run: ply agent hello") || !strings.Contains(strings.Join(in.Env, " "), "PLY_AGENT_STARTED_BY=ply") {
+		if in.Prompt != "$ply-agent-start planner --project a" {
 			t.Fatalf("input %+v", in)
+		}
+		model, effort = *in.Model, *in.Effort
+		for _, entry := range in.Env {
+			key, value, _ := strings.Cut(entry, "=")
+			t.Setenv(key, value)
 		}
 		return agentstart.Receipt{Reached: agentstart.ReachedPromptSubmitted, Pane: "w1:p2"}, nil
 	}
@@ -395,6 +458,10 @@ func TestAgentTabWithoutSessionLeavesRegistrationToHello(t *testing.T) {
 	records, _, err := store.List()
 	if err != nil || len(records) != 0 {
 		t.Fatalf("invented registration %+v %v", records, err)
+	}
+	hello := agentHelloJSON(t, h, filepath.Join(root, "a/app"), "--name", "planner", "--role", "planner")
+	if hello.Agent.Actor != "codex:codex-session" || hello.Agent.Model != model || hello.Agent.Effort != effort || model == "" || effort == "" {
+		t.Fatalf("hello registered %+v; want model %q and effort %q", hello.Agent, model, effort)
 	}
 }
 
@@ -655,16 +722,47 @@ func TestAgentQuotaOverrideReturnedAndRegistered(t *testing.T) {
 	}
 }
 
-func TestAgentHerePassesQuotaOverrideToHello(t *testing.T) {
-	_, d, _ := planAgentFixture(t)
-	d.here = func(cwd, provider, model, effort, prompt, name string, _ []string) error {
-		if !strings.Contains(prompt, "PLY_AGENT_QUOTA_OVERRIDE=") || !strings.Contains(prompt, "owner chose this") {
-			t.Errorf("hello has no override: %s", prompt)
+func TestAgentHerePassesSelectedMetadataToHello(t *testing.T) {
+	for provider, mention := range map[string]string{"claude": "/ply-agent-start", "codex": "$ply-agent-start"} {
+		for _, override := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/override=%t", provider, override), func(t *testing.T) {
+				root, d, _ := planAgentFixture(t)
+				pinPlanAgentProvider(t, root, provider)
+				args := []string{"planner", "--here"}
+				wantPrompt := mention + " planner --project a"
+				if override {
+					args = append(args, "--quota-override", "owner chose this")
+					writePlanReceipt(t, `{"key":"agent-start:planner","input_sha256":"unknown","reached":"reserved","pending":"tab_create"}`)
+					wantPrompt += " --earlier-start-unknown"
+				}
+				d.here = func(_, _, model, effort, prompt, name string, set []string) error {
+					if prompt != wantPrompt {
+						t.Errorf("prompt %q; want %q", prompt, wantPrompt)
+					}
+					env := agentHereEnv([]string{"PLY_AGENT_MODEL=old", "PLY_AGENT_EFFORT=old", "PLY_AGENT_QUOTA_OVERRIDE=old"}, name, set)
+					values := make(map[string]string)
+					for _, entry := range env {
+						key, value, _ := strings.Cut(entry, "=")
+						if _, duplicate := values[key]; duplicate {
+							t.Errorf("duplicate environment key %s", key)
+						}
+						values[key] = value
+					}
+					if model == "" || effort == "" || values["PLY_AGENT_MODEL"] != model || values["PLY_AGENT_EFFORT"] != effort {
+						t.Errorf("model and effort missing from environment: %q", env)
+					}
+					raw, present := values["PLY_AGENT_QUOTA_OVERRIDE"]
+					var audit agentregister.QuotaOverride
+					if present != override || (present && (json.Unmarshal([]byte(raw), &audit) != nil || audit.Reason != "owner chose this")) {
+						t.Errorf("unexpected quota override %q (present=%v)", raw, present)
+					}
+					return nil
+				}
+				if _, err := runPlanAgent(t, d, args...); err != nil {
+					t.Fatal(err)
+				}
+			})
 		}
-		return nil
-	}
-	if _, err := runPlanAgent(t, d, "planner", "--here", "--quota-override", "owner chose this"); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -919,7 +1017,7 @@ func TestAgentStartWithoutNameStartsTheAgentOfTheFolderHere(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if started.cwd != filepath.Join(root, "a/app") || started.name != "planner" || !strings.Contains(started.prompt, "ply agent hello --name planner --role planner --project a --repo a-app") {
+			if started.cwd != filepath.Join(root, "a/app") || started.name != "planner" || started.prompt != "/ply-agent-start planner --project a" {
 				t.Fatalf("started %+v", started)
 			}
 			if !strings.Contains(stderr, "Agent planner, Project a, working directory "+filepath.Join(root, "a/app")+"\n") {
@@ -1089,7 +1187,7 @@ func TestAgentCheckAndPrintPromptWithoutNameShowTheAgentOfTheFolder(t *testing.T
 	root, d, h := folderAgentFixture(t)
 	t.Chdir(filepath.Join(root, "a/app"))
 	out, stderr, err := runPlanAgentWithStderr(t, d, "--print-prompt")
-	if err != nil || !strings.HasPrefix(out, "First run: ply agent hello --name planner --role planner --project a --repo a-app") || !strings.Contains(stderr, "Agent planner, Project a") {
+	if err != nil || out != "/ply-agent-start planner --project a\n" || !strings.Contains(stderr, "Agent planner, Project a") {
 		t.Fatalf("prompt %s %s %v", out, stderr, err)
 	}
 	if h.reads != 0 {
@@ -1181,7 +1279,7 @@ func TestAgentStartWithoutNameSeparatesSameNameInTwoProjectsByFolder(t *testing.
 		t.Chdir(filepath.Join(root, dir))
 		started := captureFolderAgentStart(&d)
 		_, stderr, err := runPlanAgentWithStderr(t, d)
-		if err != nil || started.cwd != filepath.Join(root, dir) || !strings.Contains(started.prompt, "--project "+project+" ") || !strings.Contains(stderr, "Agent planner, Project "+project+",") {
+		if err != nil || started.cwd != filepath.Join(root, dir) || !strings.HasSuffix(started.prompt, " planner --project "+project) || !strings.Contains(stderr, "Agent planner, Project "+project+",") {
 			t.Fatalf("%s: started %+v, stderr %q, error %v", dir, started, stderr, err)
 		}
 	}
@@ -1216,7 +1314,7 @@ func TestAgentStartWithoutNameIsRefusedInsideAnAgentSession(t *testing.T) {
 					t.Fatalf("%v: %v", args, err)
 				}
 			}
-			if out, err := runPlanAgent(t, d, "--print-prompt"); err != nil || !strings.Contains(out, "--name planner") {
+			if out, err := runPlanAgent(t, d, "--print-prompt"); err != nil || out != "/ply-agent-start planner --project a\n" {
 				t.Fatalf("print-prompt: %s %v", out, err)
 			}
 		})
@@ -1243,7 +1341,7 @@ func TestAgentStartWithNameIsUnchangedByFolderAndAgentSession(t *testing.T) {
 }
 
 func TestAgentHereEnvironmentReplacesInheritedIdentityAndWriteLocations(t *testing.T) {
-	inherited := []string{"PATH=/bin", "TMPDIR=/old", "PLY_ACTOR=other", "PLY_AGENT_STARTED_BY=human", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=c", "GOCACHE=/shared"}
+	inherited := []string{"PATH=/bin", "TMPDIR=/old", "PLY_ACTOR=other", "PLY_AGENT_STARTED_BY=human", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=c", "GOCACHE=/shared", "PLY_AGENT_MODEL=old", "PLY_AGENT_EFFORT=old", "PLY_AGENT_QUOTA_OVERRIDE=old"}
 	got := agentHereEnv(inherited, "planner", []string{"TMPDIR=/r/.build/tmp", "GOCACHE=/r/.build/go-build"})
 	if want := []string{"PATH=/bin", "PLY_ACTOR=planner", "PLY_AGENT_STARTED_BY=ply", "TMPDIR=/r/.build/tmp", "GOCACHE=/r/.build/go-build"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("env %q; want %q", got, want)
@@ -1285,7 +1383,13 @@ func TestAgentHereGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	var bound []string
 	d.here = func(_, _, _, _, _, _ string, env []string) error {
 		raw, _ := os.ReadFile(marker)
-		got, bound = append(got, env), append(bound, string(raw))
+		var buildEnv []string
+		for _, entry := range env {
+			if !strings.HasPrefix(entry, "PLY_AGENT_") {
+				buildEnv = append(buildEnv, entry)
+			}
+		}
+		got, bound = append(got, buildEnv), append(bound, string(raw))
 		return nil
 	}
 	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--project", "a", "--here")
@@ -1323,13 +1427,13 @@ func TestAgentTabGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	binary, log := fakeHerdrBinary(t)
 	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
 	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--project", "a")
-	if err != nil || !strings.Contains(planAgentCalls(t, log), "--env PLY_ACTOR=planner --env PLY_AGENT_STARTED_BY=ply --no-focus") || strings.Count(stderr, "Warning: ") != 2 || !strings.Contains(stderr, cwd) {
+	if err != nil || !strings.Contains(planAgentCalls(t, log), "--env PLY_ACTOR=planner --env PLY_AGENT_STARTED_BY=ply --env PLY_AGENT_MODEL=") || strings.Count(stderr, "Warning: ") != 2 || !strings.Contains(stderr, cwd) {
 		t.Fatalf("no build dir ignored: %s, stderr %q, %v", planAgentCalls(t, log), stderr, err)
 	}
 	ignoreBuildDir(t, root)
 	paneHerdr(t)
 	_, stderr, err = runPlanAgentWithStderr(t, d, "planner", "--project", "a")
-	want := "--env PLY_ACTOR=planner --env PLY_AGENT_STARTED_BY=ply --env " + strings.Join(wantAgentBuildEnv(root, cwd, key), " --env ") + " --no-focus"
+	want := "--env " + strings.Join(wantAgentBuildEnv(root, cwd, key), " --env ") + " --no-focus"
 	if err != nil || !strings.Contains(planAgentCalls(t, log), want) || strings.Contains(stderr, "Warning: ") {
 		t.Fatalf("build dir ignored: %s, stderr %q, %v", planAgentCalls(t, log), stderr, err)
 	}

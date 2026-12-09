@@ -16587,7 +16587,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "bool",
-            "usage": "print the start prompt without Herdr or quota reads"
+            "usage": "print the skill call without Herdr or quota reads (Claude form if the provider is unpinned)"
           },
           {
             "annotations": {},
@@ -16635,7 +16635,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell.",
+        "long": "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project.",
         "path": "ply agent start",
         "runnable": true,
         "short": "Start a defined agent with quota and workspace checks",

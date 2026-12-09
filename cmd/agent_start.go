@@ -21,6 +21,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
+var agentStartSkillMention = map[quota.Source]string{
+	quota.SourceClaude: "/ply-agent-start",
+	quota.SourceCodex:  "$ply-agent-start",
+}
+
 type agentStartDependencies struct {
 	resolveHerdr func() (agentstart.HerdrBinary, error)
 	start        func(context.Context, agentstart.StartInput) (agentstart.Receipt, error)
@@ -46,10 +51,9 @@ type agentStartPlan struct {
 	Guard      goalQuotaGuardView `json:"quota_guard"`
 	definition workspacedef.Agent
 	// root is the workspace root.
-	root    string
-	receipt string
-	// warning is what checkRunning warned the started agent about, or "".
-	warning string
+	root                string
+	receipt             string
+	earlierStartUnknown bool
 }
 
 func (d agentStartDependencies) plan(name, project string) (agentStartPlan, error) {
@@ -151,55 +155,35 @@ func readAgentHandoff(cwd string, h workspacedef.AgentHandoff) (string, error) {
 	return state, nil
 }
 
-// prompt contains the state, never the potentially large handoff contents.
 func (p agentStartPlan) prompt() string {
-	a := p.definition
-	hello := []string{"ply", "agent", "hello", "--name", a.Name, "--role", a.Role, "--project", p.Project, "--repo", a.Repo}
-	model, effort := p.Choice.Model, p.Choice.Effort
-	if model == "" {
-		model = a.Model
-	}
-	if model != "" {
-		hello = append(hello, "--model", model)
-	}
-	if effort != "" {
-		hello = append(hello, "--effort", effort)
-	}
-	if p.QuotaOverride != nil {
-		raw, _ := json.Marshal(p.QuotaOverride)
-		hello = append([]string{"env", "PLY_AGENT_QUOTA_OVERRIDE=" + string(raw)}, hello...)
-	}
-	for i, arg := range hello {
-		hello[i] = agentPromptArg(arg)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "First run: %s\nYou are %s, %s for %s. Working directory: %s.\nRead, in order: %s\n", strings.Join(hello, " "), a.Name, a.Role, a.Repo, p.Cwd, strings.Join(a.Read, ", "))
-	if a.Handoff != nil {
-		if !containsAgentRead(a.Read, a.Handoff.File) {
-			fmt.Fprintf(&b, "Then read: %s\n", a.Handoff.File)
-		}
-		fmt.Fprintf(&b, "State: %s (from %s).\n", p.State, a.Handoff.File)
-	}
-	fmt.Fprintf(&b, "Then run: ply agent learning list %s\nRecord learning when it happens (a correction, a failed assumption, unexpected tool behaviour, a finished plan step):\nply agent learning add %s --what ... --evidence ... --next ...\nUse ply-knowledge-capture only to share across agents or report something that does not work.\n", agentPromptArg(a.Name), agentPromptArg(a.Name))
-	b.WriteString("Do not start launchers, nested sessions or loops.\n")
-	b.WriteString(a.Prompt)
-	b.WriteByte('\n')
-	b.WriteString(p.warning)
-	return b.String()
-}
-func containsAgentRead(read []string, file string) bool {
-	for _, s := range read {
-		if s == file {
-			return true
+	provider := p.Choice.Provider
+	if provider == "" {
+		provider = quota.Source(p.definition.Provider)
+		if provider == "" {
+			provider = quota.SourceClaude
 		}
 	}
-	return false
-}
-func agentPromptArg(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t\n\r'\"\\$`;|&()<>{}[]*?!") {
-		return s
+	prompt := agentStartSkillMention[provider] + " " + p.Name + " --project " + p.Project
+	if p.earlierStartUnknown {
+		prompt += " --earlier-start-unknown"
 	}
-	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+	return prompt
+}
+
+// launchMetadataEnv supplies hello and returns the same quota override for the tab receipt.
+func (p agentStartPlan) launchMetadataEnv(env []string) ([]string, *json.RawMessage) {
+	if p.Choice.Model != "" {
+		env = append(env, agentModelEnv+"="+p.Choice.Model)
+	}
+	if p.Choice.Effort != "" {
+		env = append(env, agentEffortEnv+"="+p.Choice.Effort)
+	}
+	if p.QuotaOverride == nil {
+		return env, nil
+	}
+	raw, _ := json.Marshal(p.QuotaOverride)
+	audit := json.RawMessage(raw)
+	return append(env, agentQuotaOverrideEnv+"="+string(raw)), &audit
 }
 
 func chooseDefinedAgent(a workspacedef.Agent, assessment quota.Assessment, policy quota.Policy) (quota.AgentChoice, error) {
@@ -235,25 +219,25 @@ func chooseDefinedAgent(a workspacedef.Agent, assessment quota.Assessment, polic
 var errAgentHerdrUnavailable = errors.New("Herdr unavailable")
 
 // A read failure is not evidence that a previous agent has stopped. A tab
-// label is display only and never evidence of a running agent. The returned
-// warning, already written to warn, is also for the prompt of the started agent.
-func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, herePane string, warn io.Writer) (string, error) {
+// label is display only and never evidence of a running agent. The result
+// reports whether an earlier start had an unknown effect and no recorded pane.
+func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, herePane string, warn io.Writer) (bool, error) {
 	agents, listErr := d.register.herdr.List()
 	tabs, tabsErr := d.register.herdr.Tabs()
 	store, err := d.register.store()
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	records, invalid, err := store.List()
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	if len(invalid) > 0 {
-		return "", fmt.Errorf("agent register has unreadable posts; cannot establish whether %s is running; run ply agent list, then repair the post with ply agent hello or remove it with ply agent forget --actor <provider:session>", p.Name)
+		return false, fmt.Errorf("agent register has unreadable posts; cannot establish whether %s is running; run ply agent list, then repair the post with ply agent hello or remove it with ply agent forget --actor <provider:session>", p.Name)
 	}
 	receipt, err := readAgentStartReceipt(p.receipt)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+		return false, err
 	}
 	for _, live := range agents {
 		if herePane != "" && live.Pane == herePane {
@@ -266,7 +250,7 @@ func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, here
 			continue
 		}
 		if receipt.Pane != "" && live.Pane == receipt.Pane {
-			return "", agentRunningError(p.Name, live.Pane)
+			return false, agentRunningError(p.Name, live.Pane)
 		}
 		liveTab := live.Tab
 		for _, tab := range tabs {
@@ -276,7 +260,7 @@ func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, here
 		}
 		for _, r := range records {
 			if r.Name == p.Name && live.Session != "" && r.Actor == live.Provider+":"+live.Session {
-				return "", agentRunningError(p.Name, live.Pane)
+				return false, agentRunningError(p.Name, live.Pane)
 			}
 		}
 		// Herdr reports the directory of the pane's last shell cd, not the
@@ -288,18 +272,17 @@ func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, here
 	// An earlier start with an unknown effect and no pane never stops the start
 	// (owner's choice 2026-12-08: an agent that cannot start is the crisis), so
 	// the started agent is told and can help locate a duplicate.
-	warning := ""
-	if err == nil && receipt.EffectUnknown() && receipt.Pane == "" {
+	earlierStartUnknown := err == nil && receipt.EffectUnknown() && receipt.Pane == ""
+	if earlierStartUnknown {
 		if resume {
-			return "", fmt.Errorf("agent_start_unknown: the earlier start of %s left no tab to resume; run the start again without --resume", p.Name)
+			return false, fmt.Errorf("agent_start_unknown: the earlier start of %s left no tab to resume; run the start again without --resume", p.Name)
 		}
-		warning = fmt.Sprintf("Warning: an earlier start of %s has an unknown effect and may have left an agent tab running; check `herdr agent list` and `herdr tab list` and close a duplicate\n", p.Name)
-		fmt.Fprint(warn, warning)
+		fmt.Fprintf(warn, "Warning: an earlier start of %s has an unknown effect and may have left an agent tab running; check `herdr agent list` and `herdr tab list` and close a duplicate\n", p.Name)
 	}
 	if listErr != nil || tabsErr != nil {
-		return warning, errors.Join(errAgentHerdrUnavailable, listErr, tabsErr)
+		return earlierStartUnknown, errors.Join(errAgentHerdrUnavailable, listErr, tabsErr)
 	}
-	return warning, nil
+	return earlierStartUnknown, nil
 }
 
 func agentRunningError(name, pane string) error {
@@ -317,7 +300,7 @@ func readAgentStartReceipt(path string) (agentstart.Receipt, error) {
 func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 	var project, herdrWorkspace, override string
 	var check, printPrompt, here, resume bool
-	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell.", Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project.", Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		fromFolder := len(args) == 0
 		if (check && printPrompt) || (here && (check || printPrompt || resume)) || (printPrompt && resume) {
 			return fmt.Errorf("--check, --print-prompt and --here are mutually exclusive")
@@ -348,7 +331,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			fmt.Fprintf(c.ErrOrStderr(), "Agent %s, Project %s, working directory %s\n", p.Name, p.Project, p.Cwd)
 		}
 		if printPrompt {
-			_, err = fmt.Fprint(c.OutOrStdout(), p.prompt())
+			_, err = fmt.Fprintln(c.OutOrStdout(), p.prompt())
 			return err
 		}
 		if c.Flags().Changed("quota-override") {
@@ -404,7 +387,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			warnUnknownQuota(c.ErrOrStderr(), guard)
 		}
 		if here || (check && fromFolder) {
-			if p.warning, err = d.checkRunning(p, false, os.Getenv("HERDR_PANE_ID"), c.ErrOrStderr()); err != nil {
+			if p.earlierStartUnknown, err = d.checkRunning(p, false, os.Getenv("HERDR_PANE_ID"), c.ErrOrStderr()); err != nil {
 				if !errors.Is(err, errAgentHerdrUnavailable) {
 					return err
 				}
@@ -418,7 +401,8 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 					return err
 				}
 			}
-			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.prompt(), p.Name, agentBuildEnvHere(p.Cwd, p.root, agentStartKey(p.Name), c.ErrOrStderr()))
+			env, _ := p.launchMetadataEnv(agentBuildEnvHere(p.Cwd, p.root, agentStartKey(p.Name), c.ErrOrStderr()))
+			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.prompt(), p.Name, env)
 		}
 		p.Workspace = herdrWorkspace
 		if p.Workspace == "" {
@@ -443,7 +427,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 	c.Flags().StringVar(&herdrWorkspace, "herdr-workspace", "", "Herdr workspace (default HERDR_WORKSPACE_ID)")
 	c.Flags().StringVar(&override, "quota-override", "", "reason to start despite the quota guard")
 	c.Flags().BoolVar(&check, "check", false, "check the proposed start without changing anything")
-	c.Flags().BoolVar(&printPrompt, "print-prompt", false, "print the start prompt without Herdr or quota reads")
+	c.Flags().BoolVar(&printPrompt, "print-prompt", false, "print the skill call without Herdr or quota reads (Claude form if the provider is unpinned)")
 	c.Flags().BoolVar(&resume, "resume", false, "continue the same receipt without creating another agent")
 	c.Flags().BoolVar(&here, "here", false, "replace this process with the agent in its registered working directory")
 	return c
@@ -464,11 +448,17 @@ func agentHereArgs(provider, model, effort, prompt string) []string {
 }
 
 // agentHereEnv is the environment of an agent that replaces this process:
-// the inherited one without the caller's session identity, where the agent's
-// own identity and the write locations in set replace inherited values.
+// the inherited one with the caller's session identity and launch metadata
+// removed, and the agent's own identity and supplied environment added.
 func agentHereEnv(inherited []string, name string, set []string) []string {
 	set = append([]string{"PLY_ACTOR=" + name, "PLY_AGENT_STARTED_BY=ply"}, set...)
-	replaced := map[string]bool{"CLAUDE_CODE_SESSION_ID": true, "CODEX_THREAD_ID": true}
+	replaced := map[string]bool{
+		"CLAUDE_CODE_SESSION_ID": true,
+		"CODEX_THREAD_ID":        true,
+		agentModelEnv:            true,
+		agentEffortEnv:           true,
+		agentQuotaOverrideEnv:    true,
+	}
 	for _, value := range set {
 		key, _, _ := strings.Cut(value, "=")
 		replaced[key] = true
@@ -498,7 +488,7 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 		}
 	}()
 	// The command has already stated the warnings of this check.
-	if p.warning, err = d.checkRunning(p, resume, "", io.Discard); err != nil {
+	if p.earlierStartUnknown, err = d.checkRunning(p, resume, "", io.Discard); err != nil {
 		return agentstart.Receipt{}, err
 	}
 	herdr, err := d.resolveHerdr()
@@ -506,11 +496,7 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 		return agentstart.Receipt{}, err
 	}
 	in := agentstart.StartInput{Key: agentStartKey(p.Name), ReceiptPath: p.receipt, Provider: string(p.Choice.Provider), Model: &p.Choice.Model, Effort: &p.Choice.Effort, Cwd: p.Cwd, Workspace: p.Workspace, Label: p.Name, Env: []string{"PLY_ACTOR=" + p.Name, "PLY_AGENT_STARTED_BY=ply"}, Prompt: p.prompt(), Herdr: herdr}
-	if p.QuotaOverride != nil {
-		raw, _ := json.Marshal(p.QuotaOverride)
-		audit := json.RawMessage(raw)
-		in.QuotaOverride = &audit
-	}
+	in.Env, in.QuotaOverride = p.launchMetadataEnv(in.Env)
 	run := d.start
 	if resume {
 		run = d.resume
