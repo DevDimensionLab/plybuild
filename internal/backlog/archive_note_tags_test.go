@@ -142,12 +142,49 @@ func TestReadRejectsInvalidPriority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{`"urgent"`, "1", "null"} {
+	for _, value := range []string{`"urgent"`, "1", "null", `"0"`, `"11"`, `"07"`, `" 7"`, `"p4"`, `"P1"`} {
 		t.Run(value, func(t *testing.T) {
 			raw := strings.Replace(string(data), `"status": "done",`, `"status": "done", "priority": `+value+`,`, 1)
 			writeItemFile(t, f.store, item.ID, raw)
 			_, err := f.store.Read(item.ID)
 			requireClass(t, err, ClassInvalidArguments)
 		})
+	}
+}
+
+// Reading accepts 1 to 10 and the p1, p2 and p3 stored before that scale.
+func TestReadAcceptsStoredPriorities(t *testing.T) {
+	f := newArchiveFixture(t)
+	item := f.done(t, "")
+	data, err := os.ReadFile(f.store.path(item.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"1", "7", "10", "p1", "p2", "p3"} {
+		t.Run(value, func(t *testing.T) {
+			raw := strings.Replace(string(data), `"status": "done",`, `"status": "done", "priority": "`+value+`",`, 1)
+			writeItemFile(t, f.store, item.ID, raw)
+			read, err := f.store.Read(item.ID)
+			if err != nil || read.Priority != Priority(value) {
+				t.Fatalf("read = %q, %v", read.Priority, err)
+			}
+		})
+	}
+}
+
+// Writing accepts only empty or canonical 1 to 10.
+func TestSetPriorityAcceptsOnlyOneToTen(t *testing.T) {
+	f := newArchiveFixture(t)
+	item := f.done(t, "")
+	for _, value := range []string{"0", "11", "07", "7.0", "+7", " 7", "p1", "p2", "p3"} {
+		_, err := f.store.SetPriority(item.ID, Priority(value))
+		requireClass(t, err, ClassInvalidArguments)
+		_, err = f.store.AddWithAgentAndPriority("t", "x", "", Priority(value))
+		requireClass(t, err, ClassInvalidArguments)
+	}
+	for _, value := range []string{"1", "10", ""} {
+		if set, err := f.store.SetPriority(item.ID, Priority(value)); err != nil || set.Priority != Priority(value) {
+			t.Fatalf("SetPriority(%q) = %q, %v", value, set.Priority, err)
+		}
 	}
 }

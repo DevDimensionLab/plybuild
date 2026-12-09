@@ -5,24 +5,42 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"slices"
+	"strconv"
 )
 
 // Priority is optional. Its zero value represents an unprioritized item.
+// Ply writes 1 to 10, 10 the most important, as canonical decimal text.
+// Items stored with p1, p2 or p3 before that scale are read unchanged.
 type Priority string
 
 const (
-	PriorityP1 Priority = "p1"
-	PriorityP2 Priority = "p2"
-	PriorityP3 Priority = "p3"
+	minPriority = 1
+	maxPriority = 10
 )
 
+var storedOnlyPriorities = []Priority{"p1", "p2", "p3"}
+
+var errPriority = invalidArguments("priority must be 1 to 10")
+
+// Validate accepts what Ply writes: empty or canonical decimal 1 to 10.
 func (p Priority) Validate() error {
-	switch p {
-	case "", PriorityP1, PriorityP2, PriorityP3:
+	if p == "" {
 		return nil
-	default:
-		return invalidArguments("priority must be p1, p2 or p3")
 	}
+	n, err := strconv.Atoi(string(p))
+	if err != nil || n < minPriority || n > maxPriority || strconv.Itoa(n) != string(p) {
+		return errPriority
+	}
+	return nil
+}
+
+// ValidateStored also accepts p1, p2 and p3, which are read but never written.
+func (p Priority) ValidateStored() error {
+	if slices.Contains(storedOnlyPriorities, p) {
+		return nil
+	}
+	return p.Validate()
 }
 
 func (p *Priority) UnmarshalJSON(data []byte) error {
@@ -31,7 +49,7 @@ func (p *Priority) UnmarshalJSON(data []byte) error {
 		return invalidArguments("priority must be a string")
 	}
 	priority := Priority(*value)
-	if err := priority.Validate(); err != nil {
+	if err := priority.ValidateStored(); err != nil {
 		return err
 	}
 	*p = priority

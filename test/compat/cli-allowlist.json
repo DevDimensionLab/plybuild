@@ -14547,7 +14547,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "only items with this exact priority (p1, p2 or p3)"
+            "usage": "only items with this exact priority (1 to 10)"
           },
           {
             "annotations": {},
@@ -14856,7 +14856,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "item priority (p1, p2 or p3)"
+            "usage": "item priority (1 to 10, 10 the most important)"
           },
           {
             "annotations": {},
@@ -16926,10 +16926,10 @@
         "long": "",
         "path": "ply backlog priority",
         "runnable": true,
-        "short": "Set or clear the priority of a backlog item",
+        "short": "Set or clear the priority of a backlog item, 1 to 10 with 10 the most important",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "priority <item-id> <p1|p2|p3|--clear>"
+        "use": "priority <item-id> <1-10|--clear>"
       },
       "kind": "command_added",
       "path": "ply backlog priority"

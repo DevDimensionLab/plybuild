@@ -105,10 +105,20 @@ func TestBacklogArchiveGroupsAndGroupCommands(t *testing.T) {
 				t.Fatalf("show text = %q\nwant        %q", out, wantText)
 			}
 			got := f.success(t, "", "show", "--project", "ply", item.ID, "--format", "json")
+			type file struct {
+				backlog.ArchivedFile
+				Path  string `json:"path"`
+				State string `json:"state"`
+			}
+			var wantFile *file
+			if item.File != nil {
+				wantFile = &file{*item.File, copyPath, string(backlog.FilePresent)}
+			}
 			wantJSON, err := json.MarshalIndent(struct {
 				backlog.ArchivedItem
+				File  *file  `json:"file,omitempty"`
 				Group string `json:"group"`
-			}{item, "g"}, "", "  ")
+			}{item, wantFile, "g"}, "", "  ")
 			if err != nil || got != string(wantJSON)+"\n" {
 				t.Fatalf("show json = %s\nwant %s\nerror: %v", got, wantJSON, err)
 			}

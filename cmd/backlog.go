@@ -132,10 +132,19 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 		if err != nil {
 			return err
 		}
+		var file *backlogFileView
+		if item.File != nil {
+			path, state, err := store.FileState(item)
+			if err != nil {
+				return err
+			}
+			file = &backlogFileView{item.File.Name, item.File.Size, path, state}
+		}
 		return writeBacklogJSON(cmd.OutOrStdout(), struct {
 			backlog.Item
+			File        *backlogFileView        `json:"file,omitempty"`
 			Attachments []backlogAttachmentView `json:"attachments,omitempty"`
-		}{item, views})
+		}{item, file, views})
 	}
 
 	listCommand := addFlags(&cobra.Command{
@@ -151,7 +160,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err := backlog.ValidateAgent(agentFilter); err != nil {
 				return err
 			}
-			return backlog.Priority(priorityFilter).Validate()
+			return backlog.Priority(priorityFilter).ValidateStored()
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := open()
@@ -185,7 +194,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	listCommand.Flags().StringVar(&repoFilter, "repo", "", "only items tagged with this repo ID")
 	listCommand.Flags().StringVar(&topicFilter, "topic", "", "only items tagged with this topic, ignoring case")
 	listCommand.Flags().StringVar(&agentFilter, "agent", "", "only items with this exact agent name")
-	listCommand.Flags().StringVar(&priorityFilter, "priority", "", "only items with this exact priority (p1, p2 or p3)")
+	listCommand.Flags().StringVar(&priorityFilter, "priority", "", "only items with this exact priority (1 to 10)")
 	showCommand := addFlags(&cobra.Command{
 		Use:   "show <item-id>",
 		Short: "Show one active or archived backlog item",
@@ -206,7 +215,19 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 					return err
 				}
 				if format == "json" {
-					return writeBacklogJSON(cmd.OutOrStdout(), backlogArchivedItemView{archived, group})
+					var file *backlogFileView
+					if archived.File != nil {
+						path, state, err := archive.FileState(archived)
+						if err != nil {
+							return err
+						}
+						file = &backlogFileView{archived.File.Name, archived.File.Size, path, state}
+					}
+					return writeBacklogJSON(cmd.OutOrStdout(), struct {
+						backlog.ArchivedItem
+						File  *backlogFileView `json:"file,omitempty"`
+						Group string           `json:"group"`
+					}{archived, file, group})
 				}
 				return writeBacklogArchivedItemsText(cmd.OutOrStdout(), archive, []backlog.ArchivedItem{archived}, group)
 			}
@@ -320,7 +341,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	addCommand.Flags().StringVar(&title, "title", "", "one-line item title")
 	addCommand.Flags().StringVar(&file, "file", "", "store a copy of this file instead of reading stdin")
 	addCommand.Flags().StringVar(&agent, "agent", "", "responsible agent name")
-	addCommand.Flags().StringVar(&priority, "priority", "", "item priority (p1, p2 or p3)")
+	addCommand.Flags().StringVar(&priority, "priority", "", "item priority (1 to 10, 10 the most important)")
 	noteCommand := addFlags(&cobra.Command{
 		Use:   "note <item-id>",
 		Short: "Append a note from stdin to a backlog item",
@@ -419,8 +440,8 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	})
 	agentCommand.Flags().BoolVar(&clearAgent, "clear", false, "remove the responsible agent")
 	priorityCommand := addFlags(&cobra.Command{
-		Use:   "priority <item-id> <p1|p2|p3|--clear>",
-		Short: "Set or clear the priority of a backlog item",
+		Use:   "priority <item-id> <1-10|--clear>",
+		Short: "Set or clear the priority of a backlog item, 1 to 10 with 10 the most important",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if clearPriority {
 				return validate(1)(cmd, args)
@@ -429,7 +450,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 				return err
 			}
 			if args[1] == "" {
-				return backlogInvalidArguments("priority must be p1, p2 or p3")
+				return backlogInvalidArguments("priority must be 1 to 10")
 			}
 			return backlog.Priority(args[1]).Validate()
 		},
@@ -661,6 +682,15 @@ type backlogAttachments struct {
 type backlogAttachmentView struct {
 	backlog.Attachment
 	Path string `json:"path"`
+}
+
+// backlogFileView is the file of an item added with --file, with the absolute
+// path of Ply's copy and what is there, as show prints in text.
+type backlogFileView struct {
+	Name  string            `json:"name"`
+	Size  int64             `json:"size"`
+	Path  string            `json:"path"`
+	State backlog.FileState `json:"state"`
 }
 
 func backlogAttachmentViews(store backlog.Store, id string, attachments []backlog.Attachment) ([]backlogAttachmentView, error) {

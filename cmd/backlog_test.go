@@ -747,8 +747,13 @@ func TestBacklogPrioritySetClearAndValidation(t *testing.T) {
 		t.Fatalf("new item without priority = %s", added)
 	}
 
-	set := f.success(t, "", append([]string{"priority", id, "p1"}, flags...)...)
-	if !strings.Contains(set, `"priority": "p1"`) {
+	for _, edge := range []string{"1", "10"} {
+		if out := f.success(t, "", append([]string{"priority", id, edge}, flags...)...); !strings.Contains(out, `"priority": "`+edge+`"`) {
+			t.Fatalf("priority %s = %s", edge, out)
+		}
+	}
+	set := f.success(t, "", append([]string{"priority", id, "7"}, flags...)...)
+	if !strings.Contains(set, `"priority": "7"`) {
 		t.Fatalf("priority set = %s", set)
 	}
 	path := filepath.Join(f.roots["ply"], "data", "backlog", id+".json")
@@ -756,15 +761,17 @@ func TestBacklogPrioritySetClearAndValidation(t *testing.T) {
 	if err := os.Chtimes(path, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
-	f.success(t, "", append([]string{"priority", id, "p1"}, flags...)...)
+	f.success(t, "", append([]string{"priority", id, "7"}, flags...)...)
 	info, err := os.Stat(path)
 	if err != nil || !info.ModTime().Equal(oldTime) {
 		t.Fatalf("setting the same priority rewrote the item: %v, %v", info, err)
 	}
 	for _, args := range [][]string{
-		{"priority", id}, {"priority", id, "p1", "--clear"}, {"priority", id, ""},
-		{"priority", id, "P1"}, {"priority", id, "p4"},
-		{"add", "--title", "Invalid", "--priority", "p4"}, {"list", "--priority", "p4"},
+		{"priority", id}, {"priority", id, "7", "--clear"}, {"priority", id, ""},
+		{"priority", id, "0"}, {"priority", id, "11"}, {"priority", id, "07"}, {"priority", id, " 7"},
+		{"priority", id, "7.0"}, {"priority", id, "+7"}, {"priority", id, "p1"}, {"priority", id, "P1"},
+		{"add", "--title", "Invalid", "--priority", "p1"}, {"add", "--title", "Invalid", "--priority", "11"},
+		{"list", "--priority", "0"}, {"list", "--priority", "07"}, {"list", "--priority", "p4"},
 	} {
 		_, err := f.run("details", append(args, flags...)...)
 		var failure *backlog.Error
@@ -783,7 +790,7 @@ func TestBacklogPrioritySetClearAndValidation(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"show", id}, {"list"}} {
-		if out := f.success(t, "", append(args, "--project", "ply")...); !strings.Contains(out, "priority: p1") {
+		if out := f.success(t, "", append(args, "--project", "ply")...); !strings.Contains(out, "priority: 7\n") {
 			t.Errorf("%v = %s", args, out)
 		}
 	}
@@ -813,13 +820,85 @@ func TestBacklogAddPriorityAndListWithAgentFilter(t *testing.T) {
 		}
 		return id
 	}
-	first := add("ply-planner", "p2")
-	add("ply-planner", "p3", "--file", source)
-	add("other", "p2")
+	first := add("ply-planner", "7")
+	add("ply-planner", "3", "--file", source)
+	add("other", "7")
 
-	out := f.success(t, "", "list", "--project", "ply", "--format", "json", "--agent", "ply-planner", "--priority", "p2")
+	out := f.success(t, "", "list", "--project", "ply", "--format", "json", "--agent", "ply-planner", "--priority", "7")
 	items := decodeBacklogList(t, out).Items
-	if len(items) != 1 || items[0].ID != first || !strings.Contains(out, `"priority": "p2"`) {
+	if len(items) != 1 || items[0].ID != first || !strings.Contains(out, `"priority": "7"`) {
 		t.Fatalf("filtered list = %s", out)
 	}
+}
+
+// Items stored with p1, p2 or p3 before the 1 to 10 scale are read, shown and
+// found unchanged; Ply never rewrites them to the new scale.
+func TestBacklogStoredLegacyPriorityIsShownUnchanged(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	const id = "20261101-0000000b"
+	stored := "{\n  \"id\": \"" + id + "\",\n  \"title\": \"Old\",\n  \"text\": \"Old text\\n\",\n  \"created_at\": \"2026-11-01T10:00:00Z\",\n  \"status\": \"open\",\n  \"notes\": [],\n  \"priority\": \"p1\"\n}\n"
+	path := writeBacklogItem(t, filepath.Join(f.roots["ply"], "data", "backlog"), id, stored)
+	flags := []string{"--project", "ply"}
+	if out := f.success(t, "", append([]string{"show", id, "--format", "json"}, flags...)...); out != stored {
+		t.Fatalf("show json = %s, want %s", out, stored)
+	}
+	for _, args := range [][]string{{"show", id}, {"list"}, {"list", "--priority", "p1"}} {
+		if out := f.success(t, "", append(args, flags...)...); !strings.Contains(out, "priority: p1") {
+			t.Errorf("%v = %s", args, out)
+		}
+	}
+	list := f.success(t, "", append([]string{"list", "--format", "json"}, flags...)...)
+	if items := decodeBacklogList(t, list).Items; len(items) != 1 || items[0].Priority != "p1" || !strings.Contains(list, `"priority": "p1"`) {
+		t.Fatalf("list json = %s", list)
+	}
+	if out := f.success(t, "", append([]string{"list", "--priority", "1"}, flags...)...); strings.Contains(out, id) {
+		t.Fatalf("list --priority 1 = %s", out)
+	}
+	if _, err := f.run("", append([]string{"priority", id, "p2"}, flags...)...); err == nil || err.Error() != backlog.ClassInvalidArguments+": priority must be 1 to 10" {
+		t.Fatalf("priority p2 error = %v", err)
+	}
+	if written, _ := os.ReadFile(path); string(written) != stored {
+		t.Fatalf("item file = %s", written)
+	}
+}
+
+// show --format json gives the path and state of the copy of an item added with
+// --file, as the text form does; add keeps the stored item as its answer.
+func TestBacklogShowJSONGivesFilePathAndState(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	source := filepath.Join(t.TempDir(), "spec.md")
+	if err := os.WriteFile(source, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(f.roots["ply"], "data", "backlog")
+	added := f.success(t, "", "add", "--project", "ply", "--title", "Spec", "--file", source, "--format", "json")
+	item := decodeBacklogItem(t, added)
+	if stored, err := os.ReadFile(filepath.Join(directory, item.ID+".json")); err != nil || string(stored) != added {
+		t.Fatalf("add json = %s, stored %s: %v", added, stored, err)
+	}
+	copied := filepath.Join(directory, "files", item.ID, "spec.md")
+	var shown struct {
+		backlog.Item
+		File struct {
+			Name  string `json:"name"`
+			Size  int64  `json:"size"`
+			Path  string `json:"path"`
+			State string `json:"state"`
+		} `json:"file"`
+	}
+	show := func(want string) {
+		t.Helper()
+		out := f.success(t, "", "show", item.ID, "--project", "ply", "--format", "json")
+		if err := json.Unmarshal([]byte(out), &shown); err != nil {
+			t.Fatal(err)
+		}
+		if shown.ID != item.ID || shown.File.Name != "spec.md" || shown.File.Size != 4 || shown.File.Path != copied || shown.File.State != want || strings.Contains(out, `"spec"`) {
+			t.Fatalf("show json = %s", out)
+		}
+	}
+	show(string(backlog.FilePresent))
+	if err := os.Remove(copied); err != nil {
+		t.Fatal(err)
+	}
+	show(string(backlog.FileMissing))
 }
