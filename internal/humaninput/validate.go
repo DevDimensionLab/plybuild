@@ -229,7 +229,7 @@ func ReadDraft(path string) (QuestionDraft, error) {
 	return q, nil
 }
 
-// ReadTextFile reads an exact text answer; bytes are never trimmed or normalized.
+// ReadTextFile reads the exact bytes of a text answer or choice comment.
 func ReadTextFile(path string) (string, error) {
 	raw, e := readInput(path, 16000)
 	if e != nil {

@@ -388,6 +388,8 @@ func TestHI03InvalidAnswersAreRejectedBeforeChange(t *testing.T) {
 	}{
 		{"unknown option", c.QuestionID, AnswerValue{AnswerKind: AnswerChoice, OptionID: ptr("medium")}},
 		{"text for choice", c.QuestionID, AnswerValue{AnswerKind: AnswerText, Text: ptr("x")}},
+		{"blank choice comment", c.QuestionID, AnswerValue{AnswerKind: AnswerChoice, OptionID: ptr("short"), Text: ptr(" \r\n\t　")}},
+		{"oversize choice comment", c.QuestionID, AnswerValue{AnswerKind: AnswerChoice, OptionID: ptr("short"), Text: ptr(strings.Repeat("a", 4001))}},
 		{"option for text", tq.QuestionID, AnswerValue{AnswerKind: AnswerChoice, OptionID: ptr("short")}},
 		{"blank", tq.QuestionID, AnswerValue{AnswerKind: AnswerText, Text: ptr("")}},
 		{"whitespace", tq.QuestionID, AnswerValue{AnswerKind: AnswerText, Text: ptr(" \r\n\t　")}},
@@ -409,6 +411,7 @@ func TestHI03InvalidAnswersAreRejectedBeforeChange(t *testing.T) {
 	good := f.preview(c.QuestionID, "request-tamper-1", AnswerValue{AnswerKind: AnswerChoice, OptionID: ptr("short")})
 	tamper := map[string]func(*AnswerRequest){
 		"changed option keeps binding": func(r *AnswerRequest) { r.Answer.OptionID = ptr("full") },
+		"added comment keeps binding":  func(r *AnswerRequest) { r.Answer.Text = ptr("Use brighter colors.") },
 		"changed question digest": func(r *AnswerRequest) {
 			r.QuestionSHA256 = "sha256:" + strings.Repeat("0", 64)
 			r.BindingSHA256 = bindingOf(*r)
@@ -433,6 +436,47 @@ func TestHI03InvalidAnswersAreRejectedBeforeChange(t *testing.T) {
 	if q, _ := Show(f.d, f.root, c.QuestionID); q.State != StateWaiting {
 		t.Fatal("a rejected request changed the question")
 	}
+}
+
+func TestChoiceCommentUsesTextAnswerLimits(t *testing.T) {
+	f := newFixture(t)
+	q := f.ask(f.choice("answer/choice-comment"))
+	text := strings.Repeat("😀", 4000)
+	p := f.preview(q.QuestionID, "request-choice-comment", AnswerValue{AnswerKind: AnswerChoice, OptionID: ptr("full"), Text: &text})
+	if _, err := Apply(f.d, f.root, p.Request); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStoredChoiceWithNullTextStillReads(t *testing.T) {
+	f := newFixture(t)
+	q := f.ask(f.choice("answer/stored-choice"))
+	request := f.preview(q.QuestionID, "request-stored-choice", AnswerValue{AnswerKind: AnswerChoice, OptionID: ptr("full")})
+	raw := canonical(request.Request)
+	if !bytes.Contains(raw, []byte(`"answer":{"answer_kind":"choice","option_id":"full","text":null}`)) {
+		t.Fatalf("choice without a comment changed its request format: %s", raw)
+	}
+	s, err := locate(f.root, q.QuestionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := answerPath(s, q.QuestionID)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Write the original stored answer format without using the current apply path.
+	record := fmt.Sprintf(`{"request":%s,"request_sha256":%q,"recorded_at_utc":%q}`, raw, request.RequestSHA256, q.CreatedAtUTC)
+	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, f.root)
+	shown, err := Show(f.d, f.root, q.QuestionID)
+	a := shown.Answer
+	if err != nil || a == nil || a.AnswerKind != AnswerChoice || a.OptionID == nil || *a.OptionID != "full" ||
+		a.Text != nil || a.RequestSHA256 != request.RequestSHA256 {
+		t.Fatalf("stored choice did not round-trip: %+v %v", a, err)
+	}
+	sameSnapshot(t, before, snapshot(t, f.root))
 }
 
 // Questions live in their Project's work, so removing the Project from the

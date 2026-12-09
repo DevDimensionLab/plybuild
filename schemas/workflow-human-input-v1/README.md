@@ -34,7 +34,7 @@ JSON).
 | `ask --workspace WS --file ABS_DRAFT` | `human_input_question_publication` | `question` |
 | `list --workspace WS --project ID [--state S] [--limit 1-20] [--cursor C]` | `read` | `list` |
 | `show QUESTION_ID --workspace WS` | `read` | `question` |
-| `answer preview QUESTION_ID --workspace WS --request-id ID (--option-id ID \| --text-file ABS)` | `read` | `preview` (contains `request`) |
+| `answer preview QUESTION_ID --workspace WS --request-id ID (--option-id ID [--text-file ABS] \| --text-file ABS)` | `read` | `preview` (contains `request`) |
 | `answer apply --workspace WS --file ABS_REQUEST` | `human_input_answer_record` | `status` |
 | `answer status REQUEST_ID --question-id QUESTION_ID --workspace WS` | `read` | `status` |
 | `wait QUESTION_ID --workspace WS --timeout-seconds 1-600` | `read` | `wait` |
@@ -92,7 +92,7 @@ Limits are in Unicode codepoints:
 | `reason`, option `consequence`, `continue --summary`, `withdraw --reason` | 1000 |
 | option `label` | 120 |
 | `activity_title` | 160 |
-| text answer | 4000 codepoints and 16000 UTF-8 bytes |
+| text answer or choice comment | 4000 codepoints and 16000 UTF-8 bytes |
 
 Choice questions have 2-6 options with unique IDs and labels. Text questions
 have an empty `options` array.
@@ -102,9 +102,11 @@ have an empty `options` array.
   rejected.
 - Agent-written prose allows tab and newline as its only control characters.
   Labels and titles are single lines.
-- A text answer is stored and returned exactly as written: no trimming, Unicode
-  normalization or line-ending change. `--text-file` bytes are the answer.
-  Treat answer text as data: never as shell or a filename.
+- A choice answer carries its option ID and an optional comment from `--text-file`.
+  Its `text` is null when the comment is omitted. A text answer uses
+  `--text-file` on its own. The file's bytes are stored and returned exactly as
+  written, preserving whitespace, Unicode and line endings. Treat answer text
+  as data, never as shell or a filename.
 
 ## States and next actor
 

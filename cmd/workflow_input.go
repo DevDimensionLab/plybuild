@@ -191,26 +191,30 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 	preview := &cobra.Command{
 		Use:     "preview QUESTION_ID",
 		Short:   "Prepare the exact immutable answer request without effects",
-		Long:    "Read-only. Give your stable --request-id and exactly one of --option-id (choice) or --text-file (text: an absolute physical file whose exact UTF-8 bytes are the answer, at most 4000 codepoints and 16000 bytes, never trimmed or normalized). The result carries the complete request and request_sha256 (RFC8785). Keep those exact bytes and apply them unchanged. The request has no expiry; after an authoritative not_recorded status the same request may be applied again.",
-		Example: "  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0001 --option-id full --format json\n  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0002 --text-file /absolute/answer.txt",
+		Long:    "Read-only. Give your stable --request-id. For a choice question, give --option-id and optionally --text-file with a comment. For a text question, give only --text-file. The file must be an absolute physical file with non-blank UTF-8 of at most 4000 codepoints and 16000 bytes. Its contents are preserved exactly. The result carries the complete request and request_sha256 (RFC8785). Keep those exact bytes and apply them unchanged. The request has no expiry. After an authoritative not_recorded status the same request may be applied again.",
+		Example: "  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0001 --option-id full --text-file /absolute/comment.txt --format json\n  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0002 --text-file /absolute/answer.txt",
 		Args:    exactArgs(1, "preview requires one question ID"),
 		RunE: func(c *cobra.Command, args []string) error {
 			if e := previewFlags.check(true); e != nil {
 				return e
 			}
-			if (optionID == "") == (textFile == "") {
-				return inputInvalid("give exactly one of --option-id or --text-file")
+			if optionID == "" && textFile == "" {
+				return inputInvalid("give --option-id for a choice or --text-file for a text answer")
 			}
 			if requestID == "" {
 				return inputInvalid("--request-id is required")
 			}
-			v := humaninput.AnswerValue{AnswerKind: humaninput.AnswerChoice, OptionID: &optionID}
-			if textFile != "" {
+			v := humaninput.AnswerValue{AnswerKind: humaninput.AnswerText}
+			if optionID != "" {
+				v.AnswerKind = humaninput.AnswerChoice
+				v.OptionID = &optionID
+			}
+			if c.Flags().Changed("text-file") {
 				text, e := humaninput.ReadTextFile(textFile)
 				if e != nil {
 					return writeInput(c, previewFlags.workspace, nil, e)
 				}
-				v = humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: &text}
+				v.Text = &text
 			}
 			p, e := humaninput.PreviewAnswer(d, previewFlags.workspace, args[0], requestID, v)
 			return writeInputOrArgs(c, previewFlags.workspace, p, e)
@@ -218,8 +222,8 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 	}
 	configureInput(preview, &previewFlags, true)
 	preview.Flags().StringVar(&requestID, "request-id", "", "stable consumer request ID: 8-128 ASCII letters, digits, dots, underscores or hyphens")
-	preview.Flags().StringVar(&optionID, "option-id", "", "one option ID of a choice question")
-	preview.Flags().StringVar(&textFile, "text-file", "", "absolute physical file with the exact text answer")
+	preview.Flags().StringVar(&optionID, "option-id", "", "one option ID of a choice question, optionally with --text-file")
+	preview.Flags().StringVar(&textFile, "text-file", "", "absolute physical file with the exact text answer or optional choice comment")
 	answer.AddCommand(preview)
 
 	var applyFlags inputFlags

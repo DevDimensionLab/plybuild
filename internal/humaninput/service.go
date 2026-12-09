@@ -307,9 +307,15 @@ func validateAnswer(q Question, v AnswerValue) error {
 	if v.AnswerKind != q.AnswerKind {
 		return bad("this question takes a " + q.AnswerKind + " answer")
 	}
+	if q.AnswerKind == AnswerText && (v.Text == nil || v.OptionID != nil) {
+		return bad("a text answer has text and null option_id")
+	}
+	if v.Text != nil && !ValidAnswerText(*v.Text) {
+		return bad("text must be non-blank UTF-8 without NUL, at most 4000 codepoints and 16000 bytes")
+	}
 	if q.AnswerKind == AnswerChoice {
-		if v.OptionID == nil || v.Text != nil {
-			return bad("a choice answer has option_id and null text")
+		if v.OptionID == nil {
+			return bad("a choice answer requires option_id")
 		}
 		for _, o := range q.Options {
 			if o.ID == *v.OptionID {
@@ -317,12 +323,6 @@ func validateAnswer(q Question, v AnswerValue) error {
 			}
 		}
 		return bad("option " + *v.OptionID + " is not one of this question's options")
-	}
-	if v.Text == nil || v.OptionID != nil {
-		return bad("a text answer has text and null option_id")
-	}
-	if !ValidAnswerText(*v.Text) {
-		return bad("text must be non-blank UTF-8 without NUL, at most 4000 codepoints and 16000 bytes")
 	}
 	return nil
 }

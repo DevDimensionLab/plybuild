@@ -207,6 +207,11 @@
       },
       "additionalProperties": false
     },
+    "answer_text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
     "answer_value": {
       "oneOf": [
         {
@@ -224,7 +229,14 @@
               "$ref": "#/$defs/option_id"
             },
             "text": {
-              "type": "null"
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/answer_text"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -244,9 +256,7 @@
               "type": "null"
             },
             "text": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
+              "$ref": "#/$defs/answer_text"
             }
           },
           "additionalProperties": false
@@ -289,9 +299,7 @@
               "type": "null"
             },
             {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
+              "$ref": "#/$defs/answer_text"
             }
           ]
         },

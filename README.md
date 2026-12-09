@@ -1318,8 +1318,10 @@ question (2-6 fixed choices or one exact short text) for a named activity, with 
 optional existing Task, and read back one immutable answer. A configured app
 discovers questions with `list`/`show` and records the answer with
 `answer preview`/`apply`/`status`; the agent waits, acknowledges and reports its
-use. Nothing starts or wakes an agent, and no Task is created. The versioned
-contract is [schemas/workflow-human-input-v1](schemas/workflow-human-input-v1/README.md);
+use. With `answer preview`, a choice uses `--option-id` and can include an optional
+comment from `--text-file`. Nothing starts or wakes an agent, and no Task is
+created. The versioned contract is
+[schemas/workflow-human-input-v1](schemas/workflow-human-input-v1/README.md);
 the agent procedure is the ply-human-input skill, maintained outside this repository in
 `~/.agents/skills/ply-human-input`.
 

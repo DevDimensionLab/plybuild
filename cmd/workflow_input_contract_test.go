@@ -376,8 +376,8 @@ print(len(items),'checked')
 // of the same definitions.
 func TestHI07ContractBundleIsLockedAndMatchesActualOutput(t *testing.T) {
 	locked := map[string]string{
-		"README.md":                           "ae7255418a6aed91073da125e9eab273c415a50dd9fafd324e543dc58fa296c9",
-		"workflow-human-input-v1.schema.json": "202fddcbee1af761b890d1a99a6ad8ea1343be826ea11f71a67836a8a2fbb46e",
+		"README.md":                           "ae59d25852523872341f8fe413d7bef0428748b83a9a9c84e18a58b675189143",
+		"workflow-human-input-v1.schema.json": "8ad910ce50b253f201751b90dc8cf09fdb025a0bd07a19c7febee0d08294b5cf",
 		"examples.json":                       "8f21910ae0d5ff7f8311f0e0f79f8f2c53cec55759e90ddb3a8c88835f6944cd",
 	}
 	for name, want := range locked {
@@ -563,7 +563,6 @@ func TestHI07ArgumentErrorsPrintNoResult(t *testing.T) {
 		{"wait", id, "--workspace", root, "--timeout-seconds", "601"},
 		{"wait", id, "--workspace", root},
 		{"answer", "preview", id, "--workspace", root, "--request-id", "app-0000001"},
-		{"answer", "preview", id, "--workspace", root, "--request-id", "app-0000001", "--option-id", "a", "--text-file", "/x"},
 		{"answer", "status", "app-0000001", "--workspace", root},
 		{"continue", id, "--workspace", root, "--request-id", "app-0000001", "--request-sha256", "sha256:" + strings.Repeat("a", 64)},
 		{"ask", "--workspace", root},
@@ -580,5 +579,116 @@ func TestHI07ArgumentErrorsPrintNoResult(t *testing.T) {
 		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("argument errors created human-input state")
 		}
+	}
+}
+
+func TestWorkflowInputChoiceCommentRoundTrip(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, repo := hiWorkspace(t, root)
+	run := func(args ...string) (json.RawMessage, error) {
+		t.Helper()
+		return hiRun(t, d, append(args, "--workspace", root)...)
+	}
+	read := func(dst any, args ...string) json.RawMessage {
+		t.Helper()
+		raw, err := run(args...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if err := json.Unmarshal(raw, dst); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	file := func(name string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	draft := humaninput.QuestionDraft{
+		Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion,
+		ProjectID: "ply", ActivityID: "review/colors", ActivityTitle: "Review colors",
+		OriginCWD: repo, Provider: "codex", Reason: "The review needs a decision.",
+		PublicationKey: "review/choice", Text: "Use these colors?", AnswerKind: humaninput.AnswerChoice,
+		Options: []humaninput.Option{
+			{ID: "accept", Label: "Accept", Consequence: "Use these colors."},
+			{ID: "revise", Label: "Revise", Consequence: "Change the colors."},
+		},
+	}
+	var choice, question humaninput.Question
+	read(&choice, "ask", "--file", file("choice.json", mustRaw(t, draft)))
+	draft.PublicationKey, draft.AnswerKind, draft.Options = "review/text", humaninput.AnswerText, []humaninput.Option{}
+	read(&question, "ask", "--file", file("text.json", mustRaw(t, draft)))
+	const requestID = "app-comment-0001"
+	option := []string{"answer", "preview", choice.QuestionID, "--request-id", requestID, "--option-id", "accept"}
+	var without, with humaninput.Preview
+	read(&without, option...)
+	if without.Request.Answer.Text != nil {
+		t.Fatalf("choice without a comment has text: %+v", without.Request.Answer)
+	}
+	exact := "  Lys blå\r\n  og grønn 💬\n"
+	commentFile := file("comment.txt", []byte(exact))
+	raw := read(&with, append(option, "--text-file", commentFile)...)
+	value := with.Request.Answer
+	if value.AnswerKind != humaninput.AnswerChoice || value.OptionID == nil || *value.OptionID != "accept" || value.Text == nil || *value.Text != exact {
+		t.Fatalf("preview lost the choice or comment: %s", raw)
+	}
+	if with.RequestSHA256 == without.RequestSHA256 || with.RequestSHA256 != humaninput.RequestSHA256(with.Request) {
+		t.Fatalf("preview digest does not cover the comment: %s", raw)
+	}
+	for _, tc := range []struct{ name, text string }{
+		{"blank", " \n\t　"},
+		{"too-many-codepoints", strings.Repeat("a", 4001)},
+		{"too-many-bytes", strings.Repeat("😀", 4000) + "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := run(append(option, "--text-file", file(tc.name+".txt", []byte(tc.text)))...)
+			if err == nil || hiField(t, raw, "code") != humaninput.CodeInvalidAnswer {
+				t.Fatalf("invalid comment: out=%s err=%v", raw, err)
+			}
+		})
+	}
+	raw, err = run("answer", "preview", question.QuestionID, "--request-id", requestID, "--option-id", "accept", "--text-file", commentFile)
+	if err == nil || hiField(t, raw, "code") != humaninput.CodeInvalidAnswer {
+		t.Fatalf("option on a text question: out=%s err=%v", raw, err)
+	}
+	check := func(a *humaninput.Answer) {
+		t.Helper()
+		if a == nil || a.RequestSHA256 != with.RequestSHA256 || a.AnswerKind != value.AnswerKind ||
+			a.OptionID == nil || *a.OptionID != *value.OptionID || a.Text == nil || *a.Text != exact {
+			t.Fatalf("recorded answer lost the comment or its binding: %+v", a)
+		}
+	}
+	var applied, status humaninput.AnswerStatus
+	read(&applied, "answer", "apply", "--file", file("request.json", mustRaw(t, with.Request)))
+	read(&status, "answer", "status", requestID, "--question-id", choice.QuestionID)
+	for _, result := range []humaninput.AnswerStatus{applied, status} {
+		if result.State != humaninput.StatusRecorded || result.Question == nil {
+			t.Fatalf("expected recorded status: %+v", result)
+		}
+		check(result.Question.Answer)
+	}
+	var shown humaninput.Question
+	read(&shown, "show", choice.QuestionID)
+	check(shown.Answer)
+	var waited humaninput.WaitResult
+	read(&waited, "wait", choice.QuestionID, "--timeout-seconds", "1")
+	check(waited.Question.Answer)
+
+	if os.Getenv("PLY_SL01_SCHEMA_PYTHON") != "" || os.Getenv("PLY_MR05_SCHEMA_PYTHON") != "" {
+		hiValidate(t, []hiExample{
+			{Name: "choice without comment", Definition: "request", Value: mustRaw(t, without.Request)},
+			{Name: "choice with comment", Definition: "request", Value: mustRaw(t, with.Request)},
+		}, true)
+		with.Request.Answer.Text = ptrTo(strings.Repeat("a", 4001))
+		hiValidate(t, []hiExample{
+			{Name: "choice comment over limit", Definition: "request", Value: mustRaw(t, with.Request)},
+		}, false)
 	}
 }

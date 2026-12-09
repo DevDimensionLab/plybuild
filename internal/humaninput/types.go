@@ -180,7 +180,7 @@ type ListQuery struct {
 	Cursor    *string
 }
 
-// AnswerValue carries exactly one of option_id (choice) or text (text).
+// AnswerValue carries an option ID with optional text for a choice, or text alone.
 type AnswerValue struct {
 	AnswerKind string  `json:"answer_kind"`
 	OptionID   *string `json:"option_id"`

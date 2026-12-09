@@ -2722,7 +2722,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0001 --option-id full --format json\n  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0002 --text-file /absolute/answer.txt",
+        "example": "  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0001 --option-id full --text-file /absolute/comment.txt --format json\n  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0002 --text-file /absolute/answer.txt",
         "flags": [
           {
             "annotations": {},
@@ -2765,7 +2765,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "one option ID of a choice question"
+            "usage": "one option ID of a choice question, optionally with --text-file"
           },
           {
             "annotations": {},
@@ -2791,7 +2791,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "absolute physical file with the exact text answer"
+            "usage": "absolute physical file with the exact text answer or optional choice comment"
           },
           {
             "annotations": {},
@@ -2813,7 +2813,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read-only. Give your stable --request-id and exactly one of --option-id (choice) or --text-file (text: an absolute physical file whose exact UTF-8 bytes are the answer, at most 4000 codepoints and 16000 bytes, never trimmed or normalized). The result carries the complete request and request_sha256 (RFC8785). Keep those exact bytes and apply them unchanged. The request has no expiry; after an authoritative not_recorded status the same request may be applied again.",
+        "long": "Read-only. Give your stable --request-id. For a choice question, give --option-id and optionally --text-file with a comment. For a text question, give only --text-file. The file must be an absolute physical file with non-blank UTF-8 of at most 4000 codepoints and 16000 bytes. Its contents are preserved exactly. The result carries the complete request and request_sha256 (RFC8785). Keep those exact bytes and apply them unchanged. The request has no expiry. After an authoritative not_recorded status the same request may be applied again.",
         "path": "ply workflow input answer preview",
         "runnable": true,
         "short": "Prepare the exact immutable answer request without effects",
