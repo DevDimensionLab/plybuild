@@ -18,9 +18,11 @@ cp "$repo_root/Makefile" "$repo_root/go.mod" "$repo_root/.gitignore" "$repo_root
 cp "$repo_root/scripts/compat_root.sh" "$repo_root/scripts/with-go" \
 	"$repo_root/scripts/search-replace.sh" "$repo_root/scripts/test-search-replace.sh" "$fake_repo/scripts/"
 cp "$repo_root/test/fixtures/recording-go" "$fake_repo/test/fixtures/"
+cp "$repo_root/test/roundtrip_root.sh" "$repo_root/test/roundtrip_root_check.sh" "$fake_repo/test/"
 printf 'package fixture\n' >"$fake_repo/fixture.go"
+# A fixed bash path: the preflight test puts its fake bash first in PATH.
 cat >"$temp_root/make-bin/make" <<FAKE
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 printf '%s %s\n' "\$TMPDIR" "\$GOTMPDIR" >>"\$FAKE_LOG"
 if [[ "\${FAKE_MODE-}" == hang ]]; then printf 'hang %s\n' "\$\$" >>"\$FAKE_LOG"; exec sleep 60; fi

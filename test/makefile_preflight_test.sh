@@ -63,7 +63,16 @@ set -euo pipefail
 printf 'bash <%s>\n' "$1" >>"$FAKE_PREFLIGHT_CALLS"
 EOF
 
-chmod +x "$fake_bin/go" "$fake_bin/golangci-lint" "$fake_bin/bash"
+# Records like bash, but runs the PLY_ROUNDTRIP_ROOT check for real.
+cat >"$fake_bin/checking-bash" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+[[ $# -eq 1 ]] || exit 93
+printf 'bash <%s>\n' "$1" >>"$FAKE_PREFLIGHT_CALLS"
+[[ $1 != */test/roundtrip_root_check.sh ]] || exec /bin/bash "$1"
+EOF
+
+chmod +x "$fake_bin/go" "$fake_bin/golangci-lint" "$fake_bin/bash" "$fake_bin/checking-bash"
 
 for script in alpha beta test-alpha test-beta compat_root.sh compat_root_test.sh; do
 	touch "$complete_scripts/$script"
@@ -157,9 +166,29 @@ grep -F 'preflight: meta-test has no production script: test-orphan' "$tmp_dir/o
 	sed -n '1,200p' "$tmp_dir/test-output" >&2
 	fail 'test target did not pass'
 }
+[[ $(head -n 1 "$calls_file") == "bash <$repo_root/test/roundtrip_root_check.sh>" ]] ||
+	fail 'test target did not check PLY_ROUNDTRIP_ROOT first'
 assert_once "bash <$repo_root/scripts/check-cli-compat.sh>"
-if grep -E 'check-api-compat|cli_surface_contract|roundtrip' "$calls_file" >/dev/null; then
+if grep -E 'check-api-compat|cli_surface_contract|_roundtrip' "$calls_file" >/dev/null; then
 	fail 'test target invoked the full compatibility suite'
 fi
 
-printf 'make preflight contract: PASS (complete, empty, omitted, incomplete, orphan, and non-publishing populations checked)\n'
+: >"$calls_file"
+if (
+	cd "$make_workspace"
+	env -u PLY_ROUNDTRIP_ROOT FAKE_PREFLIGHT_CALLS="$calls_file" PATH="$fake_bin:$PATH" \
+		make --no-print-directory -f "$makefile_under_test" GO="$fake_bin/go" \
+		BASH="$fake_bin/checking-bash" test
+) >"$tmp_dir/test-no-root-output" 2>&1; then
+	fail 'test target accepted a missing PLY_ROUNDTRIP_ROOT'
+fi
+grep -F "make test: unsuitable PLY_ROUNDTRIP_ROOT ''" "$tmp_dir/test-no-root-output" >/dev/null || {
+	sed -n '1,200p' "$tmp_dir/test-no-root-output" >&2
+	fail 'test target did not name the missing PLY_ROUNDTRIP_ROOT'
+}
+[[ $(cat "$calls_file") == "bash <$repo_root/test/roundtrip_root_check.sh>" ]] || {
+	sed -n '1,200p' "$calls_file" >&2
+	fail 'test target ran more than the PLY_ROUNDTRIP_ROOT check without a root'
+}
+
+printf 'make preflight contract: PASS (complete, empty, omitted, incomplete, orphan, and non-publishing populations checked; make test checks PLY_ROUNDTRIP_ROOT first)\n'

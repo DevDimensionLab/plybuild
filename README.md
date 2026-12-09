@@ -1238,6 +1238,8 @@ exits 129, 130 or 143. The run reports its result and any failing command
 output on stdout/stderr, and removes the directory on pass, failure or
 interrupt. Shared Go caches are kept, and nothing else in the root is touched.
 `test/workspace_task_roundtrip_root_test.sh` checks this with a fake toolchain.
+`make test` runs the same check first, through `test/roundtrip_root_check.sh`,
+so an unsuitable root stops it before any other target.
 
 `scripts/check-api-compat.sh`, `scripts/check-cli-compat.sh`, their
 meta-tests `scripts/test-check-api-compat.sh` and
