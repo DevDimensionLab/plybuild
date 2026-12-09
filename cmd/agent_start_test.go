@@ -514,6 +514,40 @@ func TestAgentCheckShowsPinnedChoiceEvenWhenGuardRefuses(t *testing.T) {
 	}
 }
 
+func TestAgentCheckRanksModelsOfPinnedProviderByCapacity(t *testing.T) {
+	root, d, _ := planAgentFixture(t)
+	_, err := workspacedef.Apply(root, func(f *workspacedef.Definitions) (bool, error) {
+		f.Projects[0].Agents[0].Provider = "claude"
+		return true, nil
+	}, func(workspacedef.Definitions) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.quota = goalQuota(90, 50).readers()
+	remaining := 10.0
+	if err := quota.WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: *agentAt(24 * time.Hour)}, agentNow); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runPlanAgent(t, d, "planner", "--project", "a", "--check")
+	var plan struct {
+		Choice quota.AgentChoice `json:"choice"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &plan) != nil {
+		t.Fatalf("check %s %v", out, err)
+	}
+	if c := plan.Choice; c.Provider != quota.SourceClaude || c.Model != "claude-opus-5-5" || c.Effort != "high" || c.Reason != "pinned provider; claude-fable-5-2 has less quota per day (10.0) than claude-opus-5-5 (50.0)" {
+		t.Fatalf("pinned choice %+v", c)
+	}
+	d.quota = goalQuotaUnknownFakes().readers()
+	out, err = runPlanAgent(t, d, "planner", "--project", "a", "--check")
+	if err != nil || json.Unmarshal([]byte(out), &plan) != nil {
+		t.Fatalf("check %s %v", out, err)
+	}
+	if c := plan.Choice; c.Model != "claude-opus-5-5" || c.Reason != "pinned provider; claude-fable-5-2 reports 10.0 per day; claude-opus-5-5 capacity unknown" {
+		t.Fatalf("pinned choice with unknown quota %+v", c)
+	}
+}
+
 func TestAgentResumeKeepsOriginalChoiceAfterQuotaChanges(t *testing.T) {
 	_, d, h := planAgentFixture(t)
 	d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent

@@ -1079,6 +1079,18 @@ ply quota report --provider claude --model claude-fable-5-2 --clear
   read is unknown and is not compared. `--quota-override "<reason>"` starts
   anyway and records the reason in the Task journal. See
   `ply workflow goal-start --help`.
+- `ply agent choose`, and `ply agent start` for a pinned provider without a
+  model, rank models by capacity. A model's capacity is the lower of its
+  provider's capacity and its report's remaining percent per day until
+  `resets_at` (a reset under an hour ahead counts as one hour), for example
+  after `ply quota report --provider claude --model claude-fable-5-2 --remaining 11`.
+  Without a report it is the provider's; with an unknown provider only the
+  report counts. Within a provider the model with the highest capacity is
+  chosen, the policy order on ties; between providers the chosen models'
+  capacities are compared. The ranking refuses nothing, and `reason` names an
+  earlier policy model that was passed over or a report that limits the
+  model. The JSON gives the number as `capacity_per_day` on
+  `providers[].models[]`, omitted when neither part is known.
 
 ## Agent register
 

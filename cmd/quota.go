@@ -140,8 +140,9 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 		Short: "Report remaining quota or exhaustion of a Codex or Claude model",
 		Long: "Store remaining model quota (--remaining) or exhaustion (--exhausted) in $XDG_STATE_HOME/ply/quota-reports.json (by default below ~/.local/state), one report per\n" +
 			"provider and model on this machine; a new report replaces the earlier one. ply agent shows the reports that hold, and\n" +
-			"ply workflow goal-start refuses a reported model at or below the policy floor; higher reports are displayed only. The model is compared as the exact\n" +
-			"text of the Goal's executor model. reporter is PLY_ACTOR when it is set.\n\n" +
+			"ply workflow goal-start refuses a reported model at or below the policy floor. The model is compared as the exact\n" +
+			"text of the Goal's executor model. reporter is PLY_ACTOR when it is set. ply agent choose and ply agent start rank\n" +
+			"models by the lower of the provider's capacity and the report's remaining per day until --resets-at.\n\n" +
 			"A report holds until --resets-at (RFC 3339, in the future) and is then no longer shown or counted. Without --resets-at Ply\n" +
 			"reads the provider's quota and uses its future shared weekly reset; the answer shows the chosen time.\n" +
 			"When no weekly reset is known the command fails with resets_at_unknown. --clear removes a report that was wrong.",

@@ -65,7 +65,7 @@ func TestEveryChoicePassesTheSameAssessmentGuard(t *testing.T) {
 	for _, work := range []string{"develop", "expert", "review"} {
 		successful := map[Source]int{}
 		for _, preferred := range []Source{"", SourceCodex, SourceClaude} {
-			for _, state := range []string{"known", "unknown", "model exhausted", "floor", "skewed"} {
+			for _, state := range []string{"known", "unknown", "model exhausted", "model low", "floor", "skewed"} {
 				for _, affected := range []Source{SourceCodex, SourceClaude} {
 					models := []string{""}
 					if state == "model exhausted" {
@@ -87,6 +87,10 @@ func TestEveryChoicePassesTheSameAssessmentGuard(t *testing.T) {
 								readings[affected] = Reading{}
 							case "model exhausted":
 								reports = []Report{{Provider: affected, Model: exhausted, ResetsAt: guardNow.Add(day)}}
+							case "model low":
+								for _, model := range policy.Providers[affected][work][:1] {
+									reports = append(reports, reported(affected, model.Model, 5, day))
+								}
 							case "floor":
 								readings[affected] = shared(affected, window(1, day))
 							case "skewed":
@@ -167,5 +171,105 @@ func TestAssessRemainingReportThresholdAndPreferenceExpiry(t *testing.T) {
 		if (g.Code == CodeSkewed) != !until.After(guardNow) {
 			t.Fatalf("until %v: %+v", until, g)
 		}
+	}
+}
+
+// reported is a model report of remaining percent until resets from now.
+func reported(source Source, model string, remaining float64, resets time.Duration) Report {
+	return Report{Provider: source, Model: model, RemainingPercent: &remaining, ResetsAt: guardNow.Add(resets)}
+}
+
+func TestChooseRanksModelsByTheirOwnCapacity(t *testing.T) {
+	fable, opus := "claude-fable-5-2", "claude-opus-5-5"
+	claude := shared(SourceClaude, window(50, 2*day)) // 25 per day
+	cases := []struct {
+		name, work           string
+		codex, claude        Reading
+		pref                 *Preference
+		reports              []Report
+		author               Source
+		authorModel          string
+		provider             Source
+		model                string
+		reason, absentReason string
+	}{
+		{name: "lower fable gives opus for develop", work: "develop", claude: claude, reports: []Report{reported(SourceClaude, fable, 10, 2*day)}, provider: SourceClaude, model: opus, reason: "claude-fable-5-2 has less quota per day (5.0) than claude-opus-5-5 (25.0)", absentReason: "limited by"},
+		{name: "lower fable gives opus for expert", work: "expert", claude: claude, reports: []Report{reported(SourceClaude, fable, 10, 2*day)}, provider: SourceClaude, model: opus, reason: "highest eligible quota capacity; claude-fable-5-2 has less quota per day"},
+		{name: "equal fable keeps policy order", work: "develop", claude: claude, reports: []Report{reported(SourceClaude, fable, 50, 2*day)}, provider: SourceClaude, model: fable, absentReason: "less quota"},
+		{name: "higher fable keeps policy order", work: "expert", claude: claude, reports: []Report{reported(SourceClaude, fable, 90, 2*day)}, provider: SourceClaude, model: fable, absentReason: "limited by"},
+		{name: "codex beats low claude models", work: "develop", codex: shared(SourceCodex, window(30, 2*day)), claude: claude, reports: []Report{reported(SourceClaude, fable, 10, 2*day), reported(SourceClaude, opus, 20, 2*day)}, provider: SourceCodex, model: "gpt-6-astra", reason: "highest eligible quota capacity"},
+		{name: "low claude model beats lower codex", work: "develop", codex: shared(SourceCodex, window(10, 2*day)), claude: claude, reports: []Report{reported(SourceClaude, fable, 10, 2*day), reported(SourceClaude, opus, 20, 2*day)}, provider: SourceClaude, model: opus, reason: "less quota per day (5.0) than claude-opus-5-5 (10.0); limited by claude-opus-5-5 report"},
+		{name: "passed reset does not count", work: "develop", claude: claude, reports: []Report{reported(SourceClaude, fable, 10, 0)}, provider: SourceClaude, model: fable},
+		{name: "report without remaining is exhausted", work: "develop", claude: claude, reports: []Report{{Provider: SourceClaude, Model: fable, ResetsAt: guardNow.Add(day)}}, provider: SourceClaude, model: opus, absentReason: "less quota"},
+		{name: "unknown claude with preference", work: "develop", codex: shared(SourceCodex, window(40, day)), pref: preference(SourceClaude), reports: []Report{reported(SourceClaude, fable, 10, 2*day)}, provider: SourceClaude, model: opus, reason: "owner preference for claude; claude-fable-5-2 reports 5.0 per day; claude-opus-5-5 capacity unknown; quota unknown"},
+		{name: "both unknown", work: "expert", reports: []Report{reported(SourceClaude, fable, 10, 2*day)}, provider: SourceClaude, model: opus, reason: "first provider in policy; quota unknown"},
+		{name: "review falls back to low fable", work: "review", codex: shared(SourceCodex, window(0, day)), claude: claude, reports: []Report{reported(SourceClaude, fable, 10, 2*day)}, author: SourceClaude, authorModel: opus, provider: SourceClaude, model: fable, reason: "review fallback to another model of the author provider; highest eligible quota capacity; limited by claude-fable-5-2 report"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := Assess(map[Source]Reading{SourceCodex: c.codex, SourceClaude: c.claude}, c.reports, c.pref, nil, DefaultPolicy(), guardNow)
+			choice, err := Choose(a, c.work, c.author, c.authorModel)
+			if err != nil || choice.Provider != c.provider || choice.Model != c.model {
+				t.Fatalf("choice %+v, error %v", choice, err)
+			}
+			if !strings.Contains(choice.Reason, c.reason) || (c.absentReason != "" && strings.Contains(choice.Reason, c.absentReason)) {
+				t.Fatalf("reason %q", choice.Reason)
+			}
+			if g := CheckStart(a, choice.Provider, choice.Model); g.Status == GuardRefused {
+				t.Fatalf("choice refused %+v", g)
+			}
+		})
+	}
+}
+
+func TestChooseModelRanksOnlyWithinTheProvider(t *testing.T) {
+	a := Assess(map[Source]Reading{SourceCodex: shared(SourceCodex, window(50, day)), SourceClaude: shared(SourceClaude, window(50, 2*day))}, []Report{reported(SourceClaude, "claude-fable-5-2", 10, 2*day)}, nil, nil, DefaultPolicy(), guardNow)
+	m, reason, ok := ChooseModel(a, SourceClaude, "develop")
+	if !ok || m.Model != "claude-opus-5-5" || m.Effort != "high" || reason != "claude-fable-5-2 has less quota per day (5.0) than claude-opus-5-5 (25.0)" {
+		t.Fatalf("model %+v %q %v", m, reason, ok)
+	}
+	a = Assess(map[Source]Reading{SourceClaude: shared(SourceClaude, window(1, day))}, nil, nil, nil, DefaultPolicy(), guardNow)
+	if m, reason, ok := ChooseModel(a, SourceClaude, "develop"); ok {
+		t.Fatalf("refused provider gave %+v %q", m, reason)
+	}
+}
+
+func TestChooseReasonNamesReportedCapacityExactly(t *testing.T) {
+	fable, opus := "claude-fable-5-2", "claude-opus-5-5"
+	cases := []struct {
+		name          string
+		codex, claude Reading
+		reports       []Report
+		provider      Source
+		model         string
+		reason        string
+		modelReason   string // of ChooseModel for Claude
+	}{
+		{name: "unknown provider, both reported", reports: []Report{reported(SourceClaude, fable, 10, 2*day), reported(SourceClaude, opus, 20, 2*day)}, provider: SourceClaude, model: opus,
+			reason:      "first provider in policy; quota unknown; claude-fable-5-2 has less quota per day (5.0) than claude-opus-5-5 (10.0); claude-opus-5-5 capacity is its reported 10.0 per day",
+			modelReason: "claude-fable-5-2 has less quota per day (5.0) than claude-opus-5-5 (10.0); claude-opus-5-5 capacity is its reported 10.0 per day"},
+		{name: "unknown provider, only fable reported", reports: []Report{reported(SourceClaude, fable, 10, 2*day)}, provider: SourceClaude, model: opus,
+			reason:      "first provider in policy; quota unknown; claude-fable-5-2 reports 5.0 per day; claude-opus-5-5 capacity unknown",
+			modelReason: "claude-fable-5-2 reports 5.0 per day; claude-opus-5-5 capacity unknown"},
+		{name: "nearly equal", claude: shared(SourceClaude, window(50, 2*day)), reports: []Report{reported(SourceClaude, fable, 49.96, 2*day)}, provider: SourceClaude, model: opus,
+			reason:      "highest eligible quota capacity; claude-fable-5-2 has less quota per day than claude-opus-5-5",
+			modelReason: "claude-fable-5-2 has less quota per day than claude-opus-5-5"},
+		{name: "exactly equal", claude: shared(SourceClaude, window(50, 2*day)), reports: []Report{reported(SourceClaude, fable, 50, 2*day)}, provider: SourceClaude, model: fable,
+			reason: "highest eligible quota capacity"},
+		{name: "known codex beats reported model of unknown claude", codex: shared(SourceCodex, window(30, 2*day)), reports: []Report{reported(SourceClaude, fable, 80, 2*day), reported(SourceClaude, opus, 60, 2*day)}, provider: SourceCodex, model: "gpt-6-astra",
+			reason:      "highest eligible quota capacity",
+			modelReason: "claude-fable-5-2 capacity is its reported 40.0 per day"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := Assess(map[Source]Reading{SourceCodex: c.codex, SourceClaude: c.claude}, c.reports, nil, nil, DefaultPolicy(), guardNow)
+			choice, err := Choose(a, "develop", "", "")
+			if err != nil || choice.Provider != c.provider || choice.Model != c.model || choice.Reason != c.reason {
+				t.Fatalf("choice %s %s %q, error %v", choice.Provider, choice.Model, choice.Reason, err)
+			}
+			if _, reason, ok := ChooseModel(a, SourceClaude, "develop"); !ok || reason != c.modelReason {
+				t.Fatalf("model reason %q", reason)
+			}
+		})
 	}
 }

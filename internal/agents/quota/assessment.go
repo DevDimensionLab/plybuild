@@ -23,10 +23,14 @@ type AssessedProvider struct {
 	Preferred  bool            `json:"preferred"`
 }
 
+// AssessedModel's CapacityPerDay is the lower of its provider's capacity and
+// its report's remaining percent per day until the report's reset. A part
+// that is unknown is left out; without both it is omitted.
 type AssessedModel struct {
-	Model      string `json:"model"`
-	Selectable bool   `json:"selectable"`
-	Code       string `json:"code,omitempty"`
+	Model          string   `json:"model"`
+	Selectable     bool     `json:"selectable"`
+	Code           string   `json:"code,omitempty"`
+	CapacityPerDay *float64 `json:"capacity_per_day,omitempty"`
 }
 
 func Assess(readings map[Source]Reading, reports []Report, preference *Preference, reserves []Reserve, policy Policy, now time.Time) Assessment {
@@ -97,7 +101,7 @@ func Assess(readings map[Source]Reading, reports []Report, preference *Preferenc
 				}
 				seen[m.Model] = true
 				code, _ := a.refusal(p.Source, m.Model)
-				p.Models = append(p.Models, AssessedModel{Model: m.Model, Selectable: code == "", Code: code})
+				p.Models = append(p.Models, AssessedModel{Model: m.Model, Selectable: code == "", Code: code, CapacityPerDay: calculateModelCapacity(*p, m.Model, now)})
 			}
 		}
 	}
@@ -116,6 +120,22 @@ func (a Assessment) refusal(source Source, model string) (string, *Report) {
 		}
 	}
 	return "", nil
+}
+
+// modelCapacity returns the assessed capacity of a policy model, or nil when
+// it has no number.
+func (a Assessment) modelCapacity(source Source, model string) *float64 {
+	for _, p := range a.Providers {
+		if p.Source != source {
+			continue
+		}
+		for _, m := range p.Models {
+			if m.Model == model {
+				return m.CapacityPerDay
+			}
+		}
+	}
+	return nil
 }
 
 // hasSelectableModel includes all work lists: skew must have an alternative

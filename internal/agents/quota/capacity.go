@@ -33,6 +33,30 @@ func applyCapacity(p *GuardProvider, reading Reading, reserves []Reserve, now ti
 	}
 }
 
+// calculateModelCapacity is the lower of the provider's capacity and the model
+// report's remaining percent per day until its reset, with the same one-hour
+// floor. A part that is unknown is left out; without both there is no number.
+func calculateModelCapacity(p AssessedProvider, model string, now time.Time) *float64 {
+	var capacity *float64
+	if p.Unknown == "" {
+		c := p.CapacityPerDay
+		capacity = &c
+	}
+	for _, r := range p.Reports {
+		if r.Model != model {
+			continue
+		}
+		remaining := 0.0 // a report without remaining is exhausted
+		if r.RemainingPercent != nil {
+			remaining = *r.RemainingPercent
+		}
+		if c := remaining / (max(r.ResetsAt.Sub(now).Hours(), 1) / 24); capacity == nil || c < *capacity {
+			capacity = &c
+		}
+	}
+	return capacity
+}
+
 func weeklyReserve(source Source, reset time.Time, reserves []Reserve, now time.Time) *Reserve {
 	var earliest *Reserve
 	for _, r := range reserves {

@@ -196,6 +196,7 @@ func chooseDefinedAgent(a workspacedef.Agent, assessment quota.Assessment, polic
 		return quota.AgentChoice{}, fmt.Errorf("no policy models for pinned provider %s and work %s", source, a.Work)
 	}
 	model := models[0]
+	reason := "pinned provider"
 	if a.Model != "" {
 		model.Model = a.Model
 		for _, m := range models {
@@ -204,16 +205,14 @@ func chooseDefinedAgent(a workspacedef.Agent, assessment quota.Assessment, polic
 				break
 			}
 		}
-	} else {
-		// Keep the provider pinned; choose the first eligible model within it.
-		for _, m := range models {
-			if quota.CheckStart(assessment, source, m.Model).Status != quota.GuardRefused {
-				model = m
-				break
-			}
+	} else if best, clause, ok := quota.ChooseModel(assessment, source, a.Work); ok {
+		// Keep the provider pinned; rank its eligible models as choose does.
+		model = best
+		if clause != "" {
+			reason += "; " + clause
 		}
 	}
-	return quota.AgentChoice{Kind: "PlyAgentChoice@1", SchemaVersion: 1, Work: a.Work, Provider: source, Model: model.Model, Effort: model.Effort, Reason: "pinned provider", Assessment: assessment}, nil
+	return quota.AgentChoice{Kind: "PlyAgentChoice@1", SchemaVersion: 1, Work: a.Work, Provider: source, Model: model.Model, Effort: model.Effort, Reason: reason, Assessment: assessment}, nil
 }
 
 var errAgentHerdrUnavailable = errors.New("Herdr unavailable")

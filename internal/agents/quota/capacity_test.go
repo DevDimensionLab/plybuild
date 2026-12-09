@@ -1,8 +1,10 @@
 package quota
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -114,5 +116,71 @@ func TestCapacityKeepsFiveHourRawAndUnknownQuotaUnknown(t *testing.T) {
 		if p := a.Providers[0]; p.Unknown == "" || p.CapacityPerDay != 0 || p.CountedReserve != nil {
 			t.Fatalf("unknown %+v", p)
 		}
+	}
+}
+
+func TestCapacityPerModelIsTheLowerOfProviderAndReport(t *testing.T) {
+	fable := "claude-fable-5-2"
+	for _, tc := range []struct {
+		name    string
+		claude  Reading
+		reports []Report
+		want    map[string]float64 // models without an entry have no number
+	}{
+		{"provider only", shared(SourceClaude, window(50, 2*day)), nil, map[string]float64{fable: 25, "claude-opus-5-5": 25}},
+		{"report lower", shared(SourceClaude, window(50, 2*day)), []Report{reported(SourceClaude, fable, 10, 4*day)}, map[string]float64{fable: 2.5, "claude-opus-5-5": 25}},
+		{"report higher", shared(SourceClaude, window(50, 2*day)), []Report{reported(SourceClaude, fable, 90, 2*day)}, map[string]float64{fable: 25, "claude-opus-5-5": 25}},
+		{"report hour floor", shared(SourceClaude, window(90, 2*day)), []Report{reported(SourceClaude, fable, 1.5, 30*time.Minute)}, map[string]float64{fable: 1.5 * 24, "claude-opus-5-5": 45}},
+		{"report without remaining", shared(SourceClaude, window(50, 2*day)), []Report{{Provider: SourceClaude, Model: fable, ResetsAt: guardNow.Add(day)}}, map[string]float64{fable: 0, "claude-opus-5-5": 25}},
+		{"unknown provider", Reading{}, []Report{reported(SourceClaude, fable, 10, 4*day)}, map[string]float64{fable: 2.5}},
+		{"passed reset", Reading{}, []Report{reported(SourceClaude, fable, 10, 0)}, map[string]float64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := Assess(map[Source]Reading{SourceClaude: tc.claude}, tc.reports, nil, nil, DefaultPolicy(), guardNow)
+			models := a.Providers[1].Models
+			if len(models) != 2 {
+				t.Fatalf("models %+v", models)
+			}
+			for _, m := range models {
+				want, ok := tc.want[m.Model]
+				if (m.CapacityPerDay != nil) != ok || (ok && math.Abs(*m.CapacityPerDay-want) > 0.000001) {
+					t.Fatalf("model %s capacity %v want %v (%v)", m.Model, m.CapacityPerDay, want, ok)
+				}
+			}
+		})
+	}
+}
+
+func TestCapacityPerModelIsOmittedFromJSONWithoutANumber(t *testing.T) {
+	a := Assess(nil, []Report{reported(SourceClaude, "claude-fable-5-2", 10, 4*day)}, nil, nil, DefaultPolicy(), guardNow)
+	c, err := Choose(a, "develop", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Kind          string `json:"kind"`
+		SchemaVersion int    `json:"schema_version"`
+		Providers     []struct {
+			Source Source                       `json:"source"`
+			Models []map[string]json.RawMessage `json:"models"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil || out.Kind != "PlyAgentChoice@1" || out.SchemaVersion != 1 {
+		t.Fatalf("choice %s %v", data, err)
+	}
+	for _, p := range out.Providers {
+		for _, m := range p.Models {
+			_, has := m["capacity_per_day"]
+			if want := string(m["model"]) == `"claude-fable-5-2"`; has != want || (has && string(m["capacity_per_day"]) != "2.5") {
+				t.Fatalf("%s model %v in %s", p.Source, m, data)
+			}
+		}
+	}
+	if !strings.Contains(string(data), `"capacity_per_day":2.5`) {
+		t.Fatalf("missing model capacity %s", data)
 	}
 }
