@@ -97,6 +97,7 @@ const (
 	schemaVersion = 1
 	maxFileBytes  = 16 << 10
 	maxTextRunes  = 200
+	maxCwdRunes   = 1024
 	timeLayout    = "2006-01-02T15:04:05Z"
 )
 
@@ -308,8 +309,12 @@ func check(r Record) string {
 		return "repo must be a repository ID"
 	case r.Task != "" && !plainText(r.Task), r.Model != "" && !plainText(r.Model), r.Effort != "" && !plainText(r.Effort):
 		return "task, model and effort must be one line of at most 200 characters"
-	case !filepath.IsAbs(r.Cwd) || !plainText(r.Cwd):
+	case !filepath.IsAbs(r.Cwd):
 		return "cwd must be an absolute path"
+	case utf8.RuneCountInString(r.Cwd) > maxCwdRunes:
+		return "cwd must be at most 1024 characters"
+	case !plainTextOf(r.Cwd, maxCwdRunes):
+		return "cwd must be one line without control characters"
 	case r.StartedBy != StartedByAgent && r.StartedBy != StartedByPly:
 		return "started_by must be " + StartedByAgent + " or " + StartedByPly
 	case registeredErr != nil:
@@ -318,10 +323,13 @@ func check(r Record) string {
 	return ""
 }
 
-// plainText reports whether s is one non-blank line without control
-// characters and surrounding space.
-func plainText(s string) bool {
-	if s == "" || !utf8.ValidString(s) || strings.TrimSpace(s) != s || utf8.RuneCountInString(s) > maxTextRunes {
+// plainText reports whether s is one non-blank line of at most maxTextRunes
+// without control characters and surrounding space.
+func plainText(s string) bool { return plainTextOf(s, maxTextRunes) }
+
+// plainTextOf is plainText with the limit max.
+func plainTextOf(s string, max int) bool {
+	if s == "" || !utf8.ValidString(s) || strings.TrimSpace(s) != s || utf8.RuneCountInString(s) > max {
 		return false
 	}
 	return !strings.ContainsFunc(s, unicode.IsControl)

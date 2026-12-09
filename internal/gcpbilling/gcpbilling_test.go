@@ -196,6 +196,38 @@ func TestSaveAndLoadKeepTheSnapshotPrivate(t *testing.T) {
 	}
 }
 
+func TestSyncFailureIsKeptPrivatelyUntilRemoved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "ply", "gcp-billing-sync-failure.json")
+	if _, err := LoadFailure(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("load before save: %v", err)
+	}
+	failure := SyncFailure{FailedAt: time.Date(2026, 11, 18, 22, 0, 0, 0, time.UTC), Code: "gcloud_auth", Description: "gcloud is not logged in"}
+	if err := SaveFailure(path, failure); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFailure(path)
+	if err != nil || got != failure {
+		t.Fatalf("load %+v, %v", got, err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v, %v", info, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"kind":"PlyGcpBillingSyncFailure@1","schema_version":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFailure(path); !errors.Is(err, ErrState) {
+		t.Fatalf("load of another version: %v", err)
+	}
+	for range 2 {
+		if err := RemoveFailure(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failure not removed: %v", err)
+	}
+}
+
 func TestLockCreatesThePrivateDirectory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ply", "gcp-billing.json")
 	lock, err := Lock(path)

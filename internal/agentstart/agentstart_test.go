@@ -54,6 +54,10 @@ type fakeHerdr struct {
 	// update is the selected option ("1", "2" or "3") of a shown Codex update
 	// dialog; empty when no dialog is shown.
 	update string
+	// staleReads is the number of pane reads after a down key that still show
+	// the earlier selection, as when the provider has not redrawn yet.
+	staleReads int
+	stale      int
 }
 
 func newFake(t *testing.T, in StartInput) *fakeHerdr {
@@ -187,6 +191,10 @@ func (f *fakeHerdr) text(_ context.Context, _ HerdrBinary, args []string) (strin
 			if args[4] != "visible" {
 				return "", nil
 			}
+			if f.stale > 0 {
+				f.stale--
+				return updateScreen("1"), nil
+			}
 			return updateScreen(f.update), nil
 		}
 		if f.trust == "" {
@@ -207,7 +215,7 @@ func (f *fakeHerdr) text(_ context.Context, _ HerdrBinary, args []string) (strin
 		case args[3] == "enter" && f.trust == "yes":
 			f.trust = ""
 		case args[3] == "down" && f.update == "1":
-			f.update = "2"
+			f.update, f.stale = "2", f.staleReads
 		case args[3] == "enter" && f.update == "2":
 			f.update = ""
 		}
@@ -1703,6 +1711,18 @@ func TestAgentStartSkipsCodexUpdateAndPromptsOnce(t *testing.T) {
 	}
 	if f.count("agent", "start") != 1 || f.count("agent", "prompt") != 1 {
 		t.Fatalf("start or prompt repeated: %q", f.calls)
+	}
+}
+
+func TestAgentStartWaitsForCodexToRedrawTheUpdateSelection(t *testing.T) {
+	in, f := codexAtUpdate(t)
+	f.staleReads = 3
+	r, err := start(context.Background(), in, ops{call: f.call, text: f.text, awaitTimeout: time.Hour, pause: time.Millisecond})
+	if err != nil || r.Reached != ReachedPromptSubmitted || !r.CodexUpdateSkipped {
+		t.Fatalf("start did not wait for the redraw: %+v %v", r, err)
+	}
+	if got := f.keys(); fmt.Sprint(got) != "[w1:p2 down w1:p2 enter]" {
+		t.Fatalf("want one down then enter, got %q", got)
 	}
 }
 

@@ -24,6 +24,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// githubTimeout bounds the gh calls of ply github repo ensure.
+const githubTimeout = 60 * time.Second
+
 // githubConfigFile holds the included Actions minutes below the user's home.
 const githubConfigFile = ".config/ply/github.json"
 
@@ -33,7 +36,7 @@ const quotaLowPercent = 20
 var errGitHubActionsFailed = errors.New("reading GitHub Actions usage failed")
 
 // githubActionsEnv is the billing reader, clock and home directory of ply github actions,
-// and the pull request reader of ply github prs.
+// the pull request reader of ply github prs and the repository maker of ply github repo.
 type githubActionsEnv struct {
 	read    func(ctx context.Context, year int, month time.Month) (githubbilling.Usage, error)
 	prs     func(ctx context.Context) (githubprs.Result, error)
@@ -43,6 +46,7 @@ type githubActionsEnv struct {
 	home    func() (string, error)
 	// record appends a point to the quota history; nil records nothing.
 	record func(series string, p quotahistory.Point) error
+	ensure func(ctx context.Context, owner, name string) (githubrepo.Repo, bool, error)
 }
 
 func systemGitHubActionsEnv(runner process.Runner) githubActionsEnv {
@@ -58,6 +62,9 @@ func systemGitHubActionsEnv(runner process.Runner) githubActionsEnv {
 		now:    time.Now,
 		home:   os.UserHomeDir,
 		record: recordQuotaHistory,
+		ensure: func(ctx context.Context, owner, name string) (githubrepo.Repo, bool, error) {
+			return githubrepo.EnsurePrivate(ctx, runner, owner, name)
+		},
 	}
 }
 
@@ -106,7 +113,7 @@ type githubActionsRepo struct {
 func newGitHubCommand(env githubActionsEnv) *cobra.Command {
 	github := &cobra.Command{
 		Use:               "github",
-		Short:             "Read what Ply needs from GitHub",
+		Short:             "Read what Ply needs from GitHub and create its repositories",
 		Args:              cobra.NoArgs,
 		RunE:              func(c *cobra.Command, args []string) error { return c.Help() },
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
@@ -197,6 +204,7 @@ func newGitHubCommand(env githubActionsEnv) *cobra.Command {
 	})
 	github.AddCommand(actions)
 	github.AddCommand(newGitHubPRsCommand(env))
+	github.AddCommand(newGitHubRepoCommand(env))
 	return github
 }
 
@@ -383,6 +391,43 @@ func githubActionsUsageText(u githubActionsUsage) string {
 }
 
 func githubActionsTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// newGitHubRepoCommand is ply github repo, which makes the GitHub repositories Ply needs.
+func newGitHubRepoCommand(env githubActionsEnv) *cobra.Command {
+	repoCommand := &cobra.Command{Use: "repo", Short: "Manage GitHub repositories"}
+	repoCommand.AddCommand(&cobra.Command{
+		Use:     "ensure <owner>/<name>",
+		Short:   "Create a private empty GitHub repository, or verify that it already is one",
+		Long:    "Create the private github.com repository owner/name once when it is not visible, or verify that it is already private and empty.\nThe canonical SSH URL is printed on stdout; any other existing repository is a conflict and is never changed.",
+		Example: "  ply repo remote set ./service origin \"$(ply github repo ensure org/service)\"",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if jsonOutput, _ := cmd.Flags().GetBool("json"); jsonOutput {
+				return fmt.Errorf("%w: JSON output is not supported", githubrepo.ErrInvalid)
+			}
+			owner, name, ok := strings.Cut(args[0], "/")
+			if !ok || strings.Contains(name, "/") {
+				return fmt.Errorf("%w: expected <owner>/<name>", githubrepo.ErrInvalid)
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), githubTimeout)
+			defer cancel()
+			repo, created, err := env.ensure(ctx, owner, name)
+			if err != nil {
+				return err
+			}
+			format := "GitHub repository %s is already private and empty.\n"
+			if created {
+				format = "Created private GitHub repository %s.\n"
+			}
+			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), format, args[0]); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), repo.SSHURL)
+			return err
+		},
+	})
+	return repoCommand
+}
 
 func init() {
 	RootCmd.AddCommand(newGitHubCommand(systemGitHubActionsEnv(process.SystemRunner().Runner)))

@@ -99,6 +99,29 @@ func TestPutRefusesInvalidPosts(t *testing.T) {
 	}
 }
 
+func TestPutAcceptsADeepCwdAndNamesWhatIsWrongWithAnInvalidOne(t *testing.T) {
+	deep := "/" + strings.Repeat("d", 1023)
+	r := planner()
+	r.Cwd = deep
+	if _, err := testStore(t).Put(r); err != nil {
+		t.Fatalf("cwd of 1024 characters refused: %v", err)
+	}
+	for cwd, want := range map[string]string{
+		"work/ply":     "cwd must be an absolute path",
+		deep + "d":     "cwd must be at most 1024 characters",
+		"/work/ply\nx": "cwd must be one line without control characters",
+		"/work/ply\tx": "cwd must be one line without control characters",
+	} {
+		r := planner()
+		r.Cwd = cwd
+		_, err := testStore(t).Put(r)
+		var typed *Error
+		if !errors.As(err, &typed) || typed.Class != ClassInvalidArguments || typed.Detail != want {
+			t.Fatalf("cwd %q: want %q, got %v", cwd, want, err)
+		}
+	}
+}
+
 func TestForgetRemovesOnlyThePostOfTheSession(t *testing.T) {
 	s := testStore(t)
 	if removed, err := s.Forget("claude:s-1"); err != nil || removed {

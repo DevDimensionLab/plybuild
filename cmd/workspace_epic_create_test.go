@@ -33,3 +33,17 @@ func TestWorkspaceEpicCreateRendersEffectsOfEarlyRejection(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceEpicCreateHelpPromisesOnlyWhatItWrites(t *testing.T) {
+	long := newWorkspaceEpicCreateCommand(taskwork.SystemDependencies()).Long
+	for _, absent := range []string{"definition is added", "config effect"} {
+		if strings.Contains(long, absent) {
+			t.Errorf("help promises %q, which create does not do: %s", absent, long)
+		}
+	}
+	for _, present := range []string{"ply-workspace.json is not changed", "observed worktree effect"} {
+		if !strings.Contains(long, present) {
+			t.Errorf("help lacks %q: %s", present, long)
+		}
+	}
+}

@@ -612,7 +612,7 @@ func (s *session) awaitReady() error {
 			return nil
 		}
 		if a.Status == "blocked" {
-			if err = s.answerDialog(); err != nil {
+			if err = s.answerDialog(deadline); err != nil {
 				return err
 			}
 		}

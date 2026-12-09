@@ -748,7 +748,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read the whole billing export summed per invoice month, project, service and cost type, the budgets and the\nproject numbers, and replace the local snapshot. On any failure the old snapshot stays. The exit status is 1 when\nGoogle could not be read or the configuration is invalid.",
+        "long": "Read the whole billing export summed per invoice month, project, service and cost type, the budgets and the\nproject numbers, and replace the local snapshot. On any failure the old snapshot stays; when Google could not be read,\nquota and usage say so with the time and reason until a sync succeeds. The exit status is 1 when Google could not\nbe read or the configuration is invalid.",
         "path": "ply gcp billing sync",
         "runnable": true,
         "short": "Read the billing export and budgets from Google and replace the local snapshot",
@@ -2346,7 +2346,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply repo remote set ./service origin \"$(ply repo github ensure org/service)\"",
+        "example": "  ply repo remote set ./service origin \"$(ply github repo ensure org/service)\"",
         "flags": [
           {
             "annotations": {
@@ -2373,7 +2373,7 @@
         "has_pre_run": false,
         "hidden": false,
         "long": "Create the private github.com repository owner/name once when it is not visible, or verify that it is already private and empty.\nThe canonical SSH URL is printed on stdout; any other existing repository is a conflict and is never changed.",
-        "path": "ply repo github ensure",
+        "path": "ply github repo ensure",
         "runnable": true,
         "short": "Create a private empty GitHub repository, or verify that it already is one",
         "suggest_for": null,
@@ -2381,7 +2381,7 @@
         "use": "ensure <owner>/<name>"
       },
       "kind": "command_added",
-      "path": "ply repo github ensure"
+      "path": "ply github repo ensure"
     },
     {
       "after": {
@@ -10633,7 +10633,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Create one repo-specific Epic from an explicitly selected ordinary parent: a local branch ref (--parent-ref) that must point at --expected-parent-oid. Ply reads the parent only as ref and commit, not as a checkout: it need not be checked out, and uncommitted files in a checkout of it are neither checked nor carried into the Epic. Persist intent before additive Git effects. Exact retries recover no-effect, branch-only or exact effects; unknown effects require inspection. With an active ply-workspace.json the Epic definition is added there before the runtime Epic. Output reports the observed worktree and config effects (not_attempted, no_effect, partial, completed or unknown). This creates no Task, commit, agent or product QA. Use adopt for an existing worktree. The parent must be an existing commit; a repository without commits needs a first commit before an Epic can be created or adopted.",
+        "long": "Create one repo-specific Epic from an explicitly selected ordinary parent: a local branch ref (--parent-ref) that must point at --expected-parent-oid. Ply reads the parent only as ref and commit, not as a checkout: it need not be checked out, and uncommitted files in a checkout of it are neither checked nor carried into the Epic. Persist intent before additive Git effects. Exact retries recover no-effect, branch-only or exact effects; unknown effects require inspection. The Epic is recorded in the workspace work registry once the worktree exists exactly; ply-workspace.json is not changed. Output reports the observed worktree effect (not_attempted, no_effect, partial, completed or unknown). This creates no Task, commit, agent or product QA. Use adopt for an existing worktree. The parent must be an existing commit; a repository without commits needs a first commit before an Epic can be created or adopted.",
         "path": "ply workspace epic create",
         "runnable": true,
         "short": "Create one Epic branch and worktree from an explicit ordinary parent",
@@ -11367,50 +11367,6 @@
             "usage": "help for github"
           }
         ],
-        "has_args_validator": false,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "",
-        "path": "ply repo github",
-        "runnable": false,
-        "short": "Manage GitHub repositories",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "github"
-      },
-      "kind": "command_added",
-      "path": "ply repo github"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for github"
-          }
-        ],
         "has_args_validator": true,
         "has_persistent_post_run": false,
         "has_persistent_pre_run": true,
@@ -11420,7 +11376,7 @@
         "long": "",
         "path": "ply github",
         "runnable": true,
-        "short": "Read what Ply needs from GitHub",
+        "short": "Read what Ply needs from GitHub and create its repositories",
         "suggest_for": null,
         "traverse_children": false,
         "use": "github"
@@ -12214,6 +12170,50 @@
       },
       "kind": "command_added",
       "path": "ply agent definition remove"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for repo"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply github repo",
+        "runnable": false,
+        "short": "Manage GitHub repositories",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "repo"
+      },
+      "kind": "command_added",
+      "path": "ply github repo"
     },
     {
       "after": {

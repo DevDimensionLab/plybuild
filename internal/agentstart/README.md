@@ -48,7 +48,8 @@ provider configuration.
 No trust or approval flag is ever sent. Two startup dialogs are answered in
 the pane instead, once each, when the agent is blocked and the end of
 `pane read` is exactly that dialog (`down` when the option above is selected,
-then `enter`):
+then `enter` once the pane shows the target selected, read again until the
+await-ready deadline):
 
 | Provider | Dialog | Choice | Receipt |
 |---|---|---|---|

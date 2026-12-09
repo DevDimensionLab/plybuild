@@ -172,6 +172,41 @@ func TestGCPBillingSyncFailureKeepsTheOldSnapshot(t *testing.T) {
 	}
 }
 
+func TestGCPBillingQuotaAndUsageSayTheLastSyncFailedUntilASyncSucceeds(t *testing.T) {
+	env := gcpBillingSynced(t)
+	env.now = func() time.Time { return gcpBillingNow.Add(time.Hour) }
+	env.read = func(context.Context, gcpbilling.Source) (gcpbilling.Snapshot, error) {
+		return gcpbilling.Snapshot{}, fmt.Errorf("%w: gcloud is not logged in", gcpbilling.ErrAuth)
+	}
+	if _, err := executeGCP(t, env, "billing", "sync"); err == nil {
+		t.Fatal("failed sync exited 0")
+	}
+	env.read = gcpBillingReadFails(t)
+	failed := `"synced_at":"2026-11-18T21:00:00Z","stale":false,"last_sync_failure":{"failed_at":"2026-11-18T22:00:00Z","code":"gcloud_auth","description":"gcloud is not logged in"},`
+	for _, command := range []string{"quota", "usage"} {
+		stdout, err := executeGCP(t, env, "billing", command, "--format", "json")
+		if err != nil || !strings.Contains(stdout, `"status":"ok",`+failed) {
+			t.Fatalf("%s json %s, error %v", command, stdout, err)
+		}
+		text, err := executeGCP(t, env, "billing", command)
+		if err != nil || !strings.HasPrefix(text, "Google Cloud: last sync failed 2026-11-18T22:00:00Z: gcloud is not logged in (gcloud_auth); values from 2026-11-18T21:00:00Z\nGoogle Cloud ") {
+			t.Fatalf("%s text %q, error %v", command, text, err)
+		}
+	}
+	env.read = func(context.Context, gcpbilling.Source) (gcpbilling.Snapshot, error) { return gcpBillingSnapshot(), nil }
+	env.now = func() time.Time { return gcpBillingNow.Add(2 * time.Hour) }
+	if _, err := executeGCP(t, env, "billing", "sync"); err != nil {
+		t.Fatal(err)
+	}
+	env.read = gcpBillingReadFails(t)
+	for _, command := range []string{"quota", "usage"} {
+		stdout, err := executeGCP(t, env, "billing", command, "--format", "json")
+		if err != nil || strings.Contains(stdout, "last_sync_failure") {
+			t.Fatalf("%s after a successful sync: %s, error %v", command, stdout, err)
+		}
+	}
+}
+
 func TestGCPBillingQuotaGivesEachSupportedBudgetALevel(t *testing.T) {
 	stdout, err := executeGCP(t, gcpBillingSynced(t), "billing", "quota", "--format", "json")
 	if err != nil {

@@ -268,3 +268,55 @@ func Load(path string) (Snapshot, error) {
 	}
 	return s.Snapshot, nil
 }
+
+const failureKind = "PlyGcpBillingSyncFailure@1"
+
+// SyncFailure is the last sync that could not read Google. It carries the
+// error code and description, never gcloud's or bq's output.
+type SyncFailure struct {
+	FailedAt    time.Time `json:"failed_at"`
+	Code        string    `json:"code"`
+	Description string    `json:"description"`
+}
+
+type failureState struct {
+	Kind          string `json:"kind"`
+	SchemaVersion int    `json:"schema_version"`
+	SyncFailure
+}
+
+// SaveFailure replaces the failure at path as a whole, readable only by the user.
+func SaveFailure(path string, f SyncFailure) error {
+	data, err := json.Marshal(failureState{Kind: failureKind, SchemaVersion: 1, SyncFailure: f})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return atomicfile.Replace(path, data, 0o600)
+}
+
+// LoadFailure reads the failure at path. A missing file is os.ErrNotExist; a
+// file that is not this version's form is ErrState.
+func LoadFailure(path string) (SyncFailure, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return SyncFailure{}, err
+	}
+	var f failureState
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&f) != nil || f.Kind != failureKind || f.SchemaVersion != 1 || f.FailedAt.IsZero() || f.Code == "" {
+		return SyncFailure{}, fmt.Errorf("%w: %s is not a Ply GCP billing sync failure; run ply gcp billing sync", ErrState, path)
+	}
+	return f.SyncFailure, nil
+}
+
+// RemoveFailure removes the failure at path; a missing file is no error.
+func RemoveFailure(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}

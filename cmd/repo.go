@@ -4,19 +4,14 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/process"
-	"github.com/devdimensionlab/plybuild/internal/githubrepo"
 	"github.com/devdimensionlab/plybuild/internal/gitrepo"
 	"github.com/spf13/cobra"
 )
 
-const (
-	repoInitTimeout = 30 * time.Second
-	githubTimeout   = 60 * time.Second
-)
+const repoInitTimeout = 30 * time.Second
 
 func newRepoCommand(runner process.Runner) *cobra.Command {
 	repoCommand := &cobra.Command{
@@ -88,39 +83,6 @@ func newRepoCommand(runner process.Runner) *cobra.Command {
 		},
 	})
 	repoCommand.AddCommand(remoteCommand)
-	githubCommand := &cobra.Command{Use: "github", Short: "Manage GitHub repositories"}
-	githubCommand.AddCommand(&cobra.Command{
-		Use:     "ensure <owner>/<name>",
-		Short:   "Create a private empty GitHub repository, or verify that it already is one",
-		Long:    "Create the private github.com repository owner/name once when it is not visible, or verify that it is already private and empty.\nThe canonical SSH URL is printed on stdout; any other existing repository is a conflict and is never changed.",
-		Example: "  ply repo remote set ./service origin \"$(ply repo github ensure org/service)\"",
-		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if jsonOutput, _ := cmd.Flags().GetBool("json"); jsonOutput {
-				return fmt.Errorf("%w: JSON output is not supported", githubrepo.ErrInvalid)
-			}
-			owner, name, ok := strings.Cut(args[0], "/")
-			if !ok || strings.Contains(name, "/") {
-				return fmt.Errorf("%w: expected <owner>/<name>", githubrepo.ErrInvalid)
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), githubTimeout)
-			defer cancel()
-			repo, created, err := githubrepo.EnsurePrivate(ctx, runner, owner, name)
-			if err != nil {
-				return err
-			}
-			format := "GitHub repository %s is already private and empty.\n"
-			if created {
-				format = "Created private GitHub repository %s.\n"
-			}
-			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), format, args[0]); err != nil {
-				return err
-			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), repo.SSHURL)
-			return err
-		},
-	})
-	repoCommand.AddCommand(githubCommand)
 	repoCommand.AddCommand(newRepoCreateCommand(systemRepoCreateEnv(runner)))
 	repoCommand.AddCommand(newRepoRemoveCommand(systemRepoRemoveEnv(runner)))
 	repoCommand.AddCommand(newRepoCloneCommand(runner))

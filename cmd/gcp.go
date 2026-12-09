@@ -23,6 +23,9 @@ const gcpConfigFile = ".config/ply/gcp.json"
 // gcpBillingStateFile is the snapshot below $XDG_STATE_HOME, by default ~/.local/state.
 const gcpBillingStateFile = "ply/gcp-billing.json"
 
+// gcpBillingFailureFile is the last failed sync beside the snapshot, kept until a sync succeeds.
+const gcpBillingFailureFile = "gcp-billing-sync-failure.json"
+
 // gcpBillingStaleAfter is the age of the last sync after which values are stale.
 const gcpBillingStaleAfter = 24 * time.Hour
 
@@ -67,15 +70,23 @@ type gcpBillingSync struct {
 	Budgets       *int             `json:"budgets,omitempty"`
 }
 
+// gcpBillingSyncFailure is the last sync that failed after the snapshot was synced.
+type gcpBillingSyncFailure struct {
+	FailedAt    string `json:"failed_at"`
+	Code        string `json:"code"`
+	Description string `json:"description"`
+}
+
 type gcpBillingQuota struct {
-	Kind          string                `json:"kind"`
-	SchemaVersion int                   `json:"schema_version"`
-	Source        string                `json:"source"`
-	Status        string                `json:"status"`
-	Error         *gcpBillingError      `json:"error,omitempty"`
-	SyncedAt      string                `json:"synced_at,omitempty"`
-	Stale         *bool                 `json:"stale,omitempty"`
-	Resources     *[]gcpBillingResource `json:"resources,omitempty"`
+	Kind            string                 `json:"kind"`
+	SchemaVersion   int                    `json:"schema_version"`
+	Source          string                 `json:"source"`
+	Status          string                 `json:"status"`
+	Error           *gcpBillingError       `json:"error,omitempty"`
+	SyncedAt        string                 `json:"synced_at,omitempty"`
+	Stale           *bool                  `json:"stale,omitempty"`
+	LastSyncFailure *gcpBillingSyncFailure `json:"last_sync_failure,omitempty"`
+	Resources       *[]gcpBillingResource  `json:"resources,omitempty"`
 }
 
 type gcpBillingResource struct {
@@ -95,20 +106,21 @@ type gcpBillingResource struct {
 }
 
 type gcpBillingUsage struct {
-	Kind          string               `json:"kind"`
-	SchemaVersion int                  `json:"schema_version"`
-	Source        string               `json:"source"`
-	Status        string               `json:"status"`
-	Error         *gcpBillingError     `json:"error,omitempty"`
-	SyncedAt      string               `json:"synced_at,omitempty"`
-	Stale         *bool                `json:"stale,omitempty"`
-	Month         string               `json:"month,omitempty"`
-	ObservedAt    string               `json:"observed_at,omitempty"`
-	Unit          string               `json:"unit,omitempty"`
-	Currency      string               `json:"currency,omitempty"`
-	Amount        *float64             `json:"amount,omitempty"`
-	Tax           *float64             `json:"tax,omitempty"`
-	Projects      *[]gcpBillingProject `json:"projects,omitempty"`
+	Kind            string                 `json:"kind"`
+	SchemaVersion   int                    `json:"schema_version"`
+	Source          string                 `json:"source"`
+	Status          string                 `json:"status"`
+	Error           *gcpBillingError       `json:"error,omitempty"`
+	SyncedAt        string                 `json:"synced_at,omitempty"`
+	Stale           *bool                  `json:"stale,omitempty"`
+	LastSyncFailure *gcpBillingSyncFailure `json:"last_sync_failure,omitempty"`
+	Month           string                 `json:"month,omitempty"`
+	ObservedAt      string                 `json:"observed_at,omitempty"`
+	Unit            string                 `json:"unit,omitempty"`
+	Currency        string                 `json:"currency,omitempty"`
+	Amount          *float64               `json:"amount,omitempty"`
+	Tax             *float64               `json:"tax,omitempty"`
+	Projects        *[]gcpBillingProject   `json:"projects,omitempty"`
 }
 
 type gcpBillingProject struct {
@@ -180,7 +192,7 @@ func newGCPCommand(env gcpBillingEnv) *cobra.Command {
 	add(&cobra.Command{
 		Use:     "sync",
 		Short:   "Read the billing export and budgets from Google and replace the local snapshot",
-		Long:    "Read the whole billing export summed per invoice month, project, service and cost type, the budgets and the\nproject numbers, and replace the local snapshot. On any failure the old snapshot stays. The exit status is 1 when\nGoogle could not be read or the configuration is invalid.",
+		Long:    "Read the whole billing export summed per invoice month, project, service and cost type, the budgets and the\nproject numbers, and replace the local snapshot. On any failure the old snapshot stays; when Google could not be read,\nquota and usage say so with the time and reason until a sync succeeds. The exit status is 1 when Google could not\nbe read or the configuration is invalid.",
 		Example: "  ply gcp billing sync\n  ply gcp billing sync --format json",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			report := gcpBillingSync{Kind: "PlyGcpBillingSync@1", SchemaVersion: 1, Source: "gcp"}
@@ -205,7 +217,7 @@ func newGCPCommand(env gcpBillingEnv) *cobra.Command {
 		Example: "  ply gcp billing quota\n  ply gcp billing quota --format json",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			report := gcpBillingQuota{Kind: "PlyGcpBillingQuota@1", SchemaVersion: 1, Source: "gcp"}
-			config, snapshot, failed, err := gcpBillingLoad(env)
+			config, snapshot, lastFailure, failed, err := gcpBillingLoad(env)
 			if err != nil {
 				return err
 			}
@@ -215,7 +227,7 @@ func newGCPCommand(env gcpBillingEnv) *cobra.Command {
 					return err
 				}
 				resources := gcpBillingResources(*config, *snapshot, period)
-				report.SyncedAt, report.Stale, report.Resources = githubActionsTime(snapshot.SyncedAt), gcpBillingStale(env, *snapshot), &resources
+				report.SyncedAt, report.Stale, report.LastSyncFailure, report.Resources = githubActionsTime(snapshot.SyncedAt), gcpBillingStale(env, *snapshot), lastFailure, &resources
 			}
 			gcpBillingStatus(&report.Status, &report.Error, config, failed)
 			if report.Status == "ok" && snapshot == nil {
@@ -243,12 +255,12 @@ func newGCPCommand(env gcpBillingEnv) *cobra.Command {
 				}
 			}
 			report := gcpBillingUsage{Kind: "PlyGcpBillingUsage@1", SchemaVersion: 1, Source: "gcp"}
-			config, snapshot, failed, err := gcpBillingLoad(env)
+			config, snapshot, lastFailure, failed, err := gcpBillingLoad(env)
 			if err != nil {
 				return err
 			}
 			if failed == nil && snapshot != nil {
-				report.SyncedAt, report.Stale, report.Month = githubActionsTime(snapshot.SyncedAt), gcpBillingStale(env, *snapshot), period.Format("2006-01")
+				report.SyncedAt, report.Stale, report.LastSyncFailure, report.Month = githubActionsTime(snapshot.SyncedAt), gcpBillingStale(env, *snapshot), lastFailure, period.Format("2006-01")
 				gcpBillingFillUsage(&report, *config, *snapshot, period)
 			}
 			gcpBillingStatus(&report.Status, &report.Error, config, failed)
@@ -297,22 +309,36 @@ func gcpBillingOpen(env gcpBillingEnv) (*gcpConfig, string, *gcpBillingError, er
 	return &config, path, nil, nil
 }
 
-// gcpBillingLoad reads the configuration and the snapshot; a nil snapshot
-// without failure means not configured or not synced yet.
-func gcpBillingLoad(env gcpBillingEnv) (*gcpConfig, *gcpbilling.Snapshot, *gcpBillingError, error) {
+// gcpBillingLoad reads the configuration, the snapshot and a sync failure
+// later than the snapshot; a nil snapshot without failure means not configured
+// or not synced yet.
+func gcpBillingLoad(env gcpBillingEnv) (*gcpConfig, *gcpbilling.Snapshot, *gcpBillingSyncFailure, *gcpBillingError, error) {
 	config, path, failed, err := gcpBillingOpen(env)
 	if err != nil || failed != nil || config == nil {
-		return config, nil, failed, err
+		return config, nil, nil, failed, err
 	}
 	snapshot, err := gcpbilling.Load(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return config, nil, nil, nil
+		return config, nil, nil, nil, nil
 	case err != nil:
-		return config, nil, &gcpBillingError{Code: gcpbilling.ErrState.Error(),
+		return config, nil, nil, &gcpBillingError{Code: gcpbilling.ErrState.Error(),
 			Description: "the local snapshot is unreadable; run ply gcp billing sync"}, nil
 	}
-	return config, &snapshot, nil, nil
+	failure, err := gcpbilling.LoadFailure(gcpBillingFailurePath(path))
+	switch {
+	case errors.Is(err, os.ErrNotExist) || err == nil && !failure.FailedAt.After(snapshot.SyncedAt):
+		return config, &snapshot, nil, nil, nil
+	case err != nil:
+		return config, nil, nil, &gcpBillingError{Code: gcpbilling.ErrState.Error(),
+			Description: "the local record of the last failed sync is unreadable; run ply gcp billing sync"}, nil
+	}
+	return config, &snapshot, &gcpBillingSyncFailure{FailedAt: githubActionsTime(failure.FailedAt), Code: failure.Code, Description: failure.Description}, nil, nil
+}
+
+// gcpBillingFailurePath is the sync failure beside the snapshot at path.
+func gcpBillingFailurePath(path string) string {
+	return filepath.Join(filepath.Dir(path), gcpBillingFailureFile)
 }
 
 // gcpBillingSyncSnapshot reads Google and replaces the snapshot under the
@@ -335,11 +361,19 @@ func gcpBillingSyncSnapshot(ctx context.Context, env gcpBillingEnv, config gcpCo
 				code = known
 			}
 		}
-		return &gcpBillingError{Code: code.Error(), Description: strings.TrimPrefix(err.Error(), code.Error()+": ")}, nil
+		failure := &gcpBillingError{Code: code.Error(), Description: strings.TrimPrefix(err.Error(), code.Error()+": ")}
+		record := gcpbilling.SyncFailure{FailedAt: env.now().UTC(), Code: failure.Code, Description: failure.Description}
+		if err := gcpbilling.SaveFailure(gcpBillingFailurePath(path), record); err != nil {
+			return nil, fmt.Errorf("save the GCP billing sync failure: %v", err)
+		}
+		return failure, nil
 	}
 	snapshot.SyncedAt = env.now().UTC()
 	if err := gcpbilling.Save(path, snapshot); err != nil {
 		return nil, fmt.Errorf("save the GCP billing snapshot: %v", err)
+	}
+	if err := gcpbilling.RemoveFailure(gcpBillingFailurePath(path)); err != nil {
+		return nil, fmt.Errorf("remove the GCP billing sync failure: %v", err)
 	}
 	months := map[string]bool{}
 	for _, r := range snapshot.Rows {
@@ -517,8 +551,16 @@ func gcpBillingSyncText(s gcpBillingSync) string {
 	return fmt.Sprintf("Google Cloud billing synced: %d months, %d budgets, %s\n", len(*s.Months), *s.Budgets, s.Currency)
 }
 
+// gcpBillingFailureText is the line for a sync that failed after the values were synced, or "".
+func gcpBillingFailureText(f *gcpBillingSyncFailure, syncedAt string) string {
+	if f == nil {
+		return ""
+	}
+	return fmt.Sprintf("Google Cloud: last sync failed %s: %s (%s); values from %s\n", f.FailedAt, f.Description, f.Code, syncedAt)
+}
+
 func gcpBillingQuotaText(q gcpBillingQuota) string {
-	text := gcpBillingStateText(q.Status, q.Error, q.SyncedAt, q.Stale)
+	text := gcpBillingFailureText(q.LastSyncFailure, q.SyncedAt) + gcpBillingStateText(q.Status, q.Error, q.SyncedAt, q.Stale)
 	if q.Resources == nil {
 		return text
 	}
@@ -534,7 +576,7 @@ func gcpBillingQuotaText(q gcpBillingQuota) string {
 }
 
 func gcpBillingUsageText(u gcpBillingUsage) string {
-	text := gcpBillingStateText(u.Status, u.Error, u.SyncedAt, u.Stale)
+	text := gcpBillingFailureText(u.LastSyncFailure, u.SyncedAt) + gcpBillingStateText(u.Status, u.Error, u.SyncedAt, u.Stale)
 	if u.Projects == nil {
 		return text
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // startupDialog is a provider screen that blocks startup and that Ply answers
@@ -167,8 +168,10 @@ func (s *session) blockedOnDialog() bool {
 }
 
 // answerDialog selects the target option once in each startup dialog Ply
-// answers. Any other blocked screen is left to the human.
-func (s *session) answerDialog() error {
+// answers. Any other blocked screen is left to the human. The provider may
+// redraw after the down key, so the selection is read until it shows the
+// target or the deadline passes.
+func (s *session) answerDialog(deadline time.Time) error {
 	d, selected, ok := s.dialog()
 	if !ok || s.answered[d.name] {
 		return nil
@@ -181,8 +184,18 @@ func (s *session) answerDialog() error {
 		if _, err := s.o.text(s.ctx, s.in.Herdr, []string{"pane", "send-keys", s.r.Pane, "down"}); err != nil {
 			return s.fail(StageAwaitReady, ClassAgentResponse, false, err)
 		}
-		if selected, ok = s.choice(d); !ok || selected != d.target {
-			return s.fail(StageAwaitReady, ClassNotReady, false, errors.New(d.name+" dialog did not select the intended option"))
+		for {
+			if selected, ok = s.choice(d); ok && selected == d.target {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				return s.fail(StageAwaitReady, ClassNotReady, false, errors.New(d.name+" dialog did not select the intended option"))
+			}
+			select {
+			case <-s.ctx.Done():
+				return s.fail(StageAwaitReady, ClassNotReady, false, s.ctx.Err())
+			case <-time.After(s.o.pause):
+			}
 		}
 	}
 	if _, err := s.o.text(s.ctx, s.in.Herdr, []string{"pane", "send-keys", s.r.Pane, "enter"}); err != nil {
