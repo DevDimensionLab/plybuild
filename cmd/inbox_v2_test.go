@@ -1,0 +1,329 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/devdimensionlab/plybuild/internal/inbox"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+)
+
+const inboxV2FixtureDirectory = "../schemas/ply-inbox-v2"
+
+// runInboxV2 runs ply inbox from cwd against the real workspace lookup.
+func runInboxV2(t *testing.T, cwd, stdin string, args ...string) (string, error) {
+	t.Helper()
+	t.Chdir(cwd)
+	command := newInboxCommand(workspace.SystemDependencies())
+	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
+	var stdout bytes.Buffer
+	command.SetOut(&stdout)
+	command.SetErr(&bytes.Buffer{})
+	command.SetIn(strings.NewReader(stdin))
+	command.SetArgs(args)
+	err := command.Execute()
+	return stdout.String(), err
+}
+
+func inboxV2JSON(t *testing.T, cwd, stdin string, target any, args ...string) {
+	t.Helper()
+	out, err := runInboxV2(t, cwd, stdin, append(args, "--project", "a", "--owner", "owner-1", "--format", "json")...)
+	if err != nil {
+		t.Fatalf("inbox %v: %v\n%s", args, err, out)
+	}
+	decodeInboxJSON(t, out, target)
+}
+
+func inboxV2Error(t *testing.T, cwd, stdin, class string, args ...string) {
+	t.Helper()
+	out, err := runInboxV2(t, cwd, stdin, append(args, "--format", "json")...)
+	if err == nil {
+		t.Fatalf("inbox %v succeeded: %s", args, out)
+	}
+	var result inbox.ErrorResult
+	decodeInboxJSON(t, out, &result)
+	if result.Kind != inbox.ErrorKindV2 || result.SchemaVersion != 2 || result.Class != class || !strings.HasPrefix(err.Error(), class+": ") {
+		t.Fatalf("inbox %v: %+v %v, want %s", args, result, err, class)
+	}
+}
+
+func messageV2Request(conversation, message int, direction, sent, text string) string {
+	title, source, provider := `"Svar"`, `"claude.stop_hook"`, `"claude"`
+	if direction == inbox.DirectionOwner {
+		title, source, provider = "null", "null", "null"
+	}
+	return fmt.Sprintf(`{"kind":"InboxMessagePutRequest@2","conversation_id":"conv_%032x","message_id":"msg_%032x","direction":%q,"sent_at_utc":%q,`+
+		`"title":%s,"text":%q,"answer_source":%s,"provider":%s,"write_kind":"live"}`, conversation, message, direction, sent, title, text, source, provider)
+}
+
+func TestInboxV2CommandsWriteAndReadOneConversation(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	conversation, owner, agent := fmt.Sprintf("conv_%032x", 1), fmt.Sprintf("msg_%032x", 1), fmt.Sprintf("msg_%032x", 2)
+
+	var put inbox.MessagePutResult
+	inboxV2JSON(t, root, messageV2Request(1, 1, "owner", "2026-12-10T14:00:00Z", "Hei"), &put, "message", "put", "--file", "-")
+	if put.Kind != inbox.MessagePutResultKindV2 || put.Effect != inbox.EffectCreated || put.Message.Direction != inbox.DirectionOwner {
+		t.Fatalf("owner put %+v", put)
+	}
+	file := filepath.Join(t.TempDir(), "reply.json")
+	if err := os.WriteFile(file, []byte(messageV2Request(1, 2, "agent", "2026-12-10T14:01:00Z", "Svar")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inboxV2JSON(t, root, "", &put, "message", "put", "--file", file)
+	if put.Effect != inbox.EffectCreated || put.Message.MessageID != agent {
+		t.Fatalf("agent put %+v", put)
+	}
+	text, err := runInboxV2(t, root, "", "message", "put", "--file", file, "--project", "a", "--owner", "owner-1")
+	if err != nil || !strings.HasPrefix(text, "unchanged "+conversation+"/"+agent+" sha256:") {
+		t.Fatalf("text put %q %v", text, err)
+	}
+
+	var event inbox.EventPutResult
+	eventArgs := []string{"event", "put", "--conversation", conversation, "--message", owner, "--state", "submit_attempting", "--occurred-at", "2026-12-10T14:00:01Z",
+		"--write-kind", "live"}
+	inboxV2JSON(t, root, "", &event, append(eventArgs, "--number", "1")...)
+	if event.Kind != inbox.EventPutResultKindV2 || event.Effect != inbox.EffectCreated || event.Event.Number != 1 {
+		t.Fatalf("event %+v", event)
+	}
+	// P4 through the command: a wrong number is inbox_conflict, a replay unchanged.
+	inboxV2Error(t, root, "", inbox.ClassConflict, append(eventArgs, "--number", "3", "--project", "a", "--owner", "owner-1")...)
+	inboxV2JSON(t, root, "", &event, append(eventArgs, "--number", "1")...)
+	if event.Effect != inbox.EffectUnchanged {
+		t.Fatalf("event replay %+v", event)
+	}
+
+	var mark inbox.MarkResult
+	inboxV2JSON(t, root, "", &mark, "message", "mark", "--conversation", conversation, "--message", agent, "--value", "read")
+	if mark.Kind != inbox.MarkResultKindV2 || !mark.Read || mark.Effect != inbox.EffectMarked {
+		t.Fatalf("mark %+v", mark)
+	}
+	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, "message", "mark", "--conversation", conversation, "--message", owner, "--value", "read",
+		"--project", "a", "--owner", "owner-1")
+
+	var item inbox.ConversationItem
+	inboxV2JSON(t, root, "", &item, "message", "show", "--conversation", conversation, "--message", owner)
+	if item.Kind != inbox.ItemKindV2 || item.Read != nil || item.LastEvent == nil || item.LastEvent.State != "submit_attempting" {
+		t.Fatalf("show %+v", item)
+	}
+	var list inbox.ConversationList
+	inboxV2JSON(t, root, "", &list, "message", "list", "--conversation", conversation, "--limit", "1")
+	if list.Kind != inbox.ListKindV2 || list.TotalCount != 2 || len(list.Items) != 1 || list.Items[0].MessageID != agent || list.NextCursor == nil {
+		t.Fatalf("list %+v", list)
+	}
+	inboxV2JSON(t, root, "", &list, "message", "list", "--conversation", conversation, "--limit", "1", "--cursor", *list.NextCursor)
+	if len(list.Items) != 1 || list.Items[0].MessageID != owner || list.NextCursor != nil {
+		t.Fatalf("second page %+v", list)
+	}
+	text, err = runInboxV2(t, root, "", "message", "list", "--conversation", conversation, "--project", "a", "--owner", "owner-1")
+	if err != nil || text != "Conversation a/owner-1 "+conversation+": 2 messages\n"+
+		"2026-12-10T14:01:00.000000000Z  agent  read  "+agent+"  -  Svar\n"+
+		"2026-12-10T14:00:00.000000000Z  owner  -  "+owner+"  submit_attempting  -\n" {
+		t.Fatalf("text list %q %v", text, err)
+	}
+
+	var changes inbox.Changes
+	inboxV2JSON(t, root, "", &changes, "changes")
+	want := []string{"message", "message", "message", "event", "event", "read_mark"}
+	var types []string
+	for _, change := range changes.Changes {
+		types = append(types, change.Type)
+	}
+	if changes.Kind != inbox.ChangesKindV2 || !reflect.DeepEqual(types, want) || changes.More {
+		t.Fatalf("changes %v %+v", types, changes)
+	}
+	cursor := changes.NextCursor
+	inboxV2JSON(t, root, "", &changes, "changes", "--after", cursor, "--limit", "10")
+	if len(changes.Changes) != 0 || changes.NextCursor != cursor {
+		t.Fatalf("changes without news %+v", changes)
+	}
+	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, "changes", "--after", "x", "--project", "a", "--owner", "owner-1")
+}
+
+func TestInboxV2FollowCommands(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	one, two := fmt.Sprintf("conv_%032x", 1), fmt.Sprintf("conv_%032x", 2)
+	var list inbox.FollowList
+	inboxV2JSON(t, root, "", &list, "follow", "list")
+	if list.Kind != inbox.FollowListKindV2 || list.Initialized || len(list.Conversations) != 0 {
+		t.Fatalf("list %+v", list)
+	}
+	var result inbox.FollowResult
+	for _, args := range [][]string{
+		{"follow", "add", "--conversation", one},
+		{"follow", "add", "--conversation", two},
+		{"follow", "label", "--conversation", two, "--label", "plyapp"},
+		{"follow", "set", "--conversation", two, "--conversation", one},
+		{"follow", "remove", "--conversation", one},
+	} {
+		inboxV2JSON(t, root, "", &result, args...)
+		if result.Kind != inbox.FollowResultKindV2 || result.Effect != inbox.EffectChanged {
+			t.Fatalf("%v: %+v", args, result)
+		}
+	}
+	inboxV2JSON(t, root, "", &list, "follow", "list")
+	if !list.Initialized || list.Revision != 5 || len(list.Conversations) != 1 || *list.Conversations[0].Label != "plyapp" {
+		t.Fatalf("list %+v", list)
+	}
+	text, err := runInboxV2(t, root, "", "follow", "list", "--project", "a", "--owner", "owner-1")
+	if err != nil || text != "Follow a/owner-1: revision 5, 1 conversations\n"+two+"  plyapp\n" {
+		t.Fatalf("text %q %v", text, err)
+	}
+	inboxV2Error(t, root, "", inbox.ClassItemNotFound, "follow", "label", "--conversation", one, "--label", "x", "--project", "a", "--owner", "owner-1")
+}
+
+// Import: plyapp writes old owner messages and final states with write_kind
+// import and their own historical time.
+func TestInboxV2ImportsMessagesAndEventsWithHistoricalTime(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	request := strings.Replace(messageV2Request(1, 1, "owner", "2025-02-03T04:05:06Z", "Gammel"), `"write_kind":"live"`, `"write_kind":"import"`, 1)
+	var put inbox.MessagePutResult
+	inboxV2JSON(t, root, request, &put, "message", "put", "--file", "-")
+	if put.Message.WriteKind != inbox.WriteKindImport || put.Message.SentAtUTC != "2025-02-03T04:05:06.000000000Z" {
+		t.Fatalf("imported message %+v", put.Message)
+	}
+	var event inbox.EventPutResult
+	inboxV2JSON(t, root, "", &event, "event", "put", "--conversation", put.Message.ConversationID, "--message", put.Message.MessageID, "--number", "1",
+		"--state", "answered", "--occurred-at", "2025-02-03T04:06:00Z", "--write-kind", "import")
+	if event.Event.WriteKind != inbox.WriteKindImport || event.Event.OccurredAtUTC != "2025-02-03T04:06:00.000000000Z" {
+		t.Fatalf("imported event %+v", event.Event)
+	}
+}
+
+func TestInboxV2ResolvesTheDefinedProjectAndTheWorkspaceFlag(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	inboxV2Error(t, root, "", string(workspace.ErrorProjectNotFound), "follow", "list", "--project", "nobody", "--owner", "owner-1")
+	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, "follow", "list", "--owner", "owner-1")
+	out, err := runInboxV2(t, root, "", "follow", "list", "--format", "json", "--bogus")
+	var flagError inbox.ErrorResult
+	decodeInboxJSON(t, out, &flagError)
+	if err == nil || flagError.Kind != inbox.ErrorKindV2 || flagError.Class != inbox.ClassInvalidArguments || flagError.Detail != "invalid flag" {
+		t.Fatalf("flag error %+v %v", flagError, err)
+	}
+	outside := t.TempDir()
+	var result inbox.FollowResult
+	out, err = runInboxV2(t, outside, "", "follow", "add", "--conversation", fmt.Sprintf("conv_%032x", 1), "--workspace", root, "--project", "a",
+		"--owner", "owner-1", "--format", "json")
+	if err != nil {
+		t.Fatalf("with --workspace: %v %s", err, out)
+	}
+	decodeInboxJSON(t, out, &result)
+	if _, err := os.Stat(filepath.Join(root, "a", "data", "inbox", "owner-1", "v2", "follow.json")); err != nil || result.Follow.Revision != 1 {
+		t.Fatalf("follow.json in the Project's data: %v %+v", err, result)
+	}
+}
+
+// The v2 data lies in the inbox directory, so ply data usage counts it under inbox.
+func TestInboxV2DataIsCountedUnderInbox(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	var put inbox.MessagePutResult
+	inboxV2JSON(t, root, messageV2Request(1, 1, "owner", "2026-12-10T14:00:00Z", "Hei"), &put, "message", "put", "--file", "-")
+	t.Chdir(root)
+	report, err := dataUsage(workspace.SystemDependencies(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var categories []string
+	for _, item := range report.Items {
+		categories = append(categories, item.Category)
+		if item.Category == "inbox" && item.Files != 3 {
+			t.Fatalf("inbox counts %d files, want message, log and lock: %+v", item.Files, item)
+		}
+	}
+	if !reflect.DeepEqual(categories, []string{"inbox"}) {
+		t.Fatalf("categories %v", categories)
+	}
+}
+
+// inbox_v2_extensions is always present beside the untouched v1 array and is
+// pinned by the v2 fixture.
+func TestInboxV2CapabilitiesArePinnedByTheFixture(t *testing.T) {
+	catalog := coreCapabilities(capabilityBuild{Version: "test"})
+	var ids []string
+	for _, op := range catalog.InboxV2Extensions {
+		ids = append(ids, op.ID)
+		if op.Mode != inbox.ModeV2 || op.ResultSchemas[0].SchemaVersion == nil || *op.ResultSchemas[0].SchemaVersion != 2 ||
+			op.ResultSchemas[1].Kind != inbox.ErrorKindV2 || op.Command[0] != "inbox" {
+			t.Fatalf("operation %+v", op)
+		}
+	}
+	want := []string{"inbox.message.put", "inbox.message.show", "inbox.message.list", "inbox.message.mark", "inbox.event.put",
+		"inbox.follow.list", "inbox.follow.add", "inbox.follow.remove", "inbox.follow.set", "inbox.follow.label", "inbox.changes"}
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("ids %v", ids)
+	}
+	var buffer bytes.Buffer
+	if err := inbox.Encode(&buffer, struct {
+		Kind              string                `json:"kind"`
+		InboxV2Extensions []capabilityOperation `json:"inbox_v2_extensions"`
+	}{catalog.Kind, catalog.InboxV2Extensions}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(inboxV2FixtureDirectory, "capabilities-excerpt.json")
+	if *updateInboxFixtures {
+		if err := os.WriteFile(path, buffer.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fixture, err := os.ReadFile(path); err != nil || !bytes.Equal(fixture, buffer.Bytes()) {
+		t.Fatalf("capabilities-excerpt.json differs (%v):\n%s", err, buffer.Bytes())
+	}
+	// Every advertised command exists with its selectors.
+	command := newInboxCommand(workspace.SystemDependencies())
+	for _, op := range catalog.InboxV2Extensions {
+		found, _, err := command.Find(op.Command[1:])
+		if err != nil || found.Name() != op.Command[len(op.Command)-1] {
+			t.Fatalf("%s: %v", op.ID, err)
+		}
+		for _, selector := range op.Selectors {
+			if found.Flags().Lookup(strings.TrimPrefix(selector, "--")) == nil && found.InheritedFlags().Lookup(strings.TrimPrefix(selector, "--")) == nil {
+				t.Errorf("%s has no %s", op.ID, selector)
+			}
+		}
+	}
+	out, err := json.Marshal(catalog)
+	if err != nil || !bytes.Contains(out, []byte(`"inbox_v2_extensions":[`)) {
+		t.Fatalf("catalog %v", err)
+	}
+}
+
+// Start up as plyapp does: the cursor from the end, then every conversation's
+// messages, then changes from that cursor.
+func TestInboxV2StartsFromTheEndAndListsEveryConversation(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	var changes inbox.Changes
+	inboxV2JSON(t, root, "", &changes, "changes", "--from-end")
+	if changes.NextCursor != "" || changes.More || len(changes.Changes) != 0 {
+		t.Fatalf("from the end of no log %+v", changes)
+	}
+	var put inbox.MessagePutResult
+	inboxV2JSON(t, root, messageV2Request(1, 1, "owner", "2026-12-10T14:00:00Z", "Hei"), &put, "message", "put", "--file", "-")
+	inboxV2JSON(t, root, messageV2Request(2, 2, "agent", "2026-12-10T14:01:00Z", "Svar"), &put, "message", "put", "--file", "-")
+	inboxV2JSON(t, root, "", &changes, "changes", "--from-end")
+	if changes.NextCursor == "" || len(changes.Changes) != 0 || changes.More {
+		t.Fatalf("from the end %+v", changes)
+	}
+	cursor := changes.NextCursor
+	var list inbox.ConversationList
+	inboxV2JSON(t, root, "", &list, "message", "list", "--limit", "50")
+	if list.ConversationID != nil || list.TotalCount != 2 || list.Items[0].ConversationID != fmt.Sprintf("conv_%032x", 2) {
+		t.Fatalf("list of every conversation %+v", list)
+	}
+	text, err := runInboxV2(t, root, "", "message", "list", "--project", "a", "--owner", "owner-1")
+	if err != nil || text != "Messages a/owner-1: 2 messages\n"+
+		"2026-12-10T14:01:00.000000000Z  agent  unread  "+fmt.Sprintf("conv_%032x/msg_%032x", 2, 2)+"  -  Svar\n"+
+		"2026-12-10T14:00:00.000000000Z  owner  -  "+fmt.Sprintf("conv_%032x/msg_%032x", 1, 1)+"  -  -\n" {
+		t.Fatalf("text %q %v", text, err)
+	}
+	inboxV2JSON(t, root, messageV2Request(1, 3, "owner", "2026-12-10T14:02:00Z", "Igjen"), &put, "message", "put", "--file", "-")
+	inboxV2JSON(t, root, "", &changes, "changes", "--after", cursor)
+	if len(changes.Changes) != 1 || changes.Changes[0].Message.MessageID != fmt.Sprintf("msg_%032x", 3) {
+		t.Fatalf("changes after the start %+v", changes)
+	}
+	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, "changes", "--from-end", "--after", cursor, "--project", "a", "--owner", "owner-1")
+}

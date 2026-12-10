@@ -1,0 +1,16 @@
+{
+  "kind": "InboxEventPutResult@2",
+  "schema_version": 2,
+  "effect": "created",
+  "event": {
+    "kind": "InboxEvent@2",
+    "schema_version": 2,
+    "conversation_id": "conv_00000000000000000000000000000001",
+    "message_id": "msg_00000000000000000000000000000001",
+    "number": 1,
+    "state": "submit_attempting",
+    "occurred_at_utc": "2026-12-10T14:00:01.000000000Z",
+    "write_kind": "live",
+    "recorded_at_utc": "2026-11-11T15:00:00.000000000Z"
+  }
+}

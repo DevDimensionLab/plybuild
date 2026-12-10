@@ -1,0 +1,319 @@
+package inbox
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/atomicfile"
+)
+
+// Contract ply-inbox-v2: conversations with messages in both directions,
+// delivery events, read marks, the followed conversations and one change log.
+// It lives beside v1 in <root>/<owner>/v2 and shares the v1 lock.
+const (
+	SchemaVersionV2 = 2
+	ModeV2          = "inbox_v2"
+
+	MessagePutRequestKindV2 = "InboxMessagePutRequest@2"
+	PayloadKindV2           = "InboxPayload@2"
+	MessageKindV2           = "InboxMessage@2"
+	MessagePutResultKindV2  = "InboxMessagePutResult@2"
+	ItemKindV2              = "InboxItem@2"
+	ListKindV2              = "InboxList@2"
+	MarkResultKindV2        = "InboxMarkResult@2"
+	ReadMarkKindV2          = "InboxReadMark@2"
+	EventKindV2             = "InboxEvent@2"
+	EventPutResultKindV2    = "InboxEventPutResult@2"
+	FollowKindV2            = "InboxFollow@2"
+	FollowListKindV2        = "InboxFollowList@2"
+	FollowResultKindV2      = "InboxFollowResult@2"
+	ChangesKindV2           = "InboxChanges@2"
+	LogKindV2               = "InboxLog@2"
+	ErrorKindV2             = "InboxError@2"
+)
+
+// ClassCursorInvalid: the changes cursor belongs to another or a recreated
+// log; the consumer starts again from the empty cursor.
+const ClassCursorInvalid = "inbox_cursor_invalid"
+
+// Directions of a message.
+const (
+	DirectionOwner = "owner"
+	DirectionAgent = "agent"
+)
+
+// EffectChanged is the effect of a follow write that changed the list.
+const EffectChanged = "changed"
+
+// Change types in the log and in changes.
+const (
+	ChangeMessage  = "message"
+	ChangeEvent    = "event"
+	ChangeReadMark = "read_mark"
+	ChangeFollow   = "follow"
+)
+
+// NewErrorResultV2 is the InboxError@2 of err.
+func NewErrorResultV2(err *Error) ErrorResult {
+	result := NewErrorResult(err)
+	result.Kind, result.SchemaVersion = ErrorKindV2, SchemaVersionV2
+	return result
+}
+
+// ConversationMessage is InboxMessage@2, the exact content of one message
+// file. title, answer_source and provider are null for an owner message.
+type ConversationMessage struct {
+	Kind           string  `json:"kind"`
+	SchemaVersion  int     `json:"schema_version"`
+	ProjectID      string  `json:"project_id"`
+	Owner          string  `json:"owner"`
+	ConversationID string  `json:"conversation_id"`
+	MessageID      string  `json:"message_id"`
+	Direction      string  `json:"direction"`
+	SentAtUTC      string  `json:"sent_at_utc"`
+	Title          *string `json:"title"`
+	Text           string  `json:"text"`
+	AnswerSource   *string `json:"answer_source"`
+	Provider       *string `json:"provider"`
+	WriteKind      string  `json:"write_kind"`
+	RecordedAtUTC  string  `json:"recorded_at_utc"`
+	PayloadSHA256  string  `json:"payload_sha256"`
+}
+
+// ConversationItem is InboxItem@2: the message, its read state and its last
+// delivery event. Read is null for an owner message and when the mark is
+// unreadable; LastEvent is null without events.
+type ConversationItem struct {
+	Kind           string  `json:"kind"`
+	SchemaVersion  int     `json:"schema_version"`
+	ProjectID      string  `json:"project_id"`
+	Owner          string  `json:"owner"`
+	ConversationID string  `json:"conversation_id"`
+	MessageID      string  `json:"message_id"`
+	Direction      string  `json:"direction"`
+	SentAtUTC      string  `json:"sent_at_utc"`
+	Title          *string `json:"title"`
+	Text           string  `json:"text"`
+	AnswerSource   *string `json:"answer_source"`
+	Provider       *string `json:"provider"`
+	WriteKind      string  `json:"write_kind"`
+	RecordedAtUTC  string  `json:"recorded_at_utc"`
+	PayloadSHA256  string  `json:"payload_sha256"`
+	Read           *bool   `json:"read"`
+	LastEvent      *Event  `json:"last_event"`
+}
+
+func newConversationItem(m ConversationMessage, read *bool, last *Event) ConversationItem {
+	return ConversationItem{ItemKindV2, SchemaVersionV2, m.ProjectID, m.Owner, m.ConversationID, m.MessageID, m.Direction, m.SentAtUTC, m.Title, m.Text,
+		m.AnswerSource, m.Provider, m.WriteKind, m.RecordedAtUTC, m.PayloadSHA256, read, last}
+}
+
+// MessagePutResult is InboxMessagePutResult@2.
+type MessagePutResult struct {
+	Kind          string              `json:"kind"`
+	SchemaVersion int                 `json:"schema_version"`
+	Effect        string              `json:"effect"`
+	Message       ConversationMessage `json:"message"`
+}
+
+// ConversationList is InboxList@2: one page of one conversation, or of every
+// conversation when ConversationID is null, newest first.
+type ConversationList struct {
+	Kind           string             `json:"kind"`
+	SchemaVersion  int                `json:"schema_version"`
+	ProjectID      string             `json:"project_id"`
+	Owner          string             `json:"owner"`
+	ConversationID *string            `json:"conversation_id"`
+	Limit          int                `json:"limit"`
+	Cursor         *string            `json:"cursor"`
+	NextCursor     *string            `json:"next_cursor"`
+	TotalCount     int                `json:"total_count"`
+	Items          []ConversationItem `json:"items"`
+	Invalid        []InvalidEntry     `json:"invalid"`
+}
+
+// Event is InboxEvent@2, one delivery event of a message. Number is 1 for
+// the first event and one more than the last for each next.
+type Event struct {
+	Kind           string `json:"kind"`
+	SchemaVersion  int    `json:"schema_version"`
+	ConversationID string `json:"conversation_id"`
+	MessageID      string `json:"message_id"`
+	Number         int64  `json:"number"`
+	State          string `json:"state"`
+	OccurredAtUTC  string `json:"occurred_at_utc"`
+	WriteKind      string `json:"write_kind"`
+	RecordedAtUTC  string `json:"recorded_at_utc"`
+}
+
+// EventPutResult is InboxEventPutResult@2.
+type EventPutResult struct {
+	Kind          string `json:"kind"`
+	SchemaVersion int    `json:"schema_version"`
+	Effect        string `json:"effect"`
+	Event         Event  `json:"event"`
+}
+
+// ReadMarkV2 is InboxReadMark@2; its presence means read.
+type ReadMarkV2 struct {
+	Kind           string `json:"kind"`
+	SchemaVersion  int    `json:"schema_version"`
+	ConversationID string `json:"conversation_id"`
+	MessageID      string `json:"message_id"`
+	MarkedAtUTC    string `json:"marked_at_utc"`
+}
+
+// FollowEntry is one followed conversation with the name last set for it.
+type FollowEntry struct {
+	ConversationID string  `json:"conversation_id"`
+	Label          *string `json:"label"`
+	LabeledAtUTC   *string `json:"labeled_at_utc"`
+}
+
+// Follow is InboxFollow@2, the content of follow.json.
+type Follow struct {
+	Kind          string        `json:"kind"`
+	SchemaVersion int           `json:"schema_version"`
+	ProjectID     string        `json:"project_id"`
+	Owner         string        `json:"owner"`
+	Revision      int64         `json:"revision"`
+	Conversations []FollowEntry `json:"conversations"`
+}
+
+// FollowList is InboxFollowList@2. Initialized is false until the first
+// follow write; the list is then empty at revision 0.
+type FollowList struct {
+	Kind          string        `json:"kind"`
+	SchemaVersion int           `json:"schema_version"`
+	ProjectID     string        `json:"project_id"`
+	Owner         string        `json:"owner"`
+	Initialized   bool          `json:"initialized"`
+	Revision      int64         `json:"revision"`
+	Conversations []FollowEntry `json:"conversations"`
+}
+
+// FollowResult is InboxFollowResult@2.
+type FollowResult struct {
+	Kind          string     `json:"kind"`
+	SchemaVersion int        `json:"schema_version"`
+	Effect        string     `json:"effect"`
+	Follow        FollowList `json:"follow"`
+}
+
+// ReadMarkChange is a read mark set or removed. MarkedAtUTC is the time of the
+// stored mark while read; without a mark it is null.
+type ReadMarkChange struct {
+	ConversationID string  `json:"conversation_id"`
+	MessageID      string  `json:"message_id"`
+	Read           bool    `json:"read"`
+	MarkedAtUTC    *string `json:"marked_at_utc"`
+}
+
+// Change is one entry of changes; exactly the member named by Type is set.
+// A follow change carries the follow list as it is when changes reads it.
+type Change struct {
+	Type     string               `json:"type"`
+	Message  *ConversationMessage `json:"message,omitempty"`
+	Event    *Event               `json:"event,omitempty"`
+	ReadMark *ReadMarkChange      `json:"read_mark,omitempty"`
+	Follow   *FollowList          `json:"follow,omitempty"`
+}
+
+// ChangeInvalid is a log line changes could not use. ConversationID and
+// MessageID name its message when the line could be decoded and names one.
+type ChangeInvalid struct {
+	Entry          string  `json:"entry"`
+	Error          string  `json:"error"`
+	ConversationID *string `json:"conversation_id"`
+	MessageID      *string `json:"message_id"`
+}
+
+// Changes is InboxChanges@2.
+type Changes struct {
+	Kind          string          `json:"kind"`
+	SchemaVersion int             `json:"schema_version"`
+	ProjectID     string          `json:"project_id"`
+	Owner         string          `json:"owner"`
+	Cursor        string          `json:"cursor"`
+	NextCursor    string          `json:"next_cursor"`
+	More          bool            `json:"more"`
+	Changes       []Change        `json:"changes"`
+	Invalid       []ChangeInvalid `json:"invalid"`
+}
+
+// Conversations is the v2 Inbox of one owner in one project.
+type Conversations struct {
+	root, project, owner string
+	now                  func() time.Time
+	replace              func(string, []byte, fs.FileMode) error
+	lockTimeout          time.Duration
+	// ops counts directory and file reads, so tests can bound the work of
+	// an operation without timing it.
+	ops     struct{ dirReads, fileReads int }
+	syncLog func(*os.File) error
+	// newLogID names a new log; tests fix it.
+	newLogID func() (string, error)
+}
+
+const (
+	v2Name           = "v2"
+	logName          = "log.jsonl"
+	followName       = "follow.json"
+	conversationsDir = "c"
+	messagesDirV2    = "m"
+	eventsDirV2      = "e"
+	readDirV2        = "r"
+	eventSuffix      = ".jsonl"
+)
+
+// OpenConversations returns the v2 store of owner in project below the
+// absolute Inbox root. Nothing is created until a write.
+func OpenConversations(root, project, owner string) (*Conversations, error) {
+	store, err := Open(root, project, owner)
+	if err != nil {
+		return nil, err
+	}
+	return &Conversations{root: store.root, project: store.project, owner: store.owner, now: time.Now, replace: atomicfile.Replace,
+		lockTimeout: defaultLockTimeout, syncLog: (*os.File).Sync, newLogID: randomLogID}, nil
+}
+
+// lock takes the lock v1 writes take, so v1 and v2 writes never interleave.
+func (c *Conversations) lock() (func(), error) {
+	return (&Store{root: c.root, lockTimeout: c.lockTimeout}).lock()
+}
+
+func (c *Conversations) dir() string     { return filepath.Join(c.root, c.owner, v2Name) }
+func (c *Conversations) logPath() string { return filepath.Join(c.dir(), logName) }
+func (c *Conversations) conversationDir(conversation string) string {
+	return filepath.Join(c.dir(), conversationsDir, conversation)
+}
+func (c *Conversations) messagesDir(conversation string) string {
+	return filepath.Join(c.conversationDir(conversation), messagesDirV2)
+}
+func (c *Conversations) eventsPath(conversation, message string) string {
+	return filepath.Join(c.conversationDir(conversation), eventsDirV2, message+eventSuffix)
+}
+func (c *Conversations) markPath(conversation, message string) string {
+	return filepath.Join(c.conversationDir(conversation), readDirV2, message+fileSuffix)
+}
+
+// readFile is readStrict, counted.
+func (c *Conversations) readFile(path string) ([]byte, error) {
+	c.ops.fileReads++
+	return readStrict(path)
+}
+
+// ensureDirectories creates each missing directory below the Inbox root in order.
+func ensureDirectories(paths ...string) error {
+	for _, path := range paths {
+		if err := ensureDirectory(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// now is the canonical current time.
+func (c *Conversations) nowUTC() string { return c.now().UTC().Format(canonicalLayout) }

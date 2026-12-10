@@ -32,6 +32,16 @@ func newInboxCommand(dependencies workspace.Dependencies) *cobra.Command {
 		})(project)
 	})
 	command.PersistentFlags().StringVar(&root, "workspace", "", "physical workspace root (default: the workspace containing the current directory)")
+	command.AddCommand(newInboxV2Commands(func(project string) (string, error) {
+		d := dependencies
+		if root != "" {
+			var err error
+			if d, err = workspace.AtRoot(dependencies, root); err != nil {
+				return "", inboxInvalidArguments("workspace must be its physical root")
+			}
+		}
+		return inboxV2Directory(d, project)
+	})...)
 	return command
 }
 
@@ -198,15 +208,21 @@ func inboxDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, err
 		if err == nil {
 			return result.Project.Data().Inbox()
 		}
-		var projectError *workspace.ProjectError
-		switch {
-		case errors.As(err, &projectError) && projectError.Class == workspace.ErrorProjectNotFound:
-			return "", &workspace.ProjectError{Class: workspace.ErrorProjectNotFound, Detail: "project " + value + " is not registered"}
-		case errors.As(err, &projectError):
-			return "", &workspace.ProjectError{Class: projectError.Class, Detail: "could not resolve project " + value}
-		}
-		return "", &inbox.Error{Class: inbox.ClassIOError, Detail: "could not resolve project " + value}
+		return "", inboxProjectError(value, err)
 	}
+}
+
+// inboxProjectError keeps only the class of a workspace error, whose details
+// carry absolute paths.
+func inboxProjectError(value string, err error) error {
+	var projectError *workspace.ProjectError
+	switch {
+	case errors.As(err, &projectError) && projectError.Class == workspace.ErrorProjectNotFound:
+		return &workspace.ProjectError{Class: workspace.ErrorProjectNotFound, Detail: "project " + value + " is not registered"}
+	case errors.As(err, &projectError):
+		return &workspace.ProjectError{Class: projectError.Class, Detail: "could not resolve project " + value}
+	}
+	return &inbox.Error{Class: inbox.ClassIOError, Detail: "could not resolve project " + value}
 }
 
 func readInboxRequest(cmd *cobra.Command, file string) ([]byte, error) {

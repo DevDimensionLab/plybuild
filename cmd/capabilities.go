@@ -46,6 +46,7 @@ type capabilityCatalog struct {
 	ReadExtensions     []capabilityOperation `json:"read_extensions"`
 	WorkflowExtensions []capabilityOperation `json:"workflow_extensions,omitempty"`
 	InboxExtensions    []capabilityOperation `json:"inbox_extensions"`
+	InboxV2Extensions  []capabilityOperation `json:"inbox_v2_extensions"`
 }
 
 func embeddedCapabilityBuild(info *debug.BuildInfo) capabilityBuild {
@@ -192,7 +193,7 @@ func coreCapabilities(build capabilityBuild) capabilityCatalog {
 		}
 		return workflow[i].ID < workflow[j].ID
 	})
-	return capabilityCatalog{"PlyCapabilities@1", workspace.CoreReadSchemaVersion, build, "workspace-core-read", ops, extensions, workflow, inboxCapabilities()}
+	return capabilityCatalog{"PlyCapabilities@1", workspace.CoreReadSchemaVersion, build, "workspace-core-read", ops, extensions, workflow, inboxCapabilities(), inboxV2Capabilities()}
 }
 
 // inboxCapabilities is the additive inbox_v1 contract; it is always present.
@@ -265,7 +266,7 @@ func newCapabilitiesCommand(build func() capabilityBuild) *cobra.Command {
 					return err
 				}
 			}
-			for _, op := range append(append([]capabilityOperation{}, catalog.WorkflowExtensions...), catalog.InboxExtensions...) {
+			for _, op := range append(append(append([]capabilityOperation{}, catalog.WorkflowExtensions...), catalog.InboxExtensions...), catalog.InboxV2Extensions...) {
 				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "  %s (%s): %s; effect: %s\n", op.ID, op.Mode, strings.Join(op.Command, " "), op.Effect); err != nil {
 					return err
 				}

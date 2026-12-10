@@ -1,0 +1,7 @@
+{
+  "kind": "InboxError@2",
+  "schema_version": 2,
+  "class": "inbox_conflict",
+  "detail": "number must be the last event's number or one more",
+  "retryable": false
+}

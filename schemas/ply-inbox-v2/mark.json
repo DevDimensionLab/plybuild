@@ -1,0 +1,8 @@
+{
+  "kind": "InboxMarkResult@2",
+  "schema_version": 2,
+  "conversation_id": "conv_00000000000000000000000000000001",
+  "message_id": "msg_00000000000000000000000000000002",
+  "read": true,
+  "effect": "marked"
+}

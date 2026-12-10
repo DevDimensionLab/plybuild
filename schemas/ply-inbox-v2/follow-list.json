@@ -1,0 +1,15 @@
+{
+  "kind": "InboxFollowList@2",
+  "schema_version": 2,
+  "project_id": "ply",
+  "owner": "owner-1",
+  "initialized": true,
+  "revision": 2,
+  "conversations": [
+    {
+      "conversation_id": "conv_00000000000000000000000000000001",
+      "label": "plyapp",
+      "labeled_at_utc": "2026-11-11T15:00:00.000000000Z"
+    }
+  ]
+}

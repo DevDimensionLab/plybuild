@@ -65,9 +65,10 @@ func systemAgentRegisterDependencies() agentRegisterDependencies {
 
 // agentDeviationText says what each deviation means in the text of hello.
 var agentDeviationText = map[string]string{
-	agentregister.DeviationCwdOutsideRepo: "the working directory is outside every path of the workspace registry",
-	agentregister.DeviationGone:           "Herdr does not know this session",
-	agentregister.DeviationDuplicateName:  "another live session is registered with this name",
+	agentregister.DeviationCwdOutsideRepo:   "the working directory is outside every path of the workspace registry",
+	agentregister.DeviationGone:             "Herdr does not know this session",
+	agentregister.DeviationDuplicateName:    "another live session is registered with this name",
+	agentregister.DeviationDuplicatePlanner: "another live session is registered as planner of this project and repo",
 }
 
 // newAgentRegisterCommands are hello, list and forget of ply agent.
@@ -145,8 +146,8 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 	list := prepare(&cobra.Command{
 		Use:   "list [--project <project-id>]",
 		Short: "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",
-		Long: "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by), observed\n" +
-			"(pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed;\n" +
+		Long: "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by), conversation_id,\n" +
+			"observed (pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed;\n" +
 			"context_used_percent, read from the status line of the pane of a Claude («ctx <n>%») or Codex («Context <n>% left»), left out\n" +
 			"when it cannot be read within half a second), status\n" +
 			"(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\n" +
@@ -155,6 +156,11 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"  unregistered      Herdr answered and has a Claude or Codex agent without a post\n" +
 			"  gone              Herdr answered and does not know the registered session\n" +
 			"  duplicate_name    two live sessions are registered with the same name\n" +
+			"  duplicate_planner two live sessions are registered with role planner in the same project and repo\n" +
+			"conversation_id (conv_ and 32 hex) is the agent's conversation, derived and never stored: the single live post with role\n" +
+			"planner and both project and repo set has the conversation of (project, repo, planner), so it keeps it across a restart with\n" +
+			"a new session; every other agent with a session has the conversation of its actor. It is left out for an agent without a\n" +
+			"session, and for a planner post while Herdr is unavailable, since liveness is then unknown.\n" +
 			"With --project only agents registered in that Project are listed; unregistered agents are listed only without it.\n" +
 			"sources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\n" +
 			"Project. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\n" +

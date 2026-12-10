@@ -1131,10 +1131,17 @@ ply agent forget --actor claude:<session-id>
   | `unregistered` | Herdr answered and has a Claude or Codex agent without a post |
   | `gone` | Herdr answered and does not know the registered session |
   | `duplicate_name` | two live sessions are registered with the same name |
+  | `duplicate_planner` | two live sessions are registered with role `planner` in the same project and repo |
 
   With `--project` only agents registered in that Project are listed;
   unregistered agents are listed only without it. A deviation is a warning:
   Ply refuses nothing because of one.
+- `conversation_id` (`conv_` and 32 hex) is the agent's conversation, derived
+  and never stored. The single live post with role `planner` and both project
+  and repo set has the conversation of (project, repo, planner), so a planner
+  keeps it across a restart with a new session. Every other agent with a
+  session has the conversation of its actor. It is left out for an agent
+  without a session, and for a planner post while Herdr is unavailable.
 - `sources` names what `list` read, each `ok` or `unavailable` with an
   `error`: `herdr`, `workspace` and `agent-status:<project>` for every Project.
   Outside a workspace the register and Herdr are still listed; no directory is

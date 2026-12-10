@@ -1,0 +1,33 @@
+{
+  "kind": "InboxList@2",
+  "schema_version": 2,
+  "project_id": "ply",
+  "owner": "owner-1",
+  "conversation_id": null,
+  "limit": 1,
+  "cursor": null,
+  "next_cursor": "eyJjb252ZXJzYXRpb25faWQiOiIiLCJrZXkiOiIyMDI2MTIxMFQxNDAyMDAuMDAwMDAwMDAwWl9tc2dfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDJfY29udl8wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsIm93bmVyIjoib3duZXItMSIsInByb2plY3RfaWQiOiJwbHkiLCJ2ZXJzaW9uIjoyfQ",
+  "total_count": 2,
+  "items": [
+    {
+      "kind": "InboxItem@2",
+      "schema_version": 2,
+      "project_id": "ply",
+      "owner": "owner-1",
+      "conversation_id": "conv_00000000000000000000000000000001",
+      "message_id": "msg_00000000000000000000000000000002",
+      "direction": "agent",
+      "sent_at_utc": "2026-12-10T14:02:00.000000000Z",
+      "title": "Svar",
+      "text": "Svar nummer msg_00000000000000000000000000000002",
+      "answer_source": "claude.stop_hook",
+      "provider": "claude",
+      "write_kind": "live",
+      "recorded_at_utc": "2026-11-11T15:00:00.000000000Z",
+      "payload_sha256": "sha256:b3adcef37f24cd23034f4f17324966f2378403e886b080387f3384cc3bb2433e",
+      "read": true,
+      "last_event": null
+    }
+  ],
+  "invalid": []
+}

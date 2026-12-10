@@ -1,0 +1,17 @@
+{
+  "kind": "InboxMessage@2",
+  "schema_version": 2,
+  "project_id": "ply",
+  "owner": "owner-1",
+  "conversation_id": "conv_00000000000000000000000000000001",
+  "message_id": "msg_00000000000000000000000000000001",
+  "direction": "owner",
+  "sent_at_utc": "2026-12-10T14:00:00.000000000Z",
+  "title": null,
+  "text": "Kan du se på review-pakken?",
+  "answer_source": null,
+  "provider": null,
+  "write_kind": "live",
+  "recorded_at_utc": "2026-11-11T15:00:00.000000000Z",
+  "payload_sha256": "sha256:6dbe32f2b97d1c7b4853f524b508e98cda0a25c5ab631b978c37ff287b782806"
+}

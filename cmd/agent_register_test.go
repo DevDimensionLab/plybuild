@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -851,5 +852,59 @@ func TestAgentHelloStoresLaunchQuotaOverride(t *testing.T) {
 	}
 	if !strings.Contains(out, `"quota_override"`) || !strings.Contains(out, "owner chose this") {
 		t.Fatalf("lost override: %s", out)
+	}
+}
+
+// A restarted planner keeps its conversation in the list; a second live
+// planner of the same repo makes both duplicate_planner with their own.
+func TestAgentListGivesThePlannerOfARepoOneConversation(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd)}}
+	registerSession(t, "s-1", "")
+	agentHelloJSON(t, herdr, cwd, "--name", "a-plan", "--role", "planner", "--project", "a", "--repo", "a-app")
+	conversation := func(list registerList, actor string) string {
+		for _, a := range list.Agents {
+			if a.Actor == actor {
+				return a.ConversationID
+			}
+		}
+		t.Fatalf("no agent %s", actor)
+		return ""
+	}
+	before := conversation(agentListJSON(t, herdr, root), "claude:s-1")
+	if !regexp.MustCompile(`^conv_[0-9a-f]{32}$`).MatchString(before) {
+		t.Fatalf("planner conversation %q", before)
+	}
+
+	// Restart: the old session is gone and a new one says hello as planner.
+	herdr.agents = []agentwork.Observation{herdrAgent("claude", "s-2", "w1:p2", "w1:t1", cwd)}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "s-2")
+	agentHelloJSON(t, herdr, cwd, "--name", "a-plan", "--role", "planner", "--project", "a", "--repo", "a-app")
+	list := agentListJSON(t, herdr, root)
+	if after := conversation(list, "claude:s-2"); after != before {
+		t.Fatalf("conversation after restart %q, before %q", after, before)
+	}
+	if old := conversation(list, "claude:s-1"); old == before || old == "" {
+		t.Fatalf("gone planner conversation %q", old)
+	}
+
+	// A second live planner of the repo.
+	herdr.agents = append(herdr.agents, herdrAgent("codex", "x-3", "w1:p3", "w1:t3", cwd))
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "x-3")
+	out, err := runAgentRegister(t, herdr, cwd, "hello", "--name", "a-plan-2", "--role", "planner", "--project", "a", "--repo", "a-app")
+	if err != nil || !strings.Contains(out, "deviation duplicate_planner: another live session is registered as planner of this project and repo\n") {
+		t.Fatalf("hello %q %v", out, err)
+	}
+	list = agentListJSON(t, herdr, root)
+	for _, actor := range []string{"claude:s-2", "codex:x-3"} {
+		if got := conversation(list, actor); got == before || got == "" {
+			t.Errorf("%s conversation %q while two planners live", actor, got)
+		}
+	}
+	text, err := runAgentRegister(t, herdr, root, "list")
+	if err != nil || !strings.Contains(text, "a-plan claude:s-2 planner a working w1:p2 - duplicate_planner\n") {
+		t.Fatalf("text %q %v", text, err)
 	}
 }

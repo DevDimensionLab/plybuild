@@ -1,0 +1,12 @@
+{
+  "kind": "InboxMessagePutRequest@2",
+  "conversation_id": "conv_00000000000000000000000000000001",
+  "message_id": "msg_00000000000000000000000000000001",
+  "direction": "owner",
+  "sent_at_utc": "2026-12-10T14:00:00Z",
+  "title": null,
+  "text": "Kan du se på review-pakken?",
+  "answer_source": null,
+  "provider": null,
+  "write_kind": "live"
+}

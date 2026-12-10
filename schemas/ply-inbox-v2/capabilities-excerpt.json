@@ -1,0 +1,368 @@
+{
+  "kind": "PlyCapabilities@1",
+  "inbox_v2_extensions": [
+    {
+      "id": "inbox.message.put",
+      "command": [
+        "inbox",
+        "message",
+        "put"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--file"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxMessagePutResult@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "inbox_message_record"
+    },
+    {
+      "id": "inbox.message.show",
+      "command": [
+        "inbox",
+        "message",
+        "show"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--conversation",
+        "--message"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxItem@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "read"
+    },
+    {
+      "id": "inbox.message.list",
+      "command": [
+        "inbox",
+        "message",
+        "list"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--conversation",
+        "--limit",
+        "--cursor"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxList@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "read"
+    },
+    {
+      "id": "inbox.message.mark",
+      "command": [
+        "inbox",
+        "message",
+        "mark"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--conversation",
+        "--message",
+        "--value"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxMarkResult@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "inbox_read_mark"
+    },
+    {
+      "id": "inbox.event.put",
+      "command": [
+        "inbox",
+        "event",
+        "put"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--conversation",
+        "--message",
+        "--number",
+        "--state",
+        "--occurred-at",
+        "--write-kind"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxEventPutResult@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "inbox_event_record"
+    },
+    {
+      "id": "inbox.follow.list",
+      "command": [
+        "inbox",
+        "follow",
+        "list"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxFollowList@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "read"
+    },
+    {
+      "id": "inbox.follow.add",
+      "command": [
+        "inbox",
+        "follow",
+        "add"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--conversation"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxFollowResult@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "inbox_follow_record"
+    },
+    {
+      "id": "inbox.follow.remove",
+      "command": [
+        "inbox",
+        "follow",
+        "remove"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--conversation"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxFollowResult@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "inbox_follow_record"
+    },
+    {
+      "id": "inbox.follow.set",
+      "command": [
+        "inbox",
+        "follow",
+        "set"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--conversation"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxFollowResult@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "inbox_follow_record"
+    },
+    {
+      "id": "inbox.follow.label",
+      "command": [
+        "inbox",
+        "follow",
+        "label"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--conversation",
+        "--label"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxFollowResult@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "inbox_follow_record"
+    },
+    {
+      "id": "inbox.changes",
+      "command": [
+        "inbox",
+        "changes"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--after",
+        "--limit",
+        "--from-end"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxChanges@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "read"
+    }
+  ]
+}

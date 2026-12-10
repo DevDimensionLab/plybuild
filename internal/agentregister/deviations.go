@@ -16,7 +16,10 @@ const (
 	// DeviationGone: Herdr answered and does not know the registered session.
 	DeviationGone = "gone"
 	// DeviationDuplicateName: two live sessions are registered with the name.
-	DeviationDuplicateName      = "duplicate_name"
+	DeviationDuplicateName = "duplicate_name"
+	// DeviationDuplicatePlanner: two live sessions are registered as planner
+	// in the same project and repo, so neither has the planner conversation.
+	DeviationDuplicatePlanner   = "duplicate_planner"
 	DeviationModelNotAdvised    = "model_not_advised"
 	DeviationProviderNotAdvised = "provider_not_advised"
 )
@@ -65,13 +68,19 @@ type Status struct {
 type Agent struct {
 	Advice map[string]string `json:"advice,omitempty"`
 	Record
-	Observed   Observed `json:"observed"`
-	Status     *Status  `json:"status"`
-	Deviations []string `json:"deviations"`
+	// ConversationID is the agent's conversation (see Merge), left out for an
+	// agent without a session and for a planner post while Herdr is unknown.
+	ConversationID string   `json:"conversation_id,omitempty"`
+	Observed       Observed `json:"observed"`
+	Status         *Status  `json:"status"`
+	Deviations     []string `json:"deviations"`
 }
 
 // Merge joins the posts with one reading of Herdr and the status posts by
-// actor, and computes each agent's deviations. inRepo says whether a
+// actor, and computes each agent's deviations and conversation: the single
+// live planner post of a (project, repo) has the conversation of that pair,
+// every other agent with a session the conversation of its actor. While Herdr
+// is unknown no planner post has a conversation, since liveness is unknown. inRepo says whether a
 // directory lies under a path the workspace registry resolves; nil means that
 // is not known, and no directory is then judged. Agents with a
 // name come first, by name and actor; the rest follow by actor and pane.
@@ -92,10 +101,13 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 			live[actor] = a
 		}
 	}
-	liveByName := map[string]int{}
+	liveByName, liveByPlanner := map[string]int{}, map[string]int{}
 	for _, r := range records {
 		if _, found := live[r.Actor]; found {
 			liveByName[r.Name]++
+			if key := plannerKey(r); key != "" {
+				liveByPlanner[key]++
+			}
 		}
 	}
 	observe := func(a LiveAgent) Observed {
@@ -114,6 +126,9 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 			deviations = []string{}
 		}
 		agent := Agent{Record: r, Observed: observed, Deviations: deviations}
+		if r.Actor != "" && (answered || plannerKey(r) == "") {
+			agent.ConversationID = actorConversationID(r.Actor)
+		}
 		if status, found := statuses[r.Actor]; found && r.Actor != "" {
 			agent.Status = &status
 		}
@@ -133,7 +148,14 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 			if liveByName[r.Name] > 1 {
 				deviations = append(deviations, DeviationDuplicateName)
 			}
+			key := plannerKey(r)
+			if key != "" && liveByPlanner[key] > 1 {
+				deviations = append(deviations, DeviationDuplicatePlanner)
+			}
 			add(r, observe(a), deviations...)
+			if key != "" && liveByPlanner[key] == 1 {
+				agents[len(agents)-1].ConversationID = plannerConversationID(r.Project, r.Repo)
+			}
 		}
 	}
 	for actor, a := range live {
