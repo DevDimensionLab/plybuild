@@ -8,9 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
@@ -45,6 +48,7 @@ type agentListSource struct {
 type agentHerdr interface {
 	List() ([]agentwork.Observation, error)
 	Tabs() ([]agentwork.Tab, error)
+	PaneText(pane string, lines int, ansi bool) (string, error)
 }
 
 type agentRegisterDependencies struct {
@@ -142,7 +146,9 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 		Use:   "list [--project <project-id>]",
 		Short: "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",
 		Long: "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by), observed\n" +
-			"(pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed), status\n" +
+			"(pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed;\n" +
+			"context_used_percent, read from the status line of the pane of a Claude («ctx <n>%») or Codex («Context <n>% left»), left out\n" +
+			"when it cannot be read within half a second), status\n" +
 			"(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\n" +
 			"deviations they do not know:\n" +
 			"  cwd_outside_repo  the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n" +
@@ -154,7 +160,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"Project. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\n" +
 			"Files that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\n" +
 			"Nothing is written.\n" +
-			"Text lines are <name> <actor> <role> <project> <state> <pane> [<deviations>], with - for what is not known, then\n" +
+			"Text lines are <name> <actor> <role> <project> <state> <pane> <context> [<deviations>], with - for what is not known, then\n" +
 			"invalid <file>: <error> and unavailable <source>: <error>.",
 		Example: "  ply agent list --format json\n  ply agent list --project ply",
 		Args:    validate(),
@@ -172,6 +178,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 				invalid = append(invalid, agentregister.InvalidFile{File: "register/" + file.File, Error: file.Error})
 			}
 			herdr := d.readHerdr()
+			herdr.readContexts(d.herdr)
 			sources := []agentListSource{agentSource("herdr", herdr.err)}
 			var inRepo func(string) bool
 			var posts []agentregister.Status
@@ -215,7 +222,10 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			}
 			var out strings.Builder
 			for _, agent := range agents {
-				fields := []string{agent.Name, agent.Actor, agent.Role, agent.Project, agent.Observed.State, agent.Observed.Pane}
+				fields := []string{agent.Name, agent.Actor, agent.Role, agent.Project, agent.Observed.State, agent.Observed.Pane, ""}
+				if used := agent.Observed.ContextUsedPercent; used != nil {
+					fields[6] = strconv.Itoa(*used) + "%"
+				}
 				for i, field := range fields {
 					if field == "" {
 						fields[i] = "-"
@@ -483,12 +493,62 @@ func agentStatuses(records []agentregister.Record, posts []agentregister.Status)
 	return statuses
 }
 
-// agentHerdrReading is one reading of Herdr's agents and tabs.
+// agentHerdrReading is one reading of Herdr's agents and tabs, and the
+// context use read from their panes by pane.
 type agentHerdrReading struct {
-	agents []agentwork.Observation
-	listed bool
-	tabs   []agentwork.Tab
-	err    string
+	agents  []agentwork.Observation
+	listed  bool
+	tabs    []agentwork.Tab
+	err     string
+	context map[string]int
+}
+
+const (
+	// agentContextLines is how much of a pane the status line is read from.
+	agentContextLines = 30
+	// agentContextWait bounds each pane read, agentContextReaders how many
+	// are waited for at once, so a pane that hangs never holds up the list.
+	agentContextWait    = 500 * time.Millisecond
+	agentContextReaders = 8
+)
+
+// readContexts reads the context use of each Claude and Codex pane. A pane
+// that cannot be read within agentContextWait, or shows none, is left out.
+func (r *agentHerdrReading) readContexts(herdr agentHerdr) {
+	r.context = map[string]int{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, agentContextReaders)
+	for _, agent := range r.agents {
+		if !slices.Contains(agentregister.Providers, agent.Provider) {
+			continue
+		}
+		wg.Add(1)
+		go func(provider, pane string) {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			read := make(chan string, 1)
+			go func() {
+				if screen, err := herdr.PaneText(pane, agentContextLines, false); err == nil {
+					read <- screen
+				}
+				close(read)
+			}()
+			timer := time.NewTimer(agentContextWait)
+			defer timer.Stop()
+			select {
+			case screen, ok := <-read:
+				if used, known := agentmessage.Context(provider, screen); ok && known {
+					mu.Lock()
+					r.context[pane] = used
+					mu.Unlock()
+				}
+			case <-timer.C:
+			}
+		}(agent.Provider, agent.Pane)
+	}
+	wg.Wait()
 }
 
 func (d agentRegisterDependencies) readHerdr() *agentHerdrReading {
@@ -517,8 +577,12 @@ func (r *agentHerdrReading) register() agentregister.Herdr {
 		herdr.Agents = []agentregister.LiveAgent{}
 	}
 	for _, agent := range r.agents {
-		herdr.Agents = append(herdr.Agents, agentregister.LiveAgent{Provider: agent.Provider, Session: agent.Session, State: agent.Status,
-			Pane: agent.Pane, Tab: agent.Tab, ForegroundCwd: agent.ForegroundCwd})
+		live := agentregister.LiveAgent{Provider: agent.Provider, Session: agent.Session, State: agent.Status,
+			Pane: agent.Pane, Tab: agent.Tab, ForegroundCwd: agent.ForegroundCwd}
+		if used, found := r.context[agent.Pane]; found {
+			live.ContextUsedPercent = &used
+		}
+		herdr.Agents = append(herdr.Agents, live)
 	}
 	for _, tab := range r.tabs {
 		herdr.Tabs[tab.ID] = tab.Label

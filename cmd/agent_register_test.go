@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +29,24 @@ type fakeAgentHerdr struct {
 	tabs             []agentwork.Tab
 	listErr, tabsErr error
 	reads            int
+	// screens are the pane reads by pane; a pane without one fails. A read
+	// of a pane in hang waits until the test ends.
+	screens map[string]string
+	hang    map[string]chan struct{}
+	mu      sync.Mutex
+}
+
+func (f *fakeAgentHerdr) PaneText(pane string, _ int, _ bool) (string, error) {
+	f.mu.Lock()
+	f.reads++
+	f.mu.Unlock()
+	if wait, found := f.hang[pane]; found {
+		<-wait
+	}
+	if screen, found := f.screens[pane]; found {
+		return screen, nil
+	}
+	return "", errors.New("pane_not_found")
 }
 
 func (f *fakeAgentHerdr) List() ([]agentwork.Observation, error) {
@@ -45,14 +65,15 @@ func herdrAgent(provider, session, pane, tab, cwd string) agentwork.Observation 
 }
 
 // registerSession gives the test its own register directory and exactly the
-// session variables it names; the variables of the session running the tests
-// never leak in.
+// session variables it names, and no loop run; the variables of the session
+// running the tests never leak in.
 func registerSession(t *testing.T, claude, codex string) string {
 	t.Helper()
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", claude)
 	t.Setenv("CODEX_THREAD_ID", codex)
+	t.Setenv("PLY_LOOP_RUN_ID", "")
 	return filepath.Join(state, "ply", "agents")
 }
 
@@ -351,12 +372,88 @@ func TestAgentListJoinsRegisterHerdrAndStatusPosts(t *testing.T) {
 	}
 
 	text, err := runAgentRegister(t, herdr, root, "list")
-	wantText := "a-dev claude:s-1 developer a working w1:p1\n" +
-		"b-dev claude:s-2 developer b working w1:p2\n" +
-		"left claude:s-3 developer a - - gone\n" +
-		"- codex:stranger - - working w1:p3 cwd_outside_repo,unregistered\n"
+	wantText := "a-dev claude:s-1 developer a working w1:p1 -\n" +
+		"b-dev claude:s-2 developer b working w1:p2 -\n" +
+		"left claude:s-3 developer a - - - gone\n" +
+		"- codex:stranger - - working w1:p3 - cwd_outside_repo,unregistered\n"
 	if err != nil || text != wantText {
 		t.Fatalf("text %q %v", text, err)
+	}
+}
+
+// The context use is read from each live Claude or Codex pane when list runs
+// and left out when it cannot be read; hello reads no pane.
+func TestAgentListShowsTheContextUseOfEachPane(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	herdr := &fakeAgentHerdr{
+		agents: []agentwork.Observation{
+			herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd),
+			herdrAgent("codex", "t-1", "w1:p2", "w1:t2", cwd),
+			herdrAgent("claude", "s-3", "w1:p3", "w1:t3", cwd),
+			herdrAgent("claude", "s-4", "w1:p4", "w1:t4", cwd),
+		},
+		screens: map[string]string{
+			"w1:p1": messageFieldEmpty + "\r\n  Opus 5.5 · ~/a/app · ctx 42%",
+			"w1:p2": "› Ask Codex to do anything\n\n  Context 88% left · GPT · ~/a/app\n",
+			"w1:p3": messageFieldEmpty + "\r\n  Opus 5.5 · ~/a/app · ctx –",
+		},
+	}
+	registerSession(t, "s-1", "")
+	agentHelloJSON(t, herdr, cwd, "--name", "a-dev", "--role", "developer", "--project", "a")
+	if herdr.reads != 2 {
+		t.Fatalf("hello read Herdr %d times", herdr.reads)
+	}
+	list := agentListJSON(t, herdr, root)
+	var got []string
+	for _, a := range list.Agents {
+		line := a.Observed.Pane + "="
+		if a.Observed.ContextUsedPercent != nil {
+			line += strconv.Itoa(*a.Observed.ContextUsedPercent)
+		}
+		got = append(got, line)
+	}
+	if want := []string{"w1:p1=42", "w1:p3=", "w1:p4=", "w1:p2=12"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("context %v, want %v", got, want)
+	}
+	text, err := runAgentRegister(t, herdr, root, "list")
+	if err != nil || !strings.HasPrefix(text, "a-dev claude:s-1 developer a working w1:p1 42%\n- claude:s-3 - - working w1:p3 - unregistered\n") ||
+		!strings.HasSuffix(text, "- codex:t-1 - - working w1:p2 12% unregistered\n") {
+		t.Fatalf("text %q %v", text, err)
+	}
+}
+
+// A pane read that hangs leaves only that pane's context unknown: the list
+// does not wait for it.
+func TestAgentListDoesNotWaitForAPaneThatHangs(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	stuck := make(chan struct{})
+	t.Cleanup(func() { close(stuck) })
+	herdr := &fakeAgentHerdr{
+		agents: []agentwork.Observation{
+			herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd),
+			herdrAgent("claude", "s-2", "w1:p2", "w1:t2", cwd),
+			herdrAgent("codex", "t-3", "w1:p3", "w1:t3", cwd),
+		},
+		screens: map[string]string{
+			"w1:p1": messageFieldEmpty + "\r\n  Opus 5.5 · ~/a/app · ctx 42%",
+			"w1:p2": messageFieldEmpty + "\r\n  Opus 5.5 · ~/a/app · ctx 7%",
+			"w1:p3": "› Ask Codex to do anything\n\n  Context 88% left · GPT · ~/a/app\n",
+		},
+		hang: map[string]chan struct{}{"w1:p2": stuck},
+	}
+	registerSession(t, "s-1", "")
+	list := agentListJSON(t, herdr, root)
+	got := map[string]string{}
+	for _, a := range list.Agents {
+		got[a.Observed.Pane] = "-"
+		if a.Observed.ContextUsedPercent != nil {
+			got[a.Observed.Pane] = strconv.Itoa(*a.Observed.ContextUsedPercent)
+		}
+	}
+	if want := map[string]string{"w1:p1": "42", "w1:p2": "-", "w1:p3": "12"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("context %v, want %v", got, want)
 	}
 }
 
@@ -438,7 +535,7 @@ func TestAgentListOutsideAWorkspaceShowsRegisterAndHerdrAndSaysWhatIsMissing(t *
 		t.Fatalf("unregistered agent %+v", stranger)
 	}
 	text, err := runAgentRegister(t, herdr, outside, "list")
-	want := "dev claude:s-1 developer a working w1:p1\n- codex:stranger - - working w1:p2 unregistered\nunavailable workspace: workspace_not_found\n"
+	want := "dev claude:s-1 developer a working w1:p1 -\n- codex:stranger - - working w1:p2 - unregistered\nunavailable workspace: workspace_not_found\n"
 	if err != nil || text != want {
 		t.Fatalf("text %q %v", text, err)
 	}
@@ -481,7 +578,7 @@ func TestAgentListReportsAnUnreadableStatusSourceAndShowsTheRest(t *testing.T) {
 		t.Fatalf("agents %+v", list.Agents)
 	}
 	text, err := runAgentRegister(t, herdr, root, "list")
-	if err != nil || text != "dev claude:s-1 developer a working w1:p1\nunavailable agent-status:b: agent_status_io_error: read agent-status directory: failed\n" {
+	if err != nil || text != "dev claude:s-1 developer a working w1:p1 -\nunavailable agent-status:b: agent_status_io_error: read agent-status directory: failed\n" {
 		t.Fatalf("text %q %v", text, err)
 	}
 }
@@ -586,7 +683,7 @@ func TestAgentWithoutSubcommandIsStillTheQuotaView(t *testing.T) {
 	for _, sub := range command.Commands() {
 		names = append(names, sub.Name())
 	}
-	if !reflect.DeepEqual(names, []string{"assignment", "choose", "define", "definition", "forget", "hello", "learning", "list", "message", "policy", "start"}) {
+	if !reflect.DeepEqual(names, []string{"assignment", "choose", "compact", "define", "definition", "forget", "hello", "learning", "list", "message", "policy", "start"}) {
 		t.Fatalf("subcommands %v", names)
 	}
 	out, _, err := runAgent(t, fakes, "agent")

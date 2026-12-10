@@ -79,6 +79,50 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply agent compact run plybuild-plan\n  ply agent compact log --project ply --format json",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for compact"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Ply types /compact into the agent's terminal through Herdr, under the rules of ply agent message send, and only when the agent is idle or done and its input field is empty.\nEvery attempt is logged in <project wrapper>/data/agent-compact/<name>.json of the agent's Project, with who asked for it, the context use before and after and the outcome. Ply never tries again by itself.",
+        "path": "ply agent compact",
+        "runnable": true,
+        "short": "Compact an agent's context by its name, and read the log",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "compact"
+      },
+      "kind": "command_added",
+      "path": "ply agent compact"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply agent hello --name ply-planner --role planner --project ply --repo ply-planner",
         "flags": [
           {
@@ -279,7 +323,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by), observed\n(pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed), status\n(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\ndeviations they do not know:\n  cwd_outside_repo  the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n  unregistered      Herdr answered and has a Claude or Codex agent without a post\n  gone              Herdr answered and does not know the registered session\n  duplicate_name    two live sessions are registered with the same name\nWith --project only agents registered in that Project are listed; unregistered agents are listed only without it.\nsources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\nProject. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\nFiles that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\nNothing is written.\nText lines are <name> <actor> <role> <project> <state> <pane> [<deviations>], with - for what is not known, then\ninvalid <file>: <error> and unavailable <source>: <error>.",
+        "long": "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by), observed\n(pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed;\ncontext_used_percent, read from the status line of the pane of a Claude (\u00abctx <n>%\u00bb) or Codex (\u00abContext <n>% left\u00bb), left out\nwhen it cannot be read within half a second), status\n(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\ndeviations they do not know:\n  cwd_outside_repo  the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n  unregistered      Herdr answered and has a Claude or Codex agent without a post\n  gone              Herdr answered and does not know the registered session\n  duplicate_name    two live sessions are registered with the same name\nWith --project only agents registered in that Project are listed; unregistered agents are listed only without it.\nsources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\nProject. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\nFiles that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\nNothing is written.\nText lines are <name> <actor> <role> <project> <state> <pane> <context> [<deviations>], with - for what is not known, then\ninvalid <file>: <error> and unavailable <source>: <error>.",
         "path": "ply agent list",
         "runnable": true,
         "short": "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",
@@ -18239,6 +18283,89 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for log"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "name",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only the attempts of the agent with this name"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Without --project the single Project whose wrapper contains the current directory is used. The attempts of every agent, or of --name, are listed oldest first.\n--name must be an agent name as ply agent hello accepts it. Only regular files are read; a link or other entry named <x>.json is listed as invalid.\nJSON is kind PlyAgentCompactLog@1 with project, attempts and invalid (log files that cannot be read, with file and error). Each attempt has at, finished_at,\nrequested_by, loop_run_id, name, provider, session, pane, state, context_before, context_after (percent), outcome and reason; fields that are not known are left out.\nText lines are <at> <name> <outcome> [<reason>] [context <before> -> <after>] by <requested_by>, then invalid <file>: <error>.",
+        "path": "ply agent compact log",
+        "runnable": true,
+        "short": "List the logged compactions of a Project",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "log [--name <name>]"
+      },
+      "kind": "command_added",
+      "path": "ply agent compact log"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for remove"
           },
           {
@@ -18519,6 +18646,63 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for run"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "<name> is the name the agent is registered with (ply agent list); its posts must share one Project of this workspace, which holds the log.\nrequested_by is the name this session is registered with (ply agent hello), or loop:<job> in a run of a ply loop job, with loop_run_id: Ply finds the job from PLY_LOOP_RUN_ID in its run records and refuses an ID that is not a running run whose job holds its run lock.\nPly sends /compact when exactly one live session has the name, Herdr shows it idle or done and its input field is empty or holds only a suggestion, and reads the pane once more right before typing. It reads the context use from the agent's status line before, waits up to 10 minutes, every 2 seconds, until Herdr no longer shows the agent working, and reads it again; that reading counts only when Herdr shows the same session and terminal idle or done right before and after it.\nOutput is <name> <outcome> [<reason>], followed by context <before> -> <after> when either is known (- for unknown). Outcomes:\n  compacted       Herdr saw the agent working on /compact and the context after is lower than before\n  not_compacted   nothing was typed: recipient_working (also a working Claude), input_has_text, input_unreadable, recipient_blocked,\n                  recipient_state_unknown, recipient_not_running, session_not_bound, recipient_ambiguous, recipient_project_changed,\n                  herdr_unavailable, recipient_changed (the pane got another session or terminal before typing), or delivery_in_progress\n                  (a delivery or compaction to the name is running; this attempt is not logged)\n  unknown         /compact may have been typed: working_not_observed, input_still_has_message, input_unreadable, recipient_blocked,\n                  recipient_working, recipient_changed, recipient_state_unknown, herdr_unavailable, timeout, context_not_reduced\n                  or context_unreadable\nClaude shows ctx 0% right after /compact until its next request. Readers must accept outcomes and reasons they do not know.\nrun exits with agent_not_compacted when the outcome is not compacted.",
+        "path": "ply agent compact run",
+        "runnable": true,
+        "short": "Type /compact once into the terminal of the agent with that name",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "run <name>"
+      },
+      "kind": "command_added",
+      "path": "ply agent compact run"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for runs"
           },
           {
@@ -18663,7 +18847,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is the name this session is registered with (ply agent hello).\nThe posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\nEach --ref is one free-text reference to what the message is about or answers, such as ASSIGNMENT-7 or plyapp:ASSIGNMENT-12, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters. Ply stores them and never resolves them; ply assignment list --ref finds the message. The line typed into the recipient's terminal does not change.\nThe message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types \u00ab<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>\u00bb.\nOutput is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>. When it is not delivered send exits with message_not_delivered and the message stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\nOnce the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\nReasons when nothing was typed: recipient_not_running, session_not_bound <panes> (no live session has the name, but Herdr has agent panes with the name or in a tab with it as label: the agent may run without the session it registered), recipient_ambiguous (several live sessions with the name), recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), herdr_unavailable, recipient_blocked, recipient_state_unknown, recipient_working (a working Codex), input_has_text, input_unreadable, delivery_in_progress. After unknown the line may have been typed; input_still_has_message means the line still stood in the input field after Herdr saw the agent working. Readers must accept reasons they do not know.\ndelivered means Herdr accepted the line and Ply saw a sign of it; that the recipient has read it shows only when it takes the Assignment.",
+        "long": "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is the name this session is registered with (ply agent hello), or loop:<job> in a run of a ply loop job: Ply finds the job from PLY_LOOP_RUN_ID in its run records and refuses an ID that is not a running run whose job holds its run lock.\nThe posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\nEach --ref is one free-text reference to what the message is about or answers, such as ASSIGNMENT-7 or plyapp:ASSIGNMENT-12, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters. Ply stores them and never resolves them; ply assignment list --ref finds the message. The line typed into the recipient's terminal does not change.\nThe message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types \u00ab<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>\u00bb.\nOutput is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>. When it is not delivered send exits with message_not_delivered and the message stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\nOnce the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\nReasons when nothing was typed: recipient_not_running, session_not_bound <panes> (no live session has the name, but Herdr has agent panes with the name or in a tab with it as label: the agent may run without the session it registered), recipient_ambiguous (several live sessions with the name), recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), herdr_unavailable, recipient_blocked, recipient_state_unknown, recipient_working (a working Codex), input_has_text, input_unreadable, delivery_in_progress. After unknown the line may have been typed; input_still_has_message means the line still stood in the input field after Herdr saw the agent working. Readers must accept reasons they do not know.\ndelivered means Herdr accepted the line and Ply saw a sign of it; that the recipient has read it shows only when it takes the Assignment.",
         "path": "ply agent message send",
         "runnable": true,
         "short": "Store a message to the agent with that name and deliver it once",

@@ -46,6 +46,12 @@ type fakeHerdr struct {
 	beforeSend func()
 	// getAs is what Get answers instead of the listed agent.
 	getAs *agentwork.Observation
+	// states are the states Get answers after a line was sent, one per
+	// call; the last one stays.
+	states []string
+	// afterFieldRead changes Herdr once, after the first read with styles;
+	// afterPlainRead after the first read without them.
+	afterFieldRead, afterPlainRead func(*fakeHerdr)
 }
 
 func (f *fakeHerdr) List() ([]agentwork.Observation, error) { return f.agents, f.listErr }
@@ -56,6 +62,12 @@ func (f *fakeHerdr) Get(i agentwork.Identity) (agentwork.Observation, error) {
 	}
 	for _, a := range f.agents {
 		if a.Pane == i.Pane {
+			if len(f.sent) > 0 && len(f.states) > 0 {
+				a.Status = f.states[0]
+				if len(f.states) > 1 {
+					f.states = f.states[1:]
+				}
+			}
 			return a, f.getErr
 		}
 	}
@@ -66,6 +78,14 @@ func (f *fakeHerdr) Tabs() ([]agentwork.Tab, error) { return f.tabs, f.tabsErr }
 
 func (f *fakeHerdr) PaneText(pane string, lines int, ansi bool) (string, error) {
 	f.reads = append(f.reads, [2]any{pane, ansi})
+	if change := f.afterFieldRead; ansi && change != nil {
+		f.afterFieldRead = nil
+		defer change(f)
+	}
+	if change := f.afterPlainRead; !ansi && change != nil {
+		f.afterPlainRead = nil
+		defer change(f)
+	}
 	switch {
 	case !ansi:
 		return f.after, f.readErr

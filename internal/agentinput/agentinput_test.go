@@ -151,3 +151,60 @@ func TestCodexFieldIsOnlyTheComposer(t *testing.T) {
 		})
 	}
 }
+
+// The context use is read from the status line of the same fixtures. Claude
+// shows «ctx <n>%» or «ctx –» when it has no figure; Codex «Context <n>% left».
+func TestContextFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		fixture string
+		read    func(string) (int, bool)
+		want    int
+		ok      bool
+	}{
+		{"claude-working-empty", ClaudeContext, 5, true},
+		{"claude-done-typed", ClaudeContext, 5, true},
+		{"claude-done-empty", ClaudeContext, 0, false},
+		{"claude-dialog", ClaudeContext, 0, false},
+		{"codex-done-empty", CodexContext, 6, true},
+		{"codex-idle-placeholder", CodexContext, 0, true},
+		{"codex-update-menu", CodexContext, 0, false},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", tc.fixture+".ansi"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := tc.read(string(raw)); got != tc.want || ok != tc.ok {
+				t.Fatalf("got %d %t, want %d %t", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+// Only the status line below the field counts: the same words in the
+// transcript above it are not the agent's context.
+func TestContextIsReadBelowTheField(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		screen string
+		read   func(string) (int, bool)
+		want   int
+		ok     bool
+	}{
+		{"claude status line", screen("● svar", claudeRule, "❯ ", claudeRule, "  Opus 5.5 · ~/work · ctx 42%"), ClaudeContext, 42, true},
+		{"claude plain read", screen("● svar", "────────────────────", "❯ ", "────────────────────", "  Opus 5.5 · ~/work · ctx 0%", "  ⏵⏵ auto mode on"), ClaudeContext, 0, true},
+		{"claude transcript only", screen("● ctx 50% sto i svaret", claudeRule, "❯ ", claudeRule, "  Opus 5.5 · ~/work"), ClaudeContext, 0, false},
+		{"claude no field", screen("● ctx 50%"), ClaudeContext, 0, false},
+		{"claude over 100", screen(claudeRule, "❯ ", claudeRule, "  ctx 101%"), ClaudeContext, 0, false},
+		{"claude in a word", screen(claudeRule, "❯ ", claudeRule, "  xctx 12%"), ClaudeContext, 0, false},
+		{"codex status line", screen("› tidligere spørsmål", "", codexPad, "› Ask Codex to do anything", codexPad, "", "  Context 88% left · GPT · ~/work"), CodexContext, 12, true},
+		{"codex transcript only", screen("  Context 88% left", codexPad, "› Ask Codex to do anything", codexPad, "", "  GPT · ~/work"), CodexContext, 0, false},
+		{"codex unknown control", screen(codexPad, "› x", codexPad, "\x07  Context 88% left"), CodexContext, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := tc.read(tc.screen); got != tc.want || ok != tc.ok {
+				t.Fatalf("got %d %t, want %d %t", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}

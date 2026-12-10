@@ -22,9 +22,11 @@ const (
 )
 
 // LiveAgent is one agent Herdr sees. Session is empty when Herdr has not
-// bound one.
+// bound one. ContextUsedPercent is nil when its pane was not read or showed
+// no context use.
 type LiveAgent struct {
 	Provider, Session, State, Pane, Tab, ForegroundCwd string
+	ContextUsedPercent                                 *int
 }
 
 // Herdr is one reading of Herdr. Tabs holds the label of each tab by tab ID;
@@ -45,7 +47,10 @@ type Observed struct {
 	TabLabel      string `json:"tab_label,omitempty"`
 	ForegroundCwd string `json:"foreground_cwd,omitempty"`
 	State         string `json:"state,omitempty"`
-	Error         string `json:"error,omitempty"`
+	// ContextUsedPercent is how much of its context the agent uses, read
+	// from its pane when the agents are listed.
+	ContextUsedPercent *int   `json:"context_used_percent,omitempty"`
+	Error              string `json:"error,omitempty"`
 }
 
 // Status is the agent's own status post and the Project that holds it.
@@ -94,7 +99,7 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 		}
 	}
 	observe := func(a LiveAgent) Observed {
-		return Observed{Pane: a.Pane, TabID: a.Tab, TabLabel: herdr.Tabs[a.Tab], ForegroundCwd: a.ForegroundCwd, State: a.State, Error: herdr.Error}
+		return Observed{Pane: a.Pane, TabID: a.Tab, TabLabel: herdr.Tabs[a.Tab], ForegroundCwd: a.ForegroundCwd, State: a.State, ContextUsedPercent: a.ContextUsedPercent, Error: herdr.Error}
 	}
 	agents := []Agent{}
 	add := func(r Record, observed Observed, deviations ...string) {

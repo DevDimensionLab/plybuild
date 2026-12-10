@@ -1,5 +1,6 @@
 // Package agentinput reads the state of an agent's input field from a pane
-// read with styles (`herdr pane read <pane> --ansi`). It decides nothing about
+// read with styles (`herdr pane read <pane> --ansi`), and the context use the
+// status line below the field shows. It decides nothing about
 // sending and knows nothing about Herdr state: a working agent is read like an
 // idle one. A screen that is not recognised is unreadable, never empty.
 package agentinput
@@ -130,6 +131,69 @@ func Codex(screen string) Reading {
 	return read(slices.Concat(lines[at:end]...)[1:], func(dim string) bool {
 		return dim == "Ask Codex to do anything"
 	}, true)
+}
+
+var (
+	claudeContext = regexp.MustCompile(`(?:^|\s)ctx (\d{1,3})%(?:\s|$)`)
+	codexContext  = regexp.MustCompile(`(?:^|\s)Context (\d{1,3})% left(?:\s|$)`)
+)
+
+// ClaudeContext reads how much of its context a Claude Code pane uses, in
+// percent, from «ctx <n>%» in the owner's status line below the field
+// (~/.agents/claude/statusline.sh). The screen may be read with or without
+// styles. «ctx –», a missing field and every other screen are unknown.
+// Right after /compact Claude shows 0 until its next request (Claude Code
+// 2.1.332, observed 10.12.2026).
+func ClaudeContext(screen string) (int, bool) {
+	lines, ok := cells(screen)
+	if !ok {
+		return 0, false
+	}
+	closing := lastRule(lines)
+	if closing < 0 {
+		return 0, false
+	}
+	return percent(lines[closing+1:], claudeContext)
+}
+
+// CodexContext reads how much of its context a Codex pane uses, in percent,
+// as 100 less «Context <n>% left» in the status line below the composer
+// (status_line "context-remaining" in ~/.codex/config.toml). While Codex
+// compacts it shows 100% left for a while (codex-cli 0.172.0, observed
+// 10.12.2026); the figure is right again once it is no longer working.
+func CodexContext(screen string) (int, bool) {
+	lines, ok := cells(screen)
+	if !ok {
+		return 0, false
+	}
+	at := -1
+	for i, line := range lines {
+		if marked(line, '›') {
+			at = i
+		}
+	}
+	if at < 0 {
+		return 0, false
+	}
+	if left, ok := percent(lines[at+1:], codexContext); ok {
+		return 100 - left, true
+	}
+	return 0, false
+}
+
+// percent is the number of the last match of pattern in lines, 0 to 100.
+func percent(lines [][]cell, pattern *regexp.Regexp) (int, bool) {
+	found, value := false, 0
+	for _, line := range lines {
+		for _, m := range pattern.FindAllStringSubmatch(text(line), -1) {
+			if n, err := strconv.Atoi(m[1]); err == nil && n <= 100 {
+				found, value = true, n
+			} else {
+				found = false
+			}
+		}
+	}
+	return value, found
 }
 
 // filled reports a line drawn with background colour over its whole width.

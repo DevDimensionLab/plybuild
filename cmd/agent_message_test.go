@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,6 +15,8 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -443,5 +447,88 @@ func TestAgentMessageHelpNamesAnAgentThatExists(t *testing.T) {
 	command := newAgentMessageCommand(agentMessageDependencies{workspace: workspace.SystemDependencies(), herdr: herdr, now: time.Now})
 	if strings.Contains(command.Example, "ply-planner") || !strings.Contains(command.Example, "send plybuild-plan ") {
 		t.Fatalf("example %q", command.Example)
+	}
+}
+
+const loopRunID = "abcdefghijklmnopqrstuvwxyz"
+
+// writeLoopRun stores a loop run record of job in Project a, as ply loop run
+// writes it before it starts the job's agent, and with held holds the job's
+// run lock until the test ends, as ply loop run does while the agent runs.
+func writeLoopRun(t *testing.T, job string, status loop.Status, held bool) {
+	t.Helper()
+	project, err := resolveAssignmentProject(workspace.SystemDependencies(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Data().Loop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := loop.Run{Kind: loop.RunKind, SchemaVersion: 1, ID: loopRunID, Project: "a", Job: job, Status: status, StartedAt: registerNow, Trigger: "schedule"}
+	contents, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "runs", job), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "runs", job, loopRunID+".json"), contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !held {
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "locks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := filelock.Acquire(filepath.Join(dir, "locks", job+".lock"), filelock.Options{Nonblocking: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Release() })
+}
+
+// A run of a ply loop job sends as loop:<job>, found from PLY_LOOP_RUN_ID in
+// Ply's own run records, also when the agent of the run has a registered
+// session.
+func TestAgentMessageSendFromALoopRunIsSentByTheJob(t *testing.T) {
+	root, herdr := messageWorld(t)
+	writeLoopRun(t, "compact-evening", loop.Running, true)
+	t.Setenv("PLY_LOOP_RUN_ID", loopRunID)
+	out, err := runMessage(t, herdr, root, "Forbered komprimering.\n", "agent", "message", "send", "b-plan", "--title", "Forbered komprimering")
+	if err != nil || out != "ASSIGNMENT-1\ndelivered\n" {
+		t.Fatalf("send %q, %v", out, err)
+	}
+	if want := []string{"loop:compact-evening: message ASSIGNMENT-1: Forbered komprimering. Run: ply assignment show ASSIGNMENT-1 --project b"}; !reflect.DeepEqual(herdr.sent, want) {
+		t.Fatalf("sent %q", herdr.sent)
+	}
+	out, err = runMessage(t, herdr, root, "", "assignment", "list", "--project", "b")
+	if err != nil || !strings.HasSuffix(out, " to:b-plan from:loop:compact-evening Forbered komprimering\n") {
+		t.Fatalf("list %q, %v", out, err)
+	}
+}
+
+// A run ID Ply cannot resolve to a running run whose job holds its run lock
+// is refused before anything is stored, also when the session is registered.
+func TestAgentMessageSendRefusesALoopRunThatIsNotRunning(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status loop.Status
+		held   bool
+	}{
+		"finished":          {loop.OK, true},
+		"left without lock": {loop.Running, false},
+		"unknown":           {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, herdr := messageWorld(t)
+			if tc.status != "" {
+				writeLoopRun(t, "compact-evening", tc.status, tc.held)
+			}
+			t.Setenv("PLY_LOOP_RUN_ID", loopRunID)
+			_, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T")
+			requireAssignmentError(t, err, "assignment_invalid_arguments: PLY_LOOP_RUN_ID names no running ply loop run in this workspace")
+			requireNoMessages(t, herdr, root)
+		})
 	}
 }

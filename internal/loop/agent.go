@@ -14,6 +14,9 @@ import (
 
 const outputLimit = 4 * 1024 * 1024
 
+// RunIDEnv carries the ID of the run to the job's agent.
+const RunIDEnv = "PLY_LOOP_RUN_ID"
+
 func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, lastAt, epic string) (string, *int, *Error) {
 	var args []string
 	var outputPath string
@@ -40,7 +43,7 @@ func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, l
 
 	command := exec.Command(job.Provider, args...)
 	command.Dir, command.Stdin = job.CWD, prompt
-	command.Env = append(command.Environ(), "PLY_LOOP_RUN_ID="+runID, "PLY_LOOP_LAST_OK_AT="+lastAt)
+	command.Env = append(command.Environ(), RunIDEnv+"="+runID, "PLY_LOOP_LAST_OK_AT="+lastAt)
 	if epic != "" {
 		command.Env = append(command.Env, "PLY_LOOP_EPIC="+epic)
 	}

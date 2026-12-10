@@ -127,7 +127,7 @@ only the nominated worktree roots. Dirty repositories are accepted, and registra
 discovery or Git mutation. Read registrations with `ply workspace project show <id>` and
 `ply workspace project list`. These commands also accept `--format json`.
 All data of a Project (backlog, backlog-archive, inbox, plans, assignments, publications,
-agent-status) lives in `<project wrapper>/data/<category>/`; there is no configuration of these paths.
+agent-status, agent-compact) lives in `<project wrapper>/data/<category>/`; there is no configuration of these paths.
 In `project show` JSON, each repository's `remote` is the URL from
 `ply-workspace.json`, or `null` when no remote is defined. Ply does not infer it from Git.
 See `schemas/read-contract/` and `ply capabilities` for independent Task filters
@@ -1120,8 +1120,8 @@ ply agent forget --actor claude:<session-id>
   leaves it as it is, and `observed.tab_label` shows it.
 - A post has no expiry and Ply never removes one; `forget` does.
 - `list` gives each agent its post, `observed` (`pane`, `tab_id`, `tab_label`,
-  `foreground_cwd`, `state`; left out when unknown, and `error` when a Herdr
-  read failed), `status` (its status post, or `null`) and `deviations`. An
+  `foreground_cwd`, `state`, `context_used_percent`; left out when unknown, and
+  `error` when a Herdr read failed), `status` (its status post, or `null`) and `deviations`. An
   unknown state is not a deviation, and readers must accept deviations they do
   not know:
 
@@ -1144,6 +1144,41 @@ ply agent forget --actor claude:<session-id>
   or `agent-status/<project>/<file>`.
 - `ply agent` without a subcommand is still the quota view, and
   `ply agent-status` is unchanged.
+- `context_used_percent` is read from the pane's status line each time `list`
+  runs and is never stored: Claude's `ctx <n>%` and 100 less Codex'
+  `Context <n>% left`. `ctx –`, a missing status line and a pane that cannot
+  be read within half a second are unknown; panes are read in parallel, so a
+  pane that hangs does not hold up the list. The text line has it after the pane, as `<n>%` or `-`.
+
+### Agent messages and compaction
+
+`ply agent message send <name>` stores a message to a registered agent and types
+one line naming it into the agent's terminal (see `ply agent message --help`).
+`ply agent compact run <name>` types `/compact` the same way, only when Herdr shows
+the agent idle or done and its input field is empty, also in a last read right
+before typing, waits until it no longer works and logs the attempt in `<project wrapper>/data/agent-compact/<name>.json` of
+the agent's Project. `compacted` means the context use after is lower than before;
+`not_compacted` means nothing was typed, and `unknown` that `/compact` may have
+been typed without that proof. Herdr has no guard at the moment of typing, so a
+prompt someone else types between Ply's last check and its own line can still
+come first, for a message as for `/compact`. `ply agent compact log [--name <name>] --format json`
+(`PlyAgentCompactLog@1`) lists the attempts of a Project, and unreadable log files,
+links included, under `invalid`; `--name` must be an agent name.
+
+```sh
+ply agent compact run plybuild-plan
+ply agent compact log --project ply --format json
+```
+
+The sender of a message and `requested_by` of a compaction follow one rule. In a
+run of a `ply loop` job it is `loop:<job>`: Ply finds the job from
+`PLY_LOOP_RUN_ID`, which it sets for the job's agent, in its own run records, and
+records the run ID as `loop_run_id` in the compaction log. An ID that is not a
+running run whose job holds its run lock, as `ply loop run` does while the agent
+runs, is refused. Otherwise it is the name this session is registered with.
+A job finds its messages again with the ref it sent them with:
+`ply assignment list --view all --ref <ref> --project <project> --format json` gives
+`to`, `from`, `state` and `done_at` of each, one Project per call.
 
 `ply agent start` sends `/ply-agent-start <name> --project <project>` to Claude
 or `$ply-agent-start <name> --project <project>` to Codex. If an earlier start

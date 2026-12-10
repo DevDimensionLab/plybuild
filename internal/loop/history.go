@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -151,6 +153,50 @@ func (s Store) interruptRuns(runs []Run) error {
 		}
 	}
 	return nil
+}
+
+// runIDPattern is the form of a run ID: rand.Text in lower case.
+var runIDPattern = regexp.MustCompile(`^[a-z2-7]{26}$`)
+
+// Running returns the run with this ID when a job of the Project has it
+// running and holds the job's run lock, as Run does while the agent runs. A
+// running record whose lock is free was left by a runner that died. The
+// agent of a run gets the ID in PLY_LOOP_RUN_ID.
+func (s Store) Running(runID string) (Run, bool, error) {
+	if !runIDPattern.MatchString(runID) {
+		return Run{}, false, nil
+	}
+	dirs, err := readDir(filepath.Join(s.root, "runs"))
+	if err != nil {
+		return Run{}, false, err
+	}
+	for _, dir := range dirs {
+		path := filepath.Join(s.root, "runs", dir.Name(), runID+".json")
+		if !dir.IsDir() || !jobIDPattern.MatchString(dir.Name()) {
+			continue
+		}
+		var run Run
+		if err := readJSON(path, &run); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return Run{}, false, err
+		}
+		if run.Project != s.project || run.Job != dir.Name() || run.ID != runID || run.Kind != RunKind || run.Status != Running {
+			continue
+		}
+		lock, err := s.lock(run.Job, true)
+		if errors.Is(err, filelock.ErrBusy) {
+			return run, true, nil
+		}
+		if err != nil {
+			return Run{}, false, err
+		}
+		if failure := lock.Release(); failure != nil {
+			return Run{}, false, failure
+		}
+		return Run{}, false, nil
+	}
+	return Run{}, false, nil
 }
 
 func (s Store) writeRun(run Run) error {

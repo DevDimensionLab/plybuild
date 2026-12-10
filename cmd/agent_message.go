@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -40,6 +42,48 @@ func (d agentMessageDependencies) records() ([]agentregister.Record, error) {
 	}
 	records, _, err := agentregister.Open(filepath.Join(state, "agents"), d.now).List()
 	return records, err
+}
+
+// agentRequester is who sends a message or asks for a compaction, and the
+// loop run it comes from.
+type agentRequester struct{ name, loopRunID string }
+
+// requester is the one rule for who asks. In a run of a ply loop job it is
+// loop:<job>: Ply finds the job from PLY_LOOP_RUN_ID, which it gives the job's
+// agent, in the run records of the workspace's Projects, and refuses an ID
+// that is not a running run whose job holds its run lock. Otherwise it is
+// the name this session is registered with.
+func (d agentMessageDependencies) requester(records []agentregister.Record) (agentRequester, error) {
+	if runID := os.Getenv(loop.RunIDEnv); runID != "" {
+		projects, err := dataUsageProjects(d.workspace, "")
+		if err != nil {
+			return agentRequester{}, err
+		}
+		for _, project := range projects {
+			store, err := loop.Open(string(project.ID), project.Data())
+			if err != nil {
+				return agentRequester{}, err
+			}
+			run, found, err := store.Running(runID)
+			if err != nil {
+				return agentRequester{}, err
+			}
+			if found {
+				return agentRequester{name: "loop:" + run.Job, loopRunID: runID}, nil
+			}
+		}
+		return agentRequester{}, assignmentInvalidArguments(loop.RunIDEnv + " names no running ply loop run in this workspace")
+	}
+	provider, session, err := agentSession()
+	if err != nil {
+		return agentRequester{}, err
+	}
+	for _, r := range records {
+		if r.Actor == provider+":"+session {
+			return agentRequester{name: r.Name}, nil
+		}
+	}
+	return agentRequester{}, assignmentInvalidArguments("this session is not in the agent register; run ply agent hello first")
 }
 
 // deliver makes one delivery attempt for a stored message.
@@ -128,7 +172,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	send := add(&cobra.Command{
 		Use:   "send <name> --title <title> [--repo <repo-id>]... [--ref <ref>]...",
 		Short: "Store a message to the agent with that name and deliver it once",
-		Long: "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is the name this session is registered with (ply agent hello).\n" +
+		Long: "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is the name this session is registered with (ply agent hello), or loop:<job> in a run of a ply loop job: Ply finds the job from PLY_LOOP_RUN_ID in its run records and refuses an ID that is not a running run whose job holds its run lock.\n" +
 			"The posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\n" +
 			"Each --ref is one free-text reference to what the message is about or answers, such as ASSIGNMENT-7 or plyapp:ASSIGNMENT-12, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters. Ply stores them and never resolves them; ply assignment list --ref finds the message. The line typed into the recipient's terminal does not change.\n" +
 			"The message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types «<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>».\n" +
@@ -172,18 +216,9 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 					return assignmentInvalidArguments("--repo must be a repo ID of project " + string(resolved.ID))
 				}
 			}
-			provider, session, err := agentSession()
+			from, err := d.requester(records)
 			if err != nil {
 				return err
-			}
-			var from string
-			for _, r := range records {
-				if r.Actor == provider+":"+session {
-					from = r.Name
-				}
-			}
-			if from == "" {
-				return assignmentInvalidArguments("this session is not in the agent register; run ply agent hello first")
 			}
 			text, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), assignmentStdinLimit))
 			if err != nil {
@@ -193,7 +228,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			added, err := assignment.Open(directory).AddMessage(title, string(text), repos, nil, to, from, refs...)
+			added, err := assignment.Open(directory).AddMessage(title, string(text), repos, nil, to, from.name, refs...)
 			if err != nil {
 				return err
 			}
