@@ -211,7 +211,7 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 			return nil
 		},
 	}
-	command.AddCommand(newAgentAssignmentCommand(agentlaunch.Start), newAgentChooseCommand(readers), newAgentPolicyCommand())
+	command.AddCommand(newAgentAssignmentCommand(agentlaunch.Start, readers.now), newAgentChooseCommand(readers, workspace.SystemDependencies()), newAgentPolicyCommand())
 	registerDependencies := systemAgentRegisterDependencies()
 	registerDependencies.quota = &readers
 	command.AddCommand(newAgentRegisterCommands(registerDependencies)...)

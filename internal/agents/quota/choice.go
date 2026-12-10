@@ -6,6 +6,9 @@ import (
 	"strings"
 )
 
+// AgentChoiceKind is the kind of a choice; version 2 has level for work.
+const AgentChoiceKind = "PlyAgentChoice@2"
+
 type AgentChoice struct {
 	Kind          string `json:"kind"`
 	SchemaVersion int    `json:"schema_version"`
@@ -13,25 +16,39 @@ type AgentChoice struct {
 	Model         string `json:"model,omitempty"`
 	Effort        string `json:"effort,omitempty"`
 	Reason        string `json:"reason"`
-	Work          string `json:"work"`
+	Level         string `json:"level"`
 	Code          string `json:"code,omitempty"`
 	Assessment
 }
 
-// Choose selects only assessed models. Review first seeks another provider,
-// then a different model of the author's provider.
-func Choose(a Assessment, work string, author Source, authorModel string) (AgentChoice, error) {
-	c := AgentChoice{Kind: "PlyAgentChoice@1", SchemaVersion: 1, Work: work, Assessment: a}
-	if work == "review" && (author == "" || authorModel == "") {
+// Choose selects only assessed models of the level. An author makes it a
+// review: it first seeks another provider, then a different model of the
+// author's provider, at the level and then at each higher level in turn.
+func Choose(a Assessment, level string, author Source, authorModel string) (AgentChoice, error) {
+	c := AgentChoice{Kind: AgentChoiceKind, SchemaVersion: 2, Level: level, Assessment: a}
+	review := author != "" || authorModel != ""
+	if review && (author == "" || authorModel == "") {
 		return c, fmt.Errorf("review requires author-provider and author-model")
 	}
-	candidates := a.candidates(work, author, authorModel)
+	candidates, used := a.candidates(level, author, authorModel), level
+	if review {
+		// A review without a reviewer at its level takes the next higher level.
+		for _, higher := range higherLevels(level) {
+			if len(candidates) > 0 {
+				break
+			}
+			candidates, used = a.candidates(higher, author, authorModel), higher
+		}
+	}
 	if len(candidates) == 0 {
 		c.Code = "no_provider"
-		if work == "review" {
+		if review {
 			c.Code = "no_reviewer"
 		}
-		c.Reason = "no eligible model for " + work
+		c.Reason = "no eligible model for " + level
+		if review {
+			c.Reason += " review"
+		}
 		return c, fmt.Errorf("%s: %s", c.Code, c.Reason)
 	}
 	selected := candidates[0]
@@ -67,14 +84,17 @@ func Choose(a Assessment, work string, author Source, authorModel string) (Agent
 			}
 		}
 	}
-	if work == "review" {
-		if selected.Provider != author {
-			reason = "review by another provider; " + reason
-		} else {
-			reason = "review fallback to another model of the author provider; " + reason
+	if review {
+		which := "review by another provider"
+		if selected.Provider == author {
+			which = "review fallback to another model of the author provider"
 		}
+		if used != level {
+			which += fmt.Sprintf(" at level %s, none at %s", used, level)
+		}
+		reason = which + "; " + reason
 	}
-	if clause := a.modelReason(selected.Provider, work, selected.Model, reviewSkip(work, selected.Provider, author, authorModel)); clause != "" {
+	if clause := a.modelReason(selected.Provider, used, selected.Model, reviewSkip(selected.Provider, author, authorModel)); clause != "" {
 		reason += "; " + clause
 	}
 	for _, p := range a.Providers {
@@ -87,19 +107,30 @@ func Choose(a Assessment, work string, author Source, authorModel string) (Agent
 	return c, nil
 }
 
+// higherLevels are the levels above level in Levels; none for a level the
+// policy has outside them.
+func higherLevels(level string) []string {
+	for i, l := range Levels {
+		if l == level {
+			return Levels[i+1:]
+		}
+	}
+	return nil
+}
+
 type candidate struct {
 	Provider Source
 	ModelChoice
 }
 
-func (a Assessment) candidates(work string, author Source, authorModel string) []candidate {
+func (a Assessment) candidates(level string, author Source, authorModel string) []candidate {
 	var choices []candidate
 	for _, source := range a.policy.ProviderOrder {
-		if m, ok := a.bestModel(source, work, reviewSkip(work, source, author, authorModel)); ok {
+		if m, ok := a.bestModel(source, level, reviewSkip(source, author, authorModel)); ok {
 			choices = append(choices, candidate{source, m})
 		}
 	}
-	if work != "review" {
+	if author == "" {
 		return choices
 	}
 	var others []candidate
@@ -117,17 +148,17 @@ func (a Assessment) candidates(work string, author Source, authorModel string) [
 // ChooseModel ranks the eligible policy models of one provider as Choose
 // does, for a provider that is pinned. The reason says why an earlier policy
 // model was passed over or the model limits the provider; it can be empty.
-func ChooseModel(a Assessment, source Source, work string) (ModelChoice, string, bool) {
-	m, ok := a.bestModel(source, work, "")
+func ChooseModel(a Assessment, source Source, level string) (ModelChoice, string, bool) {
+	m, ok := a.bestModel(source, level, "")
 	if !ok {
 		return m, "", false
 	}
-	return m, a.modelReason(source, work, m.Model, ""), true
+	return m, a.modelReason(source, level, m.Model, ""), true
 }
 
 // reviewSkip is the author's own model, which never reviews its own work.
-func reviewSkip(work string, source, author Source, authorModel string) string {
-	if work == "review" && source == author {
+func reviewSkip(source, author Source, authorModel string) string {
+	if author != "" && source == author {
 		return authorModel
 	}
 	return ""
@@ -146,15 +177,24 @@ func (a Assessment) rank(source Source, model string) float64 {
 // author's own model and is not refused.
 func (a Assessment) eligible(source Source, model, skip string) bool {
 	code, _ := a.refusal(source, model)
-	return model != skip && code == ""
+	return (skip == "" || baseModel(model) != baseModel(skip)) && code == ""
 }
 
-// bestModel is the eligible policy model of source for work with the highest
-// capacity; the policy order decides ties.
-func (a Assessment) bestModel(source Source, work, skip string) (ModelChoice, bool) {
+// baseModel is model without a final bracket suffix, so the author model
+// claude-opus-5-5[1m] is claude-opus-5-5. No other alias is resolved.
+func baseModel(model string) string {
+	if i := strings.LastIndex(model, "["); i > 0 && strings.HasSuffix(model, "]") {
+		return model[:i]
+	}
+	return model
+}
+
+// bestModel is the eligible policy model of source for level with the
+// highest capacity; the policy order decides ties.
+func (a Assessment) bestModel(source Source, level, skip string) (ModelChoice, bool) {
 	var best ModelChoice
 	found := false
-	for _, m := range a.policy.Providers[source][work] {
+	for _, m := range a.policy.Providers[source][level] {
 		if !a.eligible(source, m.Model, skip) {
 			continue
 		}
@@ -168,10 +208,10 @@ func (a Assessment) bestModel(source Source, work, skip string) (ModelChoice, bo
 // modelReason names each eligible policy model before the selected one, all
 // with less capacity, and where the selected model's number comes from a
 // report: below its known provider, or as the only part known.
-func (a Assessment) modelReason(source Source, work, selected, skip string) string {
+func (a Assessment) modelReason(source Source, level, selected, skip string) string {
 	var clauses []string
 	chosen := a.modelCapacity(source, selected)
-	for _, m := range a.policy.Providers[source][work] {
+	for _, m := range a.policy.Providers[source][level] {
 		if m.Model == selected {
 			break
 		}

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/agentchoice"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
@@ -54,6 +55,8 @@ type agentStartPlan struct {
 	root                string
 	receipt             string
 	earlierStartUnknown bool
+	// before is the receipt a resume continues; a new start has none.
+	before *agentstart.Receipt
 }
 
 func (d agentStartDependencies) plan(name, project string) (agentStartPlan, error) {
@@ -70,7 +73,8 @@ func (d agentStartDependencies) plan(name, project string) (agentStartPlan, erro
 		return agentStartPlan{}, err
 	}
 	if err = validateAgentDefinition(a, *p); err != nil {
-		return agentStartPlan{}, err
+		// Reading the workspace never fails on these values; only this start does.
+		return agentStartPlan{}, fmt.Errorf("agent %s: %w; run ply agent define to correct its definition", a.Name, err)
 	}
 	if !a.Enabled {
 		return agentStartPlan{}, fmt.Errorf("agent_disabled: %s", name)
@@ -193,7 +197,7 @@ func chooseDefinedAgent(a workspacedef.Agent, assessment quota.Assessment, polic
 	source := quota.Source(a.Provider)
 	models := policy.Providers[source][a.Work]
 	if len(models) == 0 {
-		return quota.AgentChoice{}, fmt.Errorf("no policy models for pinned provider %s and work %s", source, a.Work)
+		return quota.AgentChoice{}, fmt.Errorf("no policy models for pinned provider %s and level %s", source, a.Work)
 	}
 	model := models[0]
 	reason := "pinned provider"
@@ -212,7 +216,7 @@ func chooseDefinedAgent(a workspacedef.Agent, assessment quota.Assessment, polic
 			reason += "; " + clause
 		}
 	}
-	return quota.AgentChoice{Kind: "PlyAgentChoice@1", SchemaVersion: 1, Work: a.Work, Provider: source, Model: model.Model, Effort: model.Effort, Reason: reason, Assessment: assessment}, nil
+	return quota.AgentChoice{Kind: quota.AgentChoiceKind, SchemaVersion: 2, Level: a.Work, Provider: source, Model: model.Model, Effort: model.Effort, Reason: reason, Assessment: assessment}, nil
 }
 
 var errAgentHerdrUnavailable = errors.New("Herdr unavailable")
@@ -348,6 +352,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			p.before = &receipt
 			if receipt.Model == "" || receipt.Effort == "" {
 				return fmt.Errorf("agent receipt has no model or effort for resume")
 			}
@@ -356,12 +361,10 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 					return fmt.Errorf("invalid quota_override in receipt %s: %w", p.receipt, err)
 				}
 			}
-			p.Choice = quota.AgentChoice{Provider: quota.Source(receipt.Provider), Model: receipt.Model, Effort: receipt.Effort, Reason: "continue the existing agent", Work: p.definition.Work}
+			p.Choice = quota.AgentChoice{Provider: quota.Source(receipt.Provider), Model: receipt.Model, Effort: receipt.Effort, Reason: "continue the existing agent", Level: p.definition.Work}
 		} else {
-			policy, _, err := quota.ReadPolicy()
-			if err != nil {
-				return err
-			}
+			// As goal-start: an agent that cannot start is worse than a warning.
+			policy := readAgentPolicyOrDefault(c.ErrOrStderr())
 			assessment := readAgentAssessment(c.Context(), c.ErrOrStderr(), d.quota, policy)
 			p.Choice, err = chooseDefinedAgent(p.definition, assessment, policy)
 			if err != nil {
@@ -401,6 +404,8 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 				}
 			}
 			env, _ := p.launchMetadataEnv(agentBuildEnvHere(p.Cwd, p.root, agentStartKey(p.Name), c.ErrOrStderr()))
+			// The agent replaces this process, so the start is logged first.
+			d.logStart(p, c.ErrOrStderr())
 			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.prompt(), p.Name, env)
 		}
 		p.Workspace = herdrWorkspace
@@ -417,6 +422,10 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			return writeAssignmentJSON(c.OutOrStdout(), p)
 		}
 		receipt, err := d.startTab(c.Context(), p, resume, c.ErrOrStderr())
+		// The log follows whether the agent started, not later failures.
+		if agentstart.StartedNow(p.before, receipt) {
+			d.logStart(p, c.ErrOrStderr())
+		}
 		if writeErr := writeAssignmentJSON(c.OutOrStdout(), receipt); writeErr != nil {
 			return errors.Join(err, writeErr)
 		}
@@ -432,18 +441,19 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 	return c
 }
 
+// logStart logs the start of p with its choice; a resumed start has made no
+// new choice and has no quota.
+func (d agentStartDependencies) logStart(p agentStartPlan, stderr io.Writer) {
+	logAgentChoice(d.register.workspace, p.Project, d.register.now(), stderr, agentchoice.Entry{Event: agentchoice.EventAgentStart, By: agentChoiceBy(""), Target: p.Name, Level: p.definition.Work,
+		Provider: string(p.Choice.Provider), Model: p.Choice.Model, Effort: p.Choice.Effort, ChoiceReason: p.Choice.Reason, Quota: agentChoiceQuota(p.Choice.Assessment)})
+}
+
 // agentStartKey names the start of a defined agent, in its receipt and for
 // its temp dir; a start in a new tab and a start here share it.
 func agentStartKey(name string) string { return "agent-start:" + name }
 
 func agentHereArgs(provider, model, effort, prompt string) []string {
-	args := []string{provider, "--model", model}
-	if provider == "claude" {
-		args = append(args, "--effort", effort)
-	} else {
-		args = append(args, "--no-daemon", "-c", "model_reasoning_effort="+strconv.Quote(effort))
-	}
-	return append(args, prompt)
+	return append(append([]string{provider}, agentstart.AgentFlags(provider, &model, &effort)...), prompt)
 }
 
 // agentHereEnv is the environment of an agent that replaces this process:

@@ -5,10 +5,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/devdimensionlab/plybuild/internal/agentchoice"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
@@ -20,8 +25,9 @@ func readQuotaPreference(stderr io.Writer, now time.Time) *quota.Preference {
 	return p
 }
 
-// readAgentPolicyOrDefault keeps quota display and explicit Goal starts usable
-// when a local policy file is broken. Selection still reads policy strictly.
+// readAgentPolicyOrDefault keeps quota display, explicit Goal starts and
+// agent starts usable when a local policy file is broken. choose still reads
+// the policy strictly.
 func readAgentPolicyOrDefault(stderr io.Writer) quota.Policy {
 	policy, _, err := quota.ReadPolicy()
 	if err != nil {
@@ -40,29 +46,52 @@ func readAgentAssessment(ctx context.Context, stderr io.Writer, readers agentQuo
 	}, readQuotaReports(stderr, now), readQuotaPreference(stderr, now), readQuotaReserves(stderr, now), policy, now)
 }
 
-func newAgentChooseCommand(readers agentQuotaReaders) *cobra.Command {
-	var work, author, model, format string
+// maxChoiceReason bounds the agent's one-line reason for a level.
+const maxChoiceReason = 256
+
+func validChoiceReason(reason string) error {
+	if strings.TrimSpace(reason) == "" || strings.ContainsFunc(reason, unicode.IsControl) || utf8.RuneCountInString(reason) > maxChoiceReason {
+		return fmt.Errorf("--reason must be one nonempty line of at most %d characters", maxChoiceReason)
+	}
+	return nil
+}
+
+func newAgentChooseCommand(readers agentQuotaReaders, ws workspace.Dependencies) *cobra.Command {
+	var level, reason, author, model, format, project string
 	c := &cobra.Command{
 		Use: "choose", Short: "Choose an agent provider, model and effort from quota and policy", Args: cobra.NoArgs,
+		Long: "The agent judges the task and gives a level with a one-line reason; Ply chooses the provider from quota and the model and effort from the policy (ply agent policy show).\n" +
+			"--level light|standard|expert: the policy lists models per provider and level. The list is not a strict order: Ply picks the model with the most quota capacity per day among those that can be chosen, and the order decides only between equal ones.\n" +
+			"--author-provider and --author-model together make the choice a review: Ply first seeks another provider's model at the level, then another model of the author's provider, then the same at each higher level in turn (light, standard, expert); reason names the fallback used. no_reviewer means no such model can be chosen.",
 		RunE: func(c *cobra.Command, _ []string) error {
-			if work != "develop" && work != "review" && work != "expert" {
-				return fmt.Errorf("--work must be develop, review or expert")
+			if !slices.Contains(quota.Levels, level) {
+				return fmt.Errorf("--level must be %s", levelList())
+			}
+			if err := validChoiceReason(reason); err != nil {
+				return err
 			}
 			if format != "text" && format != "json" {
 				return fmt.Errorf("--format must be text or json")
 			}
-			if work == "review" && (strings.TrimSpace(author) == "" || strings.TrimSpace(model) == "") {
-				return fmt.Errorf("review requires --author-provider and --author-model")
+			if c.Flags().Changed("author-provider") != c.Flags().Changed("author-model") {
+				return fmt.Errorf("a review requires both --author-provider and --author-model")
 			}
-			if c.Flags().Changed("author-provider") && author != string(quota.SourceClaude) && author != string(quota.SourceCodex) {
+			review := c.Flags().Changed("author-provider")
+			if review && author != string(quota.SourceClaude) && author != string(quota.SourceCodex) {
 				return fmt.Errorf("--author-provider must be claude or codex")
+			}
+			if review && strings.TrimSpace(model) == "" {
+				return fmt.Errorf("--author-model must name the author's model")
 			}
 			policy, _, err := quota.ReadPolicy()
 			if err != nil {
 				return err
 			}
 			a := readAgentAssessment(c.Context(), c.ErrOrStderr(), readers, policy)
-			choice, choiceErr := quota.Choose(a, work, quota.Source(author), model)
+			choice, choiceErr := quota.Choose(a, level, quota.Source(author), model)
+			// A choice without a model is logged with its code.
+			logAgentChoice(ws, project, readers.now(), c.ErrOrStderr(), agentchoice.Entry{Event: agentchoice.EventChoose, By: agentChoiceBy(""), Level: level, Reason: reason,
+				Provider: string(choice.Provider), Model: choice.Model, Effort: choice.Effort, ChoiceReason: choice.Reason, Code: choice.Code, Quota: agentChoiceQuota(a)})
 			if format == "json" {
 				if err := writeAssignmentJSON(c.OutOrStdout(), choice); err != nil {
 					return err
@@ -83,10 +112,13 @@ func newAgentChooseCommand(readers agentQuotaReaders) *cobra.Command {
 			return choiceErr
 		},
 	}
-	c.Flags().StringVar(&work, "work", "", "work type: develop, review or expert")
-	c.Flags().StringVar(&author, "author-provider", "", "author's provider: claude or codex (required for review)")
-	c.Flags().StringVar(&model, "author-model", "", "author's model (required for review)")
+	c.Flags().StringVar(&level, "level", "", "level of the work: "+strings.Join(quota.Levels, ", "))
+	c.Flags().StringVar(&reason, "reason", "", "the agent's reason for the level, one line (required)")
+	c.Flags().StringVar(&author, "author-provider", "", "author's provider for a review: claude or codex (with --author-model)")
+	c.Flags().StringVar(&model, "author-model", "", "author's model for a review (with --author-provider)")
 	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	c.Flags().StringVar(&project, "project", "", "Project whose log gets the choice (default: the Project whose wrapper contains the current directory)")
+	c.AddCommand(newAgentChooseLogCommand(ws))
 	return c
 }
 
@@ -130,7 +162,7 @@ func newAgentPolicyCommand() *cobra.Command {
 		fmt.Fprintln(c.OutOrStdout(), "Agent policy saved; replaces the entire default policy")
 		return nil
 	}}
-	set.Flags().StringVar(&file, "file", "", "complete PlyAgentPolicy@1 JSON file")
+	set.Flags().StringVar(&file, "file", "", "complete "+quota.PolicyKind+" JSON file")
 	reset := &cobra.Command{Use: "reset", Short: "Remove the policy file and use the bundled default", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
 		if err := quota.ResetPolicy(); err != nil {
 			return err

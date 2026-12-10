@@ -63,6 +63,7 @@ func TestDataUsageCountsEveryFileOnceByCategory(t *testing.T) {
 	writeSized(t, filepath.Join(a, "publications", "a-app", "_modules", "dom%2Fapp", "code-map", "20261128T000000000Z-00000003", "index.html"), 60)
 	writeSized(t, filepath.Join(a, "publications", "a-app", "code-map", "share.json"), 5)
 	writeSized(t, filepath.Join(a, "stray.txt"), 7)
+	writeSized(t, filepath.Join(a, "agent-choice", "2026-12-10.jsonl"), 12)
 	writeSized(t, filepath.Join(root, "b", "data", "inbox", "owner", "m.json"), 8)
 	writeSized(t, filepath.Join(state, "ply", "quota-history", "claude.weekly", "2026-11.jsonl"), 9)
 	writeSized(t, filepath.Join(state, "ply", "gcp-billing.json.lock"), 0)
@@ -93,7 +94,7 @@ func TestDataUsageCountsEveryFileOnceByCategory(t *testing.T) {
 	}
 	want := map[string][2]int64{
 		"a plans": {10, 1}, "a backlog": {50, 2}, "a publications": {0, 1}, "a publications/code-map": {105, 3},
-		"a publications/workflow": {50, 1}, "a other": {7, 1}, "b inbox": {8, 1},
+		"a publications/workflow": {50, 1}, "a other": {7, 1}, "a agent-choice": {12, 1}, "b inbox": {8, 1},
 		"- quota-history": {9, 1}, "- gcp-billing.json": {11, 2},
 	}
 	if len(got) != len(want) {
@@ -104,7 +105,7 @@ func TestDataUsageCountsEveryFileOnceByCategory(t *testing.T) {
 			t.Fatalf("%s = %v, want %v (all %v)", key, got[key], value, got)
 		}
 	}
-	if r.Total.Bytes != bytesSum || r.Total.Files != files || r.Total.Bytes != 250 {
+	if r.Total.Bytes != bytesSum || r.Total.Files != files || r.Total.Bytes != 262 {
 		t.Fatalf("total %+v, items %d/%d", r.Total, bytesSum, files)
 	}
 	if r.Items[len(r.Items)-1].Project != nil || *r.Items[0].Project != "a" {

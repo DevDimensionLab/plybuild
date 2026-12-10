@@ -87,15 +87,15 @@ func Assess(readings map[Source]Reading, reports []Report, preference *Preferenc
 	}
 	for i := range a.Providers {
 		p := &a.Providers[i]
-		// Work lists are ordered at selection time; this is the union for display.
+		// Level lists are ordered at selection time; this is the union for display.
 		seen := map[string]bool{}
-		workTypes := make([]string, 0, len(policy.Providers[p.Source]))
-		for work := range policy.Providers[p.Source] {
-			workTypes = append(workTypes, work)
+		levels := make([]string, 0, len(policy.Providers[p.Source]))
+		for level := range policy.Providers[p.Source] {
+			levels = append(levels, level)
 		}
-		sort.Strings(workTypes)
-		for _, work := range workTypes {
-			for _, m := range policy.Providers[p.Source][work] {
+		sort.Strings(levels)
+		for _, level := range levels {
+			for _, m := range policy.Providers[p.Source][level] {
 				if seen[m.Model] {
 					continue
 				}
@@ -138,7 +138,7 @@ func (a Assessment) modelCapacity(source Source, model string) *float64 {
 	return nil
 }
 
-// hasSelectableModel includes all work lists: skew must have an alternative
+// hasSelectableModel includes all level lists: skew must have an alternative
 // that is above the floor and has at least one model not reported exhausted.
 func (a Assessment) hasSelectableModel(source Source) bool {
 	for _, models := range a.policy.Providers[source] {

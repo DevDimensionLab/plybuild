@@ -29,10 +29,13 @@ type Area struct{ project, wrapper string }
 func For(project, wrapper string) Area { return Area{project: project, wrapper: wrapper} }
 
 // Categories are the data directories this package owns, in name order.
-var Categories = []string{"agent-compact", "agent-status", "assignments", "backlog", "backlog-archive", "inbox", "intelligence", "loop", "plans", "publications", "work"}
+var Categories = []string{"agent-choice", "agent-compact", "agent-status", "assignments", "backlog", "backlog-archive", "inbox", "intelligence", "loop", "plans", "publications", "work"}
 
 // Root is the Project's data directory, which holds every category.
 func (a Area) Root() (string, error) { return a.resolve("") }
+
+// AgentChoice is the directory of the Project's log of agent choices and starts.
+func (a Area) AgentChoice() (string, error) { return a.resolve("agent-choice") }
 
 // AgentCompact is the directory of the Project's agent compaction logs.
 func (a Area) AgentCompact() (string, error) { return a.resolve("agent-compact") }

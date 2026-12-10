@@ -394,7 +394,7 @@ func TestAgentUsesDefaultPolicyWithWarningWhenFileIsBroken(t *testing.T) {
 		}
 	}
 	// Selection still fails with the filename instead of silently replacing policy.
-	out, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "--work", "develop")
+	out, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "--level", "standard", "--reason", "r")
 	if err == nil || !strings.Contains(err.Error(), path) || out != "" {
 		t.Fatalf("choose ignored invalid policy: %s %v", out, err)
 	}

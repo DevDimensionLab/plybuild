@@ -18,16 +18,16 @@ func TestAgentChooseUsesPreferenceReportsAndPolicy(t *testing.T) {
 	if err := quota.WritePreference(quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceCodex, Until: agentNow.Add(time.Hour), SetAt: agentNow, Reason: "use reserve"}); err != nil {
 		t.Fatal(err)
 	}
-	out, _, err := runAgent(t, goalQuota(5, 90), "agent", "choose", "--work", "develop", "--format", "json")
+	out, _, err := runAgent(t, goalQuota(5, 90), "agent", "choose", "--level", "standard", "--reason", "plain change", "--format", "json")
 	var choice quota.AgentChoice
-	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Provider != quota.SourceCodex || choice.Model != "gpt-6-astra" || choice.Effort != "medium" || choice.Preference == nil {
+	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Provider != quota.SourceCodex || choice.Model != "gpt-6.2-sol" || choice.Effort != "medium" || choice.Preference == nil {
 		t.Fatalf("choice %s %v", out, err)
 	}
 	if err := quota.WriteReport(quota.Report{Provider: quota.SourceCodex, Model: choice.Model, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
-	out, _, err = runAgent(t, goalQuota(5, 90), "agent", "choose", "--work", "expert", "--format", "json")
-	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Provider != quota.SourceClaude || choice.Effort != "high" || !strings.Contains(choice.Reason, "codex") {
+	out, _, err = runAgent(t, goalQuota(5, 90), "agent", "choose", "--level", "standard", "--reason", "plain change", "--format", "json")
+	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Provider != quota.SourceClaude || choice.Effort != "medium" || !strings.Contains(choice.Reason, "codex") {
 		t.Fatalf("fallback %s %v", out, err)
 	}
 }
@@ -35,18 +35,19 @@ func TestAgentChooseUsesPreferenceReportsAndPolicy(t *testing.T) {
 func TestAgentChooseFailureIncludesAssessmentAndValidatesReview(t *testing.T) {
 	quotaReportState(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	for _, args := range [][]string{{"--work", "review"}, {"--work", "develop", "--format", "bad"}, {"--work", "other"}, {}} {
+	for _, args := range [][]string{{"--level", "standard", "--reason", "r", "--author-provider", "codex"}, {"--level", "standard", "--reason", "r", "--format", "bad"}, {"--level", "develop", "--reason", "r"}, {"--level", "standard"}, {"--level", "standard", "--reason", " "}, {"--level", "standard", "--reason", "two\nlines"}, {"--work", "develop", "--reason", "r"}, {}} {
 		if _, _, err := runAgent(t, goalQuotaUnknownFakes(), append([]string{"agent", "choose"}, args...)...); err == nil {
 			t.Fatalf("accepted %v", args)
 		}
 	}
-	for _, work := range []string{"review", "develop"} {
-		out, _, err := runAgent(t, goalQuota(0, 0), "agent", "choose", "--work", work, "--author-provider", "codex", "--author-model", "gpt-6-astra", "--format", "json")
-		var choice quota.AgentChoice
+	for _, review := range []bool{true, false} {
+		args := []string{"agent", "choose", "--level", "expert", "--reason", "r", "--format", "json"}
 		code := "no_provider"
-		if work == "review" {
-			code = "no_reviewer"
+		if review {
+			args, code = append(args, "--author-provider", "codex", "--author-model", "gpt-6.2-astra"), "no_reviewer"
 		}
+		out, _, err := runAgent(t, goalQuota(0, 0), args...)
+		var choice quota.AgentChoice
 		if err == nil || !strings.Contains(err.Error(), code) || json.Unmarshal([]byte(out), &choice) != nil || len(choice.Providers) != 2 || choice.Code != code {
 			t.Fatalf("failure %s %v", out, err)
 		}
@@ -62,7 +63,7 @@ func TestAgentPolicyCommandsShowSetResetAndRejectInvalidFile(t *testing.T) {
 		t.Fatalf("default %s %v", out, err)
 	}
 	path := filepath.Join(t.TempDir(), "policy.json")
-	data := `{"kind":"PlyAgentPolicy@1","schema_version":1,"min_remaining_percent":4,"providers":{"codex":{"develop":[{"model":"custom","effort":"high"}]}}}`
+	data := `{"kind":"PlyAgentPolicy@2","schema_version":2,"min_remaining_percent":4,"providers":{"codex":{"standard":[{"model":"custom","effort":"high"}]}}}`
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ func TestAgentPolicyCommandsShowSetResetAndRejectInvalidFile(t *testing.T) {
 	if err := os.WriteFile(stored, []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := runAgent(t, fakes, "agent", "choose", "--work", "develop"); err == nil || !strings.Contains(err.Error(), stored) {
+	if _, _, err := runAgent(t, fakes, "agent", "choose", "--level", "standard", "--reason", "r"); err == nil || !strings.Contains(err.Error(), stored) {
 		t.Fatalf("invalid file %v", err)
 	}
 	if _, _, err := runAgent(t, fakes, "agent", "policy", "reset"); err != nil {
@@ -111,7 +112,7 @@ func TestAgentChooseRejectsUnknownAuthorProviderBeforeReadingQuota(t *testing.T)
 	for _, author := range []string{"Claude", "Codex", "future", " claude", ""} {
 		t.Run(author, func(t *testing.T) {
 			fakes := goalQuotaUnknownFakes()
-			out, _, err := runAgent(t, fakes, "agent", "choose", "--work", "review", "--author-provider", author, "--author-model", "claude-opus-5-5")
+			out, _, err := runAgent(t, fakes, "agent", "choose", "--level", "standard", "--reason", "r", "--author-provider", author, "--author-model", "claude-opus-5-5")
 			if err == nil || !strings.Contains(err.Error(), "--author-provider") || out != "" {
 				t.Fatalf("invalid author accepted: %q %v", out, err)
 			}
@@ -130,7 +131,7 @@ func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakes := goalQuota(5, 90)
-	out, _, err := runAgent(t, fakes, "agent", "choose", "--work", "expert", "--format", "json")
+	out, _, err := runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r", "--format", "json")
 	var choice quota.AgentChoice
 	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Provider != quota.SourceCodex {
 		t.Fatalf("choice %s %v", out, err)
@@ -148,16 +149,63 @@ func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
 	if view.Providers[0].CapacityPerDay == nil || *view.Providers[0].CapacityPerDay != 105 || *view.Providers[0].RatePerDay != 5 {
 		t.Fatalf("view %+v", view)
 	}
-	out, _, err = runAgent(t, fakes, "agent", "choose", "--work", "expert")
+	out, _, err = runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r")
 	if err != nil || !strings.Contains(out, "105.0 %/day capacity") || !strings.Contains(out, reserve.ID) {
 		t.Fatalf("text %s %v", out, err)
 	}
 	if _, err := quota.UseReserve(quota.SourceCodex, quota.ReserveFull, "", reserve.ID, agentNow); err != nil {
 		t.Fatal(err)
 	}
-	out, _, err = runAgent(t, fakes, "agent", "choose", "--work", "expert", "--format", "json")
+	out, _, err = runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r", "--format", "json")
 	var after quota.AgentChoice
 	if err != nil || json.Unmarshal([]byte(out), &after) != nil || after.Provider != quota.SourceClaude || after.Providers[0].CapacityPerDay != 5 {
 		t.Fatalf("consumed %s %v", out, err)
+	}
+}
+
+func TestAgentChooseAnswersWithTheLevelAndReviewsByAnotherProvider(t *testing.T) {
+	quotaReportState(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for _, c := range []struct {
+		level, author, model string
+		provider             quota.Source
+		want, effort         string
+	}{
+		{"light", "", "", quota.SourceClaude, "claude-sonnet-5-5", "low"},
+		{"standard", "", "", quota.SourceClaude, "claude-opus-5-5", "medium"},
+		{"expert", "", "", quota.SourceClaude, "claude-fable-5-2", "high"},
+		{"light", "claude", "claude-sonnet-5-5", quota.SourceCodex, "gpt-6-luna", "low"},
+		{"expert", "claude", "claude-fable-5-2", quota.SourceCodex, "gpt-6.2-astra", "high"},
+	} {
+		args := []string{"agent", "choose", "--level", c.level, "--reason", "one line", "--format", "json"}
+		if c.author != "" {
+			args = append(args, "--author-provider", c.author, "--author-model", c.model)
+		}
+		out, _, err := runAgent(t, goalQuota(40, 60), args...)
+		var raw map[string]any
+		if err != nil || json.Unmarshal([]byte(out), &raw) != nil {
+			t.Fatalf("%v: %s %v", args, out, err)
+		}
+		if _, has := raw["work"]; has || raw["level"] != c.level || raw["provider"] != string(c.provider) || raw["model"] != c.want || raw["effort"] != c.effort {
+			t.Fatalf("%v: %s", args, out)
+		}
+	}
+}
+
+func TestAgentChooseRefusesAStoredVersionOnePolicyWithTheWayOut(t *testing.T) {
+	path := corruptAgentPolicy(t)
+	if err := os.WriteFile(path, []byte(`{"kind":"PlyAgentPolicy@1","schema_version":1,"min_remaining_percent":1,"providers":{"codex":{"develop":[{"model":"gpt-6-astra","effort":"medium"}]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := runAgent(t, goalQuotaUnknownFakes(), "agent", "choose", "--level", "standard", "--reason", "r")
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "ply agent policy reset") {
+		t.Fatalf("version 1 policy: %v", err)
+	}
+}
+
+func TestAgentChooseHelpSaysTheModelOrderIsNoStrictFallback(t *testing.T) {
+	out, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "--help")
+	if err != nil || !strings.Contains(out, "--level") || !strings.Contains(out, "not a strict order") || strings.Contains(out, "--work") {
+		t.Fatalf("help %s %v", out, err)
 	}
 }

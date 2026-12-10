@@ -2,6 +2,7 @@ package quota
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,10 +12,10 @@ import (
 func TestPolicyReplacesDefaultsAndPreservesProviderOrder(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	p, source, err := ReadPolicy()
-	if err != nil || source != "default" || p.Providers[SourceClaude]["review"][0].Model != "claude-opus-5-5" {
+	if err != nil || source != "default" || p.Providers[SourceClaude][LevelExpert][0].Model != "claude-fable-5-2" {
 		t.Fatalf("default: %+v %s %v", p, source, err)
 	}
-	data := []byte(`{"kind":"PlyAgentPolicy@1","schema_version":1,"min_remaining_percent":3,"providers":{"future":{"new-work":[{"model":"future-model","effort":"future-effort"}]},"codex":{"develop":[{"model":"new-model","effort":"high"}]}}}`)
+	data := []byte(`{"kind":"PlyAgentPolicy@2","schema_version":2,"min_remaining_percent":3,"providers":{"future":{"new-level":[{"model":"future-model","effort":"future-effort"}]},"codex":{"standard":[{"model":"new-model","effort":"high"}]}}}`)
 	if err := WritePolicy(data); err != nil {
 		t.Fatal(err)
 	}
@@ -22,9 +23,9 @@ func TestPolicyReplacesDefaultsAndPreservesProviderOrder(t *testing.T) {
 	if err != nil || source != "file" || len(p.Providers) != 2 || p.ProviderOrder[0] != "future" {
 		t.Fatalf("file: %+v %s %v", p, source, err)
 	}
-	c, err := Choose(Assess(nil, nil, nil, nil, p, guardNow), "new-work", "", "")
+	c, err := Choose(Assess(nil, nil, nil, nil, p, guardNow), "new-level", "", "")
 	if err != nil || c.Provider != "future" {
-		t.Fatalf("unknown provider/work: %+v %v", c, err)
+		t.Fatalf("unknown provider/level: %+v %v", c, err)
 	}
 	// The JSON shown to the user must survive set without changing priority.
 	roundtrip, err := json.Marshal(p)
@@ -51,7 +52,7 @@ func TestInvalidPolicyNeverFallsBackOrReplacesValidFile(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", root)
 	good, _ := json.Marshal(DefaultPolicy())
-	for _, bad := range []string{`{`, `{}`, `{"kind":"PlyAgentPolicy@2"}`, strings.Replace(string(good), `"min_remaining_percent":1`, `"min_remaining_percent":101`, 1), strings.Replace(string(good), `"model":"gpt-6-astra"`, `"model":""`, 1)} {
+	for _, bad := range []string{`{`, `{}`, `{"kind":"PlyAgentPolicy@1","schema_version":1}`, strings.Replace(string(good), `"min_remaining_percent":1`, `"min_remaining_percent":101`, 1), strings.Replace(string(good), `"model":"gpt-6.2-astra"`, `"model":""`, 1)} {
 		if err := WritePolicy(good); err != nil {
 			t.Fatal(err)
 		}
@@ -68,5 +69,47 @@ func TestInvalidPolicyNeverFallsBackOrReplacesValidFile(t *testing.T) {
 		if _, _, err := ReadPolicy(); err == nil || !strings.Contains(err.Error(), path) {
 			t.Fatalf("invalid stored policy: %v", err)
 		}
+	}
+}
+
+func TestDefaultPolicyHasTheOwnersLevelTable(t *testing.T) {
+	want := map[Source]map[string][]ModelChoice{
+		SourceClaude: {
+			LevelLight:    {{"claude-sonnet-5-5", "low"}},
+			LevelStandard: {{"claude-opus-5-5", "medium"}},
+			LevelExpert:   {{"claude-fable-5-2", "high"}, {"claude-opus-5-5", "high"}},
+		},
+		SourceCodex: {
+			LevelLight:    {{"gpt-6-luna", "low"}},
+			LevelStandard: {{"gpt-6.2-sol", "medium"}},
+			LevelExpert:   {{"gpt-6.2-astra", "high"}},
+		},
+	}
+	p := DefaultPolicy()
+	if p.Kind != "PlyAgentPolicy@2" || p.SchemaVersion != 2 || fmt.Sprint(p.Providers) != fmt.Sprint(want) {
+		t.Fatalf("default policy %+v", p)
+	}
+	if fmt.Sprint(Levels) != "[light standard expert]" {
+		t.Fatalf("levels %v", Levels)
+	}
+}
+
+func TestAStoredVersionOnePolicyNamesTheFileAndTheReset(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", root)
+	path := filepath.Join(root, "ply", "agent-policy.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"kind":"PlyAgentPolicy@1","schema_version":1,"min_remaining_percent":1,"providers":{"codex":{"develop":[{"model":"gpt-6-astra","effort":"medium"}]}}}`
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := ReadPolicy()
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "ply agent policy reset") {
+		t.Fatalf("version 1 policy: %v", err)
+	}
+	if err := WritePolicy([]byte(old)); err == nil {
+		t.Fatal("set accepted a version 1 policy")
 	}
 }

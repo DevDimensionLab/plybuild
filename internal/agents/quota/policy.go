@@ -13,9 +13,24 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 )
 
-const PolicyKind = "PlyAgentPolicy@1"
+const (
+	PolicyKind          = "PlyAgentPolicy@2"
+	policySchemaVersion = 2
+)
 
-// ModelChoice is one native model and effort, in the owner's priority order.
+// The levels of work an agent chooses for. The policy names models per
+// provider under these keys; a policy file may also use other keys.
+const (
+	LevelLight    = "light"
+	LevelStandard = "standard"
+	LevelExpert   = "expert"
+)
+
+// Levels are the levels ply agent choose and an agent definition accept.
+var Levels = []string{LevelLight, LevelStandard, LevelExpert}
+
+// ModelChoice is one native model and effort. A level's list is ordered, but
+// the order decides only between models of equal quota capacity.
 type ModelChoice struct {
 	Model  string `json:"model"`
 	Effort string `json:"effort"`
@@ -31,9 +46,11 @@ type Policy struct {
 }
 
 func DefaultPolicy() Policy {
-	p, err := parsePolicy([]byte(`{"kind":"PlyAgentPolicy@1","schema_version":1,"min_remaining_percent":1,"providers":{
- "claude":{"develop":[{"model":"claude-fable-5-2","effort":"medium"},{"model":"claude-opus-5-5","effort":"high"}],"expert":[{"model":"claude-fable-5-2","effort":"high"},{"model":"claude-opus-5-5","effort":"high"}],"review":[{"model":"claude-opus-5-5","effort":"high"},{"model":"claude-fable-5-2","effort":"high"}]},
- "codex":{"develop":[{"model":"gpt-6-astra","effort":"medium"}],"expert":[{"model":"gpt-6-astra","effort":"high"}],"review":[{"model":"gpt-6-astra","effort":"high"}]}}}`))
+	// The owner's table of 2026-12-10 (PLAN-372 D2), an untried estimate to
+	// be corrected from the agent-choice log.
+	p, err := parsePolicy([]byte(`{"kind":"PlyAgentPolicy@2","schema_version":2,"min_remaining_percent":1,"providers":{
+ "claude":{"light":[{"model":"claude-sonnet-5-5","effort":"low"}],"standard":[{"model":"claude-opus-5-5","effort":"medium"}],"expert":[{"model":"claude-fable-5-2","effort":"high"},{"model":"claude-opus-5-5","effort":"high"}]},
+ "codex":{"light":[{"model":"gpt-6-luna","effort":"low"}],"standard":[{"model":"gpt-6.2-sol","effort":"medium"}],"expert":[{"model":"gpt-6.2-astra","effort":"high"}]}}}`))
 	if err != nil {
 		panic(err)
 	}
@@ -49,8 +66,8 @@ func parsePolicy(data []byte) (Policy, error) {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return p, err
 	}
-	if p.Kind != PolicyKind || p.SchemaVersion != 1 {
-		return p, fmt.Errorf("expected %s schema_version 1", PolicyKind)
+	if p.Kind != PolicyKind || p.SchemaVersion != policySchemaVersion {
+		return p, fmt.Errorf("expected %s schema_version %d", PolicyKind, policySchemaVersion)
 	}
 	var threshold *float64
 	if err := json.Unmarshal(fields["min_remaining_percent"], &threshold); err != nil || threshold == nil || !validPercent(*threshold) {
@@ -80,13 +97,13 @@ func parsePolicy(data []byte) (Policy, error) {
 			return p, err
 		}
 	}
-	for source, work := range p.Providers {
-		if strings.TrimSpace(string(source)) == "" || work == nil {
-			return p, fmt.Errorf("provider must name an object of work types")
+	for source, levels := range p.Providers {
+		if strings.TrimSpace(string(source)) == "" || levels == nil {
+			return p, fmt.Errorf("provider must name an object of levels")
 		}
-		for name, models := range work {
+		for name, models := range levels {
 			if strings.TrimSpace(name) == "" || models == nil {
-				return p, fmt.Errorf("work type must name a model list")
+				return p, fmt.Errorf("level must name a model list")
 			}
 			for _, model := range models {
 				if strings.TrimSpace(model.Model) == "" || strings.TrimSpace(model.Effort) == "" {
@@ -147,7 +164,7 @@ func ReadPolicy() (Policy, string, error) {
 	}
 	p, err := parsePolicy(data)
 	if err != nil {
-		return Policy{}, "file", fmt.Errorf("%s: %w", path, err)
+		return Policy{}, "file", fmt.Errorf("%s: %w; replace it with ply agent policy set or run ply agent policy reset", path, err)
 	}
 	return p, "file", nil
 }

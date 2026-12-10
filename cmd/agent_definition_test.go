@@ -71,3 +71,21 @@ func TestAgentDefinitionsCanBeUsedByNameWithoutProjectFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentDefinitionWorkIsALevel(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	file := filepath.Join(root, "agent.json")
+	for _, work := range []string{"light", "standard", "expert", "develop", "review"} {
+		raw := `{"name":"planner","role":"planner","repo":"a-app","work":"` + work + `","enabled":true,"read":[],"prompt":""}`
+		if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := runAgentDefinition(t, "define", "--project", "a", "--file", file)
+		if valid := work != "develop" && work != "review"; valid != (err == nil) {
+			t.Fatalf("work %s: %v", work, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "light, standard or expert") {
+			t.Fatalf("work %s: %v", work, err)
+		}
+	}
+}

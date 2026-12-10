@@ -63,13 +63,13 @@ func TestCapacityOwnerExampleChoosesCodexAndClaudeReview(t *testing.T) {
 			t.Fatalf("capacity %s want %s", got, want)
 		}
 	}
-	for _, work := range []string{"expert", "develop", "review"} {
-		c, err := Choose(a, work, SourceCodex, "gpt-6-astra")
-		want := SourceCodex
+	for _, work := range append([]string{"review"}, Levels...) {
+		level, author, authorModel, want := work, Source(""), "", SourceCodex
 		if work == "review" {
-			want = SourceClaude
+			level, author, authorModel, want = LevelExpert, SourceCodex, "gpt-6.2-astra", SourceClaude
 		}
-		if err != nil || c.Provider != want || (work == "review" && c.Model != "claude-opus-5-5") {
+		c, err := Choose(a, level, author, authorModel)
+		if err != nil || c.Provider != want {
 			t.Fatalf("%s: %+v %v", work, c, err)
 		}
 		if g := CheckStart(a, c.Provider, c.Model); g.Status != GuardOK {
@@ -83,7 +83,7 @@ func TestCapacityPreservesActualFloorAndModelExhaustion(t *testing.T) {
 	for _, remaining := range []float64{0, 1, 2, 10} {
 		reports := []Report{{Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: guardNow.Add(day)}}
 		a := Assess(map[Source]Reading{SourceCodex: shared(SourceCodex, window(remaining, day)), SourceClaude: shared(SourceClaude, window(50, day))}, reports, nil, reserves, DefaultPolicy(), guardNow)
-		if g := CheckStart(a, SourceCodex, "gpt-6-astra"); (g.Code == CodeFloor) != (remaining <= 1) {
+		if g := CheckStart(a, SourceCodex, "gpt-6.2-astra"); (g.Code == CodeFloor) != (remaining <= 1) {
 			t.Fatalf("floor %+v", g)
 		}
 		if g := CheckStart(a, SourceClaude, "claude-fable-5-2"); g.Code != CodeModelExhausted {
@@ -92,7 +92,7 @@ func TestCapacityPreservesActualFloorAndModelExhaustion(t *testing.T) {
 		if a.Providers[1].CapacityPerDay != 50 || a.Providers[1].RefillPercent != 0 {
 			t.Fatalf("model refill counted %+v", a.Providers[1])
 		}
-		if c, err := Choose(a, "develop", "", ""); err != nil || CheckStart(a, c.Provider, c.Model).Status == GuardRefused {
+		if c, err := Choose(a, LevelExpert, "", ""); err != nil || CheckStart(a, c.Provider, c.Model).Status == GuardRefused {
 			t.Fatalf("choice %+v %v", c, err)
 		}
 	}
@@ -138,11 +138,15 @@ func TestCapacityPerModelIsTheLowerOfProviderAndReport(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := Assess(map[Source]Reading{SourceClaude: tc.claude}, tc.reports, nil, nil, DefaultPolicy(), guardNow)
 			models := a.Providers[1].Models
-			if len(models) != 2 {
+			if len(models) != 3 {
 				t.Fatalf("models %+v", models)
 			}
 			for _, m := range models {
 				want, ok := tc.want[m.Model]
+				if m.Model == "claude-sonnet-5-5" {
+					// Without a report of its own, Sonnet has the provider's capacity like Opus.
+					want, ok = tc.want["claude-opus-5-5"]
+				}
 				if (m.CapacityPerDay != nil) != ok || (ok && math.Abs(*m.CapacityPerDay-want) > 0.000001) {
 					t.Fatalf("model %s capacity %v want %v (%v)", m.Model, m.CapacityPerDay, want, ok)
 				}
@@ -153,7 +157,7 @@ func TestCapacityPerModelIsTheLowerOfProviderAndReport(t *testing.T) {
 
 func TestCapacityPerModelIsOmittedFromJSONWithoutANumber(t *testing.T) {
 	a := Assess(nil, []Report{reported(SourceClaude, "claude-fable-5-2", 10, 4*day)}, nil, nil, DefaultPolicy(), guardNow)
-	c, err := Choose(a, "develop", "", "")
+	c, err := Choose(a, LevelExpert, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +173,7 @@ func TestCapacityPerModelIsOmittedFromJSONWithoutANumber(t *testing.T) {
 			Models []map[string]json.RawMessage `json:"models"`
 		} `json:"providers"`
 	}
-	if err := json.Unmarshal(data, &out); err != nil || out.Kind != "PlyAgentChoice@1" || out.SchemaVersion != 1 {
+	if err := json.Unmarshal(data, &out); err != nil || out.Kind != "PlyAgentChoice@2" || out.SchemaVersion != 2 {
 		t.Fatalf("choice %s %v", data, err)
 	}
 	for _, p := range out.Providers {

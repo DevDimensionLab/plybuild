@@ -7,15 +7,22 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
 )
+
+// levelList names the levels as "light, standard or expert".
+func levelList() string {
+	return strings.Join(quota.Levels[:len(quota.Levels)-1], ", ") + " or " + quota.Levels[len(quota.Levels)-1]
+}
 
 // Agent values are checked here, not while reading unrelated workspace data.
 func validateAgentDefinition(a workspacedef.Agent, p workspacedef.Project) error {
@@ -32,8 +39,8 @@ func validateAgentDefinition(a workspacedef.Agent, p workspacedef.Project) error
 	if !found {
 		return fmt.Errorf("agent repo %q is not in Project %s", a.Repo, p.ID)
 	}
-	if a.Work != "develop" && a.Work != "expert" {
-		return fmt.Errorf("agent work must be develop or expert")
+	if !slices.Contains(quota.Levels, a.Work) {
+		return fmt.Errorf("agent work %q must be %s", a.Work, levelList())
 	}
 	if a.Provider != "" && a.Provider != "claude" && a.Provider != "codex" {
 		return fmt.Errorf("agent provider must be claude or codex")

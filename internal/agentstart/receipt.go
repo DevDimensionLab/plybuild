@@ -68,6 +68,19 @@ func (r Receipt) EffectUnknown() bool {
 	return r.Reached != ReachedPromptSubmitted
 }
 
+// StartedNow tells whether a start or resume that returned after started an
+// agent or sent its prompt in that call: after has an agent and has come
+// further than before, the receipt before the call (nil when there was none).
+// A repeated start of a finished receipt returns it unchanged and so did not.
+func StartedNow(before *Receipt, after Receipt) bool {
+	switch after.Reached {
+	case ReachedAgentStarted, ReachedSessionBound, ReachedPromptSubmitted:
+	default:
+		return false
+	}
+	return before == nil || before.Reached != after.Reached
+}
+
 func (r Receipt) complete() bool {
 	return r.Reached == ReachedPromptSubmitted && r.Pending == "" && r.Failure == nil
 }

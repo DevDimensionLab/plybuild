@@ -226,26 +226,38 @@ func tabArgs(in StartInput) []string {
 	return append(args, "--no-focus")
 }
 
+// AgentFlags are the agent CLI flags for a model and an effort, each left
+// out when nil: Claude --model and --effort; Codex --model, --no-daemon and
+// -c model_reasoning_effort with the effort as a quoted TOML string. Every
+// start of Claude or Codex builds them here.
+func AgentFlags(provider string, model, effort *string) []string {
+	var flags []string
+	if model != nil {
+		flags = append(flags, "--model", *model)
+	}
+	if provider == ProviderClaude {
+		if effort != nil {
+			flags = append(flags, "--effort", *effort)
+		}
+		return flags
+	}
+	// Codex's shared daemon keeps the Herdr pane of the session that started
+	// it, so this session would report to the wrong pane.
+	flags = append(flags, "--no-daemon")
+	if effort != nil {
+		flags = append(flags, "-c", "model_reasoning_effort="+quoted(*effort))
+	}
+	return flags
+}
+
 func startArgs(in StartInput, pane string) []string {
 	args := []string{"agent", "start", agentName(in.Key), "--kind", in.Provider, "--pane", pane, "--timeout", "30000"}
-	var flags []string
-	if in.Model != nil {
-		flags = append(flags, "--model", *in.Model)
-	}
+	flags := AgentFlags(in.Provider, in.Model, in.Effort)
 	if in.Provider == ProviderClaude {
-		if in.Effort != nil {
-			flags = append(flags, "--effort", *in.Effort)
-		}
 		if in.Permission != nil {
 			flags = append(flags, "--permission-mode", *in.Permission)
 		}
 	} else {
-		// Codex's shared daemon keeps the Herdr pane of the session that
-		// started it, so this session would report to the wrong pane.
-		flags = append(flags, "--no-daemon")
-		if in.Effort != nil {
-			flags = append(flags, "-c", "model_reasoning_effort="+quoted(*in.Effort))
-		}
 		if in.Permission != nil {
 			flags = append(flags, "-c", "default_permissions="+quoted(*in.Permission))
 		}

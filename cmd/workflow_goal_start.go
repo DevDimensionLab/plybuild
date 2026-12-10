@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/agentchoice"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
@@ -299,8 +300,9 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 		// A start that is continued is not checked again. A new start has a
 		// complete executor, so its model is set.
 		var guard quota.Guard
+		var assessment quota.Assessment
 		if !resume {
-			guard = checkGoalQuota(c.Context(), c.ErrOrStderr(), readers, provider, *executor.Model)
+			guard, assessment = assessGoalQuota(c.Context(), c.ErrOrStderr(), readers, provider, *executor.Model)
 		}
 		if !apply {
 			// Shared experience goes to the preview only: the prompt and the
@@ -337,7 +339,23 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 		}
 		var bindTemp func(terminal string)
 		plan.buildEnv, bindTemp = agentBuildEnv(plan.Worktree, task.Workspace, plan.startKey(), c.ErrOrStderr())
+		// The Goal carries no level; the log keeps its executor and the quota.
+		entry := agentchoice.Entry{Event: agentchoice.EventGoalStart, By: agentChoiceBy(actor), Target: args[0], Provider: provider, Quota: agentChoiceQuota(assessment)}
+		if plan.Model != nil {
+			entry.Model = *plan.Model
+		}
+		if plan.Effort != nil {
+			entry.Effort = *plan.Effort
+		}
+		var before *agentstart.Receipt
+		if stored, readErr := agentstart.ReadReceipt(receipt); readErr == nil {
+			before = &stored
+		}
 		out, e := run(c.Context(), plan, receipt, herdr, func() error { return checkGoalGit(wt) })
+		// A repeated start of a finished receipt starts nothing and is not logged.
+		if agentstart.StartedNow(before, out) {
+			logAgentChoice(d.Dependencies, string(task.Task.ProjectID), d.WorkClock.Now(), c.ErrOrStderr(), entry)
+		}
 		bindTemp(out.Terminal)
 		if agentStartRegistrationMatches(out, e) {
 			if registerErr := registerGoalAgent(d, task.Task, plan, out, resume); registerErr != nil {

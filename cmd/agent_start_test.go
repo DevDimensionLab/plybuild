@@ -1488,3 +1488,35 @@ func TestAgentTabGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		t.Fatalf("resume %s, stderr %q, %v", out, stderr, err)
 	}
 }
+
+func TestAgentStartOfAnOldWorkValueStopsOnlyThatAgent(t *testing.T) {
+	root, d, _ := planAgentFixture(t)
+	editFolderAgentDefinitions(t, root, func(f *workspacedef.Definitions) {
+		old := folderAgent("old", "a-app")
+		old.Work = "develop"
+		f.Projects[0].Agents = append(f.Projects[0].Agents, old)
+	})
+	_, err := runPlanAgent(t, d, "old", "--project", "a", "--print-prompt")
+	if err == nil || !strings.Contains(err.Error(), "develop") || !strings.Contains(err.Error(), "run ply agent define") {
+		t.Fatalf("old work value: %v", err)
+	}
+	if out, err := runPlanAgent(t, d, "planner", "--project", "a", "--print-prompt"); err != nil || out == "" {
+		t.Fatalf("other agent stopped: %q %v", out, err)
+	}
+}
+
+func TestAgentStartWithAStoredVersionOnePolicyUsesTheDefaultAndWarns(t *testing.T) {
+	_, d, _ := planAgentFixture(t)
+	path := corruptAgentPolicy(t)
+	if err := os.WriteFile(path, []byte(`{"kind":"PlyAgentPolicy@1","schema_version":1,"min_remaining_percent":1,"providers":{"claude":{"expert":[{"model":"claude-fable-5-2","effort":"high"}]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--project", "a", "--check")
+	var plan agentStartPlan
+	if err != nil || json.Unmarshal([]byte(out), &plan) != nil || plan.Choice.Model != "claude-fable-5-2" || plan.Choice.Effort != "high" {
+		t.Fatalf("start refused %s %v", out, err)
+	}
+	if !strings.Contains(stderr, "warning: agent policy could not be read; using default policy") || !strings.Contains(stderr, path) {
+		t.Fatalf("no warning: %s", stderr)
+	}
+}

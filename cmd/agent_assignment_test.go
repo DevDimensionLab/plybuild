@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 )
@@ -25,7 +26,7 @@ func TestAgentAssignmentBuildsPullPrompt(t *testing.T) {
 			t.Fatalf("%+v", in)
 		}
 		return agentlaunch.Result{State: "agent_observed", AgentStatus: "working"}, nil
-	})
+	}, time.Now)
 	var out bytes.Buffer
 	command.SetOut(&out)
 	command.SetArgs([]string{"ASSIGNMENT-7", "--project", "ply", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})
@@ -45,7 +46,7 @@ func TestAgentAssignmentRefusesACallerOutsideAWorkspace(t *testing.T) {
 	command := newAgentAssignmentCommand(func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 		t.Fatal("start")
 		return agentlaunch.Result{}, nil
-	})
+	}, time.Now)
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"ASSIGNMENT-7", "--project", "ply", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})
@@ -58,7 +59,7 @@ func TestAgentAssignmentRejectsExtraInstruction(t *testing.T) {
 	command := newAgentAssignmentCommand(func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 		t.Fatal("start")
 		return agentlaunch.Result{}, nil
-	})
+	}, time.Now)
 	command.SetArgs([]string{"ASSIGNMENT-7", "extra", "--project", "ply", "--herdr-workspace", "w7"})
 	if command.Execute() == nil {
 		t.Fatal("extra argument accepted")
@@ -82,7 +83,7 @@ func TestAgentAssignmentStartsCodexWithSkillMention(t *testing.T) {
 			t.Fatalf("%+v", in)
 		}
 		return agentlaunch.Result{State: "agent_observed", Agent: "codex"}, nil
-	})
+	}, time.Now)
 	var out bytes.Buffer
 	command.SetOut(&out)
 	command.SetArgs([]string{"ASSIGNMENT-7", "--project", "ply", "--herdr-workspace", "w7", "--provider", "codex", "--claude-bin", exe, "--codex-bin", codex, "--herdr-bin", exe})
@@ -99,7 +100,7 @@ func TestAgentAssignmentRejectsUnknownProviderBeforeLookup(t *testing.T) {
 		command := newAgentAssignmentCommand(func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 			t.Fatal("start")
 			return agentlaunch.Result{}, nil
-		})
+		}, time.Now)
 		var out bytes.Buffer
 		command.SetOut(&out)
 		command.SetErr(&out)
@@ -125,11 +126,12 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		command := newAgentAssignmentCommand(func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
 			got = append(got, in.Env)
 			return agentlaunch.Result{State: "agent_observed", Terminal: "term-7"}, nil
-		})
+		}, time.Now)
 		var stderr bytes.Buffer
 		command.SetOut(&bytes.Buffer{})
 		command.SetErr(&stderr)
-		command.SetArgs([]string{"ASSIGNMENT-7", "--project", "ply", "--herdr-workspace", "w7", "--cwd", cwd, "--claude-bin", exe, "--herdr-bin", exe})
+		// The start is logged in the registered Project a.
+		command.SetArgs([]string{"ASSIGNMENT-7", "--project", "a", "--herdr-workspace", "w7", "--cwd", cwd, "--claude-bin", exe, "--herdr-bin", exe})
 		if err := command.Execute(); err != nil {
 			t.Fatal(err)
 		}
@@ -161,6 +163,56 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		}
 		if raw, err := os.ReadFile(own + ".json"); err != nil || string(raw) != agentTempMarkerJSON("term-7", testHerdrSocket) {
 			t.Fatalf("marker %s %v", raw, err)
+		}
+	}
+}
+
+func TestAgentAssignmentPassesModelAndEffortToTheAgentCLI(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		provider string
+		flags    []string
+		want     []string
+	}{
+		{"claude", []string{"--model", "claude-opus-5-5", "--effort", "medium"}, []string{"--model", "claude-opus-5-5", "--effort", "medium"}},
+		{"codex", []string{"--model", "gpt-6.2-sol", "--effort", "medium"}, []string{"--model", "gpt-6.2-sol", "--no-daemon", "-c", `model_reasoning_effort="medium"`}},
+		{"claude", []string{"--model", "claude-sonnet-5-5"}, []string{"--model", "claude-sonnet-5-5"}},
+		{"codex", []string{"--effort", "low"}, []string{"--no-daemon", "-c", `model_reasoning_effort="low"`}},
+	} {
+		var got []string
+		command := newAgentAssignmentCommand(func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+			got = in.Args
+			return agentlaunch.Result{State: "agent_observed"}, nil
+		}, time.Now)
+		command.SetOut(&bytes.Buffer{})
+		command.SetErr(&bytes.Buffer{})
+		command.SetArgs(append([]string{"ASSIGNMENT-7", "--project", "a", "--herdr-workspace", "w7", "--provider", c.provider, "--claude-bin", exe, "--codex-bin", exe, "--herdr-bin", exe}, c.flags...))
+		if err := command.Execute(); err != nil || !slices.Equal(got, c.want) {
+			t.Fatalf("%s %v: args %q %v", c.provider, c.flags, got, err)
+		}
+	}
+	t.Chdir(root)
+	entries := readChoiceLog(t, "--project", "a").Entries
+	if len(entries) != 4 || entries[1].Model != "gpt-6.2-sol" || entries[1].Effort != "medium" || entries[1].Provider != "codex" {
+		t.Fatalf("log %+v", entries)
+	}
+}
+
+func TestAgentAssignmentRejectsAModelOrEffortThatIsNotOneValue(t *testing.T) {
+	for _, flags := range [][]string{{"--model", ""}, {"--model", "two\nlines"}, {"--effort", " "}, {"--effort", "-c x"}, {"--model", "--dangerously"}} {
+		command := newAgentAssignmentCommand(func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+			t.Fatal("start")
+			return agentlaunch.Result{}, nil
+		}, time.Now)
+		command.SetOut(&bytes.Buffer{})
+		command.SetErr(&bytes.Buffer{})
+		command.SetArgs(append([]string{"ASSIGNMENT-7", "--project", "a", "--herdr-workspace", "w7"}, flags...))
+		if err := command.Execute(); err == nil || !strings.Contains(err.Error(), "must be one value") {
+			t.Fatalf("accepted %q: %v", flags, err)
 		}
 	}
 }

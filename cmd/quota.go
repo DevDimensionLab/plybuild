@@ -147,7 +147,7 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 			"reads the provider's quota and uses its future shared weekly reset; the answer shows the chosen time.\n" +
 			"When no weekly reset is known the command fails with resets_at_unknown. --clear removes a report that was wrong.",
 		Example: "  ply quota report --provider claude --model claude-fable-5-2 --exhausted\n" +
-			"  ply quota report --provider codex --model gpt-6-astra --exhausted --resets-at 2026-12-07T09:00:00Z --format json\n" +
+			"  ply quota report --provider codex --model gpt-6.2-astra --exhausted --resets-at 2026-12-07T09:00:00Z --format json\n" +
 			"  ply quota report --provider claude --model claude-fable-5-2 --clear",
 		Args: func(cmd *cobra.Command, args []string) error {
 			switch {

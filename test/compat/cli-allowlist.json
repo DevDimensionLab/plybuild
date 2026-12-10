@@ -2015,7 +2015,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply quota report --provider claude --model claude-fable-5-2 --exhausted\n  ply quota report --provider codex --model gpt-6-astra --exhausted --resets-at 2026-12-07T09:00:00Z --format json\n  ply quota report --provider claude --model claude-fable-5-2 --clear",
+        "example": "  ply quota report --provider claude --model claude-fable-5-2 --exhausted\n  ply quota report --provider codex --model gpt-6.2-astra --exhausted --resets-at 2026-12-07T09:00:00Z --format json\n  ply quota report --provider claude --model claude-fable-5-2 --clear",
         "flags": [
           {
             "annotations": {},
@@ -7316,7 +7316,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workspace task goal register explain-errors --spec explain-errors-v1 --title 'Explain errors' --objective 'Make failures actionable' --criterion 'Invalid input names the missing choice' --project ply --repo ply --epic workflow --provider codex --model gpt-6-astra --effort high --format json\n  # Repeat the same flags with --apply --confirmation <preview confirmation>",
+        "example": "  ply workspace task goal register explain-errors --spec explain-errors-v1 --title 'Explain errors' --objective 'Make failures actionable' --criterion 'Invalid input names the missing choice' --project ply --repo ply --epic workflow --provider codex --model gpt-6.2-astra --effort high --format json\n  # Repeat the same flags with --apply --confirmation <preview confirmation>",
         "flags": [
           {
             "annotations": {},
@@ -15560,7 +15560,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "author's model (required for review)"
+            "usage": "author's model for a review (with --author-provider)"
           },
           {
             "annotations": {},
@@ -15573,7 +15573,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "author's provider: claude or codex (required for review)"
+            "usage": "author's provider for a review: claude or codex (with --author-model)"
           },
           {
             "annotations": {},
@@ -15610,13 +15610,39 @@
             "default": "",
             "deprecated": "",
             "hidden": false,
-            "name": "work",
+            "name": "level",
             "no_opt_default": "",
             "scope": "local",
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "work type: develop, review or expert"
+            "usage": "level of the work: light, standard, expert"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project whose log gets the choice (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "reason",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "the agent's reason for the level, one line (required)"
           }
         ],
         "has_args_validator": true,
@@ -15625,7 +15651,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "",
+        "long": "The agent judges the task and gives a level with a one-line reason; Ply chooses the provider from quota and the model and effort from the policy (ply agent policy show).\n--level light|standard|expert: the policy lists models per provider and level. The list is not a strict order: Ply picks the model with the most quota capacity per day among those that can be chosen, and the order decides only between equal ones.\n--author-provider and --author-model together make the choice a review: Ply first seeks another provider's model at the level, then another model of the author's provider, then the same at each higher level in turn (light, standard, expert); reason names the fallback used. no_reviewer means no such model can be chosen.",
         "path": "ply agent choose",
         "runnable": true,
         "short": "Choose an agent provider, model and effort from quota and policy",
@@ -17431,7 +17457,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "complete PlyAgentPolicy@1 JSON file"
+            "usage": "complete PlyAgentPolicy@2 JSON file"
           },
           {
             "annotations": {
@@ -17696,6 +17722,19 @@
             "usage": "Existing working directory; no worktree is created"
           },
           {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "effort",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Native reasoning effort for the agent CLI (Claude --effort, Codex -c model_reasoning_effort)"
+          },
+          {
             "annotations": {
               "cobra_annotation_flag_set_by_cobra": [
                 "true"
@@ -17756,6 +17795,19 @@
             "usage": "New tab label (defaults to Assignment ID)"
           },
           {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "model",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Native model for the agent CLI (Claude and Codex --model)"
+          },
+          {
             "annotations": {
               "cobra_annotation_bash_completion_one_required_flag": [
                 "true"
@@ -17805,7 +17857,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished.",
+        "long": "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. --model and --effort, each optional, are passed to the agent CLI as goal-start does (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The start is logged in the Project's agent choice log (ply agent choose log). No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished.",
         "path": "ply agent assignment",
         "runnable": true,
         "short": "Start Claude or Codex with the Assignment skill in a new visible Herdr tab",
@@ -19672,6 +19724,89 @@
       },
       "kind": "command_added",
       "path": "ply agent compact log"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for log"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "name",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only the entries asked for by, or starting, this name"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "ply agent choose, ply agent start (also --here and --resume, which makes no new choice), ply workflow goal-start --apply and ply agent assignment log each choice and start in <project wrapper>/data/agent-choice/<UTC day>.jsonl. choose logs in its --project, else the Project that contains the working directory, also a choice that found no model, with its code; a start in the Project of the agent, Task or Assignment. A start is logged when that call started the agent or sent its prompt, also when a later step such as the register write fails; a repeated start of a finished receipt is not. With --here, where the agent replaces Ply, it is logged right before. The log never stops a choice or a start: a failure is a warning.\nWithout --project the single Project whose wrapper contains the current directory is used. Entries are listed oldest first; --name keeps those asked for by, or starting, that name.\nJSON is kind PlyAgentChoiceLog@1 with project, entries and invalid (files or lines that cannot be read, with file and error). Each entry has at, event (choose, agent_start, goal_start, assignment_start), by, target, level, reason (the agent's), provider, model, effort, choice_reason (Ply's), code (no_provider or no_reviewer, without provider and model, for a choice that found no model) and quota per provider (remaining_percent, capacity_per_day, selectable, code, unknown); fields that are not known are left out. Readers must accept events and fields they do not know.\nText lines are <at> <event> [<provider> <model> <effort> | <code>] [for <target>] [level <level>] by <by>[: <reason>], then invalid <file>: <error>.",
+        "path": "ply agent choose log",
+        "runnable": true,
+        "short": "List the logged agent choices and starts of a Project",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "log [--name <name>]"
+      },
+      "kind": "command_added",
+      "path": "ply agent choose log"
     },
     {
       "after": {

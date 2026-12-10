@@ -912,10 +912,12 @@ from expanding `$`. Its take is labelled `codex:<random hex>`.
 
 From inside Herdr, `ply agent assignment` starts one agent in a new visible tab with
 that initial prompt; `--provider` is `claude` (default) or `codex`, with
-`--claude-bin`/`--codex-bin` naming the executable:
+`--claude-bin`/`--codex-bin` naming the executable. `--model` and `--effort`, each
+optional, go to the agent CLI as with `goal-start` (Claude `--model`/`--effort`, Codex
+`--model` and `-c model_reasoning_effort`); take them from `ply agent choose`:
 
 ```sh
-ply agent assignment ASSIGNMENT-7 --project ply --herdr-workspace <id> --cwd <repo> --provider codex
+ply agent assignment ASSIGNMENT-7 --project ply --herdr-workspace <id> --cwd <repo> --provider codex --model gpt-6.2-sol --effort medium
 ```
 
 It prints JSON with `state`, the observed `agent` and `effect_unknown`. `agent_observed`
@@ -1079,6 +1081,40 @@ ply quota report --provider claude --model claude-fable-5-2 --clear
   read is unknown and is not compared. `--quota-override "<reason>"` starts
   anyway and records the reason in the Task journal. See
   `ply workflow goal-start --help`.
+- `ply agent choose --level light|standard|expert --reason "<one line>"` lets
+  the agent judge the task while Ply gives the numbers: Ply chooses the provider
+  from quota and the model and effort from the policy's list for that provider
+  and level. `--reason` is required. `--author-provider` and `--author-model`
+  together make it a review by another provider, else another model of the
+  author's provider, else the same at each higher level; `reason` says which. The JSON (`PlyAgentChoice@2`) has `level`. The default
+  policy (`PlyAgentPolicy@2`, `ply agent policy show`) is an untried estimate
+  to be corrected from the log:
+
+  | Level | Claude | Codex |
+  | --- | --- | --- |
+  | `light` | `claude-sonnet-5-5` low | `gpt-6-luna` low |
+  | `standard` | `claude-opus-5-5` medium | `gpt-6.2-sol` medium |
+  | `expert` | `claude-fable-5-2` high, `claude-opus-5-5` high | `gpt-6.2-astra` high |
+
+  A stored `PlyAgentPolicy@1` file makes `choose` fail with its filename; run
+  `ply agent policy reset`. `ply agent start` and `goal-start` then use the
+  default policy and warn. An agent definition's `work` is a level too; a
+  definition with an older value stops only the start of that agent, with
+  `run ply agent define`.
+- Every choice and start is logged in `<project wrapper>/data/agent-choice/<UTC
+  day>.jsonl`: `choose` in its `--project`, else the Project of the working
+  directory, also a choice that found no model, with `code` (`no_provider`,
+  `no_reviewer`) and without provider and model; `ply agent
+  start` (also `--here`, and `--resume` without a new choice), `ply workflow
+  goal-start --apply` (the Goal's executor, no level) and `ply agent assignment`
+  in their own Project, when that call started the agent or sent its prompt,
+  also if a later step fails; a repeat of a finished start is not logged
+  (`--here` right before the agent replaces Ply). An entry has `at`,
+  `event`, `by`, `target`, `level`, `reason`, `provider`, `model`, `effort`,
+  `choice_reason` and `quota` per provider. A log that cannot be written gives a
+  warning and stops nothing. `ply agent choose log [--name <name>] [--project
+  <project>] --format json` (`PlyAgentChoiceLog@1`) lists it as `ply agent
+  compact log` lists compactions, and `ply data usage` counts it.
 - `ply agent choose`, and `ply agent start` for a pinned provider without a
   model, rank models by capacity. A model's capacity is the lower of its
   provider's capacity and its report's remaining percent per day until
