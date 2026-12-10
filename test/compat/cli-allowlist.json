@@ -19322,7 +19322,7 @@
         "long": "",
         "path": "ply quota reserve use",
         "runnable": true,
-        "short": "Remove the earliest matching reset or a specific ID",
+        "short": "Remove the earliest matching reset or a specific ID, and the model reports it resets",
         "suggest_for": null,
         "traverse_children": false,
         "use": "use"

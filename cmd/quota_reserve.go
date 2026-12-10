@@ -31,7 +31,7 @@ func newQuotaReserveCommand(env quotaEnv) *cobra.Command {
 
 func newQuotaReserveAction(env quotaEnv, action string) *cobra.Command {
 	var provider, kind, model, id, expires, format string
-	c := &cobra.Command{Use: action, Short: map[string]string{"add": "Add one stored reset", "use": "Remove the earliest matching reset or a specific ID", "list": "Show unexpired stored resets"}[action], Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+	c := &cobra.Command{Use: action, Short: map[string]string{"add": "Add one stored reset", "use": "Remove the earliest matching reset or a specific ID, and the model reports it resets", "list": "Show unexpired stored resets"}[action], Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
 		if format != "text" && format != "json" {
 			return quotaInvalid("--format must be text or json")
 		}

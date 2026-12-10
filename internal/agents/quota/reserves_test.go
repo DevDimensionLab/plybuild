@@ -70,6 +70,71 @@ func TestReserveUseSelectsExactModelAndID(t *testing.T) {
 	}
 }
 
+// Backlog 20261210-041dfdef: a used reset makes the reports it resets void.
+func TestReserveUseClearsTheReportsItResets(t *testing.T) {
+	remaining := func(p float64) *float64 { return &p }
+	for _, tc := range []struct {
+		provider Source
+		kind     string
+		model    string
+		left     []string
+	}{
+		{SourceClaude, ReserveWeekly, "", []string{"codex/gpt-6-astra"}},
+		{SourceClaude, ReserveModel, "claude-fable-5-2", []string{"claude/claude-opus-5-5", "codex/gpt-6-astra"}},
+		{SourceCodex, ReserveFull, "", []string{"claude/claude-fable-5-2", "claude/claude-opus-5-5"}},
+	} {
+		t.Run(tc.kind+tc.model, func(t *testing.T) {
+			reportState(t)
+			for _, r := range []Report{
+				{Provider: SourceClaude, Model: "claude-fable-5-2"},
+				{Provider: SourceClaude, Model: "claude-opus-5-5", RemainingPercent: remaining(20)},
+				{Provider: SourceCodex, Model: "gpt-6-astra", RemainingPercent: remaining(5)},
+			} {
+				r.ReportedAt, r.ResetsAt, r.Reporter = reportNow, reportNow.Add(72*time.Hour), "test"
+				if err := WriteReport(r, reportNow); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := AddReserve(Reserve{Provider: tc.provider, Kind: tc.kind, Model: tc.model, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := UseReserve(tc.provider, tc.kind, tc.model, "", reportNow); err != nil {
+				t.Fatal(err)
+			}
+			got, err := ReadReports(reportNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var left []string
+			for _, r := range got {
+				left = append(left, string(r.Provider)+"/"+r.Model)
+			}
+			if len(left) != len(tc.left) {
+				t.Fatalf("reports left %v, want %v", left, tc.left)
+			}
+			for i := range left {
+				if left[i] != tc.left[i] {
+					t.Fatalf("reports left %v, want %v", left, tc.left)
+				}
+			}
+		})
+	}
+}
+
+// A reserve that does not match removes no report.
+func TestReserveUseWithoutAMatchKeepsTheReports(t *testing.T) {
+	reportState(t)
+	if err := WriteReport(Report{Provider: SourceClaude, Model: "claude-fable-5-2", ReportedAt: reportNow, ResetsAt: reportNow.Add(time.Hour), Reporter: "test"}, reportNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UseReserve(SourceClaude, ReserveWeekly, "", "", reportNow); err == nil {
+		t.Fatal("used absent reserve")
+	}
+	if got, err := ReadReports(reportNow); err != nil || len(got) != 1 {
+		t.Fatalf("reports %+v %v", got, err)
+	}
+}
+
 func TestReserveAddRejectsExpiredWithoutWriting(t *testing.T) {
 	for _, expires := range []time.Time{reportNow.Add(-time.Second), reportNow, {}} {
 		t.Run(expires.String(), func(t *testing.T) {

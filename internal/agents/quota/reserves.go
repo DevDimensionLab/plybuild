@@ -122,7 +122,8 @@ func AddReserve(r Reserve, now time.Time) (Reserve, error) {
 	return r, err
 }
 
-// UseReserve consumes the earliest matching reserve, or the requested ID.
+// UseReserve consumes the earliest matching reserve, or the requested ID, and
+// removes the model reports the reset makes void (backlog 20261210-041dfdef).
 func UseReserve(provider Source, kind, model, id string, now time.Time) (Reserve, error) {
 	if err := ValidateReserveType(provider, kind, model); err != nil {
 		return Reserve{}, err
@@ -146,7 +147,13 @@ func UseReserve(provider Source, kind, model, id string, now time.Time) (Reserve
 		}
 		return append(current[:selected], current[selected+1:]...), nil
 	})
-	return used, err
+	if err != nil {
+		return used, err
+	}
+	if err := clearResetReports(provider, kind, model, now); err != nil {
+		return used, fmt.Errorf("reserve %s used, but its model reports were not cleared: %w", used.ID, err)
+	}
+	return used, nil
 }
 
 func changeReserves(change func([]json.RawMessage) ([]json.RawMessage, error)) error {

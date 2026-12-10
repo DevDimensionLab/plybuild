@@ -80,13 +80,29 @@ func ClearReport(provider Source, model string, now time.Time) (bool, error) {
 // provider and model, and with r when it is given. It tells whether a report
 // was removed.
 func replaceReport(provider Source, model string, r *Report, now time.Time) (bool, error) {
+	return rewriteReports(func(c Report) bool { return c.Provider == provider && c.Model == model }, r, now)
+}
+
+// clearResetReports removes the reports a used reset makes void: every report
+// of the provider for a weekly or full reset, the model's report for a model
+// reset.
+func clearResetReports(provider Source, kind, model string, now time.Time) error {
+	_, err := rewriteReports(func(c Report) bool {
+		return c.Provider == provider && (kind != ReserveModel || c.Model == model)
+	}, nil, now)
+	return err
+}
+
+// rewriteReports writes the reports that hold at now without those that
+// match, and with r when it is given. It tells whether a report was removed.
+func rewriteReports(match func(Report) bool, r *Report, now time.Time) (bool, error) {
 	// A file that cannot be read holds no reports and is written over by a
 	// report; the caller warns about it from ReadReports.
 	current, _ := ReadReports(now)
 	kept := []Report{}
 	removed := false
 	for _, c := range current {
-		if c.Provider == provider && c.Model == model {
+		if match(c) {
 			removed = true
 			continue
 		}
