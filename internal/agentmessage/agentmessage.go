@@ -18,6 +18,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentinput"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agenttab"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
@@ -326,7 +327,7 @@ func (d Delivery) prepare(attempt *Attempt, to string) (agentwork.Identity, stri
 
 // unbound is the reason when no live session has the name: session_not_bound
 // with the panes in the attempt when Herdr has agent panes named or in a tab
-// labelled like the recipient, so the agent may run without the session the
+// labelled like the recipient behind Ply's status prefix, so the agent may run without the session the
 // register knows; otherwise recipient_not_running.
 func (d Delivery) unbound(attempt *Attempt, to string, agents []agentwork.Observation) string {
 	tabs, err := d.Herdr.Tabs()
@@ -335,7 +336,7 @@ func (d Delivery) unbound(attempt *Attempt, to string, agents []agentwork.Observ
 	}
 	labels := map[string]string{}
 	for _, t := range tabs {
-		labels[t.ID] = t.Label
+		_, labels[t.ID] = agenttab.Split(t.Label)
 	}
 	var panes []string
 	for _, a := range agents {

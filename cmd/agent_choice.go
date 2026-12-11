@@ -62,7 +62,9 @@ func newAgentChooseCommand(readers agentQuotaReaders, ws workspace.Dependencies)
 		Use: "choose", Short: "Choose an agent provider, model and effort from quota and policy", Args: cobra.NoArgs,
 		Long: "The agent judges the task and gives a level with a one-line reason; Ply chooses the provider from quota and the model and effort from the policy (ply agent policy show).\n" +
 			"--level light|standard|expert: the policy lists models per provider and level. The list is not a strict order: Ply picks the model with the most quota capacity per day among those that can be chosen, and the order decides only between equal ones.\n" +
-			"--author-provider and --author-model together make the choice a review: Ply first seeks another provider's model at the level, then another model of the author's provider, then the same at each higher level in turn (light, standard, expert); reason names the fallback used. no_reviewer means no such model can be chosen.",
+			"--author-provider and --author-model together make the choice a review: Ply first seeks another provider's model at the level, then another model of the author's provider, then the same at each higher level in turn (light, standard, expert); reason names the fallback used. no_reviewer means no such model can be chosen.\n" +
+			"A provider that is quota_skewed is not chosen without an author, but can review another provider's work until it is at min_remaining_percent; reason says so. A model reported used up is never chosen.\n" +
+			"The choice is logged (ply agent choose log) and choice_id is its id in the log, left out when it could not be logged; the text output gives it as choice_id <id> after the choice. Pass it as --choice to ply workflow goal-start or ply agent assignment, and to ply agent choose outcome when the work is done.",
 		RunE: func(c *cobra.Command, _ []string) error {
 			if !slices.Contains(quota.Levels, level) {
 				return fmt.Errorf("--level must be %s", levelList())
@@ -90,15 +92,21 @@ func newAgentChooseCommand(readers agentQuotaReaders, ws workspace.Dependencies)
 			a := readAgentAssessment(c.Context(), c.ErrOrStderr(), readers, policy)
 			choice, choiceErr := quota.Choose(a, level, quota.Source(author), model)
 			// A choice without a model is logged with its code.
-			logAgentChoice(ws, project, readers.now(), c.ErrOrStderr(), agentchoice.Entry{Event: agentchoice.EventChoose, By: agentChoiceBy(""), Level: level, Reason: reason,
+			id := logAgentChoice(ws, project, readers.now(), c.ErrOrStderr(), agentchoice.Entry{Event: agentchoice.EventChoose, By: agentChoiceBy(""), Level: level, Reason: reason,
 				Provider: string(choice.Provider), Model: choice.Model, Effort: choice.Effort, ChoiceReason: choice.Reason, Code: choice.Code, Quota: agentChoiceQuota(a)})
 			if format == "json" {
-				if err := writeAssignmentJSON(c.OutOrStdout(), choice); err != nil {
+				if err := writeAssignmentJSON(c.OutOrStdout(), struct {
+					quota.AgentChoice
+					ChoiceID string `json:"choice_id,omitempty"`
+				}{choice, id}); err != nil {
 					return err
 				}
 			} else {
 				if choiceErr == nil {
 					fmt.Fprintf(c.OutOrStdout(), "%s %s %s — %s\n", choice.Provider, choice.Model, choice.Effort, choice.Reason)
+				}
+				if id != "" {
+					fmt.Fprintf(c.OutOrStdout(), "choice_id %s\n", id)
 				}
 				for _, p := range a.Providers {
 					fmt.Fprintln(c.OutOrStdout(), goalQuotaProviderText(p.GuardProvider))
@@ -118,7 +126,7 @@ func newAgentChooseCommand(readers agentQuotaReaders, ws workspace.Dependencies)
 	c.Flags().StringVar(&model, "author-model", "", "author's model for a review (with --author-provider)")
 	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	c.Flags().StringVar(&project, "project", "", "Project whose log gets the choice (default: the Project whose wrapper contains the current directory)")
-	c.AddCommand(newAgentChooseLogCommand(ws))
+	c.AddCommand(newAgentChooseLogCommand(ws), newAgentChooseOutcomeCommand(readers, ws))
 	return c
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"time"
@@ -16,6 +17,8 @@ import (
 type HerdrRuntime struct {
 	Executable string
 	Timeout    time.Duration
+	// Socket is the Herdr server to ask; empty asks the one of this process.
+	Socket string
 	// run replaces the Herdr process in tests; nil runs Executable.
 	run func(ctx context.Context, stdout, stderr io.Writer, args ...string) error
 }
@@ -61,6 +64,9 @@ func (h HerdrRuntime) start(ctx context.Context, cleanup time.Duration, owned bo
 		return h.run(ctx, stdout, stderr, args...)
 	}
 	c := exec.CommandContext(ctx, h.Executable, args...)
+	if h.Socket != "" {
+		c.Env = append(os.Environ(), "HERDR_SOCKET_PATH="+h.Socket)
+	}
 	c.WaitDelay = cleanup
 	if owned {
 		finish := configureMetadataProcess(c)
@@ -70,7 +76,11 @@ func (h HerdrRuntime) start(ctx context.Context, cleanup time.Duration, owned bo
 	return c.Run()
 }
 func (h HerdrRuntime) call(args ...string) (json.RawMessage, error) {
-	data, e := h.callBytes(args...)
+	return result(h.callBytes(args...))
+}
+
+// result is the result of a Herdr answer, or why there is none.
+func result(data []byte, e error) (json.RawMessage, error) {
 	if e != nil {
 		return nil, e
 	}

@@ -1,10 +1,8 @@
 package taskwork
 
 import (
-	"errors"
 	"fmt"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
-	"io/fs"
 )
 
 // TaskWorktreeRetireInput selects one Task; without Apply nothing changes.
@@ -59,94 +57,108 @@ func RetireTaskWorktree(d Dependencies, input TaskWorktreeRetireInput) (TaskWork
 	return result, nil
 }
 
+// retireTaskWorktreeLocked removes the Task worktree once the Epic ref
+// contains its branch commit.
 func retireTaskWorktreeLocked(d Dependencies, projects workspace.ProjectSnapshot, session WorkItemStoreSession, registry WorkItemRegistry, input TaskWorktreeRetireInput, result *TaskWorktreeRetireResult) error {
-	task, index := findTask(registry, input.TaskID)
-	if task == nil {
-		return workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Task %s is not registered", input.TaskID), nil)
-	}
-	if task.Worktree == nil || (task.WorktreeState != WorkItemReady && task.WorktreeState != WorkItemRetired) {
-		return workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("Task %s has no ready worktree binding (state %s)", task.ID, task.WorktreeState), nil)
-	}
-	w := task.Worktree
-	result.Locator, result.Ref, result.State = w.Locator, w.Ref, task.WorktreeState
-	if task.WorktreeState == WorkItemRetired {
-		result.Worktree, result.Branch = "absent", "absent"
-		return nil
-	}
-	_, repo, err := projectAndRepo(projects, task.ProjectID, task.RepoID)
-	if err != nil {
-		return err
-	}
-	epic, _ := findEpic(registry, task.ParentEpicID)
-	if epic == nil {
-		return workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Epic %s is not registered", task.ParentEpicID), nil)
-	}
-	binding, _ := findEpicRepo(*epic, task.RepoID)
-	if binding == nil {
-		return workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Epic %s has no binding for repository %s", epic.ID, task.RepoID), nil)
-	}
-	epicRef, err := d.WorkGit.ObserveRef(repo, binding.Worktree.Ref)
-	if err != nil {
-		return err
-	}
-	if !epicRef.Exists {
-		return workspace.WorkError(workspace.ErrorWorkParentStale, fmt.Sprintf("Epic ref %s does not exist", binding.Worktree.Ref), nil)
-	}
-	result.EpicRef, result.EpicOID = binding.Worktree.Ref, epicRef.OID
-	ref, err := d.WorkGit.ObserveRef(repo, w.Ref)
-	if err != nil {
-		return err
-	}
-	worktreePresent := true
-	if _, err := d.Files.Lstat(w.Locator); errors.Is(err, fs.ErrNotExist) {
-		worktreePresent = false
-	} else if err != nil {
-		return workspace.WorkError(workspace.ErrorWorkPathConflict, fmt.Sprintf("cannot inspect Task worktree %s", w.Locator), err)
-	}
-	if worktreePresent {
-		observed, err := d.WorkGit.ObserveWorktree(w.Locator)
+	removal, err := removeTaskWorktreeLocked(d, projects, session, registry, input.TaskID, input.Apply, func(task TaskRecord, repo workspace.RepoRecord, ref GitRefObservation) error {
+		epic, _ := findEpic(registry, task.ParentEpicID)
+		if epic == nil {
+			return workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Epic %s is not registered", task.ParentEpicID), nil)
+		}
+		binding, _ := findEpicRepo(*epic, task.RepoID)
+		if binding == nil {
+			return workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Epic %s has no binding for repository %s", epic.ID, task.RepoID), nil)
+		}
+		epicRef, err := d.WorkGit.ObserveRef(repo, binding.Worktree.Ref)
 		if err != nil {
 			return err
 		}
-		if observed.Ref != w.Ref || !ref.Exists || observed.OID != ref.OID {
-			return workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("Task worktree %s no longer has its branch %s checked out", w.Locator, w.Ref), nil)
+		if !epicRef.Exists {
+			return workspace.WorkError(workspace.ErrorWorkParentStale, fmt.Sprintf("Epic ref %s does not exist", binding.Worktree.Ref), nil)
 		}
-		if !observed.Clean {
-			return workspace.WorkError(workspace.ErrorWorkParentDirty, fmt.Sprintf("Task worktree %s has uncommitted or untracked files; commit, integrate or remove them first", w.Locator), nil)
+		result.EpicRef, result.EpicOID = binding.Worktree.Ref, epicRef.OID
+		if !ref.Exists {
+			return nil
 		}
-	}
-	if ref.Exists {
-		result.OID = ref.OID
 		contained, err := d.WorkGit.IsAncestor(repo, ref.OID, epicRef.OID)
 		if err != nil {
 			return err
 		}
 		if !contained {
-			return workspace.WorkError(workspace.ErrorWorkRefConflict, fmt.Sprintf("Task branch %s at %s is not contained in Epic ref %s; integrate it before retiring", w.Ref, ref.OID, binding.Worktree.Ref), nil)
+			return workspace.WorkError(workspace.ErrorWorkRefConflict, fmt.Sprintf("Task branch %s at %s is not contained in Epic ref %s; integrate it before retiring", ref.Ref, ref.OID, binding.Worktree.Ref), nil)
 		}
-	}
-	result.Worktree, result.Branch = effectLabel(worktreePresent, "would_remove"), effectLabel(ref.Exists, "would_delete")
-	if !input.Apply {
 		return nil
+	})
+	if err != nil {
+		return err
 	}
-	if worktreePresent {
-		if outcome := d.WorkGit.RemoveWorktree(repo, w.Locator); outcome.Err != nil {
-			return workspace.WorkError(workspace.ErrorWorkGitEffect, fmt.Sprintf("git worktree remove %s: exit %d; rerun to finish", w.Locator, outcome.Exit), outcome.Err)
-		}
-		result.Worktree = "removed"
+	result.Locator, result.Ref, result.OID = removal.Locator, removal.Ref, removal.OID
+	result.Worktree, result.Branch, result.Applied, result.State = removal.Worktree, removal.Branch, removal.Applied, removal.State
+	return nil
+}
+
+// taskWorktreeRemoval is what removeTaskWorktreeLocked observed and did for
+// one Task. State is the Task worktree_state after the call.
+type taskWorktreeRemoval struct {
+	Locator, Ref, OID, Worktree, Branch string
+	Applied                             bool
+	State                               WorkItemState
+}
+
+// taskWorktreeRemovalGuard decides, before any effect, whether the observed
+// Task branch may be removed.
+type taskWorktreeRemovalGuard func(task TaskRecord, repo workspace.RepoRecord, ref GitRefObservation) error
+
+// removeTaskWorktreeLocked is the shared core of retire and discard: it finds
+// the binding, refuses a worktree that worktreeRemovable does not accept,
+// runs guard, and with apply removes the worktree, deletes the branch and
+// records the binding as retired. A binding already retired is reported as
+// absent.
+func removeTaskWorktreeLocked(d Dependencies, projects workspace.ProjectSnapshot, session WorkItemStoreSession, registry WorkItemRegistry, id TaskID, apply bool, guard taskWorktreeRemovalGuard) (taskWorktreeRemoval, error) {
+	task, index := findTask(registry, id)
+	if task == nil {
+		return taskWorktreeRemoval{}, workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Task %s is not registered", id), nil)
+	}
+	if task.Worktree == nil || (task.WorktreeState != WorkItemReady && task.WorktreeState != WorkItemRetired) {
+		return taskWorktreeRemoval{}, workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("Task %s has no ready worktree binding (state %s)", task.ID, task.WorktreeState), nil)
+	}
+	w := task.Worktree
+	result := taskWorktreeRemoval{Locator: w.Locator, Ref: w.Ref, State: task.WorktreeState}
+	if task.WorktreeState == WorkItemRetired {
+		result.Worktree, result.Branch = "absent", "absent"
+		return result, nil
+	}
+	_, repo, err := projectAndRepo(projects, task.ProjectID, task.RepoID)
+	if err != nil {
+		return taskWorktreeRemoval{}, err
+	}
+	ref, err := d.WorkGit.ObserveRef(repo, w.Ref)
+	if err != nil {
+		return taskWorktreeRemoval{}, err
 	}
 	if ref.Exists {
-		if outcome := d.WorkGit.DeleteRef(repo, w.Ref, ref.OID); outcome.Err != nil {
-			return workspace.WorkError(workspace.ErrorWorkGitEffect, fmt.Sprintf("delete %s at %s: exit %d; rerun to finish", w.Ref, ref.OID, outcome.Exit), outcome.Err)
-		}
-		result.Branch = "deleted"
+		result.OID = ref.OID
+	}
+	worktreePresent, err := worktreeRemovable(d, "Task", repo, w.Locator, w.Ref, ref)
+	if err != nil {
+		return taskWorktreeRemoval{}, err
+	}
+	if err = guard(*task, repo, ref); err != nil {
+		return taskWorktreeRemoval{}, err
+	}
+	result.Worktree, result.Branch = effectLabel(worktreePresent, "would_remove"), effectLabel(ref.Exists, "would_delete")
+	if !apply {
+		return result, nil
+	}
+	if result.Worktree, result.Branch, err = removeWorktreeAndBranch(d, repo, w.Locator, worktreePresent, ref); err != nil {
+		return taskWorktreeRemoval{}, err
 	}
 	registry.Tasks[index].WorktreeState = WorkItemRetired
 	if err := session.Publish(registry); err != nil {
-		return err
+		return taskWorktreeRemoval{}, err
 	}
 	result.Applied, result.State = true, WorkItemRetired
-	return nil
+	return result, nil
 }
 
 func effectLabel(present bool, planned string) string {

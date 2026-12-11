@@ -224,7 +224,7 @@ var StepKinds = []string{"clarification", "planning", "implementation", "verific
 var Outcomes = []string{"pass", "fail", "complete", "blocked", "unknown", "deferred", "declined"}
 
 // PlyOperations are the operations Ply records in a Task journal.
-var PlyOperations = []string{"plan_link", "task_create", "goal_register", "worktree_create", "worktree_retire", "goal_start_reserved", "goal_start_started", "goal_start_prompt_submitted", "integration", "lifecycle", "epic_integrate"}
+var PlyOperations = []string{"plan_link", "task_create", "goal_register", "worktree_create", "worktree_retire", "worktree_discard", "goal_start_reserved", "goal_start_started", "goal_start_prompt_submitted", "integration", "lifecycle", "epic_integrate"}
 
 var planIDPattern = regexp.MustCompile(`^PLAN-[1-9][0-9]{0,8}$`)
 

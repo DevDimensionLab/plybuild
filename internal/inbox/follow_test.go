@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -66,38 +67,28 @@ func TestFollowAddAndRemoveAreIdempotent(t *testing.T) {
 	expectClass(t, err, ClassInvalidArguments)
 }
 
-func TestFollowSetReplacesTheOrderAndKeepsLabels(t *testing.T) {
+func TestFollowSetReplacesTheOrder(t *testing.T) {
 	c := newTestConversations(t, storeRoot(t), "owner-1")
 	mustFollow(t)(c.FollowSet([]string{conversationID(1), conversationID(2), conversationID(3)}))
-	mustFollow(t)(c.FollowLabel(conversationID(2), "plyapp"))
 	result := mustFollow(t)(c.FollowSet([]string{conversationID(2), conversationID(4)}))
-	label, at := "plyapp", "2026-11-11T15:00:00.000000000Z"
-	want := []FollowEntry{{conversationID(2), &label, &at}, {conversationID(4), nil, nil}}
-	if !reflect.DeepEqual(result.Follow.Conversations, want) || result.Follow.Revision != 3 {
+	want := []FollowEntry{{conversationID(2)}, {conversationID(4)}}
+	if !reflect.DeepEqual(result.Follow.Conversations, want) || result.Follow.Revision != 2 {
 		t.Fatalf("set %+v", result.Follow)
 	}
-	if again := mustFollow(t)(c.FollowSet([]string{conversationID(2), conversationID(4)})); again.Effect != EffectUnchanged || again.Follow.Revision != 3 {
+	if again := mustFollow(t)(c.FollowSet([]string{conversationID(2), conversationID(4)})); again.Effect != EffectUnchanged || again.Follow.Revision != 2 {
 		t.Fatalf("same set %+v", again)
 	}
 	_, err := c.FollowSet([]string{conversationID(1), conversationID(1)})
 	expectClass(t, err, ClassInvalidArguments)
 }
 
-func TestFollowLabelKeepsTheLastSetName(t *testing.T) {
-	c := newTestConversations(t, storeRoot(t), "owner-1")
+// Follow is only the order: a written entry is the conversation alone.
+func TestFollowEntriesHaveNoLabel(t *testing.T) {
+	root := storeRoot(t)
+	c := newTestConversations(t, root, "owner-1")
 	mustFollow(t)(c.FollowAdd(conversationID(1)))
-	first := mustFollow(t)(c.FollowLabel(conversationID(1), "plyapp"))
-	if first.Effect != EffectChanged || *first.Follow.Conversations[0].Label != "plyapp" || first.Follow.Revision != 2 {
-		t.Fatalf("label %+v", first)
-	}
-	if same := mustFollow(t)(c.FollowLabel(conversationID(1), "plyapp")); same.Effect != EffectUnchanged || same.Follow.Revision != 2 {
-		t.Fatalf("same label %+v", same)
-	}
-	_, err := c.FollowLabel(conversationID(2), "other")
-	expectClass(t, err, ClassItemNotFound)
-	for _, label := range []string{"", "to\nlinjer"} {
-		_, err = c.FollowLabel(conversationID(1), label)
-		expectClass(t, err, ClassInvalidArguments)
+	if stored := string(readFile(t, filepath.Join(root, "owner-1", "v2", "follow.json"))); strings.Contains(stored, "label") {
+		t.Fatalf("follow.json %s", stored)
 	}
 }
 
@@ -124,7 +115,7 @@ func TestFollowSetReplacesABrokenListAndKeepsTheRevisionGrowing(t *testing.T) {
 	c := newTestConversations(t, root, "owner-1")
 	mustFollow(t)(c.FollowAdd(conversationID(1)))
 	mustFollow(t)(c.FollowAdd(conversationID(2)))
-	mustFollow(t)(c.FollowLabel(conversationID(2), "plyapp"))
+	mustFollow(t)(c.FollowAdd(conversationID(3)))
 	if err := os.WriteFile(filepath.Join(root, "owner-1", "v2", "follow.json"), []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -138,5 +129,63 @@ func TestFollowSetReplacesABrokenListAndKeepsTheRevisionGrowing(t *testing.T) {
 	}
 	if list, err := c.FollowList(); err != nil || list.Revision != 4 || !list.Initialized {
 		t.Fatalf("list %+v %v", list, err)
+	}
+}
+
+// A follow.json written before name set has label and labeled_at_utc in each
+// entry. They are read past, and the next write of the list leaves them out.
+// Only one of the two, or a value the old rule refused, is still invalid.
+func TestFollowReadsPastTheLabelOfEntriesFromBeforeNameSet(t *testing.T) {
+	root := storeRoot(t)
+	c := newTestConversations(t, root, "owner-1")
+	path := filepath.Join(root, "owner-1", "v2", "follow.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(entries ...string) {
+		t.Helper()
+		contents := `{"kind":"InboxFollow@2","schema_version":2,"project_id":"ply","owner":"owner-1","revision":7,"conversations":[` + strings.Join(entries, ",") + `]}`
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry := func(i int, rest string) string { return `{"conversation_id":"` + conversationID(i) + `"` + rest + `}` }
+	const at = `"2026-12-10T23:34:52.503146000Z"`
+
+	write(entry(1, `,"label":"ply-setup-plan","labeled_at_utc":`+at), entry(2, `,"label":null,"labeled_at_utc":null`), entry(3, ""))
+	list, err := c.FollowList()
+	want := []FollowEntry{{conversationID(1)}, {conversationID(2)}, {conversationID(3)}}
+	if err != nil || !list.Initialized || list.Revision != 7 || !reflect.DeepEqual(list.Conversations, want) {
+		t.Fatalf("list of the old form %+v %v", list, err)
+	}
+	added := mustFollow(t)(c.FollowAdd(conversationID(4)))
+	if added.Effect != EffectChanged || added.Follow.Revision != 8 || len(added.Follow.Conversations) != 4 {
+		t.Fatalf("add to the old form %+v", added)
+	}
+	if stored := string(readFile(t, path)); strings.Contains(stored, "label") || !strings.Contains(stored, conversationID(1)) {
+		t.Fatalf("follow.json after the write:\n%s", stored)
+	}
+
+	for _, rest := range []string{
+		`,"label":"x"`,
+		`,"labeled_at_utc":` + at,
+		`,"label":"x","labeled_at_utc":null`,
+		`,"label":null,"labeled_at_utc":` + at,
+		`,"label":"","labeled_at_utc":` + at,
+		`,"label":"to\nlinjer","labeled_at_utc":` + at,
+		`,"label":"` + strings.Repeat("æ", 65) + `","labeled_at_utc":` + at,
+		`,"label":"x","labeled_at_utc":"2026-12-10T23:34:52Z"`,
+		`,"label":7,"labeled_at_utc":` + at,
+		`,"label":"x","labeled_at_utc":` + at + `,"other":1`,
+		`,"other":1`,
+	} {
+		write(entry(1, rest))
+		_, err := c.FollowList()
+		if err == nil {
+			t.Fatalf("entry with %s is read", rest)
+		}
+		expectClass(t, err, ClassItemInvalid)
+		_, err = c.FollowAdd(conversationID(2))
+		expectClass(t, err, ClassItemInvalid)
 	}
 }

@@ -23,7 +23,7 @@ const day = 24 * time.Hour
 
 func guard(t *testing.T, provider Source, codex, claude Reading, reports ...Report) Guard {
 	t.Helper()
-	return CheckStart(Assess(map[Source]Reading{SourceCodex: codex, SourceClaude: claude}, reports, nil, nil, DefaultPolicy(), guardNow), provider, "the-model")
+	return CheckStart(Assess(map[Source]Reading{SourceCodex: codex, SourceClaude: claude}, reports, nil, nil, DefaultPolicy(), guardNow), provider, "the-model", false)
 }
 
 func TestGuardRefusesAModelReportedUsedUp(t *testing.T) {
@@ -187,12 +187,12 @@ func TestAssessFloorUsesEverySharedWindowAndCustomPolicyThreshold(t *testing.T) 
 		// The low-percent window has a higher rate than the weekly window.
 		readings := map[Source]Reading{SourceCodex: shared(SourceCodex, window(remaining, time.Hour), window(90, 7*day))}
 		a := Assess(readings, nil, preference(SourceCodex), nil, policy, guardNow)
-		g := CheckStart(a, SourceCodex, "gpt-6.2-astra")
+		g := CheckStart(a, SourceCodex, "gpt-6.2-astra", false)
 		if (g.Code == CodeFloor) != (remaining <= 4) {
 			t.Fatalf("remaining %g: %+v", remaining, g)
 		}
 		report := Report{Provider: SourceCodex, Model: "gpt-6.2-astra", RemainingPercent: &remaining, ResetsAt: guardNow.Add(day)}
-		g = CheckStart(Assess(nil, []Report{report}, nil, nil, policy, guardNow), SourceCodex, report.Model)
+		g = CheckStart(Assess(nil, []Report{report}, nil, nil, policy, guardNow), SourceCodex, report.Model, false)
 		if (g.Code == CodeModelExhausted) != (remaining <= 4) {
 			t.Fatalf("reported %g: %+v", remaining, g)
 		}
@@ -228,7 +228,7 @@ func TestAssessSkewRequiresAnAvailableAlternativeProvider(t *testing.T) {
 				}
 				a := Assess(readings, reports, nil, nil, policy, guardNow)
 				model := policy.Providers[chosen][LevelStandard][0].Model
-				if g := CheckStart(a, chosen, model); g.Status == GuardRefused {
+				if g := CheckStart(a, chosen, model, false); g.Status == GuardRefused {
 					t.Fatalf("no available alternative, but guard refused: %+v", g)
 				}
 				c, err := Choose(a, LevelStandard, "", "")
@@ -246,7 +246,7 @@ func TestAssessSkewStillCountsOneAvailableAlternativeModel(t *testing.T) {
 	for _, expires := range []time.Time{guardNow, guardNow.Add(day)} {
 		reports := []Report{{Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: expires}}
 		a := Assess(readings, reports, nil, nil, policy, guardNow)
-		if g := CheckStart(a, SourceCodex, "gpt-6.2-astra"); g.Code != CodeSkewed {
+		if g := CheckStart(a, SourceCodex, "gpt-6.2-astra", false); g.Code != CodeSkewed {
 			t.Fatalf("available alternative ignored: %+v", g)
 		}
 	}

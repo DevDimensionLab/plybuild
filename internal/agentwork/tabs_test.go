@@ -57,7 +57,7 @@ func TestPanesReadsTheTerminalOfEveryPane(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Pane{{ID: "wX:p5", Terminal: "term_66207ff3f5b971df"}, {ID: "w7:p1", Terminal: "term_2"}}
+	want := []Pane{{ID: "wX:p5", Terminal: "term_66207ff3f5b971df", Tab: "wX:t4"}, {ID: "w7:p1", Terminal: "term_2", Tab: "w7:t1"}}
 	if !reflect.DeepEqual(panes, want) {
 		t.Fatalf("panes %+v, want %+v", panes, want)
 	}
@@ -107,5 +107,28 @@ func TestListCarriesTheHerdrNameOfEachAgent(t *testing.T) {
 	agents, err := h.List()
 	if err != nil || len(agents) != 2 || agents[0].Name != "plybuild-plan" || agents[1].Name != "" {
 		t.Fatalf("agents %+v, %v", agents, err)
+	}
+}
+
+func TestRenameTabSetsTheLabelOfOneTab(t *testing.T) {
+	var calls [][]string
+	h := fakeHerdr(func(_ context.Context, args []string) (string, error) {
+		calls = append(calls, args)
+		return `{"id":"cli:tab:rename","result":{"tab":{"label":"🤖 dev","tab_id":"w7:t1","workspace_id":"w7"},"type":"tab_info"}}`, nil
+	})
+	if err := h.RenameTab("w7:t1", "🤖 dev"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(calls, [][]string{{"tab", "rename", "w7:t1", "🤖 dev"}}) {
+		t.Fatalf("calls %v", calls)
+	}
+}
+
+func TestRenameTabFailsWithoutSourceTextWhenHerdrRefuses(t *testing.T) {
+	h := fakeHerdr(func(context.Context, []string) (string, error) {
+		return `{"error":{"code":"tab_not_found","message":"synthetic-private"},"id":"cli:tab:rename"}`, nil
+	})
+	if err := h.RenameTab("w7:t9", "x"); err == nil || strings.Contains(err.Error(), "synthetic-private") {
+		t.Fatalf("error %v", err)
 	}
 }

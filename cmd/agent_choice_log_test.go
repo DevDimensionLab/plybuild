@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ func TestAgentChooseIsLoggedInTheProjectOfTheWorkingDirectory(t *testing.T) {
 		t.Fatalf("quota %+v", e.Quota)
 	}
 	out, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "log", "--project", "a")
-	if err != nil || !strings.Contains(out, " choose claude claude-sonnet-5-5 low level light by a-plan: rename a test\n") {
+	if err != nil || !regexp.MustCompile(` choose ch_[0-9a-f]{12} claude claude-sonnet-5-5 low level light by a-plan: rename a test\n`).MatchString(out) {
 		t.Fatalf("text %q %v", out, err)
 	}
 	if log := readChoiceLog(t, "--project", "a", "--name", "someone-else"); len(log.Entries) != 0 {
@@ -244,7 +245,7 @@ func TestAgentAssignmentLogsTheStartInItsProject(t *testing.T) {
 			return agentlaunch.Result{State: "launch_failed"}, errors.New("no agent")
 		}
 		return agentlaunch.Result{State: "agent_observed"}, nil
-	}, func() time.Time { return registerNow })
+	}, func() time.Time { return registerNow }, herdrWith())
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"ASSIGNMENT-7", "--project", "a", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})
@@ -296,7 +297,7 @@ func TestAgentChooseWithoutAModelIsLoggedWithItsCode(t *testing.T) {
 		t.Fatalf("entries %+v", entries)
 	}
 	out, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "log", "--project", "a")
-	if err != nil || !strings.Contains(out, " choose no_provider level expert by ") {
+	if err != nil || !regexp.MustCompile(` choose ch_[0-9a-f]{12} no_provider level expert by `).MatchString(out) {
 		t.Fatalf("text %q %v", out, err)
 	}
 }

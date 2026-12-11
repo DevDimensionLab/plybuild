@@ -567,3 +567,132 @@ func TestGoalStartReadsTheValidPrefixOfADamagedJournal(t *testing.T) {
 		t.Fatalf("instruction without plan link: %s", preview)
 	}
 }
+
+// discardRecords returns the worktree_discard records in the journal of task
+// and fails unless each is by actor for commit head.
+func discardRecords(t *testing.T, f planCLIFixture, task, actor, head string) int {
+	t.Helper()
+	discards := 0
+	for _, ev := range plyActions(t, f, task) {
+		var in taskjournal.EventInput
+		if e := json.Unmarshal(ev.Data, &in); e != nil || in.Ply == nil {
+			t.Fatalf("ply data %s: %v", ev.Data, e)
+		}
+		if in.Ply.Operation == "worktree_discard" {
+			discards++
+			if ev.Actor == nil || ev.Actor.ID != actor || in.Ply.Refs["expected_oid"] != head {
+				t.Fatalf("discard record %+v by %+v", in.Ply, ev.Actor)
+			}
+		}
+	}
+	return discards
+}
+
+// A Task that is abandoned is discarded with its unintegrated commit; the
+// check changes nothing, and the journal names who discarded which commit,
+// once, also when the discard is run again.
+func TestTaskWorktreeDiscardArchivesAndRecordsTheDiscard(t *testing.T) {
+	f, oid := recordingFixture(t)
+	registerGoal(t, f, "dropped")
+	worktree := filepath.Join(f.root, "dropped")
+	f.success(t, f.root, "workspace", "task", "worktree", "create", "dropped", "--branch", "dropped", "--path", worktree, "--expected-parent-oid", oid)
+	mustPlanWrite(t, filepath.Join(worktree, "sketch.txt"), "sketch\n", 0600)
+	f.git(t, worktree, "add", "sketch.txt")
+	f.git(t, worktree, "commit", "-m", "sketch")
+	head := f.git(t, worktree, "rev-parse", "HEAD")
+	f.failure(t, f.root, nil, "not the expected "+oid, "workspace", "task", "worktree", "discard", "dropped", "--expected-oid", oid, "--apply")
+	if out := f.success(t, f.root, "workspace", "task", "worktree", "discard", "dropped", "--expected-oid", head); !strings.Contains(out, "would_remove") {
+		t.Fatalf("check output %q", out)
+	}
+	if _, e := os.Stat(worktree); e != nil || f.git(t, filepath.Join(f.root, "repo"), "branch", "--list", "dropped") == "" || discardRecords(t, f, "dropped", "planner-b", head) != 0 {
+		t.Fatalf("check or refusal changed Git or the journal: %v", e)
+	}
+	apply := []string{"workspace", "task", "worktree", "discard", "dropped", "--expected-oid", head, "--actor", "planner-b", "--apply", "--format", "json"}
+	out := f.success(t, f.root, apply...)
+	var result struct {
+		Kind, OID, State, Lifecycle string
+		Applied                     bool
+	}
+	if e := json.Unmarshal([]byte(out), &result); e != nil || result.Kind != "WorkspaceTaskWorktreeDiscard@1" || !result.Applied || result.OID != head || result.State != "retired" || result.Lifecycle != "archived" {
+		t.Fatalf("apply %s %v", out, e)
+	}
+	if _, e := os.Stat(worktree); !os.IsNotExist(e) || f.git(t, filepath.Join(f.root, "repo"), "branch", "--list", "dropped") != "" {
+		t.Fatalf("worktree or branch remains: %v", e)
+	}
+	f.success(t, f.root, apply...)
+	if n := discardRecords(t, f, "dropped", "planner-b", head); n != 1 {
+		t.Fatalf("%d worktree_discard records", n)
+	}
+	if lifecycle := f.success(t, f.root, "workspace", "task", "lifecycle", "show", "dropped"); !strings.Contains(lifecycle, "archived") {
+		t.Fatalf("lifecycle %s", lifecycle)
+	}
+}
+
+// A journal that cannot be written stops the discard before Git loses
+// anything. When it can be written again, the next run removes the worktree
+// and the journal has one record of the discard.
+func TestTaskWorktreeDiscardFinishesAfterTheJournalCouldNotBeWritten(t *testing.T) {
+	f, oid := recordingFixture(t)
+	registerGoal(t, f, "dropped")
+	worktree := filepath.Join(f.root, "dropped")
+	f.success(t, f.root, "workspace", "task", "worktree", "create", "dropped", "--branch", "dropped", "--path", worktree, "--expected-parent-oid", oid)
+	mustPlanWrite(t, filepath.Join(worktree, "sketch.txt"), "sketch\n", 0600)
+	f.git(t, worktree, "add", "sketch.txt")
+	f.git(t, worktree, "commit", "-m", "sketch")
+	head := f.git(t, worktree, "rev-parse", "HEAD")
+	journal := filepath.Join(f.root, "data", "work", "task-process", "v1", "dropped")
+	if e := os.Chmod(journal, 0500); e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { _ = os.Chmod(journal, 0700) })
+	apply := []string{"workspace", "task", "worktree", "discard", "dropped", "--expected-oid", head, "--actor", "planner-b", "--apply"}
+	f.failure(t, f.root, nil, "recording worktree_discard in the Task journal failed", apply...)
+	if _, e := os.Stat(worktree); e != nil || f.git(t, filepath.Join(f.root, "repo"), "branch", "--list", "dropped") == "" {
+		t.Fatalf("the discard removed the worktree or branch without its record: %v", e)
+	}
+	if e := os.Chmod(journal, 0700); e != nil {
+		t.Fatal(e)
+	}
+	f.success(t, f.root, apply...)
+	if _, e := os.Stat(worktree); !os.IsNotExist(e) || f.git(t, filepath.Join(f.root, "repo"), "branch", "--list", "dropped") != "" {
+		t.Fatalf("worktree or branch remains: %v", e)
+	}
+	if n := discardRecords(t, f, "dropped", "planner-b", head); n != 1 {
+		t.Fatalf("%d worktree_discard records", n)
+	}
+}
+
+// A discard is interrupted after the branch is deleted, before the registry
+// records the binding as retired. A rerun that names another commit than the
+// journal records is refused and adds no record; the recorded commit finishes.
+func TestTaskWorktreeDiscardRerunMustNameTheRecordedCommit(t *testing.T) {
+	f, oid := recordingFixture(t)
+	registerGoal(t, f, "dropped")
+	worktree := filepath.Join(f.root, "dropped")
+	f.success(t, f.root, "workspace", "task", "worktree", "create", "dropped", "--branch", "dropped", "--path", worktree, "--expected-parent-oid", oid)
+	mustPlanWrite(t, filepath.Join(worktree, "sketch.txt"), "sketch\n", 0600)
+	f.git(t, worktree, "add", "sketch.txt")
+	f.git(t, worktree, "commit", "-m", "sketch")
+	head := f.git(t, worktree, "rev-parse", "HEAD")
+	registry := filepath.Join(f.root, "data", "work", "work-items.yaml")
+	ready, e := os.ReadFile(registry)
+	if e != nil {
+		t.Fatal(e)
+	}
+	discard := func(expected string) []string {
+		return []string{"workspace", "task", "worktree", "discard", "dropped", "--expected-oid", expected, "--actor", "planner-b", "--apply"}
+	}
+	f.success(t, f.root, discard(head)...)
+	// The registry as it was before retired was published models the interruption.
+	mustPlanWrite(t, registry, string(ready), 0600)
+	f.failure(t, f.root, nil, "workspace_work_ref_conflict", discard(oid)...)
+	if n := discardRecords(t, f, "dropped", "planner-b", head); n != 1 {
+		t.Fatalf("%d worktree_discard records after the refused rerun", n)
+	}
+	if out := f.success(t, f.root, discard(head)...); !strings.Contains(out, "State: retired") {
+		t.Fatalf("rerun with the recorded commit: %s", out)
+	}
+	if n := discardRecords(t, f, "dropped", "planner-b", head); n != 1 {
+		t.Fatalf("%d worktree_discard records", n)
+	}
+}

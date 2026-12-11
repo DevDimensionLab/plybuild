@@ -164,6 +164,13 @@ func (c *Conversations) PutMessage(req MessagePutRequest) (MessagePutResult, err
 		if err != nil {
 			return MessagePutResult{}, ioError("encode message", err)
 		}
+		// An archive run that stopped after the message file left the events
+		// and the mark of the archived message; a new message has none.
+		for _, left := range []string{c.eventsPath(message.ConversationID, message.MessageID), c.markPath(message.ConversationID, message.MessageID)} {
+			if err := c.remove(left); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return MessagePutResult{}, ioError("remove what an archived message left", err)
+			}
+		}
 		name = messageFileName(message)
 		if err := c.replace(filepath.Join(c.messagesDir(message.ConversationID), name), contents, fileMode); err != nil {
 			return MessagePutResult{}, ioError("write message", err)
@@ -223,7 +230,11 @@ func (c *Conversations) messageFiles(conversation string) (map[string][]string, 
 	}
 	c.ops.dirReads++
 	entries, err := os.ReadDir(c.messagesDir(conversation))
-	if err != nil {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// An archive run removed the directory with its last message.
+		return byMessage, invalid, nil
+	case err != nil:
 		return nil, nil, ioError("read conversation directory", err)
 	}
 	for _, entry := range entries {
@@ -255,19 +266,22 @@ func (c *Conversations) lookupMessage(conversation, message string) (Conversatio
 		return ConversationMessage{}, "", false, nil
 	case 1:
 		stored, err := c.readMessage(conversation, names[0])
+		if errors.Is(err, errMessageGone) {
+			return ConversationMessage{}, "", false, nil
+		}
 		return stored, names[0], err == nil, err
 	}
 	return ConversationMessage{}, "", false, itemInvalid("duplicate identity")
 }
 
 // readMessage reads and strictly decodes one message file of conversation.
-// A file that cannot be read now is inbox_io_error, which may pass; a missing
-// or malformed file is inbox_item_invalid.
+// A file that cannot be read now is inbox_io_error, which may pass; a
+// malformed file is inbox_item_invalid, and a missing one errMessageGone.
 func (c *Conversations) readMessage(conversation, name string) (ConversationMessage, error) {
 	contents, err := c.readFile(filepath.Join(c.messagesDir(conversation), name))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return ConversationMessage{}, itemInvalid("message file vanished")
+		return ConversationMessage{}, errMessageGone
 	case err != nil:
 		return ConversationMessage{}, err
 	}
@@ -323,10 +337,23 @@ func (c *Conversations) ShowMessage(conversation, message string) (ConversationI
 	case !found:
 		return ConversationItem{}, notFound(conversation, message)
 	}
-	return c.item(stored)
+	item, err := c.item(stored)
+	if errors.Is(err, errMessageGone) {
+		return ConversationItem{}, notFound(conversation, message)
+	}
+	return item, err
 }
 
-// item adds the read state and last event to a stored message.
+// messageGone reports that the message file is not there. An archive run
+// removes the message file before the events and the mark, so events and a
+// mark read before a file that is still there are the message's own.
+func (c *Conversations) messageGone(conversation, name string) bool {
+	_, err := c.lstat(filepath.Join(c.messagesDir(conversation), name))
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// item adds the read state and last event to a stored message. A message
+// archived meanwhile is errMessageGone, never an item without its events.
 func (c *Conversations) item(m ConversationMessage) (ConversationItem, error) {
 	events, err := c.readEvents(m.ConversationID, m.MessageID)
 	if err != nil {
@@ -339,6 +366,9 @@ func (c *Conversations) item(m ConversationMessage) (ConversationItem, error) {
 	var read *bool
 	if m.Direction == DirectionAgent {
 		read = c.readState(m.ConversationID, m.MessageID)
+	}
+	if c.messageGone(m.ConversationID, messageFileName(m)) {
+		return ConversationItem{}, errMessageGone
 	}
 	return newConversationItem(m, read, last), nil
 }
@@ -404,6 +434,9 @@ func (c *Conversations) ListMessages(limit int, cursor string) (ConversationList
 		var item ConversationItem
 		if err == nil {
 			item, err = c.item(stored)
+		}
+		if errors.Is(err, errMessageGone) {
+			continue // archived since the directory was read
 		}
 		if transient(err) {
 			return ConversationList{}, err
@@ -535,6 +568,9 @@ func (c *Conversations) ListConversation(conversation string, limit int, cursor 
 		var item ConversationItem
 		if err == nil {
 			item, err = c.item(stored)
+		}
+		if errors.Is(err, errMessageGone) {
+			continue // archived since the directory was read
 		}
 		if transient(err) {
 			return ConversationList{}, err

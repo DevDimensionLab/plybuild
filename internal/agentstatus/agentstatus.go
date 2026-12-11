@@ -36,13 +36,15 @@ type Error struct{ Class, Detail string }
 func (e *Error) Error() string { return e.Class + ": " + e.Detail }
 
 // States are the reportable states with the longest duration of each.
-var States = []string{"working", "waiting_background", "needs_answer", "done"}
+var States = []string{"working", "waiting_background", "needs_answer", "done", "restart_ready", "failed"}
 
 var maxDuration = map[string]time.Duration{
 	"working":            4 * time.Hour,
 	"waiting_background": 4 * time.Hour,
 	"needs_answer":       24 * time.Hour,
 	"done":               4 * time.Hour,
+	"restart_ready":      24 * time.Hour,
+	"failed":             24 * time.Hour,
 }
 
 // Item is one stored post; Expired is computed at the read.

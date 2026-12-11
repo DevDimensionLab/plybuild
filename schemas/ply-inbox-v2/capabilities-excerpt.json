@@ -299,11 +299,11 @@
       "effect": "inbox_follow_record"
     },
     {
-      "id": "inbox.follow.label",
+      "id": "inbox.name.set",
       "command": [
         "inbox",
-        "follow",
-        "label"
+        "name",
+        "set"
       ],
       "mode": "inbox_v2",
       "selectors": [
@@ -311,7 +311,7 @@
         "--project",
         "--owner",
         "--conversation",
-        "--label"
+        "--name"
       ],
       "formats": [
         "text",
@@ -321,7 +321,7 @@
       "filter_policy": "none",
       "result_schemas": [
         {
-          "kind": "InboxFollowResult@2",
+          "kind": "InboxNameResult@2",
           "schema_version": 2
         },
         {
@@ -329,7 +329,38 @@
           "schema_version": 2
         }
       ],
-      "effect": "inbox_follow_record"
+      "effect": "inbox_name_record"
+    },
+    {
+      "id": "inbox.name.list",
+      "command": [
+        "inbox",
+        "name",
+        "list"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxNameList@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "read"
     },
     {
       "id": "inbox.changes",
@@ -355,6 +386,70 @@
       "result_schemas": [
         {
           "kind": "InboxChanges@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "read"
+    },
+    {
+      "id": "inbox.archive",
+      "command": [
+        "inbox",
+        "archive"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--before"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxArchiveResult@2",
+          "schema_version": 2
+        },
+        {
+          "kind": "InboxError@2",
+          "schema_version": 2
+        }
+      ],
+      "effect": "inbox_archive"
+    },
+    {
+      "id": "inbox.archive.list",
+      "command": [
+        "inbox",
+        "archive",
+        "list"
+      ],
+      "mode": "inbox_v2",
+      "selectors": [
+        "--workspace",
+        "--project",
+        "--owner",
+        "--limit",
+        "--cursor"
+      ],
+      "formats": [
+        "text",
+        "json"
+      ],
+      "filters": [],
+      "filter_policy": "none",
+      "result_schemas": [
+        {
+          "kind": "InboxArchiveList@2",
           "schema_version": 2
         },
         {

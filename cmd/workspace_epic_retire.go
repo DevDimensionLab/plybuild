@@ -16,7 +16,7 @@ func newWorkspaceEpicRetireCommand(d taskwork.Dependencies) *cobra.Command {
 		Use:   "retire <epic-id> --repo <repo-id> --target-ref <ref>",
 		Short: "Remove an integrated Epic worktree and branch and archive the Epic",
 		Long: "Check, or with --apply perform, the cleanup of one Epic repository binding: remove its clean worktree without force, delete its branch while it still points at the observed commit, and archive the Epic lifecycle.\n" +
-			"The branch commit must be contained in --target-ref, such as refs/heads/main, and no Task of the Epic may still have a worktree. Uncommitted or untracked files stop the cleanup. The repository's main worktree is never removed. The registry keeps the binding as history. A rerun finishes what an interrupted run left.",
+			"The branch commit must be contained in --target-ref, such as refs/heads/main, and no Task of the Epic may still have a worktree: retire a delivered Task and discard an abandoned one with ply workspace task worktree first. Uncommitted or untracked files, or a worktree Git has locked, stop the cleanup before anything changes. Git removes the files inside the worktree with it, ignored ones too; Ply first gives read-only directories in its .build/ the owner's write permission and deletes nothing itself. The repository's main worktree is never removed. The registry keeps the binding as history. A rerun finishes what an interrupted run left.",
 		Example: "  ply workspace epic retire code-map-d1 --repo ply-code-map --target-ref refs/heads/main\n  ply workspace epic retire code-map-d1 --repo ply-code-map --target-ref refs/heads/main --apply",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

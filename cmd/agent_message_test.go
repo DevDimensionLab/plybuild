@@ -48,6 +48,8 @@ func (f *fakeMessageHerdr) Get(i agentwork.Identity) (agentwork.Observation, err
 }
 func (f *fakeMessageHerdr) PaneText(string, int, bool) (string, error) { return f.screen, nil }
 func (f *fakeMessageHerdr) Tabs() ([]agentwork.Tab, error)             { return nil, nil }
+func (f *fakeMessageHerdr) RenameTab(string, string) error             { return nil }
+func (f *fakeMessageHerdr) Panes() ([]agentwork.Pane, error)           { return nil, nil }
 func (f *fakeMessageHerdr) Prompt(_ agentwork.Identity, message string) error {
 	f.sent = append(f.sent, message)
 	return nil

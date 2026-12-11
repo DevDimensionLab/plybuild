@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
@@ -34,22 +35,22 @@ import (
 // A part that is left out gives one warning on stderr and never stops the
 // start. The order is fixed and no value depends on what exists on disk: the
 // environment is part of the start input a resume is compared with.
-func agentBuildEnv(cwd, workspaceRoot, key string, stderr io.Writer) ([]string, func(terminal string)) {
-	return agentWriteLocations(cwd, workspaceRoot, key, "", stderr)
+func agentBuildEnv(cwd, workspaceRoot, key, agent string, stderr io.Writer) ([]string, func(terminal string)) {
+	return agentWriteLocations(cwd, workspaceRoot, key, agent, "", stderr)
 }
 
 // agentBuildEnvHere is agentBuildEnv of an agent that replaces this process
 // in its Herdr pane: the agents that ran in the pane's terminal before are
 // done, and the terminal is bound before the agent starts.
-func agentBuildEnvHere(cwd, workspaceRoot, key string, stderr io.Writer) []string {
-	env, _ := agentWriteLocations(cwd, workspaceRoot, key, os.Getenv("HERDR_PANE_ID"), stderr)
+func agentBuildEnvHere(cwd, workspaceRoot, key, agent string, stderr io.Writer) []string {
+	env, _ := agentWriteLocations(cwd, workspaceRoot, key, agent, os.Getenv("HERDR_PANE_ID"), stderr)
 	return env
 }
 
-func agentWriteLocations(cwd, workspaceRoot, key, herePane string, stderr io.Writer) ([]string, func(string)) {
+func agentWriteLocations(cwd, workspaceRoot, key, agent, herePane string, stderr io.Writer) ([]string, func(string)) {
 	var env, ceilings []string
 	bind := func(string) {}
-	temp := &agentTemp{id: agentTempID(key), socket: os.Getenv("HERDR_SOCKET_PATH"), stderr: stderr}
+	temp := &agentTemp{id: agentTempID(key), agent: agent, socket: os.Getenv("HERDR_SOCKET_PATH"), stderr: stderr}
 	if workspaceRoot == "" {
 		temp.warn("the agent's temp files are not moved: the start has no workspace root")
 	} else if terminal, err := temp.prepare(workspaceRoot, herePane); err != nil {
@@ -128,16 +129,20 @@ var agentTempIDPattern = regexp.MustCompile(`^[0-9a-f]{8}$`)
 // the Herdr terminal the agent of the dir runs in; when Herdr no longer lists
 // the terminal, the agent is done and the dir can go. A dir without marker
 // belongs to a start in progress or to an agent outside Herdr and is kept.
+// Agent names the agent for ply data usage: its name, Task or label; markers
+// written before it existed have none.
 type agentTempMarker struct {
 	Terminal    string `json:"terminal"`
 	HerdrSocket string `json:"herdr_socket"`
+	Agent       string `json:"agent,omitempty"`
 }
 
-// readAgentTempMarker reads the marker at path; one that names no terminal
-// is unreadable.
+// readAgentTempMarker reads the marker at path; one that is no regular file
+// or names no terminal is unreadable. Something else at path, such as a FIFO,
+// is never opened in a way that waits.
 func readAgentTempMarker(path string) (agentTempMarker, error) {
 	var marker agentTempMarker
-	raw, err := os.ReadFile(path)
+	raw, err := readRegularFile(path)
 	if err == nil {
 		err = json.Unmarshal(raw, &marker)
 	}
@@ -147,11 +152,32 @@ func readAgentTempMarker(path string) (agentTempMarker, error) {
 	return marker, err
 }
 
+func readRegularFile(path string) ([]byte, error) {
+	notRegular := errors.New("not a regular file")
+	if info, err := os.Lstat(path); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, notRegular
+	}
+	// What is at path may change after the lstat: open without waiting.
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, notRegular
+	}
+	return io.ReadAll(file)
+}
+
 // agentTemp is the temp dir id of one start under root, <workspace
 // root>/.build/tmp, started by a process on the Herdr socket.
 type agentTemp struct {
-	root, id, socket string
-	stderr           io.Writer
+	root, id, agent, socket string
+	stderr                  io.Writer
 }
 
 func (t *agentTemp) dir(id string) string    { return filepath.Join(t.root, id) }
@@ -250,7 +276,7 @@ func (t *agentTemp) bind(terminal string) {
 	if terminal == "" || t.socket == "" {
 		return
 	}
-	raw, err := json.Marshal(agentTempMarker{Terminal: terminal, HerdrSocket: t.socket})
+	raw, err := json.Marshal(agentTempMarker{Terminal: terminal, HerdrSocket: t.socket, Agent: t.agent})
 	if err == nil {
 		err = atomicfile.Replace(t.marker(t.id), raw, 0o600)
 	}

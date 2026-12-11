@@ -1100,7 +1100,7 @@ func TestGoalStartMovesTempAndGoCacheToTheBuildDirsOnlyOnApply(t *testing.T) {
 			t.Fatalf("temp dir: %v", err)
 		}
 	}
-	if raw, err := os.ReadFile(own + ".json"); err != nil || string(raw) != agentTempMarkerJSON("term-2", testHerdrSocket) {
+	if raw, err := os.ReadFile(own + ".json"); err != nil || string(raw) != agentTempMarkerJSON("term-2", testHerdrSocket, "moved") {
 		t.Fatalf("marker %s %v", raw, err)
 	}
 	// The same input again is the same start, not another one.

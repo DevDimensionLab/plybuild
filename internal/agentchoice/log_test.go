@@ -119,3 +119,107 @@ func TestAChoiceWithoutAModelKeepsItsCode(t *testing.T) {
 		t.Fatalf("read %+v %v", got, err)
 	}
 }
+
+func appendAll(t *testing.T, dir string, entries ...Entry) {
+	t.Helper()
+	for _, e := range entries {
+		if err := Append(dir, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestNewIDsAreDistinctChoiceIDs(t *testing.T) {
+	a, b := NewID(), NewID()
+	if a == b || !ValidID(a) || !ValidID(b) || ValidID("ch_xyz") || ValidID("") {
+		t.Fatalf("ids %q %q", a, b)
+	}
+}
+
+func TestAnOlderEntryWithoutIDIsReadAsBeforeAndGetsNoOutcome(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "2026-12-10.jsonl"), []byte(`{"at":"2026-12-10T21:00:00Z","event":"choose","by":"a","level":"light"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, invalid, err := Read(dir, "")
+	if err != nil || len(invalid) != 0 || len(got) != 1 || got[0].ID != "" || got[0].Outcome != nil {
+		t.Fatalf("read %+v %+v %v", got, invalid, err)
+	}
+	if _, ok, err := Find(dir, ""); ok || err != nil {
+		t.Fatalf("found an entry without id: %v", err)
+	}
+}
+
+func TestTheLatestOutcomeHoldsAndBothStay(t *testing.T) {
+	dir := t.TempDir()
+	// The outcomes are in a later day file than the choice, the later one first.
+	appendAll(t, dir,
+		Entry{ID: "ch_000000000001", At: "2026-12-10T21:00:00Z", Event: EventChoose, By: "planner", Level: "standard", Model: "claude-opus-5-5"},
+		Entry{ID: "ch_000000000003", At: "2026-12-11T10:00:00Z", Event: EventOutcome, By: "planner", Ref: "ch_000000000001", LevelFit: FitOK, Reason: "second"},
+		Entry{ID: "ch_000000000002", At: "2026-12-11T09:00:00Z", Event: EventOutcome, By: "planner", Ref: "ch_000000000001", LevelFit: FitLow, ModelFit: FitHigh, Reason: "first"},
+	)
+	got, _, err := Read(dir, "")
+	if err != nil || len(got) != 3 || got[0].Outcome == nil || got[0].Outcome.Reason != "second" || got[0].Outcome.ModelFit != "" {
+		t.Fatalf("read %+v %v", got, err)
+	}
+	if got[1].Event != EventOutcome || got[2].Event != EventOutcome || got[1].Outcome != nil {
+		t.Fatalf("outcome events %+v", got[1:])
+	}
+	e, ok, err := Find(dir, "ch_000000000001")
+	if err != nil || !ok || e.Event != EventChoose {
+		t.Fatalf("find %+v %v %v", e, ok, err)
+	}
+}
+
+func TestANameKeepsTheOutcomeOfItsEntryAndAStartTakesTheLevelOfItsChoice(t *testing.T) {
+	dir := t.TempDir()
+	appendAll(t, dir,
+		Entry{ID: "ch_00000000000a", At: "2026-12-10T21:00:00Z", Event: EventChoose, By: "planner", Level: "expert", Model: "claude-fable-5-2"},
+		Entry{ID: "ch_00000000000b", At: "2026-12-10T21:01:00Z", Event: EventAssignmentStart, By: "planner", Target: "ASSIGNMENT-7", Choice: "ch_00000000000a", Model: "claude-fable-5-2"},
+		// Recorded by someone else than the name.
+		Entry{ID: "ch_00000000000c", At: "2026-12-11T09:00:00Z", Event: EventOutcome, By: "owner", Ref: "ch_00000000000b", LevelFit: FitHigh, Reason: "too much"},
+	)
+	got, _, err := Read(dir, "ASSIGNMENT-7")
+	if err != nil || len(got) != 2 || got[0].Event != EventAssignmentStart || got[0].Level != "expert" || got[0].Outcome == nil || got[0].Outcome.LevelFit != FitHigh || got[1].Event != EventOutcome {
+		t.Fatalf("read %+v %v", got, err)
+	}
+	// The choice itself has no outcome.
+	got, _, _ = Read(dir, "")
+	if got[0].Outcome != nil {
+		t.Fatalf("choice %+v", got[0])
+	}
+}
+
+func TestAppendNeverStoresADerivedOutcome(t *testing.T) {
+	dir := t.TempDir()
+	appendAll(t, dir, Entry{ID: "ch_00000000000a", At: "2026-12-10T21:00:00Z", Event: EventChoose, By: "a", Outcome: &Entry{Reason: "derived"}})
+	contents, err := os.ReadFile(filepath.Join(dir, "2026-12-10.jsonl"))
+	if err != nil || strings.Contains(string(contents), "derived") {
+		t.Fatalf("stored %s %v", contents, err)
+	}
+}
+
+func TestSummaryCountsTheLatestOutcomePerLevelAndModel(t *testing.T) {
+	dir := t.TempDir()
+	appendAll(t, dir,
+		Entry{ID: "ch_00000000000a", At: "2026-12-10T21:00:00Z", Event: EventChoose, By: "p", Level: "light", Model: "m1"},
+		Entry{ID: "ch_00000000000b", At: "2026-12-10T21:01:00Z", Event: EventChoose, By: "p", Level: "light", Model: "m2"},
+		Entry{ID: "ch_00000000000c", At: "2026-12-10T21:02:00Z", Event: EventGoalStart, By: "p", Target: "task-1", Model: "m1"},
+		Entry{ID: "ch_00000000000d", At: "2026-12-10T21:03:00Z", Event: EventChoose, By: "p", Level: "expert", Model: "m1"},
+		Entry{ID: "ch_0000000000a1", At: "2026-12-11T09:00:00Z", Event: EventOutcome, By: "p", Ref: "ch_00000000000a", LevelFit: FitHigh, ModelFit: FitOK},
+		Entry{ID: "ch_0000000000a2", At: "2026-12-11T09:01:00Z", Event: EventOutcome, By: "p", Ref: "ch_00000000000a", LevelFit: FitOK, ModelFit: FitOK},
+		Entry{ID: "ch_0000000000b1", At: "2026-12-11T09:02:00Z", Event: EventOutcome, By: "p", Ref: "ch_00000000000b", LevelFit: FitOK},
+		Entry{ID: "ch_0000000000c1", At: "2026-12-11T09:03:00Z", Event: EventOutcome, By: "p", Ref: "ch_00000000000c", LevelFit: FitLow, ModelFit: FitLow},
+	)
+	got, _, err := Read(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Summarize(got)
+	if s.Levels["light"] != (FitCount{OK: 2}) || s.Levels["unknown"] != (FitCount{Low: 1}) || len(s.Levels) != 2 {
+		t.Fatalf("levels %+v", s.Levels)
+	}
+	if s.Models["m1"] != (FitCount{OK: 1, Low: 1}) || len(s.Models) != 1 {
+		t.Fatalf("models %+v", s.Models)
+	}
+}

@@ -42,9 +42,13 @@ func TestConversationFixturesMatchStoreBehaviour(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustFollow(t)(c.FollowAdd(owner.ConversationID))
-	followed := mustFollow(t)(c.FollowLabel(owner.ConversationID, "plyapp"))
+	followed := mustFollow(t)(c.FollowAdd(owner.ConversationID))
 	following, err := c.FollowList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := mustName(t)(c.NameSet(owner.ConversationID, "plyapp"))
+	names, err := c.NameList()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +73,7 @@ func TestConversationFixturesMatchStoreBehaviour(t *testing.T) {
 	outputs := map[string]any{
 		"message-put-result.json": ownerPut, "agent-message-put-result.json": agentPut, "item.json": shown, "list.json": list, "mark.json": marked,
 		"event-put-result.json": event, "error-conflict.json": NewErrorResultV2(conflict), "follow-result.json": followed, "follow-list.json": following,
+		"name-result.json": named, "name-list.json": names,
 		"changes.json": changes, "changes-invalid.json": invalidPage,
 		"changes-from-end.json": fromEnd, "list-all.json": listAll,
 	}

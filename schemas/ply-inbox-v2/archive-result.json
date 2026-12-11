@@ -1,0 +1,9 @@
+{
+  "kind": "InboxArchiveResult@2",
+  "schema_version": 2,
+  "project_id": "ply",
+  "owner": "owner-1",
+  "before_utc": "2026-12-10T15:00:00.000000000Z",
+  "archived": 2,
+  "invalid": []
+}

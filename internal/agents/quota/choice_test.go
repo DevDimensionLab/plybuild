@@ -119,7 +119,8 @@ func TestEveryChoicePassesTheSameAssessmentGuard(t *testing.T) {
 									continue
 								}
 								successful[c.Provider]++
-								if g := CheckStart(a, c.Provider, c.Model); g.Status == GuardRefused {
+								// Only a review of another provider's work may pass skew.
+								if g := CheckStart(a, c.Provider, c.Model, false); g.Status == GuardRefused && !(g.Code == CodeSkewed && work == "review" && c.Provider != author) {
 									t.Fatalf("choice %+v refused: %+v", c, g)
 								}
 								if work == "review" && c.Provider == author && c.Model == model {
@@ -169,7 +170,7 @@ func TestAssessRemainingReportThresholdAndPreferenceExpiry(t *testing.T) {
 	for _, remaining := range []float64{0, 1, 2, 40, 100} {
 		report := Report{Provider: SourceCodex, Model: "gpt-6-astra", RemainingPercent: &remaining, ResetsAt: guardNow.Add(day)}
 		a := Assess(nil, []Report{report}, preference(SourceCodex), nil, DefaultPolicy(), guardNow)
-		g := CheckStart(a, SourceCodex, report.Model)
+		g := CheckStart(a, SourceCodex, report.Model, false)
 		if (g.Status == GuardRefused) != (remaining <= 1) {
 			t.Fatalf("remaining %v: %+v", remaining, g)
 		}
@@ -179,7 +180,7 @@ func TestAssessRemainingReportThresholdAndPreferenceExpiry(t *testing.T) {
 	for _, until := range []time.Time{guardNow.Add(time.Second), guardNow, {}} {
 		p.Until = until
 		a := Assess(readings, nil, p, nil, DefaultPolicy(), guardNow)
-		g := CheckStart(a, SourceCodex, "unlisted-model")
+		g := CheckStart(a, SourceCodex, "unlisted-model", false)
 		if (g.Code == CodeSkewed) != !until.After(guardNow) {
 			t.Fatalf("until %v: %+v", until, g)
 		}
@@ -226,7 +227,7 @@ func TestChooseRanksModelsByTheirOwnCapacity(t *testing.T) {
 			if !strings.Contains(choice.Reason, c.reason) || (c.absentReason != "" && strings.Contains(choice.Reason, c.absentReason)) {
 				t.Fatalf("reason %q", choice.Reason)
 			}
-			if g := CheckStart(a, choice.Provider, choice.Model); g.Status == GuardRefused {
+			if g := CheckStart(a, choice.Provider, choice.Model, false); g.Status == GuardRefused {
 				t.Fatalf("choice refused %+v", g)
 			}
 		})
@@ -235,12 +236,12 @@ func TestChooseRanksModelsByTheirOwnCapacity(t *testing.T) {
 
 func TestChooseModelRanksOnlyWithinTheProvider(t *testing.T) {
 	a := Assess(map[Source]Reading{SourceCodex: shared(SourceCodex, window(50, day)), SourceClaude: shared(SourceClaude, window(50, 2*day))}, []Report{reported(SourceClaude, "claude-fable-5-2", 10, 2*day)}, nil, nil, DefaultPolicy(), guardNow)
-	m, reason, ok := ChooseModel(a, SourceClaude, LevelExpert)
+	m, reason, ok := ChooseModel(a, SourceClaude, LevelExpert, false)
 	if !ok || m.Model != "claude-opus-5-5" || m.Effort != "high" || reason != "claude-fable-5-2 has less quota per day (5.0) than claude-opus-5-5 (25.0)" {
 		t.Fatalf("model %+v %q %v", m, reason, ok)
 	}
 	a = Assess(map[Source]Reading{SourceClaude: shared(SourceClaude, window(1, day))}, nil, nil, nil, DefaultPolicy(), guardNow)
-	if m, reason, ok := ChooseModel(a, SourceClaude, LevelExpert); ok {
+	if m, reason, ok := ChooseModel(a, SourceClaude, LevelExpert, false); ok {
 		t.Fatalf("refused provider gave %+v %q", m, reason)
 	}
 }
@@ -278,7 +279,7 @@ func TestChooseReasonNamesReportedCapacityExactly(t *testing.T) {
 			if err != nil || choice.Provider != c.provider || choice.Model != c.model || choice.Reason != c.reason {
 				t.Fatalf("choice %s %s %q, error %v", choice.Provider, choice.Model, choice.Reason, err)
 			}
-			if _, reason, ok := ChooseModel(a, SourceClaude, LevelExpert); !ok || reason != c.modelReason {
+			if _, reason, ok := ChooseModel(a, SourceClaude, LevelExpert, false); !ok || reason != c.modelReason {
 				t.Fatalf("model reason %q", reason)
 			}
 		})
@@ -301,7 +302,7 @@ func TestReviewFallsBackToAnotherModelThenToAHigherLevel(t *testing.T) {
 		reason, code  string
 	}{
 		{name: "other provider at the level", level: LevelStandard, readings: claudeFloor, author: SourceClaude, authorModel: "claude-opus-5-5", provider: SourceCodex, model: "gpt-6.2-sol", effort: "medium", reason: "review by another provider"},
-		{name: "skewed other provider gives a higher level of the author provider", level: LevelStandard, readings: skewed, author: SourceClaude, authorModel: "claude-opus-5-5", provider: SourceClaude, model: "claude-fable-5-2", effort: "high", reason: "review fallback to another model of the author provider at level expert, none at standard"},
+		{name: "skewed other provider reviews at the level", level: LevelStandard, readings: skewed, author: SourceClaude, authorModel: "claude-opus-5-5", provider: SourceCodex, model: "gpt-6.2-sol", effort: "medium", reason: "quota_skewed for development, allowed for review"},
 		{name: "another model of the author provider at the next level", level: LevelLight, readings: codexFloor, author: SourceClaude, authorModel: "claude-sonnet-5-5", provider: SourceClaude, model: "claude-opus-5-5", effort: "medium", reason: "review fallback to another model of the author provider at level standard, none at light"},
 		{name: "author provider at the level before a higher level", level: LevelExpert, readings: codexFloor, author: SourceClaude, authorModel: "claude-opus-5-5", provider: SourceClaude, model: "claude-fable-5-2", effort: "high", reason: "review fallback to another model of the author provider;"},
 		{name: "other provider at a higher level", level: LevelStandard, readings: claudeFloor, author: SourceCodex, authorModel: "gpt-6.2-sol", provider: SourceCodex, model: "gpt-6.2-astra", effort: "high", reason: "at level expert, none at standard"},
@@ -320,7 +321,7 @@ func TestReviewFallsBackToAnotherModelThenToAHigherLevel(t *testing.T) {
 			if err != nil || choice.Provider != c.provider || choice.Model != c.model || choice.Effort != c.effort || !strings.Contains(choice.Reason, c.reason) || choice.Level != c.level {
 				t.Fatalf("choice %s %s %s %q level %s, error %v", choice.Provider, choice.Model, choice.Effort, choice.Reason, choice.Level, err)
 			}
-			if g := CheckStart(a, choice.Provider, choice.Model); g.Status == GuardRefused {
+			if g := CheckStart(a, choice.Provider, choice.Model, false); g.Status == GuardRefused && g.Code != CodeSkewed {
 				t.Fatalf("refused %+v", g)
 			}
 		})
@@ -340,5 +341,53 @@ func TestReviewComparesTheAuthorModelWithoutItsBracketSuffix(t *testing.T) {
 		if err != nil || c.Model != want {
 			t.Errorf("author %s: %+v %v", author, c.Model, err)
 		}
+	}
+}
+
+func TestSkewedProviderIsClosedForDevelopmentButReviewsAnotherProvidersWork(t *testing.T) {
+	skewed := map[Source]Reading{SourceCodex: shared(SourceCodex, window(5, day)), SourceClaude: shared(SourceClaude, window(90, day))}
+	floor := map[Source]Reading{SourceCodex: shared(SourceCodex, window(1, day)), SourceClaude: shared(SourceClaude, window(90, day))}
+	codexUsed := []Report{
+		{Provider: SourceCodex, Model: "gpt-6.2-sol", ResetsAt: guardNow.Add(day)},
+		{Provider: SourceCodex, Model: "gpt-6.2-astra", ResetsAt: guardNow.Add(day)},
+	}
+	const allowed = "quota_skewed for development, allowed for review"
+	cases := []struct {
+		name        string
+		readings    map[Source]Reading
+		reports     []Report
+		author      Source
+		authorModel string
+		provider    Source
+		model       string
+		allowed     bool
+	}{
+		{name: "not chosen for development", readings: skewed, provider: SourceClaude, model: "claude-opus-5-5"},
+		{name: "reviews another provider", readings: skewed, author: SourceClaude, authorModel: "claude-opus-5-5", provider: SourceCodex, model: "gpt-6.2-sol", allowed: true},
+		{name: "floor closes review", readings: floor, author: SourceClaude, authorModel: "claude-opus-5-5", provider: SourceClaude, model: "claude-fable-5-2"},
+		{name: "exhausted model closes review", readings: skewed, reports: codexUsed, author: SourceClaude, authorModel: "claude-opus-5-5", provider: SourceClaude, model: "claude-fable-5-2"},
+		{name: "same provider as author", readings: skewed, author: SourceCodex, authorModel: "gpt-6.2-astra", provider: SourceClaude, model: "claude-opus-5-5"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := Assess(c.readings, c.reports, nil, nil, DefaultPolicy(), guardNow)
+			choice, err := Choose(a, LevelStandard, c.author, c.authorModel)
+			if err != nil || choice.Provider != c.provider || choice.Model != c.model || strings.Contains(choice.Reason, allowed) != c.allowed {
+				t.Fatalf("choice %s %s %q, error %v", choice.Provider, choice.Model, choice.Reason, err)
+			}
+		})
+	}
+}
+
+func TestSkewedProviderIsNotAReviewerForItsOwnWork(t *testing.T) {
+	skewed := map[Source]Reading{SourceCodex: shared(SourceCodex, window(5, day)), SourceClaude: shared(SourceClaude, window(90, day))}
+	reports := []Report{
+		{Provider: SourceClaude, Model: "claude-opus-5-5", ResetsAt: guardNow.Add(day)},
+		{Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: guardNow.Add(day)},
+	}
+	// Claude keeps its light model, without which Codex would not be skewed.
+	a := Assess(skewed, reports, nil, nil, DefaultPolicy(), guardNow)
+	if c, err := Choose(a, LevelExpert, SourceCodex, "gpt-6-luna"); err == nil {
+		t.Fatalf("skewed author provider reviewed itself: %s %s", c.Provider, c.Model)
 	}
 }

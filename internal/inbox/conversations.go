@@ -29,13 +29,16 @@ const (
 	FollowKindV2            = "InboxFollow@2"
 	FollowListKindV2        = "InboxFollowList@2"
 	FollowResultKindV2      = "InboxFollowResult@2"
+	NamesKindV2             = "InboxNames@2"
+	NameListKindV2          = "InboxNameList@2"
+	NameResultKindV2        = "InboxNameResult@2"
 	ChangesKindV2           = "InboxChanges@2"
 	LogKindV2               = "InboxLog@2"
 	ErrorKindV2             = "InboxError@2"
 )
 
-// ClassCursorInvalid: the changes cursor belongs to another or a recreated
-// log; the consumer starts again from the empty cursor.
+// ClassCursorInvalid: the changes cursor belongs to another log, as after an
+// archive run; the consumer starts again as a reader starts.
 const ClassCursorInvalid = "inbox_cursor_invalid"
 
 // Directions of a message.
@@ -44,7 +47,7 @@ const (
 	DirectionAgent = "agent"
 )
 
-// EffectChanged is the effect of a follow write that changed the list.
+// EffectChanged is the effect of a follow or name write that changed it.
 const EffectChanged = "changed"
 
 // Change types in the log and in changes.
@@ -53,6 +56,7 @@ const (
 	ChangeEvent    = "event"
 	ChangeReadMark = "read_mark"
 	ChangeFollow   = "follow"
+	ChangeName     = "name"
 )
 
 // NewErrorResultV2 is the InboxError@2 of err.
@@ -165,11 +169,9 @@ type ReadMarkV2 struct {
 	MarkedAtUTC    string `json:"marked_at_utc"`
 }
 
-// FollowEntry is one followed conversation with the name last set for it.
+// FollowEntry is one followed conversation.
 type FollowEntry struct {
-	ConversationID string  `json:"conversation_id"`
-	Label          *string `json:"label"`
-	LabeledAtUTC   *string `json:"labeled_at_utc"`
+	ConversationID string `json:"conversation_id"`
 }
 
 // Follow is InboxFollow@2, the content of follow.json.
@@ -202,6 +204,39 @@ type FollowResult struct {
 	Follow        FollowList `json:"follow"`
 }
 
+// ConversationName is the name last set for a conversation and when it was set.
+type ConversationName struct {
+	ConversationID string `json:"conversation_id"`
+	Name           string `json:"name"`
+	NamedAtUTC     string `json:"named_at_utc"`
+}
+
+// Names is InboxNames@2, the content of names.json, ordered by conversation.
+type Names struct {
+	Kind          string             `json:"kind"`
+	SchemaVersion int                `json:"schema_version"`
+	ProjectID     string             `json:"project_id"`
+	Owner         string             `json:"owner"`
+	Names         []ConversationName `json:"names"`
+}
+
+// NameList is InboxNameList@2: every name of the owner, ordered by conversation.
+type NameList struct {
+	Kind          string             `json:"kind"`
+	SchemaVersion int                `json:"schema_version"`
+	ProjectID     string             `json:"project_id"`
+	Owner         string             `json:"owner"`
+	Names         []ConversationName `json:"names"`
+}
+
+// NameResult is InboxNameResult@2.
+type NameResult struct {
+	Kind          string           `json:"kind"`
+	SchemaVersion int              `json:"schema_version"`
+	Effect        string           `json:"effect"`
+	Name          ConversationName `json:"name"`
+}
+
 // ReadMarkChange is a read mark set or removed. MarkedAtUTC is the time of the
 // stored mark while read; without a mark it is null.
 type ReadMarkChange struct {
@@ -212,13 +247,16 @@ type ReadMarkChange struct {
 }
 
 // Change is one entry of changes; exactly the member named by Type is set.
-// A follow change carries the follow list as it is when changes reads it.
+// A follow change carries the follow list as it is when changes reads it; a
+// name change carries the name as it was set.
 type Change struct {
 	Type     string               `json:"type"`
 	Message  *ConversationMessage `json:"message,omitempty"`
 	Event    *Event               `json:"event,omitempty"`
 	ReadMark *ReadMarkChange      `json:"read_mark,omitempty"`
 	Follow   *FollowList          `json:"follow,omitempty"`
+	Name     *ConversationName    `json:"name,omitempty"`
+	Archive  *ArchiveChange       `json:"archive,omitempty"`
 }
 
 // ChangeInvalid is a log line changes could not use. ConversationID and
@@ -255,12 +293,22 @@ type Conversations struct {
 	syncLog func(*os.File) error
 	// newLogID names a new log; tests fix it.
 	newLogID func() (string, error)
+	// remove deletes one file; tests stop an archive run with it.
+	remove func(string) error
+	// lstat is the check that a message file is still there; tests let an
+	// archive run in before it.
+	lstat func(string) (fs.FileInfo, error)
+	// archiveBatch is how many messages an archive run moves in one hold of
+	// the lock, and betweenBatches is what it does while the lock is free.
+	archiveBatch   int
+	betweenBatches func()
 }
 
 const (
 	v2Name           = "v2"
 	logName          = "log.jsonl"
 	followName       = "follow.json"
+	namesName        = "names.json"
 	conversationsDir = "c"
 	messagesDirV2    = "m"
 	eventsDirV2      = "e"
@@ -276,7 +324,8 @@ func OpenConversations(root, project, owner string) (*Conversations, error) {
 		return nil, err
 	}
 	return &Conversations{root: store.root, project: store.project, owner: store.owner, now: time.Now, replace: atomicfile.Replace,
-		lockTimeout: defaultLockTimeout, syncLog: (*os.File).Sync, newLogID: randomLogID}, nil
+		lockTimeout: defaultLockTimeout, syncLog: (*os.File).Sync, newLogID: randomLogID, remove: os.Remove, lstat: os.Lstat,
+		archiveBatch: defaultArchiveBatch, betweenBatches: func() { time.Sleep(archivePause) }}, nil
 }
 
 // lock takes the lock v1 writes take, so v1 and v2 writes never interleave.

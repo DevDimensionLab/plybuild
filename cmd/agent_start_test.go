@@ -1428,7 +1428,7 @@ func TestAgentStartPreviewsCreateNoBuildDir(t *testing.T) {
 	root, d, _ := planAgentFixture(t)
 	ignoreBuildDir(t, root)
 	herdr := paneHerdr(t)
-	leaveAgentTemp(t, filepath.Join(root, "left"), "0000aaaa", agentTempMarkerJSON("term-gone", testHerdrSocket))
+	leaveAgentTemp(t, filepath.Join(root, "left"), "0000aaaa", agentTempMarkerJSON("term-gone", testHerdrSocket, ""))
 	if err := os.Rename(filepath.Join(root, "left"), filepath.Join(root, ".build")); err != nil {
 		t.Fatal(err)
 	}
@@ -1481,7 +1481,7 @@ func TestAgentHereGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		t.Fatalf("build dir ignored: env %q, stderr %q, %v", got, stderr, err)
 	}
 	// The agent replaces this process, so its terminal is bound before it starts.
-	if bound[2] != agentTempMarkerJSON("term-1", testHerdrSocket) {
+	if bound[2] != agentTempMarkerJSON("term-1", testHerdrSocket, "planner") {
 		t.Fatalf("marker when the agent starts: %q", bound[2])
 	}
 	for _, dir := range []string{filepath.Join(cwd, ".build", "tmp"), filepath.Join(root, ".build", "tmp", agentTempIDOf(key))} {
@@ -1514,7 +1514,7 @@ func TestAgentTabGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	}
 	// The temp dir is bound to the terminal of the new tab.
 	own := filepath.Join(root, ".build", "tmp", agentTempIDOf(key))
-	if raw, err := os.ReadFile(own + ".json"); err != nil || string(raw) != agentTempMarkerJSON("term-2", testHerdrSocket) {
+	if raw, err := os.ReadFile(own + ".json"); err != nil || string(raw) != agentTempMarkerJSON("term-2", testHerdrSocket, "planner") {
 		t.Fatalf("marker %s %v", raw, err)
 	}
 	// A resume is the same start, also when the temp dir is gone.
@@ -1556,5 +1556,34 @@ func TestAgentStartWithAStoredVersionOnePolicyUsesTheDefaultAndWarns(t *testing.
 	}
 	if !strings.Contains(stderr, "warning: agent policy could not be read; using default policy") || !strings.Contains(stderr, path) {
 		t.Fatalf("no warning: %s", stderr)
+	}
+}
+
+func TestAgentStartLetsAReviewerUseASkewedProvider(t *testing.T) {
+	for _, tc := range []struct {
+		role      string
+		codexLeft float64
+		want      string
+	}{
+		{"reviewer", 5, `"status": "ok"`},
+		{"developer", 5, `"code": "quota_skewed"`},
+		{"reviewer", 0, `"code": "quota_floor"`},
+	} {
+		t.Run(fmt.Sprintf("%s %.0f", tc.role, tc.codexLeft), func(t *testing.T) {
+			root, d, _ := planAgentFixture(t)
+			_, err := workspacedef.Apply(root, func(f *workspacedef.Definitions) (bool, error) {
+				a := &f.Projects[0].Agents[0]
+				a.Role, a.Provider, a.Model = tc.role, "codex", "gpt-6-astra"
+				return true, nil
+			}, func(workspacedef.Definitions) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.quota = goalQuota(tc.codexLeft, 90).readers()
+			out, err := runPlanAgent(t, d, "planner", "--project", "a", "--check")
+			if err != nil || !strings.Contains(out, tc.want) {
+				t.Fatalf("check %s %v", out, err)
+			}
+		})
 	}
 }

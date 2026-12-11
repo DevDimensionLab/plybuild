@@ -87,30 +87,61 @@ func RetireEpic(d Dependencies, input EpicRetireInput) (EpicRetireResult, error)
 	return run(true)
 }
 
-// epicWorktreeRemovable reports whether the Epic worktree is present, and
-// refuses one that no longer has its branch checked out or is not clean. A
-// branch checked out anywhere but the registered path, such as after
-// `git worktree move`, is refused even when that path is gone.
-func epicWorktreeRemovable(d Dependencies, w EpicWorktreeBinding, ref GitRefObservation) (bool, error) {
-	if ref.Exists && ref.CheckedOutAt != "" && ref.CheckedOutAt != w.Locator {
-		return false, workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("Epic branch %s is checked out at %s, not at its registered worktree %s", w.Ref, ref.CheckedOutAt, w.Locator), nil)
+// worktreeRemovable reports whether the worktree of a Task or Epic (kind) is
+// present, and refuses one that is not removable: a branch checked out
+// anywhere but the registered path, such as after `git worktree move`, also
+// when that path is gone; a directory at the path that is not this
+// repository's worktree for the branch; a worktree Git has locked; and
+// uncommitted or untracked files.
+func worktreeRemovable(d Dependencies, kind string, repo workspace.RepoRecord, locator, branch string, ref GitRefObservation) (bool, error) {
+	if ref.Exists && ref.CheckedOutAt != "" && ref.CheckedOutAt != locator {
+		return false, workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("%s branch %s is checked out at %s, not at its registered worktree %s", kind, branch, ref.CheckedOutAt, locator), nil)
 	}
-	if _, err := d.Files.Lstat(w.Locator); errors.Is(err, fs.ErrNotExist) {
+	if _, err := d.Files.Lstat(locator); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	} else if err != nil {
-		return false, workspace.WorkError(workspace.ErrorWorkPathConflict, fmt.Sprintf("cannot inspect Epic worktree %s", w.Locator), err)
+		return false, workspace.WorkError(workspace.ErrorWorkPathConflict, fmt.Sprintf("cannot inspect %s worktree %s", kind, locator), err)
 	}
-	observed, err := d.WorkGit.ObserveWorktree(w.Locator)
+	observed, err := d.WorkGit.ObserveWorktree(locator)
 	if err != nil {
 		return false, err
 	}
-	if observed.Ref != w.Ref || !ref.Exists || observed.OID != ref.OID {
-		return false, workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("Epic worktree %s no longer has its branch %s checked out", w.Locator, w.Ref), nil)
+	if observed.Ref != branch || !ref.Exists || observed.OID != ref.OID {
+		return false, workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("%s worktree %s no longer has its branch %s checked out", kind, locator, branch), nil)
+	}
+	if observed.GitCommonDir != repo.GitCommonDir {
+		return false, workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("%s is a worktree of another repository than %s; the %s worktree is not there", locator, repo.Locator, kind), nil)
+	}
+	// Git lists the worktree once at this path with this branch and commit,
+	// and has not locked it.
+	if !observed.InventoryMatch {
+		return false, workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("%s worktree %s is locked or not listed once by Git; run git worktree unlock first", kind, locator), nil)
 	}
 	if !observed.Clean {
-		return false, workspace.WorkError(workspace.ErrorWorkParentDirty, fmt.Sprintf("Epic worktree %s has uncommitted or untracked files; commit, integrate or remove them first", w.Locator), nil)
+		return false, workspace.WorkError(workspace.ErrorWorkParentDirty, fmt.Sprintf("%s worktree %s has uncommitted or untracked files; commit, integrate or remove them first", kind, locator), nil)
 	}
 	return true, nil
+}
+
+// removeWorktreeAndBranch removes a present worktree that worktreeRemovable
+// accepted, after making the directories of its .build writable for Git,
+// then deletes the branch while it still points at the observed commit. It
+// returns what became of each: removed or deleted, or absent.
+func removeWorktreeAndBranch(d Dependencies, repo workspace.RepoRecord, locator string, worktreePresent bool, ref GitRefObservation) (string, string, error) {
+	if worktreePresent {
+		if err := makeBuildWritable(locator); err != nil {
+			return "", "", err
+		}
+		if outcome := d.WorkGit.RemoveWorktree(repo, locator); outcome.Err != nil {
+			return "", "", workspace.WorkError(workspace.ErrorWorkGitEffect, fmt.Sprintf("git worktree remove %s: exit %d; rerun to finish", locator, outcome.Exit), outcome.Err)
+		}
+	}
+	if ref.Exists {
+		if outcome := d.WorkGit.DeleteRef(repo, ref.Ref, ref.OID); outcome.Err != nil {
+			return "", "", workspace.WorkError(workspace.ErrorWorkGitEffect, fmt.Sprintf("delete %s at %s: exit %d; rerun to finish", ref.Ref, ref.OID, outcome.Exit), outcome.Err)
+		}
+	}
+	return effectLabel(worktreePresent, "removed"), effectLabel(ref.Exists, "deleted"), nil
 }
 
 // epicRemoval is what removeEpicLocked observed and did for one Epic binding.
@@ -140,7 +171,7 @@ func removeEpicLocked(d Dependencies, projects workspace.ProjectSnapshot, regist
 	result := epicRemoval{Locator: w.Locator, Ref: w.Ref}
 	for _, task := range registry.Tasks {
 		if task.ParentEpicID == epic.ID && task.WorktreeState == WorkItemReady {
-			return epicRemoval{}, workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("Task %s of Epic %s still has a worktree; retire it first", task.ID, epic.ID), nil)
+			return epicRemoval{}, workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("Task %s of Epic %s still has a worktree; run ply workspace task worktree retire when it is delivered, or ply workspace task worktree discard when it is abandoned", task.ID, epic.ID), nil)
 		}
 	}
 	_, repo, err := projectAndRepo(projects, epic.ProjectID, repoID)
@@ -160,7 +191,7 @@ func removeEpicLocked(d Dependencies, projects workspace.ProjectSnapshot, regist
 	if err = guard(*epic, *binding, repo, ref); err != nil {
 		return epicRemoval{}, err
 	}
-	worktreePresent, err := epicWorktreeRemovable(d, w, ref)
+	worktreePresent, err := worktreeRemovable(d, "Epic", repo, w.Locator, w.Ref, ref)
 	if err != nil {
 		return epicRemoval{}, err
 	}
@@ -168,17 +199,8 @@ func removeEpicLocked(d Dependencies, projects workspace.ProjectSnapshot, regist
 	if !apply {
 		return result, nil
 	}
-	if worktreePresent {
-		if outcome := d.WorkGit.RemoveWorktree(repo, w.Locator); outcome.Err != nil {
-			return epicRemoval{}, workspace.WorkError(workspace.ErrorWorkGitEffect, fmt.Sprintf("git worktree remove %s: exit %d; rerun to finish", w.Locator, outcome.Exit), outcome.Err)
-		}
-		result.Worktree = "removed"
-	}
-	if ref.Exists {
-		if outcome := d.WorkGit.DeleteRef(repo, w.Ref, ref.OID); outcome.Err != nil {
-			return epicRemoval{}, workspace.WorkError(workspace.ErrorWorkGitEffect, fmt.Sprintf("delete %s at %s: exit %d; rerun to finish", w.Ref, ref.OID, outcome.Exit), outcome.Err)
-		}
-		result.Branch = "deleted"
+	if result.Worktree, result.Branch, err = removeWorktreeAndBranch(d, repo, w.Locator, worktreePresent, ref); err != nil {
+		return epicRemoval{}, err
 	}
 	result.Applied = true
 	return result, nil

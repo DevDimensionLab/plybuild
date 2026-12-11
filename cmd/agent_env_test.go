@@ -158,8 +158,8 @@ func leaveAgentTemp(t *testing.T, tmp, id, raw string) {
 	}
 }
 
-func agentTempMarkerJSON(terminal, socket string) string {
-	raw, _ := json.Marshal(agentTempMarker{Terminal: terminal, HerdrSocket: socket})
+func agentTempMarkerJSON(terminal, socket, agent string) string {
+	raw, _ := json.Marshal(agentTempMarker{Terminal: terminal, HerdrSocket: socket, Agent: agent})
 	return string(raw)
 }
 
@@ -178,7 +178,7 @@ func TestAgentBuildEnvPutsTempUnderTheWorkspaceRootAndTheRestInCwd(t *testing.T)
 	// the caller's environment, and the start input must not depend on the caller.
 	t.Setenv("GIT_CEILING_DIRECTORIES", physicalTempDir(t))
 	var stderr bytes.Buffer
-	got, _ := agentBuildEnv(filepath.Join(link, "a", "app"), link, "agent-start:planner", &stderr)
+	got, _ := agentBuildEnv(filepath.Join(link, "a", "app"), link, "agent-start:planner", "", &stderr)
 	own := filepath.Join(tmp, agentTempIDOf("agent-start:planner"))
 	want := []string{"TMPDIR=" + own, "GOTMPDIR=" + own, "GOCACHE=" + filepath.Join(cwd, ".build", "go-build"), "CLAUDE_CODE_TMPDIR=" + filepath.Join(cwd, ".build", "tmp"),
 		"GIT_CEILING_DIRECTORIES=" + tmp + string(os.PathListSeparator) + filepath.Join(cwd, ".build", "tmp")}
@@ -211,7 +211,7 @@ func TestAgentBuildEnvPutsTempUnderTheWorkspaceRootAndTheRestInCwd(t *testing.T)
 func TestAgentBuildEnvInTheWorkspaceRootNamesOneCeiling(t *testing.T) {
 	root, _, tmp, _ := agentTempFixture(t)
 	var stderr bytes.Buffer
-	got, _ := agentBuildEnv(root, root, "agent-start:planner", &stderr)
+	got, _ := agentBuildEnv(root, root, "agent-start:planner", "", &stderr)
 	if want := wantAgentBuildEnv(root, root, "agent-start:planner"); !reflect.DeepEqual(got, want) || got[len(got)-1] != "GIT_CEILING_DIRECTORIES="+tmp || stderr.Len() != 0 {
 		t.Fatalf("env %q, stderr %q; want %q", got, stderr.String(), want)
 	}
@@ -222,7 +222,7 @@ func TestAgentTempDirIsNamedFromTheStartKeyAndRandomWithoutOne(t *testing.T) {
 	env := func(key string) []string {
 		t.Helper()
 		var stderr bytes.Buffer
-		got, _ := agentBuildEnv(cwd, root, key, &stderr)
+		got, _ := agentBuildEnv(cwd, root, key, "", &stderr)
 		if stderr.Len() != 0 || len(got) != 5 {
 			t.Fatalf("key %q: env %q, stderr %q", key, got, stderr.String())
 		}
@@ -315,7 +315,7 @@ func TestAgentBuildEnvSetsEachPartOnlyWhereGitIgnoresTheBuildDir(t *testing.T) {
 			paneHerdr(t)
 			root, cwd := tc.arrange(t)
 			var stderr bytes.Buffer
-			got, bind := agentBuildEnv(cwd, root, key, &stderr)
+			got, bind := agentBuildEnv(cwd, root, key, "", &stderr)
 			bind("term-1")
 			wantRoot, wantCwd, skipped := "", "", []string{}
 			if tc.wantRoot {
@@ -361,10 +361,10 @@ func TestAgentBuildEnvSetsEachPartOnlyWhereGitIgnoresTheBuildDir(t *testing.T) {
 func TestAgentBuildEnvRemovesTheTempDirOfADoneAgent(t *testing.T) {
 	root, cwd, tmp, herdr := agentTempFixture(t)
 	herdr.panes(t, "w1:p1=term-1", "w1:p2=term-2")
-	leaveAgentTemp(t, tmp, "0000aaaa", agentTempMarkerJSON("term-gone", testHerdrSocket))
-	leaveAgentTemp(t, tmp, "0000bbbb", agentTempMarkerJSON("term-2", testHerdrSocket))
+	leaveAgentTemp(t, tmp, "0000aaaa", agentTempMarkerJSON("term-gone", testHerdrSocket, ""))
+	leaveAgentTemp(t, tmp, "0000bbbb", agentTempMarkerJSON("term-2", testHerdrSocket, ""))
 	var stderr bytes.Buffer
-	if _, _ = agentBuildEnv(cwd, root, "agent-start:planner", &stderr); stderr.Len() != 0 {
+	if _, _ = agentBuildEnv(cwd, root, "agent-start:planner", "", &stderr); stderr.Len() != 0 {
 		t.Fatalf("stderr %q", stderr.String())
 	}
 	if exists(filepath.Join(tmp, "0000aaaa")) || exists(filepath.Join(tmp, "0000aaaa.json")) {
@@ -384,12 +384,12 @@ func TestAgentBuildEnvKeepsATempDirItCannotTellIsDone(t *testing.T) {
 		arrange func(t *testing.T, herdr fakePaneHerdr)
 		warns   string
 	}{
-		"Herdr does not answer":   {agentTempMarkerJSON("term-gone", testHerdrSocket), func(t *testing.T, herdr fakePaneHerdr) { herdr.offline(t) }, "Herdr"},
-		"another Herdr socket":    {agentTempMarkerJSON("term-gone", "/herdr/other.sock"), nil, ""},
+		"Herdr does not answer":   {agentTempMarkerJSON("term-gone", testHerdrSocket, ""), func(t *testing.T, herdr fakePaneHerdr) { herdr.offline(t) }, "Herdr"},
+		"another Herdr socket":    {agentTempMarkerJSON("term-gone", "/herdr/other.sock", ""), nil, ""},
 		"unreadable marker":       {"{", nil, "0000aaaa.json"},
-		"marker without terminal": {agentTempMarkerJSON("", testHerdrSocket), nil, "0000aaaa.json"},
+		"marker without terminal": {agentTempMarkerJSON("", testHerdrSocket, ""), nil, "0000aaaa.json"},
 		"dir without marker":      {"", nil, ""},
-		"outside Herdr": {agentTempMarkerJSON("term-gone", testHerdrSocket), func(t *testing.T, _ fakePaneHerdr) {
+		"outside Herdr": {agentTempMarkerJSON("term-gone", testHerdrSocket, ""), func(t *testing.T, _ fakePaneHerdr) {
 			t.Setenv("HERDR_SOCKET_PATH", "")
 		}, ""},
 	} {
@@ -400,7 +400,7 @@ func TestAgentBuildEnvKeepsATempDirItCannotTellIsDone(t *testing.T) {
 				tc.arrange(t, herdr)
 			}
 			var stderr bytes.Buffer
-			got, _ := agentBuildEnv(cwd, root, "agent-start:planner", &stderr)
+			got, _ := agentBuildEnv(cwd, root, "agent-start:planner", "", &stderr)
 			// A failed cleanup never changes the start.
 			if want := wantAgentBuildEnv(root, cwd, "agent-start:planner"); !reflect.DeepEqual(got, want) {
 				t.Fatalf("env %q; want %q", got, want)
@@ -425,12 +425,12 @@ func TestAgentBuildEnvIgnoresFilesThatAreNoMarkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"other.json", "..json", "0000AAAA.json"} {
-		if err := os.WriteFile(filepath.Join(tmp, name), []byte(agentTempMarkerJSON("term-gone", testHerdrSocket)), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(tmp, name), []byte(agentTempMarkerJSON("term-gone", testHerdrSocket, "")), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var stderr bytes.Buffer
-	if _, _ = agentBuildEnv(cwd, root, "agent-start:planner", &stderr); stderr.Len() != 0 {
+	if _, _ = agentBuildEnv(cwd, root, "agent-start:planner", "", &stderr); stderr.Len() != 0 {
 		t.Fatalf("stderr %q", stderr.String())
 	}
 	for _, name := range []string{"other", "other.json", "..json", "0000AAAA.json"} {
@@ -446,9 +446,9 @@ func TestAgentBuildEnvBindsTheTempDirToTheTerminal(t *testing.T) {
 	id := agentTempIDOf("agent-start:planner")
 	// The marker of an earlier start with the same key is not this start's:
 	// the dir is kept and stays unknown until the terminal is bound.
-	leaveAgentTemp(t, tmp, id, agentTempMarkerJSON("term-1", testHerdrSocket))
+	leaveAgentTemp(t, tmp, id, agentTempMarkerJSON("term-1", testHerdrSocket, ""))
 	var stderr bytes.Buffer
-	_, bind := agentBuildEnv(cwd, root, "agent-start:planner", &stderr)
+	_, bind := agentBuildEnv(cwd, root, "agent-start:planner", "planner", &stderr)
 	if !exists(filepath.Join(tmp, id, "left")) || exists(filepath.Join(tmp, id+".json")) {
 		t.Fatal("want the dir kept and the old marker removed")
 	}
@@ -462,7 +462,7 @@ func TestAgentBuildEnvBindsTheTempDirToTheTerminal(t *testing.T) {
 	if err == nil {
 		err = json.Unmarshal(raw, &marker)
 	}
-	if want := map[string]string{"terminal": "term-9", "herdr_socket": testHerdrSocket}; err != nil || !reflect.DeepEqual(marker, want) || stderr.Len() != 0 {
+	if want := map[string]string{"terminal": "term-9", "herdr_socket": testHerdrSocket, "agent": "planner"}; err != nil || !reflect.DeepEqual(marker, want) || stderr.Len() != 0 {
 		t.Fatalf("marker %s %v, stderr %q; want %v", raw, err, stderr.String(), want)
 	}
 	entries, err := os.ReadDir(tmp)
@@ -471,7 +471,7 @@ func TestAgentBuildEnvBindsTheTempDirToTheTerminal(t *testing.T) {
 	}
 
 	t.Setenv("HERDR_SOCKET_PATH", "")
-	_, bind = agentBuildEnv(cwd, root, "outside", &stderr)
+	_, bind = agentBuildEnv(cwd, root, "outside", "", &stderr)
 	bind("term-9")
 	if exists(filepath.Join(tmp, agentTempIDOf("outside")+".json")) || stderr.Len() != 0 {
 		t.Fatalf("a marker was written outside Herdr; stderr %q", stderr.String())
@@ -483,11 +483,11 @@ func TestAgentBuildEnvHereTakesOverTheMarkersOfItsTerminal(t *testing.T) {
 	herdr.panes(t, "w1:p1=term-1", "w1:p2=term-2")
 	t.Setenv("HERDR_PANE_ID", "w1:p1")
 	id := agentTempIDOf("agent-start:planner")
-	leaveAgentTemp(t, tmp, id, agentTempMarkerJSON("term-1", testHerdrSocket))
-	leaveAgentTemp(t, tmp, "0000aaaa", agentTempMarkerJSON("term-1", testHerdrSocket))
-	leaveAgentTemp(t, tmp, "0000bbbb", agentTempMarkerJSON("term-2", testHerdrSocket))
+	leaveAgentTemp(t, tmp, id, agentTempMarkerJSON("term-1", testHerdrSocket, ""))
+	leaveAgentTemp(t, tmp, "0000aaaa", agentTempMarkerJSON("term-1", testHerdrSocket, ""))
+	leaveAgentTemp(t, tmp, "0000bbbb", agentTempMarkerJSON("term-2", testHerdrSocket, ""))
 	var stderr bytes.Buffer
-	got := agentBuildEnvHere(cwd, root, "agent-start:planner", &stderr)
+	got := agentBuildEnvHere(cwd, root, "agent-start:planner", "planner", &stderr)
 	if want := wantAgentBuildEnv(root, cwd, "agent-start:planner"); !reflect.DeepEqual(got, want) || stderr.Len() != 0 {
 		t.Fatalf("env %q, stderr %q; want %q", got, stderr.String(), want)
 	}
@@ -498,13 +498,13 @@ func TestAgentBuildEnvHereTakesOverTheMarkersOfItsTerminal(t *testing.T) {
 	if !exists(filepath.Join(tmp, "0000bbbb", "left")) || !exists(filepath.Join(tmp, "0000bbbb.json")) {
 		t.Fatal("the dir of another terminal was removed")
 	}
-	if raw, err := os.ReadFile(filepath.Join(tmp, id+".json")); err != nil || string(raw) != agentTempMarkerJSON("term-1", testHerdrSocket) {
+	if raw, err := os.ReadFile(filepath.Join(tmp, id+".json")); err != nil || string(raw) != agentTempMarkerJSON("term-1", testHerdrSocket, "planner") {
 		t.Fatalf("own marker %s %v", raw, err)
 	}
 
 	// A pane Herdr does not list gives no marker.
 	t.Setenv("HERDR_PANE_ID", "w1:p7")
-	agentBuildEnvHere(cwd, root, "agent-start:other", &stderr)
+	agentBuildEnvHere(cwd, root, "agent-start:other", "", &stderr)
 	if exists(filepath.Join(tmp, agentTempIDOf("agent-start:other")+".json")) || !exists(filepath.Join(tmp, id+".json")) || stderr.Len() != 0 {
 		t.Fatalf("markers after a start in an unlisted pane; stderr %q", stderr.String())
 	}
@@ -516,7 +516,7 @@ func TestAgentBuildEnvHereTakesOverTheMarkersOfItsTerminal(t *testing.T) {
 func TestAgentBuildEnvCleansUpAndCreatesUnderOneLock(t *testing.T) {
 	root, cwd, tmp, herdr := agentTempFixture(t)
 	id := agentTempIDOf("agent-start:planner")
-	leaveAgentTemp(t, tmp, id, agentTempMarkerJSON("term-gone", testHerdrSocket))
+	leaveAgentTemp(t, tmp, id, agentTempMarkerJSON("term-gone", testHerdrSocket, ""))
 	hold := filepath.Join(herdr.dir, "hold")
 	if err := os.WriteFile(hold, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -524,7 +524,7 @@ func TestAgentBuildEnvCleansUpAndCreatesUnderOneLock(t *testing.T) {
 	done := make(chan string)
 	go func() {
 		var stderr bytes.Buffer
-		agentBuildEnv(cwd, root, "agent-start:planner", &stderr)
+		agentBuildEnv(cwd, root, "agent-start:planner", "", &stderr)
 		done <- stderr.String()
 	}()
 	deadline := time.Now().Add(30 * time.Second)
@@ -552,7 +552,7 @@ func TestAgentBuildEnvCleansUpAndCreatesUnderOneLock(t *testing.T) {
 	}
 	// A cleanup that runs before the terminal is bound keeps the dir.
 	var stderr bytes.Buffer
-	agentBuildEnv(cwd, root, "agent-start:other", &stderr)
+	agentBuildEnv(cwd, root, "agent-start:other", "", &stderr)
 	if !exists(filepath.Join(tmp, id)) || stderr.Len() != 0 {
 		t.Fatalf("the dir of a start in progress was removed; stderr %q", stderr.String())
 	}

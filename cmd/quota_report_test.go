@@ -309,7 +309,7 @@ func TestQuotaReportExhaustedMatchesGuardThreshold(t *testing.T) {
 					t.Fatal(err)
 				}
 				doc := reportJSON(t, &agentFakes{}, "--provider", "claude", "--model", "claude-fable-5-2", "--remaining", fmt.Sprint(remaining), "--resets-at", "2026-12-07T14:02:00Z")
-				g := quota.CheckStart(quota.Assess(nil, storedReports(t, reportNow), nil, nil, policy, reportNow), quota.SourceClaude, "claude-fable-5-2")
+				g := quota.CheckStart(quota.Assess(nil, storedReports(t, reportNow), nil, nil, policy, reportNow), quota.SourceClaude, "claude-fable-5-2", false)
 				if doc.Exhausted != (remaining <= threshold) || doc.Exhausted != (g.Code == quota.CodeModelExhausted) {
 					t.Fatalf("remaining %g: response exhausted=%v, guard=%+v", remaining, doc.Exhausted, g)
 				}

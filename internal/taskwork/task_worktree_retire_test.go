@@ -116,3 +116,18 @@ func TestRetireTaskWorktreeFinishesAfterManualWorktreeRemoval(t *testing.T) {
 		t.Fatalf("recovery %+v %v", applied, err)
 	}
 }
+
+// The registered path is gone after `git worktree move`, but the branch is
+// still checked out at the new path: retire must not delete it there.
+func TestRetireTaskWorktreeRefusesBranchCheckedOutAtAMovedWorktree(t *testing.T) {
+	t.Parallel()
+	x := newTaskRetireFixture(t)
+	x.integrate(t)
+	moved := filepath.Join(filepath.Dir(x.worktree), "moved")
+	runLocalGit(t, x.epic, "worktree", "move", x.worktree, moved)
+	_, err := RetireTaskWorktree(x.f.dependencies, TaskWorktreeRetireInput{TaskID: "retire-task", Apply: true})
+	requireWorkClass(t, err, workspace.ErrorWorkIdentityConflict)
+	if _, err = os.Stat(moved); err != nil || !x.branchExists(t) || x.state(t) != WorkItemReady {
+		t.Fatal("refused retirement changed something")
+	}
+}

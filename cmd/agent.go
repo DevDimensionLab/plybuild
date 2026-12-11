@@ -11,6 +11,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/quotahistory"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/sirupsen/logrus"
@@ -211,7 +212,7 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 			return nil
 		},
 	}
-	command.AddCommand(newAgentAssignmentCommand(agentlaunch.Start, readers.now), newAgentChooseCommand(readers, workspace.SystemDependencies()), newAgentPolicyCommand())
+	command.AddCommand(newAgentAssignmentCommand(agentlaunch.Start, readers.now, func(executable string) agentHerdr { return agentwork.HerdrRuntime{Executable: executable} }), newAgentChooseCommand(readers, workspace.SystemDependencies()), newAgentPolicyCommand())
 	registerDependencies := systemAgentRegisterDependencies()
 	registerDependencies.quota = &readers
 	command.AddCommand(newAgentRegisterCommands(registerDependencies)...)

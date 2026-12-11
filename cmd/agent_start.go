@@ -17,7 +17,9 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
@@ -175,14 +177,27 @@ func (p agentStartPlan) prompt() string {
 	return prompt
 }
 
-// launchMetadataEnv supplies hello and returns the same quota override for the tab receipt.
-func (p agentStartPlan) launchMetadataEnv(env []string) ([]string, *json.RawMessage) {
-	if p.Choice.Model != "" {
-		env = append(env, agentModelEnv+"="+p.Choice.Model)
+// plyAgentEnv is what ply agent hello reads from an agent Ply started: its
+// name and that Ply started it when name is given, then the model and effort
+// that are given.
+func plyAgentEnv(name, model, effort string) []string {
+	var env []string
+	if name != "" {
+		env = append(env, "PLY_ACTOR="+name, "PLY_AGENT_STARTED_BY="+agentregister.StartedByPly)
 	}
-	if p.Choice.Effort != "" {
-		env = append(env, agentEffortEnv+"="+p.Choice.Effort)
+	if model != "" {
+		env = append(env, agentModelEnv+"="+model)
 	}
+	if effort != "" {
+		env = append(env, agentEffortEnv+"="+effort)
+	}
+	return env
+}
+
+// launchMetadataEnv supplies hello, with the agent's identity when name is
+// given, and returns the same quota override for the tab receipt.
+func (p agentStartPlan) launchMetadataEnv(env []string, name string) ([]string, *json.RawMessage) {
+	env = append(env, plyAgentEnv(name, p.Choice.Model, p.Choice.Effort)...)
 	if p.QuotaOverride == nil {
 		return env, nil
 	}
@@ -210,7 +225,7 @@ func chooseDefinedAgent(a workspacedef.Agent, assessment quota.Assessment, polic
 				break
 			}
 		}
-	} else if best, clause, ok := quota.ChooseModel(assessment, source, a.Work); ok {
+	} else if best, clause, ok := quota.ChooseModel(assessment, source, a.Work, a.Role == taskactor.RoleReviewer); ok {
 		// Keep the provider pinned; rank its eligible models as choose does.
 		model = best
 		if clause != "" {
@@ -243,11 +258,7 @@ func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, here
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
-	shown := make([]agentregister.LiveAgent, len(agents))
-	for i, a := range agents {
-		shown[i] = agentregister.LiveAgent{Provider: a.Provider, Session: a.Session, Pane: a.Pane}
-	}
-	bound := agentregister.Bind(records, shown)
+	bound := bindLiveAgents(records, agents)
 	for i, live := range agents {
 		if herePane != "" && live.Pane == herePane {
 			continue
@@ -267,10 +278,8 @@ func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, here
 				liveTab = fmt.Sprintf("%s %q", tab.ID, tab.Label)
 			}
 		}
-		for _, r := range records {
-			if r.Name == p.Name && slices.Contains(bound[r.Actor].Indexes, i) {
-				return false, agentRunningError(p.Name, live.Pane)
-			}
+		if nameBoundTo(records, bound, p.Name, i) {
+			return false, agentRunningError(p.Name, live.Pane)
 		}
 		// Herdr reports the directory of the pane's last shell cd, not the
 		// agent's working directory, so this is no evidence of a running agent.
@@ -294,6 +303,49 @@ func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, here
 	return earlierStartUnknown, nil
 }
 
+// bindLiveAgents binds the register posts to the agents Herdr shows.
+func bindLiveAgents(records []agentregister.Record, agents []agentwork.Observation) map[string]agentregister.Binding {
+	shown := make([]agentregister.LiveAgent, len(agents))
+	for i, a := range agents {
+		shown[i] = agentregister.LiveAgent{Provider: a.Provider, Session: a.Session, Pane: a.Pane}
+	}
+	return agentregister.Bind(records, shown)
+}
+
+// nameBoundTo reports whether a post named name is bound to the live agent i.
+func nameBoundTo(records []agentregister.Record, bound map[string]agentregister.Binding, name string, i int) bool {
+	for _, r := range records {
+		if r.Name == name && slices.Contains(bound[r.Actor].Indexes, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// namedLivePane returns the pane of a live agent registered as name, or ""
+// when none is. A gone post binds no agent and an unreadable post is skipped.
+func (d agentRegisterDependencies) namedLivePane(name string) (string, error) {
+	agents, err := d.herdr.List()
+	if err != nil {
+		return "", errors.Join(errAgentHerdrUnavailable, err)
+	}
+	store, err := d.store()
+	if err != nil {
+		return "", err
+	}
+	records, _, err := store.List()
+	if err != nil {
+		return "", err
+	}
+	bound := bindLiveAgents(records, agents)
+	for i, live := range agents {
+		if nameBoundTo(records, bound, name, i) {
+			return live.Pane, nil
+		}
+	}
+	return "", nil
+}
+
 func agentRunningError(name, pane string) error {
 	return fmt.Errorf("agent_running: %s in %s; close that tab before starting another agent", name, pane)
 }
@@ -309,7 +361,7 @@ func readAgentStartReceipt(path string) (agentstart.Receipt, error) {
 func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 	var project, herdrWorkspace, override string
 	var check, printPrompt, here, resume bool
-	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project.", Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed.", Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		fromFolder := len(args) == 0
 		if (check && printPrompt) || (here && (check || printPrompt || resume)) || (printPrompt && resume) {
 			return fmt.Errorf("--check, --print-prompt and --here are mutually exclusive")
@@ -376,7 +428,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			guard := quota.CheckStart(assessment, p.Choice.Provider, p.Choice.Model)
+			guard := quota.CheckStart(assessment, p.Choice.Provider, p.Choice.Model, p.definition.Role == taskactor.RoleReviewer)
 			p.Guard = goalQuotaView(guard)
 			if override != "" {
 				refs := map[string]string{}
@@ -409,7 +461,8 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 					return err
 				}
 			}
-			env, _ := p.launchMetadataEnv(agentBuildEnvHere(p.Cwd, p.root, agentStartKey(p.Name), c.ErrOrStderr()))
+			// agentHereEnv adds the identity.
+			env, _ := p.launchMetadataEnv(agentBuildEnvHere(p.Cwd, p.root, agentStartKey(p.Name), p.Name, c.ErrOrStderr()), "")
 			// The agent replaces this process, so the start is logged first.
 			d.logStart(p, c.ErrOrStderr())
 			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.prompt(), p.Name, env)
@@ -466,7 +519,7 @@ func agentHereArgs(provider, model, effort, prompt string) []string {
 // the inherited one with the caller's session identity and launch metadata
 // removed, and the agent's own identity and supplied environment added.
 func agentHereEnv(inherited []string, name string, set []string) []string {
-	set = append([]string{"PLY_ACTOR=" + name, "PLY_AGENT_STARTED_BY=ply"}, set...)
+	set = append(plyAgentEnv(name, "", ""), set...)
 	replaced := map[string]bool{
 		"CLAUDE_CODE_SESSION_ID": true,
 		"CODEX_THREAD_ID":        true,
@@ -510,15 +563,15 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 	if err != nil {
 		return agentstart.Receipt{}, err
 	}
-	in := agentstart.StartInput{Key: agentStartKey(p.Name), ReceiptPath: p.receipt, Provider: string(p.Choice.Provider), Model: &p.Choice.Model, Effort: &p.Choice.Effort, Cwd: p.Cwd, Workspace: p.Workspace, Label: p.Name, Env: []string{"PLY_ACTOR=" + p.Name, "PLY_AGENT_STARTED_BY=ply"}, Prompt: p.prompt(), Herdr: herdr}
-	in.Env, in.QuotaOverride = p.launchMetadataEnv(in.Env)
+	in := agentstart.StartInput{Key: agentStartKey(p.Name), ReceiptPath: p.receipt, Provider: string(p.Choice.Provider), Model: &p.Choice.Model, Effort: &p.Choice.Effort, Cwd: p.Cwd, Workspace: p.Workspace, Label: p.Name, Prompt: p.prompt(), Herdr: herdr}
+	in.Env, in.QuotaOverride = p.launchMetadataEnv(nil, p.Name)
 	run := d.start
 	if resume {
 		run = d.resume
 	} else if e := os.Remove(p.receipt); e != nil && !errors.Is(e, fs.ErrNotExist) {
 		return agentstart.Receipt{}, e
 	}
-	env, bindTemp := agentBuildEnv(p.Cwd, p.root, in.Key, stderr)
+	env, bindTemp := agentBuildEnv(p.Cwd, p.root, in.Key, p.Name, stderr)
 	in.Env = append(in.Env, env...)
 	receipt, startErr := run(ctx, in)
 	bindTemp(receipt.Terminal)

@@ -423,8 +423,44 @@ func TestGoalQuotaTextKeepsCapacityAndRawWindowsSeparate(t *testing.T) {
 	if !strings.Contains(lines[2], "weekly refill +100%") || !strings.Contains(lines[2], "weekly-refill") {
 		t.Errorf("refill: %s", lines[2])
 	}
-	data, err := json.Marshal(goalQuotaView(quota.CheckStart(a, quota.SourceCodex, "gpt-6-astra")))
+	data, err := json.Marshal(goalQuotaView(quota.CheckStart(a, quota.SourceCodex, "gpt-6-astra", false)))
 	if err != nil || !strings.Contains(string(data), `"capacity_remaining_percent":5`) || !strings.Contains(string(data), `"capacity_resets_at":"2026-11-07T23:00:00Z"`) || !strings.Contains(string(data), `"remaining_percent":10`) {
 		t.Fatalf("window metadata %s %v", data, err)
+	}
+}
+
+func TestGoalStartLetsAReviewerTaskUseASkewedProvider(t *testing.T) {
+	for _, tc := range []struct {
+		role      string
+		codexLeft float64
+		refused   string
+	}{
+		{"reviewer", 9, ""},
+		{"developer", 9, "quota_skewed"},
+		{"reviewer", 1, "quota_floor"},
+	} {
+		t.Run(fmt.Sprintf("%s %.0f", tc.role, tc.codexLeft), func(t *testing.T) {
+			d, _, _, _, _ := goalStartFixture(t)
+			log := fakeHerdrOnPath(t)
+			quotaReportState(t)
+			if err := recordPly(d, "moved", "planner", "", taskjournal.PlyAction{Operation: "goal_register", Refs: map[string]string{"spec_id": "moved-v1", "spec_revision": "1", "role": tc.role}}); err != nil {
+				t.Fatal(err)
+			}
+			preview := previewGoalQuota(t, d, goalQuota(tc.codexLeft, 30))
+			if preview.QuotaGuard.Code != tc.refused || (tc.refused == "" && preview.QuotaGuard.Status != "ok") {
+				t.Fatalf("preview %+v", preview.QuotaGuard)
+			}
+			_, _, err := runGoalStartQuota(t, d, goalQuota(tc.codexLeft, 30), "--apply")
+			if tc.refused == "" {
+				if err != nil {
+					t.Fatalf("reviewer refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), tc.refused+": ") {
+				t.Fatalf("started: %v", err)
+			}
+			noHerdrCall(t, log)
+		})
 	}
 }

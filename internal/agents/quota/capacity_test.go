@@ -72,7 +72,7 @@ func TestCapacityOwnerExampleChoosesCodexAndClaudeReview(t *testing.T) {
 		if err != nil || c.Provider != want {
 			t.Fatalf("%s: %+v %v", work, c, err)
 		}
-		if g := CheckStart(a, c.Provider, c.Model); g.Status != GuardOK {
+		if g := CheckStart(a, c.Provider, c.Model, false); g.Status != GuardOK {
 			t.Fatalf("choice refused %+v", g)
 		}
 	}
@@ -83,16 +83,16 @@ func TestCapacityPreservesActualFloorAndModelExhaustion(t *testing.T) {
 	for _, remaining := range []float64{0, 1, 2, 10} {
 		reports := []Report{{Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: guardNow.Add(day)}}
 		a := Assess(map[Source]Reading{SourceCodex: shared(SourceCodex, window(remaining, day)), SourceClaude: shared(SourceClaude, window(50, day))}, reports, nil, reserves, DefaultPolicy(), guardNow)
-		if g := CheckStart(a, SourceCodex, "gpt-6.2-astra"); (g.Code == CodeFloor) != (remaining <= 1) {
+		if g := CheckStart(a, SourceCodex, "gpt-6.2-astra", false); (g.Code == CodeFloor) != (remaining <= 1) {
 			t.Fatalf("floor %+v", g)
 		}
-		if g := CheckStart(a, SourceClaude, "claude-fable-5-2"); g.Code != CodeModelExhausted {
+		if g := CheckStart(a, SourceClaude, "claude-fable-5-2", false); g.Code != CodeModelExhausted {
 			t.Fatalf("model %+v", g)
 		}
 		if a.Providers[1].CapacityPerDay != 50 || a.Providers[1].RefillPercent != 0 {
 			t.Fatalf("model refill counted %+v", a.Providers[1])
 		}
-		if c, err := Choose(a, LevelExpert, "", ""); err != nil || CheckStart(a, c.Provider, c.Model).Status == GuardRefused {
+		if c, err := Choose(a, LevelExpert, "", ""); err != nil || CheckStart(a, c.Provider, c.Model, false).Status == GuardRefused {
 			t.Fatalf("choice %+v %v", c, err)
 		}
 	}

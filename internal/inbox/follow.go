@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"math"
 	"path/filepath"
-	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 )
@@ -18,7 +17,7 @@ import (
 
 var (
 	followKeys      = []string{"kind", "schema_version", "project_id", "owner", "revision", "conversations"}
-	followEntryKeys = []string{"conversation_id", "label", "labeled_at_utc"}
+	followEntryKeys = []string{"conversation_id"}
 )
 
 func (c *Conversations) followPath() string { return filepath.Join(c.dir(), followName) }
@@ -78,36 +77,39 @@ func (c *Conversations) decodeFollow(contents []byte) (Follow, error) {
 	return follow, nil
 }
 
+// followEntry reads one entry. An entry written before name set also has
+// label and labeled_at_utc, both null or a name and its time; they are read
+// past, so the next write of the list leaves them out.
 func followEntry(object canonicaljson.Object) (FollowEntry, error) {
 	values := map[string]canonicaljson.Value{}
 	for _, member := range object {
 		values[member.Name] = member.Value
 	}
-	if len(values) != len(followEntryKeys) {
-		return FollowEntry{}, errString("entry must have exactly conversation_id, label and labeled_at_utc")
+	_, labeled := values["label"]
+	_, timed := values["labeled_at_utc"]
+	if len(values) != len(followEntryKeys) && (len(values) != len(followEntryKeys)+2 || !labeled || !timed) {
+		return FollowEntry{}, errString("entry must have exactly conversation_id")
 	}
 	f := fields{values: values}
 	var entry FollowEntry
-	if !f.str("conversation_id", &entry.ConversationID) || !f.nullableStr("label", &entry.Label) || !f.nullableStr("labeled_at_utc", &entry.LabeledAtUTC) {
+	if !f.str("conversation_id", &entry.ConversationID) {
 		return FollowEntry{}, errString(f.problem)
 	}
-	switch {
-	case !conversationPattern.MatchString(entry.ConversationID):
+	if !conversationPattern.MatchString(entry.ConversationID) {
 		return FollowEntry{}, errString("invalid conversation_id")
-	case (entry.Label == nil) != (entry.LabeledAtUTC == nil):
-		return FollowEntry{}, errString("label and labeled_at_utc are both set or both null")
-	case entry.Label != nil && (checkLabel(*entry.Label) != nil || !validCanonicalTime(*entry.LabeledAtUTC)):
-		return FollowEntry{}, errString("invalid label")
+	}
+	if labeled {
+		var label, at *string
+		switch {
+		case !f.nullableStr("label", &label) || !f.nullableStr("labeled_at_utc", &at):
+			return FollowEntry{}, errString(f.problem)
+		case (label == nil) != (at == nil):
+			return FollowEntry{}, errString("label and labeled_at_utc are both set or both null")
+		case label != nil && (checkName(*label) != nil || !validCanonicalTime(*at)):
+			return FollowEntry{}, errString("invalid label")
+		}
 	}
 	return entry, nil
-}
-
-// checkLabel accepts one line of 1-64 code points without control characters.
-func checkLabel(label string) error {
-	if label == "" || utf8.RuneCountInString(label) > maxLabelRunes || !oneLine(label) {
-		return invalidArguments("label must be one line of 1-64 code points without control characters")
-	}
-	return nil
 }
 
 // FollowList returns the followed conversations in order.
@@ -138,8 +140,7 @@ func (c *Conversations) FollowRemove(conversation string) (FollowResult, error) 
 	})
 }
 
-// FollowSet replaces the list with conversations in this order; a
-// conversation that stays keeps its label.
+// FollowSet replaces the list with conversations in this order.
 func (c *Conversations) FollowSet(conversations []string) (FollowResult, error) {
 	seen := map[string]bool{}
 	for _, conversation := range conversations {
@@ -162,27 +163,6 @@ func (c *Conversations) FollowSet(conversations []string) (FollowResult, error) 
 			next = append(next, entry)
 		}
 		return next, nil
-	})
-}
-
-// FollowLabel sets the last seen name of a followed conversation.
-func (c *Conversations) FollowLabel(conversation, label string) (FollowResult, error) {
-	if err := checkLabel(label); err != nil {
-		return FollowResult{}, err
-	}
-	return c.changeFollow([]string{conversation}, false, func(entries []FollowEntry) ([]FollowEntry, error) {
-		next := append([]FollowEntry{}, entries...)
-		for i, entry := range next {
-			if entry.ConversationID != conversation {
-				continue
-			}
-			if entry.Label == nil || *entry.Label != label {
-				at := c.nowUTC()
-				next[i].Label, next[i].LabeledAtUTC = &label, &at
-			}
-			return next, nil
-		}
-		return nil, &Error{Class: ClassItemNotFound, Detail: conversation + " is not followed"}
 	})
 }
 
@@ -237,14 +217,8 @@ func sameEntries(a, b []FollowEntry) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	text := func(value *string) string {
-		if value == nil {
-			return "\x00"
-		}
-		return *value
-	}
 	for i := range a {
-		if a[i].ConversationID != b[i].ConversationID || text(a[i].Label) != text(b[i].Label) || text(a[i].LabeledAtUTC) != text(b[i].LabeledAtUTC) {
+		if a[i].ConversationID != b[i].ConversationID {
 			return false
 		}
 	}

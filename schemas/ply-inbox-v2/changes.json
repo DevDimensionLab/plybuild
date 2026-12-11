@@ -4,7 +4,7 @@
   "project_id": "ply",
   "owner": "owner-1",
   "cursor": "",
-  "next_cursor": "eyJsb2dfaWQiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsIm9mZnNldCI6MTE3OSwib3duZXIiOiJvd25lci0xIiwicHJvamVjdF9pZCI6InBseSIsInZlcnNpb24iOjJ9",
+  "next_cursor": "eyJsb2dfaWQiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsIm9mZnNldCI6MTI5NSwib3duZXIiOiJvd25lci0xIiwicHJvamVjdF9pZCI6InBseSIsInZlcnNpb24iOjJ9",
   "more": false,
   "changes": [
     {
@@ -78,32 +78,20 @@
         "project_id": "ply",
         "owner": "owner-1",
         "initialized": true,
-        "revision": 2,
+        "revision": 1,
         "conversations": [
           {
-            "conversation_id": "conv_00000000000000000000000000000001",
-            "label": "plyapp",
-            "labeled_at_utc": "2026-11-11T15:00:00.000000000Z"
+            "conversation_id": "conv_00000000000000000000000000000001"
           }
         ]
       }
     },
     {
-      "type": "follow",
-      "follow": {
-        "kind": "InboxFollowList@2",
-        "schema_version": 2,
-        "project_id": "ply",
-        "owner": "owner-1",
-        "initialized": true,
-        "revision": 2,
-        "conversations": [
-          {
-            "conversation_id": "conv_00000000000000000000000000000001",
-            "label": "plyapp",
-            "labeled_at_utc": "2026-11-11T15:00:00.000000000Z"
-          }
-        ]
+      "type": "name",
+      "name": {
+        "conversation_id": "conv_00000000000000000000000000000001",
+        "name": "plyapp",
+        "named_at_utc": "2026-11-11T15:00:00.000000000Z"
       }
     }
   ],

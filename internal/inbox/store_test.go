@@ -299,7 +299,7 @@ func mustCanonical(t *testing.T, value string) string {
 	return canonical
 }
 
-func writeMark(t *testing.T, root, owner string, i int, contents string) string {
+func writeMark(t testing.TB, root, owner string, i int, contents string) string {
 	t.Helper()
 	path := filepath.Join(root, owner, "read", conversationID(i)+"_"+messageID(i)+".json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

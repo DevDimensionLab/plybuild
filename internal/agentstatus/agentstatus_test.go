@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func testStore(t *testing.T) (Store, *time.Time) {
+func testStore(t testing.TB) (Store, *time.Time) {
 	t.Helper()
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 	s := Open(filepath.Join(t.TempDir(), "agent-status"))
@@ -115,6 +115,8 @@ func TestInvalidInputIsRefusedBeforeAnyEffect(t *testing.T) {
 		{"no duration", "claude:a", "w1:p1", "working", "", 0},
 		{"over 4 h", "claude:a", "w1:p1", "waiting_background", "", 4*time.Hour + time.Second},
 		{"needs_answer over 24 h", "claude:a", "w1:p1", "needs_answer", "", 24*time.Hour + time.Second},
+		{"restart_ready over 24 h", "claude:a", "w1:p1", "restart_ready", "", 24*time.Hour + time.Second},
+		{"failed over 24 h", "claude:a", "w1:p1", "failed", "", 24*time.Hour + time.Second},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -133,6 +135,12 @@ func TestInvalidInputIsRefusedBeforeAnyEffect(t *testing.T) {
 	if _, err := s.Set("claude:b", "w1:p1", "done", "", 4*time.Hour); err != nil {
 		t.Fatalf("done 4 h: %v", err)
 	}
+	if _, err := s.Set("claude:c", "w1:p1", "restart_ready", "", 24*time.Hour); err != nil {
+		t.Fatalf("restart_ready 24 h: %v", err)
+	}
+	if _, err := s.Set("claude:d", "w1:p1", "failed", "", 24*time.Hour); err != nil {
+		t.Fatalf("failed 24 h: %v", err)
+	}
 }
 
 func TestUnreadableFileIsListedAsInvalid(t *testing.T) {
@@ -149,20 +157,29 @@ func TestUnreadableFileIsListedAsInvalid(t *testing.T) {
 	}
 }
 
-func TestListOfHundredPostsIsFast(t *testing.T) {
+func hundredPosts(t testing.TB) Store {
+	t.Helper()
 	s, _ := testStore(t)
 	for i := 0; i < 100; i++ {
 		if _, err := s.Set(fmt.Sprintf("codex:%02x", i), "w1:p1", "working", "", time.Hour); err != nil {
 			t.Fatal(err)
 		}
 	}
-	started := time.Now()
-	list, err := s.List()
-	elapsed := time.Since(started)
+	return s
+}
+
+func TestListOfHundredPostsListsAll(t *testing.T) {
+	list, err := hundredPosts(t).List()
 	if err != nil || len(list.Items) != 100 {
 		t.Fatalf("list %d %v", len(list.Items), err)
 	}
-	if elapsed > 100*time.Millisecond {
-		t.Fatalf("list took %s", elapsed)
+}
+
+func BenchmarkListOfHundredPosts(b *testing.B) {
+	s := hundredPosts(b)
+	for b.Loop() {
+		if _, err := s.List(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

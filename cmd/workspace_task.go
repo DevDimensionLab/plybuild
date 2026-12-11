@@ -17,6 +17,11 @@ type workspaceTaskServices struct {
 	createWorktree func(taskwork.TaskWorktreeCreateInput) (taskwork.TaskWorktreeMutationResult, error)
 	integrate      func(taskwork.TaskIntegrationInput) (taskwork.TaskIntegrationResult, error)
 	retireWorktree func(taskwork.TaskWorktreeRetireInput) (taskwork.TaskWorktreeRetireResult, error)
+	// discardWorktree gets the named actor, or "" when nobody named one.
+	discardWorktree func(taskwork.TaskWorktreeDiscardInput) (taskwork.TaskWorktreeDiscardResult, error)
+	// recordedDiscard is the commit of the latest worktree_discard in the
+	// journal of task, or "" without one; absent in fakes.
+	recordedDiscard func(task string) (string, error)
 	// planLink and record are absent in fakes; then nothing is linked or recorded.
 	planLink func(project workspace.ProjectID, plan, step, title string) (*taskjournal.PlyAction, error)
 	record   func(task, actor, done string, records ...taskjournal.PlyAction) error
@@ -38,6 +43,13 @@ func newWorkspaceTaskCommand(dependencies taskwork.Dependencies) *cobra.Command 
 		return taskwork.CheckTaskIntegration(dependencies, input)
 	}, retireWorktree: func(input taskwork.TaskWorktreeRetireInput) (taskwork.TaskWorktreeRetireResult, error) {
 		return taskwork.RetireTaskWorktree(dependencies, input)
+	}, discardWorktree: func(input taskwork.TaskWorktreeDiscardInput) (taskwork.TaskWorktreeDiscardResult, error) {
+		if input.Actor == "" {
+			input.Actor = taskPlyActor(dependencies, string(input.TaskID), nil)
+		}
+		return taskwork.DiscardTaskWorktree(dependencies, input)
+	}, recordedDiscard: func(task string) (string, error) {
+		return recordedDiscardOID(dependencies, task)
 	}, planLink: func(project workspace.ProjectID, plan, step, title string) (*taskjournal.PlyAction, error) {
 		return taskPlanLink(dependencies, project, plan, step, title)
 	}, record: func(task, actor, done string, records ...taskjournal.PlyAction) error {
@@ -311,7 +323,7 @@ func retireTaskAfterIntegration(cmd *cobra.Command, services workspaceTaskServic
 }
 
 func newWorkspaceTaskWorktreeCommand(services workspaceTaskServices) *cobra.Command {
-	command := &cobra.Command{Use: "worktree", Short: "Manage Task worktrees", Long: "Create and retire the single local worktree binding for a Task.", Example: "  ply workspace task worktree create workspace-work-item-bootstrap --branch ply_workspace_work_item_bootstrap --path /workspace/ply/ply_workspace_work_item_bootstrap --expected-parent-oid 54f3631cbea789f25a4134945c7ca16d343139df"}
+	command := &cobra.Command{Use: "worktree", Short: "Manage Task worktrees", Long: "Create, retire or discard the single local worktree binding for a Task.", Example: "  ply workspace task worktree create workspace-work-item-bootstrap --branch ply_workspace_work_item_bootstrap --path /workspace/ply/ply_workspace_work_item_bootstrap --expected-parent-oid 54f3631cbea789f25a4134945c7ca16d343139df"}
 	var branch, path, expected, actor string
 	create := &cobra.Command{Use: "create <task-id>", Short: "Create and bind a Task worktree", Long: "Persist a Task worktree intent, then add one local branch and worktree from the exact Epic base.", Example: "  ply workspace task worktree create workspace-work-item-bootstrap --branch ply_workspace_work_item_bootstrap --path /workspace/ply/ply_workspace_work_item_bootstrap --expected-parent-oid 54f3631cbea789f25a4134945c7ca16d343139df", Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) != 1 {
@@ -350,7 +362,7 @@ func newWorkspaceTaskWorktreeCommand(services workspaceTaskServices) *cobra.Comm
 	setWorkFlagErrors(create)
 	var apply bool
 	var format string
-	retire := &cobra.Command{Use: "retire <task-id>", Short: "Remove a delivered Task worktree and branch", Long: "Check, or with --apply perform, the cleanup of one delivered Task: remove its clean worktree without force, delete its branch while it still points at the observed commit, and set worktree_state retired. The branch commit must be contained in the Epic ref; uncommitted or untracked files stop the cleanup. Ignored files inside the worktree are removed with it. A rerun finishes what an interrupted run left. Close any agent still working in the worktree first.", Example: "  ply workspace task worktree retire workspace-work-item-bootstrap\n  ply workspace task worktree retire workspace-work-item-bootstrap --apply --format json", Args: func(cmd *cobra.Command, args []string) error {
+	retire := &cobra.Command{Use: "retire <task-id>", Short: "Remove a delivered Task worktree and branch", Long: "Check, or with --apply perform, the cleanup of one delivered Task: remove its clean worktree without force, delete its branch while it still points at the observed commit, and set worktree_state retired. The branch commit must be contained in the Epic ref; an abandoned Task that is not integrated is removed with discard instead. Uncommitted or untracked files, a worktree Git has locked, or a branch checked out anywhere but the Task's registered worktree stop the cleanup before anything changes. Git removes the files inside the worktree with it, ignored ones too; Ply first gives read-only directories in its .build/ the owner's write permission and deletes nothing itself. A rerun finishes what an interrupted run left. Close any agent still working in the worktree first.", Example: "  ply workspace task worktree retire workspace-work-item-bootstrap\n  ply workspace task worktree retire workspace-work-item-bootstrap --apply --format json", Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) != 1 {
 			return workspace.WorkInvalidArguments(fmt.Sprintf("expected exactly one Task ID, got %d arguments", len(args)))
 		}
@@ -376,7 +388,7 @@ func newWorkspaceTaskWorktreeCommand(services workspaceTaskServices) *cobra.Comm
 	retire.Flags().BoolVar(&apply, "apply", false, "remove the worktree and branch (default: check only)")
 	retire.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	setWorkFlagErrors(retire)
-	command.AddCommand(create, retire)
+	command.AddCommand(create, retire, newWorkspaceTaskWorktreeDiscardCommand(services))
 	return command
 }
 

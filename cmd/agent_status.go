@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
+	"github.com/devdimensionlab/plybuild/internal/agenttab"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -18,14 +19,16 @@ const (
 	agentStatusListKind      = "PlyAgentStatusList@1"
 	agentStatusClearKind     = "PlyAgentStatusClear@1"
 	agentStatusSchemaVersion = 1
+	agentStatusRestartReady  = "restart_ready"
 )
 
-func newAgentStatusCommand(d workspace.Dependencies) *cobra.Command {
+func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "agent-status",
 		Short: "Set, clear and list the status agents report about themselves in a Project",
-		Long: "An agent reports what a terminal cannot show: that it works, waits for its own background job, delegate or plan (waiting_background), waits for a human (needs_answer) or is done. Ply stores one post per actor and never contacts Herdr or the agent.\n" +
-			"Every post expires: --for is required, at most 4h, or 24h for needs_answer. list shows expired posts with expired: true; set removes other actors' posts expired for over 24 hours.\n" +
+		Long: "An agent reports what a terminal cannot show: that it works, waits for its own background job, delegate or plan (waiting_background), waits for a human (needs_answer), is done, is ready for a restart (restart_ready, role planner only: set refuses it for an agent registered with another role), or has stopped on an error it cannot resolve itself (failed). Ply stores one post per actor and never contacts the agent.\n" +
+			"Every post expires: --for is required, at most 4h, or 24h for needs_answer, restart_ready and failed. list shows expired posts with expired: true; set removes other actors' posts expired for over 24 hours.\n" +
+			"set and clear put a status prefix, an emoji and a space, in front of the label of the agent's Herdr tab and keep the rest of the label, when the agent is registered with ply agent hello from a directory in this workspace. When Herdr no longer shows the agent in the pane it registered from, a known prefix is removed from that pane's tab. The prefix by " + agenttab.Legend() + ". Other states, a tab with more than one registered agent and an agent without a register post get no prefix. ply agent list corrects a prefix that no longer matches, such as one of an expired post, and gives the label without prefix as tab_name. The answer carries tab (tab_id, label, renamed, error); a Herdr error never stops the command.\n" +
 			"Posts are files in <project wrapper>/data/agent-status/.\n" +
 			"Without --project the single Project whose wrapper contains the current directory is used.",
 		Example: "  ply agent-status set --project ply --actor claude:<session-id> --pane w7:pT --state waiting_background --ref PLAN-40 --for 30m\n" +
@@ -72,7 +75,7 @@ func newAgentStatusCommand(d workspace.Dependencies) *cobra.Command {
 	var resolved workspace.ProjectRecord
 	open := func() (agentstatus.Store, error) {
 		var err error
-		if resolved, err = resolveAgentStatusProject(d, project); err != nil {
+		if resolved, err = resolveAgentStatusProject(d.workspace, project); err != nil {
 			return agentstatus.Store{}, err
 		}
 		directory, err := resolved.Data().AgentStatus()
@@ -93,6 +96,9 @@ func newAgentStatusCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return agentStatusInvalidArguments("--for must be a duration such as 30m or 2h")
 			}
+			if err := d.checkPlannerState(actor, state); err != nil {
+				return err
+			}
 			s, err := open()
 			if err != nil {
 				return err
@@ -101,15 +107,20 @@ func newAgentStatusCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			tab := d.syncAgentTab(actor, nil)
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Kind          string              `json:"kind"`
 					SchemaVersion int                 `json:"schema_version"`
 					Project       workspace.ProjectID `json:"project"`
 					Item          agentstatus.Item    `json:"item"`
-				}{agentStatusReadbackKind, agentStatusSchemaVersion, resolved.ID, item})
+					Tab           *agentTab           `json:"tab,omitempty"`
+				}{agentStatusReadbackKind, agentStatusSchemaVersion, resolved.ID, item, tab})
 			}
-			_, err = io.WriteString(cmd.OutOrStdout(), agentStatusLine(item))
+			var out strings.Builder
+			out.WriteString(agentStatusLine(item))
+			writeAgentTabFailure(&out, tab)
+			_, err = io.WriteString(cmd.OutOrStdout(), out.String())
 			return err
 		},
 	})
@@ -117,7 +128,7 @@ func newAgentStatusCommand(d workspace.Dependencies) *cobra.Command {
 	setCommand.Flags().StringVar(&pane, "pane", "", "your Herdr pane, such as w7:pT (required)")
 	setCommand.Flags().StringVar(&state, "state", "", "one of "+strings.Join(agentstatus.States, ", ")+" (required)")
 	setCommand.Flags().StringVar(&ref, "ref", "", "optional ID of what you wait for or work on")
-	setCommand.Flags().StringVar(&duration, "for", "", "how long the post holds, at most 4h or 24h for needs_answer (required)")
+	setCommand.Flags().StringVar(&duration, "for", "", "how long the post holds, at most 4h or 24h for needs_answer, restart_ready and failed (required)")
 
 	clearCommand := addFlags(&cobra.Command{
 		Use:   "clear --actor <provider:id>",
@@ -133,6 +144,7 @@ func newAgentStatusCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			tab := d.syncAgentTab(actor, nil)
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Kind          string              `json:"kind"`
@@ -140,9 +152,13 @@ func newAgentStatusCommand(d workspace.Dependencies) *cobra.Command {
 					Project       workspace.ProjectID `json:"project"`
 					Actor         string              `json:"actor"`
 					Removed       bool                `json:"removed"`
-				}{agentStatusClearKind, agentStatusSchemaVersion, resolved.ID, actor, removed})
+					Tab           *agentTab           `json:"tab,omitempty"`
+				}{agentStatusClearKind, agentStatusSchemaVersion, resolved.ID, actor, removed, tab})
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s removed: %t\n", actor, removed)
+			var out strings.Builder
+			fmt.Fprintf(&out, "%s removed: %t\n", actor, removed)
+			writeAgentTabFailure(&out, tab)
+			_, err = io.WriteString(cmd.OutOrStdout(), out.String())
 			return err
 		},
 	})
@@ -207,10 +223,33 @@ func resolveAgentStatusProject(d workspace.Dependencies, value string) (workspac
 	return project, err
 }
 
+// checkPlannerState refuses restart_ready for an actor registered with
+// another role than planner. An actor without a register post is not refused,
+// since its role is unknown.
+func (d agentRegisterDependencies) checkPlannerState(actor, state string) error {
+	if state != agentStatusRestartReady {
+		return nil
+	}
+	store, err := d.store()
+	if err != nil {
+		return nil
+	}
+	records, _, err := store.List()
+	if err != nil {
+		return nil
+	}
+	for _, r := range records {
+		if r.Actor == actor && r.Role != agenttab.RolePlanner {
+			return agentStatusInvalidArguments("restart_ready is only for role planner; this agent is registered as " + r.Role)
+		}
+	}
+	return nil
+}
+
 func agentStatusInvalidArguments(detail string) error {
 	return &agentstatus.Error{Class: agentstatus.ClassInvalidArguments, Detail: detail}
 }
 
 func init() {
-	RootCmd.AddCommand(newAgentStatusCommand(workspace.SystemDependencies()))
+	RootCmd.AddCommand(newAgentStatusCommand(systemAgentRegisterDependencies()))
 }

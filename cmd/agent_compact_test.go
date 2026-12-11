@@ -48,7 +48,9 @@ func (f *fakeCompactHerdr) PaneText(_ string, _ int, ansi bool) (string, error) 
 	}
 	return f.after, nil
 }
-func (f *fakeCompactHerdr) Tabs() ([]agentwork.Tab, error) { return nil, nil }
+func (f *fakeCompactHerdr) Tabs() ([]agentwork.Tab, error)   { return nil, nil }
+func (f *fakeCompactHerdr) RenameTab(string, string) error   { return nil }
+func (f *fakeCompactHerdr) Panes() ([]agentwork.Pane, error) { return nil, nil }
 func (f *fakeCompactHerdr) Prompt(_ agentwork.Identity, message string) error {
 	f.sent = append(f.sent, message)
 	return nil

@@ -218,6 +218,21 @@ Apply permits one local `ff-only` move
 of the exact registered parent, including an explicitly selected `main` or `master`.
 It does not fetch, push or clean worktrees.
 
+`ply workspace task worktree retire TASK --apply` removes a delivered Task's clean
+worktree and its branch once the Epic contains the branch commit. An abandoned Task
+that is not integrated is removed with `ply workspace task worktree discard TASK
+--expected-oid HEAD --apply`: under one hold of the Project's work lock Ply archives
+the Task, records `worktree_discard` with the commit in the Task journal, removes the
+clean worktree and deletes the branch while it points at `HEAD`. Commits only on the
+branch are lost and Ply keeps no backup ref; the result and the journal name the
+commit. Both commands only check without `--apply`, refuse uncommitted or untracked
+files and a worktree Git has locked, and leave `ply workspace epic retire` free to
+remove the Epic afterwards. Git removes the files of the worktree; Ply only gives
+read-only directories in its `.build/`, such as those Go leaves in a module cache,
+the owner's write permission first. `ply workspace task clean-build TASK` empties
+`.build/` in the Task's worktree, those directories included, through the opened
+directory and never follows symbolic links.
+
 A newly created Epic may have only its creation reflog entry before integration.
 A confirmed effect still requires the real result and preceding parent entries,
 with the exact integration attempt marker in the reflog.
@@ -920,7 +935,15 @@ optional, go to the agent CLI as with `goal-start` (Claude `--model`/`--effort`,
 ply agent assignment ASSIGNMENT-7 --project ply --herdr-workspace <id> --cwd <repo> --provider codex --model gpt-6.2-sol --effort medium
 ```
 
-It prints JSON with `state`, the observed `agent` and `effect_unknown`. `agent_observed`
+The agent gets a name in the agent register: `--label` in lower case, by default the
+Assignment ID in lower case (`assignment-7`). The prompt passes it as `--name`, and the
+agent gets `PLY_ACTOR=<name>`, `PLY_AGENT_STARTED_BY=ply` and, when given,
+`PLY_AGENT_MODEL` and `PLY_AGENT_EFFORT`, so `ply agent hello` registers it under that
+name. A label that gives no valid agent name (`Review A`) is refused before the start,
+and so is a name a live agent is registered with; choose another `--label` or close
+that tab. A gone post does not hold its name.
+
+It prints JSON with `state`, the observed `agent`, `name` and `effect_unknown`. `agent_observed`
 means only that Herdr saw that agent start; the skill's take and done are read with
 `ply assignment show`. Never rerun an uncertain launch without inspecting its pane.
 
@@ -1079,14 +1102,22 @@ ply quota report --provider claude --model claude-fable-5-2 --clear
   shared window (`quota_skewed`). The rate is percent left per day until the
   reset, for the provider's lowest shared window. A provider that cannot be
   read is unknown and is not compared. `--quota-override "<reason>"` starts
-  anyway and records the reason in the Task journal. See
-  `ply workflow goal-start --help`.
+  anyway and records the reason in the Task journal. A review start is not
+  refused for `quota_skewed`: a Task registered with `--role reviewer`, and in
+  `ply agent start` an agent whose definition has role `reviewer` and names its
+  provider. `ply agent list --advice` gives such a reviewer no
+  `provider_not_advised` for skew. The floor and a model reported used up still
+  refuse and advise against a reviewer. See `ply workflow goal-start --help`.
 - `ply agent choose --level light|standard|expert --reason "<one line>"` lets
   the agent judge the task while Ply gives the numbers: Ply chooses the provider
   from quota and the model and effort from the policy's list for that provider
   and level. `--reason` is required. `--author-provider` and `--author-model`
   together make it a review by another provider, else another model of the
-  author's provider, else the same at each higher level; `reason` says which. The JSON (`PlyAgentChoice@2`) has `level`. The default
+  author's provider, else the same at each higher level; `reason` says which.
+  A `quota_skewed` provider is not chosen without an author, but can review
+  another provider's work until it is at `min_remaining_percent`; `reason` then
+  says `quota_skewed for development, allowed for review`. A model reported
+  used up is never chosen. The JSON (`PlyAgentChoice@2`) has `level`. The default
   policy (`PlyAgentPolicy@2`, `ply agent policy show`) is an untried estimate
   to be corrected from the log:
 
@@ -1115,6 +1146,22 @@ ply quota report --provider claude --model claude-fable-5-2 --clear
   warning and stops nothing. `ply agent choose log [--name <name>] [--project
   <project>] --format json` (`PlyAgentChoiceLog@1`) lists it as `ply agent
   compact log` lists compactions, and `ply data usage` counts it.
+- A new entry has an `id`; entries logged before ids have none and get no
+  outcome. `ply agent choose` gives its entry's id as `choice_id`. Pass it as
+  `--choice <id>` to `ply workflow goal-start --apply` or `ply agent
+  assignment` and the start entry gets `choice`; an id the log does not hold
+  as a choice gives a warning and stops nothing, and the start's answer is unchanged.
+  When the work is done, `ply agent choose outcome <id> [--level-fit
+  low|ok|high] [--model-fit low|ok|high] --reason "<one line>" [--evidence
+  <ref>] [--project <project>]` logs how the choice or start turned out as an
+  `outcome` entry (`ref`, `by`, `level_fit`, `model_fit`, `reason`,
+  `evidence`); at least one fit is required, and an unknown id or a log that
+  cannot be written is an error. Every outcome stays; the latest holds.
+  `choose log` shows it as `outcome` on the entry, also with `--name`, and a
+  start without a level shows the level of its choice. `--summary` adds
+  `summary` with `levels` and `models`: the latest outcomes' `level_fit` per
+  level and `model_fit` per model as `low`, `ok` and `high`, `unknown` where
+  the entry has no level or model.
 - `ply agent choose`, and `ply agent start` for a pinned provider without a
   model, rank models by capacity. A model's capacity is the lower of its
   provider's capacity and its report's remaining percent per day until
@@ -1155,11 +1202,13 @@ ply agent forget --actor claude:<session-id>
   workspace `--project` and `--repo` must be registered there; outside one any
   valid ID is accepted. The answer is the post, `observed` and `deviations`,
   without the status post.
-- The Herdr tab label is display only and never identifies an agent: `hello`
-  leaves it as it is, and `observed.tab_label` shows it.
+- The Herdr tab label is display only and never identifies an agent. Ply puts
+  a status prefix in front of it (see [Status prefix in the Herdr tab](#status-prefix-in-the-herdr-tab))
+  and keeps the rest; `observed.tab_label` shows the label and
+  `observed.tab_name` the label without the prefix.
 - A post has no expiry and Ply never removes one; `forget` does.
 - `list` gives each agent its post, `observed` (`pane`, `tab_id`, `tab_label`,
-  `foreground_cwd`, `state`, `context_used_percent`; left out when unknown, and
+  `tab_name`, `foreground_cwd`, `state`, `context_used_percent`; left out when unknown, and
   `error` when a Herdr read failed), `status` (its status post, or `null`) and `deviations`. An
   unknown state is not a deviation, and readers must accept deviations they do
   not know:
@@ -1189,13 +1238,53 @@ ply agent forget --actor claude:<session-id>
   is unavailable alone, and the rest is listed.
 - Files that cannot be read are listed under `invalid`, as `register/<file>`
   or `agent-status/<project>/<file>`.
-- `ply agent` without a subcommand is still the quota view, and
-  `ply agent-status` is unchanged.
+- `ply agent` without a subcommand is still the quota view.
 - `context_used_percent` is read from the pane's status line each time `list`
   runs and is never stored: Claude's `ctx <n>%` and 100 less Codex'
   `Context <n>% left`. `ctx –`, a missing status line and a pane that cannot
   be read within half a second are unknown; panes are read in parallel, so a
   pane that hangs does not hold up the list. The text line has it after the pane, as `<n>%` or `-`.
+
+### Status prefix in the Herdr tab
+
+Ply puts an emoji and one space in front of the label of an agent's Herdr tab,
+by the agent's `role` and the state of its own `ply agent-status` post, with
+`herdr tab rename`. `ply agent-status --help` lists the table; it lives only in
+`internal/agenttab`. A reader that needs the name uses `observed.tab_name` of
+`ply agent list`, never its own copy of the emojis. A planner and an agent of
+another role never share an emoji; a test in `internal/agenttab` fails if they
+do. `restart_ready` is a planner's state: `ply agent-status set` refuses it for
+an agent registered with another role. `failed` means the agent has stopped on
+an error it cannot resolve itself.
+
+- `ply agent-status set` and `clear`, `ply agent hello` and `ply agent forget`
+  sync the agent's tab. `ply agent list` corrects every tab Herdr shows an
+  agent in whose prefix no longer matches, such as one of an expired post.
+  Nothing is renamed unless Herdr, the workspace and every status post could be
+  read and no register or status file is invalid: a state not known is no
+  state.
+- Only posts of this workspace count: the post's directory is under a path the
+  workspace registry resolves. A tab whose one registered agent belongs to
+  another workspace is left alone, also when that workspace has a Project with
+  the same ID.
+- When Herdr no longer shows the agent of a post of this workspace in the pane
+  it registered from, but the pane is still there, a known prefix is removed
+  from the pane's tab and no new one is set (the process is gone). Only tabs
+  with such a pane are touched; `ply agent forget` of such a post removes the
+  prefix at once. Posts stay in the register until they are forgotten, so
+  `herdr pane list` is read at nearly every sync and `agent list`.
+- Only a known prefix is replaced; the rest of the label stays, also a name
+  the human chose. An unchanged label is not renamed. A label the human starts
+  with one of the emojis and a space loses it.
+- A tab with more than one registered agent, an agent without a register post,
+  and states the table has no emoji for get no prefix; a known one is removed.
+  An emoji is also recognised without its U+FE0F when it is removed.
+- An agent Herdr does not show, and has no registered pane of, is not renamed.
+- A Herdr error never stops the command. `set` and `clear` answer with `tab`
+  (`tab_id`, `label`, `renamed`, `error`); the others write a failure to stderr.
+- Reading the post, reading the label and renaming is one step under
+  `$XDG_STATE_HOME/ply/agent-tab.lock`. Each Herdr call of the sync has a time
+  limit of 2 s.
 
 ### Agent messages and compaction
 
@@ -1260,6 +1349,13 @@ Herdr, or its start got no terminal. Nothing is removed when Herdr does not answ
 and a failed cleanup only warns. `--check`, `--print-prompt` and `goal-start` without
 `--apply` create and remove nothing. `ply publication share` starts its agent in a
 stored run and sets none of the variables.
+
+The file also names the agent: its name (`ply agent start`), its Task (`goal-start`) or
+its label (`ply agent assignment`). `ply data usage` without `--project` shows each
+directory as `agent-tmp/<id>`, also an empty one, with `agent` and `agent_state`:
+`present` or `gone` when Herdr on the file's socket lists the terminal or not, `unknown`
+when Herdr does not answer or the file is missing or unreadable. The rest of
+`<workspace>/.build/tmp` is `agent-tmp/other`, and `total` includes them all.
 
 ## Install
 ```shell script

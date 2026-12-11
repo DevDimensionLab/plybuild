@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"slices"
 	"sort"
 	"time"
 )
@@ -120,6 +121,18 @@ func (a Assessment) refusal(source Source, model string) (string, *Report) {
 		}
 	}
 	return "", nil
+}
+
+// forReview is the assessment as a review by source sees it: skew does not
+// refuse it.
+func (a Assessment) forReview(source Source) Assessment {
+	a.Providers = slices.Clone(a.Providers)
+	for i := range a.Providers {
+		if p := &a.Providers[i]; p.Source == source && p.Code == CodeSkewed {
+			p.Selectable, p.Code = true, ""
+		}
+	}
+	return a
 }
 
 // modelCapacity returns the assessed capacity of a policy model, or nil when

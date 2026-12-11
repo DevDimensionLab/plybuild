@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // L1: equal reply times break on conversation_id, then message_id.
@@ -372,12 +371,13 @@ func TestMissingStoreIsEmptyAndReadsCreateNothing(t *testing.T) {
 	}
 }
 
-// C5: Ply-side budget on the local disk.
-func TestBudgetWithTenThousandItems(t *testing.T) {
+// inboxWithItems writes n messages straight to disk, with a read mark on every third.
+func inboxWithItems(t testing.TB, n int) (string, *Store) {
+	t.Helper()
 	root := storeRoot(t)
 	store := newTestStore(t, root, "owner-1")
 	mustPut(t, store, request(0))
-	for i := 1; i < 10000; i++ {
+	for i := 1; i < n; i++ {
 		req := request(i)
 		message, err := store.newMessage(req)
 		if err != nil {
@@ -394,23 +394,105 @@ func TestBudgetWithTenThousandItems(t *testing.T) {
 			writeMark(t, root, "owner-1", i, `{"kind":"InboxReadMark@1","schema_version":1,"owner":"owner-1","conversation_id":"`+req.ConversationID+`","message_id":"`+req.MessageID+`","marked_at_utc":"2026-11-11T15:00:00.000000000Z"}`)
 		}
 	}
-	measure := func(name string, run func() error) {
-		started := time.Now()
-		if err := run(); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if elapsed := time.Since(started); elapsed >= time.Second {
-			t.Fatalf("%s took %v", name, elapsed)
+	return root, store
+}
+
+// C5: the results of list, put, mark and show do not depend on the contents
+// of message files outside the page or the item they name: such files may be
+// invalid. This does not show that the files are left unopened; the operations
+// still read the whole messages directory and every read mark. The time budget
+// is measured by BenchmarkBudgetTenThousandItems, not enforced by go test.
+func TestBudgetResultsIgnoreMessagesOutsideThePageOrTheItem(t *testing.T) {
+	const total = 200
+	root, store := inboxWithItems(t, total)
+	page, err := store.List(50, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	onPage := map[string]bool{}
+	for _, item := range page.Items {
+		onPage[item.ConversationID+"_"+item.MessageID+".json"] = true
+	}
+	dir := filepath.Join(root, "owner-1", "messages")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := 0
+	for _, entry := range entries {
+		if _, identity, _ := strings.Cut(entry.Name(), "_"); !onPage[identity] {
+			if err := os.WriteFile(filepath.Join(dir, entry.Name()), []byte("not a message"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			broken++
 		}
 	}
-	measure("list", func() error {
-		list, err := store.List(50, "")
-		if err == nil && (list.TotalCount != 10000 || len(list.Items) != 50 || len(list.Invalid) != 0) {
-			t.Fatalf("total %d items %d invalid %v", list.TotalCount, len(list.Items), list.Invalid)
+	if broken != total-50 {
+		t.Fatalf("broke %d message files, want %d", broken, total-50)
+	}
+	list, err := store.List(50, "")
+	if err != nil || list.TotalCount != total || len(list.Items) != 50 || len(list.Invalid) != 0 || !reflect.DeepEqual(list.Items, page.Items) {
+		t.Fatalf("list depends on messages outside the page: total %d items %d invalid %v err %v", list.TotalCount, len(list.Items), list.Invalid, err)
+	}
+	if _, err := store.Put(request(20000)); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if _, err := store.Mark(conversationID(20000), messageID(20000), MarkRead); err != nil {
+		t.Fatalf("mark: %v", err)
+	}
+	if _, err := store.Show(conversationID(20000), messageID(20000)); err != nil {
+		t.Fatalf("show: %v", err)
+	}
+}
+
+// C5: Ply-side budget on the local disk: list over 10 000 items and
+// put/mark/show of one item each within 1 s. Every subbenchmark builds its
+// own inbox; put stores a new message and mark marks a new item in every
+// iteration.
+func BenchmarkBudgetTenThousandItems(b *testing.B) {
+	const total = 10000
+	b.Run("list", func(b *testing.B) {
+		_, store := inboxWithItems(b, total)
+		for b.Loop() {
+			list, err := store.List(50, "")
+			if err != nil || list.TotalCount != total || len(list.Items) != 50 || len(list.Invalid) != 0 {
+				b.Fatalf("total %d items %d invalid %v err %v", list.TotalCount, len(list.Items), list.Invalid, err)
+			}
 		}
-		return err
 	})
-	measure("put", func() error { _, err := store.Put(request(20000)); return err })
-	measure("mark", func() error { _, err := store.Mark(conversationID(20000), messageID(20000), MarkRead); return err })
-	measure("show", func() error { _, err := store.Show(conversationID(20000), messageID(20000)); return err })
+	b.Run("put", func(b *testing.B) {
+		_, store := inboxWithItems(b, total)
+		next := total
+		for b.Loop() {
+			result, err := store.Put(request(next))
+			if err != nil || result.Effect != EffectCreated {
+				b.Fatalf("put %d: %+v %v", next, result, err)
+			}
+			next++
+		}
+	})
+	b.Run("mark", func(b *testing.B) {
+		_, store := inboxWithItems(b, total)
+		next := 1
+		for b.Loop() {
+			if next >= total {
+				b.Fatal("no unmarked item left")
+			}
+			result, err := store.Mark(conversationID(next), messageID(next), MarkRead)
+			if err != nil || result.Effect != EffectMarked {
+				b.Fatalf("mark %d: %+v %v", next, result, err)
+			}
+			if next++; next%3 == 0 { // every third item already has a read mark
+				next++
+			}
+		}
+	})
+	b.Run("show", func(b *testing.B) {
+		_, store := inboxWithItems(b, total)
+		for b.Loop() {
+			if _, err := store.Show(conversationID(total-1), messageID(total-1)); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

@@ -16,8 +16,9 @@ const (
 )
 
 // Changes returns what was written after cursor, in log order: messages,
-// events, read marks and follow changes. The empty cursor starts at the
-// beginning. A replayed write is logged again, so a reader may get the same
+// events, read marks, follow and name changes, and the archive line of a log
+// that replaced another. The empty cursor starts at the beginning of the log
+// as it is now. A replayed write is logged again, so a reader may get the same
 // change twice and must apply changes by key. A line that can never be used
 // is reported under invalid and passed; a line whose file cannot be read now
 // (inbox_io_error) ends the page before it, and fails the call when it is the
@@ -41,7 +42,7 @@ func (c *Conversations) Changes(cursor string, limit int) (Changes, error) {
 	case errors.Is(err, fs.ErrNotExist) && cursor == "":
 		return result, nil
 	case errors.Is(err, fs.ErrNotExist):
-		return Changes{}, &Error{Class: ClassCursorInvalid, Detail: "the log of this cursor is gone; start from the empty cursor"}
+		return Changes{}, &Error{Class: ClassCursorInvalid, Detail: "the log of this cursor is gone; start again with changes --from-end and the lists"}
 	case err != nil:
 		return Changes{}, err
 	}
@@ -54,7 +55,7 @@ func (c *Conversations) Changes(cursor string, limit int) (Changes, error) {
 	if cursor == "" {
 		offset = headerEnd
 	} else if logID != header.LogID || offset < headerEnd || offset > size || !lineStart(file, offset) {
-		return Changes{}, &Error{Class: ClassCursorInvalid, Detail: "the cursor belongs to another log; start from the empty cursor"}
+		return Changes{}, &Error{Class: ClassCursorInvalid, Detail: "the cursor belongs to another log; start again with changes --from-end and the lists"}
 	}
 	result.NextCursor = c.encodeChangesCursor(header.LogID, offset)
 	if offset == size {
@@ -121,11 +122,18 @@ func (c *Conversations) change(entry logEntry, follow **FollowList) (Change, err
 		if _, err := c.readEvents(entry.ConversationID, entry.MessageID); err != nil {
 			return Change{}, err
 		}
+		if c.messageGone(entry.ConversationID, entry.File) {
+			return Change{}, errMessageGone
+		}
 		return Change{Type: ChangeMessage, Message: &message}, nil
 	case ChangeEvent:
 		return Change{Type: ChangeEvent, Event: entry.Event}, nil
 	case ChangeReadMark:
 		return Change{Type: ChangeReadMark, ReadMark: &ReadMarkChange{entry.ConversationID, entry.MessageID, *entry.Read, entry.MarkedAtUTC}}, nil
+	case ChangeName:
+		return Change{Type: ChangeName, Name: entry.Name}, nil
+	case ChangeArchive:
+		return Change{Type: ChangeArchive, Archive: &ArchiveChange{*entry.BeforeUTC}}, nil
 	}
 	if *follow == nil {
 		list, err := c.readFollow()
@@ -176,7 +184,7 @@ func (c *Conversations) ChangesFromEnd() (Changes, error) {
 	}
 	end := info.Size()
 	if !lineStart(file, end) {
-		if end, err = completeEnd(file, end); err != nil {
+		if end, err = completeEnd(file, end, maxLogTailBytes); err != nil {
 			return Changes{}, err
 		}
 	}

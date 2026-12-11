@@ -31,7 +31,7 @@ func request(i int) PutRequest {
 	}
 }
 
-func newTestStore(t *testing.T, root, owner string) *Store {
+func newTestStore(t testing.TB, root, owner string) *Store {
 	t.Helper()
 	store, err := Open(root, "ply", owner)
 	if err != nil {
@@ -41,9 +41,9 @@ func newTestStore(t *testing.T, root, owner string) *Store {
 	return store
 }
 
-func storeRoot(t *testing.T) string { return filepath.Join(t.TempDir(), "inbox") }
+func storeRoot(t testing.TB) string { return filepath.Join(t.TempDir(), "inbox") }
 
-func mustPut(t *testing.T, store *Store, req PutRequest) PutResult {
+func mustPut(t testing.TB, store *Store, req PutRequest) PutResult {
 	t.Helper()
 	result, err := store.Put(req)
 	if err != nil {

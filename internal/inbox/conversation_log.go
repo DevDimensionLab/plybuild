@@ -31,16 +31,19 @@ type logHeader struct {
 }
 
 // logEntry is one line after the header. A message is logged by reference to
-// its file; events, read marks and follow revisions are logged whole.
+// its file; events, read marks, follow revisions, names and the time of an
+// archive run are logged whole.
 type logEntry struct {
-	Type           string  `json:"type"`
-	ConversationID string  `json:"conversation_id,omitempty"`
-	MessageID      string  `json:"message_id,omitempty"`
-	File           string  `json:"file,omitempty"`
-	Event          *Event  `json:"event,omitempty"`
-	Read           *bool   `json:"read,omitempty"`
-	MarkedAtUTC    *string `json:"marked_at_utc,omitempty"`
-	Revision       int64   `json:"revision,omitempty"`
+	Type           string            `json:"type"`
+	ConversationID string            `json:"conversation_id,omitempty"`
+	MessageID      string            `json:"message_id,omitempty"`
+	File           string            `json:"file,omitempty"`
+	Event          *Event            `json:"event,omitempty"`
+	Read           *bool             `json:"read,omitempty"`
+	MarkedAtUTC    *string           `json:"marked_at_utc,omitempty"`
+	Revision       int64             `json:"revision,omitempty"`
+	Name           *ConversationName `json:"name,omitempty"`
+	BeforeUTC      *string           `json:"before_utc,omitempty"`
 }
 
 const (
@@ -90,6 +93,12 @@ func randomLogID() (string, error) {
 // it. A last line without its line break is cut first; header, when set, starts
 // an empty file.
 func (c *Conversations) appendLine(path string, line []byte, header func() ([]byte, error)) error {
+	return c.appendLines(path, line, header, maxLogTailBytes)
+}
+
+// appendLines is appendLine for complete lines of a file whose lines are at
+// most maxLine bytes; 0 is no bound.
+func (c *Conversations) appendLines(path string, line []byte, header func() ([]byte, error), maxLine int64) error {
 	file, err := openLockFile(path)
 	if err != nil {
 		return ioError("open log", err)
@@ -102,7 +111,7 @@ func (c *Conversations) appendLine(path string, line []byte, header func() ([]by
 	if !info.Mode().IsRegular() {
 		return itemInvalid("log is not a regular file")
 	}
-	end, err := completeEnd(file, info.Size())
+	end, err := completeEnd(file, info.Size(), maxLine)
 	if err != nil {
 		return err
 	}
@@ -127,27 +136,24 @@ func (c *Conversations) appendLine(path string, line []byte, header func() ([]by
 	return nil
 }
 
-// completeEnd is the offset after the last line break of the first size bytes.
-func completeEnd(file *os.File, size int64) (int64, error) {
-	if size == 0 {
-		return 0, nil
+// completeEnd is the offset after the last line break of the first size
+// bytes. A last line of maxLine bytes or more is invalid; 0 is no bound.
+func completeEnd(file *os.File, size, maxLine int64) (int64, error) {
+	for end := size; end > 0; {
+		start := max(end-maxLogTailBytes, 0)
+		tail := make([]byte, end-start)
+		if _, err := file.ReadAt(tail, start); err != nil {
+			return 0, ioError("read log tail", err)
+		}
+		if last := bytes.LastIndexByte(tail, '\n'); last >= 0 {
+			return start + int64(last) + 1, nil
+		}
+		if start > 0 && maxLine > 0 && size-start >= maxLine {
+			return 0, itemInvalid("log line exceeds 64 KiB")
+		}
+		end = start
 	}
-	start := size - maxLogTailBytes
-	if start < 0 {
-		start = 0
-	}
-	tail := make([]byte, size-start)
-	if _, err := file.ReadAt(tail, start); err != nil {
-		return 0, ioError("read log tail", err)
-	}
-	last := bytes.LastIndexByte(tail, '\n')
-	switch {
-	case last >= 0:
-		return start + int64(last) + 1, nil
-	case start == 0:
-		return 0, nil
-	}
-	return 0, itemInvalid("log line exceeds 64 KiB")
+	return 0, nil
 }
 
 // openLog opens the log for reading and returns its header and header length.
@@ -238,6 +244,8 @@ func decodeLogEntry(line []byte) (logEntry, error) {
 	}
 	identity := checkIdentity(entry.ConversationID, entry.MessageID) == nil
 	switch {
+	case entry.Name != nil && entry.Type != ChangeName, entry.BeforeUTC != nil && entry.Type != ChangeArchive:
+		return logEntry{}, itemInvalid("log line has an unknown type or members")
 	case entry.Type == ChangeMessage && identity && messageFilePattern.MatchString(entry.File) && entry.Event == nil && entry.Read == nil && entry.Revision == 0:
 		if match := messageFilePattern.FindStringSubmatch(entry.File); match[2] != entry.MessageID {
 			return logEntry{}, itemInvalid("log line names another message file")
@@ -248,7 +256,14 @@ func decodeLogEntry(line []byte) (logEntry, error) {
 		}
 	case entry.Type == ChangeReadMark && identity && entry.Read != nil && *entry.Read == (entry.MarkedAtUTC != nil) &&
 		(entry.MarkedAtUTC == nil || validCanonicalTime(*entry.MarkedAtUTC)) && entry.File == "" && entry.Event == nil && entry.Revision == 0:
-	case entry.Type == ChangeFollow && entry.Revision > 0 && entry.ConversationID == "" && entry.File == "" && entry.Event == nil && entry.Read == nil:
+	case entry.Type == ChangeFollow && entry.Revision > 0 && entry.ConversationID == "" && entry.MessageID == "" && entry.File == "" && entry.Event == nil && entry.Read == nil && entry.MarkedAtUTC == nil:
+	case entry.Type == ChangeName && entry.Name != nil && entry.Revision == 0 && entry.ConversationID == "" && entry.MessageID == "" && entry.File == "" &&
+		entry.Event == nil && entry.Read == nil && entry.MarkedAtUTC == nil:
+		if err := checkStoredName(*entry.Name); err != nil {
+			return logEntry{}, err
+		}
+	case entry.Type == ChangeArchive && entry.BeforeUTC != nil && validCanonicalTime(*entry.BeforeUTC) && entry.Revision == 0 && entry.ConversationID == "" &&
+		entry.MessageID == "" && entry.File == "" && entry.Event == nil && entry.Read == nil && entry.MarkedAtUTC == nil:
 	default:
 		return logEntry{}, itemInvalid("log line has an unknown type or members")
 	}

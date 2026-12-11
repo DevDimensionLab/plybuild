@@ -337,6 +337,10 @@ func TestDeliverNamesAPaneWithTheNameWhenTheSessionIsNotBound(t *testing.T) {
 			h.agents = []agentwork.Observation{unbound}
 			h.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t1", Label: "other"}, {Workspace: "w1", ID: "w1:t2", Label: recipientName}}
 		}, ReasonSessionNotBound, Attempt{Pane: "w1:p2"}},
+		"tab labelled like the recipient behind Ply's status prefix": {func(h *fakeHerdr) {
+			h.agents = []agentwork.Observation{unbound}
+			h.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2", Label: "🤖 " + recipientName}}
+		}, ReasonSessionNotBound, Attempt{Pane: "w1:p2"}},
 		"agent without session in a labelled tab": {func(h *fakeHerdr) {
 			bare := unbound
 			bare.Session = ""

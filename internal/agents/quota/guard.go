@@ -54,8 +54,12 @@ type Guard struct {
 }
 
 // CheckStart uses the same assessed eligibility as Choose, including models
-// outside the policy lists (Goals retain their explicit executor).
-func CheckStart(a Assessment, provider Source, model string) Guard {
+// outside the policy lists (Goals retain their explicit executor). A review
+// start passes skew, which saves quota for reviews.
+func CheckStart(a Assessment, provider Source, model string, review bool) Guard {
+	if review {
+		a = a.forReview(provider)
+	}
 	g := Guard{Status: GuardOK}
 	for _, p := range a.Providers {
 		g.Providers = append(g.Providers, p.GuardProvider)

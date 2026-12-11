@@ -56,8 +56,7 @@ func (c *Conversations) PutEvent(req EventRequest) (EventPutResult, error) {
 		return EventPutResult{}, err
 	}
 	event := Event{EventKindV2, SchemaVersionV2, req.ConversationID, req.MessageID, req.Number, req.State, req.OccurredAtUTC, req.WriteKind, c.nowUTC()}
-	events := filepath.Dir(c.eventsPath(req.ConversationID, req.MessageID))
-	unlock, err := c.lockForWrite(events)
+	unlock, err := c.lockForWrite(c.dir())
 	if err != nil {
 		return EventPutResult{}, err
 	}
@@ -66,6 +65,11 @@ func (c *Conversations) PutEvent(req EventRequest) (EventPutResult, error) {
 		return EventPutResult{}, err
 	} else if !found {
 		return EventPutResult{}, notFound(req.ConversationID, req.MessageID)
+	}
+	// Only an existing message gets the directory: an event for an archived
+	// message leaves nothing.
+	if err := ensureDirectory(filepath.Dir(c.eventsPath(req.ConversationID, req.MessageID))); err != nil {
+		return EventPutResult{}, err
 	}
 	stored, err := c.readEvents(req.ConversationID, req.MessageID)
 	if err != nil {

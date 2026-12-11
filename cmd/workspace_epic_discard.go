@@ -15,7 +15,7 @@ func newWorkspaceEpicDiscardCommand(d taskwork.Dependencies) *cobra.Command {
 		Use:   "discard <epic-id> --repo <repo-id> --expected-oid <head>",
 		Short: "Remove an Epic worktree and branch without integrating it and archive the Epic",
 		Long: "Check, or with --apply perform, the discard of one Epic repository binding: remove its clean worktree without force, delete its branch while it points at --expected-oid, and archive the Epic lifecycle.\n" +
-			"Commits on the branch are lost: the branch need not be integrated, unlike retire. Uncommitted or untracked files, a Task of the Epic that still has a worktree, or a branch at another commit stop the discard. The repository's main worktree is never removed. The registry keeps the binding as history. A rerun finishes what an interrupted run left.",
+			"Commits on the branch are lost: the branch need not be integrated, unlike retire. Uncommitted or untracked files, a worktree Git has locked, a Task of the Epic that still has a worktree, or a branch at another commit stop the discard before anything changes. Git removes the files inside the worktree with it, ignored ones too; Ply first gives read-only directories in its .build/ the owner's write permission and deletes nothing itself. The repository's main worktree is never removed. The registry keeps the binding as history. A rerun finishes what an interrupted run left.",
 		Example: "  ply workspace epic discard curate-20261207 --repo ply-intelligence-plane --expected-oid <head>\n  ply workspace epic discard curate-20261207 --repo ply-intelligence-plane --expected-oid <head> --apply",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

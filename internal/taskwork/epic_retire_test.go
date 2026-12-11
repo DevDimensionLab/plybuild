@@ -3,6 +3,7 @@ package taskwork
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/devdimensionlab/plybuild/internal/workitem"
@@ -102,9 +103,50 @@ func TestRetireEpicRefusesOpenTasks(t *testing.T) {
 	}
 	_, err = x.retire(true)
 	requireWorkClass(t, err, workspace.ErrorWorkIdentityConflict)
+	if !strings.Contains(err.Error(), "task worktree retire") || !strings.Contains(err.Error(), "task worktree discard") {
+		t.Fatalf("refusal does not name both ways out: %v", err)
+	}
 	if _, err = os.Stat(x.epic); err != nil || x.lifecycle(t) != LifecycleActive {
 		t.Fatal("refused retirement changed something")
 	}
+	head := runLocalGit(t, x.epic, "rev-parse", "HEAD")
+	if _, err = DiscardTaskWorktree(f.dependencies, TaskWorktreeDiscardInput{TaskID: "open-task", ExpectedOID: head, Actor: "planner-a", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := x.retire(true); err != nil || r.Worktree != "removed" || r.Branch != "deleted" || r.Lifecycle != LifecycleArchived {
+		t.Fatalf("retire after the Task was discarded %+v %v", r, err)
+	}
+}
+
+// Go leaves read-only module directories in the Epic's own .build; the
+// worktree is still removed completely.
+func TestRetireEpicRemovesReadOnlyBuildDirectories(t *testing.T) {
+	t.Parallel()
+	x := newEpicRetireFixture(t)
+	runLocalGit(t, x.repository, "merge", "--ff-only", "epic")
+	readOnlyBuildTree(t, x.epic)
+	if r, err := x.retire(true); err != nil || r.Worktree != "removed" || r.Branch != "deleted" {
+		t.Fatalf("retire %+v %v", r, err)
+	}
+	if _, err := os.Lstat(x.epic); !os.IsNotExist(err) {
+		t.Fatalf("worktree directory remains: %v", err)
+	}
+}
+
+// Git refuses to remove a locked worktree: the Epic is not archived and its
+// .build is not touched.
+func TestRetireEpicRefusesALockedWorktree(t *testing.T) {
+	t.Parallel()
+	x := newEpicRetireFixture(t)
+	runLocalGit(t, x.repository, "merge", "--ff-only", "epic")
+	readOnlyBuildTree(t, x.epic)
+	runLocalGit(t, x.repository, "worktree", "lock", x.epic)
+	_, err := x.retire(true)
+	requireWorkClass(t, err, workspace.ErrorWorkIdentityConflict)
+	if _, err = os.Stat(x.epic); err != nil || x.lifecycle(t) != LifecycleActive {
+		t.Fatal("refused retirement changed something")
+	}
+	requireMode(t, filepath.Join(x.epic, ".build", "qa", "gomodcache", "module@v1.0.0"), 0o555)
 }
 
 func TestRetireEpicRefusesTheTargetItself(t *testing.T) {

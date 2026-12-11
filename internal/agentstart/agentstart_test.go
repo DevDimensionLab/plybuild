@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/filelock"
@@ -272,16 +273,28 @@ func testInput(t *testing.T) StartInput {
 
 func str(s string) *string { return &s }
 
-func run(in StartInput, f *fakeHerdr, fault func(string) error) (Receipt, error) {
-	return start(context.Background(), in, ops{call: f.call, text: f.text, fault: fault, awaitTimeout: 300 * time.Millisecond, pause: time.Millisecond})
+// inBubble runs one start or resume in a synctest bubble, so the await
+// deadline and pauses use the bubble's clock and cannot run out under load.
+func inBubble(t *testing.T, do func() (Receipt, error)) (r Receipt, err error) {
+	t.Helper()
+	synctest.Test(t, func(*testing.T) { r, err = do() })
+	return r, err
 }
 
-func resume(in StartInput, f *fakeHerdr) (Receipt, error) {
-	return resumeAgent(context.Background(), in, f)
+func run(t *testing.T, in StartInput, f *fakeHerdr, fault func(string) error) (Receipt, error) {
+	return inBubble(t, func() (Receipt, error) {
+		return start(context.Background(), in, ops{call: f.call, text: f.text, fault: fault, awaitTimeout: 300 * time.Millisecond, pause: time.Millisecond})
+	})
 }
 
-func resumeAgent(ctx context.Context, in StartInput, f *fakeHerdr) (Receipt, error) {
-	return continueStart(ctx, in, ops{call: f.call, text: f.text, awaitTimeout: 300 * time.Millisecond, pause: time.Millisecond})
+func resume(t *testing.T, in StartInput, f *fakeHerdr) (Receipt, error) {
+	return resumeAgent(t, context.Background(), in, f)
+}
+
+func resumeAgent(t *testing.T, ctx context.Context, in StartInput, f *fakeHerdr) (Receipt, error) {
+	return inBubble(t, func() (Receipt, error) {
+		return continueStart(ctx, in, ops{call: f.call, text: f.text, awaitTimeout: 300 * time.Millisecond, pause: time.Millisecond})
+	})
 }
 
 func wantCode(t *testing.T, err error, codes ...string) *Error {
@@ -330,7 +343,7 @@ func TestAgentStartArgvPerProviderKeepsDefaults(t *testing.T) {
 			in := testInput(t)
 			c.mutate(&in)
 			f := newFake(t, in)
-			r, err := run(in, f, nil)
+			r, err := run(t, in, f, nil)
 			if err != nil || r.Reached != ReachedPromptSubmitted || r.Pending != "" || r.Failure != nil {
 				t.Fatalf("%+v %v", r, err)
 			}
@@ -358,7 +371,7 @@ func TestAgentStartPassesExplicitEnvironmentToTab(t *testing.T) {
 	in := testInput(t)
 	in.Env = []string{"A=1", "B=2"}
 	f := newFake(t, in)
-	if _, err := run(in, f, nil); err != nil {
+	if _, err := run(t, in, f, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"tab", "create", "--workspace", "w1", "--cwd", in.Cwd, "--label", "fixture", "--env", "A=1", "--env", "B=2", "--no-focus"}
@@ -388,7 +401,7 @@ func TestAgentStartRejectsInvalidInputBeforeAnyEffect(t *testing.T) {
 			in := testInput(t)
 			mutate(&in)
 			f := newFake(t, in)
-			_, err := run(in, f, nil)
+			_, err := run(t, in, f, nil)
 			wantCode(t, err, CodeInvalidInput)
 			if f.total() != 0 {
 				t.Fatal("effect before validation")
@@ -405,13 +418,13 @@ func TestAgentStartSameInputTwiceSendsNothingAgain(t *testing.T) {
 	pre := 0
 	in.Precondition = func() error { pre++; return nil }
 	f := newFake(t, in)
-	first, err := run(in, f, nil)
+	first, err := run(t, in, f, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls, checks := f.total(), pre
 	before, _ := os.ReadFile(in.ReceiptPath)
-	second, err := run(in, f, nil)
+	second, err := run(t, in, f, nil)
 	if err != nil || !reflect.DeepEqual(second, first) {
 		t.Fatalf("%+v %v", second, err)
 	}
@@ -443,7 +456,7 @@ func TestAgentStartChangedInputMismatchesBeforeEffect(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			in := testInput(t)
 			f := newFake(t, in)
-			if _, err := run(in, f, nil); err != nil {
+			if _, err := run(t, in, f, nil); err != nil {
 				t.Fatal(err)
 			}
 			calls := f.total()
@@ -452,7 +465,7 @@ func TestAgentStartChangedInputMismatchesBeforeEffect(t *testing.T) {
 			pre := 0
 			changed.Precondition = func() error { pre++; return nil }
 			mutate(&changed)
-			got, err := run(changed, f, nil)
+			got, err := run(t, changed, f, nil)
 			wantCode(t, err, CodeInputMismatch)
 			if got.InputSHA256 == "" || got.Reached != ReachedPromptSubmitted {
 				t.Fatalf("stored receipt not returned: %+v", got)
@@ -469,11 +482,11 @@ func TestAgentStartDigestIgnoresKeyReceiptPathAndPrecondition(t *testing.T) {
 	a, b := testInput(t), testInput(t)
 	b.Cwd, b.Key, b.Precondition = a.Cwd, "other-key", func() error { return nil }
 	fa, fb := newFake(t, a), newFake(t, b)
-	ra, err := run(a, fa, nil)
+	ra, err := run(t, a, fa, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rb, err := run(b, fb, nil)
+	rb, err := run(t, b, fb, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +499,7 @@ func TestAgentStartReceiptStoresDigestNotPromptAndWritesOnlyReceipt(t *testing.T
 	in := testInput(t)
 	in.Prompt = "SECRET-GOAL-TEXT"
 	f := newFake(t, in)
-	if _, err := run(in, f, nil); err != nil {
+	if _, err := run(t, in, f, nil); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(in.ReceiptPath)
@@ -505,7 +518,7 @@ func TestAgentStartRecordsPendingBeforeEveryMutatingCallAndPreconditionBeforeEac
 	in.Precondition = func() error { log = append(log, "pre"); return nil }
 	f := newFake(t, in)
 	f.log = &log
-	if _, err := run(in, f, nil); err != nil {
+	if _, err := run(t, in, f, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := "pre tab_create pane process-info pre agent_start agent get pre prompt"
@@ -524,7 +537,7 @@ func TestAgentStartPromptsSettledCodexWithoutNativeSession(t *testing.T) {
 		a["agent_status"] = "done"
 		delete(a, "launch_pending")
 	}
-	r, err := run(in, f, nil)
+	r, err := run(t, in, f, nil)
 	if err != nil || r.Reached != ReachedPromptSubmitted || r.Pending != "" || r.Failure != nil || r.Session != "" {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -539,7 +552,7 @@ func TestAgentStartPromptsSettledCodexWithoutNativeSession(t *testing.T) {
 		t.Fatalf("receipt must leave an unobserved session unknown: %s %v", raw, err)
 	}
 	before := f.total()
-	if again, err := run(in, f, nil); err != nil || again.Reached != ReachedPromptSubmitted || f.total() != before {
+	if again, err := run(t, in, f, nil); err != nil || again.Reached != ReachedPromptSubmitted || f.total() != before {
 		t.Fatalf("same key repeated an effect: %+v %v", again, err)
 	}
 }
@@ -556,7 +569,7 @@ func TestAgentStartNeverPromptsBeforeSessionlessAgentIsReady(t *testing.T) {
 			in := testInput(t)
 			f := newFake(t, in)
 			f.never, f.agent = true, mutate
-			r, err := run(in, f, nil)
+			r, err := run(t, in, f, nil)
 			wantCode(t, err, ClassNotReady)
 			if r.Reached != ReachedAgentStarted || r.Failure == nil || r.Failure.Stage != StageAwaitReady || r.Failure.Class != ClassNotReady || r.Failure.EffectUnknown || r.Pending != "" {
 				t.Fatalf("%+v", r)
@@ -565,7 +578,7 @@ func TestAgentStartNeverPromptsBeforeSessionlessAgentIsReady(t *testing.T) {
 				t.Fatalf("prompt sent before ready: %q", f.calls)
 			}
 			before := f.total()
-			if _, err = run(in, f, nil); err == nil || f.total() != before {
+			if _, err = run(t, in, f, nil); err == nil || f.total() != before {
 				t.Fatal("retry after failure repeated an effect")
 			}
 		})
@@ -591,7 +604,7 @@ func TestAgentStartRefusesPromptWhenObservedNativeSessionDoesNotHold(t *testing.
 					a["agent_session"] = later
 				}
 			}
-			r, err := run(in, f, nil)
+			r, err := run(t, in, f, nil)
 			wantCode(t, err, ClassAgentResponse)
 			if f.count("agent", "prompt") != 0 || r.Reached != ReachedAgentStarted || r.Failure == nil {
 				t.Fatalf("%+v calls=%q", r, f.calls)
@@ -626,7 +639,7 @@ func TestAgentStartRefusesPromptWhenObservedIdentityDiffers(t *testing.T) {
 				in := testInput(t)
 				f := newFake(t, in)
 				f.agent, f.never = mutate, sessionless
-				r, err := run(in, f, nil)
+				r, err := run(t, in, f, nil)
 				wantCode(t, err, ClassAgentResponse)
 				if f.count("agent", "prompt") != 0 || r.Reached != ReachedAgentStarted || r.Failure == nil {
 					t.Fatalf("%+v", r)
@@ -639,7 +652,7 @@ func TestAgentStartRefusesPromptWhenObservedIdentityDiffers(t *testing.T) {
 		in.Provider = ProviderClaude
 		f := newFake(t, in)
 		f.agent = func(a map[string]any) { a["foreground_cwd"] = "/elsewhere" }
-		_, err := run(in, f, nil)
+		_, err := run(t, in, f, nil)
 		wantCode(t, err, ClassAgentResponse)
 		if f.count("agent", "prompt") != 0 {
 			t.Fatal("prompt sent from wrong cwd")
@@ -660,7 +673,7 @@ func TestAgentStartRejectsIncompleteTabIdentityBeforeAgentStart(t *testing.T) {
 			in := testInput(t)
 			f := newFake(t, in)
 			f.tab = tab
-			r, err := run(in, f, nil)
+			r, err := run(t, in, f, nil)
 			wantCode(t, err, ClassTabResponse)
 			if f.count("agent") != 0 || r.Reached != ReachedReserved || r.Pending != StageTabCreate || r.Failure == nil || !r.Failure.EffectUnknown || !r.EffectUnknown() {
 				t.Fatalf("%+v calls=%q", r, f.calls)
@@ -673,7 +686,7 @@ func TestAgentStartChecksCodexForegroundCwdOnlyWhenReported(t *testing.T) {
 	in := testInput(t)
 	f := newFake(t, in)
 	f.agent = func(a map[string]any) { a["foreground_cwd"] = "/somewhere/else" }
-	r, err := run(in, f, nil)
+	r, err := run(t, in, f, nil)
 	wantCode(t, err, ClassAgentResponse)
 	if f.count("agent", "prompt") != 0 || r.Reached != ReachedAgentStarted {
 		t.Fatalf("%+v", r)
@@ -681,7 +694,7 @@ func TestAgentStartChecksCodexForegroundCwdOnlyWhenReported(t *testing.T) {
 	in = testInput(t)
 	f = newFake(t, in)
 	f.never, f.agent = true, func(a map[string]any) { a["foreground_cwd"] = "/somewhere/else" }
-	r, err = run(in, f, nil)
+	r, err = run(t, in, f, nil)
 	wantCode(t, err, ClassAgentResponse)
 	if f.count("agent", "prompt") != 0 || r.Reached != ReachedAgentStarted {
 		t.Fatalf("sessionless wrong cwd: %+v", r)
@@ -689,7 +702,7 @@ func TestAgentStartChecksCodexForegroundCwdOnlyWhenReported(t *testing.T) {
 	in = testInput(t)
 	f = newFake(t, in)
 	f.agent = func(a map[string]any) { delete(a, "foreground_cwd") }
-	if r, err = run(in, f, nil); err != nil || r.Reached != ReachedPromptSubmitted {
+	if r, err = run(t, in, f, nil); err != nil || r.Reached != ReachedPromptSubmitted {
 		t.Fatalf("missing codex cwd must stay accepted: %+v %v", r, err)
 	}
 }
@@ -709,7 +722,7 @@ func TestAgentStartLostReplyKeepsPendingAndNeverResends(t *testing.T) {
 			in := testInput(t)
 			f := newFake(t, in)
 			f.drop[c.stage], f.never = true, c.sessionless
-			r, err := run(in, f, nil)
+			r, err := run(t, in, f, nil)
 			wantCode(t, err, c.class)
 			if r.Pending != c.stage || r.Reached != c.reached || r.Failure == nil || !r.Failure.EffectUnknown || r.Failure.Stage != c.stage || r.Failure.Class != c.class || !r.EffectUnknown() {
 				t.Fatalf("%+v", r)
@@ -719,7 +732,7 @@ func TestAgentStartLostReplyKeepsPendingAndNeverResends(t *testing.T) {
 				t.Fatalf("not durable: %+v %v", saved, err)
 			}
 			before := f.total()
-			again, err := run(in, f, nil)
+			again, err := run(t, in, f, nil)
 			wantCode(t, err, CodeAlreadyReserved)
 			if f.total() != before || again.Pending != c.stage || !again.EffectUnknown() {
 				t.Fatal("retry after lost reply sent again or hid unknown effect")
@@ -751,7 +764,7 @@ func TestAgentStartPreconditionFailureAfterPartialEffectIsKnownPerStep(t *testin
 				return nil
 			}
 			f := newFake(t, in)
-			r, err := run(in, f, nil)
+			r, err := run(t, in, f, nil)
 			e := wantCode(t, err, ClassPrecondition)
 			if e.Stage != c.stage || r.Reached != c.reached || r.Pending != "" || r.Failure == nil || r.Failure.Class != ClassPrecondition || r.Failure.Stage != c.stage || r.Failure.EffectUnknown {
 				t.Fatalf("%+v %+v", r, e)
@@ -760,7 +773,7 @@ func TestAgentStartPreconditionFailureAfterPartialEffectIsKnownPerStep(t *testin
 				t.Fatalf("calls %d, want %d", f.total(), c.calls)
 			}
 			before := f.total()
-			if _, err = run(in, f, nil); err == nil || f.total() != before {
+			if _, err = run(t, in, f, nil); err == nil || f.total() != before {
 				t.Fatal("retry after precondition failure repeated an effect")
 			}
 		})
@@ -789,7 +802,7 @@ func TestAgentStartCrashPointsNeverReadAsFreeOrLegacyAndNeverRepeat(t *testing.T
 			in := testInput(t)
 			f := newFake(t, in)
 			f.never = p.sessionless
-			_, err := run(in, f, func(point string) error {
+			_, err := run(t, in, f, func(point string) error {
 				if point == p.point {
 					return errCrash
 				}
@@ -805,7 +818,7 @@ func TestAgentStartCrashPointsNeverReadAsFreeOrLegacyAndNeverRepeat(t *testing.T
 			} else if readErr != nil || read.Legacy || !read.EffectUnknown() {
 				t.Fatalf("unknown effect read as safe: %+v %v", read, readErr)
 			}
-			again, err := run(in, f, nil)
+			again, err := run(t, in, f, nil)
 			wantCode(t, err, CodeIncompleteReservation, CodeAlreadyReserved)
 			if again.Legacy || f.total() != before {
 				t.Fatal("restart repeated an effect or read crash as legacy")
@@ -825,7 +838,7 @@ func TestAgentStartConcurrentOwnersStartExactlyOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r, err := run(in, f, nil)
+			r, err := run(t, in, f, nil)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -866,7 +879,7 @@ func TestAgentStartConcurrentDifferentInputNeverStartsSecond(t *testing.T) {
 			if i%2 == 1 {
 				mine.Prompt = "different prompt"
 			}
-			_, err := run(mine, f, nil)
+			_, err := run(t, mine, f, nil)
 			mu.Lock()
 			defer mu.Unlock()
 			var e *Error
@@ -920,7 +933,7 @@ func TestAgentStartReadsLegacyReceiptsWithoutClaimingInputBinding(t *testing.T) 
 			f := newFake(t, in)
 			pre := 0
 			in.Precondition = func() error { pre++; return nil }
-			again, err := run(in, f, nil)
+			again, err := run(t, in, f, nil)
 			wantCode(t, err, CodeLegacyUnbound)
 			if !reflect.DeepEqual(again, got) || f.total() != 0 || pre != 0 {
 				t.Fatal("legacy receipt re-run or treated as bound")
@@ -947,7 +960,7 @@ func TestAgentStartReceiptFromBootstrapCandidateStaysUnknownAndRefused(t *testin
 		t.Fatal(err)
 	}
 	f := newFake(t, in)
-	r, err := run(in, f, nil)
+	r, err := run(t, in, f, nil)
 	wantCode(t, err, CodeAlreadyReserved)
 	if f.total() != 0 || r.Legacy || !r.EffectUnknown() || r.Failure.Class != "session_unbound" {
 		t.Fatalf("%+v calls=%q", r, f.calls)
@@ -967,7 +980,7 @@ func TestAgentStartUnparseableReceiptIsIncompleteNotFreeOrLegacy(t *testing.T) {
 			_, err := ReadReceipt(in.ReceiptPath)
 			wantCode(t, err, CodeIncompleteReservation)
 			f := newFake(t, in)
-			_, err = run(in, f, nil)
+			_, err = run(t, in, f, nil)
 			wantCode(t, err, CodeIncompleteReservation)
 			after, _ := os.ReadFile(in.ReceiptPath)
 			if f.total() != 0 || string(after) != raw {
@@ -1102,7 +1115,7 @@ func TestAgentStartResolveHerdrBindsResolvedBinary(t *testing.T) {
 func stoppedAtTrust(t *testing.T, in StartInput, f *fakeHerdr) []byte {
 	t.Helper()
 	f.startFails = true
-	r, err := run(in, f, nil)
+	r, err := run(t, in, f, nil)
 	wantCode(t, err, ClassAgentResponse)
 	if r.Reached != ReachedTabCreated || r.Pending != StageAgentStart || r.Failure == nil || r.Failure.Stage != StageAgentStart || !r.Failure.EffectUnknown {
 		t.Fatalf("not stopped at agent start: %+v", r)
@@ -1117,7 +1130,7 @@ func stoppedAtTrust(t *testing.T, in StartInput, f *fakeHerdr) []byte {
 
 func wantResumed(t *testing.T, in StartInput, f *fakeHerdr, before int) Receipt {
 	t.Helper()
-	r, err := resume(in, f)
+	r, err := resume(t, in, f)
 	if err != nil || r.Reached != ReachedPromptSubmitted || r.Pending != "" || r.Failure != nil {
 		t.Fatalf("not resumed: %+v %v", r, err)
 	}
@@ -1158,7 +1171,7 @@ func TestAgentResumeContinuesStartStoppedBeforePromptInTheSameAgent(t *testing.T
 			f := newFake(t, in)
 			stoppedAtTrust(t, in, f)
 			before := f.total()
-			again, err := run(in, f, nil)
+			again, err := run(t, in, f, nil)
 			wantCode(t, err, CodeAlreadyReserved)
 			if f.total() != before || again.Pending != StageAgentStart {
 				t.Fatal("plain start continued a stopped start")
@@ -1176,7 +1189,7 @@ func TestAgentResumeContinuesStartStoppedBeforePromptInTheSameAgent(t *testing.T
 			in.Provider = provider
 			f := newFake(t, in)
 			f.working = true
-			r, err := run(in, f, nil)
+			r, err := run(t, in, f, nil)
 			wantCode(t, err, ClassNotReady)
 			if r.Reached != ReachedAgentStarted || r.Failure == nil || r.Failure.Stage != StageAwaitReady {
 				t.Fatalf("%+v", r)
@@ -1219,7 +1232,7 @@ func TestAgentResumeRefusesDifferentObservedAgentKeepingReceiptForLaterResume(t 
 			f := newFake(t, in)
 			raw := stoppedAtTrust(t, in, f)
 			f.agent = mutate
-			got, err := resume(in, f)
+			got, err := resume(t, in, f)
 			e := wantCode(t, err, ClassAgentResponse)
 			if e.Stage != StageAwaitReady || f.count("agent", "prompt") != 0 || f.count("agent", "start") != 1 || f.count("tab", "create") != 1 {
 				t.Fatalf("%+v calls=%q", e, f.calls)
@@ -1236,11 +1249,11 @@ func TestAgentResumeRefusesDifferentObservedAgentKeepingReceiptForLaterResume(t 
 		in := testInput(t)
 		f := newFake(t, in)
 		f.drop[StageAgentStart] = true
-		if _, err := run(in, f, nil); err == nil {
+		if _, err := run(t, in, f, nil); err == nil {
 			t.Fatal("lost agent start reply not reported")
 		}
 		raw, _ := os.ReadFile(in.ReceiptPath)
-		_, err := resume(in, f)
+		_, err := resume(t, in, f)
 		wantCode(t, err, ClassAgentResponse)
 		if f.count("agent", "prompt") != 0 {
 			t.Fatal("prompt sent to an unnamed pane")
@@ -1259,7 +1272,7 @@ func TestAgentResumeRefusesDifferentObservedAgentKeepingReceiptForLaterResume(t 
 			return nil
 		}
 		f := newFake(t, in)
-		r, err := run(in, f, nil)
+		r, err := run(t, in, f, nil)
 		wantCode(t, err, ClassPrecondition)
 		if r.Reached != ReachedSessionBound || r.Session != "sess-1" {
 			t.Fatalf("%+v", r)
@@ -1269,7 +1282,7 @@ func TestAgentResumeRefusesDifferentObservedAgentKeepingReceiptForLaterResume(t 
 		f.agent = func(a map[string]any) {
 			a["agent_session"] = map[string]any{"agent": ProviderCodex, "kind": "id", "value": "sess-2"}
 		}
-		_, err = resume(in, f)
+		_, err = resume(t, in, f)
 		wantCode(t, err, ClassAgentResponse)
 		if f.count("agent", "prompt") != 0 {
 			t.Fatal("prompt sent to a replaced session")
@@ -1288,7 +1301,7 @@ func TestAgentResumeNotReadyOrPreconditionKeepsReceiptForLaterResume(t *testing.
 		f := newFake(t, in)
 		raw := stoppedAtTrust(t, in, f)
 		f.working = true
-		_, err := resume(in, f)
+		_, err := resume(t, in, f)
 		if e := wantCode(t, err, ClassNotReady); e.Stage != StageAwaitReady || f.count("agent", "prompt") != 0 {
 			t.Fatalf("%+v", e)
 		}
@@ -1303,7 +1316,7 @@ func TestAgentResumeNotReadyOrPreconditionKeepsReceiptForLaterResume(t *testing.
 		f.working = true
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err := resumeAgent(ctx, in, f)
+		_, err := resumeAgent(t, ctx, in, f)
 		wantCode(t, err, ClassNotReady)
 		wantUnchanged(t, in, raw)
 		f.working = false
@@ -1314,7 +1327,7 @@ func TestAgentResumeNotReadyOrPreconditionKeepsReceiptForLaterResume(t *testing.
 		f := newFake(t, in)
 		raw := stoppedAtTrust(t, in, f)
 		in.Precondition = func() error { return errors.New("task moved") }
-		_, err := resume(in, f)
+		_, err := resume(t, in, f)
 		if e := wantCode(t, err, ClassPrecondition); e.Stage != StagePrompt || f.count("agent", "prompt") != 0 {
 			t.Fatalf("%+v", e)
 		}
@@ -1338,7 +1351,7 @@ func TestAgentResumeRefusesChangedOrLegacyInputWithoutEffect(t *testing.T) {
 			changed.Precondition = func() error { pre++; return nil }
 			mutate(&changed)
 			before := f.total()
-			got, err := resume(changed, f)
+			got, err := resume(t, changed, f)
 			wantCode(t, err, CodeInputMismatch)
 			if f.total() != before || pre != 0 || got.Pending != StageAgentStart {
 				t.Fatalf("mismatch had an effect or hid the stored receipt: %+v", got)
@@ -1355,7 +1368,7 @@ func TestAgentResumeRefusesChangedOrLegacyInputWithoutEffect(t *testing.T) {
 			t.Fatal(err)
 		}
 		f := newFake(t, in)
-		got, err := resume(in, f)
+		got, err := resume(t, in, f)
 		wantCode(t, err, CodeLegacyUnbound)
 		if f.total() != 0 || !got.Legacy {
 			t.Fatalf("%+v", got)
@@ -1394,7 +1407,7 @@ func TestAgentResumeNeverResendsUnknownPromptOrContinuesUnfinishedOwner(t *testi
 			if stop.drop != "" {
 				f.drop[stop.drop] = true
 			}
-			_, err := run(in, f, func(point string) error {
+			_, err := run(t, in, f, func(point string) error {
 				if point == stop.fault {
 					return errCrash
 				}
@@ -1406,7 +1419,7 @@ func TestAgentResumeNeverResendsUnknownPromptOrContinuesUnfinishedOwner(t *testi
 			delete(f.drop, stop.drop)
 			raw, _ := os.ReadFile(in.ReceiptPath)
 			before := f.total()
-			got, err := resume(in, f)
+			got, err := resume(t, in, f)
 			wantCode(t, err, CodeNotResumable)
 			if f.total() != before || got.InputSHA256 == "" {
 				t.Fatalf("not resumable start touched Herdr or hid the receipt: %+v calls=%q", got, f.calls[before:])
@@ -1419,7 +1432,7 @@ func TestAgentResumeNeverResendsUnknownPromptOrContinuesUnfinishedOwner(t *testi
 		f := newFake(t, in)
 		stoppedAtTrust(t, in, f)
 		f.drop[StagePrompt] = true
-		r, err := resume(in, f)
+		r, err := resume(t, in, f)
 		wantCode(t, err, ClassPromptResponse)
 		if r.Pending != StagePrompt || r.Failure == nil || !r.Failure.EffectUnknown || r.Reached != ReachedSessionBound {
 			t.Fatalf("%+v", r)
@@ -1429,7 +1442,7 @@ func TestAgentResumeNeverResendsUnknownPromptOrContinuesUnfinishedOwner(t *testi
 		}
 		delete(f.drop, StagePrompt)
 		before := f.total()
-		_, err = resume(in, f)
+		_, err = resume(t, in, f)
 		wantCode(t, err, CodeNotResumable)
 		if f.total() != before || f.count("agent", "prompt") != 1 {
 			t.Fatal("unknown prompt sent again")
@@ -1442,13 +1455,13 @@ func TestAgentResumeReadsBackCompleteStartWithoutEffect(t *testing.T) {
 	pre := 0
 	in.Precondition = func() error { pre++; return nil }
 	f := newFake(t, in)
-	first, err := run(in, f, nil)
+	first, err := run(t, in, f, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(in.ReceiptPath)
 	calls, checks := f.total(), pre
-	got, err := resume(in, f)
+	got, err := resume(t, in, f)
 	if err != nil || !reflect.DeepEqual(got, first) || f.total() != calls || pre != checks {
 		t.Fatalf("readback had an effect: %+v %v", got, err)
 	}
@@ -1467,7 +1480,7 @@ func TestAgentResumeConcurrentCallsPromptTheSameAgentOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r, err := resume(in, f)
+			r, err := resume(t, in, f)
 			mu.Lock()
 			defer mu.Unlock()
 			receipts, errs = append(receipts, r), append(errs, err)
@@ -1484,14 +1497,16 @@ func TestAgentResumeConcurrentCallsPromptTheSameAgentOnce(t *testing.T) {
 	}
 }
 
-func resumeWithLockFault(in StartInput, f *fakeHerdr, op string) (Receipt, error) {
+func resumeWithLockFault(t *testing.T, in StartInput, f *fakeHerdr, op string) (Receipt, error) {
 	fault := errors.New("injected " + op + " fault")
-	return continueStart(context.Background(), in, ops{call: f.call, text: f.text, awaitTimeout: 300 * time.Millisecond, pause: time.Millisecond, lockFail: func(got string) error {
-		if got == op {
-			return fault
-		}
-		return nil
-	}})
+	return inBubble(t, func() (Receipt, error) {
+		return continueStart(context.Background(), in, ops{call: f.call, text: f.text, awaitTimeout: 300 * time.Millisecond, pause: time.Millisecond, lockFail: func(got string) error {
+			if got == op {
+				return fault
+			}
+			return nil
+		}})
+	})
 }
 
 func wantReleaseError(t *testing.T, err error) {
@@ -1508,13 +1523,13 @@ func TestAgentResumeReportsLockReleaseFailureWithoutHidingOutcome(t *testing.T) 
 			in := testInput(t)
 			f := newFake(t, in)
 			stoppedAtTrust(t, in, f)
-			r, err := resumeWithLockFault(in, f, op)
+			r, err := resumeWithLockFault(t, in, f, op)
 			wantReleaseError(t, err)
 			if r.Reached != ReachedPromptSubmitted || r.Pending != "" || r.Failure != nil || f.count("agent", "prompt") != 1 {
 				t.Fatalf("known prompt_submitted lost: %+v", r)
 			}
 			before := f.total()
-			again, err := resume(in, f)
+			again, err := resume(t, in, f)
 			if err != nil || !reflect.DeepEqual(again, r) || f.total() != before {
 				t.Fatalf("retry after release failure was not idempotent readback: %+v %v", again, err)
 			}
@@ -1524,7 +1539,7 @@ func TestAgentResumeReportsLockReleaseFailureWithoutHidingOutcome(t *testing.T) 
 			f := newFake(t, in)
 			raw := stoppedAtTrust(t, in, f)
 			in.Precondition = func() error { return errors.New("task moved") }
-			_, err := resumeWithLockFault(in, f, op)
+			_, err := resumeWithLockFault(t, in, f, op)
 			if e := wantCode(t, err, ClassPrecondition); e.Stage != StagePrompt {
 				t.Fatalf("original failure lost: %+v", e)
 			}
@@ -1536,12 +1551,12 @@ func TestAgentResumeReportsLockReleaseFailureWithoutHidingOutcome(t *testing.T) 
 		t.Run(op+" on complete readback", func(t *testing.T) {
 			in := testInput(t)
 			f := newFake(t, in)
-			first, err := run(in, f, nil)
+			first, err := run(t, in, f, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			before := f.total()
-			got, err := resumeWithLockFault(in, f, op)
+			got, err := resumeWithLockFault(t, in, f, op)
 			wantReleaseError(t, err)
 			if !reflect.DeepEqual(got, first) || f.total() != before {
 				t.Fatalf("readback changed or touched Herdr: %+v", got)
@@ -1557,7 +1572,7 @@ func TestAgentResumeCancelledBeforePromptMarkerKeepsReceiptForLaterResume(t *tes
 		raw := stoppedAtTrust(t, in, f)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err := resumeAgent(ctx, in, f)
+		_, err := resumeAgent(t, ctx, in, f)
 		wantCode(t, err, ClassNotReady)
 		if f.count("agent", "prompt") != 0 {
 			t.Fatalf("prompt attempted after cancellation: %q", f.calls)
@@ -1571,7 +1586,7 @@ func TestAgentResumeCancelledBeforePromptMarkerKeepsReceiptForLaterResume(t *tes
 		raw := stoppedAtTrust(t, in, f)
 		ctx, cancel := context.WithCancel(context.Background())
 		in.Precondition = func() error { cancel(); return nil }
-		_, err := resumeAgent(ctx, in, f)
+		_, err := resumeAgent(t, ctx, in, f)
 		wantCode(t, err, ClassNotReady)
 		if f.count("agent", "prompt") != 0 {
 			t.Fatalf("prompt attempted after cancellation: %q", f.calls)
@@ -1604,7 +1619,7 @@ func claudeAtTrust(t *testing.T) (StartInput, *fakeHerdr) {
 
 func TestAgentStartAnswersClaudeFolderTrustAndPromptsOnce(t *testing.T) {
 	in, f := claudeAtTrust(t)
-	r, err := run(in, f, nil)
+	r, err := run(t, in, f, nil)
 	if err != nil || r.Reached != ReachedPromptSubmitted || r.Failure != nil || r.Pending != "" || !r.FolderTrustAccepted {
 		t.Fatalf("start did not pass folder trust: %+v %v", r, err)
 	}
@@ -1623,7 +1638,7 @@ func TestAgentStartAnswersClaudeFolderTrustAndPromptsOnce(t *testing.T) {
 func TestAgentStartAnswersClaudeFolderTrustOnOneLine(t *testing.T) {
 	in, f := claudeAtTrust(t)
 	f.oneLine = true
-	r, err := run(in, f, nil)
+	r, err := run(t, in, f, nil)
 	if err != nil || r.Reached != ReachedPromptSubmitted || !r.FolderTrustAccepted {
 		t.Fatalf("start did not pass a question on one line: %+v %v", r, err)
 	}
@@ -1634,7 +1649,7 @@ func TestAgentResumeAnswersClaudeFolderTrustLeftByEarlierStart(t *testing.T) {
 	f.trust = ""
 	stoppedAtTrust(t, in, f)
 	f.trust = "yes"
-	r, err := resume(in, f)
+	r, err := resume(t, in, f)
 	if err != nil || r.Reached != ReachedPromptSubmitted || !r.FolderTrustAccepted {
 		t.Fatalf("resume did not pass folder trust: %+v %v", r, err)
 	}
@@ -1668,7 +1683,7 @@ func TestAgentStartLeavesUnrecognizedDialogToTheHuman(t *testing.T) {
 			} else {
 				change(in, f)
 			}
-			r, err := run(in, f, nil)
+			r, err := run(t, in, f, nil)
 			wantCode(t, err, ClassAgentResponse)
 			if r.Failure == nil || r.Failure.Stage != StageAgentStart || !r.Failure.EffectUnknown || r.FolderTrustAccepted {
 				t.Fatalf("unrecognized dialog changed the stop: %+v", r)
@@ -1683,7 +1698,7 @@ func TestAgentStartLeavesUnrecognizedDialogToTheHuman(t *testing.T) {
 func TestAgentStartStopsWhenTrustSelectionDoesNotMoveToYes(t *testing.T) {
 	in, f := claudeAtTrust(t)
 	f.stuckTrust = true
-	r, err := run(in, f, nil)
+	r, err := run(t, in, f, nil)
 	wantCode(t, err, ClassNotReady)
 	if r.Failure == nil || r.Failure.Stage != StageAwaitReady || r.FolderTrustAccepted || f.count("agent", "prompt") != 0 {
 		t.Fatalf("%+v", r)
@@ -1702,7 +1717,7 @@ func codexAtUpdate(t *testing.T) (StartInput, *fakeHerdr) {
 
 func TestAgentStartSkipsCodexUpdateAndPromptsOnce(t *testing.T) {
 	in, f := codexAtUpdate(t)
-	r, err := run(in, f, nil)
+	r, err := run(t, in, f, nil)
 	if err != nil || r.Reached != ReachedPromptSubmitted || r.Failure != nil || !r.CodexUpdateSkipped || r.FolderTrustAccepted {
 		t.Fatalf("start did not pass the Codex update dialog: %+v %v", r, err)
 	}
@@ -1731,7 +1746,7 @@ func TestAgentResumeSkipsCodexUpdateLeftByEarlierStart(t *testing.T) {
 	f.update = ""
 	stoppedAtTrust(t, in, f)
 	f.update = "2"
-	r, err := resume(in, f)
+	r, err := resume(t, in, f)
 	if err != nil || r.Reached != ReachedPromptSubmitted || !r.CodexUpdateSkipped {
 		t.Fatalf("resume did not pass the Codex update dialog: %+v %v", r, err)
 	}
@@ -1752,7 +1767,7 @@ func TestAgentStartLeavesUnrecognizedCodexUpdateToTheHuman(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			in, f := codexAtUpdate(t)
 			change(&in, f)
-			r, err := run(in, f, nil)
+			r, err := run(t, in, f, nil)
 			wantCode(t, err, ClassAgentResponse)
 			if r.Failure == nil || r.Failure.Stage != StageAgentStart || r.CodexUpdateSkipped {
 				t.Fatalf("unrecognized dialog changed the stop: %+v", r)
@@ -1780,7 +1795,7 @@ func TestAgentStartWaitsForTheNewShellBeforeAgentStart(t *testing.T) {
 	in := testInput(t)
 	f := newFake(t, in)
 	f.shellBusy = 2
-	r, err := run(in, f, nil)
+	r, err := run(t, in, f, nil)
 	if err != nil || r.Reached != ReachedPromptSubmitted {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -1794,7 +1809,7 @@ func TestAgentStartRetriesOnlyTheKnownBusyRefusal(t *testing.T) {
 	in := testInput(t)
 	f := newFake(t, in)
 	f.busyStarts = 1
-	r, err := run(in, f, nil)
+	r, err := run(t, in, f, nil)
 	if err != nil || r.Reached != ReachedPromptSubmitted || f.count("agent", "start") != 2 || f.count("agent", "prompt") != 1 {
 		t.Fatalf("busy refusal not retried once: %+v %v %q", r, err, f.calls)
 	}
@@ -1810,7 +1825,7 @@ func TestAgentStartBusyShellStopsWithKnownNoStartAndResumeStarts(t *testing.T) {
 			in.Provider = ProviderClaude
 			f := newFake(t, in)
 			busy(f)
-			r, err := run(in, f, nil)
+			r, err := run(t, in, f, nil)
 			wantCode(t, err, ClassNotReady)
 			if r.Reached != ReachedTabCreated || r.Pending != "" || r.Failure == nil || r.Failure.Stage != StageAgentStart || r.Failure.EffectUnknown || r.EffectUnknown() {
 				t.Fatalf("not a known stop before agent start: %+v", r)
@@ -1821,7 +1836,7 @@ func TestAgentStartBusyShellStopsWithKnownNoStartAndResumeStarts(t *testing.T) {
 			}
 			f.shellNever, f.busyStarts = false, 0
 			started := f.count("agent", "start")
-			r, err = resume(in, f)
+			r, err = resume(t, in, f)
 			if err != nil || r.Reached != ReachedPromptSubmitted || r.Tab != "w1:t2" || f.count("tab", "create") != 1 {
 				t.Fatalf("resume did not start the agent in the same tab: %+v %v", r, err)
 			}

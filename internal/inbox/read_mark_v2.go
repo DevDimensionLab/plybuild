@@ -63,7 +63,7 @@ func (c *Conversations) MarkMessage(conversation, message string, value MarkValu
 	if value != MarkRead && value != MarkUnread {
 		return MarkResult{}, invalidArguments("value must be read or unread")
 	}
-	unlock, err := c.lockForWrite(filepath.Dir(c.markPath(conversation, message)))
+	unlock, err := c.lockForWrite(c.dir())
 	if err != nil {
 		return MarkResult{}, err
 	}
@@ -76,6 +76,11 @@ func (c *Conversations) MarkMessage(conversation, message string, value MarkValu
 		return MarkResult{}, notFound(conversation, message)
 	case stored.Direction != DirectionAgent:
 		return MarkResult{}, invalidArguments("an owner message has no read mark")
+	}
+	// Only an existing message gets the directory: a mark for an archived
+	// message leaves nothing.
+	if err := ensureDirectory(filepath.Dir(c.markPath(conversation, message))); err != nil {
+		return MarkResult{}, err
 	}
 	// An invalid mark reads as unknown; unread removes it and read replaces it.
 	mark, err := c.readMark(conversation, message)

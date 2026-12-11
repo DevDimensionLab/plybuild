@@ -46,7 +46,7 @@ func TestMergeJoinsRegisterHerdrAndStatusWithoutDeviations(t *testing.T) {
 	if a.Name != "ply-planner" || a.Role != "developer" || a.Project != "ply" {
 		t.Fatalf("register fields %+v", a.Record)
 	}
-	want := Observed{Pane: "w1:p1", TabID: "w1:t1", TabLabel: "ply-planner", ForegroundCwd: "/work/ply/main", State: "working"}
+	want := Observed{Pane: "w1:p1", TabID: "w1:t1", TabLabel: "ply-planner", TabName: "ply-planner", ForegroundCwd: "/work/ply/main", State: "working"}
 	if a.Observed != want {
 		t.Fatalf("observed %+v, want %+v", a.Observed, want)
 	}
@@ -302,5 +302,15 @@ func TestMergeGivesThePlannerConversationToThePostThatTookThePane(t *testing.T) 
 		if a.ConversationID == conversation {
 			t.Fatalf("%s has the planner conversation of a duplicate", a.Actor)
 		}
+	}
+}
+
+// tab_name is the label without Ply's status prefix; tab_label is kept.
+func TestMergeGivesTheTabNameWithoutTheStatusPrefix(t *testing.T) {
+	herdr := Herdr{Agents: []LiveAgent{live("claude", "s-1", "w1:p1", "w1:t1", "/work/ply/main")},
+		Tabs: map[string]string{"w1:t1": "🏁 ply-planner"}}
+	a := Merge([]Record{registered("claude:s-1", "ply-planner", "/work/ply/main")}, herdr, nil, underWork)[0]
+	if a.Observed.TabLabel != "🏁 ply-planner" || a.Observed.TabName != "ply-planner" {
+		t.Fatalf("observed %+v", a.Observed)
 	}
 }

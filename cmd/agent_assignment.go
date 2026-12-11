@@ -8,10 +8,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentchoice"
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -20,16 +22,25 @@ import (
 // assignmentSkillMention is how each supported provider invokes a skill from its initial prompt.
 var assignmentSkillMention = map[string]string{"claude": "/ply-assignment", "codex": "$ply-assignment"}
 
-func newAgentAssignmentCommand(start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error), now func() time.Time) *cobra.Command {
-	var provider, project, cwd, herdrWorkspace, label, claude, codex, herdr, model, effort string
+func newAgentAssignmentCommand(start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error), now func() time.Time, herdrAt func(executable string) agentHerdr) *cobra.Command {
+	var provider, project, cwd, herdrWorkspace, label, claude, codex, herdr, model, effort, choice string
 	var timeout time.Duration
 	command := &cobra.Command{
 		Use: "assignment ASSIGNMENT-ID", Short: "Start Claude or Codex with the Assignment skill in a new visible Herdr tab",
-		Long: "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. --model and --effort, each optional, are passed to the agent CLI as goal-start does (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The start is logged in the Project's agent choice log (ply agent choose log). No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished.",
+		Long: "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. --model and --effort, each optional, are passed to the agent CLI as goal-start does (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent's name in the register is --label in lower case, by default the Assignment ID in lower case (assignment-7); it must match " + agentregister.NamePattern.String() + " or the start is refused. The initial prompt passes it as --name, and the agent gets PLY_ACTOR=<name>, PLY_AGENT_STARTED_BY=ply and, when given, PLY_AGENT_MODEL and PLY_AGENT_EFFORT, which ply agent hello reads. A name that a live agent is registered with is refused before the tab opens; a gone post does not hold its name. The start is logged in the Project's agent choice log (ply agent choose log); --choice names the choice_id from ply agent choose it was made from, and an id the log does not hold as a choice gives a warning, never a stop. No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !regexp.MustCompile(`^ASSIGNMENT-[1-9][0-9]*$`).MatchString(args[0]) {
 				return fmt.Errorf("expected ASSIGNMENT-N")
+			}
+			if label == "" {
+				label = args[0]
+			}
+			// The agent's name in the register, computed once for the prompt,
+			// the environment, the check and the answer.
+			name := strings.ToLower(label)
+			if !agentregister.NamePattern.MatchString(name) {
+				return fmt.Errorf("--label %q gives the agent name %q, which must match %s", label, name, agentregister.NamePattern)
 			}
 			mention, ok := assignmentSkillMention[provider]
 			if !ok {
@@ -90,16 +101,25 @@ func newAgentAssignmentCommand(start func(context.Context, agentlaunch.Request) 
 			if err != nil {
 				return err
 			}
-			if label == "" {
-				label = args[0]
+			pane, err := agentRegisterDependencies{herdr: herdrAt(runtime), now: now}.namedLivePane(name)
+			if err != nil {
+				return fmt.Errorf("cannot establish whether an agent named %s is running: %w", name, err)
 			}
-			env, bindTemp := agentBuildEnv(physical, observed.Root, "", cmd.ErrOrStderr())
-			result, startErr := start(cmd.Context(), agentlaunch.Request{Agent: provider, Herdr: runtime, Executable: executable, Args: launchArgs, Cwd: physical, Workspace: herdrWorkspace, Label: label, Env: env, InitialPrompt: mention + " " + args[0] + " --project " + project + " --workspace " + observed.Root, Timeout: timeout})
+			if pane != "" {
+				return fmt.Errorf("agent_running: %s in %s; choose another --label or close that tab", name, pane)
+			}
+			env, bindTemp := agentBuildEnv(physical, observed.Root, "", name, cmd.ErrOrStderr())
+			env = append(env, plyAgentEnv(name, model, effort)...)
+			result, startErr := start(cmd.Context(), agentlaunch.Request{Agent: provider, Herdr: runtime, Executable: executable, Args: launchArgs, Cwd: physical, Workspace: herdrWorkspace, Label: label, Env: env, InitialPrompt: mention + " " + args[0] + " --project " + project + " --workspace " + observed.Root + " --name " + name, Timeout: timeout})
 			bindTemp(result.Terminal)
 			if startErr == nil {
-				logAgentChoice(workspace.SystemDependencies(), project, now(), cmd.ErrOrStderr(), agentchoice.Entry{Event: agentchoice.EventAssignmentStart, By: agentChoiceBy(""), Target: args[0], Provider: provider, Model: model, Effort: effort})
+				logAgentChoice(workspace.SystemDependencies(), project, now(), cmd.ErrOrStderr(), agentchoice.Entry{Event: agentchoice.EventAssignmentStart, By: agentChoiceBy(""), Target: args[0], Provider: provider, Model: model, Effort: effort, Choice: choice})
 			}
-			if err = json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
+			answer := struct {
+				agentlaunch.Result
+				Name string `json:"name"`
+			}{result, name}
+			if err = json.NewEncoder(cmd.OutOrStdout()).Encode(answer); err != nil {
 				return err
 			}
 			return startErr
@@ -109,9 +129,10 @@ func newAgentAssignmentCommand(start func(context.Context, agentlaunch.Request) 
 	command.Flags().StringVar(&project, "project", "", "Explicit Ply project identifier")
 	command.Flags().StringVar(&cwd, "cwd", ".", "Existing working directory; no worktree is created")
 	command.Flags().StringVar(&herdrWorkspace, "herdr-workspace", "", "Explicit Herdr workspace ID")
-	command.Flags().StringVar(&label, "label", "", "New tab label (defaults to Assignment ID)")
+	command.Flags().StringVar(&label, "label", "", "New tab label and, in lower case, the agent's name (defaults to Assignment ID)")
 	command.Flags().StringVar(&model, "model", "", "Native model for the agent CLI (Claude and Codex --model)")
 	command.Flags().StringVar(&effort, "effort", "", "Native reasoning effort for the agent CLI (Claude --effort, Codex -c model_reasoning_effort)")
+	command.Flags().StringVar(&choice, "choice", "", "choice_id from ply agent choose that the start was made from")
 	command.Flags().StringVar(&claude, "claude-bin", "claude", "Claude executable")
 	command.Flags().StringVar(&codex, "codex-bin", "codex", "Codex executable")
 	command.Flags().StringVar(&herdr, "herdr-bin", "herdr", "Herdr executable")

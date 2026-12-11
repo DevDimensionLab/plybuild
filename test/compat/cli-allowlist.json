@@ -240,7 +240,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\nworking directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n~/.local/state); hello again from the same session replaces it. The name matches ^[a-z0-9][a-z0-9-]{0,63}$.\nThe Herdr tab keeps its label: a label is display only and never identifies an agent.\nIn a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\nThe answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\nA deviation is a warning, never a refusal.",
+        "long": "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\nworking directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n~/.local/state); hello again from the same session replaces it. The name matches ^[a-z0-9][a-z0-9-]{0,63}$.\nPly puts the status prefix of the agent's role in front of the label of its Herdr tab (see ply agent-status); the rest of the\nlabel stays. A label is display only and never identifies an agent.\nIn a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\nThe answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\nA deviation is a warning, never a refusal.",
         "path": "ply agent hello",
         "runnable": true,
         "short": "Register this agent session on this machine",
@@ -323,7 +323,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by, and\nregistered_pane, the Herdr pane it registered from, left out outside Herdr), conversation_id,\nobserved (pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed;\ncontext_used_percent, read from the status line of the pane of a Claude (\u00abctx <n>%\u00bb) or Codex (\u00abContext <n>% left\u00bb), left out\nwhen it cannot be read within half a second), status\n(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\ndeviations they do not know:\n  cwd_outside_repo    the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n  unregistered        Herdr answered and has a Claude or Codex agent without a post\n  gone                Herdr answered and does not know the registered session\n  duplicate_name      two live sessions are registered with the same name\n  duplicate_planner   two live sessions are registered with role planner in the same project and repo\n  herdr_session_stale Herdr shows an older session in the pane this post registered from; this post, the newest from that\n                      pane, has taken the pane and the older one is gone\nconversation_id (conv_ and 32 hex) is the agent's conversation, derived and never stored: the single live post with role\nplanner and both project and repo set has the conversation of (project, repo, planner), so it keeps it across a restart with\na new session; every other agent with a session has the conversation of its actor. It is left out for an agent without a\nsession, and for a planner post while Herdr is unavailable, since liveness is then unknown.\nWith --project only agents registered in that Project are listed; unregistered agents are listed only without it.\nsources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\nProject. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\nFiles that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\nNothing is written.\nText lines are <name> <actor> <role> <project> <state> <pane> <context> [<deviations>], with - for what is not known, then\ninvalid <file>: <error> and unavailable <source>: <error>.",
+        "long": "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by, and\nregistered_pane, the Herdr pane it registered from, left out outside Herdr), conversation_id,\nobserved (pane, tab_id, tab_label, tab_name (the label without Ply's status prefix), foreground_cwd and state from Herdr, left\nout when unknown; error when a Herdr read failed;\ncontext_used_percent, read from the status line of the pane of a Claude (\u00abctx <n>%\u00bb) or Codex (\u00abContext <n>% left\u00bb), left out\nwhen it cannot be read within half a second), status\n(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\ndeviations they do not know:\n  cwd_outside_repo    the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n  unregistered        Herdr answered and has a Claude or Codex agent without a post\n  gone                Herdr answered and does not know the registered session\n  duplicate_name      two live sessions are registered with the same name\n  duplicate_planner   two live sessions are registered with role planner in the same project and repo\n  herdr_session_stale Herdr shows an older session in the pane this post registered from; this post, the newest from that\n                      pane, has taken the pane and the older one is gone\nconversation_id (conv_ and 32 hex) is the agent's conversation, derived and never stored: the single live post with role\nplanner and both project and repo set has the conversation of (project, repo, planner), so it keeps it across a restart with\na new session; every other agent with a session has the conversation of its actor. It is left out for an agent without a\nsession, and for a planner post while Herdr is unavailable, since liveness is then unknown.\nWith --advice an agent also gets model_not_advised when its provider is at the quota floor or its model is reported used up, and\nprovider_not_advised when its provider is quota_skewed (not for role reviewer) or the owner prefers another one.\nWith --project only agents registered in that Project are listed; unregistered agents are listed only without it.\nsources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\nProject. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\nFiles that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\nNothing is written, except that a tab whose status prefix no longer matches is renamed (see ply agent-status): a tab Herdr\nshows an agent in, or the tab of a pane an agent of this workspace registered from and is gone from. That happens only when\nHerdr, the workspace and every status post could be read and no register or status file is invalid; a failed rename is\nwritten to stderr.\nText lines are <name> <actor> <role> <project> <state> <pane> <context> [<deviations>], with - for what is not known, then\ninvalid <file>: <error> and unavailable <source>: <error>.",
         "path": "ply agent list",
         "runnable": true,
         "short": "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",
@@ -367,7 +367,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "An agent reports what a terminal cannot show: that it works, waits for its own background job, delegate or plan (waiting_background), waits for a human (needs_answer) or is done. Ply stores one post per actor and never contacts Herdr or the agent.\nEvery post expires: --for is required, at most 4h, or 24h for needs_answer. list shows expired posts with expired: true; set removes other actors' posts expired for over 24 hours.\nPosts are files in <project wrapper>/data/agent-status/.\nWithout --project the single Project whose wrapper contains the current directory is used.",
+        "long": "An agent reports what a terminal cannot show: that it works, waits for its own background job, delegate or plan (waiting_background), waits for a human (needs_answer), is done, is ready for a restart (restart_ready, role planner only: set refuses it for an agent registered with another role), or has stopped on an error it cannot resolve itself (failed). Ply stores one post per actor and never contacts the agent.\nEvery post expires: --for is required, at most 4h, or 24h for needs_answer, restart_ready and failed. list shows expired posts with expired: true; set removes other actors' posts expired for over 24 hours.\nset and clear put a status prefix, an emoji and a space, in front of the label of the agent's Herdr tab and keep the rest of the label, when the agent is registered with ply agent hello from a directory in this workspace. When Herdr no longer shows the agent in the pane it registered from, a known prefix is removed from that pane's tab. The prefix by role planner: no post \ud83c\udf31, done \ud83c\udfc1, failed \u203c\ufe0f, needs_answer \ud83d\ude4b\u200d\u2642\ufe0f, restart_ready \ud83d\udea8, waiting_background \ud83d\udce1, working \u2699\ufe0f; any other role: done \u2705, failed \u2757, needs_answer \ud83d\udce3, working \ud83e\udd16. Other states, a tab with more than one registered agent and an agent without a register post get no prefix. ply agent list corrects a prefix that no longer matches, such as one of an expired post, and gives the label without prefix as tab_name. The answer carries tab (tab_id, label, renamed, error); a Herdr error never stops the command.\nPosts are files in <project wrapper>/data/agent-status/.\nWithout --project the single Project whose wrapper contains the current directory is used.",
         "path": "ply agent-status",
         "runnable": true,
         "short": "Set, clear and list the status agents report about themselves in a Project",
@@ -669,7 +669,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "only this Project, without the machine state"
+            "usage": "only this Project, without the machine state and agent temp dirs"
           }
         ],
         "has_args_validator": true,
@@ -678,10 +678,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Count every file below the data directory of each Project of the workspace, by category: the data categories Ply owns,\npublications by their category (publications/<category>) and other for anything else. Without --project the state of this\nmachine ($XDG_STATE_HOME/ply) follows with project null, by its first-level name. Files are measured without following\nsymlinks; total is the sum of the items. No paths are shown, and neither Git nor the network is read.",
+        "long": "Count every file below the data directory of each Project of the workspace, by category: the data categories Ply owns,\npublications by their category (publications/<category>) and other for anything else. Without --project the state of this\nmachine ($XDG_STATE_HOME/ply) follows with project null, by its first-level name, and so does each agent temp dir in\n<workspace root>/.build/tmp as agent-tmp/<id>, also an empty one, with the agent its marker <id>.json names and\nagent_state: present or gone when Herdr on the marker's socket lists the agent's terminal or not, unknown without an answer\nor a readable marker. Everything else there is agent-tmp/other. Files are measured without following symlinks; total is\nthe sum of the items. Items name no paths, nothing is removed, and neither Git nor the network is read.",
         "path": "ply data usage",
         "runnable": true,
-        "short": "Show the bytes and files Ply has stored, by Project and category",
+        "short": "Show the bytes and files Ply and its agents have stored, by Project and category",
         "suggest_for": null,
         "traverse_children": false,
         "use": "usage"
@@ -4920,7 +4920,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Check, or with --apply perform, the discard of one Epic repository binding: remove its clean worktree without force, delete its branch while it points at --expected-oid, and archive the Epic lifecycle.\nCommits on the branch are lost: the branch need not be integrated, unlike retire. Uncommitted or untracked files, a Task of the Epic that still has a worktree, or a branch at another commit stop the discard. The repository's main worktree is never removed. The registry keeps the binding as history. A rerun finishes what an interrupted run left.",
+        "long": "Check, or with --apply perform, the discard of one Epic repository binding: remove its clean worktree without force, delete its branch while it points at --expected-oid, and archive the Epic lifecycle.\nCommits on the branch are lost: the branch need not be integrated, unlike retire. Uncommitted or untracked files, a worktree Git has locked, a Task of the Epic that still has a worktree, or a branch at another commit stop the discard before anything changes. Git removes the files inside the worktree with it, ignored ones too; Ply first gives read-only directories in its .build/ the owner's write permission and deletes nothing itself. The repository's main worktree is never removed. The registry keeps the binding as history. A rerun finishes what an interrupted run left.",
         "path": "ply workspace epic discard",
         "runnable": true,
         "short": "Remove an Epic worktree and branch without integrating it and archive the Epic",
@@ -5485,7 +5485,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Check, or with --apply perform, the cleanup of one Epic repository binding: remove its clean worktree without force, delete its branch while it still points at the observed commit, and archive the Epic lifecycle.\nThe branch commit must be contained in --target-ref, such as refs/heads/main, and no Task of the Epic may still have a worktree. Uncommitted or untracked files stop the cleanup. The repository's main worktree is never removed. The registry keeps the binding as history. A rerun finishes what an interrupted run left.",
+        "long": "Check, or with --apply perform, the cleanup of one Epic repository binding: remove its clean worktree without force, delete its branch while it still points at the observed commit, and archive the Epic lifecycle.\nThe branch commit must be contained in --target-ref, such as refs/heads/main, and no Task of the Epic may still have a worktree: retire a delivered Task and discard an abandoned one with ply workspace task worktree first. Uncommitted or untracked files, or a worktree Git has locked, stop the cleanup before anything changes. Git removes the files inside the worktree with it, ignored ones too; Ply first gives read-only directories in its .build/ the owner's write permission and deletes nothing itself. The repository's main worktree is never removed. The registry keeps the binding as history. A rerun finishes what an interrupted run left.",
         "path": "ply workspace epic retire",
         "runnable": true,
         "short": "Remove an integrated Epic worktree and branch and archive the Epic",
@@ -7073,7 +7073,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Remove everything inside .build/ of the Task's registered worktree and keep the directory. Nothing outside .build/ is touched and symbolic links are removed, not followed. A worktree without .build/ is left as it is.",
+        "long": "Remove everything inside .build/ of the Task's registered worktree and keep the directory. Every operation goes through the opened .build/ directory, so nothing outside it is touched, and symbolic links are removed, not followed. Read-only directories, such as those Go leaves in a module cache, are made writable for their owner and removed; a file that still cannot be removed stops the command with its path. A worktree without .build/ is left as it is.",
         "path": "ply workspace task clean-build",
         "runnable": true,
         "short": "Empty .build/ in the Task's worktree",
@@ -10126,7 +10126,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Create and retire the single local worktree binding for a Task.",
+        "long": "Create, retire or discard the single local worktree binding for a Task.",
         "path": "ply workspace task worktree",
         "runnable": false,
         "short": "Manage Task worktrees",
@@ -10252,6 +10252,106 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply workspace task worktree discard web-dag-figurer --expected-oid <head>\n  ply workspace task worktree discard web-dag-figurer --expected-oid <head> --apply --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "actor",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "who discards, recorded in the Task lifecycle and journal (default: PLY_ACTOR, else the owner of the Task's plan)"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "apply",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "perform the discard (default: check only)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_bash_completion_one_required_flag": [
+                "true"
+              ]
+            },
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "expected-oid",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "full commit the Task branch must point at (required)"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for discard"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Check, or with --apply perform, the discard of one abandoned Task: archive the Task lifecycle, record worktree_discard with --expected-oid in the Task journal, remove its clean worktree without force, delete its branch while it points at --expected-oid, and set worktree_state retired, in that order and under one hold of the Project's work lock.\nCommits only on the branch are lost and Ply keeps no backup ref: the branch need not be integrated, unlike retire, and the result names the commit that was deleted. Uncommitted or untracked files, a branch at another commit, a worktree Git has locked, or a branch checked out anywhere but the Task's registered worktree stop the discard before anything changes. Git removes the files inside the worktree with it, ignored ones too; Ply first gives read-only directories in its .build/ the owner's write permission and deletes nothing itself. A rerun finishes what an interrupted run left and adds no second journal record; when the branch is already gone, --expected-oid must be the commit the journal records for the discard; a Task whose worktree is already retired is left as it is. Close any agent still working in the worktree first.",
+        "path": "ply workspace task worktree discard",
+        "runnable": true,
+        "short": "Remove an abandoned Task worktree and branch without integrating it and archive the Task",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "discard <task-id> --expected-oid <head>"
+      },
+      "kind": "command_added",
+      "path": "ply workspace task worktree discard"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply workspace task worktree retire workspace-work-item-bootstrap\n  ply workspace task worktree retire workspace-work-item-bootstrap --apply --format json",
         "flags": [
           {
@@ -10304,7 +10404,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Check, or with --apply perform, the cleanup of one delivered Task: remove its clean worktree without force, delete its branch while it still points at the observed commit, and set worktree_state retired. The branch commit must be contained in the Epic ref; uncommitted or untracked files stop the cleanup. Ignored files inside the worktree are removed with it. A rerun finishes what an interrupted run left. Close any agent still working in the worktree first.",
+        "long": "Check, or with --apply perform, the cleanup of one delivered Task: remove its clean worktree without force, delete its branch while it still points at the observed commit, and set worktree_state retired. The branch commit must be contained in the Epic ref; an abandoned Task that is not integrated is removed with discard instead. Uncommitted or untracked files, a worktree Git has locked, or a branch checked out anywhere but the Task's registered worktree stop the cleanup before anything changes. Git removes the files inside the worktree with it, ignored ones too; Ply first gives read-only directories in its .build/ the owner's write permission and deletes nothing itself. A rerun finishes what an interrupted run left. Close any agent still working in the worktree first.",
         "path": "ply workspace task worktree retire",
         "runnable": true,
         "short": "Remove a delivered Task worktree and branch",
@@ -11117,7 +11217,7 @@
         "long": "",
         "path": "ply data",
         "runnable": true,
-        "short": "Read how much data Ply has stored",
+        "short": "Read how much data Ply and its agents have stored",
         "suggest_for": null,
         "traverse_children": false,
         "use": "data"
@@ -11347,10 +11447,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Contract ply-inbox-v2 (schemas/ply-inbox-v2): conversations of one owner in a project, in <project wrapper>/data/inbox/<owner>/v2/.\nThe Project is found through the workspace's project metadata. v1 (put, show, list, mark) is unchanged beside it.\nfollow list shows initialized (false until the first write), revision and the conversations in order with label and\nlabeled_at_utc. add and remove are idempotent; set replaces the order and keeps the labels of conversations that stay;\nlabel sets the last seen name of a followed conversation. The revision grows only when the list changes.",
+        "long": "Contract ply-inbox-v2 (schemas/ply-inbox-v2): conversations of one owner in a project, in <project wrapper>/data/inbox/<owner>/v2/.\nThe Project is found through the workspace's project metadata. v1 (put, show, list, mark) is unchanged beside it.\nfollow list shows initialized (false until the first write), revision and the conversations in order. add and remove are\nidempotent; set replaces the order. The revision grows only when the list changes. Names are kept by name set.",
         "path": "ply inbox follow",
         "runnable": true,
-        "short": "Keep the ordered list of followed conversations and their last seen names (ply-inbox-v2)",
+        "short": "Keep the ordered list of followed conversations (ply-inbox-v2)",
         "suggest_for": null,
         "traverse_children": false,
         "use": "follow"
@@ -12126,6 +12226,50 @@
       },
       "kind": "command_added",
       "path": "ply workspace module"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for name"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Contract ply-inbox-v2 (schemas/ply-inbox-v2): conversations of one owner in a project, in <project wrapper>/data/inbox/<owner>/v2/.\nThe Project is found through the workspace's project metadata. v1 (put, show, list, mark) is unchanged beside it.\nname set stores the name of a conversation, followed or not, with named_at_utc: changed for a new name, unchanged for\nthe same name, which keeps its time. Only a change is a name change in changes. name list gives every name of the owner\nordered by conversation, to read at start. The names are kept in names.json and survive a restart.",
+        "path": "ply inbox name",
+        "runnable": true,
+        "short": "Keep the last set name of each conversation (ply-inbox-v2)",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "name"
+      },
+      "kind": "command_added",
+      "path": "ply inbox name"
     },
     {
       "after": {
@@ -13707,6 +13851,19 @@
             "usage": "start the explicit Goal once"
           },
           {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "choice",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "with --apply, the choice_id from ply agent choose that the start was made from"
+          },
+          {
             "annotations": {
               "cobra_annotation_flag_set_by_cobra": [
                 "true"
@@ -13795,7 +13952,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Preview a registered Goal and existing Task worktree. The worktree must be clean on its bound ref, at the bound commit or a descendant of it. A Goal missing a provider, model or effort is stopped before a new start. --apply starts one visible Claude or Codex agent, chosen by the Goal executor provider. The executor model and effort are passed to the agent CLI (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent tab gets PLY_ACTOR=<provider>:<task>, so the Ply commands the agent runs record it as actor. When Git ignores .build/ in the Task worktree, the tab also gets GOCACHE=<worktree>/.build/go-build and CLAUDE_CODE_TMPDIR=<worktree>/.build/tmp. When Git ignores .build/ in the workspace root, it gets TMPDIR and GOTMPDIR=<workspace>/.build/tmp/<id>, a directory of this Goal revision's own that a later start removes once Herdr no longer lists the agent's terminal. GIT_CEILING_DIRECTORIES names the .build/tmp directories in use. Where .build/ is not ignored, --apply warns and starts without that part. The prompt names the ply workspace task spec show --document command that reads each Goal document; everything else is inherited runtime policy. A durable reservation per Goal revision prevents duplicate launches after failure or unknown effects; inspect its receipt and pane. A later revision of the same Task starts its own agent; a Task whose receipt names no revision, written by an earlier Ply, keeps that one receipt and starts no further revision: the next revision needs a new Task. --apply answers two startup dialogs when the pane shows exactly that dialog: Yes in Claude's folder trust for the Task worktree (receipt folder_trust_accepted) and Skip in Codex's update prompt (receipt codex_update_skipped). When the start stopped before its prompt on any other screen, settle the pane yourself and rerun with --apply --resume: it sends the same Goal prompt at most once to the same agent and never resends an unknown prompt.\n\nBefore a new start, also in the preview, Ply reads the quota as ply agent does (the Codex read can take up to 15 s). --apply refuses with quota_model_exhausted when the executor's model is reported used up with ply quota report, with quota_floor when a shared window is at or below the policy minimum, and with quota_skewed when the executor's provider has under a third of the other provider's rate while the other has at least 10 % left in every shared window. A provider's rate is its lowest shared window rate: percent left per day until the reset, where a reset under an hour ahead counts as one hour. A current ply quota prefer for the executor provider bypasses skew only. The policy, reports and preference are assessed by the same function used by ply agent choose. If the policy file cannot be read, goal-start uses the default policy and warns; choose still fails with the filename. Skew is compared only against a provider above the floor with at least one policy model not reported exhausted. The preview shows the result as quota_guard (ok, refused with its code, or unknown) without refusing. A provider whose quota cannot be read, is stale, waits for a reset or lacks a reset time is unknown: the providers are then not compared and the start goes ahead with a warning. --quota-override \"<reason>\" starts anyway and records the reason, the code and both rates on goal_start_reserved in the Task journal; the Goal and the receipt do not carry it. --resume does not read or check quota.\n\nKoordinatorretur velges i Goal.constraints. Goal-start oppretter ingen koordinator og krever ingen retur.",
+        "long": "Preview a registered Goal and existing Task worktree. The worktree must be clean on its bound ref, at the bound commit or a descendant of it. A Goal missing a provider, model or effort is stopped before a new start. --apply starts one visible Claude or Codex agent, chosen by the Goal executor provider. The executor model and effort are passed to the agent CLI (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent tab gets PLY_ACTOR=<provider>:<task>, so the Ply commands the agent runs record it as actor. When Git ignores .build/ in the Task worktree, the tab also gets GOCACHE=<worktree>/.build/go-build and CLAUDE_CODE_TMPDIR=<worktree>/.build/tmp. When Git ignores .build/ in the workspace root, it gets TMPDIR and GOTMPDIR=<workspace>/.build/tmp/<id>, a directory of this Goal revision's own that a later start removes once Herdr no longer lists the agent's terminal. GIT_CEILING_DIRECTORIES names the .build/tmp directories in use. Where .build/ is not ignored, --apply warns and starts without that part. The prompt names the ply workspace task spec show --document command that reads each Goal document; everything else is inherited runtime policy. A durable reservation per Goal revision prevents duplicate launches after failure or unknown effects; inspect its receipt and pane. A later revision of the same Task starts its own agent; a Task whose receipt names no revision, written by an earlier Ply, keeps that one receipt and starts no further revision: the next revision needs a new Task. --apply answers two startup dialogs when the pane shows exactly that dialog: Yes in Claude's folder trust for the Task worktree (receipt folder_trust_accepted) and Skip in Codex's update prompt (receipt codex_update_skipped). When the start stopped before its prompt on any other screen, settle the pane yourself and rerun with --apply --resume: it sends the same Goal prompt at most once to the same agent and never resends an unknown prompt.\n\nBefore a new start, also in the preview, Ply reads the quota as ply agent does (the Codex read can take up to 15 s). --apply refuses with quota_model_exhausted when the executor's model is reported used up with ply quota report, with quota_floor when a shared window is at or below the policy minimum, and with quota_skewed when the executor's provider has under a third of the other provider's rate while the other has at least 10 % left in every shared window. A provider's rate is its lowest shared window rate: percent left per day until the reset, where a reset under an hour ahead counts as one hour. A current ply quota prefer for the executor provider bypasses skew only. A Task registered with --role reviewer is a review start and is not refused for skew; the floor and a model reported used up still refuse it. The policy, reports and preference are assessed by the same function used by ply agent choose. If the policy file cannot be read, goal-start uses the default policy and warns; choose still fails with the filename. Skew is compared only against a provider above the floor with at least one policy model not reported exhausted. The preview shows the result as quota_guard (ok, refused with its code, or unknown) without refusing. A provider whose quota cannot be read, is stale, waits for a reset or lacks a reset time is unknown: the providers are then not compared and the start goes ahead with a warning. --quota-override \"<reason>\" starts anyway and records the reason, the code and both rates on goal_start_reserved in the Task journal; the Goal and the receipt do not carry it. --resume does not read or check quota.\n\nA start is logged in the Project's agent choice log (ply agent choose log); --choice names the choice_id from ply agent choose it was made from, and an id the log does not hold as a choice gives a warning, never a stop. The answer is the same with or without --choice.\n\nKoordinatorretur velges i Goal.constraints. Goal-start oppretter ingen koordinator og krever ingen retur.",
         "path": "ply workflow goal-start",
         "runnable": true,
         "short": "Start an explicitly assigned Goal in its bound Task worktree",
@@ -14179,7 +14336,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "how long the post holds, at most 4h or 24h for needs_answer (required)"
+            "usage": "how long the post holds, at most 4h or 24h for needs_answer, restart_ready and failed (required)"
           },
           {
             "annotations": {},
@@ -14261,7 +14418,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "one of working, waiting_background, needs_answer, done (required)"
+            "usage": "one of working, waiting_background, needs_answer, done, restart_ready, failed (required)"
           }
         ],
         "has_args_validator": true,
@@ -14270,7 +14427,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "States: working, waiting_background, needs_answer, done. --ref is an ID such as ASSIGNMENT-61, PLAN-36/arch or a backlog ID, never free text. --for is a Go duration such as 30m or 2h.\nPly sets reported_at and expires_at. Set again to renew; clear when you continue, finish or restart.",
+        "long": "States: working, waiting_background, needs_answer, done, restart_ready, failed. --ref is an ID such as ASSIGNMENT-61, PLAN-36/arch or a backlog ID, never free text. --for is a Go duration such as 30m or 2h.\nPly sets reported_at and expires_at. Set again to renew; clear when you continue, finish or restart.",
         "path": "ply agent-status set",
         "runnable": true,
         "short": "Replace your own post and print it",
@@ -14475,10 +14632,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Show, in the order they were written, the messages, delivery events, read marks and follow changes after --after (the\nnext_cursor of an earlier call; empty starts from the beginning). A replayed write is listed again, so apply changes by key.\nA follow change carries the follow list as it is now. A line that cannot be used is listed under invalid and passed.\ninbox_cursor_invalid means the cursor belongs to another or a recreated log: start again from the empty cursor.\n--from-end gives no changes, only next_cursor after the last complete line (empty without a log). To start, take that cursor,\nread follow list and message list without --conversation, then follow changes from the cursor; a write in between can come twice.",
+        "long": "Show, in the order they were written, the messages, delivery events, read marks, follow and name changes after --after\n(the next_cursor of an earlier call; empty starts from the beginning). A replayed write is listed again, so apply changes by key.\nA follow change carries the follow list as it is now; a name change carries the name as it was set, and only a new name is one.\nA line that cannot be used is listed under invalid and passed.\n--from-end gives no changes, only next_cursor after the last complete line (empty without a log). To start, take that cursor,\nread follow list, name list and message list without --conversation, then follow changes from the cursor; a write in between\ncan come twice.\ninbox_cursor_invalid means the cursor belongs to another log. An archive run that moved messages replaces the log: the new\nlog starts with an archive change (before_utc) and has nothing written before it. Start again as above; changes from the\nempty cursor does not give the messages that are still active.",
         "path": "ply inbox changes",
         "runnable": true,
-        "short": "Show everything written after a cursor: messages, events, read marks and follow changes",
+        "short": "Show everything written after a cursor: messages, events, read marks, follow and name changes",
         "suggest_for": null,
         "traverse_children": false,
         "use": "changes"
@@ -15651,7 +15808,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The agent judges the task and gives a level with a one-line reason; Ply chooses the provider from quota and the model and effort from the policy (ply agent policy show).\n--level light|standard|expert: the policy lists models per provider and level. The list is not a strict order: Ply picks the model with the most quota capacity per day among those that can be chosen, and the order decides only between equal ones.\n--author-provider and --author-model together make the choice a review: Ply first seeks another provider's model at the level, then another model of the author's provider, then the same at each higher level in turn (light, standard, expert); reason names the fallback used. no_reviewer means no such model can be chosen.",
+        "long": "The agent judges the task and gives a level with a one-line reason; Ply chooses the provider from quota and the model and effort from the policy (ply agent policy show).\n--level light|standard|expert: the policy lists models per provider and level. The list is not a strict order: Ply picks the model with the most quota capacity per day among those that can be chosen, and the order decides only between equal ones.\n--author-provider and --author-model together make the choice a review: Ply first seeks another provider's model at the level, then another model of the author's provider, then the same at each higher level in turn (light, standard, expert); reason names the fallback used. no_reviewer means no such model can be chosen.\nA provider that is quota_skewed is not chosen without an author, but can review another provider's work until it is at min_remaining_percent; reason says so. A model reported used up is never chosen.\nThe choice is logged (ply agent choose log) and choice_id is its id in the log, left out when it could not be logged; the text output gives it as choice_id <id> after the choice. Pass it as --choice to ply workflow goal-start or ply agent assignment, and to ply agent choose outcome when the work is done.",
         "path": "ply agent choose",
         "runnable": true,
         "short": "Choose an agent provider, model and effort from quota and policy",
@@ -15661,6 +15818,102 @@
       },
       "kind": "command_added",
       "path": "ply agent choose"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "before",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "archive the messages with sent_at_utc before this time, RFC 3339 UTC with Z"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for archive"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "owner",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "owner ID ([A-Za-z0-9_.-]{1,64})"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Contract ply-inbox-v2 (schemas/ply-inbox-v2): conversations of one owner in a project, in <project wrapper>/data/inbox/<owner>/v2/.\nThe Project is found through the workspace's project metadata. v1 (put, show, list, mark) is unchanged beside it.\narchive --before moves every message whose sent_at_utc is before the time to <owner>/v2/archive/<YYYY-MM>.jsonl, one line\nper message with its events and read mark. The conversations' follow list and names stay. An archived message is not in\nmessage list, message show or changes; event put and message mark for it are inbox_item_not_found, and message put with\nthe same key is created and active until the next run. The messages move a batch at a time with the lock free in between,\nso other writes get in. A run that moved messages replaces the log (see changes). Running it again, or after a run that\nstopped, is safe: a message is never lost, but can then be in the archive twice. Ply has no rule about age: the caller\nchooses the time.\narchive list pages through the archive for analysis, month by month and in the order written; apply the lines by key.",
+        "path": "ply inbox archive",
+        "runnable": true,
+        "short": "Move the messages sent before a time to the archive, with their events and read marks (ply-inbox-v2)",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "archive"
+      },
+      "kind": "command_added",
+      "path": "ply inbox archive"
     },
     {
       "after": {
@@ -15744,6 +15997,214 @@
       },
       "kind": "command_added",
       "path": "ply machine process-label set"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "choice",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "choice_id from ply agent choose that the start was made from"
+          },
+          {
+            "annotations": {},
+            "default": "claude",
+            "deprecated": "",
+            "hidden": false,
+            "name": "claude-bin",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Claude executable"
+          },
+          {
+            "annotations": {},
+            "default": "codex",
+            "deprecated": "",
+            "hidden": false,
+            "name": "codex-bin",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Codex executable"
+          },
+          {
+            "annotations": {},
+            "default": ".",
+            "deprecated": "",
+            "hidden": false,
+            "name": "cwd",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Existing working directory; no worktree is created"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "effort",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Native reasoning effort for the agent CLI (Claude --effort, Codex -c model_reasoning_effort)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for assignment"
+          },
+          {
+            "annotations": {},
+            "default": "herdr",
+            "deprecated": "",
+            "hidden": false,
+            "name": "herdr-bin",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Herdr executable"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_bash_completion_one_required_flag": [
+                "true"
+              ]
+            },
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "herdr-workspace",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Explicit Herdr workspace ID"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "label",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "New tab label and, in lower case, the agent's name (defaults to Assignment ID)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "model",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Native model for the agent CLI (Claude and Codex --model)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_bash_completion_one_required_flag": [
+                "true"
+              ]
+            },
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Explicit Ply project identifier"
+          },
+          {
+            "annotations": {},
+            "default": "claude",
+            "deprecated": "",
+            "hidden": false,
+            "name": "provider",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Agent provider: claude or codex"
+          },
+          {
+            "annotations": {},
+            "default": "45s",
+            "deprecated": "",
+            "hidden": false,
+            "name": "timeout",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "duration",
+            "usage": "Total launch/observation budget"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. --model and --effort, each optional, are passed to the agent CLI as goal-start does (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent's name in the register is --label in lower case, by default the Assignment ID in lower case (assignment-7); it must match ^[a-z0-9][a-z0-9-]{0,63}$ or the start is refused. The initial prompt passes it as --name, and the agent gets PLY_ACTOR=<name>, PLY_AGENT_STARTED_BY=ply and, when given, PLY_AGENT_MODEL and PLY_AGENT_EFFORT, which ply agent hello reads. A name that a live agent is registered with is refused before the tab opens; a gone post does not hold its name. The start is logged in the Project's agent choice log (ply agent choose log); --choice names the choice_id from ply agent choose it was made from, and an id the log does not hold as a choice gives a warning, never a stop. No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished.",
+        "path": "ply agent assignment",
+        "runnable": true,
+        "short": "Start Claude or Codex with the Assignment skill in a new visible Herdr tab",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "assignment ASSIGNMENT-ID"
+      },
+      "kind": "command_added",
+      "path": "ply agent assignment"
     },
     {
       "after": {
@@ -16045,115 +16506,6 @@
       },
       "kind": "command_added",
       "path": "ply inbox follow add"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "conversation",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "conversation ID (conv_ and 32 hex)"
-          },
-          {
-            "annotations": {},
-            "default": "text",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (text or json)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for label"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "label",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "name, one line of 1-64 code points"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "owner",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "owner ID ([A-Za-z0-9_.-]{1,64})"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "project ID"
-          }
-        ],
-        "has_args_validator": false,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "",
-        "path": "ply inbox follow label",
-        "runnable": true,
-        "short": "Set the last seen name of a followed conversation",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "label"
-      },
-      "kind": "command_added",
-      "path": "ply inbox follow label"
     },
     {
       "after": {
@@ -16706,6 +17058,115 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for set"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "name",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "name, one line of 1-64 code points"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "owner",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "owner ID ([A-Za-z0-9_.-]{1,64})"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply inbox name set",
+        "runnable": true,
+        "short": "Set the name of a conversation; the same name again changes nothing",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "set"
+      },
+      "kind": "command_added",
+      "path": "ply inbox name set"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "conversation",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "conversation ID (conv_ and 32 hex)"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for show"
           },
           {
@@ -16873,6 +17334,115 @@
       },
       "kind": "command_added",
       "path": "ply inbox show"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "cursor",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "next_cursor of an earlier archive list"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          },
+          {
+            "annotations": {},
+            "default": "20",
+            "deprecated": "",
+            "hidden": false,
+            "name": "limit",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "int",
+            "usage": "page size (1-50)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "owner",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "owner ID ([A-Za-z0-9_.-]{1,64})"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply inbox archive list",
+        "runnable": true,
+        "short": "List the archived messages with their events and read marks, one page at a time",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list"
+      },
+      "kind": "command_added",
+      "path": "ply inbox archive list"
     },
     {
       "after": {
@@ -17065,6 +17635,115 @@
       },
       "kind": "command_added",
       "path": "ply agent learning add"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "evidence",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "reference to the evidence, one line"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for outcome"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "level-fit",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "how the level fit the work: low, ok, high"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "model-fit",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "how the model fit the work: low, ok, high"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "reason",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "why, one line (required)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Log an outcome on the choice or start whose id ply agent choose gave as choice_id or ply agent choose log shows: whether its level (--level-fit) and its model (--model-fit) were too low, ok or too high, at least one of them, with a one-line --reason and an optional --evidence reference such as a Task, Assignment or commit. Entries logged before ids have none and get no outcome.\nThe outcome is an entry of its own (event outcome) in the same log, in --project or else the Project that contains the working directory. A second outcome on the same entry does not replace the first; the latest holds in ply agent choose log and its --summary. An unknown id or a log that cannot be written is an error.\nText output is outcome <outcome id> on <id>.",
+        "path": "ply agent choose outcome",
+        "runnable": true,
+        "short": "Log how a logged choice or start turned out",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "outcome <id> [--level-fit low|ok|high] [--model-fit low|ok|high] --reason \"<one line>\" [--evidence <ref>]"
+      },
+      "kind": "command_added",
+      "path": "ply agent choose outcome"
     },
     {
       "after": {
@@ -17684,201 +18363,6 @@
         "flags": [
           {
             "annotations": {},
-            "default": "claude",
-            "deprecated": "",
-            "hidden": false,
-            "name": "claude-bin",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Claude executable"
-          },
-          {
-            "annotations": {},
-            "default": "codex",
-            "deprecated": "",
-            "hidden": false,
-            "name": "codex-bin",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Codex executable"
-          },
-          {
-            "annotations": {},
-            "default": ".",
-            "deprecated": "",
-            "hidden": false,
-            "name": "cwd",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Existing working directory; no worktree is created"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "effort",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Native reasoning effort for the agent CLI (Claude --effort, Codex -c model_reasoning_effort)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for assignment"
-          },
-          {
-            "annotations": {},
-            "default": "herdr",
-            "deprecated": "",
-            "hidden": false,
-            "name": "herdr-bin",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Herdr executable"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_bash_completion_one_required_flag": [
-                "true"
-              ]
-            },
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "herdr-workspace",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Explicit Herdr workspace ID"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "label",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "New tab label (defaults to Assignment ID)"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "model",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Native model for the agent CLI (Claude and Codex --model)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_bash_completion_one_required_flag": [
-                "true"
-              ]
-            },
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Explicit Ply project identifier"
-          },
-          {
-            "annotations": {},
-            "default": "claude",
-            "deprecated": "",
-            "hidden": false,
-            "name": "provider",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Agent provider: claude or codex"
-          },
-          {
-            "annotations": {},
-            "default": "45s",
-            "deprecated": "",
-            "hidden": false,
-            "name": "timeout",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "duration",
-            "usage": "Total launch/observation budget"
-          }
-        ],
-        "has_args_validator": true,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. --model and --effort, each optional, are passed to the agent CLI as goal-start does (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The start is logged in the Project's agent choice log (ply agent choose log). No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished.",
-        "path": "ply agent assignment",
-        "runnable": true,
-        "short": "Start Claude or Codex with the Assignment skill in a new visible Herdr tab",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "assignment ASSIGNMENT-ID"
-      },
-      "kind": "command_added",
-      "path": "ply agent assignment"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
             "default": "false",
             "deprecated": "",
             "hidden": false,
@@ -17992,7 +18476,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project.",
+        "long": "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed.",
         "path": "ply agent start",
         "runnable": true,
         "short": "Start a defined agent with quota and workspace checks",
@@ -19266,6 +19750,89 @@
             "default": "",
             "deprecated": "",
             "hidden": false,
+            "name": "owner",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "owner ID ([A-Za-z0-9_.-]{1,64})"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply inbox name list",
+        "runnable": true,
+        "short": "List the name of every named conversation",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list"
+      },
+      "kind": "command_added",
+      "path": "ply inbox name list"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
             "name": "project",
             "no_opt_default": "",
             "scope": "local",
@@ -19775,7 +20342,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "only the entries asked for by, or starting, this name"
+            "usage": "only the entries asked for by, or starting, this name, and their outcomes"
           },
           {
             "annotations": {},
@@ -19789,6 +20356,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "summary",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "add the count of the latest outcomes per level and model"
           }
         ],
         "has_args_validator": true,
@@ -19797,13 +20377,13 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "ply agent choose, ply agent start (also --here and --resume, which makes no new choice), ply workflow goal-start --apply and ply agent assignment log each choice and start in <project wrapper>/data/agent-choice/<UTC day>.jsonl. choose logs in its --project, else the Project that contains the working directory, also a choice that found no model, with its code; a start in the Project of the agent, Task or Assignment. A start is logged when that call started the agent or sent its prompt, also when a later step such as the register write fails; a repeated start of a finished receipt is not. With --here, where the agent replaces Ply, it is logged right before. The log never stops a choice or a start: a failure is a warning.\nWithout --project the single Project whose wrapper contains the current directory is used. Entries are listed oldest first; --name keeps those asked for by, or starting, that name.\nJSON is kind PlyAgentChoiceLog@1 with project, entries and invalid (files or lines that cannot be read, with file and error). Each entry has at, event (choose, agent_start, goal_start, assignment_start), by, target, level, reason (the agent's), provider, model, effort, choice_reason (Ply's), code (no_provider or no_reviewer, without provider and model, for a choice that found no model) and quota per provider (remaining_percent, capacity_per_day, selectable, code, unknown); fields that are not known are left out. Readers must accept events and fields they do not know.\nText lines are <at> <event> [<provider> <model> <effort> | <code>] [for <target>] [level <level>] by <by>[: <reason>], then invalid <file>: <error>.",
+        "long": "ply agent choose, ply agent start (also --here and --resume, which makes no new choice), ply workflow goal-start --apply and ply agent assignment log each choice and start in <project wrapper>/data/agent-choice/<UTC day>.jsonl. choose logs in its --project, else the Project that contains the working directory, also a choice that found no model, with its code; a start in the Project of the agent, Task or Assignment. A start is logged when that call started the agent or sent its prompt, also when a later step such as the register write fails; a repeated start of a finished receipt is not. With --here, where the agent replaces Ply, it is logged right before. The log never stops a choice or a start: a failure is a warning.\nply agent choose outcome logs an outcome on a choice or start; all outcomes stay and the latest holds.\nWithout --project the single Project whose wrapper contains the current directory is used. Entries are listed oldest first; --name keeps those asked for by, or starting, that name, and their outcomes.\nJSON is kind PlyAgentChoiceLog@1 with project, entries and invalid (files or lines that cannot be read, with file and error). Each entry has id (none on entries logged before ids), at, event (choose, agent_start, goal_start, assignment_start, outcome), by, target, level, reason (the agent's), provider, model, effort, choice_reason (Ply's), code (no_provider or no_reviewer, without provider and model, for a choice that found no model), quota per provider (remaining_percent, capacity_per_day, selectable, code, unknown), choice (the id of the choice a start was made from; a start without a level shows the level of that choice) and outcome (the latest outcome on the entry). An outcome entry has id, at, by, ref (the entry it judges), level_fit and model_fit (low, ok or high), reason and evidence. Fields that are not known are left out. Readers must accept events and fields they do not know.\n--summary adds summary: levels (per level) and models (per model) count the latest outcomes' level_fit and model_fit as low, ok and high, with unknown for an entry without a level or model.\nText lines are <at> <event> [<id>] [<provider> <model> <effort> | <code>] [for <target>] [level <level>] [choice <choice>] by <by>[: <reason>], each followed by its latest outcome as   outcome [level_fit <fit>] [model_fit <fit>] by <by>: <reason>[ (evidence <evidence>)]; outcome entries have no line of their own. Then invalid <file>: <error>, and with --summary summary level|model <name>: low <n> ok <n> high <n>.",
         "path": "ply agent choose log",
         "runnable": true,
         "short": "List the logged agent choices and starts of a Project",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "log [--name <name>]"
+        "use": "log [--name <name>] [--summary]"
       },
       "kind": "command_added",
       "path": "ply agent choose log"

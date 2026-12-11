@@ -1,0 +1,78 @@
+{
+  "kind": "InboxArchiveList@2",
+  "schema_version": 2,
+  "project_id": "ply",
+  "owner": "owner-1",
+  "limit": 2,
+  "cursor": null,
+  "next_cursor": null,
+  "items": [
+    {
+      "kind": "InboxArchivedMessage@2",
+      "schema_version": 2,
+      "archived_at_utc": "2026-11-11T15:00:00.000000000Z",
+      "message": {
+        "kind": "InboxMessage@2",
+        "schema_version": 2,
+        "project_id": "ply",
+        "owner": "owner-1",
+        "conversation_id": "conv_00000000000000000000000000000001",
+        "message_id": "msg_00000000000000000000000000000001",
+        "direction": "owner",
+        "sent_at_utc": "2026-12-10T14:00:00.000000000Z",
+        "title": null,
+        "text": "Kan du se på review-pakken?",
+        "answer_source": null,
+        "provider": null,
+        "write_kind": "live",
+        "recorded_at_utc": "2026-11-11T15:00:00.000000000Z",
+        "payload_sha256": "sha256:6dbe32f2b97d1c7b4853f524b508e98cda0a25c5ab631b978c37ff287b782806"
+      },
+      "events": [
+        {
+          "kind": "InboxEvent@2",
+          "schema_version": 2,
+          "conversation_id": "conv_00000000000000000000000000000001",
+          "message_id": "msg_00000000000000000000000000000001",
+          "number": 1,
+          "state": "submit_attempting",
+          "occurred_at_utc": "2026-12-10T14:00:01.000000000Z",
+          "write_kind": "live",
+          "recorded_at_utc": "2026-11-11T15:00:00.000000000Z"
+        }
+      ],
+      "read_mark": null
+    },
+    {
+      "kind": "InboxArchivedMessage@2",
+      "schema_version": 2,
+      "archived_at_utc": "2026-11-11T15:00:00.000000000Z",
+      "message": {
+        "kind": "InboxMessage@2",
+        "schema_version": 2,
+        "project_id": "ply",
+        "owner": "owner-1",
+        "conversation_id": "conv_00000000000000000000000000000001",
+        "message_id": "msg_00000000000000000000000000000002",
+        "direction": "agent",
+        "sent_at_utc": "2026-12-10T14:02:00.000000000Z",
+        "title": "Svar",
+        "text": "Svar nummer msg_00000000000000000000000000000002",
+        "answer_source": "claude.stop_hook",
+        "provider": "claude",
+        "write_kind": "live",
+        "recorded_at_utc": "2026-11-11T15:00:00.000000000Z",
+        "payload_sha256": "sha256:b3adcef37f24cd23034f4f17324966f2378403e886b080387f3384cc3bb2433e"
+      },
+      "events": [],
+      "read_mark": {
+        "kind": "InboxReadMark@2",
+        "schema_version": 2,
+        "conversation_id": "conv_00000000000000000000000000000001",
+        "message_id": "msg_00000000000000000000000000000002",
+        "marked_at_utc": "2026-11-11T15:00:00.000000000Z"
+      }
+    }
+  ],
+  "invalid": []
+}
