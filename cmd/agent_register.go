@@ -65,10 +65,11 @@ func systemAgentRegisterDependencies() agentRegisterDependencies {
 
 // agentDeviationText says what each deviation means in the text of hello.
 var agentDeviationText = map[string]string{
-	agentregister.DeviationCwdOutsideRepo:   "the working directory is outside every path of the workspace registry",
-	agentregister.DeviationGone:             "Herdr does not know this session",
-	agentregister.DeviationDuplicateName:    "another live session is registered with this name",
-	agentregister.DeviationDuplicatePlanner: "another live session is registered as planner of this project and repo",
+	agentregister.DeviationCwdOutsideRepo:    "the working directory is outside every path of the workspace registry",
+	agentregister.DeviationGone:              "Herdr does not know this session",
+	agentregister.DeviationDuplicateName:     "another live session is registered with this name",
+	agentregister.DeviationDuplicatePlanner:  "another live session is registered as planner of this project and repo",
+	agentregister.DeviationHerdrSessionStale: "Herdr shows an older session in this pane; this session has taken the pane",
 }
 
 // newAgentRegisterCommands are hello, list and forget of ply agent.
@@ -146,17 +147,20 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 	list := prepare(&cobra.Command{
 		Use:   "list [--project <project-id>]",
 		Short: "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",
-		Long: "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by), conversation_id,\n" +
+		Long: "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by, and\n" +
+			"registered_pane, the Herdr pane it registered from, left out outside Herdr), conversation_id,\n" +
 			"observed (pane, tab_id, tab_label, foreground_cwd and state from Herdr, left out when unknown; error when a Herdr read failed;\n" +
 			"context_used_percent, read from the status line of the pane of a Claude («ctx <n>%») or Codex («Context <n>% left»), left out\n" +
 			"when it cannot be read within half a second), status\n" +
 			"(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\n" +
 			"deviations they do not know:\n" +
-			"  cwd_outside_repo  the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n" +
-			"  unregistered      Herdr answered and has a Claude or Codex agent without a post\n" +
-			"  gone              Herdr answered and does not know the registered session\n" +
-			"  duplicate_name    two live sessions are registered with the same name\n" +
-			"  duplicate_planner two live sessions are registered with role planner in the same project and repo\n" +
+			"  cwd_outside_repo    the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n" +
+			"  unregistered        Herdr answered and has a Claude or Codex agent without a post\n" +
+			"  gone                Herdr answered and does not know the registered session\n" +
+			"  duplicate_name      two live sessions are registered with the same name\n" +
+			"  duplicate_planner   two live sessions are registered with role planner in the same project and repo\n" +
+			"  herdr_session_stale Herdr shows an older session in the pane this post registered from; this post, the newest from that\n" +
+			"                      pane, has taken the pane and the older one is gone\n" +
 			"conversation_id (conv_ and 32 hex) is the agent's conversation, derived and never stored: the single live post with role\n" +
 			"planner and both project and repo set has the conversation of (project, repo, planner), so it keeps it across a restart with\n" +
 			"a new session; every other agent with a session has the conversation of its actor. It is left out for an agent without a\n" +
@@ -317,6 +321,8 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 		return agentHello{}, err
 	}
 	r.Provider, r.Actor = provider, provider+":"+session
+	// Always set, so hello outside Herdr clears a pane stored earlier.
+	r.RegisteredPane = os.Getenv("HERDR_PANE_ID")
 	if r.Cwd, err = workspace.ProjectPhysicalWorkingDirectory(d.workspace.Files); err != nil {
 		return agentHello{}, err
 	}

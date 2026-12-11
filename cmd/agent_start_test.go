@@ -246,7 +246,7 @@ func TestAgentTabStartsBothProvidersAndRestartsAfterTheyLeave(t *testing.T) {
 			}
 			store, _ := d.register.store()
 			records, _, err := store.List()
-			if err != nil || len(records) != 1 || records[0].StartedBy != "ply" || records[0].Actor != provider+":s1" || records[0].Model == "" || records[0].Effort != "high" {
+			if err != nil || len(records) != 1 || records[0].StartedBy != "ply" || records[0].Actor != provider+":s1" || records[0].Model == "" || records[0].Effort != "high" || records[0].RegisteredPane != "w1:p2" {
 				t.Fatalf("register %+v %v", records, err)
 			}
 			h.agents = append(h.agents, herdrAgent(provider, "s1", "w1:p2", "w1:t2", filepath.Join(root, "a/app")))
@@ -864,6 +864,44 @@ func TestAgentStartWarnsAboutUnboundAgentInWorkingDirectory(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// Herdr can keep the session of a stopped agent in the pane where a newer
+// agent registered (backlog 20261210-ee35fa46); the start check follows the
+// post that took the pane, as ply agent list does.
+func TestAgentStartFollowsThePostThatTookAPaneWhereHerdrShowsAnOlderSession(t *testing.T) {
+	for name, tc := range map[string]struct {
+		oldName, newName string
+		running          bool
+	}{
+		"stopped agent has the name": {"planner", "other", false},
+		"new agent has the name":     {"other", "planner", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, d, h := planAgentFixture(t)
+			state, err := plyStateDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			put := func(session, name, pane string, at time.Time) {
+				r := agentRecordForTest(root)
+				r.Actor, r.Name, r.RegisteredPane = "claude:"+session, name, pane
+				if _, err := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return at }).Put(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put("old", tc.oldName, "", registerNow)
+			put("new", tc.newName, "w1:p1", registerNow.Add(time.Minute))
+			h.agents = []agentwork.Observation{herdrAgent("claude", "old", "w1:p1", "w1:t1", "/elsewhere")}
+			_, err = runPlanAgent(t, d, "planner", "--project", "a", "--check")
+			if tc.running != (err != nil && strings.Contains(err.Error(), "agent_running") && strings.Contains(err.Error(), "w1:p1")) {
+				t.Fatalf("running %t, error %v", tc.running, err)
+			}
+			if !tc.running && err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

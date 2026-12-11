@@ -2,6 +2,7 @@ package agentregister
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -163,5 +164,143 @@ func TestMergeWithoutAWorkspaceJudgesNoDirectory(t *testing.T) {
 	}
 	if got := byActor(t, agents, "codex:x").Deviations; !reflect.DeepEqual(got, []string{DeviationUnregistered}) {
 		t.Fatalf("unregistered agent deviations %v", got)
+	}
+}
+
+// inPane is a Claude post registered from pane at the minute of 18:mm.
+func inPane(session, name, pane, minute string) Record {
+	r := registered("claude:"+session, name, "/work/ply/main")
+	r.RegisteredPane, r.RegisteredAt = pane, "2026-12-06T18:"+minute+":00Z"
+	return r
+}
+
+// requireBound checks the deviations of each actor and the pane Herdr shows
+// it in ("" for none).
+func requireBound(t *testing.T, agents []Agent, want map[string][]string, panes map[string]string) {
+	t.Helper()
+	for actor, deviations := range want {
+		a := byActor(t, agents, actor)
+		if !reflect.DeepEqual(a.Deviations, deviations) || a.Observed.Pane != panes[actor] {
+			t.Errorf("%s deviations %v in pane %q, want %v in %q", actor, a.Deviations, a.Observed.Pane, deviations, panes[actor])
+		}
+	}
+}
+
+// Herdr 0.9.5 keeps the session of an earlier agent in a pane when a new one
+// starts there without the pane's own shell in between, so it shows the dead
+// session O where the live session N runs (backlog 20261210-ee35fa46).
+func TestMergeGivesAPaneWhereHerdrShowsAnOlderSessionToTheNewestPostFromThePane(t *testing.T) {
+	stale := []string{DeviationHerdrSessionStale}
+	for name, tc := range map[string]struct {
+		records []Record
+		herdr   []LiveAgent
+		want    map[string][]string
+		panes   map[string]string
+	}{
+		"new post from the pane, old post without one": {
+			records: []Record{inPane("o", "planner", "", "00"), inPane("n", "planner", "w1:p1", "05")},
+			herdr:   []LiveAgent{live("claude", "o", "w1:p1", "w1:t1", "/work/ply/main")},
+			want:    map[string][]string{"claude:n": stale, "claude:o": {DeviationGone}},
+			panes:   map[string]string{"claude:n": "w1:p1"},
+		},
+		"chain of three in the pane": {
+			records: []Record{inPane("o", "planner", "w1:p1", "00"), inPane("n", "planner", "w1:p1", "05"), inPane("m", "planner", "w1:p1", "10")},
+			herdr:   []LiveAgent{live("claude", "o", "w1:p1", "w1:t1", "/work/ply/main")},
+			want:    map[string][]string{"claude:m": stale, "claude:n": {DeviationGone}, "claude:o": {DeviationGone}},
+			panes:   map[string]string{"claude:m": "w1:p1"},
+		},
+		"older session also shown in another pane": {
+			records: []Record{inPane("o", "planner", "w1:p2", "00"), inPane("n", "planner", "w1:p1", "05")},
+			herdr:   []LiveAgent{live("claude", "o", "w1:p1", "w1:t1", "/work/ply/main"), live("claude", "o", "w1:p2", "w1:t2", "/work/ply/main")},
+			want:    map[string][]string{"claude:n": {DeviationGone}, "claude:o": {}},
+			panes:   map[string]string{"claude:o": "w1:p1"},
+		},
+		"session in the pane has no post": {
+			records: []Record{inPane("n", "planner", "w1:p1", "05")},
+			herdr:   []LiveAgent{live("claude", "x", "w1:p1", "w1:t1", "/work/ply/main")},
+			want:    map[string][]string{"claude:n": {DeviationGone}, "claude:x": {DeviationUnregistered}},
+			panes:   map[string]string{"claude:x": "w1:p1"},
+		},
+		"registered in the same second": {
+			records: []Record{inPane("o", "planner", "", "05"), inPane("n", "planner", "w1:p1", "05")},
+			herdr:   []LiveAgent{live("claude", "o", "w1:p1", "w1:t1", "/work/ply/main")},
+			want:    map[string][]string{"claude:n": {DeviationGone}, "claude:o": {}},
+			panes:   map[string]string{"claude:o": "w1:p1"},
+		},
+		"another provider in the pane": {
+			records: []Record{registered("codex:o", "planner", "/work/ply/main"), inPane("n", "planner", "w1:p1", "05")},
+			herdr:   []LiveAgent{live("codex", "o", "w1:p1", "w1:t1", "/work/ply/main")},
+			want:    map[string][]string{"claude:n": {DeviationGone}, "codex:o": {}},
+			panes:   map[string]string{"codex:o": "w1:p1"},
+		},
+		// The normal restart: Herdr shows the new session in the pane an
+		// older post registered from.
+		"older post from the pane, newer session shown": {
+			records: []Record{inPane("n", "planner", "w1:p1", "00"), inPane("o", "planner", "", "05")},
+			herdr:   []LiveAgent{live("claude", "o", "w1:p1", "w1:t1", "/work/ply/main")},
+			want:    map[string][]string{"claude:n": {DeviationGone}, "claude:o": {}},
+			panes:   map[string]string{"claude:o": "w1:p1"},
+		},
+		"two newest posts from the pane in the same second": {
+			records: []Record{inPane("o", "planner", "", "00"), inPane("n", "planner", "w1:p1", "05"), inPane("m", "planner", "w1:p1", "05")},
+			herdr:   []LiveAgent{live("claude", "o", "w1:p1", "w1:t1", "/work/ply/main")},
+			want:    map[string][]string{"claude:m": {DeviationGone}, "claude:n": {DeviationGone}, "claude:o": {}},
+			panes:   map[string]string{"claude:o": "w1:p1"},
+		},
+		"post from the pane that Herdr shows elsewhere": {
+			records: []Record{inPane("o", "planner", "", "00"), inPane("n", "reviewer", "w1:p1", "05")},
+			herdr:   []LiveAgent{live("claude", "o", "w1:p1", "w1:t1", "/work/ply/main"), live("claude", "n", "w1:p3", "w1:t3", "/work/ply/main")},
+			want:    map[string][]string{"claude:n": {}, "claude:o": {}},
+			panes:   map[string]string{"claude:n": "w1:p3", "claude:o": "w1:p1"},
+		},
+	} {
+		// The order of the posts never decides the pane.
+		reversed := slices.Clone(tc.records)
+		slices.Reverse(reversed)
+		for order, records := range map[string][]Record{"in order": tc.records, "reversed": reversed} {
+			t.Run(name+" "+order, func(t *testing.T) {
+				agents := Merge(records, Herdr{Agents: tc.herdr}, nil, underWork)
+				requireBound(t, agents, tc.want, tc.panes)
+				if len(agents) != len(tc.want) {
+					t.Fatalf("agents %+v, want one per actor in %v", agents, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestMergeWithoutAnAnswerFromHerdrTakesNoPane(t *testing.T) {
+	records := []Record{inPane("o", "planner", "", "00"), inPane("n", "planner", "w1:p1", "05")}
+	agents := Merge(records, Herdr{Error: "herdr_source_unavailable"}, nil, underWork)
+	requireBound(t, agents, map[string][]string{"claude:n": {}, "claude:o": {}}, nil)
+}
+
+func TestMergeGivesThePlannerConversationToThePostThatTookThePane(t *testing.T) {
+	planner := func(session, pane, minute string) Record {
+		r := inPane(session, "ply-planner", pane, minute)
+		r.Role, r.Repo = RolePlanner, "ply-planner"
+		return r
+	}
+	herdr := Herdr{Agents: []LiveAgent{live("claude", "o", "w1:p1", "w1:t1", "/work/ply/main")}}
+	agents := Merge([]Record{planner("o", "", "00"), planner("n", "w1:p1", "05")}, herdr, nil, underWork)
+	conversation := plannerConversationID("ply", "ply-planner")
+	if n, o := byActor(t, agents, "claude:n"), byActor(t, agents, "claude:o"); n.ConversationID != conversation || o.ConversationID == conversation ||
+		!reflect.DeepEqual(n.Deviations, []string{DeviationHerdrSessionStale}) {
+		t.Fatalf("new %+v\nold %+v", n, o)
+	}
+
+	// A second live planner elsewhere makes the one that took the pane a
+	// duplicate, and the gone one none.
+	herdr.Agents = append(herdr.Agents, live("claude", "q", "w1:p2", "w1:t2", "/work/ply/main"))
+	agents = Merge([]Record{planner("o", "", "00"), planner("n", "w1:p1", "05"), planner("q", "w1:p2", "01")}, herdr, nil, underWork)
+	requireBound(t, agents, map[string][]string{
+		"claude:n": {DeviationDuplicateName, DeviationDuplicatePlanner, DeviationHerdrSessionStale},
+		"claude:q": {DeviationDuplicateName, DeviationDuplicatePlanner},
+		"claude:o": {DeviationGone},
+	}, map[string]string{"claude:n": "w1:p1", "claude:q": "w1:p2"})
+	for _, a := range agents {
+		if a.ConversationID == conversation {
+			t.Fatalf("%s has the planner conversation of a duplicate", a.Actor)
+		}
 	}
 }

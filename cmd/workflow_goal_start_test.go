@@ -996,7 +996,7 @@ func TestGoalStartRegistersTheBoundSession(t *testing.T) {
 		t.Fatalf("register %+v %+v %v", records, invalid, err)
 	}
 	r := records[0]
-	if r.Actor != "codex:"+receipt.Session || r.Task != "moved" || r.Name != "moved" || r.Cwd != worktree || r.StartedBy != "ply" || r.Model != "gpt-6-astra" || r.Effort != "high" || r.Project == "" || r.Repo == "" {
+	if r.Actor != "codex:"+receipt.Session || r.Task != "moved" || r.Name != "moved" || r.Cwd != worktree || r.StartedBy != "ply" || r.Model != "gpt-6-astra" || r.Effort != "high" || r.Project == "" || r.Repo == "" || receipt.Pane == "" || r.RegisteredPane != receipt.Pane {
 		t.Fatalf("post %+v", r)
 	}
 }

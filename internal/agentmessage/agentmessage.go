@@ -266,12 +266,17 @@ func (d Delivery) prepare(attempt *Attempt, to string) (agentwork.Identity, stri
 	if err != nil {
 		return agentwork.Identity{}, "", ReasonHerdrUnavailable
 	}
+	shown := make([]agentregister.LiveAgent, len(agents))
+	for i, a := range agents {
+		shown[i] = agentregister.LiveAgent{Provider: a.Provider, Session: a.Session, Pane: a.Pane}
+	}
+	bound := agentregister.Bind(d.Records, shown)
 	var live []agentwork.Observation
+	var actor string
 	for _, r := range d.Records {
-		_, session, _ := strings.Cut(r.Actor, ":")
-		for _, a := range agents {
-			if r.Name == to && a.Provider == r.Provider && a.Session == session {
-				live = append(live, a)
+		if binding, found := bound[r.Actor]; found && r.Name == to {
+			for _, i := range binding.Indexes {
+				live, actor = append(live, agents[i]), r.Actor
 			}
 		}
 	}
@@ -281,8 +286,10 @@ func (d Delivery) prepare(attempt *Attempt, to string) (agentwork.Identity, stri
 	case len(live) > 1:
 		return agentwork.Identity{}, "", ReasonRecipientAmbiguous
 	}
+	// Herdr is addressed with the session it shows, which may be an older
+	// one than the recipient's own (see agentregister.Bind).
 	target := live[0].Identity
-	attempt.Session, attempt.Pane = target.Provider+":"+target.Session, target.Pane
+	attempt.Session, attempt.Pane = actor, target.Pane
 	seen, err := d.Herdr.Get(target)
 	switch {
 	case err != nil:

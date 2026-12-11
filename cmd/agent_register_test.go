@@ -66,8 +66,8 @@ func herdrAgent(provider, session, pane, tab, cwd string) agentwork.Observation 
 }
 
 // registerSession gives the test its own register directory and exactly the
-// session variables it names, and no loop run; the variables of the session
-// running the tests never leak in.
+// session variables it names, no Herdr pane and no loop run; the variables of
+// the session running the tests never leak in.
 func registerSession(t *testing.T, claude, codex string) string {
 	t.Helper()
 	state := t.TempDir()
@@ -75,6 +75,7 @@ func registerSession(t *testing.T, claude, codex string) string {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", claude)
 	t.Setenv("CODEX_THREAD_ID", codex)
 	t.Setenv("PLY_LOOP_RUN_ID", "")
+	t.Setenv("HERDR_PANE_ID", "")
 	return filepath.Join(state, "ply", "agents")
 }
 
@@ -906,5 +907,49 @@ func TestAgentListGivesThePlannerOfARepoOneConversation(t *testing.T) {
 	text, err := runAgentRegister(t, herdr, root, "list")
 	if err != nil || !strings.Contains(text, "a-plan claude:s-2 planner a working w1:p2 - duplicate_planner\n") {
 		t.Fatalf("text %q %v", text, err)
+	}
+}
+
+// The pane a session registers from is the Herdr pane of its own environment,
+// and hello outside Herdr clears the pane an earlier hello stored.
+func TestAgentHelloStoresItsOwnPaneAndClearsItOutsideHerdr(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	directory := registerSession(t, "s-1", "")
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd)}}
+	if hello := agentHelloJSON(t, herdr, cwd, "--name", "solo", "--role", "developer"); hello.Agent.RegisteredPane != "w1:p1" {
+		t.Fatalf("agent %+v", hello.Agent)
+	}
+	t.Setenv("HERDR_PANE_ID", "")
+	if hello := agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "solo", "--role", "developer"); hello.Agent.RegisteredPane != "" {
+		t.Fatalf("agent %+v", hello.Agent)
+	}
+	records, _, err := agentregister.Open(directory, func() time.Time { return registerNow }).List()
+	if err != nil || len(records) != 1 || records[0].RegisteredPane != "" {
+		t.Fatalf("records %+v %v", records, err)
+	}
+}
+
+// hello in the pane where Herdr still shows the stopped session answers with
+// that pane and the stale deviation, not gone.
+func TestAgentHelloInAPaneWhereHerdrShowsAnOlderSessionTakesThePane(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	directory := registerSession(t, "s-new", "")
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	old := agentRecordForTest(root)
+	old.Actor = "claude:s-old"
+	if _, err := agentregister.Open(directory, func() time.Time { return registerNow.Add(-time.Hour) }).Put(old); err != nil {
+		t.Fatal(err)
+	}
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-old", "w1:p1", "w1:t1", cwd)}}
+	hello := agentHelloJSON(t, herdr, cwd, "--name", "planner", "--role", "planner")
+	if hello.Agent.Observed.Pane != "w1:p1" || !reflect.DeepEqual(hello.Agent.Deviations, []string{agentregister.DeviationHerdrSessionStale}) {
+		t.Fatalf("agent %+v", hello.Agent)
+	}
+	out, err := runAgentRegister(t, herdr, cwd, "hello", "--name", "planner", "--role", "planner")
+	if err != nil || !strings.Contains(out, "deviation herdr_session_stale: "+agentDeviationText[agentregister.DeviationHerdrSessionStale]) || agentDeviationText[agentregister.DeviationHerdrSessionStale] == "" {
+		t.Fatalf("text %q %v", out, err)
 	}
 }

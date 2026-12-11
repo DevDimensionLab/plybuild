@@ -248,6 +248,9 @@ func TestDeliverRefusesWithoutSending(t *testing.T) {
 			h.agents = append(h.agents, live("codex", "t1", "w1:p2", "idle"))
 			d.Records = append(d.Records, post("codex", "t1", recipientName))
 		}, ReasonRecipientAmbiguous, Attempt{}},
+		"session shown in two panes": {func(_ *Delivery, h *fakeHerdr) {
+			h.agents = append(h.agents, live("claude", "s1", "w1:p2", "idle"))
+		}, ReasonRecipientAmbiguous, Attempt{}},
 		// The register changed after the message was stored in Project ply.
 		"name also registered in another project": {func(d *Delivery, _ *fakeHerdr) {
 			elsewhere := post("codex", "t7", recipientName)
@@ -614,4 +617,33 @@ func TestAnEmptyLogIsAValidHistoryWithoutAttempts(t *testing.T) {
 	if len(herdr.sent) != 1 {
 		t.Fatalf("sent %q", herdr.sent)
 	}
+}
+
+// Herdr can keep the session of a stopped agent O in the pane where a newer
+// agent N registered (backlog 20261210-ee35fa46): the message to a name goes
+// to the pane of the post that took it, never to the stopped one.
+func TestDeliverFollowsThePostThatTookAPaneWhereHerdrShowsAnOlderSession(t *testing.T) {
+	at := func(r agentregister.Record, pane, minute string) agentregister.Record {
+		r.RegisteredPane, r.RegisteredAt = pane, "2026-12-07T19:"+minute+":00Z"
+		return r
+	}
+	t.Run("new post has the name", func(t *testing.T) {
+		d, herdr, _ := fixture(t, "idle")
+		herdr.agents = []agentwork.Observation{live("claude", "o", "w1:p1", "idle")}
+		d.Records = []agentregister.Record{at(post("claude", "o", "ply-old"), "", "00"), at(post("claude", "n", recipientName), "w1:p1", "05")}
+		requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+		if want := []string{"wait w1:p1 " + messageLine}; !reflect.DeepEqual(herdr.sent, want) {
+			t.Fatalf("sent %q", herdr.sent)
+		}
+		requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:n", Pane: "w1:p1", State: "idle", Outcome: OutcomeDelivered})
+	})
+	t.Run("stopped post has the name", func(t *testing.T) {
+		d, herdr, _ := fixture(t, "idle")
+		herdr.agents = []agentwork.Observation{live("claude", "o", "w1:p1", "idle")}
+		d.Records = []agentregister.Record{at(post("claude", "o", recipientName), "", "00"), at(post("claude", "n", "ply-new"), "w1:p1", "05")}
+		requireOutcome(t, deliver(t, d), OutcomeNotDelivered, ReasonRecipientNotRunning)
+		if len(herdr.sent) != 0 {
+			t.Fatalf("sent %q", herdr.sent)
+		}
+	})
 }

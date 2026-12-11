@@ -461,7 +461,7 @@ func registerGoalAgent(d taskwork.Dependencies, task taskwork.TaskRecord, plan g
 	if err != nil {
 		return err
 	}
-	r := agentregister.Record{Actor: plan.Provider + ":" + receipt.Session, Name: plan.Task, Role: "developer", Project: string(task.ProjectID), Repo: string(task.RepoID), Task: plan.Task, Cwd: plan.Worktree, Provider: plan.Provider, StartedBy: agentregister.StartedByPly}
+	r := agentregister.Record{Actor: plan.Provider + ":" + receipt.Session, Name: plan.Task, Role: "developer", Project: string(task.ProjectID), Repo: string(task.RepoID), Task: plan.Task, Cwd: plan.Worktree, Provider: plan.Provider, StartedBy: agentregister.StartedByPly, RegisteredPane: receipt.Pane}
 	if plan.Model != nil {
 		r.Model = *plan.Model
 	}

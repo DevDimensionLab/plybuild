@@ -342,3 +342,19 @@ func TestCompactLogReadsOnlyRegularFilesOfValidNames(t *testing.T) {
 		t.Fatalf("compact through a link: %v, sent %q", err, herdr.sent)
 	}
 }
+
+// Herdr can keep the session of a stopped agent in the pane where the
+// recipient registered (backlog 20261210-ee35fa46): the log names the
+// recipient's own session, as the message log does.
+func TestCompactLogsTheSessionOfThePostThatTookThePane(t *testing.T) {
+	c, herdr := compactFixture(t)
+	herdr.agents = []agentwork.Observation{live("claude", "o", "w1:p1", "idle")}
+	old, taken := post("claude", "o", "ply-old"), post("claude", "n", recipientName)
+	old.RegisteredAt = "2026-12-07T19:00:00Z"
+	taken.RegisteredPane, taken.RegisteredAt = "w1:p1", "2026-12-07T19:05:00Z"
+	c.Delivery.Records = []agentregister.Record{old, taken}
+	got := compact(t, c)
+	if got.Outcome != OutcomeCompacted || got.Provider != "claude" || got.Session != "n" || got.Pane != "w1:p1" {
+		t.Fatalf("attempt %+v", got)
+	}
+}

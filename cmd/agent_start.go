@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -242,7 +243,12 @@ func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, here
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
-	for _, live := range agents {
+	shown := make([]agentregister.LiveAgent, len(agents))
+	for i, a := range agents {
+		shown[i] = agentregister.LiveAgent{Provider: a.Provider, Session: a.Session, Pane: a.Pane}
+	}
+	bound := agentregister.Bind(records, shown)
+	for i, live := range agents {
 		if herePane != "" && live.Pane == herePane {
 			continue
 		}
@@ -262,7 +268,7 @@ func (d agentStartDependencies) checkRunning(p agentStartPlan, resume bool, here
 			}
 		}
 		for _, r := range records {
-			if r.Name == p.Name && live.Session != "" && r.Actor == live.Provider+":"+live.Session {
+			if r.Name == p.Name && slices.Contains(bound[r.Actor].Indexes, i) {
 				return false, agentRunningError(p.Name, live.Pane)
 			}
 		}
@@ -521,7 +527,7 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 		if e != nil {
 			return receipt, errors.Join(startErr, e)
 		}
-		_, e = store.RegisterStart(agentregister.Record{QuotaOverride: p.QuotaOverride, Actor: in.Provider + ":" + receipt.Session, Name: p.Name, Role: p.definition.Role, Project: p.Project, Repo: p.definition.Repo, Cwd: p.Cwd, Provider: in.Provider, Model: p.Choice.Model, Effort: p.Choice.Effort, StartedBy: agentregister.StartedByPly}, resume)
+		_, e = store.RegisterStart(agentregister.Record{QuotaOverride: p.QuotaOverride, Actor: in.Provider + ":" + receipt.Session, Name: p.Name, Role: p.definition.Role, Project: p.Project, Repo: p.definition.Repo, Cwd: p.Cwd, Provider: in.Provider, Model: p.Choice.Model, Effort: p.Choice.Effort, StartedBy: agentregister.StartedByPly, RegisteredPane: receipt.Pane}, resume)
 		startErr = errors.Join(startErr, e)
 	}
 	return receipt, startErr

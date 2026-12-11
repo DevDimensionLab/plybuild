@@ -2,6 +2,7 @@ package agentregister
 
 import (
 	"sort"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 )
@@ -19,7 +20,10 @@ const (
 	DeviationDuplicateName = "duplicate_name"
 	// DeviationDuplicatePlanner: two live sessions are registered as planner
 	// in the same project and repo, so neither has the planner conversation.
-	DeviationDuplicatePlanner   = "duplicate_planner"
+	DeviationDuplicatePlanner = "duplicate_planner"
+	// DeviationHerdrSessionStale: Herdr shows an older session in the pane
+	// this post registered from, so the post took the pane (see Bind).
+	DeviationHerdrSessionStale  = "herdr_session_stale"
 	DeviationModelNotAdvised    = "model_not_advised"
 	DeviationProviderNotAdvised = "provider_not_advised"
 )
@@ -86,7 +90,8 @@ type Agent struct {
 // name come first, by name and actor; the rest follow by actor and pane.
 func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo func(cwd string) bool) []Agent {
 	answered := herdr.Agents != nil || herdr.Error == ""
-	live := map[string]LiveAgent{}
+	bound := Bind(records, herdr.Agents)
+	shown := map[string]LiveAgent{}
 	var sessionless []LiveAgent
 	for _, a := range herdr.Agents {
 		if a.Provider != Providers[0] && a.Provider != Providers[1] {
@@ -97,13 +102,13 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 			continue
 		}
 		actor := a.Provider + ":" + a.Session
-		if seen, found := live[actor]; !found || a.Pane < seen.Pane {
-			live[actor] = a
+		if seen, found := shown[actor]; !found || a.Pane < seen.Pane {
+			shown[actor] = a
 		}
 	}
 	liveByName, liveByPlanner := map[string]int{}, map[string]int{}
 	for _, r := range records {
-		if _, found := live[r.Actor]; found {
+		if _, found := bound[r.Actor]; found {
 			liveByName[r.Name]++
 			if key := plannerKey(r); key != "" {
 				liveByPlanner[key]++
@@ -137,7 +142,11 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 	registered := map[string]bool{}
 	for _, r := range records {
 		registered[r.Actor] = true
-		a, found := live[r.Actor]
+		binding, found := bound[r.Actor]
+		a := LiveAgent{}
+		if found {
+			a = herdr.Agents[binding.Indexes[0]]
+		}
 		switch {
 		case !answered:
 			add(r, Observed{Error: herdr.Error})
@@ -152,13 +161,16 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 			if key != "" && liveByPlanner[key] > 1 {
 				deviations = append(deviations, DeviationDuplicatePlanner)
 			}
+			if binding.Stale {
+				deviations = append(deviations, DeviationHerdrSessionStale)
+			}
 			add(r, observe(a), deviations...)
 			if key != "" && liveByPlanner[key] == 1 {
 				agents[len(agents)-1].ConversationID = plannerConversationID(r.Project, r.Repo)
 			}
 		}
 	}
-	for actor, a := range live {
+	for actor, a := range shown {
 		if !registered[actor] {
 			add(Record{Actor: actor, Provider: a.Provider}, observe(a), DeviationUnregistered)
 		}
@@ -179,4 +191,85 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 		return a.Observed.Pane < b.Observed.Pane
 	})
 	return agents
+}
+
+// Binding is where Herdr shows one post: the indexes of its agents in the
+// agents Herdr listed, the lowest pane first, and whether the post took a pane
+// where Herdr shows an older session.
+type Binding struct {
+	Indexes []int
+	Stale   bool
+}
+
+// Bind is the one lookup from a post to the agent Herdr shows for it, used by
+// Merge, message delivery, compaction and agent start. A post is bound to the
+// agents with its session; Merge shows the one in the lowest pane.
+//
+// Herdr can keep the session S of an earlier agent in a pane P where a new
+// agent of the same provider X started (backlog 20261210-ee35fa46), so the
+// post of the new agent has P as its registered pane while Herdr knows its
+// session nowhere. The candidates for P are the posts of provider X with
+// registered pane P whose session Herdr shows nowhere. The newest candidate
+// takes P, marked Stale, only when S has a post registered strictly earlier
+// and Herdr shows S in no other pane; S's post is then not bound. A candidate
+// registered in the same second as S, or tied with another candidate, or a
+// pane whose session has no post, takes nothing.
+func Bind(records []Record, agents []LiveAgent) map[string]Binding {
+	panes := map[string][]int{}
+	for i, a := range agents {
+		if a.Session != "" && (a.Provider == Providers[0] || a.Provider == Providers[1]) {
+			panes[a.Provider+":"+a.Session] = append(panes[a.Provider+":"+a.Session], i)
+		}
+	}
+	for _, indexes := range panes {
+		sort.SliceStable(indexes, func(i, j int) bool { return agents[indexes[i]].Pane < agents[indexes[j]].Pane })
+	}
+	posts := map[string]Record{}
+	for _, r := range records {
+		posts[r.Actor] = r
+	}
+	bound := map[string]Binding{}
+	for actor := range posts {
+		if indexes, found := panes[actor]; found {
+			bound[actor] = Binding{Indexes: indexes}
+		}
+	}
+	for i, a := range agents {
+		shownAs := a.Provider + ":" + a.Session
+		indexes, found := panes[shownAs]
+		old, registered := posts[shownAs]
+		if !found || !registered || len(indexes) != 1 {
+			continue
+		}
+		var newest *Record
+		tied := false
+		for _, r := range records {
+			if r.Provider != a.Provider || r.RegisteredPane == "" || r.RegisteredPane != a.Pane {
+				continue
+			}
+			if _, shown := panes[r.Actor]; shown {
+				continue
+			}
+			switch {
+			case newest == nil || r.RegisteredAt > newest.RegisteredAt:
+				newest, tied = &r, false
+			case r.RegisteredAt == newest.RegisteredAt:
+				tied = true
+			}
+		}
+		if newest == nil || tied || !registeredBefore(old, *newest) {
+			continue
+		}
+		delete(bound, shownAs)
+		bound[newest.Actor] = Binding{Indexes: []int{i}, Stale: true}
+	}
+	return bound
+}
+
+// registeredBefore reports whether a was registered strictly before b; a
+// time that cannot be read is never before.
+func registeredBefore(a, b Record) bool {
+	at, errA := time.Parse(timeLayout, a.RegisteredAt)
+	bt, errB := time.Parse(timeLayout, b.RegisteredAt)
+	return errA == nil && errB == nil && at.Before(bt)
 }

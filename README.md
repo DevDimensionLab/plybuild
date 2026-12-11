@@ -1143,11 +1143,14 @@ ply agent forget --actor claude:<session-id>
 - The **name** (`^[a-z0-9][a-z0-9-]{0,63}$`) is the agent's identity: its Herdr
   tab, plan owner and `PLY_ACTOR` use it. The **session**, `claude:<session>`
   or `codex:<session>`, is the register's key and the link to Herdr. A pane
-  ID is never identity.
+  ID is never identity; the post's `registered_pane` only decides which post
+  has a pane where Herdr shows an older session (`herdr_session_stale`).
 - `hello` reads the session from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`
   (exactly one must be set) and the working directory from where it runs. The
   post is one file per session in `$XDG_STATE_HOME/ply/agents` (default below
-  `~/.local/state`); `hello` again from the same session replaces it. Project
+  `~/.local/state`); `hello` again from the same session replaces it. The post
+  keeps `registered_pane`, the pane in `HERDR_PANE_ID` (left out outside Herdr;
+  `ply agent start` stores the pane it started in). Project
   and repo are optional, so an agent outside a Project can register. In a
   workspace `--project` and `--repo` must be registered there; outside one any
   valid ID is accepted. The answer is the post, `observed` and `deviations`,
@@ -1168,6 +1171,7 @@ ply agent forget --actor claude:<session-id>
   | `gone` | Herdr answered and does not know the registered session |
   | `duplicate_name` | two live sessions are registered with the same name |
   | `duplicate_planner` | two live sessions are registered with role `planner` in the same project and repo |
+  | `herdr_session_stale` | Herdr shows an older session in the pane this post registered from: Herdr can keep a stopped agent's session when a new one starts in the pane without its own shell in between. The newest post from the pane whose session Herdr shows nowhere takes the pane when the shown session has a post registered strictly earlier and Herdr shows it in no other pane; that older post is then `gone`. Messages, compaction and `ply agent start` follow the same lookup. Known limit: a nested `claude -p` or `codex exec` that runs `hello` in the pane, or `claude --resume` without `hello`, can take the pane until the parent runs `hello` again (or the post is removed with `ply agent forget`) |
 
   With `--project` only agents registered in that Project are listed;
   unregistered agents are listed only without it. A deviation is a warning:

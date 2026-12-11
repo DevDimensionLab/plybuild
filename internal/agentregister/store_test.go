@@ -82,6 +82,7 @@ func TestPutRefusesInvalidPosts(t *testing.T) {
 		"invalid project":         func(r *Record) { r.Project = "ply/../x" },
 		"invalid repo":            func(r *Record) { r.Repo = "a b" },
 		"unknown starter":         func(r *Record) { r.StartedBy = "someone" },
+		"pane with newline":       func(r *Record) { r.RegisteredPane = "w1:p1\nx" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := testStore(t)
@@ -234,5 +235,23 @@ func TestHelloRepairsOnlyItsOwnUnreadablePost(t *testing.T) {
 	records, invalid, err := s.List()
 	if err != nil || len(records) != 1 || records[0].Actor != r.Actor || len(invalid) != 1 {
 		t.Fatalf("repair %+v %+v %v", records, invalid, err)
+	}
+}
+
+func TestHelloReplacesTheRegisteredPaneAndAnEmptyOneClearsIt(t *testing.T) {
+	s := testStore(t)
+	r := planner()
+	r.RegisteredPane = "w1:p1"
+	if _, err := s.Hello(r, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.RegisteredPane = ""
+	got, err := s.Hello(r, nil)
+	if err != nil || got.RegisteredPane != "" {
+		t.Fatalf("hello %+v %v", got, err)
+	}
+	records, _, err := s.List()
+	if err != nil || len(records) != 1 || records[0].RegisteredPane != "" {
+		t.Fatalf("list %+v %v", records, err)
 	}
 }

@@ -130,7 +130,9 @@ func (c Compaction) compactLocked(attempt CompactAttempt) (CompactAttempt, error
 	}
 	var found Attempt
 	target, screen, reason := d.prepare(&found, attempt.Name)
-	attempt.Provider, attempt.Session, attempt.Pane, attempt.State = target.Provider, target.Session, found.Pane, found.State
+	// The recipient's own session, which Herdr may show as an older one.
+	_, session, _ := strings.Cut(found.Session, ":")
+	attempt.Provider, attempt.Session, attempt.Pane, attempt.State = target.Provider, session, found.Pane, found.State
 	if reason == "" && found.State == "working" {
 		// A working Claude would queue /compact as a message.
 		reason = ReasonRecipientWorking
