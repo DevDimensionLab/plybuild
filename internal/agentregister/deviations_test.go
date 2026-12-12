@@ -269,6 +269,64 @@ func TestMergeGivesAPaneWhereHerdrShowsAnOlderSessionToTheNewestPostFromThePane(
 	}
 }
 
+func TestBindWhenHerdrShowsASessionWithoutAPost(t *testing.T) {
+	const pane = "wM:p9V"
+	old := live("claude", "65f2320c", pane, "wM:t1", "/work/ply/main")
+	earlier := inPane("caded587", "planner", pane, "08")
+	current := inPane("ac981a29", "planner", pane, "09")
+	withSession := func(r Record, session string) Record {
+		r.HerdrSessionAtRegister = session
+		return r
+	}
+	shownAs := "claude:65f2320c"
+	candidate := withSession(current, shownAs)
+	newerShown := inPane("65f2320c", "planner", pane, "10")
+	tied := inPane("another", "planner", pane, "09")
+	otherPane := old
+	otherPane.Pane = "wM:pA"
+	for _, tc := range []struct {
+		name    string
+		records []Record
+		live    []LiveAgent
+		want    map[string]Binding
+	}{
+		{"newest saw the shown session", []Record{earlier, candidate}, []LiveAgent{old},
+			map[string]Binding{candidate.Actor: {Indexes: []int{0}, Stale: true}}},
+		{"shown session has a newer post", []Record{earlier, candidate, newerShown}, []LiveAgent{old},
+			map[string]Binding{shownAs: {Indexes: []int{0}}}},
+		{"newest saw a different session", []Record{withSession(earlier, shownAs), withSession(current, "claude:another")}, []LiveAgent{old}, nil},
+		{"shown session appears in two panes", []Record{earlier, candidate}, []LiveAgent{old, otherPane}, nil},
+		{"newest candidates are tied", []Record{candidate, tied}, []LiveAgent{old}, nil},
+		{"no candidate recorded the shown session", []Record{earlier, current}, []LiveAgent{old}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Bind(tc.records, tc.live)
+			if len(got) == 0 && tc.want == nil {
+				return
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("bindings %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMergeShowsOnlyThePostThatTookThePane(t *testing.T) {
+	const pane = "wM:p9V"
+	earlier := inPane("caded587", "planner", pane, "08")
+	current := inPane("ac981a29", "planner", pane, "09")
+	current.HerdrSessionAtRegister = "claude:65f2320c"
+	herdr := Herdr{Agents: []LiveAgent{live("claude", "65f2320c", pane, "wM:t1", "/work/ply/main")}}
+	agents := Merge([]Record{earlier, current}, herdr, nil, underWork)
+	if len(agents) != 2 {
+		t.Fatalf("agents %+v, want only the two registered posts", agents)
+	}
+	requireBound(t, agents, map[string][]string{
+		earlier.Actor: {DeviationGone},
+		current.Actor: {DeviationHerdrSessionStale},
+	}, map[string]string{current.Actor: pane})
+}
+
 func TestMergeWithoutAnAnswerFromHerdrTakesNoPane(t *testing.T) {
 	records := []Record{inPane("o", "planner", "", "00"), inPane("n", "planner", "w1:p1", "05")}
 	agents := Merge(records, Herdr{Error: "herdr_source_unavailable"}, nil, underWork)

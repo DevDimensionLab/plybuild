@@ -1119,6 +1119,60 @@ func TestAgentHelloStoresItsOwnPaneAndClearsItOutsideHerdr(t *testing.T) {
 	}
 }
 
+func TestAgentHelloRecordsTheHerdrSessionInItsPane(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	directory := registerSession(t, "s-new", "")
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	stale := &fakeAgentHerdr{agents: []agentwork.Observation{
+		herdrAgent("claude", "s-other-pane", "w1:p2", "w1:t2", cwd),
+		herdrAgent("claude", "s-old", "w1:p1", "w1:t1", cwd),
+	}}
+	for _, tc := range []struct {
+		name  string
+		herdr *fakeAgentHerdr
+	}{
+		{"own session", &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-new", "w1:p1", "w1:t1", cwd)}}},
+		{"Herdr list failed", &fakeAgentHerdr{agents: stale.agents, listErr: errors.New("herdr_source_unavailable")}},
+		{"Herdr tabs failed", &fakeAgentHerdr{agents: stale.agents, tabsErr: errors.New("herdr_source_unavailable")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(herdr *fakeAgentHerdr, want json.RawMessage) {
+				t.Helper()
+				out, err := runAgentRegister(t, herdr, cwd, "hello", "--name", "planner", "--role", "planner", "--format", "json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var hello struct{ Agent map[string]json.RawMessage }
+				if err := json.Unmarshal([]byte(out), &hello); err != nil {
+					t.Fatal(err)
+				}
+				const field = "herdr_session_at_register"
+				if got := hello.Agent[field]; !bytes.Equal(got, want) {
+					t.Errorf("hello %s = %s, want %s", field, got, want)
+				}
+				entries, err := os.ReadDir(directory)
+				if err != nil || len(entries) != 1 {
+					t.Fatalf("register files %v %v", entries, err)
+				}
+				raw, err := os.ReadFile(filepath.Join(directory, entries[0].Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var post map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &post); err != nil {
+					t.Fatal(err)
+				}
+				if got := post[field]; !bytes.Equal(got, want) {
+					t.Errorf("stored %s = %s, want %s", field, got, want)
+				}
+			}
+			check(stale, json.RawMessage(`"claude:s-old"`))
+			check(tc.herdr, nil)
+		})
+	}
+}
+
 // hello in the pane where Herdr still shows the stopped session answers with
 // that pane and the stale deviation, not gone.
 func TestAgentHelloInAPaneWhereHerdrShowsAnOlderSessionTakesThePane(t *testing.T) {

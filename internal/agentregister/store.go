@@ -76,6 +76,9 @@ type Record struct {
 	// outside Herdr. Bind, and with it Merge, message delivery and agent
 	// start, uses it when Herdr shows an older session there.
 	RegisteredPane string `json:"registered_pane,omitempty"`
+	// HerdrSessionAtRegister is the other actor Herdr showed in that pane at
+	// hello, if any. Each hello replaces it.
+	HerdrSessionAtRegister string `json:"herdr_session_at_register,omitempty"`
 }
 
 // InvalidFile is a file that cannot be read; File is only its name.
@@ -315,6 +318,8 @@ func check(r Record) string {
 		return "task, model and effort must be one line of at most 200 characters"
 	case r.RegisteredPane != "" && !plainText(r.RegisteredPane):
 		return "registered_pane must be one line of at most 200 characters"
+	case r.HerdrSessionAtRegister != "" && !plainText(r.HerdrSessionAtRegister):
+		return "herdr_session_at_register must be one line of at most 200 characters"
 	case !filepath.IsAbs(r.Cwd):
 		return "cwd must be an absolute path"
 	case utf8.RuneCountInString(r.Cwd) > maxCwdRunes:

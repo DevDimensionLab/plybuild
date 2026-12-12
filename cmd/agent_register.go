@@ -459,15 +459,29 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 			}
 		}
 	}
+	herdr := d.readHerdr().register()
+	if r.RegisteredPane != "" && herdr.Error == "" {
+		for _, a := range herdr.Agents {
+			if a.Pane == r.RegisteredPane && a.Provider != "" && a.Session != "" {
+				if shownAs := a.Provider + ":" + a.Session; shownAs != r.Actor {
+					r.HerdrSessionAtRegister = shownAs
+				}
+				break
+			}
+		}
+	}
 	if _, err = store.Hello(r, supplied); err != nil {
 		return agentHello{}, err
 	}
 	tab := d.syncAgentTab(r.Actor, nil)
+	if tab != nil && tab.Renamed {
+		herdr.Tabs[tab.TabID] = tab.Label
+	}
 	records, _, err := store.List()
 	if err != nil {
 		return agentHello{}, err
 	}
-	for _, agent := range agentregister.Merge(records, d.readHerdr().register(), nil, inRepo) {
+	for _, agent := range agentregister.Merge(records, herdr, nil, inRepo) {
 		if agent.Actor == r.Actor {
 			return agentHello{agent.Record, agent.Observed, agent.Deviations, tab}, nil
 		}

@@ -83,6 +83,7 @@ func TestPutRefusesInvalidPosts(t *testing.T) {
 		"invalid repo":            func(r *Record) { r.Repo = "a b" },
 		"unknown starter":         func(r *Record) { r.StartedBy = "someone" },
 		"pane with newline":       func(r *Record) { r.RegisteredPane = "w1:p1\nx" },
+		"session with newline":    func(r *Record) { r.HerdrSessionAtRegister = "claude:s-old\nx" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := testStore(t)

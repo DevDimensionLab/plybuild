@@ -171,6 +171,7 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 			}
 			if binding.Stale {
 				deviations = append(deviations, DeviationHerdrSessionStale)
+				delete(shown, a.Provider+":"+a.Session)
 			}
 			add(r, observe(a), deviations...)
 			if key != "" && liveByPlanner[key] == 1 {
@@ -218,10 +219,10 @@ type Binding struct {
 // post of the new agent has P as its registered pane while Herdr knows its
 // session nowhere. The candidates for P are the posts of provider X with
 // registered pane P whose session Herdr shows nowhere. The newest candidate
-// takes P, marked Stale, only when S has a post registered strictly earlier
-// and Herdr shows S in no other pane; S's post is then not bound. A candidate
-// registered in the same second as S, or tied with another candidate, or a
-// pane whose session has no post, takes nothing.
+// takes P, marked Stale, only when Herdr shows S in no other pane and the
+// newest candidate is unique. If S has a post, it must be registered strictly
+// earlier and then loses its binding. If S has no post, the candidate must
+// have recorded S in HerdrSessionAtRegister.
 func Bind(records []Record, agents []LiveAgent) map[string]Binding {
 	panes := map[string][]int{}
 	for i, a := range agents {
@@ -246,7 +247,7 @@ func Bind(records []Record, agents []LiveAgent) map[string]Binding {
 		shownAs := a.Provider + ":" + a.Session
 		indexes, found := panes[shownAs]
 		old, registered := posts[shownAs]
-		if !found || !registered || len(indexes) != 1 {
+		if !found || len(indexes) != 1 {
 			continue
 		}
 		var newest *Record
@@ -265,10 +266,17 @@ func Bind(records []Record, agents []LiveAgent) map[string]Binding {
 				tied = true
 			}
 		}
-		if newest == nil || tied || !registeredBefore(old, *newest) {
+		if newest == nil || tied {
 			continue
 		}
-		delete(bound, shownAs)
+		if registered {
+			if !registeredBefore(old, *newest) {
+				continue
+			}
+			delete(bound, shownAs)
+		} else if newest.HerdrSessionAtRegister != shownAs {
+			continue
+		}
 		bound[newest.Actor] = Binding{Indexes: []int{i}, Stale: true}
 	}
 	return bound
