@@ -801,6 +801,12 @@
           "format": "date-time",
           "pattern": "Z$"
         },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Source"
+          }
+        },
         "items": {
           "type": "array",
           "items": {

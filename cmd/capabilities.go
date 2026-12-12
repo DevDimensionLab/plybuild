@@ -100,6 +100,16 @@ func coreCapabilities(build capabilityBuild) capabilityCatalog {
 	}
 	two := 2
 	extensions[1].ResultSchemas = []capabilitySchema{{workspaceview.EpicListKind, &two}}
+
+	specShow := operation("task.spec.show", "default", "WorkspaceTaskSpecReadback@1", []string{"--spec", "--revision"}, []string{}, "none")
+	specShow.ResultSchemas = append(specShow.ResultSchemas, capabilitySchema{"WorkspaceTaskSpecReadback@2", &one})
+	epicShow := operation("epic.show", "default", "WorkspaceEpicReadback@1", []string{}, []string{}, "none")
+	// All three Epic readbacks carry their version in kind.
+	epicShow.ResultSchemas = []capabilitySchema{{"WorkspaceEpicReadback@1", nil}, {"WorkspaceEpicReadback@2", nil}, {"WorkspaceEpicReadback@3", nil}}
+	extensions = append(extensions, specShow, epicShow,
+		operation("task.spec.list", "default", "WorkspaceTaskSpecListReadback@1", []string{}, []string{}, "none"),
+		operation("task.journal.show", "default", "ply.workspace.task-journal-snapshot", []string{}, []string{}, "none"),
+	)
 	extensions = append(extensions, capabilityOperation{ID: "workflow.agents", Command: []string{"workflow", "agents"}, Mode: "default", Selectors: []string{"--workspace"}, Formats: []string{"text", "json"}, Filters: []string{}, FilterPolicy: "none", ResultSchemas: []capabilitySchema{{"AgentWorkReadback@1", &one}}, Effect: "read"})
 	extensions = append(extensions, capabilityOperation{ID: "workflow.agents", Command: []string{"workflow", "agents"}, Mode: "metadata-only", Selectors: []string{"--metadata-only"}, Formats: []string{"text", "json"}, Filters: []string{}, FilterPolicy: "none", ResultSchemas: []capabilitySchema{{"AgentStatusMetadataReadback@1", &one}}, Effect: "read"})
 	extensions = append(extensions, capabilityOperation{
@@ -150,7 +160,7 @@ func coreCapabilities(build capabilityBuild) capabilityCatalog {
 		case "register", "request", "recheck", "cancel":
 			selectors = append(selectors, "--file")
 		case "list":
-			selectors = append(selectors, "--due")
+			selectors = append(selectors, "--due", "--target")
 		case "request-status":
 			selectors = append(selectors, "--request-id")
 		}

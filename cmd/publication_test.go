@@ -8,7 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
@@ -120,6 +123,90 @@ func TestPublicationPublishListShowRoundTrip(t *testing.T) {
 	}
 	if text, err := runPublication(t, root, "show", "--project", "a", "--repo", "a-app", "--category", "code-map", "--run", v.Run); err != nil || !strings.Contains(text, v.Path) {
 		t.Fatalf("show text %q %v", text, err)
+	}
+}
+
+func TestPublicationStoresThePublishersConversation(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	directory := registerSession(t, "", "publishing")
+	cwd := filepath.Join(root, "a", "app")
+	store := agentregister.Open(directory, func() time.Time { return registerNow })
+	record := agentRecordForTest(root)
+	record.Actor, record.Provider, record.Name, record.Role = "codex:publishing", "codex", "planner", "planner"
+	record.Project, record.Repo = "a", "a-app"
+	if _, err := store.Put(record); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	herdr := filepath.Join(bin, "herdr")
+	script := `#!/bin/sh
+[ "$1 $2" = "agent list" ] || exit 1
+printf '%s\n' '{"result":{"agents":[{"agent":"codex","agent_session":{"agent":"codex","kind":"id","value":"publishing"},"workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","terminal_id":"term-w1:p1"}]}}'
+`
+	if err := os.WriteFile(herdr, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	list := agentListJSON(t, &fakeAgentHerdr{agents: []agentwork.Observation{
+		herdrAgent("codex", "publishing", "w1:p1", "w1:t1", cwd),
+	}}, root)
+	want := list.Agents[0].ConversationID
+	if want == "" {
+		t.Fatal("fixture has no conversation")
+	}
+	dir := producerDir(t, root, "review", map[string]string{"index.html": "review"})
+	publish := func(category, want string) string {
+		t.Helper()
+		out, err := runPublication(t, root, "publish", "--project", "a", "--format", "json",
+			"--category", category, "--dir", dir, "--entry", "index.html", "--title", "Review",
+			"--actor", "display actor", "--agent", "display-agent")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			publication.View
+			Conversation *string `json:"conversation_id"`
+		}
+		if err := json.Unmarshal([]byte(out), &result); err != nil {
+			t.Fatal(err)
+		}
+		if want == "" && result.Conversation != nil || want != "" && (result.Conversation == nil || *result.Conversation != want) {
+			t.Errorf("%s conversation_id = %s, want %q", category, out, want)
+		}
+		raw, err := os.ReadFile(filepath.Join(result.Path, "publication.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var metadata map[string]any
+		if err := json.Unmarshal(raw, &metadata); err != nil {
+			t.Fatal(err)
+		}
+		got, present := metadata["conversation_id"]
+		if want == "" && present || want != "" && got != want {
+			t.Errorf("%s stored conversation_id = %v (present %t), want %q", category, got, present, want)
+		}
+		return result.Run
+	}
+	run := publish("review", want)
+	if err := os.WriteFile(herdr, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	publish("offline", "")
+	if err := os.WriteFile(herdr, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Forget(record.Actor); err != nil {
+		t.Fatal(err)
+	}
+	publish("unregistered", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	publish("no-session", "")
+
+	out, err := runPublication(t, root, "show", "--project", "a", "--category", "review",
+		"--agent", "display-agent", "--run", run, "--format", "json")
+	var shown map[string]any
+	if err != nil || json.Unmarshal([]byte(out), &shown) != nil || shown["conversation_id"] != want {
+		t.Errorf("stored review after publisher left = %q, %v", out, err)
 	}
 }
 

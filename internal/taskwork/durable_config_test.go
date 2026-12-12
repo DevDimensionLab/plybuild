@@ -39,7 +39,7 @@ func durableFixture(t *testing.T) (string, string, Dependencies) {
 
 func TestDurableConfigGuards(t *testing.T) {
 	t.Parallel()
-	for _, test := range []string{"duplicate-git", "duplicate-json", "unknown-field", "symlink"} {
+	for _, test := range []string{"duplicate-git", "duplicate-json", "invalid-repos-type", "symlink"} {
 		t.Run(test, func(t *testing.T) {
 			root, _, d := durableFixture(t)
 			path := filepath.Join(root, "ply-workspace.json")
@@ -52,8 +52,8 @@ func TestDurableConfigGuards(t *testing.T) {
 				raw = []byte(strings.Replace(string(raw), `{"id":"code","path":"repo"}`, `{"id":"code","path":"repo"},{"id":"alias","path":"repo"}`, 1))
 			case "duplicate-json":
 				raw = []byte(strings.Replace(string(raw), `"format_version":1`, `"format_version":1,"format_version":1`, 1))
-			case "unknown-field":
-				raw = []byte(strings.Replace(string(raw), `"format_version":1`, `"format_version":1,"old_oid":"stale"`, 1))
+			case "invalid-repos-type":
+				raw = []byte(strings.Replace(string(raw), `"repos":[{"id":"code","path":"repo"}]`, `"repos":{}`, 1))
 			case "symlink":
 				if err = os.Rename(path, path+".source"); err != nil {
 					t.Fatal(err)

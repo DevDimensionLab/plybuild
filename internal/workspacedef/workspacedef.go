@@ -4,7 +4,6 @@
 package workspacedef
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -29,10 +28,12 @@ const File = "ply-workspace.json"
 const Absent = "absent"
 
 type Definitions struct {
+	extensions
 	FormatVersion int       `json:"format_version"`
 	Projects      []Project `json:"projects"`
 }
 type Agent struct {
+	extensions
 	Name     string        `json:"name"`
 	Role     string        `json:"role"`
 	Repo     string        `json:"repo"`
@@ -45,11 +46,13 @@ type Agent struct {
 	Enabled  bool          `json:"enabled"`
 }
 type AgentHandoff struct {
+	extensions
 	File string `json:"file"`
 	Form string `json:"form"`
 }
 
 type Project struct {
+	extensions
 	Agents     []Agent     `json:"agents,omitempty"`
 	ID         string      `json:"id"`
 	Name       string      `json:"name"`
@@ -62,23 +65,38 @@ type Project struct {
 	GoToolchain string `json:"go_toolchain,omitempty"`
 }
 type Repo struct {
+	extensions
 	ID      string `json:"id"`
 	Path    string `json:"path"`
 	Remote  string `json:"remote,omitempty"`  // clone URL; absent when the repository has none
 	Wrapper string `json:"wrapper,omitempty"` // directory enclosing the repository; absent when not set
 }
 
+// Equal compares the known fields of two repository definitions.
+func (r Repo) Equal(other Repo) bool {
+	r.extensions, other.extensions = extensions{}, extensions{}
+	return r == other
+}
+
 // Companion is a directory that belongs to a Project without being one of
 // its repositories. Role is planning, docs or other.
 type Companion struct {
+	extensions
 	Role string `json:"role"`
 	Path string `json:"path"`
+}
+
+// Equal compares the known fields of two companion definitions.
+func (c Companion) Equal(other Companion) bool {
+	c.extensions, other.extensions = extensions{}, extensions{}
+	return c == other
 }
 
 // Knowledge points to a Project's curated knowledge: the directory Path,
 // relative to the worktree of the Project repository Repo. Only the knowledge
 // command checks it, so a bad pointer never stops reading the workspace.
 type Knowledge struct {
+	extensions
 	Repo string `json:"repo"`
 	Path string `json:"path"`
 }
@@ -166,9 +184,7 @@ func decode(path string, raw []byte) (*Definitions, error) {
 		return nil, &Error{Kind: KindInvalid, Path: path, Detail: "invalid definitions", Err: err}
 	}
 	var out Definitions
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&out); err != nil {
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, &Error{Kind: KindSchema, Path: path, Detail: err.Error()}
 	}
 	if out.FormatVersion != 1 || out.Projects == nil {
@@ -183,6 +199,9 @@ func decode(path string, raw []byte) (*Definitions, error) {
 				return nil, &Error{Kind: KindSchema, Path: path, Detail: fmt.Sprintf("remote of repository %s in Project %s must be one URL without spaces", r.ID, p.ID)}
 			}
 		}
+	}
+	if _, err := transferExtensions(raw, &out, false); err != nil {
+		return nil, &Error{Kind: KindSchema, Path: path, Detail: err.Error()}
 	}
 	return &out, nil
 }
@@ -418,7 +437,7 @@ func updateLocked(root, basis string, mutate func(*Definitions) (bool, error), c
 	if err := check(clone(candidate)); err != nil {
 		return notAttempted, err
 	}
-	raw, err := json.MarshalIndent(candidate, "", "  ")
+	raw, err := marshalDefinitions(&candidate)
 	if err != nil {
 		return notAttempted, err
 	}
@@ -457,7 +476,8 @@ func updateLocked(root, basis string, mutate func(*Definitions) (bool, error), c
 }
 
 func clone(d Definitions) Definitions {
-	out := Definitions{FormatVersion: d.FormatVersion, Projects: make([]Project, len(d.Projects))}
+	out := d
+	out.Projects = make([]Project, len(d.Projects))
 	for i, p := range d.Projects {
 		// Keep nil and empty slices apart: they marshal as null and [].
 		if p.Repos != nil {

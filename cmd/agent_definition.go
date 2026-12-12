@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"unicode"
@@ -145,8 +144,11 @@ func newAgentDefinitionCommands(d workspace.Dependencies) []*cobra.Command {
 			}
 			for i, old := range p.Agents {
 				if old.Name == a.Name {
-					p.Agents[i] = a
-					return !reflect.DeepEqual(old, a), nil
+					if old.Equal(a) {
+						return false, nil
+					}
+					p.Agents[i].ReplaceDefinition(a)
+					return true, nil
 				}
 			}
 			p.Agents = append(p.Agents, a)

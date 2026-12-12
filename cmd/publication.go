@@ -10,11 +10,42 @@ import (
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
+
+// publisherConversation uses the running session, independently of the free-form
+// publication actor and agent labels.
+func publisherConversation() string {
+	provider, session, err := agentSession()
+	if err != nil {
+		return ""
+	}
+	actor := provider + ":" + session
+	deps := systemAgentRegisterDependencies()
+	store, err := deps.store()
+	if err != nil {
+		return ""
+	}
+	records, _, err := store.List()
+	if err != nil || !slices.ContainsFunc(records, func(r agentregister.Record) bool { return r.Actor == actor }) {
+		return ""
+	}
+	agents, err := deps.herdr.List()
+	if err != nil {
+		return ""
+	}
+	observed := (&agentHerdrReading{agents: agents, listed: true}).register()
+	for _, row := range agentregister.Merge(records, observed, nil, nil) {
+		if row.Actor == actor {
+			return row.ConversationID
+		}
+	}
+	return ""
+}
 
 func newPublicationCommand(d workspace.Dependencies) *cobra.Command {
 	return newPublicationCommandWith(d, agentlaunch.Start)
@@ -116,6 +147,7 @@ func newPublicationCommandWith(d workspace.Dependencies, start func(context.Cont
 			if request.Actor == "" {
 				request.Actor = os.Getenv("PLY_ACTOR")
 			}
+			request.ConversationID = publisherConversation()
 			v, err := s.Publish(request)
 			if v.Run == "" {
 				return err

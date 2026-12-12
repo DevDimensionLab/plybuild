@@ -39,6 +39,50 @@ const (
 
 // agentListSource is one source ply agent list read, and why it gave nothing
 // when it is unavailable.
+type agentListRow struct {
+	agentregister.Agent
+	AgentWork *agentwork.Registration `json:"agent_work"`
+}
+
+func agentListRows(agents []agentregister.Agent, observations []agentwork.Observation) []agentListRow {
+	registrations, _ := agentwork.ProjectRegistrations(observations)
+	byPane := make(map[string][]int, len(observations))
+	for i, observation := range observations {
+		if observation.Pane != "" {
+			byPane[observation.Pane] = append(byPane[observation.Pane], i)
+		}
+	}
+	rows := make([]agentListRow, 0, len(agents))
+	for _, agent := range agents {
+		row := agentListRow{Agent: agent}
+		stale := slices.Contains(agent.Deviations, agentregister.DeviationHerdrSessionStale)
+		for _, i := range byPane[agent.Observed.Pane] {
+			observation := observations[i]
+			if observation.Provider != agent.Provider || observation.Tab != agent.Observed.TabID {
+				continue
+			}
+			if !stale && observationActor(observation) != agent.Actor {
+				continue
+			}
+			row.Observed.Workspace = observation.Workspace
+			if !stale && i < len(registrations) {
+				row.AgentWork = registrations[i]
+				registrations[i] = nil
+			}
+			break
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func observationActor(observation agentwork.Observation) string {
+	if observation.Session == "" {
+		return ""
+	}
+	return observation.Provider + ":" + observation.Session
+}
+
 type agentListSource struct {
 	Source string `json:"source"`
 	Status string `json:"status"`
@@ -160,11 +204,12 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 		Short: "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",
 		Long: "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by, and\n" +
 			"registered_pane, the Herdr pane it registered from, left out outside Herdr), conversation_id,\n" +
-			"observed (pane, tab_id, tab_label, tab_name (the label without Ply's status prefix), foreground_cwd and state from Herdr, left\n" +
+			"observed (workspace, pane, tab_id, tab_label, tab_name (the label without Ply's status prefix), foreground_cwd and state from Herdr, left\n" +
 			"out when unknown; error when a Herdr read failed;\n" +
 			"context_used_percent, read from the status line of the pane of a Claude («ctx <n>%») or Codex («Context <n>% left»), left out\n" +
 			"when it cannot be read within half a second), status\n" +
-			"(its own ply agent-status post, or null) and deviations. An unknown state is not a deviation, and readers must accept\n" +
+			"(its own ply agent-status post, or null), agent_work (agent_ref and the register capability, or null without a current\n" +
+			"Herdr observation) and deviations. An unknown state is not a deviation, and readers must accept\n" +
 			"deviations they do not know:\n" +
 			"  cwd_outside_repo    the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n" +
 			"  unregistered        Herdr answered and has a Claude or Codex agent without a post\n" +
@@ -174,10 +219,11 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"  herdr_session_stale Herdr shows an older session in the pane this post registered from; this post, the newest from that\n" +
 			"                      pane, has taken the pane and the older one is gone\n" +
 			"  needs_answer_without_question  an active needs_answer post has no waiting question from its actor in the Project\n" +
-			"conversation_id (conv_ and 32 hex) is the agent's conversation, derived and never stored: the single live post with role\n" +
+			"conversation_id (conv_ and 32 hex) is derived from the agent register and Herdr. The single live post with role\n" +
 			"planner and both project and repo set has the conversation of (project, repo, planner), so it keeps it across a restart with\n" +
 			"a new session; every other agent with a session has the conversation of its actor. It is left out for an agent without a\n" +
-			"session, and for a planner post while Herdr is unavailable, since liveness is then unknown.\n" +
+			"session, and for a planner post while Herdr is unavailable, since liveness is then unknown. A publication can store the\n" +
+			"publisher's conversation at publish time.\n" +
 			"With --advice an agent also gets model_not_advised when its provider is at the quota floor or its model is reported used up, and\n" +
 			"provider_not_advised when its provider is quota_skewed (not for role reviewer) or the owner prefers another one.\n" +
 			"With --project only agents registered in that Project are listed; unregistered agents are listed only without it.\n" +
@@ -269,9 +315,9 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 					SchemaVersion int                         `json:"schema_version"`
 					ObservedAt    string                      `json:"observed_at"`
 					Sources       []agentListSource           `json:"sources"`
-					Agents        []agentregister.Agent       `json:"agents"`
+					Agents        []agentListRow              `json:"agents"`
 					Invalid       []agentregister.InvalidFile `json:"invalid"`
-				}{agentRegisterListKind, agentRegisterSchemaVersion, agentTime(d.now()), sources, agents, invalid})
+				}{agentRegisterListKind, agentRegisterSchemaVersion, agentTime(d.now()), sources, agentListRows(agents, herdr.agents), invalid})
 			}
 			var out strings.Builder
 			for _, agent := range agents {

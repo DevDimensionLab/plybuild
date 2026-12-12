@@ -417,6 +417,103 @@ func TestAgentListJoinsRegisterHerdrAndStatusPosts(t *testing.T) {
 	}
 }
 
+func (f *fakeAgentHerdr) Get(agentwork.Identity) (agentwork.Observation, error) {
+	return agentwork.Observation{}, errors.New("unexpected Get")
+}
+
+func TestAgentListProjectsWorkFromTheObservedPane(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	directory := registerSession(t, "new", "")
+	old := agentRecordForTest(root)
+	old.Actor = "claude:old"
+	if _, err := agentregister.Open(directory, func() time.Time { return registerNow.Add(-time.Hour) }).Put(old); err != nil {
+		t.Fatal(err)
+	}
+	live := herdrAgent("codex", "live", "w1:p2", "w1:t2", cwd)
+	sessionless := herdrAgent("codex", "", "w1:p3", "w1:t3", cwd)
+	invalid := herdrAgent("codex", "invalid", "w1:p4", "w1:t4", cwd)
+	invalid.Workspace = "invalid workspace"
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{
+		herdrAgent("claude", "old", "w1:p1", "w1:t1", cwd), live, sessionless, invalid, live, sessionless,
+	}}
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	agentHelloJSON(t, herdr, cwd, "--name", "new", "--role", "developer")
+	out, err := runAgentRegister(t, herdr, root, "list", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Agents []struct {
+			agentregister.Agent
+			Observation struct {
+				Workspace string `json:"workspace"`
+				Pane      string `json:"pane"`
+			} `json:"observed"`
+			Work json.RawMessage `json:"agent_work"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil || len(list.Agents) != 6 {
+		t.Fatalf("list: %s; %v", out, err)
+	}
+	svc := &agentwork.Service{Root: root, Runtime: herdr, Now: func() time.Time { return registerNow }}
+	workflow := newAgentWorkCommand(func(string) (*agentwork.Service, error) { return svc, nil }, nil)
+	var other bytes.Buffer
+	workflow.SetOut(&other)
+	workflow.SetArgs([]string{"--format", "json"})
+	if err := workflow.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var overview agentwork.Overview
+	if err := json.Unmarshal(other.Bytes(), &overview); err != nil {
+		t.Fatal(err)
+	}
+	if len(overview.Agents) != 3 {
+		t.Fatalf("workflow agents should exclude invalid and repeated observations: %+v", overview.Agents)
+	}
+	byPane := map[string]agentwork.Agent{}
+	for _, row := range overview.Agents {
+		byPane[row.Pane] = row
+	}
+	projected := map[string]int{}
+	for _, row := range list.Agents {
+		switch row.Actor {
+		case "":
+			if string(row.Work) == "null" {
+				continue
+			}
+		case "codex:invalid":
+			if row.Observation.Workspace != invalid.Workspace || string(row.Work) != "null" {
+				t.Errorf("invalid workspace: observed = %+v, agent_work = %q", row.Observation, []byte(row.Work))
+			}
+			continue
+		case "claude:new", "claude:old":
+			if string(row.Work) != "null" {
+				t.Errorf("%s agent_work = %q, want explicit null", row.Actor, []byte(row.Work))
+			}
+			continue
+		}
+		var work struct {
+			Ref          string                          `json:"agent_ref"`
+			Capabilities map[string]agentwork.Capability `json:"capabilities"`
+		}
+		if err := json.Unmarshal(row.Work, &work); err != nil {
+			t.Errorf("pane %s agent_work: %v", row.Observation.Pane, err)
+			continue
+		}
+		projected[row.Observation.Pane]++
+		want := byPane[row.Observation.Pane]
+		if row.Observation.Workspace != "w1" || work.Ref == "" || work.Ref != want.AgentRef ||
+			len(work.Capabilities) != 1 || work.Capabilities["register"] != want.Capabilities["register"] {
+			t.Errorf("pane %s workspace = %q, agent_work = %s, workflow row = %+v",
+				row.Observation.Pane, row.Observation.Workspace, row.Work, want)
+		}
+	}
+	if projected[live.Pane] != 1 || projected[sessionless.Pane] != 1 {
+		t.Errorf("each eligible pane must project once: %v", projected)
+	}
+}
+
 func TestAgentListChecksOnlyActiveNeedsAnswerPosts(t *testing.T) {
 	for _, scenario := range []string{"waiting", "expired", "working", "unreadable"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -556,7 +653,7 @@ func TestAgentListShowsAHerdrFailureAsObservedErrorNotAsGone(t *testing.T) {
 
 	working.tabs, working.tabsErr = nil, errors.New("herdr_tabs_invalid")
 	list = agentListJSON(t, working, root)
-	want := agentregister.Observed{Pane: "w1:p1", TabID: "w1:t1", ForegroundCwd: cwd, State: "working", Error: "herdr_tabs_invalid"}
+	want := agentregister.Observed{Workspace: "w1", Pane: "w1:p1", TabID: "w1:t1", ForegroundCwd: cwd, State: "working", Error: "herdr_tabs_invalid"}
 	if len(list.Agents) != 1 || list.Agents[0].Observed != want || len(list.Agents[0].Deviations) != 0 {
 		t.Fatalf("agents without tab labels %+v", list.Agents)
 	}

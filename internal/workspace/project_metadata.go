@@ -176,7 +176,7 @@ func applyProjectMetadata(root string, defs *workspacedef.Definitions, in Projec
 	case ProjectCompanionAdd, ProjectCompanionRemove:
 		companion := workspacedef.Companion{Role: string(in.Role), Path: stored}
 		for i, existing := range project.Companions {
-			if existing == companion {
+			if existing.Equal(companion) {
 				if in.Operation == ProjectCompanionAdd {
 					return false, nil
 				}

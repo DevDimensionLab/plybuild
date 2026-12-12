@@ -439,6 +439,16 @@ func TestAddProjectWritesDefinitions(t *testing.T) {
 	if retry, err := AddProject(d, input); err != nil || retry.Created {
 		t.Fatalf("retry with a repository wrapper = %#v, %v", retry, err)
 	}
+	const repoPath = `"path": "api/main"`
+	withExtra := strings.Replace(string(before), repoPath, repoPath+`, "extra": {"future":1}`, 1)
+	if withExtra == string(before) {
+		t.Fatal("repository missing from test fixture")
+	}
+	mustWriteFile(t, path, withExtra)
+	before = []byte(withExtra)
+	if retry, err := AddProject(d, input); err != nil || retry.Created {
+		t.Fatalf("retry with an unknown repository field = %#v, %v", retry, err)
+	}
 	input.Name = "Other"
 	_, err = AddProject(d, input)
 	assertProjectErrorClass(t, err, ErrorProjectConflict)

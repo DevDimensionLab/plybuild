@@ -6,8 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -298,11 +298,11 @@ func defineProject(defined workspacedef.Project) func(*workspacedef.Definitions)
 			if p.ID != defined.ID {
 				continue
 			}
-			repos := append([]workspacedef.Repo{}, p.Repos...)
-			for i := range repos {
-				repos[i].Wrapper = ""
-			}
-			if p.Name == defined.Name && p.Wrapper == defined.Wrapper && reflect.DeepEqual(repos, defined.Repos) {
+			if p.Name == defined.Name && p.Wrapper == defined.Wrapper &&
+				slices.EqualFunc(p.Repos, defined.Repos, func(existing, requested workspacedef.Repo) bool {
+					existing.Wrapper = ""
+					return existing.Equal(requested)
+				}) {
 				return false, nil
 			}
 			return false, projectError(ErrorProjectConflict, fmt.Sprintf("project %s is already defined in %s with other name, wrapper or repositories", defined.ID, workspacedef.File), nil)

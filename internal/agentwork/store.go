@@ -139,12 +139,16 @@ func (s *Service) Show(id string) (Followup, error) {
 	return s.public(r.Value), nil
 }
 func (s *Service) List(due bool) (List, error) {
-	return s.list(due, func() NativeSnapshot { return NativeSnapshot{} })
+	out, err := s.list(due, func() NativeSnapshot { return NativeSnapshot{} })
+	if err == nil {
+		out.Sources = []Source{followupListSource()}
+	}
+	return out, err
 }
 
 // list projects each row against one request-local native basis.
 func (s *Service) list(due bool, native func() NativeSnapshot) (List, error) {
-	o := List{ListKind, 1, s.now(), []Followup{}}
+	o := List{Kind: ListKind, SchemaVersion: 1, ObservedAtUTC: s.now(), Items: []Followup{}}
 	works, e := s.stores()
 	if e != nil {
 		return o, e
@@ -190,4 +194,8 @@ func (s *Service) RequestStatus(id, requestID string) (Followup, error) {
 		return Followup{}, fmt.Errorf("followup_request_not_recorded")
 	}
 	return s.public(p.Result), nil
+}
+
+func followupListSource() Source {
+	return Source{Source: "ply.followups", Status: "available", Freshness: "fresh", Coverage: "Local status-only follow-up store, maximum 512; no Task status copies."}
 }

@@ -1,17 +1,22 @@
 package taskwork
 
 import (
-	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
-// A definition with data_paths is rejected as an unknown field.
-func TestDefinitionWithDataPathsIsRejected(t *testing.T) {
+func TestProjectShowAcceptsUnknownDataPaths(t *testing.T) {
 	t.Parallel()
 	root, _, d := durableFixture(t)
+	want, err := workspace.ShowProject(d.Dependencies, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(root, workspace.DefinitionsFile)
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -24,7 +29,8 @@ func TestDefinitionWithDataPathsIsRejected(t *testing.T) {
 	if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workspace.ShowProject(d.Dependencies, "sample"); err == nil || !strings.Contains(err.Error(), "data_paths") {
-		t.Fatalf("show project = %v", err)
+	got, err := workspace.ShowProject(d.Dependencies, "sample")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("show project = %+v, %v; want %+v", got, err, want)
 	}
 }

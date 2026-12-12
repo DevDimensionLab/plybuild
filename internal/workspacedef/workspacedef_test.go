@@ -114,22 +114,67 @@ func TestReadAbsentAndPresent(t *testing.T) {
 	}
 }
 
+func TestUpdatePreservesUnknownFields(t *testing.T) {
+	raw := `{
+		"format_version": 1,
+		"extra": [null, 9007199254740993, {"x":true}],
+		"projects": [{
+			"id":"ply", "name":"Ply", "wrapper":"ply", "extra":"project",
+			"repos":[{"id":"ply", "path":"ply/main", "extra":"repo"}],
+			"companions":[{"role":"docs", "path":"docs", "extra":"companion"}],
+			"knowledge":{"repo":"ply", "path":"knowledge", "extra":"knowledge"},
+			"agents":[{"name":"planner", "extra":"agent",
+				"handoff":{"file":"next.md", "form":"status_line", "extra":"handoff"}}]
+		}]
+	}`
+	root := writeRoot(t, raw)
+	basis := basisOf(t, root)
+	result, err := Update(root, basis, func(d *Definitions) (bool, error) {
+		return MoveRepo(d, "ply", "ply", "moved", "ply/moved", "")
+	}, accept)
+	if err != nil || !result.Changed {
+		t.Fatalf("update = %+v, %v", result, err)
+	}
+	file := stateOf(t, root).raw
+	var got any
+	decoder := json.NewDecoder(bytes.NewReader(file))
+	decoder.UseNumber()
+	if err := decoder.Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	doc := got.(map[string]any)
+	project := doc["projects"].([]any)[0].(map[string]any)
+	repo := project["repos"].([]any)[0].(map[string]any)
+	agent := project["agents"].([]any)[0].(map[string]any)
+	for label, object := range map[string]map[string]any{
+		"project": project, "repo": repo, "agent": agent,
+		"companion": project["companions"].([]any)[0].(map[string]any),
+		"knowledge": project["knowledge"].(map[string]any),
+		"handoff":   agent["handoff"].(map[string]any),
+	} {
+		if object["extra"] != label {
+			t.Errorf("%s extra = %v", label, object["extra"])
+		}
+	}
+	want := []any{nil, json.Number("9007199254740993"), map[string]any{"x": true}}
+	if !reflect.DeepEqual(doc["extra"], want) || repo["id"] != "moved" || repo["path"] != "ply/moved" {
+		t.Errorf("updated definitions: %s", file)
+	}
+}
+
 func TestReadRejectsInOrder(t *testing.T) {
 	for name, tc := range map[string]struct {
 		contents string
 		kind     Kind
 	}{
-		"invalid JSON":              {`{"format_version": 1, "projects": [}`, KindInvalid},
-		"duplicate key":             {`{"format_version": 1, "format_version": 1, "projects": []}`, KindInvalid},
-		"unknown field":             {`{"format_version": 1, "projects": [], "extra": true}`, KindSchema},
-		"Epics are not definitions": {`{"format_version": 1, "projects": [{"id": "p", "name": "P", "wrapper": ".", "repos": [], "epics": []}]}`, KindSchema},
-		"unknown nested":            {`{"format_version": 1, "projects": [{"id": "a", "name": "A", "wrapper": "a", "repos": [{"id": "a", "path": "a", "url": "x"}]}]}`, KindSchema},
-		"wrong type":                {`{"format_version": "1", "projects": []}`, KindSchema},
-		"format 2":                  {`{"format_version": 2, "projects": []}`, KindFormat},
-		"projects null":             {`{"format_version": 1, "projects": null}`, KindFormat},
-		"projects missing":          {`{"format_version": 1}`, KindFormat},
-		"unknown then format":       {`{"format_version": 2, "projects": [], "extra": 1}`, KindSchema},
-		"remote with space":         {`{"format_version": 1, "projects": [{"id": "a", "name": "A", "wrapper": "a", "repos": [{"id": "a", "path": "a", "remote": "git@x:a b"}]}]}`, KindSchema},
+		"invalid JSON":        {`{"format_version": 1, "projects": [}`, KindInvalid},
+		"duplicate key":       {`{"format_version": 1, "format_version": 1, "projects": []}`, KindInvalid},
+		"wrong type":          {`{"format_version": "1", "projects": []}`, KindSchema},
+		"format 2":            {`{"format_version": 2, "projects": []}`, KindFormat},
+		"projects null":       {`{"format_version": 1, "projects": null}`, KindFormat},
+		"projects missing":    {`{"format_version": 1}`, KindFormat},
+		"unknown then format": {`{"format_version": 2, "projects": [], "extra": 1}`, KindFormat},
+		"remote with space":   {`{"format_version": 1, "projects": [{"id": "a", "name": "A", "wrapper": "a", "repos": [{"id": "a", "path": "a", "remote": "git@x:a b"}]}]}`, KindSchema},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := Read(writeRoot(t, tc.contents))
@@ -822,5 +867,32 @@ func TestAgentDefinitionsRoundTripAndClone(t *testing.T) {
 	got, _ = json.Marshal(defs)
 	if !bytes.Equal(got, before) {
 		t.Fatal("clone aliases agent data")
+	}
+}
+
+func TestAgentEqualityIgnoresUnknownFields(t *testing.T) {
+	defs, err := decode(File, []byte(`{
+		"format_version": 1,
+		"projects": [{"agents": [{
+			"name": "planner",
+			"extra": true,
+			"handoff": {"file": "next.md", "form": "mission", "extra": true}
+		}]}]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := defs.Projects[0].Agents[0]
+	supplied := Agent{Name: "planner", Handoff: &AgentHandoff{File: "next.md", Form: "mission"}}
+	if !stored.Equal(supplied) || !supplied.Equal(stored) {
+		t.Fatal("unknown fields should not change the agent definition comparison")
+	}
+	supplied.Handoff.Form = "status_line"
+	if stored.Equal(supplied) {
+		t.Fatal("a changed handoff form should be detected")
+	}
+	supplied.Handoff = nil
+	if stored.Equal(supplied) {
+		t.Fatal("a removed handoff should be detected")
 	}
 }

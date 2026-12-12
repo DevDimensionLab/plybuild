@@ -205,6 +205,7 @@ type List struct {
 	SchemaVersion int        `json:"schema_version"`
 	ObservedAtUTC string     `json:"observed_at_utc"`
 	Items         []Followup `json:"items"`
+	Sources       []Source   `json:"sources,omitempty"`
 }
 type Service struct {
 	Root    string

@@ -168,6 +168,8 @@ func (f definitionFixture) definitions(t *testing.T) workspacedef.Definitions {
 func TestAddDefinitionRepoAddsRerunsAndConflicts(t *testing.T) {
 	t.Parallel()
 	f := newDefinitionFixture(t)
+	path := filepath.Join(f.root, workspacedef.File)
+	mustWriteFile(t, path, strings.Replace(fixtureDefinitions, `"wrapper": "ply",`, `"wrapper": "ply", "data_paths": {},`, 1))
 	ply := snapshotTree(t, f.ply)
 	before := f.definitions(t)
 
@@ -182,6 +184,10 @@ func TestAddDefinitionRepoAddsRerunsAndConflicts(t *testing.T) {
 	before.Projects[0].Repos = append(before.Projects[0].Repos, workspacedef.Repo{ID: "ply-code-map", Path: "ply-code-map"})
 	if after := f.definitions(t); !reflect.DeepEqual(before, after) {
 		t.Fatalf("definitions %+v", after)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), `"data_paths": {}`) {
+		t.Fatalf("unknown field after repo addition: %s, %v", raw, err)
 	}
 
 	state := f.state(t)
@@ -311,14 +317,14 @@ func TestAddDefinitionRepoRejectsInvalidCurrentDefinitions(t *testing.T) {
 		edit  func(string) string
 		class ErrorClass
 	}{
-		"schema": {func(s string) string {
-			return strings.Replace(s, `"format_version": 1,`, `"format_version": 1, "extra": 1,`, 1)
+		"invalid format version type": {func(s string) string {
+			return strings.Replace(s, `"format_version": 1,`, `"format_version": "1",`, 1)
 		}, ErrorProjectStoreConflict},
 		"format":       {func(s string) string { return strings.Replace(s, `"format_version": 1`, `"format_version": 2`, 1) }, ErrorProjectStoreConflict},
 		"invalid JSON": {func(s string) string { return s + "}" }, ErrorProjectStoreConflict},
 		"duplicate ID": {func(s string) string { return strings.Replace(s, `"id": "app", "name"`, `"id": "ply", "name"`, 1) }, ErrorProjectInvalidArguments},
-		"data path": {func(s string) string {
-			return strings.Replace(s, `"wrapper": "ply",`, `"wrapper": "ply", "data_paths": {},`, 1)
+		"invalid wrapper type": {func(s string) string {
+			return strings.Replace(s, `"wrapper": "ply",`, `"wrapper": {},`, 1)
 		}, ErrorProjectStoreConflict},
 		"missing wrapper": {func(s string) string { return strings.Replace(s, `"wrapper": "app"`, `"wrapper": "gone"`, 1) }, ErrorProjectPath},
 	} {
@@ -425,6 +431,12 @@ func TestCheckDefinitionsValidatesCurrentFileWithoutLockOrWrite(t *testing.T) {
 	mustWriteFile(t, filepath.Join(f.root, workspacedef.File), strings.Replace(fixtureDefinitions, `"wrapper": "app"`, `"wrapper": "gone"`, 1))
 	assertProjectErrorClass(t, CheckDefinitions(f.dependencies("/"), f.root), ErrorProjectPath)
 	mustWriteFile(t, filepath.Join(f.root, workspacedef.File), strings.Replace(fixtureDefinitions, `"wrapper": "ply",`, `"wrapper": "ply", "data_paths": {},`, 1))
+	state = f.state(t)
+	if err := CheckDefinitions(f.dependencies("/"), f.root); err != nil {
+		t.Fatal(err)
+	}
+	f.requireUnchanged(t, state)
+	mustWriteFile(t, filepath.Join(f.root, workspacedef.File), strings.Replace(fixtureDefinitions, `"wrapper": "ply",`, `"wrapper": {},`, 1))
 	assertProjectErrorClass(t, CheckDefinitions(f.dependencies("/"), f.root), ErrorProjectStoreConflict)
 	if err := os.Remove(filepath.Join(f.root, workspacedef.File)); err != nil {
 		t.Fatal(err)

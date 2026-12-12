@@ -53,9 +53,10 @@ type Herdr struct {
 // Observed is what Herdr shows of an agent; fields Herdr did not give are
 // left out. Error is set when a Herdr read failed.
 type Observed struct {
-	Pane     string `json:"pane,omitempty"`
-	TabID    string `json:"tab_id,omitempty"`
-	TabLabel string `json:"tab_label,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	Pane      string `json:"pane,omitempty"`
+	TabID     string `json:"tab_id,omitempty"`
+	TabLabel  string `json:"tab_label,omitempty"`
 	// TabName is TabLabel without the status prefix Ply sets (agenttab).
 	TabName       string `json:"tab_name,omitempty"`
 	ForegroundCwd string `json:"foreground_cwd,omitempty"`

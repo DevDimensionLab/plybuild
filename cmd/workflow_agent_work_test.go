@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/devdimensionlab/plybuild/internal/agentwork"
-	"github.com/spf13/cobra"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/spf13/cobra"
 )
 
 func TestFollowupRetargetRemoved(t *testing.T) {
@@ -178,4 +182,96 @@ func TestAgentStatusMetadataCapability(t *testing.T) {
 		}
 	}
 	t.Fatal("SM01 metadata capability missing")
+}
+
+func TestFollowupListSelectsTargetAndReportsStore(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	first := herdrAgent("codex", "first", "w1:p1", "w1:t1", root)
+	second := herdrAgent("codex", "second", "w1:p2", "w1:t2", root)
+	svc := &agentwork.Service{
+		Root:    root,
+		Now:     func() time.Time { return registerNow },
+		Runtime: &fakeAgentHerdr{agents: []agentwork.Observation{first, second}},
+	}
+	for _, observation := range []agentwork.Observation{first, second} {
+		_, err := svc.Register("a", agentwork.Draft{
+			PublicationKey: observation.Session,
+			OwnerRef:       "owner", MandateRef: "mandate",
+			Registrar: agentwork.Registrar{Kind: agentwork.HumanRequested, ActorRef: "human"},
+			TargetRef: observation.Ref(), WaitKind: "status", WaitRef: observation.Ref(),
+			NextCheckAtUTC: registerNow.Format(time.RFC3339),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) (string, error) {
+		c := newFollowupCommand(func(string) (*agentwork.Service, error) { return svc, nil })
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetErr(&bytes.Buffer{})
+		c.SetArgs(append([]string{"list", "--format", "json"}, args...))
+		err := c.Execute()
+		return out.String(), err
+	}
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		count int
+	}{
+		{"all", nil, 2},
+		{"selected", []string{"--target", first.Ref()}, 1},
+		{"unknown", []string{"--target", "unknown"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := run(tc.flags...)
+			var got struct {
+				agentwork.List
+				Sources []agentwork.Source `json:"sources"`
+			}
+			if err != nil || json.Unmarshal([]byte(out), &got) != nil {
+				t.Fatalf("list = %q, %v", out, err)
+			}
+			if len(got.Items) != tc.count || got.Items == nil || (tc.count == 1 && got.Items[0].TargetRef != first.Ref()) {
+				t.Errorf("items = %+v, want %d matching", got.Items, tc.count)
+			}
+			if len(got.Sources) != 1 || got.Sources[0].Source != "ply.followups" || got.Sources[0].Status != "available" {
+				t.Errorf("sources = %+v", got.Sources)
+			}
+		})
+	}
+	catalog := coreCapabilities(capabilityBuild{})
+	for _, operation := range catalog.WorkflowExtensions {
+		if operation.ID == "workflow.followup.list" && slices.Contains(operation.Selectors, "--target") {
+			return
+		}
+	}
+	t.Error("catalog is missing --target on workflow.followup.list")
+}
+
+func TestFollowupListReportsInvalidStoreAsError(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	work, err := workspace.DefinedProjectWork(root, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	revisions := filepath.Join(work.AgentWork(), "revisions")
+	if err := os.MkdirAll(revisions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(revisions, "000000000001.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := &agentwork.Service{Root: root, Now: func() time.Time { return registerNow }}
+	cmd := newFollowupCommand(func(string) (*agentwork.Service, error) { return svc, nil })
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"list", "--target", "unknown", "--format", "json"})
+	if err := cmd.Execute(); err == nil || err.Error() != "ply.followups: followup_store_invalid" {
+		t.Fatalf("list error = %v, want an invalid ply.followups store", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("invalid store produced a result: %q", out.String())
+	}
 }

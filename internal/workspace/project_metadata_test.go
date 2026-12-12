@@ -79,6 +79,41 @@ func TestProjectMetadataIsStoredInDefinitions(t *testing.T) {
 	f.requireUnchanged(t, state)
 }
 
+func TestProjectCompanionMatchesWithUnknownFields(t *testing.T) {
+	for _, op := range []string{ProjectCompanionAdd, ProjectCompanionRemove} {
+		t.Run(op, func(t *testing.T) {
+			f := newDefinitionFixture(t)
+			if err := os.Mkdir(filepath.Join(f.root, "ply", "planning"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			in := ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply/planning"}
+			f.update(t, in)
+			path := filepath.Join(f.root, workspacedef.File)
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const companion = `"path": "ply/planning"`
+			updated := strings.Replace(string(raw), companion, companion+`, "extra": true`, 1)
+			if updated == string(raw) {
+				t.Fatal("companion missing from test fixture")
+			}
+			mustWriteFile(t, path, updated)
+			before := f.state(t)
+			in.Operation = op
+			got := f.update(t, in)
+			if op == ProjectCompanionAdd {
+				if got.Changed || len(got.Project.Companions) != 1 {
+					t.Fatalf("identical add changed the companion list: %+v", got)
+				}
+				f.requireUnchanged(t, before)
+			} else if !got.Changed || len(got.Project.Companions) != 0 {
+				t.Fatalf("remove left the matching companion: %+v", got)
+			}
+		})
+	}
+}
+
 func TestProjectMetadataReadbackResolvesPhysicalPaths(t *testing.T) {
 	t.Parallel()
 	f := newDefinitionFixture(t)
@@ -197,8 +232,8 @@ func TestProjectMetadataRejectsBeforeWriting(t *testing.T) {
 	}{
 		"invalid JSON": {edit: func(s string) string { return s + "}" },
 			in: ProjectMetadataInput{Operation: ProjectRepoWrapperSet, ProjectID: "ply", RepoID: "ply", Locator: "ply"}},
-		"unknown field": {edit: func(s string) string {
-			return strings.Replace(s, `"format_version": 1,`, `"format_version": 1, "extra": 1,`, 1)
+		"invalid toolchain": {edit: func(s string) string {
+			return strings.Replace(s, `"wrapper": "ply",`, `"wrapper": "ply", "go_toolchain": "go1.27",`, 1)
 		}, in: ProjectMetadataInput{Operation: ProjectRepoWrapperSet, ProjectID: "ply", RepoID: "ply", Locator: "ply"}},
 		"invalid companion role in definitions": {edit: func(s string) string {
 			return strings.Replace(s, `"repos": [{"id": "app", "path": "app/main"}]`, `"repos": [{"id": "app", "path": "app/main"}], "companions": [{"role": "backup", "path": "app"}]`, 1)

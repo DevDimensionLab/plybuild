@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 )
 
@@ -122,7 +123,7 @@ func newFollowupCommand(factory agentWorkFactory) *cobra.Command {
 	c.PersistentFlags().StringVar(&format, "format", "text", "text or json")
 	for _, op := range []string{"register", "show", "list", "request", "dispatch", "recheck", "cancel", "request-status"} {
 		op := op
-		var path, requestID, project string
+		var path, requestID, project, target string
 		var due bool
 		verb := &cobra.Command{Use: op, Short: "Status follow-up " + op, Args: func(_ *cobra.Command, args []string) error {
 			want := 1
@@ -149,7 +150,16 @@ func newFollowupCommand(factory agentWorkFactory) *cobra.Command {
 					result, e = s.Register(project, d)
 				}
 			case "list":
-				result, e = s.List(due)
+				list, err := s.List(due)
+				if err != nil {
+					return fmt.Errorf("ply.followups: %w", err)
+				}
+				if cmd.Flags().Changed("target") {
+					list.Items = slices.DeleteFunc(list.Items, func(f agentwork.Followup) bool {
+						return f.TargetRef != target
+					})
+				}
+				result = list
 			case "show":
 				result, e = s.Show(args[0])
 			case "request-status":
@@ -169,6 +179,7 @@ func newFollowupCommand(factory agentWorkFactory) *cobra.Command {
 		}}
 		if op == "list" {
 			verb.Flags().BoolVar(&due, "due", false, "only waiting, due, unconsumed cycles")
+			verb.Flags().StringVar(&target, "target", "", "only follow-ups with this agent_ref")
 		}
 		if op == "register" || op == "request" || op == "recheck" || op == "cancel" {
 			verb.Flags().StringVar(&path, "file", "", "bounded JSON request file")

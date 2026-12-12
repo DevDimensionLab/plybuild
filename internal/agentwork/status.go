@@ -4,6 +4,54 @@ import (
 	"sort"
 )
 
+// Registration projects the register capability from a single Herdr observation.
+type Registration struct {
+	AgentRef     string                `json:"agent_ref"`
+	Capabilities map[string]Capability `json:"capabilities"`
+}
+
+// ProjectRegistrations projects the eligible rows of one Herdr reading.
+// A nil entry means the observation at that index has no public agent_ref.
+// partial reports incomplete identities, rejected references, duplicates or truncation.
+func ProjectRegistrations(agents []Observation) (registrations []*Registration, partial bool) {
+	const limit = 4096
+	registrations = make([]*Registration, min(len(agents), limit))
+	partial = len(agents) > limit
+	seen := make(map[string]bool, len(registrations))
+	for i, a := range agents[:len(registrations)] {
+		if a.Provider != "codex" && a.Provider != "claude" {
+			continue
+		}
+		if !reference(a.Pane) || !reference(a.Tab) || !reference(a.Workspace) {
+			partial = true
+			continue
+		}
+		ref := a.Ref()
+		if seen[ref] {
+			partial = true
+			continue
+		}
+		seen[ref] = true
+		valid := a.valid()
+		partial = partial || !valid
+		registrations[i] = projectRegistration(ref, valid)
+	}
+	return registrations, partial
+}
+
+func projectRegistration(ref string, valid bool) *Registration {
+	register := Capability{
+		State:   "unknown",
+		Reason:  "Caller must supply authorized owner_ref, mandate_ref and explicit registrar provenance; target_ref is agent_ref.",
+		Subject: Subject{AgentRef: ref},
+	}
+	if !valid {
+		register.State = "disabled"
+		register.Reason = "Complete stable execution identity is unavailable."
+	}
+	return &Registration{AgentRef: ref, Capabilities: map[string]Capability{"register": register}}
+}
+
 func (s *Service) Overview() (Overview, error) {
 	out := Overview{Kind: OverviewKind, SchemaVersion: 1, ObservedAtUTC: s.now(), Sources: []Source{}, Agents: []Agent{}, Followups: []Followup{}}
 	source := Source{Source: "herdr.agent.list", Status: "unavailable", Freshness: "unknown", Coverage: "Recognized codex/claude agents in Herdr's current user scope; maximum 4096. No transcript, cache or process probes."}
@@ -28,32 +76,18 @@ func (s *Service) Overview() (Overview, error) {
 			if len(agents) == 0 {
 				source.Status = "empty"
 			}
-			seen := map[string]bool{}
-			for index, a := range agents {
-				if index >= 4096 {
-					source.Status = "partial"
-					source.Freshness = "unknown"
-					break
-				}
-				if a.Provider != "codex" && a.Provider != "claude" {
+			registrations, partial := ProjectRegistrations(agents)
+			if partial {
+				source.Status = "partial"
+				source.Freshness = "unknown"
+			}
+			for index, registration := range registrations {
+				if registration == nil {
 					continue
 				}
-				if !a.valid() {
-					source.Status = "partial"
-					source.Freshness = "unknown"
-				}
-				if !reference(a.Pane) || !reference(a.Tab) || !reference(a.Workspace) {
-					source.Status = "partial"
-					source.Freshness = "unknown"
-					continue
-				}
-				ref := a.Ref()
-				if seen[ref] {
-					source.Status = "partial"
-					source.Freshness = "unknown"
-					continue
-				}
-				seen[ref] = true
+				a := agents[index]
+				ref := registration.AgentRef
+				valid := a.valid()
 				state := a.Status
 				switch state {
 				case "working", "idle", "done", "blocked", "unknown":
@@ -65,13 +99,14 @@ func (s *Service) Overview() (Overview, error) {
 				if w != nil {
 					bs = "verified"
 				}
-				if !a.valid() {
+				if !valid {
 					w = nil
 					bs = "unknown"
 				}
-				caps := map[string]Capability{"register": {State: "unknown", Reason: "Caller must supply authorized owner_ref, mandate_ref and explicit registrar provenance; target_ref is agent_ref."}, "first_request": {State: "unknown", Reason: "Explicitly register canonical wait_kind=status with wait_ref=agent_ref, then request its returned ID; refresh never registers."}, "dispatch": {State: "unknown", Reason: "No follow-up cycle selected."}}
-				if !a.valid() {
-					caps["register"] = Capability{State: "disabled", Reason: "Complete stable execution identity is unavailable."}
+				caps := registration.Capabilities
+				caps["first_request"] = Capability{State: "unknown", Reason: "Explicitly register canonical wait_kind=status with wait_ref=agent_ref, then request its returned ID; refresh never registers."}
+				caps["dispatch"] = Capability{State: "unknown", Reason: "No follow-up cycle selected."}
+				if !valid {
 					caps["first_request"] = caps["register"]
 				}
 				if veto != "clear" {
@@ -86,7 +121,7 @@ func (s *Service) Overview() (Overview, error) {
 	}
 	out.Sources = append(out.Sources, source, ns)
 	list, e := s.list(false, func() NativeSnapshot { return n })
-	fs := Source{Source: "ply.followups", Status: "available", Freshness: "fresh", Coverage: "Local status-only follow-up store, maximum 512; no Task status copies."}
+	fs := followupListSource()
 	if e != nil {
 		fs.Status = "unavailable"
 		fs.Freshness = "unknown"

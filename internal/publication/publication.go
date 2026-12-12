@@ -74,21 +74,22 @@ type File struct {
 
 // Publication is the content of publication.json.
 type Publication struct {
-	Kind          string `json:"kind"`
-	SchemaVersion int    `json:"schema_version"`
-	Project       string `json:"project"`
-	Repo          string `json:"repo,omitempty"`
-	Module        string `json:"module,omitempty"`
-	Category      string `json:"category"`
-	Agent         string `json:"agent,omitempty"`
-	Plan          string `json:"plan,omitempty"`
-	Run           string `json:"run"`
-	PublishedAt   string `json:"published_at"`
-	Actor         string `json:"actor,omitempty"`
-	Title         string `json:"title"`
-	Entry         string `json:"entry"`
-	Source        string `json:"source,omitempty"`
-	Files         []File `json:"files"`
+	Kind           string `json:"kind"`
+	SchemaVersion  int    `json:"schema_version"`
+	Project        string `json:"project"`
+	Repo           string `json:"repo,omitempty"`
+	Module         string `json:"module,omitempty"`
+	Category       string `json:"category"`
+	Agent          string `json:"agent,omitempty"`
+	Plan           string `json:"plan,omitempty"`
+	Run            string `json:"run"`
+	PublishedAt    string `json:"published_at"`
+	Actor          string `json:"actor,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	Title          string `json:"title"`
+	Entry          string `json:"entry"`
+	Source         string `json:"source,omitempty"`
+	Files          []File `json:"files"`
 }
 
 // Withdrawal is the content of withdrawn.json: the runs of the path up to and
@@ -131,6 +132,7 @@ func DisplayModule(module string) string {
 // the caller; the store checks their format only.
 type Request struct {
 	Project, Repo, Module, Category, Agent, Plan, Dir, Entry, Title, Source, Actor string
+	ConversationID                                                                 string
 }
 
 // Filter selects runs for List; empty fields match everything. Without
@@ -410,7 +412,7 @@ func (s Store) store(r Request, relative string, files []sourceFile) (View, erro
 	run := runName(at, hex.EncodeToString(random))
 	temp := filepath.Join(directory, "."+run+tempSuffix)
 	p := Publication{Kind: Kind, SchemaVersion: SchemaVersion, Project: r.Project, Repo: r.Repo, Module: storedModule(r.Module), Category: r.Category, Agent: r.Agent,
-		Plan: r.Plan, Run: run, PublishedAt: at.Format(time.RFC3339), Actor: r.Actor, Title: r.Title, Entry: r.Entry, Source: r.Source}
+		Plan: r.Plan, Run: run, PublishedAt: at.Format(time.RFC3339), Actor: r.Actor, ConversationID: r.ConversationID, Title: r.Title, Entry: r.Entry, Source: r.Source}
 	if p.Files, err = copyRun(temp, files); err == nil {
 		err = writeMetadata(filepath.Join(temp, metadataName), p)
 	}

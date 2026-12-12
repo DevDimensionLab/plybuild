@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -169,5 +171,52 @@ func TestCapabilitiesRetainCoreAndAdvertiseReadExtensions(t *testing.T) {
 		if !present {
 			t.Fatalf("missing %s", id)
 		}
+	}
+}
+
+func TestCapabilitiesAdvertiseTaskAndEpicReadbacks(t *testing.T) {
+	type result struct {
+		Kind    string `json:"kind"`
+		Version *int   `json:"schema_version"`
+	}
+	one := 1
+	for _, tc := range []struct {
+		id        string
+		command   []string
+		selectors []string
+		schemas   []result
+	}{
+		{"task.spec.list", []string{"workspace", "task", "spec", "list"}, []string{},
+			[]result{{"WorkspaceTaskSpecListReadback@1", &one}}},
+		{"task.spec.show", []string{"workspace", "task", "spec", "show"}, []string{"--spec", "--revision"},
+			[]result{{"WorkspaceTaskSpecReadback@1", &one}, {"WorkspaceTaskSpecReadback@2", &one}}},
+		{"task.journal.show", []string{"workspace", "task", "journal", "show"}, []string{},
+			[]result{{"ply.workspace.task-journal-snapshot", &one}}},
+		{"epic.show", []string{"workspace", "epic", "show"}, []string{},
+			[]result{{"WorkspaceEpicReadback@1", nil}, {"WorkspaceEpicReadback@2", nil}, {"WorkspaceEpicReadback@3", nil}}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			catalog := coreCapabilities(capabilityBuild{})
+			for _, operation := range catalog.ReadExtensions {
+				if operation.ID != tc.id {
+					continue
+				}
+				if !slices.Equal(operation.Command, tc.command) || !slices.Equal(operation.Selectors, tc.selectors) ||
+					!slices.Contains(operation.Formats, "json") || operation.Mode != "default" {
+					t.Errorf("unexpected operation: %+v", operation)
+				}
+				var got []result
+				for _, schema := range operation.ResultSchemas {
+					got = append(got, result{schema.Kind, schema.SchemaVersion})
+				}
+				if !reflect.DeepEqual(got, tc.schemas) {
+					raw, _ := json.Marshal(got)
+					want, _ := json.Marshal(tc.schemas)
+					t.Errorf("schemas = %s, want %s", raw, want)
+				}
+				return
+			}
+			t.Errorf("%s missing from read_extensions", tc.id)
+		})
 	}
 }
