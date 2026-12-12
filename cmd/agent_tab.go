@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,7 +27,8 @@ type agentTab struct {
 }
 
 // agentTabView is one reading of what decides the prefix of a tab: the
-// register, the status posts of every Project of the workspace and Herdr.
+// register, the status posts and waiting questions of every Project of the
+// workspace, and Herdr.
 // paneTabs, the tab of each pane, is read when a post's agent is gone from
 // its registered pane (see gone). Posts stay in the register until they are
 // forgotten, so in practice that is at nearly every sync and agent list.
@@ -34,6 +36,7 @@ type agentTabView struct {
 	records  []agentregister.Record
 	inRepo   func(cwd string) bool
 	statuses map[string]agentregister.Status
+	waiting  map[string]bool
 	agents   []agentwork.Observation
 	labels   map[string]string
 	bound    map[string]agentregister.Binding
@@ -133,6 +136,9 @@ func (v agentTabView) prefix(tab string) (prefix string, known bool) {
 	if !v.local(r) {
 		return "", false
 	}
+	if v.waiting[r.Actor] {
+		return agenttab.Prefix(r.Role, agentstatus.StateNeedsAnswer), true
+	}
 	state := ""
 	if status, found := v.statuses[r.Actor]; found && !status.Expired {
 		state = status.State
@@ -208,15 +214,15 @@ func (d agentRegisterDependencies) readTabRegister() (agentTabView, error) {
 	return agentTabView{records: records}, nil
 }
 
-// readTabSources reads the status posts of every Project and Herdr. Any
-// source that cannot be read, also a status file, stops the sync: a state
-// not known is no state.
+// readTabSources reads the status posts and waiting questions of every Project
+// and Herdr. Any unreadable source or status file stops the sync.
 func (d agentRegisterDependencies) readTabSources(v *agentTabView) error {
 	found, err := d.readWorkspace()
 	if err != nil {
 		return fmt.Errorf("%s", agentWorkspaceError(err))
 	}
 	v.inRepo = found.inRepo
+	v.waiting = map[string]bool{}
 	var posts []agentregister.Status
 	for _, project := range found.projects {
 		read, invalid, err := agentStatusPosts(project)
@@ -227,6 +233,11 @@ func (d agentRegisterDependencies) readTabSources(v *agentTabView) error {
 			return fmt.Errorf("agent-status %s: invalid files", project.ID)
 		}
 		posts = append(posts, read...)
+		waiting, err := d.waitingQuestionActors(project)
+		if err != nil {
+			return fmt.Errorf("workflow-input %s: %w", project.ID, err)
+		}
+		maps.Copy(v.waiting, waiting)
 	}
 	v.statuses = agentStatuses(v.records, posts)
 	herdr := d.tabHerdr()
@@ -294,11 +305,17 @@ func (d agentRegisterDependencies) lockTabs() (*filelock.Lock, error) {
 	return filelock.Acquire(filepath.Join(state, "agent-tab.lock"), filelock.Options{})
 }
 
-// syncAgentTab gives the tab of actor the prefix of its role and status
-// post. It returns nil when Ply has no post of actor or Herdr shows the
+// syncAgentTab gives the tab of actor the prefix of its role and effective
+// status. It returns nil when Ply has no post of actor or Herdr shows the
 // agent in no tab and has no pane it registered from.
 // forgotten is the post of an actor just forgotten, or nil.
 func (d agentRegisterDependencies) syncAgentTab(actor string, forgotten *agentregister.Record) *agentTab {
+	return d.syncAgentTabWithWarning(actor, forgotten, io.Discard)
+}
+
+// syncAgentTabWithWarning preserves a delivered result when a tab source
+// cannot be read, while reporting why the tab could not be corrected.
+func (d agentRegisterDependencies) syncAgentTabWithWarning(actor string, forgotten *agentregister.Record, warning io.Writer) *agentTab {
 	lock, err := d.lockTabs()
 	if err != nil {
 		return &agentTab{Error: "agent_tab_lock_failed"}
@@ -321,6 +338,7 @@ func (d agentRegisterDependencies) syncAgentTab(actor string, forgotten *agentre
 		return nil
 	}
 	if err := d.readTabSources(&v); err != nil {
+		fmt.Fprintf(warning, "warning: delivered message, but could not sync the recipient tab: %s\n", err)
 		return &agentTab{Error: err.Error()}
 	}
 	// A post just forgotten is no longer in the register, so readTabSources
@@ -400,8 +418,8 @@ func agentSourcesOK(sources []agentListSource) bool {
 // correctTabs is the side effect of ply agent list: tabs whose prefix no
 // longer matches are renamed, and herdr carries their labels as they are now.
 func (d agentRegisterDependencies) correctTabs(stderr io.Writer, herdr *agentHerdrReading, records []agentregister.Record,
-	statuses map[string]agentregister.Status, inRepo func(cwd string) bool) {
-	seen := agentTabView{records: records, statuses: statuses, agents: herdr.agents, inRepo: inRepo, labels: map[string]string{}}
+	statuses map[string]agentregister.Status, waiting map[string]bool, inRepo func(cwd string) bool) {
+	seen := agentTabView{records: records, statuses: statuses, waiting: waiting, agents: herdr.agents, inRepo: inRepo, labels: map[string]string{}}
 	for _, tab := range herdr.tabs {
 		seen.labels[tab.ID] = tab.Label
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/loop"
@@ -24,14 +25,15 @@ const classNotDelivered = "message_not_delivered"
 
 // agentMessageDependencies is what sending a message reads and writes.
 type agentMessageDependencies struct {
-	workspace workspace.Dependencies
-	herdr     agentmessage.Herdr
-	now       func() time.Time
-	sleep     func(time.Duration)
+	register agentRegisterDependencies
+	herdr    agentmessage.Herdr
+	now      func() time.Time
+	sleep    func(time.Duration)
 }
 
 func systemAgentMessageDependencies() agentMessageDependencies {
-	return agentMessageDependencies{workspace: workspace.SystemDependencies(), herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now, sleep: time.Sleep}
+	register := systemAgentRegisterDependencies()
+	return agentMessageDependencies{register: register, herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now, sleep: time.Sleep}
 }
 
 // records are the posts of the agent register of this machine.
@@ -55,7 +57,7 @@ type agentRequester struct{ name, loopRunID string }
 // the name this session is registered with.
 func (d agentMessageDependencies) requester(records []agentregister.Record) (agentRequester, error) {
 	if runID := os.Getenv(loop.RunIDEnv); runID != "" {
-		projects, err := dataUsageProjects(d.workspace, "")
+		projects, err := dataUsageProjects(d.register.workspace, "")
 		if err != nil {
 			return agentRequester{}, err
 		}
@@ -87,12 +89,26 @@ func (d agentMessageDependencies) requester(records []agentregister.Record) (age
 }
 
 // deliver makes one delivery attempt for a stored message.
-func (d agentMessageDependencies) deliver(project workspace.ProjectRecord, records []agentregister.Record, id string) (agentmessage.Result, error) {
+func (d agentMessageDependencies) deliver(stderr io.Writer, project workspace.ProjectRecord, records []agentregister.Record, id string) (agentmessage.Result, error) {
 	directory, err := project.Data().Assignments()
 	if err != nil {
 		return agentmessage.Result{}, err
 	}
-	return agentmessage.Delivery{Dir: directory, Project: string(project.ID), Records: records, Herdr: d.herdr, Now: d.now, Sleep: d.sleep}.Deliver(id)
+	result, err := (agentmessage.Delivery{Dir: directory, Project: string(project.ID), Records: records, Herdr: d.herdr, Now: d.now, Sleep: d.sleep}).Deliver(id)
+	if err != nil || !result.Attempted || result.Outcome != agentmessage.OutcomeDelivered {
+		return result, err
+	}
+	status, err := openAgentStatus(project)
+	if err == nil {
+		_, err = status.Set(result.Attempt.Session, result.Attempt.Pane, agentstatus.StateWorking, id, 4*time.Hour)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: delivered %s, but could not set working status for %s in Project %s: %s\n",
+			id, result.Attempt.Session, project.ID, agentStatusErrorClass(err))
+		return result, nil
+	}
+	writeAgentTabFailure(stderr, d.register.syncAgentTabWithWarning(result.Attempt.Session, nil, stderr))
+	return result, nil
 }
 
 // notDelivered is the failure of an attempt that did not end as delivered,
@@ -201,7 +217,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resolved, err := resolveAssignmentProject(d.workspace, recipientProject)
+			resolved, err := resolveAssignmentProject(d.register.workspace, recipientProject)
 			if err != nil {
 				return err
 			}
@@ -233,7 +249,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 				return err
 			}
 			// From here the message is stored: every answer names it.
-			result, failed := d.deliver(resolved, records, added.ID)
+			result, failed := d.deliver(cmd.ErrOrStderr(), resolved, records, added.ID)
 			var delivery *agentmessage.Result
 			answer := added.ID + "\n"
 			if failed == nil {
@@ -269,7 +285,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			"Without --project the single Project whose wrapper contains the current directory is used; the ID is the one send printed, in the recipient's Project.",
 		Args: validate,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resolved, err := resolveAssignmentProject(d.workspace, project)
+			resolved, err := resolveAssignmentProject(d.register.workspace, project)
 			if err != nil {
 				return err
 			}
@@ -277,7 +293,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := d.deliver(resolved, records, args[0])
+			result, err := d.deliver(cmd.ErrOrStderr(), resolved, records, args[0])
 			if err != nil {
 				return err
 			}

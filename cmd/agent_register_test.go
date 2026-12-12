@@ -19,6 +19,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -395,7 +396,7 @@ func TestAgentListJoinsRegisterHerdrAndStatusPosts(t *testing.T) {
 	if !reflect.DeepEqual(summary, want) {
 		t.Fatalf("agents\n%s\nwant\n%s", strings.Join(summary, "\n"), strings.Join(want, "\n"))
 	}
-	if want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=ok", "workflow-input:a=ok"}; !reflect.DeepEqual(list.sources(), want) {
+	if want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=ok", "workflow-input:a=ok", "workflow-input:b=ok"}; !reflect.DeepEqual(list.sources(), want) {
 		t.Fatalf("sources %v, want %v", list.sources(), want)
 	}
 
@@ -514,7 +515,7 @@ func TestAgentListProjectsWorkFromTheObservedPane(t *testing.T) {
 	}
 }
 
-func TestAgentListChecksOnlyActiveNeedsAnswerPosts(t *testing.T) {
+func TestAgentListReadsQuestionsInEveryProject(t *testing.T) {
 	for _, scenario := range []string{"waiting", "expired", "working", "unreadable"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := newAssignmentWorkspace(t)
@@ -545,16 +546,48 @@ func TestAgentListChecksOnlyActiveNeedsAnswerPosts(t *testing.T) {
 				t.Fatalf("agents %+v", list.Agents)
 			}
 			want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=ok"}
-			switch scenario {
-			case "waiting":
+			if scenario == "waiting" {
 				want = append(want, "workflow-input:a=ok")
-			case "unreadable":
+			} else {
 				want = append(want, "workflow-input:a=unavailable:human_input_state_invalid: the question inventory is not a private directory; nothing was repaired or changed")
 			}
+			want = append(want, "workflow-input:b=unavailable:human_input_state_invalid: the question inventory is not a private directory; nothing was repaired or changed")
 			if got := list.sources(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("sources %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestAgentListUsesAWaitingQuestionOverTheStatusPost(t *testing.T) {
+	root, herdr := tabFixture(t, "planner", "plan")
+	setStatusTab(t, herdr, root, "done")
+	question := askAgentQuestion(t, root, "b", "claude", "s-1")
+	list := agentListJSON(t, herdr, root)
+	if len(list.Agents) != 1 || list.Agents[0].Observed.TabLabel != raisedHand+" plan" || list.Agents[0].Status == nil || list.Agents[0].Status.State != "done" {
+		t.Fatalf("with question %+v", list.Agents)
+	}
+	d := humaninput.SystemDependencies()
+	answer := "JSON"
+	preview, err := humaninput.PreviewAnswer(d, root, question.QuestionID, "answer-export", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: &answer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := humaninput.Apply(d, root, preview.Request); err != nil {
+		t.Fatal(err)
+	}
+	list = agentListJSON(t, herdr, root)
+	if len(list.Agents) != 1 || list.Agents[0].Observed.TabLabel != "🏁 plan" {
+		t.Fatalf("after answering %+v", list.Agents)
+	}
+}
+
+func TestAgentListWhenAQuestionInventoryIsUnreadableRenamesNothing(t *testing.T) {
+	root, herdr := tabFixture(t, "planner", "plan")
+	breakAgentQuestionInventory(t, root, "b")
+	list := agentListJSON(t, herdr, root)
+	if len(herdr.renames) != 0 || len(list.Agents) != 1 || list.Agents[0].Observed.TabLabel != "plan" {
+		t.Fatalf("agents %+v, renames %q", list.Agents, herdr.renames)
 	}
 }
 
@@ -748,7 +781,7 @@ func TestAgentListReportsAnUnreadableStatusSourceAndShowsTheRest(t *testing.T) {
 	}
 
 	list := agentListJSON(t, herdr, root)
-	want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=unavailable:agent_status_io_error: read agent-status directory: failed", "workflow-input:a=ok"}
+	want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=unavailable:agent_status_io_error: read agent-status directory: failed", "workflow-input:a=ok", "workflow-input:b=ok"}
 	if !reflect.DeepEqual(list.sources(), want) {
 		t.Fatalf("sources %v, want %v", list.sources(), want)
 	}

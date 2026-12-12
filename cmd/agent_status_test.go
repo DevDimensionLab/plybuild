@@ -303,6 +303,32 @@ func TestAgentStatusSetLeavesAnUnchangedLabel(t *testing.T) {
 	}
 }
 
+func TestAgentStatusSetDoneKeepsThePrefixOfAWaitingQuestion(t *testing.T) {
+	for _, c := range []struct{ role, want string }{
+		{"planner", raisedHand + " agent"},
+		{"developer", "📣 agent"},
+	} {
+		t.Run(c.role, func(t *testing.T) {
+			root, herdr := tabFixture(t, c.role, "agent")
+			askAgentQuestion(t, root, "a", "claude", "s-1")
+			setStatusTab(t, herdr, root, "working")
+			answer := setStatusTab(t, herdr, root, "done")
+			if answer.Tab == nil || answer.Tab.Label != c.want || answer.Tab.Renamed {
+				t.Fatalf("tab %+v, want unchanged %q", answer.Tab, c.want)
+			}
+		})
+	}
+}
+
+func TestAgentStatusSetWhenAnotherProjectQuestionInventoryIsUnreadableRenamesNothing(t *testing.T) {
+	root, herdr := tabFixture(t, "planner", "plan")
+	breakAgentQuestionInventory(t, root, "b")
+	answer := setStatusTab(t, herdr, root, "done")
+	if len(herdr.renames) != 0 || answer.Tab == nil || !strings.Contains(answer.Tab.Error, "workflow-input b") {
+		t.Fatalf("tab %+v renames %q", answer.Tab, herdr.renames)
+	}
+}
+
 // Without a valid post a planner is idle (🌱) and a developer has no prefix.
 func TestAgentStatusClearLeavesThePrefixOfNoPost(t *testing.T) {
 	for _, c := range []struct{ role, label, want string }{

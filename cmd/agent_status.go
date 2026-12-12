@@ -30,6 +30,7 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		Short: "Set, clear and list the status agents report about themselves in a Project",
 		Long: "An agent reports what a terminal cannot show: that it works, waits for its own background job, delegate or plan (waiting_background), waits for a human (needs_answer), is done, is ready for a restart (restart_ready, role planner only: set refuses it for an agent registered with another role), or has stopped on an error it cannot resolve itself (failed). Ply stores one post per actor and never contacts the agent.\n" +
 			"Every post expires: --for is required, at most 4h, or 24h for needs_answer, restart_ready and failed. list shows expired posts with expired: true; set removes other actors' posts expired for over 24 hours.\n" +
+			"ply agent message send and deliver replace the recipient's post with working for 4h after a message is delivered. A waiting ply workflow input question gives its session's tab the needs_answer prefix while leaving the stored post as it is.\n" +
 			"set and clear put a status prefix, an emoji and a space, in front of the label of the agent's Herdr tab and keep the rest of the label, when the agent is registered with ply agent hello from a directory in this workspace. When Herdr no longer shows the agent in the pane it registered from, a known prefix is removed from that pane's tab. The prefix by " + agenttab.Legend() + ". Other states, a tab with more than one registered agent and an agent without a register post get no prefix. ply agent list corrects a prefix that no longer matches, such as one of an expired post, and gives the label without prefix as tab_name. The answer carries tab (tab_id, label, renamed, error); a Herdr error never stops the command.\n" +
 			"Posts are files in <project wrapper>/data/agent-status/.\n" +
 			"Without --project the single Project whose wrapper contains the current directory is used.",
@@ -80,11 +81,7 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		if resolved, err = resolveAgentStatusProject(d.workspace, project); err != nil {
 			return agentstatus.Store{}, err
 		}
-		directory, err := resolved.Data().AgentStatus()
-		if err != nil {
-			return agentstatus.Store{}, err
-		}
-		return agentstatus.Open(directory), nil
+		return openAgentStatus(resolved)
 	}
 
 	setCommand := addFlags(&cobra.Command{
@@ -210,6 +207,14 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		},
 	})
 	return command
+}
+
+func openAgentStatus(project workspace.ProjectRecord) (agentstatus.Store, error) {
+	directory, err := project.Data().AgentStatus()
+	if err != nil {
+		return agentstatus.Store{}, err
+	}
+	return agentstatus.Open(directory), nil
 }
 
 func activeNeedsAnswer(item agentstatus.Item) bool {

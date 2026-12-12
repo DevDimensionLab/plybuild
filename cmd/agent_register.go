@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -228,13 +229,15 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"provider_not_advised when its provider is quota_skewed (not for role reviewer) or the owner prefers another one.\n" +
 			"With --project only agents registered in that Project are listed; unregistered agents are listed only without it.\n" +
 			"sources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\n" +
-			"Project, plus workflow-input:<project> for Projects with an active needs_answer post. Outside a workspace the register and\n" +
+			"Project, plus workflow-input:<project> for every Project. Outside a workspace the register and\n" +
 			"Herdr are still listed; no directory is then judged and no status post is read.\n" +
 			"Files that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\n" +
 			"Nothing is written, except that a tab whose status prefix no longer matches is renamed (see ply agent-status): a tab Herdr\n" +
 			"shows an agent in, or the tab of a pane an agent of this workspace registered from and is gone from. That happens only when\n" +
-			"Herdr, the workspace and every status post could be read and no register or status file is invalid; a failed rename is\n" +
+			"Herdr, the workspace, status posts and question inventories could be read and no register or status file is invalid. A failed rename is\n" +
 			"written to stderr.\n" +
+			"Delivered messages set the recipient's status post to working for 4h. A waiting ply workflow input question gives its session's\n" +
+			"tab the needs_answer prefix while leaving the stored post as it is.\n" +
 			"Text lines are <name> <actor> <role> <project> <state> <pane> <context> [<deviations>], with - for what is not known, then\n" +
 			"invalid <file>: <error> and unavailable <source>: <error>.",
 		Example: "  ply agent list --format json\n  ply agent list --project ply",
@@ -259,6 +262,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			var posts []agentregister.Status
 			var questionSources []agentListSource
 			waitingByProject := make(map[string]map[string]bool)
+			waiting := make(map[string]bool)
 			found, err := d.readWorkspace()
 			sources = append(sources, agentSource("workspace", agentWorkspaceError(err)))
 			if err == nil {
@@ -274,24 +278,23 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 					for _, file := range unreadable {
 						invalid = append(invalid, agentregister.InvalidFile{File: "agent-status/" + string(project.ID) + "/" + file.File, Error: file.Error})
 					}
-					if slices.ContainsFunc(read, func(post agentregister.Status) bool { return activeNeedsAnswer(post.Item) }) {
-						projectID := string(project.ID)
-						waiting, err := d.waitingQuestionActors(project)
-						failure := ""
-						if err != nil {
-							failure = err.Error()
-						} else {
-							waitingByProject[projectID] = waiting
-						}
-						questionSources = append(questionSources, agentSource("workflow-input:"+projectID, failure))
+					projectID := string(project.ID)
+					actors, err := d.waitingQuestionActors(project)
+					failure := ""
+					if err != nil {
+						failure = err.Error()
+					} else {
+						waitingByProject[projectID] = actors
+						maps.Copy(waiting, actors)
 					}
+					questionSources = append(questionSources, agentSource("workflow-input:"+projectID, failure))
 				}
 			}
 			statuses := agentStatuses(records, posts)
-			if agentSourcesOK(sources) && len(invalid) == 0 {
-				d.correctTabs(cmd.ErrOrStderr(), herdr, records, statuses, inRepo)
-			}
 			sources = append(sources, questionSources...)
+			if agentSourcesOK(sources) && len(invalid) == 0 {
+				d.correctTabs(cmd.ErrOrStderr(), herdr, records, statuses, waiting, inRepo)
+			}
 			agents := []agentregister.Agent{}
 			for _, agent := range agentregister.Merge(records, herdr.register(), statuses, inRepo) {
 				if !cmd.Flags().Changed("project") || (agent.Name != "" && agent.Project == project) {
@@ -590,11 +593,11 @@ func agentSource(name, failure string) agentListSource {
 // agentStatusPosts reads the status posts of one Project and its files that
 // cannot be read.
 func agentStatusPosts(project workspace.ProjectRecord) ([]agentregister.Status, []agentstatus.InvalidFile, error) {
-	directory, err := project.Data().AgentStatus()
+	store, err := openAgentStatus(project)
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := agentstatus.Open(directory).List()
+	result, err := store.List()
 	if err != nil {
 		return nil, nil, err
 	}

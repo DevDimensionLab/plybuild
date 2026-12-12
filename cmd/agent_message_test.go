@@ -13,6 +13,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
@@ -32,12 +33,12 @@ const (
 // fakeMessageHerdr is Herdr with the recipient's pane: its state, its screen
 // and the lines submitted to it.
 type fakeMessageHerdr struct {
-	agents []agentwork.Observation
-	screen string
-	sent   []string
+	fakeAgentHerdr
+	screen    string
+	sent      []string
+	promptErr error
 }
 
-func (f *fakeMessageHerdr) List() ([]agentwork.Observation, error) { return f.agents, nil }
 func (f *fakeMessageHerdr) Get(i agentwork.Identity) (agentwork.Observation, error) {
 	for _, a := range f.agents {
 		if a.Pane == i.Pane {
@@ -47,16 +48,13 @@ func (f *fakeMessageHerdr) Get(i agentwork.Identity) (agentwork.Observation, err
 	return agentwork.Observation{}, errors.New("agent_not_found")
 }
 func (f *fakeMessageHerdr) PaneText(string, int, bool) (string, error) { return f.screen, nil }
-func (f *fakeMessageHerdr) Tabs() ([]agentwork.Tab, error)             { return nil, nil }
-func (f *fakeMessageHerdr) RenameTab(string, string) error             { return nil }
-func (f *fakeMessageHerdr) Panes() ([]agentwork.Pane, error)           { return nil, nil }
 func (f *fakeMessageHerdr) Prompt(_ agentwork.Identity, message string) error {
 	f.sent = append(f.sent, message)
 	return nil
 }
 func (f *fakeMessageHerdr) PromptUntilWorking(_ agentwork.Identity, message string) error {
 	f.sent = append(f.sent, message)
-	return nil
+	return f.promptErr
 }
 
 // messageWorld is a workspace where this session is registered as a-plan in
@@ -65,11 +63,11 @@ func messageWorld(t *testing.T) (string, *fakeMessageHerdr) {
 	t.Helper()
 	root := newAssignmentWorkspace(t)
 	registerSession(t, messageSenderID, "")
-	registerPost(t, agentregister.Record{Actor: "claude:" + messageSenderID, Name: "a-plan", Project: "a", Repo: "a-app"})
-	registerPost(t, agentregister.Record{Actor: "claude:" + messageRecipientID, Name: "b-plan", Project: "b", Repo: "b-app"})
+	registerPost(t, agentregister.Record{Actor: "claude:" + messageSenderID, Name: "a-plan", Project: "a", Repo: "a-app", Cwd: filepath.Join(root, "a", "app")})
+	registerPost(t, agentregister.Record{Actor: "claude:" + messageRecipientID, Name: "b-plan", Project: "b", Repo: "b-app", Cwd: filepath.Join(root, "b", "app")})
 	recipient := herdrAgent("claude", messageRecipientID, "w1:p2", "w1:t2", root)
 	recipient.Status = "idle"
-	return root, &fakeMessageHerdr{agents: []agentwork.Observation{recipient}, screen: messageFieldEmpty}
+	return root, &fakeMessageHerdr{fakeAgentHerdr: fakeAgentHerdr{agents: []agentwork.Observation{recipient}}, screen: messageFieldEmpty}
 }
 
 func registerPost(t *testing.T, r agentregister.Record) {
@@ -79,7 +77,10 @@ func registerPost(t *testing.T, r agentregister.Record) {
 		t.Fatal(err)
 	}
 	r.Provider, _, _ = strings.Cut(r.Actor, ":")
-	r.Role, r.Cwd, r.StartedBy = "planner", "/work", agentregister.StartedByAgent
+	r.Role, r.StartedBy = "planner", agentregister.StartedByAgent
+	if r.Cwd == "" {
+		r.Cwd = t.TempDir()
+	}
 	if _, err := agentregister.Open(state+"/agents", func() time.Time { return registerNow }).Put(r); err != nil {
 		t.Fatal(err)
 	}
@@ -87,20 +88,125 @@ func registerPost(t *testing.T, r agentregister.Record) {
 
 func runMessage(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin string, args ...string) (string, error) {
 	t.Helper()
+	out, _, err := runMessageWithStderr(t, herdr, cwd, stdin, args...)
+	return out, err
+}
+
+func runMessageWithStderr(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin string, args ...string) (string, string, error) {
+	t.Helper()
 	t.Chdir(cwd)
 	// The message commands and the Assignment commands that show a message.
 	command := &cobra.Command{Use: "ply"}
 	agent := &cobra.Command{Use: "agent"}
-	agent.AddCommand(newAgentMessageCommand(agentMessageDependencies{workspace: workspace.SystemDependencies(), herdr: herdr, now: func() time.Time { return registerNow }}))
+	ws := workspace.SystemDependencies()
+	register := agentRegisterDependencies{workspace: ws, herdr: herdr, now: func() time.Time { return registerNow }}
+	agent.AddCommand(newAgentMessageCommand(agentMessageDependencies{register: register, herdr: herdr, now: register.now}))
 	command.AddCommand(agent, newAssignmentCommand(workspace.SystemDependencies()))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
-	var stdout bytes.Buffer
+	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)
-	command.SetErr(&bytes.Buffer{})
+	command.SetErr(&stderr)
 	command.SetIn(strings.NewReader(stdin))
 	command.SetArgs(args)
 	err := command.Execute()
-	return stdout.String(), err
+	return stdout.String(), stderr.String(), err
+}
+
+func messageStatusPosts(t *testing.T, root, project string) []agentstatus.Item {
+	t.Helper()
+	out, err := runAgentStatus(t, root, "list", "--project", project, "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result agentstatus.ListResult
+	decodeAssignmentJSON(t, out, &result)
+	return result.Items
+}
+
+func TestAgentMessageDeliveryUpdatesTheRecipientStatus(t *testing.T) {
+	for _, scenario := range []string{"send", "retry", "stale binding", "not delivered", "unknown", "status write failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			root, herdr := messageWorld(t)
+			actor := "claude:" + messageRecipientID
+			state, err := plyStateDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			post := agentregister.Record{
+				Actor: actor, Name: "b-plan", Project: "b", Repo: "b-app", Role: "planner",
+				Provider: "claude", Cwd: filepath.Join(root, "b", "app"),
+				RegisteredPane: "w1:p2", StartedBy: agentregister.StartedByAgent,
+			}
+			if _, err := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return registerNow }).Put(post); err != nil {
+				t.Fatal(err)
+			}
+			herdr.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "🚨 plan"}}
+			if scenario == "stale binding" {
+				herdr.agents[0].Session = "previous-session"
+				old := post
+				old.Actor, old.Name = "claude:previous-session", "old-plan"
+				if _, err := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return registerNow.Add(-time.Minute) }).Put(old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "status write failed" {
+				brokenStatusSource(t, root, "b")
+			} else if _, err := runAgentStatus(t, root, "set", "--project", "b", "--actor", actor,
+				"--pane", "w1:p9", "--state", "restart_ready", "--for", "1h"); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "retry" || scenario == "not delivered" {
+				herdr.screen = messageFieldTyped
+			}
+			if scenario == "unknown" {
+				herdr.promptErr = errors.New("working not observed")
+			}
+			out, stderr, err := runMessageWithStderr(t, herdr, root+"/a/app", "text", "agent", "message", "send", "b-plan", "--title", "T")
+			if scenario == "retry" || scenario == "not delivered" || scenario == "unknown" {
+				outcome := agentmessage.OutcomeNotDelivered
+				if scenario == "unknown" {
+					outcome = agentmessage.OutcomeUnknown
+				}
+				if err == nil || !strings.Contains(out, "\n"+outcome+" ") || stderr != "" || len(herdr.renames) != 0 {
+					t.Fatalf("delivery %q, stderr %q, error %v, renames %v", out, stderr, err, herdr.renames)
+				}
+				if posts := messageStatusPosts(t, root, "b"); len(posts) != 1 || posts[0].State != "restart_ready" || posts[0].Pane != "w1:p9" {
+					t.Fatalf("status after %s: %+v", outcome, posts)
+				}
+				if scenario != "retry" {
+					return
+				}
+				herdr.screen = messageFieldEmpty
+				out, stderr, err = runMessageWithStderr(t, herdr, root, "", "agent", "message", "deliver", "ASSIGNMENT-1", "--project", "b")
+			}
+			if err != nil || !strings.HasSuffix(out, "\ndelivered\n") && out != "ASSIGNMENT-1 delivered\n" {
+				t.Fatalf("delivery %q, stderr %q, error %v", out, stderr, err)
+			}
+			if scenario == "status write failed" {
+				if !strings.HasPrefix(stderr, "warning: ") || !strings.Contains(stderr, "agent_status_io_error") || len(herdr.renames) != 0 {
+					t.Fatalf("stderr %q, renames %v", stderr, herdr.renames)
+				}
+				return
+			}
+			posts := messageStatusPosts(t, root, "b")
+			if len(posts) != 1 || posts[0].Actor != actor || posts[0].State != "working" || posts[0].Ref != "ASSIGNMENT-1" || posts[0].Pane != "w1:p2" {
+				t.Fatalf("recipient status %+v", posts)
+			}
+			reported, err := time.Parse(time.RFC3339Nano, posts[0].ReportedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if expires, err := time.Parse(time.RFC3339Nano, posts[0].ExpiresAt); err != nil || expires.Sub(reported) != 4*time.Hour {
+				t.Fatalf("expiry %s, reported %s, error %v", posts[0].ExpiresAt, reported, err)
+			}
+			if posts := messageStatusPosts(t, root, "a"); len(posts) != 0 {
+				t.Fatalf("sender Project status %+v", posts)
+			}
+			if stderr != "" || !reflect.DeepEqual(herdr.renames, [][2]string{{"w1:t2", gearEmoji + " plan"}}) {
+				t.Fatalf("stderr %q, renames %v", stderr, herdr.renames)
+			}
+		})
+	}
 }
 
 func requireNoMessages(t *testing.T, herdr *fakeMessageHerdr, root string) {
@@ -444,9 +550,39 @@ func TestAgentMessageSendShowsTheStoredIDWhenTheDeliveryCannotStart(t *testing.T
 	}
 }
 
+func TestAgentMessageDeliveryKeepsWaitingQuestionTabPrefix(t *testing.T) {
+	root, herdr := messageWorld(t)
+	herdr.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2", Label: "plan"}}
+	askAgentQuestion(t, root, "b", "claude", messageRecipientID)
+	if out, err := runMessage(t, herdr, root+"/a/app", "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil || out != "ASSIGNMENT-1\ndelivered\n" {
+		t.Fatalf("send %q, %v", out, err)
+	}
+	if want := [][2]string{{"w1:t2", raisedHand + " plan"}}; !reflect.DeepEqual(herdr.renames, want) {
+		t.Fatalf("renames %q, want %q", herdr.renames, want)
+	}
+	if posts := messageStatusPosts(t, root, "b"); len(posts) != 1 || posts[0].State != "working" {
+		t.Fatalf("recipient status %+v", posts)
+	}
+}
+
+func TestAgentMessageDeliveryWithUnreadableQuestionInventoryWarnsAndKeepsDelivered(t *testing.T) {
+	root, herdr := messageWorld(t)
+	herdr.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2", Label: "plan"}}
+	breakAgentQuestionInventory(t, root, "b")
+	out, stderr, err := runMessageWithStderr(t, herdr, root+"/a/app", "tekst\n", "agent", "message", "send", "b-plan", "--title", "T")
+	if err != nil || out != "ASSIGNMENT-1\ndelivered\n" || !strings.Contains(stderr, "workflow-input b") || len(herdr.renames) != 0 {
+		t.Fatalf("send %q, stderr %q, error %v, renames %q", out, stderr, err, herdr.renames)
+	}
+	if posts := messageStatusPosts(t, root, "b"); len(posts) != 1 || posts[0].State != "working" {
+		t.Fatalf("recipient status %+v", posts)
+	}
+}
+
 func TestAgentMessageHelpNamesAnAgentThatExists(t *testing.T) {
 	_, herdr := messageWorld(t)
-	command := newAgentMessageCommand(agentMessageDependencies{workspace: workspace.SystemDependencies(), herdr: herdr, now: time.Now})
+	ws := workspace.SystemDependencies()
+	register := agentRegisterDependencies{workspace: ws, herdr: herdr, now: time.Now}
+	command := newAgentMessageCommand(agentMessageDependencies{register: register, herdr: herdr, now: time.Now})
 	if strings.Contains(command.Example, "ply-planner") || !strings.Contains(command.Example, "send plybuild-plan ") {
 		t.Fatalf("example %q", command.Example)
 	}

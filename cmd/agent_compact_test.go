@@ -73,7 +73,7 @@ func runCompact(t *testing.T, herdr *fakeCompactHerdr, cwd string, args ...strin
 	t.Chdir(cwd)
 	clock := registerNow
 	agent := &cobra.Command{Use: "agent"}
-	agent.AddCommand(newAgentCompactCommand(agentMessageDependencies{workspace: workspace.SystemDependencies(), herdr: herdr,
+	agent.AddCommand(newAgentCompactCommand(agentMessageDependencies{register: agentRegisterDependencies{workspace: workspace.SystemDependencies()}, herdr: herdr,
 		now: func() time.Time { return clock }, sleep: func(d time.Duration) { clock = clock.Add(d) }}))
 	agent.SilenceUsage, agent.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
@@ -142,6 +142,24 @@ func TestAgentCompactRunCompactsAndLogsWhoAsked(t *testing.T) {
 	}
 	if decodeAssignmentJSON(t, out, &ran); ran.Project != "b" || ran.Compaction.Outcome != agentmessage.OutcomeUnknown || ran.Compaction.Reason != agentmessage.ReasonContextNotReduced {
 		t.Fatalf("run json %q, %v", out, err)
+	}
+}
+
+func TestAgentCompactRunLeavesStatusUnchanged(t *testing.T) {
+	root, herdr := compactWorld(t)
+	if _, err := runAgentStatus(t, root, "set", "--project", "b", "--actor", "claude:"+messageRecipientID,
+		"--pane", "w1:p2", "--state", "done", "--for", "1h"); err != nil {
+		t.Fatal(err)
+	}
+	before := messageStatusPosts(t, root, "b")
+	if len(before) != 1 || before[0].State != "done" {
+		t.Fatalf("status before compaction %+v", before)
+	}
+	if out, err := runCompact(t, herdr, root, "compact", "run", "b-plan"); err != nil || out != "b-plan compacted context 10% -> 0%\n" {
+		t.Fatalf("run %q, %v", out, err)
+	}
+	if after := messageStatusPosts(t, root, "b"); !reflect.DeepEqual(after, before) {
+		t.Fatalf("status after compaction %+v, before %+v", after, before)
 	}
 }
 

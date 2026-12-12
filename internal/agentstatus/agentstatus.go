@@ -35,13 +35,16 @@ type Error struct{ Class, Detail string }
 
 func (e *Error) Error() string { return e.Class + ": " + e.Detail }
 
-const StateNeedsAnswer = "needs_answer"
+const (
+	StateWorking     = "working"
+	StateNeedsAnswer = "needs_answer"
+)
 
 // States are the reportable states with the longest duration of each.
-var States = []string{"working", "waiting_background", StateNeedsAnswer, "done", "restart_ready", "failed"}
+var States = []string{StateWorking, "waiting_background", StateNeedsAnswer, "done", "restart_ready", "failed"}
 
 var maxDuration = map[string]time.Duration{
-	"working":            4 * time.Hour,
+	StateWorking:         4 * time.Hour,
 	"waiting_background": 4 * time.Hour,
 	StateNeedsAnswer:     24 * time.Hour,
 	"done":               4 * time.Hour,

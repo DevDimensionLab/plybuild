@@ -100,7 +100,7 @@ func newAgentCompactCommand(d agentMessageDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resolved, err := resolveAssignmentProject(d.workspace, agentProject)
+			resolved, err := resolveAssignmentProject(d.register.workspace, agentProject)
 			if err != nil {
 				return err
 			}
@@ -149,7 +149,7 @@ func newAgentCompactCommand(d agentMessageDependencies) *cobra.Command {
 			"requested_by, loop_run_id, name, provider, session, pane, state, context_before, context_after (percent), outcome and reason; fields that are not known are left out.\n" +
 			"Text lines are <at> <name> <outcome> [<reason>] [context <before> -> <after>] by <requested_by>, then invalid <file>: <error>.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resolved, err := resolveAssignmentProject(d.workspace, project)
+			resolved, err := resolveAssignmentProject(d.register.workspace, project)
 			if err != nil {
 				return err
 			}
