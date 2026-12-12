@@ -1,10 +1,10 @@
-// Package inbox stores the canonical agent replies of one project owner and
-// that owner's read marks. Each reply is one write-once JSON file whose name
-// carries the full sort key; a read mark is a separate file whose presence
-// means read. Put and Mark hold an exclusive lock on <root>/.lock for at most
-// two seconds; reads take none and never create anything.
+// Package inbox stores the conversations of one project owner (contract
+// ply-inbox-v2): messages in both directions, their delivery events and read
+// marks, the followed conversations, the conversation names and one change
+// log. Writes hold an exclusive lock on <root>/.lock for at most two seconds;
+// reads take none and never create anything.
 // Errors are *Error with a fixed Class and a detail that never contains
-// absolute paths, body or title text.
+// absolute paths, text or title.
 package inbox
 
 import (
@@ -14,12 +14,14 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
+	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 )
 
 // Error classes shared with the CLI contract.
@@ -32,22 +34,7 @@ const (
 	ClassIOError          = "inbox_io_error"
 )
 
-// Contract kinds, all at SchemaVersion.
-const (
-	SchemaVersion  = 1
-	Mode           = "inbox_v1"
-	PutRequestKind = "InboxPutRequest@1"
-	PayloadKind    = "InboxPayload@1"
-	MessageKind    = "InboxMessage@1"
-	ReadMarkKind   = "InboxReadMark@1"
-	PutResultKind  = "InboxPutResult@1"
-	ItemKind       = "InboxItem@1"
-	ListKind       = "InboxList@1"
-	MarkResultKind = "InboxMarkResult@1"
-	ErrorKind      = "InboxError@1"
-)
-
-// Put and Mark effects.
+// Write effects.
 const (
 	EffectCreated   = "created"
 	EffectUnchanged = "unchanged"
@@ -59,21 +46,6 @@ const (
 const (
 	WriteKindLive   = "live"
 	WriteKindImport = "import"
-)
-
-// Title sources of an item's display_title.
-const (
-	TitleSourceAgent   = "agent"
-	TitleSourceDerived = "derived"
-)
-
-// List read state and unread count basis.
-const (
-	ReadStateAvailable      = "available"
-	ReadStateUnavailable    = "unavailable"
-	BasisValidatedItems     = "validated_items"
-	BasisFilenameUnverified = "filename_unverified"
-	BasisUnavailable        = "unavailable"
 )
 
 // MarkValue is the requested read state.
@@ -99,7 +71,7 @@ func (e *Error) Error() string { return e.Class + ": " + e.Detail }
 // Retryable reports whether the same request may succeed later.
 func (e *Error) Retryable() bool { return e.Class == ClassBusy || e.Class == ClassIOError }
 
-// ErrorResult is InboxError@1.
+// ErrorResult is InboxError@2.
 type ErrorResult struct {
 	Kind                   string   `json:"kind"`
 	SchemaVersion          int      `json:"schema_version"`
@@ -111,91 +83,12 @@ type ErrorResult struct {
 	SubmittedPayloadSHA256 string   `json:"submitted_payload_sha256,omitempty"`
 }
 
-// NewErrorResult is the InboxError@1 of err.
+// NewErrorResult is the InboxError@2 of err.
 func NewErrorResult(err *Error) ErrorResult {
-	return ErrorResult{ErrorKind, SchemaVersion, err.Class, err.Detail, err.Retryable(), err.ConflictingFields, err.ExistingPayloadSHA256, err.SubmittedPayloadSHA256}
+	return ErrorResult{ErrorKindV2, SchemaVersionV2, err.Class, err.Detail, err.Retryable(), err.ConflictingFields, err.ExistingPayloadSHA256, err.SubmittedPayloadSHA256}
 }
 
-// Message is InboxMessage@1, the exact content of one message file.
-type Message struct {
-	Kind             string  `json:"kind"`
-	SchemaVersion    int     `json:"schema_version"`
-	ProjectID        string  `json:"project_id"`
-	Owner            string  `json:"owner"`
-	ConversationID   string  `json:"conversation_id"`
-	MessageID        string  `json:"message_id"`
-	RepliedAtUTC     string  `json:"replied_at_utc"`
-	Title            *string `json:"title"`
-	DerivedTitle     string  `json:"derived_title"`
-	DerivedTitleRule string  `json:"derived_title_rule"`
-	Body             string  `json:"body"`
-	BodySHA256       string  `json:"body_sha256"`
-	Truncated        bool    `json:"truncated"`
-	FullSHA256       *string `json:"full_sha256"`
-	AnswerSource     string  `json:"answer_source"`
-	AgentLabel       string  `json:"agent_label"`
-	Provider         string  `json:"provider"`
-	WriteKind        string  `json:"write_kind"`
-	RecordedAtUTC    string  `json:"recorded_at_utc"`
-	PayloadSHA256    string  `json:"payload_sha256"`
-}
-
-// Item is InboxItem@1: the message fields plus the shown title and read
-// state. Read is nil when the mark state is unreadable.
-type Item struct {
-	Kind             string  `json:"kind"`
-	SchemaVersion    int     `json:"schema_version"`
-	ProjectID        string  `json:"project_id"`
-	Owner            string  `json:"owner"`
-	ConversationID   string  `json:"conversation_id"`
-	MessageID        string  `json:"message_id"`
-	RepliedAtUTC     string  `json:"replied_at_utc"`
-	Title            *string `json:"title"`
-	DerivedTitle     string  `json:"derived_title"`
-	DerivedTitleRule string  `json:"derived_title_rule"`
-	TitleSource      string  `json:"title_source"`
-	DisplayTitle     string  `json:"display_title"`
-	Body             string  `json:"body"`
-	BodySHA256       string  `json:"body_sha256"`
-	Truncated        bool    `json:"truncated"`
-	FullSHA256       *string `json:"full_sha256"`
-	AnswerSource     string  `json:"answer_source"`
-	AgentLabel       string  `json:"agent_label"`
-	Provider         string  `json:"provider"`
-	WriteKind        string  `json:"write_kind"`
-	RecordedAtUTC    string  `json:"recorded_at_utc"`
-	PayloadSHA256    string  `json:"payload_sha256"`
-	Read             *bool   `json:"read"`
-}
-
-func newItem(m Message, read *bool) Item {
-	source, display := TitleSourceDerived, m.DerivedTitle
-	if m.Title != nil {
-		source, display = TitleSourceAgent, *m.Title
-	}
-	return Item{ItemKind, SchemaVersion, m.ProjectID, m.Owner, m.ConversationID, m.MessageID, m.RepliedAtUTC, m.Title, m.DerivedTitle, m.DerivedTitleRule,
-		source, display, m.Body, m.BodySHA256, m.Truncated, m.FullSHA256, m.AnswerSource, m.AgentLabel, m.Provider, m.WriteKind, m.RecordedAtUTC, m.PayloadSHA256, read}
-}
-
-// ReadMark is InboxReadMark@1; its presence means read.
-type ReadMark struct {
-	Kind           string `json:"kind"`
-	SchemaVersion  int    `json:"schema_version"`
-	Owner          string `json:"owner"`
-	ConversationID string `json:"conversation_id"`
-	MessageID      string `json:"message_id"`
-	MarkedAtUTC    string `json:"marked_at_utc"`
-}
-
-// PutResult is InboxPutResult@1.
-type PutResult struct {
-	Kind          string  `json:"kind"`
-	SchemaVersion int     `json:"schema_version"`
-	Effect        string  `json:"effect"`
-	Item          Message `json:"item"`
-}
-
-// MarkResult is InboxMarkResult@1.
+// MarkResult is InboxMarkResult@2.
 type MarkResult struct {
 	Kind           string `json:"kind"`
 	SchemaVersion  int    `json:"schema_version"`
@@ -211,34 +104,6 @@ type InvalidEntry struct {
 	Error string `json:"error"`
 }
 
-// List is InboxList@1. UnreadCount is nil when read marks are unavailable.
-type List struct {
-	Kind             string         `json:"kind"`
-	SchemaVersion    int            `json:"schema_version"`
-	ProjectID        string         `json:"project_id"`
-	Owner            string         `json:"owner"`
-	Limit            int            `json:"limit"`
-	Cursor           *string        `json:"cursor"`
-	NextCursor       *string        `json:"next_cursor"`
-	TotalCount       int            `json:"total_count"`
-	UnreadCount      *int           `json:"unread_count"`
-	UnreadCountExact bool           `json:"unread_count_exact"`
-	UnreadCountBasis string         `json:"unread_count_basis"`
-	ReadState        string         `json:"read_state"`
-	Items            []Item         `json:"items"`
-	Invalid          []InvalidEntry `json:"invalid"`
-}
-
-// Store is the Inbox of one owner in one project.
-type Store struct {
-	root        string
-	project     string
-	owner       string
-	now         func() time.Time
-	replace     func(string, []byte, fs.FileMode) error
-	lockTimeout time.Duration
-}
-
 const (
 	lockName           = ".lock"
 	fileSuffix         = ".json"
@@ -249,21 +114,6 @@ const (
 )
 
 var ownerPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
-
-// Open returns the store of owner in project below the absolute Inbox root.
-// Nothing is created until Put or Mark writes.
-func Open(root, project, owner string) (*Store, error) {
-	if !filepath.IsAbs(root) {
-		return nil, invalidArguments("inbox directory must be an absolute path")
-	}
-	if err := CheckOwner(owner); err != nil {
-		return nil, err
-	}
-	if project == "" || !oneLine(project) {
-		return nil, invalidArguments("invalid project ID")
-	}
-	return &Store{root: root, project: project, owner: owner, now: time.Now, replace: atomicfile.Replace, lockTimeout: defaultLockTimeout}, nil
-}
 
 // CheckOwner accepts an opaque owner slug of 1-64 [A-Za-z0-9_.-] other than . and ..
 func CheckOwner(owner string) error {
@@ -323,4 +173,161 @@ func ioError(operation string, err error) *Error {
 		cause = err.Error()
 	}
 	return &Error{Class: ClassIOError, Detail: operation + ": " + cause}
+}
+
+const (
+	maxRequestBytes = 512 * 1024
+	maxBodyRunes    = 32000
+	maxTitleRunes   = 60
+	maxLabelRunes   = 64
+	canonicalLayout = "2006-01-02T15:04:05.000000000Z"
+	compactLayout   = "20060102T150405.000000000Z"
+)
+
+var (
+	conversationPattern = regexp.MustCompile(`^conv_[0-9a-f]{32}$`)
+	messagePattern      = regexp.MustCompile(`^msg_[0-9a-f]{32}$`)
+	timePattern         = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$`)
+	canonicalPattern    = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{9}Z$`)
+	sourcePattern       = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
+	providerPattern     = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+)
+
+func nullable(value *string) canonicaljson.Value {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+func validTitle(title string) bool {
+	if title == "" || utf8.RuneCountInString(title) > maxTitleRunes || !utf8.ValidString(title) {
+		return false
+	}
+	for _, r := range title {
+		if unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return oneLine(title)
+}
+
+// oneLine rejects invalid UTF-8, control characters and line or paragraph separators.
+func oneLine(value string) bool {
+	if !utf8.ValidString(value) {
+		return false
+	}
+	for _, r := range value {
+		if unicode.Is(unicode.Cc, r) || r == ' ' || r == ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+// canonicalTime parses an RFC 3339 UTC time with a Z offset and 0-9 fraction
+// digits and returns it with exactly nine.
+func canonicalTime(value string) (string, error) {
+	if !timePattern.MatchString(value) {
+		return "", invalidArguments("time must be RFC 3339 with Z and at most 9 fraction digits")
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return "", invalidArguments("not a valid time")
+	}
+	return parsed.UTC().Format(canonicalLayout), nil
+}
+
+// compactTime turns a canonical time into the file name form; it assumes canonical input.
+func compactTime(canonical string) string {
+	parsed, err := time.Parse(canonicalLayout, canonical)
+	if err != nil {
+		return ""
+	}
+	return parsed.Format(compactLayout)
+}
+
+func validCanonicalTime(value string) bool {
+	if !canonicalPattern.MatchString(value) {
+		return false
+	}
+	canonical, err := canonicalTime(value)
+	return err == nil && canonical == value
+}
+
+// fields reads typed members of one closed JSON object.
+type fields struct {
+	values  map[string]canonicaljson.Value
+	problem string
+}
+
+// closedObject strictly decodes raw as one object with exactly keys.
+func closedObject(raw []byte, keys []string) (fields, error) {
+	value, err := canonicaljson.DecodeStrict(raw)
+	if err != nil {
+		return fields{}, errString("invalid JSON")
+	}
+	object, ok := value.(canonicaljson.Object)
+	if !ok {
+		return fields{}, errString("not a JSON object")
+	}
+	values := map[string]canonicaljson.Value{}
+	for _, member := range object {
+		values[member.Name] = member.Value
+	}
+	for _, key := range keys {
+		if _, present := values[key]; !present {
+			return fields{}, errString("missing " + key)
+		}
+	}
+	if len(values) != len(keys) {
+		return fields{}, errString("unknown field")
+	}
+	return fields{values: values}, nil
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
+
+func (f *fields) str(name string, target *string) bool {
+	value, ok := f.values[name].(string)
+	if !ok {
+		f.problem = name + " must be a string"
+		return false
+	}
+	*target = value
+	return true
+}
+
+func (f *fields) nullableStr(name string, target **string) bool {
+	switch value := f.values[name].(type) {
+	case nil:
+		*target = nil
+		return true
+	case string:
+		*target = &value
+		return true
+	}
+	f.problem = name + " must be a string or null"
+	return false
+}
+
+func (f *fields) boolean(name string, target *bool) bool {
+	value, ok := f.values[name].(bool)
+	if !ok {
+		f.problem = name + " must be a boolean"
+		return false
+	}
+	*target = value
+	return true
+}
+
+func (f *fields) integer(name string, want int64) bool {
+	value, ok := f.values[name].(int64)
+	if !ok || value != want {
+		f.problem = "unsupported " + name
+		return false
+	}
+	return true
 }

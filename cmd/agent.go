@@ -32,7 +32,10 @@ var errAgentQuotaFailed = errors.New("one or more quota sources failed")
 type agentQuotaReaders struct {
 	codex  func(context.Context) (*quota.Snapshot, error)
 	claude func() (*quota.Snapshot, error)
-	now    func() time.Time
+	// claudeModels measures Claude's model limits; refresh lets it start
+	// Claude Code when no fresh read is stored. nil measures nothing.
+	claudeModels func(ctx context.Context, policy quota.Policy, now time.Time, refresh bool) ([]quota.Report, error)
+	now          func() time.Time
 	// record appends a point to the quota history; nil records nothing.
 	record func(series string, p quotahistory.Point) error
 }
@@ -41,6 +44,9 @@ func systemAgentQuotaReaders() agentQuotaReaders {
 	return agentQuotaReaders{
 		codex:  func(ctx context.Context) (*quota.Snapshot, error) { return quota.ReadCodex(ctx, quota.CodexOptions{}) },
 		claude: func() (*quota.Snapshot, error) { return quota.ReadClaude(quota.ClaudeOptions{}) },
+		claudeModels: func(ctx context.Context, policy quota.Policy, now time.Time, refresh bool) ([]quota.Report, error) {
+			return quota.ClaudeModelReports(ctx, quota.ClaudeUsageOptions{}, policy, now, refresh)
+		},
 		now:    time.Now,
 		record: recordQuotaHistory,
 	}
@@ -74,29 +80,67 @@ type agentModelReport struct {
 	Source           string   `json:"source"`
 }
 
-// agentReportSource marks a value an agent reported, not one a provider measured.
-const agentReportSource = "agent-reported"
+// agentReportSource marks a value an agent reported, agentMeasuredSource one
+// Ply measured from the provider.
+const (
+	agentReportSource   = "agent-reported"
+	agentMeasuredSource = "provider-measured"
+)
 
 // agentModelReports are the reports for source among those that hold.
 func agentModelReports(source quota.Source, reports []quota.Report, minRemaining float64) []agentModelReport {
 	out := []agentModelReport{}
 	for _, r := range reports {
 		if r.Provider == source {
-			out = append(out, agentModelReport{Model: r.Model, Exhausted: r.Exhausted(minRemaining), RemainingPercent: r.RemainingPercent, ReportedAt: agentTime(r.ReportedAt), ResetsAt: agentTime(r.ResetsAt), Reporter: r.Reporter, Source: agentReportSource})
+			origin := agentReportSource
+			if r.Measured {
+				origin = agentMeasuredSource
+			}
+			out = append(out, agentModelReport{Model: r.Model, Exhausted: r.Exhausted(minRemaining), RemainingPercent: r.RemainingPercent, ReportedAt: agentTime(r.ReportedAt), ResetsAt: agentTime(r.ResetsAt), Reporter: r.Reporter, Source: origin})
 		}
 	}
 	return out
 }
 
-// readQuotaReports returns the reports that hold at now. A report file that
-// cannot be read gives none and a warning on stderr, never an error.
-func readQuotaReports(stderr io.Writer, now time.Time) []quota.Report {
+// readQuotaReports returns the reports that hold at now: the measured ones
+// and the manual ones for models without a measurement (the owner's choice
+// D4 in PLAN-383). A report file that cannot be read or a measurement that
+// fails gives a warning on stderr, never an error; a failed measurement counts
+// none of its reports, one that could not be stored counts them all.
+func readQuotaReports(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, policy quota.Policy, now time.Time, refresh bool) []quota.Report {
 	reports, err := quota.ReadReports(now)
 	if err != nil {
 		fmt.Fprintln(stderr, "warning: quota reports could not be read; none are shown or counted")
 		logrus.Debugf("quota reports: %v", err)
 	}
-	return reports
+	if readers.claudeModels == nil {
+		return reports
+	}
+	measured, err := readers.claudeModels(ctx, policy, now, refresh)
+	switch {
+	case errors.Is(err, quota.ErrClaudeModelLimitsNotStored):
+		fmt.Fprintln(stderr, "warning: Claude's model limits were measured but could not be stored; the measurement is used")
+		logrus.Debugf("claude model limits: %v", err)
+	case err != nil:
+		fmt.Fprintln(stderr, "warning: Claude's model limits could not be measured; reported model limits are used")
+		logrus.Debugf("claude model limits: %v", err)
+		measured = nil
+	}
+	type key struct {
+		provider quota.Source
+		model    string
+	}
+	replaced := map[key]bool{}
+	for _, r := range measured {
+		replaced[key{r.Provider, r.Model}] = true
+	}
+	kept := []quota.Report{}
+	for _, r := range reports {
+		if !replaced[key{r.Provider, r.Model}] {
+			kept = append(kept, r)
+		}
+	}
+	return append(kept, measured...)
 }
 
 type agentSnapshot struct {
@@ -155,6 +199,10 @@ If the policy file cannot be read, this view uses the default policy and warns. 
 provider lists the reports that hold under reports (source agent-reported),
 also without a snapshot, until their resets_at. They are what an agent said,
 not a measured window, and never change the status or the exit status.
+Claude's model limits (such as Fable) that ply agent choose, ply agent start or
+ply workflow goal-start measured from Claude Code in the last 10 minutes are
+listed with source provider-measured and replace an agent's report for the same
+model; this view never starts Claude Code to measure.
 
 Status: ok, not_configured, waiting, not_reported, unsupported or error. The
 exit status is 1 when any source has status error. --json (before or after
@@ -182,7 +230,7 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 				agentProviderResult(quota.SourceCodex, codex, codexErr, now),
 				agentProviderResult(quota.SourceClaude, claude, claudeErr, now),
 			}}
-			reports := readQuotaReports(cmd.ErrOrStderr(), now)
+			reports := readQuotaReports(cmd.Context(), cmd.ErrOrStderr(), readers, policy, now, false)
 			assessment := quota.Assess(map[quota.Source]quota.Reading{
 				quota.SourceCodex: {Snapshot: codex, Err: codexErr}, quota.SourceClaude: {Snapshot: claude, Err: claudeErr},
 			}, reports, report.Preference, report.Reserves, policy, now)

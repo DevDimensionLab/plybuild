@@ -173,6 +173,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"  duplicate_planner   two live sessions are registered with role planner in the same project and repo\n" +
 			"  herdr_session_stale Herdr shows an older session in the pane this post registered from; this post, the newest from that\n" +
 			"                      pane, has taken the pane and the older one is gone\n" +
+			"  needs_answer_without_question  an active needs_answer post has no waiting question from its actor in the Project\n" +
 			"conversation_id (conv_ and 32 hex) is the agent's conversation, derived and never stored: the single live post with role\n" +
 			"planner and both project and repo set has the conversation of (project, repo, planner), so it keeps it across a restart with\n" +
 			"a new session; every other agent with a session has the conversation of its actor. It is left out for an agent without a\n" +
@@ -181,7 +182,8 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"provider_not_advised when its provider is quota_skewed (not for role reviewer) or the owner prefers another one.\n" +
 			"With --project only agents registered in that Project are listed; unregistered agents are listed only without it.\n" +
 			"sources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\n" +
-			"Project. Outside a workspace the register and Herdr are still listed; no directory is then judged and no status post is read.\n" +
+			"Project, plus workflow-input:<project> for Projects with an active needs_answer post. Outside a workspace the register and\n" +
+			"Herdr are still listed; no directory is then judged and no status post is read.\n" +
 			"Files that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\n" +
 			"Nothing is written, except that a tab whose status prefix no longer matches is renamed (see ply agent-status): a tab Herdr\n" +
 			"shows an agent in, or the tab of a pane an agent of this workspace registered from and is gone from. That happens only when\n" +
@@ -209,6 +211,8 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			sources := []agentListSource{agentSource("herdr", herdr.err)}
 			var inRepo func(string) bool
 			var posts []agentregister.Status
+			var questionSources []agentListSource
+			waitingByProject := make(map[string]map[string]bool)
 			found, err := d.readWorkspace()
 			sources = append(sources, agentSource("workspace", agentWorkspaceError(err)))
 			if err == nil {
@@ -224,21 +228,39 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 					for _, file := range unreadable {
 						invalid = append(invalid, agentregister.InvalidFile{File: "agent-status/" + string(project.ID) + "/" + file.File, Error: file.Error})
 					}
+					if slices.ContainsFunc(read, func(post agentregister.Status) bool { return activeNeedsAnswer(post.Item) }) {
+						projectID := string(project.ID)
+						waiting, err := d.waitingQuestionActors(project)
+						failure := ""
+						if err != nil {
+							failure = err.Error()
+						} else {
+							waitingByProject[projectID] = waiting
+						}
+						questionSources = append(questionSources, agentSource("workflow-input:"+projectID, failure))
+					}
 				}
 			}
 			statuses := agentStatuses(records, posts)
 			if agentSourcesOK(sources) && len(invalid) == 0 {
 				d.correctTabs(cmd.ErrOrStderr(), herdr, records, statuses, inRepo)
 			}
+			sources = append(sources, questionSources...)
 			agents := []agentregister.Agent{}
 			for _, agent := range agentregister.Merge(records, herdr.register(), statuses, inRepo) {
 				if !cmd.Flags().Changed("project") || (agent.Name != "" && agent.Project == project) {
+					if status := agent.Status; status != nil && activeNeedsAnswer(status.Item) {
+						if waiting, ok := waitingByProject[status.Project]; ok && !waiting[status.Actor] {
+							agent.Deviations = append(agent.Deviations, agentregister.DeviationNeedsAnswerWithoutQuestion)
+						}
+					}
 					agents = append(agents, agent)
 				}
 			}
 			if advice && d.quota != nil && agentsNeedAdvice(agents) {
 				policy := readAgentPolicyOrDefault(cmd.ErrOrStderr())
-				assessment := readAgentAssessment(cmd.Context(), cmd.ErrOrStderr(), *d.quota, policy)
+				// Without refresh the read is not interrupted and gives no error.
+				assessment, _ := readAgentAssessment(cmd.Context(), cmd.ErrOrStderr(), *d.quota, policy, false)
 				addAgentAdvice(agents, assessment)
 			}
 			if format == "json" {

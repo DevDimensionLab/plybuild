@@ -3,8 +3,11 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +62,7 @@ func TestAgentPolicyCommandsShowSetResetAndRejectInvalidFile(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", root)
 	fakes := &agentFakes{}
 	out, _, err := runAgent(t, fakes, "agent", "policy", "show", "--format", "json")
-	if err != nil || !strings.Contains(out, `"source": "default"`) {
+	if err != nil || !strings.Contains(out, `"source": "default"`) || !strings.Contains(out, `"conserve_below_percent": 25`) {
 		t.Fatalf("default %s %v", out, err)
 	}
 	path := filepath.Join(t.TempDir(), "policy.json")
@@ -71,7 +74,7 @@ func TestAgentPolicyCommandsShowSetResetAndRejectInvalidFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _, err = runAgent(t, fakes, "agent", "policy", "show", "--format", "json")
-	if err != nil || !strings.Contains(out, `"source": "file"`) || !strings.Contains(out, `"model": "custom"`) || strings.Contains(out, "claude-fable") {
+	if err != nil || !strings.Contains(out, `"source": "file"`) || !strings.Contains(out, `"model": "custom"`) || strings.Contains(out, "claude-fable") || !strings.Contains(out, `"conserve_below_percent": 25`) {
 		t.Fatalf("file %s %v", out, err)
 	}
 	out, _, err = runAgent(t, fakes, "agent", "policy", "show")
@@ -141,8 +144,8 @@ func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
 		t.Fatalf("assessment %+v", p)
 	}
 	var stderr strings.Builder
-	g := checkGoalQuota(context.Background(), &stderr, fakes.readers(), string(choice.Provider), choice.Model)
-	if g.Status != quota.GuardOK || g.Providers[0].CapacityPerDay != 105 {
+	g, err := checkGoalQuota(context.Background(), &stderr, fakes.readers(), string(choice.Provider), choice.Model)
+	if err != nil || g.Status != quota.GuardOK || g.Providers[0].CapacityPerDay != 105 {
 		t.Fatalf("guard %+v %s", g, stderr.String())
 	}
 	view := goalQuotaView(g)
@@ -207,5 +210,107 @@ func TestAgentChooseHelpSaysTheModelOrderIsNoStrictFallback(t *testing.T) {
 	out, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "--help")
 	if err != nil || !strings.Contains(out, "--level") || !strings.Contains(out, "not a strict order") || strings.Contains(out, "--work") {
 		t.Fatalf("help %s %v", out, err)
+	}
+}
+
+func TestAgentChooseSkipsAFableMeasuredUsedUp(t *testing.T) {
+	quotaReportState(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakes := goalQuota(40, 60)
+	fakes.claudeModels = measuredFable(0)
+	out, _, err := runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r", "--format", "json")
+	var choice quota.AgentChoice
+	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Provider != quota.SourceClaude || choice.Model != "claude-opus-5-5" {
+		t.Fatalf("choice %s %v", out, err)
+	}
+	out, _, err = runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r")
+	if err != nil || !strings.Contains(out, "  claude-fable-5-2: quota_model_exhausted\n") {
+		t.Fatalf("text %s %v", out, err)
+	}
+	if want := []bool{true, true}; !slices.Equal(fakes.refreshes, want) {
+		t.Fatalf("refreshes %v, want %v", fakes.refreshes, want)
+	}
+}
+
+// writeExhausted stores a manual report that the Claude model is used up.
+func writeExhausted(t *testing.T, model string) {
+	t.Helper()
+	if err := quota.WriteReport(quota.Report{Provider: quota.SourceClaude, Model: model, ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour), Reporter: "claude:task"}, agentNow); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentChooseMeasuredFableReplacesOnlyTheManualFableReport(t *testing.T) {
+	quotaReportState(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	writeExhausted(t, "claude-fable-5-2")
+	writeExhausted(t, "claude-opus-5-5")
+	fakes := goalQuota(40, 60)
+	fakes.claudeModels = measuredFable(40)
+	out, _, err := runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r", "--format", "json")
+	var choice quota.AgentChoice
+	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Provider != quota.SourceClaude || choice.Model != "claude-fable-5-2" {
+		t.Fatalf("choice %s %v", out, err)
+	}
+	out, _, err = runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r")
+	if err != nil || strings.Contains(out, "claude-fable-5-2: ") || !strings.Contains(out, "  claude-opus-5-5: quota_model_exhausted\n") {
+		t.Fatalf("text %s %v", out, err)
+	}
+}
+
+func TestAgentChooseUsesTheManualReportWhenMeasuringFails(t *testing.T) {
+	quotaReportState(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	writeExhausted(t, "claude-fable-5-2")
+	fakes := goalQuota(40, 60)
+	// Reports that come with a read error are not used.
+	fakes.claudeModels = func(ctx context.Context) ([]quota.Report, error) {
+		reports, _ := measuredFable(100)(ctx)
+		return reports, quota.ErrTimeout
+	}
+	out, stderr, err := runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r", "--format", "json")
+	var choice quota.AgentChoice
+	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Model != "claude-opus-5-5" {
+		t.Fatalf("choice %s %v", out, err)
+	}
+	if strings.Count(stderr, "warning: Claude's model limits could not be measured; reported model limits are used\n") != 1 || strings.Contains(stderr, "could not be stored") {
+		t.Fatalf("stderr %q", stderr)
+	}
+}
+
+func TestAgentChooseUsesAMeasurementThatCouldNotBeStored(t *testing.T) {
+	quotaReportState(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	writeExhausted(t, "claude-fable-5-2")
+	fakes := goalQuota(40, 60)
+	fakes.claudeModels = func(ctx context.Context) ([]quota.Report, error) {
+		reports, _ := measuredFable(100)(ctx)
+		return reports, fmt.Errorf("%w: disk full", quota.ErrClaudeModelLimitsNotStored)
+	}
+	out, stderr, err := runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r", "--format", "json")
+	var choice quota.AgentChoice
+	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Model != "claude-fable-5-2" {
+		t.Fatalf("choice %s %v", out, err)
+	}
+	if strings.Count(stderr, "warning: Claude's model limits were measured but could not be stored; the measurement is used\n") != 1 || strings.Contains(stderr, "could not be measured") {
+		t.Fatalf("stderr %q", stderr)
+	}
+}
+
+// A signal that reaches the channel just before the signals are stopped, when
+// no goroutine may have seen it yet, still ends the read: the stop seam
+// delivers it there, so the test needs no real signal and no timing.
+func TestAgentChooseStopsOnASignalDeliveredJustBeforeTheSignalsStop(t *testing.T) {
+	quotaReportState(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	notify, stop := notifyQuotaSignals, stopQuotaSignals
+	t.Cleanup(func() { notifyQuotaSignals, stopQuotaSignals = notify, stop })
+	notifyQuotaSignals = func(chan<- os.Signal) {}
+	stopQuotaSignals = func(c chan<- os.Signal) { c <- os.Interrupt }
+	fakes := goalQuota(40, 60)
+	fakes.claudeModels = measuredFable(40)
+	out, _, err := runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r", "--format", "json")
+	if !errors.Is(err, errQuotaReadInterrupted) || out != "" {
+		t.Fatalf("out %q, err %v", out, err)
 	}
 }

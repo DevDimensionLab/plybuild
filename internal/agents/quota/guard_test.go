@@ -2,6 +2,7 @@ package quota
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -249,5 +250,37 @@ func TestAssessSkewStillCountsOneAvailableAlternativeModel(t *testing.T) {
 		if g := CheckStart(a, SourceCodex, "gpt-6.2-astra", false); g.Code != CodeSkewed {
 			t.Fatalf("available alternative ignored: %+v", g)
 		}
+	}
+}
+
+func TestAProviderWithoutItsCLIIsNotInstalledAndCannotBeChosen(t *testing.T) {
+	claude := shared(SourceClaude, window(50, day))
+	for _, missing := range []error{ErrCLINotFound, fmt.Errorf("lookup: %w", ErrCLINotFound)} {
+		a := Assess(map[Source]Reading{SourceCodex: {Err: missing}, SourceClaude: claude}, nil, nil, nil, DefaultPolicy(), guardNow)
+		codex := a.Providers[0]
+		if codex.Source != SourceCodex || codex.Unknown != UnknownNotInstalled || codex.Selectable || codex.Code != CodeProviderNotInstalled || len(codex.Models) == 0 {
+			t.Fatalf("codex %+v", codex)
+		}
+		for _, m := range codex.Models {
+			if m.Selectable || m.Code != CodeProviderNotInstalled {
+				t.Fatalf("model %+v", m)
+			}
+		}
+		// Its quota is not unknown to a start: Claude starts without a warning.
+		if g := CheckStart(a, SourceClaude, "claude-opus-5-5", false); g.Status != GuardOK || g.Code != "" {
+			t.Fatalf("claude start %+v", g)
+		}
+		// An explicit Codex start is not stopped.
+		if g := CheckStart(a, SourceCodex, "gpt-6.2-sol", false); g.Status != GuardOK || g.Code != "" {
+			t.Fatalf("codex start %+v", g)
+		}
+	}
+	// An installed Codex whose read fails stays unknown and selectable.
+	a := Assess(map[Source]Reading{SourceCodex: {Err: errors.New("no read")}, SourceClaude: claude}, nil, nil, nil, DefaultPolicy(), guardNow)
+	if codex := a.Providers[0]; codex.Unknown != "failed" || !codex.Selectable || codex.Code != "" {
+		t.Fatalf("failed codex %+v", codex)
+	}
+	if g := CheckStart(a, SourceClaude, "claude-opus-5-5", false); g.Status != GuardUnknown {
+		t.Fatalf("failed codex start %+v", g)
 	}
 }

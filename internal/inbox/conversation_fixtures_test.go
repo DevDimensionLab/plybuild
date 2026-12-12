@@ -3,11 +3,14 @@ package inbox
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 )
+
+var updateFixtures = flag.Bool("update-fixtures", false, "rewrite schemas/ply-inbox-v2 from the store")
 
 const fixtureDirectoryV2 = "../../schemas/ply-inbox-v2"
 
@@ -72,7 +75,7 @@ func TestConversationFixturesMatchStoreBehaviour(t *testing.T) {
 
 	outputs := map[string]any{
 		"message-put-result.json": ownerPut, "agent-message-put-result.json": agentPut, "item.json": shown, "list.json": list, "mark.json": marked,
-		"event-put-result.json": event, "error-conflict.json": NewErrorResultV2(conflict), "follow-result.json": followed, "follow-list.json": following,
+		"event-put-result.json": event, "error-conflict.json": NewErrorResult(conflict), "follow-result.json": followed, "follow-list.json": following,
 		"name-result.json": named, "name-list.json": names,
 		"changes.json": changes, "changes-invalid.json": invalidPage,
 		"changes-from-end.json": fromEnd, "list-all.json": listAll,

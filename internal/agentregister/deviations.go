@@ -27,6 +27,9 @@ const (
 	DeviationHerdrSessionStale  = "herdr_session_stale"
 	DeviationModelNotAdvised    = "model_not_advised"
 	DeviationProviderNotAdvised = "provider_not_advised"
+	// DeviationNeedsAnswerWithoutQuestion: an active needs_answer post has no
+	// waiting question from the same actor in the Project that holds the post.
+	DeviationNeedsAnswerWithoutQuestion = "needs_answer_without_question"
 )
 
 // LiveAgent is one agent Herdr sees. Session is empty when Herdr has not

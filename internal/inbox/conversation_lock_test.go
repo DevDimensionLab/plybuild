@@ -2,36 +2,77 @@ package inbox
 
 import (
 	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
-// v2 writes take the v1 lock, so a held lock makes either busy.
-func TestConversationsShareTheLockWithV1AndReportBusy(t *testing.T) {
+// Writes of every owner take the lock on <root>/.lock, so a held lock makes
+// them busy.
+func TestConversationsShareTheLockAndReportBusy(t *testing.T) {
 	root := storeRoot(t)
 	c := newTestConversations(t, root, "owner-1")
-	v1 := newTestStore(t, root, "owner-1")
+	other := newTestConversations(t, root, "owner-2")
 	mustPutMessage(t, c, agentMessage(1, 1))
-	c.lockTimeout, v1.lockTimeout = 0, 0
+	c.lockTimeout, other.lockTimeout = 0, 0
 
-	unlock, err := v1.lock()
+	file, err := openLockFile(filepath.Join(root, ".lock"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if locked, err := tryLock(file); err != nil || !locked {
+		t.Fatalf("lock %v %v", locked, err)
 	}
 	_, err = c.PutMessage(agentMessage(1, 2))
 	expectClass(t, err, ClassBusy)
 	_, err = c.FollowAdd(conversationID(1))
 	expectClass(t, err, ClassBusy)
-	unlock()
+	_ = unlockFile(file)
+	_ = file.Close()
 
-	unlock, err = c.lock()
+	unlock, err := c.lock()
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = v1.Put(request(1))
+	_, err = other.PutMessage(agentMessage(1, 1))
 	expectClass(t, err, ClassBusy)
 	unlock()
 	mustPutMessage(t, c, agentMessage(1, 2))
+}
+
+// A write waits for the lock up to its timeout, 2 s by default, and is then a
+// retryable busy; the lock freed before the timeout lets it through. The
+// bubble's clock is fake, so nothing waits for real.
+func TestWritesWaitForTheLockUntilTheTimeout(t *testing.T) {
+	if defaultLockTimeout != 2*time.Second {
+		t.Fatalf("lock timeout %v", defaultLockTimeout)
+	}
+	root := storeRoot(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestConversations(t, root, "owner-1")
+		mustPutMessage(t, c, agentMessage(1, 1))
+		holder := newTestConversations(t, root, "owner-2")
+		unlock, err := holder.lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		_, err = c.PutMessage(agentMessage(1, 2))
+		if busy := expectClass(t, err, ClassBusy); !busy.Retryable() || time.Since(started) < defaultLockTimeout {
+			t.Fatalf("busy %v after %v", busy, time.Since(started))
+		}
+		go func() {
+			time.Sleep(time.Second)
+			unlock()
+		}()
+		started = time.Now()
+		mustPutMessage(t, c, agentMessage(1, 2))
+		if waited := time.Since(started); waited < time.Second || waited >= defaultLockTimeout {
+			t.Fatalf("put after %v, want it to wait for the freed lock", waited)
+		}
+	})
 }
 
 // Writers in parallel, each with its own store as separate processes would

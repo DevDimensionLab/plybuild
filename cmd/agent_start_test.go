@@ -1587,3 +1587,16 @@ func TestAgentStartLetsAReviewerUseASkewedProvider(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentCheckMeasuresClaudeModelsWithRefresh(t *testing.T) {
+	_, d, _ := planAgentFixture(t)
+	fakes := goalQuota(90, 50)
+	fakes.claudeModels = measuredFable(40)
+	d.quota = fakes.readers()
+	if out, err := runPlanAgent(t, d, "planner", "--project", "a", "--check"); err != nil {
+		t.Fatalf("check %s %v", out, err)
+	}
+	if len(fakes.refreshes) != 1 || !fakes.refreshes[0] {
+		t.Fatalf("refreshes %v, want one with refresh", fakes.refreshes)
+	}
+}

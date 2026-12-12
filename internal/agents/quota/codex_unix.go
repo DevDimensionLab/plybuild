@@ -21,7 +21,7 @@ func ReadCodex(ctx context.Context, opts CodexOptions) (*Snapshot, error) {
 	if home == "" {
 		home = homeDir()
 	}
-	executable, err := locateCodex(opts.Executable, os.Getenv("PATH"), codexSearchDirs(home))
+	executable, err := locateCLI("codex", opts.Executable, os.Getenv("PATH"), cliSearchDirs(home))
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +45,7 @@ func ReadCodex(ctx context.Context, opts CodexOptions) (*Snapshot, error) {
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("%w: start failed", ErrCLINotFound)
+		return nil, fmt.Errorf("codex start failed: %w", err)
 	}
 	defer func() {
 		_ = stdin.Close()

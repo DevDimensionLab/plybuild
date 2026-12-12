@@ -13,6 +13,9 @@ var (
 	ErrInvalidResponse     = errors.New("invalid quota data")
 	ErrTimeout             = errors.New("quota read timed out")
 	ErrUnsupportedPlatform = errors.New("quota sources are not supported on this platform")
+	// ErrClaudeModelLimitsNotStored comes with measured reports that could
+	// not be stored; the reports still hold.
+	ErrClaudeModelLimitsNotStored = errors.New("claude model limits could not be stored")
 )
 
 // UpstreamError is a Codex RPC error. It never carries the upstream message.

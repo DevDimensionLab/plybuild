@@ -20,6 +20,9 @@ type Report struct {
 	ReportedAt       time.Time `json:"reported_at"`
 	ResetsAt         time.Time `json:"resets_at"`
 	Reporter         string    `json:"reporter"`
+	// Measured marks a report Ply read from the provider, not one an agent
+	// gave; it is never stored.
+	Measured bool `json:"-"`
 }
 
 // Exhausted applies the policy threshold to a model report. Legacy reports

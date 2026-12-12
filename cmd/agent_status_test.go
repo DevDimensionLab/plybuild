@@ -15,6 +15,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
@@ -26,15 +27,128 @@ func runAgentStatus(t *testing.T, cwd string, args ...string) (string, error) {
 // runAgentStatusIn runs agent-status with herdr as Herdr.
 func runAgentStatusIn(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...string) (string, error) {
 	t.Helper()
+	stdout, _, err := runAgentStatusWithStderr(t, herdr, cwd, args...)
+	return stdout, err
+}
+
+func runAgentStatusWithStderr(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...string) (string, string, error) {
+	t.Helper()
 	t.Chdir(cwd)
 	command := newAgentStatusCommand(agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: herdr, now: func() time.Time { return registerNow }})
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
-	var stdout bytes.Buffer
+	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)
-	command.SetErr(&bytes.Buffer{})
+	command.SetErr(&stderr)
 	command.SetArgs(args)
 	err := command.Execute()
-	return stdout.String(), err
+	return stdout.String(), stderr.String(), err
+}
+
+func askAgentQuestion(t *testing.T, root, project, provider, session string) humaninput.Question {
+	t.Helper()
+	for _, repo := range []string{"a/app", "a/lib", "b/app"} {
+		gitInit(t, filepath.Join(root, repo))
+	}
+	q, err := humaninput.AskDraft(humaninput.SystemDependencies(), root, humaninput.QuestionDraft{
+		Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion,
+		PublicationKey: "export-format", ActivityID: "export", ActivityTitle: "Export format",
+		ProjectID: project, Provider: provider, SessionID: &session, OriginCWD: filepath.Join(root, project),
+		Text: "What format should the export use?", Reason: "The format affects readers.",
+		AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+func breakAgentQuestionInventory(t *testing.T, root, project string) {
+	t.Helper()
+	work, err := workspace.DefinedProjectWork(root, workspace.ProjectID(project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(work.HumanInput(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work.HumanInput(), "questions"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentStatusChecksWaitingQuestions(t *testing.T) {
+	for _, tt := range []struct {
+		name, format, project, provider, session, state, warning string
+		answered, unreadable                                     bool
+	}{
+		{name: "missing-text", format: "text", warning: "ply-human-input"},
+		{name: "missing-json", warning: "ply-human-input"},
+		{name: "waiting", project: "a", provider: "claude", session: "s-1"},
+		{name: "other-session", project: "a", provider: "claude", session: "s-2", warning: "ply-human-input"},
+		{name: "other-provider", project: "a", provider: "codex", session: "s-1", warning: "ply-human-input"},
+		{name: "other-project", project: "b", provider: "claude", session: "s-1", warning: "ply-human-input"},
+		{name: "answered", project: "a", provider: "claude", session: "s-1", answered: true, warning: "ply-human-input"},
+		{name: "unreadable", unreadable: true, warning: "question inventory is not a private directory"},
+		{name: "working", unreadable: true, state: "working"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := newAssignmentWorkspace(t)
+			if tt.project != "" {
+				q := askAgentQuestion(t, root, tt.project, tt.provider, tt.session)
+				if tt.answered {
+					d := humaninput.SystemDependencies()
+					answer := "JSON"
+					p, err := humaninput.PreviewAnswer(d, root, q.QuestionID, "answer-export", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: &answer})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := humaninput.Apply(d, root, p.Request); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tt.unreadable {
+				breakAgentQuestionInventory(t, root, "a")
+			}
+			state, format := tt.state, tt.format
+			if state == "" {
+				state = "needs_answer"
+			}
+			if format == "" {
+				format = "json"
+			}
+			out, stderr, err := runAgentStatusWithStderr(t, &fakeAgentHerdr{}, root, "set", "--project", "a", "--actor", "claude:s-1",
+				"--pane", "w1:p1", "--state", state, "--for", "30m", "--format", format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.warning == "" {
+				if stderr != "" {
+					t.Errorf("unexpected stderr: %q", stderr)
+				}
+			} else if !strings.HasPrefix(stderr, "warning: ") || !strings.Contains(stderr, tt.warning) || strings.Count(stderr, "\n") != 1 {
+				t.Errorf("stderr %q, want one warning containing %q", stderr, tt.warning)
+			}
+			listed, err := runAgentStatus(t, root, "list", "--project", "a", "--format", format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if format == "text" {
+				if !strings.HasPrefix(out, "claude:s-1 needs_answer w1:p1 until ") || out != listed {
+					t.Fatalf("set stdout %q, saved post %q", out, listed)
+				}
+				return
+			}
+			var post struct{ Item agentstatus.Item }
+			var saved struct{ Items []agentstatus.Item }
+			decodeAssignmentJSON(t, out, &post)
+			decodeAssignmentJSON(t, listed, &saved)
+			if !reflect.DeepEqual(planKeys(t, out), []string{"kind", "schema_version", "project", "item"}) ||
+				post.Item.State != state || post.Item.Actor != "claude:s-1" || !reflect.DeepEqual(saved.Items, []agentstatus.Item{post.Item}) {
+				t.Fatalf("set stdout %q, saved post %q", out, listed)
+			}
+		})
+	}
 }
 
 func TestAgentStatusSetListClearPerProject(t *testing.T) {

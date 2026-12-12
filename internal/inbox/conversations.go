@@ -1,6 +1,8 @@
 package inbox
 
 import (
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,7 +13,7 @@ import (
 
 // Contract ply-inbox-v2: conversations with messages in both directions,
 // delivery events, read marks, the followed conversations and one change log.
-// It lives beside v1 in <root>/<owner>/v2 and shares the v1 lock.
+// It lives in <root>/<owner>/v2.
 const (
 	SchemaVersionV2 = 2
 	ModeV2          = "inbox_v2"
@@ -58,13 +60,6 @@ const (
 	ChangeFollow   = "follow"
 	ChangeName     = "name"
 )
-
-// NewErrorResultV2 is the InboxError@2 of err.
-func NewErrorResultV2(err *Error) ErrorResult {
-	result := NewErrorResult(err)
-	result.Kind, result.SchemaVersion = ErrorKindV2, SchemaVersionV2
-	return result
-}
 
 // ConversationMessage is InboxMessage@2, the exact content of one message
 // file. title, answer_source and provider are null for an owner message.
@@ -319,18 +314,43 @@ const (
 // OpenConversations returns the v2 store of owner in project below the
 // absolute Inbox root. Nothing is created until a write.
 func OpenConversations(root, project, owner string) (*Conversations, error) {
-	store, err := Open(root, project, owner)
-	if err != nil {
+	if !filepath.IsAbs(root) {
+		return nil, invalidArguments("inbox directory must be an absolute path")
+	}
+	if err := CheckOwner(owner); err != nil {
 		return nil, err
 	}
-	return &Conversations{root: store.root, project: store.project, owner: store.owner, now: time.Now, replace: atomicfile.Replace,
+	if project == "" || !oneLine(project) {
+		return nil, invalidArguments("invalid project ID")
+	}
+	return &Conversations{root: root, project: project, owner: owner, now: time.Now, replace: atomicfile.Replace,
 		lockTimeout: defaultLockTimeout, syncLog: (*os.File).Sync, newLogID: randomLogID, remove: os.Remove, lstat: os.Lstat,
 		archiveBatch: defaultArchiveBatch, betweenBatches: func() { time.Sleep(archivePause) }}, nil
 }
 
-// lock takes the lock v1 writes take, so v1 and v2 writes never interleave.
+// lock takes the exclusive lock on <root>/.lock that every write of every
+// owner below the root holds, so writes never interleave.
 func (c *Conversations) lock() (func(), error) {
-	return (&Store{root: c.root, lockTimeout: c.lockTimeout}).lock()
+	file, err := openLockFile(filepath.Join(c.root, lockName))
+	if err != nil {
+		return nil, ioError("open inbox lock", err)
+	}
+	deadline := time.Now().Add(c.lockTimeout)
+	for {
+		locked, err := tryLock(file)
+		if err != nil {
+			_ = file.Close()
+			return nil, ioError("lock inbox", err)
+		}
+		if locked {
+			return func() { _ = unlockFile(file); _ = file.Close() }, nil
+		}
+		if time.Now().After(deadline) {
+			_ = file.Close()
+			return nil, &Error{Class: ClassBusy, Detail: "inbox lock not acquired within 2 s"}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func (c *Conversations) dir() string     { return filepath.Join(c.root, c.owner, v2Name) }
@@ -366,3 +386,86 @@ func ensureDirectories(paths ...string) error {
 
 // now is the canonical current time.
 func (c *Conversations) nowUTC() string { return c.now().UTC().Format(canonicalLayout) }
+
+func identity(conversation, message string) string { return conversation + "_" + message }
+
+func validCompactTime(value string) bool {
+	parsed, err := time.Parse(compactLayout, value)
+	return err == nil && parsed.Format(compactLayout) == value
+}
+
+func checkIdentity(conversation, message string) error {
+	if !conversationPattern.MatchString(conversation) || !messagePattern.MatchString(message) {
+		return invalidArguments("conversation and message must be conv_ and msg_ IDs with 32 lowercase hex")
+	}
+	return nil
+}
+
+var errNotRealDir = itemInvalid("store path component is not a real directory")
+
+// realDirectory reports whether path exists as a directory that is not a symlink.
+func realDirectory(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, ioError("check store directory", err)
+	case !info.IsDir() || info.Mode()&fs.ModeSymlink != 0:
+		return false, errNotRealDir
+	}
+	return true, nil
+}
+
+func ensureDirectory(path string) error {
+	if err := os.Mkdir(path, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
+		return ioError("create store directory", err)
+	}
+	if exists, err := realDirectory(path); err != nil {
+		return err
+	} else if !exists {
+		return ioError("create store directory", fs.ErrNotExist)
+	}
+	return nil
+}
+
+// readStrict reads a regular file of at most 1 MiB without following a final symlink.
+// A missing file returns an error matching fs.ErrNotExist.
+func readStrict(path string) ([]byte, error) {
+	file, err := openNoFollow(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fs.ErrNotExist
+	}
+	if errors.Is(err, errNotRegular) {
+		return nil, itemInvalid("not a regular file")
+	}
+	if err != nil {
+		return nil, ioError("open store file", err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, ioError("stat store file", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, itemInvalid("not a regular file")
+	}
+	contents, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
+	if err != nil {
+		return nil, ioError("read store file", err)
+	}
+	if len(contents) > maxFileBytes {
+		return nil, itemInvalid("file exceeds 1 MiB")
+	}
+	return contents, nil
+}
+
+var errNotRegular = errors.New("not a regular file")
+
+func errorText(err error) string {
+	var inboxError *Error
+	if errors.As(err, &inboxError) {
+		return inboxError.Error()
+	}
+	return ClassIOError + ": unexpected error"
+}

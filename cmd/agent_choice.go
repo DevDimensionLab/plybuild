@@ -2,11 +2,14 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -37,13 +40,66 @@ func readAgentPolicyOrDefault(stderr io.Writer) quota.Policy {
 	return policy
 }
 
-func readAgentAssessment(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, policy quota.Policy) quota.Assessment {
+// errQuotaReadInterrupted ends a command that was interrupted while it read
+// the quota.
+var errQuotaReadInterrupted = errors.New("interrupted while reading quota")
+
+// notifyQuotaSignals and stopQuotaSignals start and stop the delivery of
+// SIGINT and SIGTERM while the quota is read; tests replace them.
+var (
+	notifyQuotaSignals = func(c chan<- os.Signal) { signal.Notify(c, os.Interrupt, syscall.SIGTERM) }
+	stopQuotaSignals   = func(c chan<- os.Signal) { signal.Stop(c) }
+)
+
+// readAgentAssessment reads the quota; refresh lets it start Claude Code to
+// measure Claude's model limits (see readQuotaReports). With refresh, SIGINT
+// or SIGTERM during the reads cancels them, whose readers then stop and wait
+// for their process groups, and gives errQuotaReadInterrupted; after the reads
+// the signals end Ply as usual.
+func readAgentAssessment(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, policy quota.Policy, refresh bool) (quota.Assessment, error) {
+	interrupted := func() bool { return false }
+	if refresh {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		signals, quit, exited := make(chan os.Signal, 1), make(chan struct{}), make(chan struct{})
+		received := false
+		notifyQuotaSignals(signals)
+		go func() {
+			defer close(exited)
+			select {
+			case <-signals:
+				received = true
+				cancel()
+			case <-quit:
+			}
+		}()
+		// A signal the goroutine did not take before it ended stays in the
+		// buffer, also one that arrives until stopQuotaSignals returns; after
+		// that no signal reaches the channel.
+		interrupted = func() bool {
+			close(quit)
+			<-exited
+			stopQuotaSignals(signals)
+			select {
+			case <-signals:
+				received = true
+			default:
+			}
+			return received
+		}
+	}
 	codex, codexErr := readers.codex(ctx)
 	claude, claudeErr := readers.claude()
 	now := readers.now()
+	reports := readQuotaReports(ctx, stderr, readers, policy, now, refresh)
+	preference, reserves := readQuotaPreference(stderr, now), readQuotaReserves(stderr, now)
+	if interrupted() {
+		return quota.Assessment{}, errQuotaReadInterrupted
+	}
 	return quota.Assess(map[quota.Source]quota.Reading{
 		quota.SourceCodex: {Snapshot: codex, Err: codexErr}, quota.SourceClaude: {Snapshot: claude, Err: claudeErr},
-	}, readQuotaReports(stderr, now), readQuotaPreference(stderr, now), readQuotaReserves(stderr, now), policy, now)
+	}, reports, preference, reserves, policy, now), nil
 }
 
 // maxChoiceReason bounds the agent's one-line reason for a level.
@@ -64,6 +120,9 @@ func newAgentChooseCommand(readers agentQuotaReaders, ws workspace.Dependencies)
 			"--level light|standard|expert: the policy lists models per provider and level. The list is not a strict order: Ply picks the model with the most quota capacity per day among those that can be chosen, and the order decides only between equal ones.\n" +
 			"--author-provider and --author-model together make the choice a review: Ply first seeks another provider's model at the level, then another model of the author's provider, then the same at each higher level in turn (light, standard, expert); reason names the fallback used. no_reviewer means no such model can be chosen.\n" +
 			"A provider that is quota_skewed is not chosen without an author, but can review another provider's work until it is at min_remaining_percent; reason says so. A model reported used up is never chosen.\n" +
+			"Ply measures Claude's model limits (such as Fable) by asking Claude Code (get_usage) and reuses one read for 10 minutes; a measured model's report replaces a reported one (ply quota report) for the same model. A failed measurement gives a warning and the reported ones count.\n" +
+			"A provider whose CLI is not found is not chosen (provider_not_installed) and its quota does not count as unknown; an explicit start of it is not refused.\n" +
+			"When a provider has less than the policy's conserve_below_percent left in its tightest shared window, Ply chooses its last eligible model of the level in policy order instead; reason says conserving and names the window.\n" +
 			"The choice is logged (ply agent choose log) and choice_id is its id in the log, left out when it could not be logged; the text output gives it as choice_id <id> after the choice. Pass it as --choice to ply workflow goal-start or ply agent assignment, and to ply agent choose outcome when the work is done.",
 		RunE: func(c *cobra.Command, _ []string) error {
 			if !slices.Contains(quota.Levels, level) {
@@ -89,7 +148,10 @@ func newAgentChooseCommand(readers agentQuotaReaders, ws workspace.Dependencies)
 			if err != nil {
 				return err
 			}
-			a := readAgentAssessment(c.Context(), c.ErrOrStderr(), readers, policy)
+			a, err := readAgentAssessment(c.Context(), c.ErrOrStderr(), readers, policy, true)
+			if err != nil {
+				return err
+			}
 			choice, choiceErr := quota.Choose(a, level, quota.Source(author), model)
 			// A choice without a model is logged with its code.
 			id := logAgentChoice(ws, project, readers.now(), c.ErrOrStderr(), agentchoice.Entry{Event: agentchoice.EventChoose, By: agentChoiceBy(""), Level: level, Reason: reason,

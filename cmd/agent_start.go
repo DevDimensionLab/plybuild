@@ -423,7 +423,10 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 		} else {
 			// As goal-start: an agent that cannot start is worse than a warning.
 			policy := readAgentPolicyOrDefault(c.ErrOrStderr())
-			assessment := readAgentAssessment(c.Context(), c.ErrOrStderr(), d.quota, policy)
+			assessment, err := readAgentAssessment(c.Context(), c.ErrOrStderr(), d.quota, policy, true)
+			if err != nil {
+				return err
+			}
 			p.Choice, err = chooseDefinedAgent(p.definition, assessment, policy)
 			if err != nil {
 				return err

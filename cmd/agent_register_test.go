@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -386,7 +387,7 @@ func TestAgentListJoinsRegisterHerdrAndStatusPosts(t *testing.T) {
 		summary = append(summary, line)
 	}
 	want := []string{
-		"a-dev|claude:s-1|w1:p1||a:needs_answer:PLAN-340/l1",
+		"a-dev|claude:s-1|w1:p1|needs_answer_without_question|a:needs_answer:PLAN-340/l1",
 		"b-dev|claude:s-2|w1:p2||b:waiting_background:",
 		"left|claude:s-3||gone|",
 		"|codex:stranger|w1:p3|cwd_outside_repo,unregistered|",
@@ -394,7 +395,7 @@ func TestAgentListJoinsRegisterHerdrAndStatusPosts(t *testing.T) {
 	if !reflect.DeepEqual(summary, want) {
 		t.Fatalf("agents\n%s\nwant\n%s", strings.Join(summary, "\n"), strings.Join(want, "\n"))
 	}
-	if want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=ok"}; !reflect.DeepEqual(list.sources(), want) {
+	if want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=ok", "workflow-input:a=ok"}; !reflect.DeepEqual(list.sources(), want) {
 		t.Fatalf("sources %v, want %v", list.sources(), want)
 	}
 
@@ -407,12 +408,56 @@ func TestAgentListJoinsRegisterHerdrAndStatusPosts(t *testing.T) {
 	}
 
 	text, err := runAgentRegister(t, herdr, root, "list")
-	wantText := "a-dev claude:s-1 developer a working w1:p1 -\n" +
+	wantText := "a-dev claude:s-1 developer a working w1:p1 - needs_answer_without_question\n" +
 		"b-dev claude:s-2 developer b working w1:p2 -\n" +
 		"left claude:s-3 developer a - - - gone\n" +
 		"- codex:stranger - - working w1:p3 - cwd_outside_repo,unregistered\n"
 	if err != nil || text != wantText {
 		t.Fatalf("text %q %v", text, err)
+	}
+}
+
+func TestAgentListChecksOnlyActiveNeedsAnswerPosts(t *testing.T) {
+	for _, scenario := range []string{"waiting", "expired", "working", "unreadable"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := newAssignmentWorkspace(t)
+			cwd := filepath.Join(root, "a", "app")
+			herdr := &fakeAgentHerdr{agents: []agentwork.Observation{
+				herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd),
+			}}
+			registerSession(t, "s-1", "")
+			agentHelloJSON(t, herdr, cwd, "--name", "dev", "--role", "developer", "--project", "a")
+			state := "needs_answer"
+			if scenario == "working" {
+				state = "working"
+			}
+			if _, err := runAgentStatus(t, root, "set", "--project", "a", "--actor", "claude:s-1", "--pane", "w1:p1", "--state", state, "--for", "30m"); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "expired" {
+				expireStatusPosts(t, root)
+			}
+			if scenario == "waiting" {
+				askAgentQuestion(t, root, "a", "claude", "s-1")
+			} else {
+				breakAgentQuestionInventory(t, root, "a")
+			}
+			breakAgentQuestionInventory(t, root, "b")
+			list := agentListJSON(t, herdr, root)
+			if len(list.Agents) != 1 || list.Agents[0].Status == nil || len(list.Agents[0].Deviations) != 0 {
+				t.Fatalf("agents %+v", list.Agents)
+			}
+			want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=ok"}
+			switch scenario {
+			case "waiting":
+				want = append(want, "workflow-input:a=ok")
+			case "unreadable":
+				want = append(want, "workflow-input:a=unavailable:human_input_state_invalid: the question inventory is not a private directory; nothing was repaired or changed")
+			}
+			if got := list.sources(); !reflect.DeepEqual(got, want) {
+				t.Fatalf("sources %v, want %v", got, want)
+			}
+		})
 	}
 }
 
@@ -606,15 +651,16 @@ func TestAgentListReportsAnUnreadableStatusSourceAndShowsTheRest(t *testing.T) {
 	}
 
 	list := agentListJSON(t, herdr, root)
-	want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=unavailable:agent_status_io_error: read agent-status directory: failed"}
+	want := []string{"herdr=ok", "workspace=ok", "agent-status:a=ok", "agent-status:b=unavailable:agent_status_io_error: read agent-status directory: failed", "workflow-input:a=ok"}
 	if !reflect.DeepEqual(list.sources(), want) {
 		t.Fatalf("sources %v, want %v", list.sources(), want)
 	}
-	if len(list.Agents) != 1 || list.Agents[0].Status == nil || list.Agents[0].Status.State != "needs_answer" || len(list.Agents[0].Deviations) != 0 {
+	if len(list.Agents) != 1 || list.Agents[0].Status == nil || list.Agents[0].Status.State != "needs_answer" ||
+		!reflect.DeepEqual(list.Agents[0].Deviations, []string{"needs_answer_without_question"}) {
 		t.Fatalf("agents %+v", list.Agents)
 	}
 	text, err := runAgentRegister(t, herdr, root, "list")
-	if err != nil || text != "dev claude:s-1 developer a working w1:p1 -\nunavailable agent-status:b: agent_status_io_error: read agent-status directory: failed\n" {
+	if err != nil || text != "dev claude:s-1 developer a working w1:p1 - needs_answer_without_question\nunavailable agent-status:b: agent_status_io_error: read agent-status directory: failed\n" {
 		t.Fatalf("text %q %v", text, err)
 	}
 }
@@ -831,7 +877,9 @@ func TestAgentListAdviceUsesAssessmentAndOnlyKnownLiveModels(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			readers := goalQuota(tc.codex, tc.claude).readers()
+			fakes := goalQuota(tc.codex, tc.claude)
+			fakes.claudeModels = measuredFable(40)
+			readers := fakes.readers()
 			d := agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: h, now: func() time.Time { return agentNow }, quota: &readers}
 			c := &cobra.Command{Use: "agent"}
 			c.AddCommand(newAgentRegisterCommands(d)...)
@@ -851,6 +899,9 @@ func TestAgentListAdviceUsesAssessmentAndOnlyKnownLiveModels(t *testing.T) {
 			}
 			if tc.reason == "" && strings.Contains(out.String(), "_not_advised") {
 				t.Fatalf("unexpected advice %s", out.String())
+			}
+			if (tc.reason != "" && len(fakes.refreshes) != 1) || slices.Contains(fakes.refreshes, true) {
+				t.Fatalf("refreshes %v, want one without refresh", fakes.refreshes)
 			}
 		})
 	}

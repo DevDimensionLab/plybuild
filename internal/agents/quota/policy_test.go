@@ -113,3 +113,27 @@ func TestAStoredVersionOnePolicyNamesTheFileAndTheReset(t *testing.T) {
 		t.Fatal("set accepted a version 1 policy")
 	}
 }
+
+func TestPolicyConserveBelowPercentDefaultsTo25AndIsShown(t *testing.T) {
+	if p := DefaultPolicy(); p.ConserveBelowPercent != 25 {
+		t.Fatalf("default %v", p.ConserveBelowPercent)
+	}
+	without := `{"kind":"PlyAgentPolicy@2","schema_version":2,"min_remaining_percent":1,"providers":{"claude":{"standard":[{"model":"m","effort":"e"}]}}}`
+	p, err := parsePolicy([]byte(without))
+	if err != nil || p.ConserveBelowPercent != 25 {
+		t.Fatalf("without the field %+v %v", p, err)
+	}
+	data, _ := json.Marshal(p)
+	if !strings.Contains(string(data), `"conserve_below_percent":25`) {
+		t.Fatalf("not shown %s", data)
+	}
+	p, err = parsePolicy([]byte(strings.Replace(without, `"min_remaining_percent":1`, `"min_remaining_percent":1,"conserve_below_percent":0`, 1)))
+	if err != nil || p.ConserveBelowPercent != 0 {
+		t.Fatalf("zero %+v %v", p, err)
+	}
+	for _, bad := range []string{`101`, `-1`, `null`, `"25"`} {
+		if _, err := parsePolicy([]byte(strings.Replace(without, `"min_remaining_percent":1`, `"min_remaining_percent":1,"conserve_below_percent":`+bad, 1))); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}

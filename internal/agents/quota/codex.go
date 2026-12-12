@@ -2,11 +2,14 @@ package quota
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -25,25 +28,36 @@ type CodexOptions struct {
 	Home       string
 }
 
-func locateCodex(explicit, pathEnv string, dirs []string) (string, error) {
+// locateCLI finds the executable name. It gives ErrCLINotFound only when no
+// candidate is an executable file; a candidate it cannot inspect, such as one
+// denied access, gives that error when no later candidate is found.
+func locateCLI(name, explicit, pathEnv string, dirs []string) (string, error) {
 	candidates := []string{explicit}
 	if explicit == "" {
 		candidates = nil
 		for _, dir := range append(filepath.SplitList(pathEnv), dirs...) {
 			if dir != "" {
-				candidates = append(candidates, filepath.Join(dir, "codex"))
+				candidates = append(candidates, filepath.Join(dir, name))
 			}
 		}
 	}
+	var inaccessible error
 	for _, path := range candidates {
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+		info, err := os.Stat(path)
+		if err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
 			return path, nil
 		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) && inaccessible == nil {
+			inaccessible = fmt.Errorf("%s CLI lookup: %w", name, err)
+		}
+	}
+	if inaccessible != nil {
+		return "", inaccessible
 	}
 	return "", ErrCLINotFound
 }
 
-func codexSearchDirs(home string) []string {
+func cliSearchDirs(home string) []string {
 	return []string{"/opt/homebrew/bin", "/usr/local/bin", filepath.Join(home, ".local/bin"),
 		filepath.Join(home, ".npm-global/bin"), filepath.Join(home, "bin"), "/usr/bin"}
 }

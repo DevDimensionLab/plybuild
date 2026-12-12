@@ -206,11 +206,67 @@ func TestLocateCodexSearchOrder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(empty, "codex"), []byte("not executable"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := locateCodex("", empty, []string{empty, second, first})
+	got, err := locateCLI("codex", "", empty, []string{empty, second, first})
 	if err != nil || got != filepath.Join(second, "codex") {
 		t.Fatalf("locate = %q, %v", got, err)
 	}
-	if _, err := locateCodex("", empty, []string{empty}); !errors.Is(err, ErrCLINotFound) {
+	if _, err := locateCLI("codex", "", empty, []string{empty}); !errors.Is(err, ErrCLINotFound) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// codexAssessment is Assess of a Codex read error beside a Claude with room.
+func codexAssessment(err error) Assessment {
+	return Assess(map[Source]Reading{SourceCodex: {Err: err}, SourceClaude: shared(SourceClaude, window(50, day))}, nil, nil, nil, DefaultPolicy(), guardNow)
+}
+
+func TestReadCodexWithoutTheCLIIsNotInstalledAndNotChosen(t *testing.T) {
+	_, err := ReadCodex(context.Background(), CodexOptions{Executable: filepath.Join(t.TempDir(), "codex")})
+	a := codexAssessment(err)
+	if codex := a.Providers[0]; codex.Unknown != UnknownNotInstalled || codex.Selectable {
+		t.Fatalf("codex %+v from %v", codex, err)
+	}
+	if c, err := Choose(a, LevelExpert, SourceClaude, "claude-opus-5-5"); err != nil || c.Provider != SourceClaude {
+		t.Fatalf("choice %+v, error %v", c, err)
+	}
+}
+
+func TestReadCodexThatCannotStartIsAReadFailureAndStaysSelectable(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "codex")
+	// Found and executable, but its interpreter does not exist.
+	if err := os.WriteFile(exe, []byte("#!"+filepath.Join(dir, "missing-interpreter")+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ReadCodex(context.Background(), CodexOptions{Executable: exe})
+	if err == nil || errors.Is(err, ErrCLINotFound) {
+		t.Fatalf("err = %v", err)
+	}
+	a := codexAssessment(err)
+	if codex := a.Providers[0]; codex.Unknown != "failed" || !codex.Selectable || codex.Code != "" {
+		t.Fatalf("codex %+v", codex)
+	}
+	if c, err := Choose(a, LevelExpert, SourceClaude, "claude-opus-5-5"); err != nil || c.Provider != SourceCodex {
+		t.Fatalf("choice %+v, error %v", c, err)
+	}
+}
+
+func TestLocateCodexAccessErrorIsNotAbsence(t *testing.T) {
+	locked, found := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(found, "codex"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	for name, explicit := range map[string]string{"search": "", "explicit": filepath.Join(locked, "codex")} {
+		if _, err := locateCLI("codex", explicit, "", []string{locked}); err == nil || errors.Is(err, ErrCLINotFound) {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+	// A directory it cannot read does not hide a Codex found later.
+	if got, err := locateCLI("codex", "", "", []string{locked, found}); err != nil || got != filepath.Join(found, "codex") {
+		t.Fatalf("locate = %q, %v", got, err)
 	}
 }

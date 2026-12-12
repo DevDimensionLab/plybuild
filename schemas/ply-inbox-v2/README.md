@@ -5,8 +5,7 @@ directions, delivery events, read marks of agent messages, the ordered list
 of followed conversations, the last set name of each conversation, one
 change log, and an archive of the messages the caller has moved out.
 Mode `inbox_v2`, `schema_version: 2`. Ply stores and checks form; the caller
-(plyapp-server) owns the meaning of states. v1 (`ply-inbox-v1`) is unchanged
-beside it and shares its lock.
+(plyapp-server) owns the meaning of states.
 
 `ply capabilities --format json` advertises the commands in the always-present
 top-level array `inbox_v2_extensions` (`capabilities-excerpt.json`). Treat a
@@ -228,7 +227,7 @@ decode each one back with the production types:
 ## Storage
 
 ```
-<project wrapper>/data/inbox/.lock                  shared with v1
+<project wrapper>/data/inbox/.lock                  held by every write
 <project wrapper>/data/inbox/<owner>/v2/
     log.jsonl                     header line, then one line per accepted write
     follow.json                   InboxFollow@2, replaced whole

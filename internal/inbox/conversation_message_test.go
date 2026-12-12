@@ -70,7 +70,7 @@ func TestAgentMessageNeedsSourceAndProviderAndMayLackATitle(t *testing.T) {
 		func(r *MessagePutRequest) { r.WriteKind = "copy" },
 		func(r *MessagePutRequest) { r.SentAtUTC = "2026-12-10 14:00" },
 		func(r *MessagePutRequest) { r.ConversationID = "conv_x" },
-		func(r *MessagePutRequest) { r.Kind = PutRequestKind },
+		func(r *MessagePutRequest) { r.Kind = "InboxPutRequest@1" },
 	} {
 		req := agentMessage(1, 2)
 		change(&req)

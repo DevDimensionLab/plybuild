@@ -231,6 +231,27 @@ func errorCode(e error) string {
 
 var states = map[string]bool{StateWaiting: true, StateAnswered: true, StateReceived: true, StateContinued: true, StateWithdrawn: true}
 
+// WaitingQuestionActors reads the resolved Project's question inventory once.
+// A failed read returns no actor set, since absence could not be established.
+func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) {
+	st := store{work}
+	ids, err := questionIDs(st)
+	if err != nil {
+		return nil, err
+	}
+	actors := make(map[string]bool)
+	for _, id := range ids {
+		q, err := view(st, id)
+		if err != nil {
+			return nil, err
+		}
+		if q.State == StateWaiting && q.Source.SessionID != nil {
+			actors[q.Source.Provider+":"+*q.Source.SessionID] = true
+		}
+	}
+	return actors, nil
+}
+
 // List returns one page of a project's questions in immutable ID order. A
 // failed scan returns no page; it never implies a missing question is gone.
 func List(d Dependencies, root string, in ListQuery) (ListResult, error) {

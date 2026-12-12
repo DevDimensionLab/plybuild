@@ -14,6 +14,12 @@ const (
 	CodeModelExhausted = "quota_model_exhausted"
 	CodeSkewed         = "quota_skewed"
 	CodeFloor          = "quota_floor"
+	// CodeProviderNotInstalled refuses to choose a provider whose CLI is not
+	// found; an explicit start of it is not refused.
+	CodeProviderNotInstalled = "provider_not_installed"
+
+	// UnknownNotInstalled is the Unknown of a provider whose CLI is not found.
+	UnknownNotInstalled = "not_installed"
 )
 
 // minOtherRemaining is the percent the other provider must have left in every
@@ -65,12 +71,12 @@ func CheckStart(a Assessment, provider Source, model string, review bool) Guard 
 		g.Providers = append(g.Providers, p.GuardProvider)
 	}
 	code, report := a.refusal(provider, model)
-	if code != "" {
+	if code != "" && code != CodeProviderNotInstalled {
 		g.Status, g.Code, g.Report = GuardRefused, code, report
 		return g
 	}
 	for _, p := range a.Providers {
-		if (p.Source == SourceCodex || p.Source == SourceClaude || p.Source == provider) && p.Unknown != "" {
+		if (p.Source == SourceCodex || p.Source == SourceClaude || p.Source == provider) && p.Unknown != "" && p.Unknown != UnknownNotInstalled {
 			g.Status = GuardUnknown
 		}
 	}
@@ -82,6 +88,8 @@ func guardProvider(source Source, reading Reading, now time.Time) GuardProvider 
 	switch {
 	case errors.Is(reading.Err, ErrTimeout):
 		p.Unknown = "timeout"
+	case errors.Is(reading.Err, ErrCLINotFound):
+		p.Unknown = UnknownNotInstalled
 	case reading.Err != nil:
 		p.Unknown = "failed"
 	case reading.Snapshot == nil:

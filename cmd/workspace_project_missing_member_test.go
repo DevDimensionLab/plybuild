@@ -276,8 +276,8 @@ func TestBacklogAndInboxWriteWithUnavailableMember(t *testing.T) {
 			if out, err := runBacklogInput(t, d, "Tekst\n", "add", "--project", "ply", "--title", "Sak", "--format", "json"); err != nil || !strings.Contains(out, `"title": "Sak"`) {
 				t.Fatalf("backlog add = %s %v", out, err)
 			}
-			if out, err := runInboxInput(t, d, inboxRequest(1, "Svar"), "put", "--project", "ply", "--owner", "owner-1", "--file", "-", "--format", "json"); err != nil || !strings.Contains(out, `"effect"`) {
-				t.Fatalf("inbox put = %s %v", out, err)
+			if out, err := runInboxInput(t, d, messageV2Request(1, 1, "agent", "2026-12-10T14:00:00Z", "Svar"), "message", "put", "--project", "ply", "--owner", "owner-1", "--file", "-", "--format", "json"); err != nil || !strings.Contains(out, `"effect"`) {
+				t.Fatalf("inbox message put = %s %v", out, err)
 			}
 		})
 	}

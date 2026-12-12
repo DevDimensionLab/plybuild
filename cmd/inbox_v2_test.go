@@ -384,8 +384,7 @@ func TestInboxV2ArchiveCommands(t *testing.T) {
 	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, append([]string{"archive", "list", "--cursor", "x"}, scope...)...)
 }
 
-// inbox_v2_extensions is always present beside the untouched v1 array and is
-// pinned by the v2 fixture.
+// inbox_v2_extensions is always present and is pinned by the v2 fixture.
 func TestInboxV2CapabilitiesArePinnedByTheFixture(t *testing.T) {
 	catalog := coreCapabilities(capabilityBuild{Version: "test"})
 	var ids []string

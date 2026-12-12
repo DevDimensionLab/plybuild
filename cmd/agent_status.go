@@ -7,8 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agenttab"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -89,7 +91,8 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		Use:   "set --actor <provider:id> --pane <wX:pY> --state <state> [--ref <id>] --for <duration>",
 		Short: "Replace your own post and print it",
 		Long: "States: " + strings.Join(agentstatus.States, ", ") + ". --ref is an ID such as ASSIGNMENT-61, PLAN-36/arch or a backlog ID, never free text. --for is a Go duration such as 30m or 2h.\n" +
-			"Ply sets reported_at and expires_at. Set again to renew; clear when you continue, finish or restart.",
+			"Ply sets reported_at and expires_at. Set again to renew; clear when you continue, finish or restart.\n" +
+			"For needs_answer, set warns on stderr if no question waits for the actor in the Project or if questions could not be checked.",
 		Args: validate("actor", "pane", "state", "for"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			parsed, err := time.ParseDuration(duration)
@@ -106,6 +109,15 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 			item, err := s.Set(actor, pane, state, ref, parsed)
 			if err != nil {
 				return err
+			}
+			if activeNeedsAnswer(item) {
+				waiting, err := d.waitingQuestionActors(resolved)
+				switch {
+				case err != nil:
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not check for a waiting question for %s in Project %s: %v\n", item.Actor, resolved.ID, err)
+				case !waiting[item.Actor]:
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: needs_answer, but no question in ply workflow input waits for %s in Project %s. Ask with the ply-human-input skill so a card waits for the owner; if a card is not possible, say why in your chat. ply agent list shows %s until a question waits.\n", item.Actor, resolved.ID, agentregister.DeviationNeedsAnswerWithoutQuestion)
+				}
 			}
 			tab := d.syncAgentTab(actor, nil)
 			if format == "json" {
@@ -198,6 +210,22 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		},
 	})
 	return command
+}
+
+func activeNeedsAnswer(item agentstatus.Item) bool {
+	return item.State == agentstatus.StateNeedsAnswer && !item.Expired
+}
+
+func (d agentRegisterDependencies) waitingQuestionActors(project workspace.ProjectRecord) (map[string]bool, error) {
+	ws, err := workspace.ObserveContaining(d.workspace)
+	if err != nil {
+		return nil, fmt.Errorf("workspace: %s", agentWorkspaceError(err))
+	}
+	dir, err := project.Data().Work()
+	if err != nil {
+		return nil, err
+	}
+	return humaninput.WaitingQuestionActors(workspace.ProjectWork{Workspace: ws.Root, Project: project.ID, Dir: dir})
 }
 
 func agentStatusLine(item agentstatus.Item) string {

@@ -42,10 +42,29 @@ type agentFakes struct {
 	claude      func() (*quota.Snapshot, error)
 	codexCalls  int
 	claudeCalls int
+	// claudeModels is the measurement of Claude's model limits; nil measures
+	// nothing. refreshes records the refresh of each measurement.
+	claudeModels func(context.Context) ([]quota.Report, error)
+	refreshes    []bool
+}
+
+// measuredFable measures Fable with remaining percent left until a day from agentNow.
+func measuredFable(remaining float64) func(context.Context) ([]quota.Report, error) {
+	return func(context.Context) ([]quota.Report, error) {
+		return []quota.Report{{RemainingPercent: &remaining, Provider: quota.SourceClaude, Model: "claude-fable-5-2", ReportedAt: agentNow.Add(-time.Minute), ResetsAt: agentNow.Add(24 * time.Hour), Reporter: "claude get_usage", Measured: true}}, nil
+	}
 }
 
 func (f *agentFakes) readers() agentQuotaReaders {
+	var claudeModels func(context.Context, quota.Policy, time.Time, bool) ([]quota.Report, error)
+	if f.claudeModels != nil {
+		claudeModels = func(ctx context.Context, _ quota.Policy, _ time.Time, refresh bool) ([]quota.Report, error) {
+			f.refreshes = append(f.refreshes, refresh)
+			return f.claudeModels(ctx)
+		}
+	}
 	return agentQuotaReaders{
+		claudeModels: claudeModels,
 		codex: func(ctx context.Context) (*quota.Snapshot, error) {
 			f.codexCalls++
 			return f.codex(ctx)
@@ -449,5 +468,19 @@ func TestAgentInventoryDistinguishesCountedAndSavedReserves(t *testing.T) {
 	out, _, err := runAgent(t, goalQuota(10, 90), "agent")
 	if err != nil || !strings.Contains(out, ids[0]+" counted") || !strings.Contains(out, ids[1]+" saved") {
 		t.Fatalf("inventory %s %v", out, err)
+	}
+}
+
+func TestAgentJSONShowsAMeasuredModelReportWithoutStartingAMeasurement(t *testing.T) {
+	quotaReportState(t)
+	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrCLINotFound }, claude: func() (*quota.Snapshot, error) { return nil, nil }, claudeModels: measuredFable(40)}
+	out, stderr, err := runAgent(t, fakes, "agent", "--json")
+	want := `{"source":"claude","status":"waiting","stale":false,"reports":[` +
+		`{"remaining_percent":40,"model":"claude-fable-5-2","exhausted":false,"reported_at":"2026-11-07T17:59:00Z","resets_at":"2026-11-08T18:00:00Z","reporter":"claude get_usage","source":"provider-measured"}]}`
+	if err != nil || !strings.Contains(out, want) || stderr != "" {
+		t.Fatalf("err %v stderr %q\n%s", err, stderr, out)
+	}
+	if len(fakes.refreshes) != 1 || fakes.refreshes[0] {
+		t.Fatalf("refreshes %v, want one without refresh", fakes.refreshes)
 	}
 }

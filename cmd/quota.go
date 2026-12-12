@@ -145,7 +145,9 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 			"models by the lower of the provider's capacity and the report's remaining per day until --resets-at.\n\n" +
 			"A report holds until --resets-at (RFC 3339, in the future) and is then no longer shown or counted. Without --resets-at Ply\n" +
 			"reads the provider's quota and uses its future shared weekly reset; the answer shows the chosen time.\n" +
-			"When no weekly reset is known the command fails with resets_at_unknown. --clear removes a report that was wrong.",
+			"When no weekly reset is known the command fails with resets_at_unknown. --clear removes a report that was wrong.\n\n" +
+			"Ply measures Claude's model limits (such as Fable) itself; a measured model's report replaces a report from this\n" +
+			"command for the same model, which then counts only while the measurement is missing or fails.",
 		Example: "  ply quota report --provider claude --model claude-fable-5-2 --exhausted\n" +
 			"  ply quota report --provider codex --model gpt-6.2-astra --exhausted --resets-at 2026-12-07T09:00:00Z --format json\n" +
 			"  ply quota report --provider claude --model claude-fable-5-2 --clear",

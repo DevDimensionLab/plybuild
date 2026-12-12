@@ -36,16 +36,19 @@ type goalQuotaProviderView struct {
 
 // checkGoalQuota reads the quota as ply agent does and the reports that
 // hold, and asks the guard about the Goal's executor.
-func checkGoalQuota(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, provider, model string) quota.Guard {
-	g, _ := assessGoalQuota(ctx, stderr, readers, provider, model, false)
-	return g
+func checkGoalQuota(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, provider, model string) (quota.Guard, error) {
+	g, _, err := assessGoalQuota(ctx, stderr, readers, provider, model, false)
+	return g, err
 }
 
 // assessGoalQuota is checkGoalQuota with the assessment the guard used.
-func assessGoalQuota(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, provider, model string, review bool) (quota.Guard, quota.Assessment) {
+func assessGoalQuota(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, provider, model string, review bool) (quota.Guard, quota.Assessment, error) {
 	policy := readAgentPolicyOrDefault(stderr)
-	a := readAgentAssessment(ctx, stderr, readers, policy)
-	return quota.CheckStart(a, quota.Source(provider), model, review), a
+	a, err := readAgentAssessment(ctx, stderr, readers, policy, true)
+	if err != nil {
+		return quota.Guard{}, a, err
+	}
+	return quota.CheckStart(a, quota.Source(provider), model, review), a, nil
 }
 
 func goalQuotaView(g quota.Guard) goalQuotaGuardView {
@@ -66,13 +69,14 @@ func goalQuotaView(g quota.Guard) goalQuotaGuardView {
 }
 
 // warnUnknownQuota tells that the providers were not compared, once per
-// provider whose quota is unknown.
+// provider whose quota is unknown; a provider that is not installed is left
+// out.
 func warnUnknownQuota(stderr io.Writer, g quota.Guard) {
 	if g.Status != quota.GuardUnknown {
 		return
 	}
 	for _, p := range g.Providers {
-		if p.Unknown != "" {
+		if p.Unknown != "" && p.Unknown != quota.UnknownNotInstalled {
 			fmt.Fprintf(stderr, "warning: quota of %s is unknown (%s); the quota guard did not compare the providers\n", p.Source, p.Unknown)
 		}
 	}
@@ -101,7 +105,11 @@ func goalQuotaRefusal(g quota.Guard, provider, model string) error {
 		found = fmt.Sprintf("%s is at or below the policy quota floor", provider)
 	}
 	if g.Report != nil {
-		found = fmt.Sprintf("%s model %s is reported used up until %s (%s %s", provider, model, agentTime(g.Report.ResetsAt), agentReportSource, agentTime(g.Report.ReportedAt))
+		origin := agentReportSource
+		if g.Report.Measured {
+			origin = agentMeasuredSource
+		}
+		found = fmt.Sprintf("%s model %s is reported used up until %s (%s %s", provider, model, agentTime(g.Report.ResetsAt), origin, agentTime(g.Report.ReportedAt))
 		if g.Report.Reporter != "" {
 			found += " by " + g.Report.Reporter
 		}

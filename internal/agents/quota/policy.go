@@ -16,6 +16,9 @@ import (
 const (
 	PolicyKind          = "PlyAgentPolicy@2"
 	policySchemaVersion = 2
+	// defaultConserveBelowPercent is the owner's choice of 2026-12-11
+	// (PLAN-383 D1), also for a policy file without the field.
+	defaultConserveBelowPercent = 25
 )
 
 // The levels of work an agent chooses for. The policy names models per
@@ -37,10 +40,13 @@ type ModelChoice struct {
 }
 
 type Policy struct {
-	Kind                string                              `json:"kind"`
-	SchemaVersion       int                                 `json:"schema_version"`
-	MinRemainingPercent float64                             `json:"min_remaining_percent"`
-	Providers           map[Source]map[string][]ModelChoice `json:"providers"`
+	Kind                string  `json:"kind"`
+	SchemaVersion       int     `json:"schema_version"`
+	MinRemainingPercent float64 `json:"min_remaining_percent"`
+	// ConserveBelowPercent: below this percent left in a provider's tightest
+	// shared window, its last eligible model of the level is chosen.
+	ConserveBelowPercent float64                             `json:"conserve_below_percent"`
+	Providers            map[Source]map[string][]ModelChoice `json:"providers"`
 	// ProviderOrder preserves the order of the policy object's provider keys.
 	ProviderOrder []Source `json:"-"`
 }
@@ -72,6 +78,14 @@ func parsePolicy(data []byte) (Policy, error) {
 	var threshold *float64
 	if err := json.Unmarshal(fields["min_remaining_percent"], &threshold); err != nil || threshold == nil || !validPercent(*threshold) {
 		return p, fmt.Errorf("min_remaining_percent must be between 0 and 100")
+	}
+	p.ConserveBelowPercent = defaultConserveBelowPercent
+	if raw, ok := fields["conserve_below_percent"]; ok {
+		var conserve *float64
+		if err := json.Unmarshal(raw, &conserve); err != nil || conserve == nil || !validPercent(*conserve) {
+			return p, fmt.Errorf("conserve_below_percent must be between 0 and 100")
+		}
+		p.ConserveBelowPercent = *conserve
 	}
 	if p.Providers == nil {
 		return p, fmt.Errorf("providers must be an object")
@@ -134,11 +148,12 @@ func (p Policy) MarshalJSON() ([]byte, error) {
 	}
 	providers.WriteByte('}')
 	return json.Marshal(struct {
-		Kind                string          `json:"kind"`
-		SchemaVersion       int             `json:"schema_version"`
-		MinRemainingPercent float64         `json:"min_remaining_percent"`
-		Providers           json.RawMessage `json:"providers"`
-	}{p.Kind, p.SchemaVersion, p.MinRemainingPercent, providers.Bytes()})
+		Kind                 string          `json:"kind"`
+		SchemaVersion        int             `json:"schema_version"`
+		MinRemainingPercent  float64         `json:"min_remaining_percent"`
+		ConserveBelowPercent float64         `json:"conserve_below_percent"`
+		Providers            json.RawMessage `json:"providers"`
+	}{p.Kind, p.SchemaVersion, p.MinRemainingPercent, p.ConserveBelowPercent, providers.Bytes()})
 }
 
 func validPercent(value float64) bool {

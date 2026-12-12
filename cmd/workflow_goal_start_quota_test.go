@@ -464,3 +464,34 @@ func TestGoalStartLetsAReviewerTaskUseASkewedProvider(t *testing.T) {
 		})
 	}
 }
+
+func TestUnknownQuotaWarningLeavesOutAProviderThatIsNotInstalled(t *testing.T) {
+	var stderr bytes.Buffer
+	warnUnknownQuota(&stderr, quota.Guard{Status: quota.GuardUnknown, Providers: []quota.GuardProvider{
+		{Source: quota.SourceCodex, Unknown: quota.UnknownNotInstalled},
+		{Source: quota.SourceClaude, Unknown: "missing"},
+	}})
+	if got := stderr.String(); strings.Contains(got, "codex") || !strings.Contains(got, "warning: quota of claude is unknown (missing)") {
+		t.Fatalf("warning %q", got)
+	}
+}
+
+func TestGoalStartMeasuresClaudeModelsWithRefresh(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	quotaReportState(t)
+	fakes := goalQuota(60, 60)
+	fakes.claudeModels = measuredFable(40)
+	previewGoalQuota(t, d, fakes)
+	if len(fakes.refreshes) != 1 || !fakes.refreshes[0] {
+		t.Fatalf("refreshes %v, want one with refresh", fakes.refreshes)
+	}
+}
+
+func TestGoalStartRefusalNamesAMeasuredReportProviderMeasured(t *testing.T) {
+	remaining := 0.0
+	report := quota.Report{RemainingPercent: &remaining, Provider: quota.SourceClaude, Model: "claude-fable-5-2", ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour), Reporter: "claude get_usage", Measured: true}
+	err := goalQuotaRefusal(quota.Guard{Status: quota.GuardRefused, Code: quota.CodeModelExhausted, Report: &report}, "claude", "claude-fable-5-2")
+	if !strings.Contains(err.Error(), "(provider-measured 2026-11-07T18:00:00Z by claude get_usage)") || strings.Contains(err.Error(), "agent-reported") {
+		t.Fatalf("refusal %v", err)
+	}
+}

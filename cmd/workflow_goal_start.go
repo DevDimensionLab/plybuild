@@ -304,7 +304,11 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 		if !resume {
 			// A journal that cannot be read gives the developer role.
 			_, records, _ := taskRecords(d, args[0])
-			guard, assessment = assessGoalQuota(c.Context(), c.ErrOrStderr(), readers, provider, *executor.Model, taskactor.Role(records) == taskactor.RoleReviewer)
+			var err error
+			guard, assessment, err = assessGoalQuota(c.Context(), c.ErrOrStderr(), readers, provider, *executor.Model, taskactor.Role(records) == taskactor.RoleReviewer)
+			if err != nil {
+				return err
+			}
 		}
 		if !apply {
 			// Shared experience goes to the preview only: the prompt and the

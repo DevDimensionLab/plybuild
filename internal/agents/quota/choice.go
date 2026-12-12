@@ -198,11 +198,21 @@ func baseModel(model string) string {
 }
 
 // bestModel is the eligible policy model of source for level with the
-// highest capacity; the policy order decides ties.
+// highest capacity; the policy order decides ties. A conserving provider
+// gives its last eligible model, the cheapest in the level's order.
 func (a Assessment) bestModel(source Source, level string, author Source, authorModel string) (ModelChoice, bool) {
+	models := a.policy.Providers[source][level]
+	if a.conserving(source) != "" {
+		for i := len(models) - 1; i >= 0; i-- {
+			if a.eligible(source, models[i].Model, author, authorModel) {
+				return models[i], true
+			}
+		}
+		return ModelChoice{}, false
+	}
 	var best ModelChoice
 	found := false
-	for _, m := range a.policy.Providers[source][level] {
+	for _, m := range models {
 		if !a.eligible(source, m.Model, author, authorModel) {
 			continue
 		}
@@ -214,12 +224,17 @@ func (a Assessment) bestModel(source Source, level string, author Source, author
 }
 
 // modelReason names each eligible policy model before the selected one, all
-// with less capacity, and where the selected model's number comes from a
-// report: below its known provider, or as the only part known.
+// with less capacity, or that the provider is conserving, and where the
+// selected model's number comes from a report: below its known provider, or
+// as the only part known.
 func (a Assessment) modelReason(source Source, level, selected string, author Source, authorModel string) string {
 	var clauses []string
 	chosen := a.modelCapacity(source, selected)
-	for _, m := range a.policy.Providers[source][level] {
+	models := a.policy.Providers[source][level]
+	if conserving := a.conserving(source); conserving != "" {
+		clauses, models = append(clauses, "conserving: "+conserving), nil
+	}
+	for _, m := range models {
 		if m.Model == selected {
 			break
 		}

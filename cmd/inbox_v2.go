@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -81,12 +80,6 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 			return err
 		}
 		if result, ok := inboxErrorResult(err); ok {
-			var inboxError *inbox.Error
-			if errors.As(err, &inboxError) {
-				result = inbox.NewErrorResultV2(inboxError)
-			} else {
-				result.Kind, result.SchemaVersion = inbox.ErrorKindV2, inbox.SchemaVersionV2
-			}
 			if writeErr := inbox.Encode(cmd.OutOrStdout(), result); writeErr != nil {
 				return writeErr
 			}
@@ -337,7 +330,7 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 	archive.AddCommand(archiveList)
 
 	long := "Contract ply-inbox-v2 (schemas/ply-inbox-v2): conversations of one owner in a project, in <project wrapper>/data/inbox/<owner>/v2/.\n" +
-		"The Project is found through the workspace's project metadata. v1 (put, show, list, mark) is unchanged beside it."
+		"The Project is found through the workspace's project metadata."
 	archive.Long = long + "\narchive --before moves every message whose sent_at_utc is before the time to <owner>/v2/archive/<YYYY-MM>.jsonl, one line\n" +
 		"per message with its events and read mark. The conversations' follow list and names stay. An archived message is not in\n" +
 		"message list, message show or changes; event put and message mark for it are inbox_item_not_found, and message put with\n" +
