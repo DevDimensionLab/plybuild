@@ -1,0 +1,82 @@
+{
+  "kind": "WorkspaceWorktreeListReadback@1",
+  "schema_version": 1,
+  "workspace": {
+    "root": "<workspace>"
+  },
+  "as_of": "2026-12-01T12:00:00Z",
+  "worktrees": [
+    {
+      "project_id": "example",
+      "repo_id": "code",
+      "locator": "<workspace>/epic",
+      "ref": "refs/heads/epic",
+      "oid": "a0040d5296da7b17a16088cf9f4ad2dcbfe24aa3",
+      "clean": null,
+      "owner": "epic",
+      "owner_id": "epic",
+      "owner_freshness": "fresh",
+      "base": {
+        "kind": "registered_epic_base",
+        "locator": "<workspace>/epic",
+        "ref": "refs/heads/epic",
+        "oid": "a0040d5296da7b17a16088cf9f4ad2dcbfe24aa3",
+        "revision": 1
+      },
+      "ahead": null,
+      "behind": null,
+      "merged_into_base": null,
+      "last_commit_utc": "2026-12-01T12:00:00Z",
+      "locked": false,
+      "prunable": false,
+      "bare": false,
+      "detached": false,
+      "freshness": {
+        "inventory": "fresh",
+        "identity": "fresh",
+        "clean": "unknown",
+        "base_relation": "unknown",
+        "last_commit_utc": "fresh"
+      },
+      "reasons": []
+    },
+    {
+      "project_id": "example",
+      "repo_id": "code",
+      "locator": "<workspace>/repo",
+      "ref": "refs/heads/main",
+      "oid": "a0040d5296da7b17a16088cf9f4ad2dcbfe24aa3",
+      "clean": null,
+      "owner": "project_main",
+      "owner_id": "example",
+      "owner_freshness": "fresh",
+      "base": null,
+      "ahead": null,
+      "behind": null,
+      "merged_into_base": null,
+      "last_commit_utc": "2026-12-01T12:00:00Z",
+      "locked": false,
+      "prunable": false,
+      "bare": false,
+      "detached": false,
+      "freshness": {
+        "inventory": "fresh",
+        "identity": "fresh",
+        "clean": "unknown",
+        "base_relation": "unknown",
+        "last_commit_utc": "fresh"
+      },
+      "reasons": []
+    }
+  ],
+  "repositories": [
+    {
+      "project_id": "example",
+      "repo_id": "code",
+      "freshness": "fresh",
+      "reasons": []
+    }
+  ],
+  "freshness": "fresh",
+  "reasons": []
+}

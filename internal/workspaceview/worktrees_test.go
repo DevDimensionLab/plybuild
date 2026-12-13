@@ -9,10 +9,93 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
+
+type worktreeInventoryReader struct {
+	taskwork.TaskIntegrationGit
+	read func(workspace.RepoRecord, bool) (taskwork.InventoryRepositoryFacts, error)
+}
+
+func (r worktreeInventoryReader) ReadWorktreeInventory(repo workspace.RepoRecord, _ map[string]string, inspect bool) (taskwork.InventoryRepositoryFacts, error) {
+	return r.read(repo, inspect)
+}
+
+func TestWorktreeInventoryBoundsConcurrentRepoReads(t *testing.T) {
+	d, root := changesFixture(t)
+	ids := []workspace.RepoID{"a", "b", "c", "d", "e", "f"}
+	repos := make([]workspace.RepoInput, 0, len(ids))
+	for _, id := range ids {
+		path := filepath.Join(root, string(id))
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		inventoryGit(t, path, "init", "-b", "main")
+		repos = append(repos, workspace.RepoInput{RepoID: id, Path: path})
+	}
+	if _, err := workspace.AddProject(d.Dependencies, workspace.ProjectAddInput{ProjectID: "project", Name: "Inventory", Wrapper: root, Repos: repos}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		inspect bool
+		want    int
+	}{
+		{name: "default", want: 4},
+		{name: "inspect", inspect: true, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := LoadSnapshot(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				started := make(chan bool, len(ids))
+				release := make(chan struct{})
+				finished := make(chan struct{})
+				deps := d
+				deps.IntegrationGit = worktreeInventoryReader{TaskIntegrationGit: d.IntegrationGit, read: func(repo workspace.RepoRecord, inspect bool) (taskwork.InventoryRepositoryFacts, error) {
+					started <- inspect
+					<-release
+					entry := taskwork.GitWorktreeInventoryEntry{Locator: repo.Locator}
+					return taskwork.InventoryRepositoryFacts{
+						Freshness: "fresh", Worktrees: []taskwork.InventoryWorktreeFacts{{Entry: entry}},
+					}, nil
+				}}
+				var result WorktreeListResult
+				var readErr error
+				go func() {
+					defer close(finished)
+					result, readErr = ListWorktrees(deps, s, WorktreeOptions{ProjectID: "project", Inspect: tc.inspect})
+				}()
+				synctest.Wait()
+				active := len(started)
+				close(release)
+				<-finished
+				if active != tc.want {
+					t.Errorf("started %d concurrent reads, want %d", active, tc.want)
+				}
+				if readErr != nil || len(result.Repositories) != len(ids) || len(result.Worktrees) != len(ids) {
+					t.Fatalf("inventory: repositories=%d worktrees=%d error=%v", len(result.Repositories), len(result.Worktrees), readErr)
+				}
+				if len(started) != len(ids) {
+					t.Fatalf("got %d read calls, want %d", len(started), len(ids))
+				}
+				for i, id := range ids {
+					if inspect := <-started; inspect != tc.inspect {
+						t.Errorf("Git inspect = %v, want %v", inspect, tc.inspect)
+					}
+					if result.Repositories[i].RepoID != string(id) || result.Worktrees[i].RepoID != string(id) {
+						t.Errorf("result row %d is out of order: want repo %s", i, id)
+					}
+				}
+			})
+		})
+	}
+}
 
 func inventoryGit(t *testing.T, path string, args ...string) string {
 	t.Helper()

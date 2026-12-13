@@ -2,6 +2,7 @@ package workspaceview
 
 import (
 	"sort"
+	"sync"
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -79,6 +80,11 @@ func ListWorktrees(d taskwork.Dependencies, s *Snapshot, o WorktreeOptions) (Wor
 	for _, r := range s.Projects.Repos {
 		repos[r.ID] = r
 	}
+	type member struct {
+		project workspace.ProjectID
+		repo    workspace.RepoID
+	}
+	var members []member
 	for _, project := range s.Projects.Projects {
 		if o.ProjectID != "" && string(project.ID) != o.ProjectID {
 			continue
@@ -87,52 +93,42 @@ func ListWorktrees(d taskwork.Dependencies, s *Snapshot, o WorktreeOptions) (Wor
 			if o.RepoID != "" && string(id) != o.RepoID {
 				continue
 			}
-			repo, ok := repos[id]
-			if !ok {
-				out.Repositories = append(out.Repositories, WorktreeRepository{string(project.ID), string(id), "unknown", []string{"registered_repository_missing"}})
-				out.Freshness = "unknown"
-				continue
-			}
-			// Git would find a repository above a member without its own Git
-			// identity; that repository's worktrees are not the member's.
-			if availability, diagnostic := workspace.ObserveMember(repo); availability != "" {
-				out.Repositories = append(out.Repositories, WorktreeRepository{string(project.ID), string(id), "unknown", []string{"repository_" + string(availability) + ": " + diagnostic}})
-				out.Freshness = "unknown"
-				continue
-			}
-			owners := inventoryOwners(s, project.ID, repo)
-			bases := map[string]string{}
-			for path, owner := range owners {
-				if owner.base != nil {
-					bases[path] = owner.base.OID
-				}
-			}
-			facts, err := taskwork.ReadRegisteredWorktreeInventory(d, repo, bases, o.Inspect)
-			if err != nil {
-				out.Repositories = append(out.Repositories, WorktreeRepository{string(project.ID), string(id), "unknown", []string{"worktree_inventory_unavailable: " + err.Error()}})
-				out.Freshness = "unknown"
-				continue
-			}
-			out.Repositories = append(out.Repositories, WorktreeRepository{string(project.ID), string(id), facts.Freshness, append([]string{}, facts.Reasons...)})
-			if facts.Freshness != "fresh" {
-				out.Freshness = "unknown"
-			}
-			for _, f := range facts.Worktrees {
-				entry := f.Entry
-				row := WorktreeItem{ProjectID: string(project.ID), RepoID: string(id), Locator: entry.Locator, Ref: stringValue(entry.Ref), OID: stringValue(entry.OID), Clean: f.Clean, Owner: "none", OwnerFreshness: s.Freshness, Ahead: f.Ahead, Behind: f.Behind, MergedIntoBase: f.MergedIntoBase, LastCommitUTC: f.LastCommitUTC, Locked: entry.Locked, Prunable: entry.Prunable, Bare: entry.Bare, Detached: entry.Detached, Freshness: f.Freshness, Reasons: append([]string{}, f.Reasons...)}
-				if owner, ok := owners[entry.Locator]; ok {
-					row.Owner, row.OwnerID, row.OwnerFreshness, row.Base = owner.kind, stringValue(owner.id), owner.freshness, owner.base
-					if owner.ref != "" && entry.Ref != owner.ref || owner.common != repo.GitCommonDir {
-						row.OwnerFreshness = "stale"
-						row.Reasons = append(row.Reasons, "registered_worktree_binding_differs")
-					}
-					if f.Freshness.Identity != "fresh" {
-						row.OwnerFreshness = "unknown"
-					}
-				}
-				row.Reasons = sortedUnique(row.Reasons)
-				out.Worktrees = append(out.Worktrees, row)
-			}
+			members = append(members, member{project.ID, id})
+		}
+	}
+	type memberInventory struct {
+		repository WorktreeRepository
+		worktrees  []WorktreeItem
+	}
+	inventories := make([]memberInventory, len(members))
+	read := func(i int) {
+		target := members[i]
+		repo, ok := repos[target.repo]
+		if !ok {
+			inventories[i].repository = WorktreeRepository{string(target.project), string(target.repo), "unknown", []string{"registered_repository_missing"}}
+			return
+		}
+		inventories[i].repository, inventories[i].worktrees = readWorktreeRepository(d, s, target.project, repo, o.Inspect)
+	}
+	var pending sync.WaitGroup
+	slots := make(chan struct{}, 4)
+	for i := range members {
+		if o.Inspect {
+			read(i)
+			continue
+		}
+		slots <- struct{}{}
+		pending.Go(func() {
+			defer func() { <-slots }()
+			read(i)
+		})
+	}
+	pending.Wait()
+	for _, inventory := range inventories {
+		out.Repositories = append(out.Repositories, inventory.repository)
+		out.Worktrees = append(out.Worktrees, inventory.worktrees...)
+		if inventory.repository.Freshness != "fresh" {
+			out.Freshness = "unknown"
 		}
 	}
 	sort.Slice(out.Worktrees, func(i, j int) bool {
@@ -161,6 +157,50 @@ func ListWorktrees(d taskwork.Dependencies, s *Snapshot, o WorktreeOptions) (Wor
 	}
 	out.Reasons = append(out.Reasons, s.Reasons...)
 	return out, nil
+}
+
+func readWorktreeRepository(d taskwork.Dependencies, s *Snapshot, project workspace.ProjectID, repo workspace.RepoRecord, inspect bool) (WorktreeRepository, []WorktreeItem) {
+	repository := WorktreeRepository{ProjectID: string(project), RepoID: string(repo.ID)}
+	// Git would find a repository above a member without its own Git
+	// identity; that repository's worktrees are not the member's.
+	if availability, diagnostic := workspace.ObserveMember(repo); availability != "" {
+		repository.Freshness = "unknown"
+		repository.Reasons = []string{"repository_" + string(availability) + ": " + diagnostic}
+		return repository, nil
+	}
+	owners := inventoryOwners(s, project, repo)
+	bases := map[string]string{}
+	for path, owner := range owners {
+		if owner.base != nil {
+			bases[path] = owner.base.OID
+		}
+	}
+	facts, err := taskwork.ReadRegisteredWorktreeInventory(d, repo, bases, inspect)
+	if err != nil {
+		repository.Freshness = "unknown"
+		repository.Reasons = []string{"worktree_inventory_unavailable: " + err.Error()}
+		return repository, nil
+	}
+	repository.Freshness = facts.Freshness
+	repository.Reasons = append([]string{}, facts.Reasons...)
+	rows := make([]WorktreeItem, 0, len(facts.Worktrees))
+	for _, f := range facts.Worktrees {
+		entry := f.Entry
+		row := WorktreeItem{ProjectID: string(project), RepoID: string(repo.ID), Locator: entry.Locator, Ref: stringValue(entry.Ref), OID: stringValue(entry.OID), Clean: f.Clean, Owner: "none", OwnerFreshness: s.Freshness, Ahead: f.Ahead, Behind: f.Behind, MergedIntoBase: f.MergedIntoBase, LastCommitUTC: f.LastCommitUTC, Locked: entry.Locked, Prunable: entry.Prunable, Bare: entry.Bare, Detached: entry.Detached, Freshness: f.Freshness, Reasons: append([]string{}, f.Reasons...)}
+		if owner, ok := owners[entry.Locator]; ok {
+			row.Owner, row.OwnerID, row.OwnerFreshness, row.Base = owner.kind, stringValue(owner.id), owner.freshness, owner.base
+			if owner.ref != "" && entry.Ref != owner.ref || owner.common != repo.GitCommonDir {
+				row.OwnerFreshness = "stale"
+				row.Reasons = append(row.Reasons, "registered_worktree_binding_differs")
+			}
+			if f.Freshness.Identity != "fresh" {
+				row.OwnerFreshness = "unknown"
+			}
+		}
+		row.Reasons = sortedUnique(row.Reasons)
+		rows = append(rows, row)
+	}
+	return repository, rows
 }
 
 func inventoryOwners(s *Snapshot, project workspace.ProjectID, repo workspace.RepoRecord) map[string]inventoryOwner {

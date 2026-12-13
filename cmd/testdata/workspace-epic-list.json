@@ -1,0 +1,50 @@
+{
+  "creations": [],
+  "kind": "WorkspaceEpicListReadback@2",
+  "schema_version": 2,
+  "workspace": {
+    "root": "<workspace>"
+  },
+  "scope": {
+    "project_id": "example"
+  },
+  "epics": [
+    {
+      "epic_id": "epic",
+      "project_id": "example",
+      "title": "Epic",
+      "lifecycle": "active",
+      "base": [
+        {
+          "repo_id": "code",
+          "revision": 1,
+          "oid": "a0040d5296da7b17a16088cf9f4ad2dcbfe24aa3",
+          "tree": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "freshness": "fresh",
+          "source_basis": "registered"
+        }
+      ],
+      "worktrees": [
+        {
+          "repo_id": "code",
+          "worktree_id": "wt_11111111111111111111111111111111",
+          "locator": "<workspace>/epic",
+          "ref": "refs/heads/epic",
+          "freshness": "fresh",
+          "source_basis": "registered"
+        }
+      ],
+      "task_count": 1,
+      "progress_counts": {
+        "integrated": 0,
+        "attention": 0,
+        "in_progress": 0,
+        "nothing": 1
+      },
+      "last_activity_utc": null
+    }
+  ],
+  "freshness": "fresh",
+  "source_basis": "registered",
+  "reasons": []
+}

@@ -30,29 +30,39 @@ type sourceRead struct {
 	hash string
 	err  error
 }
+type sourceKey struct {
+	path string
+	work workspace.ProjectWork
+}
+type sourceCache map[sourceKey]sourceRead
+
 type eventBatchReader struct {
 	lifecycles taskwork.WorkItemLifecycles
-	sources    map[string]sourceRead
+	sources    sourceCache
 }
 
-func journalSourceHash(root, kind, path string) (string, error) {
+func journalSourceHash(root, kind string, key sourceKey) (string, error) {
 	if kind == taskwork.IntegrationEvidenceSourceKind {
-		digest, err := taskwork.IntegrationEvidenceSourceDigest(root, path)
+		if key.work != (workspace.ProjectWork{}) {
+			digest, err := taskwork.ProjectIntegrationEvidenceSourceDigest(key.work, key.path)
+			return strings.TrimPrefix(digest, "sha256:"), err
+		}
+		digest, err := taskwork.IntegrationEvidenceSourceDigest(root, key.path)
 		return strings.TrimPrefix(digest, "sha256:"), err
 	}
-	return sourceHash(path)
+	return sourceHash(key.path)
 }
 
 // Generic observations cannot satisfy or weaken managed evidence checks.
-func cachedSourceHash(cache map[string]sourceRead, root, kind, path string) (string, error) {
+func cachedSourceHash(cache sourceCache, root, kind string, key sourceKey) (string, error) {
 	if cache != nil {
-		if r, ok := cache[path]; ok && (r.kind == kind || r.kind == taskwork.IntegrationEvidenceSourceKind) {
+		if r, ok := cache[key]; ok && (r.kind == kind || r.kind == taskwork.IntegrationEvidenceSourceKind) {
 			return r.hash, r.err
 		}
 	}
-	h, e := journalSourceHash(root, kind, path)
+	h, e := journalSourceHash(root, kind, key)
 	if cache != nil {
-		cache[path] = sourceRead{kind: kind, hash: h, err: e}
+		cache[key] = sourceRead{kind: kind, hash: h, err: e}
 	}
 	return h, e
 }
@@ -63,7 +73,7 @@ func ReadEventBatch(d taskwork.Dependencies, in EventBatchInput) (EventBatch, er
 
 func (s Service) readEventBatch(in EventBatchInput) (EventBatch, error) {
 	out := EventBatch{Tasks: map[taskwork.TaskID]Snapshot{}, EpicEvents: map[taskwork.EpicID][]Event{}, EpicSources: map[taskwork.EpicID][]Source{}, Reasons: []Reason{}}
-	reader := &eventBatchReader{lifecycles: in.Lifecycles, sources: map[string]sourceRead{}}
+	reader := &eventBatchReader{lifecycles: in.Lifecycles, sources: sourceCache{}}
 	s.readBatch = reader
 	for _, owner := range in.Registries {
 		if err := s.readProjectEvents(in, reader, owner, &out); err != nil {
@@ -75,19 +85,19 @@ func (s Service) readEventBatch(in EventBatchInput) (EventBatch, error) {
 	if err := s.check("before_freshness"); err != nil {
 		return out, err
 	}
-	changed := map[string]bool{}
-	for path, before := range reader.sources {
+	changed := map[sourceKey]bool{}
+	for key, before := range reader.sources {
 		if before.err != nil {
 			continue
 		}
-		after, err := journalSourceHash(in.Workspace.Root, before.kind, path)
+		after, err := journalSourceHash(in.Workspace.Root, before.kind, key)
 		if err != nil || after != before.hash {
-			changed[path] = true
+			changed[key] = true
 		}
 	}
 	for id, snap := range out.Tasks {
 		for i := range snap.Sources {
-			if changed[snap.Sources[i].Locator] {
+			if changed[sourceKey{path: snap.Sources[i].Locator, work: snap.work}] {
 				snap.Sources[i].Status = "changed"
 				snap.reason("source_changed", "Source changed during batch reading", snap.Sources[i].SourceID)
 			}

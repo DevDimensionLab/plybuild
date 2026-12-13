@@ -251,7 +251,7 @@ type Snapshot struct {
 	Coverage                 Coverage              `json:"coverage"`
 	Selection                Selection             `json:"selection"`
 	NextTransitionAuthorized bool                  `json:"next_transition_authorized"`
-	sourceCache              map[string]sourceRead `json:"-"`
+	sourceCache              sourceCache           `json:"-"`
 	work                     workspace.ProjectWork `json:"-"` // whose task-process keeps source copies
 }
 type Options struct{ View, Order, RunID, ActorID string }

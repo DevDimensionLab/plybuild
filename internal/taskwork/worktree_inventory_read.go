@@ -38,6 +38,7 @@ type InventoryRepositoryFacts struct {
 	Reasons   []string
 }
 type WorktreeInventoryGit interface {
+	// Standard inventory may call this concurrently for different repositories.
 	ReadWorktreeInventory(workspace.RepoRecord, map[string]string, bool) (InventoryRepositoryFacts, error)
 }
 

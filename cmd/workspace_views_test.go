@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -47,6 +49,81 @@ func runWorkspaceView(t *testing.T, d taskwork.Dependencies, args ...string) (st
 	c.SetArgs(args)
 	err := c.Execute()
 	return out.String(), err
+}
+
+type workspaceListClock struct{ instant time.Time }
+
+func (c workspaceListClock) Now() time.Time { return c.instant }
+
+type workspaceListIDs struct{ taskwork.WorkItemIDSource }
+
+func (workspaceListIDs) NewWorktreeID() (taskwork.WorktreeID, error) {
+	return "wt_11111111111111111111111111111111", nil
+}
+
+func TestWorkspaceListJSONWithRegisteredWork(t *testing.T) {
+	d, root := viewFixture(t)
+	const timestamp = "2026-12-01T12:00:00Z"
+	instant, err := time.Parse(time.RFC3339, timestamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.WorkClock = workspaceListClock{instant}
+	d.WorkIDs = workspaceListIDs{d.WorkIDs}
+	repo := filepath.Join(root, "repo")
+	epic := filepath.Join(root, "epic")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		const name, email = "Fixture", "fixture@example.invalid"
+		options := []string{"-C", repo, "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + os.DevNull}
+		cmd := exec.Command("git", append(options, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME="+name, "GIT_AUTHOR_EMAIL="+email, "GIT_AUTHOR_DATE="+timestamp,
+			"GIT_COMMITTER_NAME="+name, "GIT_COMMITTER_EMAIL="+email, "GIT_COMMITTER_DATE="+timestamp,
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q", "-b", "main", "--object-format=sha1")
+	git("commit", "-q", "--allow-empty", "-m", "Fixture")
+	oid := git("rev-parse", "HEAD")
+	git("worktree", "add", "-q", "-b", "epic", epic)
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runWorkspaceView(t, d, args...)
+		if err != nil {
+			t.Fatalf("workspace %v: %v", args, err)
+		}
+		return out
+	}
+	run("project", "add", "example", "--name", "Example", "--wrapper", root, "--repo", "code="+repo)
+	run("epic", "adopt", "epic", "--title", "Epic", "--project", "example", "--repo", "code", "--worktree", epic, "--ref", "refs/heads/epic", "--expected-oid", oid)
+	if _, err := taskwork.CreateTask(d, taskwork.TaskCreateInput{
+		TaskID: "task", Title: "Task", Description: "Fixture", ParentEpicID: "epic", ProjectID: "example", RepoID: "code",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, kind := range []string{"epic", "worktree"} {
+		t.Run(kind, func(t *testing.T) {
+			out := run(kind, "list", "--project", "example", "--format", "json")
+			out = strings.ReplaceAll(out, root, "<workspace>")
+			var got bytes.Buffer
+			if err := json.Indent(&got, []byte(out), "", "  "); err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.ReadFile(filepath.Join("testdata", "workspace-"+kind+"-list.json"))
+			if err != nil || !bytes.Equal(got.Bytes(), want) {
+				t.Fatalf("workspace %s list JSON changed (%v)\nwant:\n%s\ngot:\n%s", kind, err, want, got.Bytes())
+			}
+		})
+	}
 }
 
 func TestWorkspaceViewsRejectInvalidArgumentsBeforeDependencies(t *testing.T) {

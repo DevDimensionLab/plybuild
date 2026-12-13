@@ -25,7 +25,11 @@ func (s *Snapshot) source(kind, path string, expected *string, seq *int, prev *s
 	}
 	status := "valid"
 	var observed *string
-	h, e := cachedSourceHash(s.sourceCache, s.Workspace.Root, kind, path)
+	key := sourceKey{path: path}
+	if s.sourceCache != nil {
+		key.work = s.work
+	}
+	h, e := cachedSourceHash(s.sourceCache, s.Workspace.Root, kind, key)
 	if e != nil {
 		status = "invalid"
 		if os.IsNotExist(e) {

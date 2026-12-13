@@ -423,6 +423,10 @@ func decodeWorkItemRegistry(contents []byte) (registry WorkItemRegistry, err err
 	if err != nil {
 		return registry, err
 	}
+	return decodeWorkItemRegistryNode(root)
+}
+
+func decodeWorkItemRegistryNode(root *yaml.Node) (registry WorkItemRegistry, err error) {
 	defer func() { err = classifyRegistryDecode(err, RegistryFormat) }()
 	if err := rejectRemovedTaskAdoption(root); err != nil {
 		return registry, err

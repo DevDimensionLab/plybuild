@@ -199,6 +199,81 @@ func TestIntegrationEvidenceJournalBatchFinalFreshness(t *testing.T) {
 		})
 	}
 }
+
+func TestIntegrationEvidencePartialBatchUsesItsProjectBinding(t *testing.T) {
+	s, root := integrationJournalFixture(t)
+	otherRepo := filepath.Join(root, "other")
+	if err := os.Mkdir(otherRepo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", otherRepo, "init", "-b", "main").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	if _, err := workspace.AddProject(s.Workspace.Dependencies, workspace.ProjectAddInput{
+		ProjectID: "other", Name: "Other", Wrapper: otherRepo, Repos: []workspace.RepoInput{{RepoID: "other", Path: otherRepo}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	basis, err := taskwork.ReadViewBasis(s.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := taskWork(t, s.Workspace, root)
+	var included, excluded taskwork.ProjectRegistry
+	for _, project := range basis.Registries {
+		if project.Work == owner {
+			included = project
+		} else {
+			excluded = project
+		}
+	}
+	if included.Work.Project == "" || excluded.Work.Project != "other" {
+		t.Fatalf("fixture must have two project bindings: %+v", basis.Projects.Projects)
+	}
+	sources := taskwork.IntegrationEvidenceSources(included.Work, included.Registry)
+	if len(sources) == 0 {
+		t.Fatal("fixture has no managed evidence")
+	}
+	source := sources[0]
+
+	t.Run("managed evidence cannot cross project bindings", func(t *testing.T) {
+		cache := map[sourceKey]sourceRead{}
+		for _, work := range []workspace.ProjectWork{included.Work, excluded.Work} {
+			snap := Snapshot{Workspace: Workspace{Root: root}, sourceCache: cache, work: work}
+			snap.source(source.Kind, source.Locator, &source.SHA256, nil, nil)
+			if got, want := snap.Sources[0].Status == "valid", work == included.Work; got != want {
+				t.Errorf("managed source accepted for %s: %v, want %v", work.Project, got, want)
+			}
+		}
+	})
+
+	t.Run("uses captured project in both checks", func(t *testing.T) {
+		definitions := filepath.Join(root, workspace.DefinitionsFile)
+		if err := os.Rename(definitions, definitions+".captured"); err != nil {
+			t.Fatal(err)
+		}
+		batch, err := ReadEventBatch(s.Workspace, EventBatchInput{
+			Workspace: basis.Workspace, Projects: basis.Projects, Registries: []taskwork.ProjectRegistry{included},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, ok := batch.Tasks["task"]
+		if !ok || len(batch.Tasks) != 1 {
+			t.Fatalf("partial batch Tasks = %d, task present = %v", len(batch.Tasks), ok)
+		}
+		for _, got := range snap.Sources {
+			if got.Locator == source.Locator && got.Kind == source.Kind {
+				if got.Status != "valid" {
+					t.Fatalf("captured evidence status = %s, want valid", got.Status)
+				}
+				return
+			}
+		}
+		t.Fatal("managed source missing from partial batch")
+	})
+}
+
 func TestIntegrationEvidenceCacheKeepsManagedValidation(t *testing.T) {
 	s, root := integrationJournalFixture(t)
 	work := taskWork(t, s.Workspace, root)
@@ -207,33 +282,34 @@ func TestIntegrationEvidenceCacheKeepsManagedValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := taskwork.IntegrationEvidenceSources(work, r)[0].Locator
-	cache := map[string]sourceRead{}
-	if _, err := cachedSourceHash(cache, root, "artifact", path); err != nil {
+	key := sourceKey{path: path, work: work}
+	cache := map[sourceKey]sourceRead{}
+	if _, err := cachedSourceHash(cache, root, "artifact", key); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cachedSourceHash(cache, root, taskwork.IntegrationEvidenceSourceKind, path); err == nil {
+	if _, err := cachedSourceHash(cache, root, taskwork.IntegrationEvidenceSourceKind, key); err == nil {
 		t.Fatal("generic cached hash bypassed managed validation")
 	}
 	if err := os.Chmod(path, 0400); err != nil {
 		t.Fatal(err)
 	}
-	cache = map[string]sourceRead{}
-	if _, err := cachedSourceHash(cache, root, taskwork.IntegrationEvidenceSourceKind, path); err != nil {
+	cache = map[sourceKey]sourceRead{}
+	if _, err := cachedSourceHash(cache, root, taskwork.IntegrationEvidenceSourceKind, key); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cachedSourceHash(cache, root, "artifact", path); err != nil {
+	if _, err := cachedSourceHash(cache, root, "artifact", key); err != nil {
 		t.Fatal(err)
 	}
-	if cache[path].kind != taskwork.IntegrationEvidenceSourceKind {
+	if cache[key].kind != taskwork.IntegrationEvidenceSourceKind {
 		t.Fatal("generic source weakened final managed recheck")
 	}
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := journalSourceHash(root, cache[path].kind, path); err == nil {
+	if _, err := journalSourceHash(root, cache[key].kind, key); err == nil {
 		t.Fatal("final cached-source recheck accepted writable evidence")
 	}
 }

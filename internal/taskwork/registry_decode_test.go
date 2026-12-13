@@ -90,10 +90,28 @@ func TestRegistryTaggedCollectionKeysPreserveStrictDiagnostics(t *testing.T) {
 				oracle := yaml.NewDecoder(bytes.NewReader(logical))
 				oracle.KnownFields(true)
 				var stored WorkItemRegistry
-				_, err = newSystemWorkItemStore().Snapshot(testWork(t, root))
-				got, want := RegistryError(err), RegistryError(classifyRegistryDecode(oracle.Decode(&stored), RegistryFormat))
-				if got == nil || want == nil || got.Code != want.Code || got.Detail != want.Detail || got.FormatVersion != RegistryFormat || got.Artifact != testWork(t, root).Registry() {
-					t.Fatalf("consumed diagnostic differs:\nwant %+v\ngot %+v (%v)", want, got, err)
+				want := RegistryError(classifyRegistryDecode(oracle.Decode(&stored), RegistryFormat))
+				work := testWork(t, root)
+				store := newSystemWorkItemStore()
+				reads := []struct {
+					name string
+					read func() error
+				}{
+					{"snapshot", func() error { _, err := store.Snapshot(work); return err }},
+					{"registrations", func() error { _, err := store.SnapshotRegistrations(work); return err }},
+					{"locked snapshot", func() error {
+						return store.WithLock(work, func(session WorkItemStoreSession) error {
+							_, err := session.Snapshot()
+							return err
+						})
+					}},
+				}
+				for _, read := range reads {
+					err := read.read()
+					got := RegistryError(err)
+					if got == nil || want == nil || got.Code != want.Code || got.Detail != want.Detail || got.FormatVersion != RegistryFormat || got.Artifact != work.Registry() {
+						t.Errorf("%s diagnostic differs:\nwant %+v\ngot %+v (%v)", read.name, want, got, err)
+					}
 				}
 			})
 		})

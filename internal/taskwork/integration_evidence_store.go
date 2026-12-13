@@ -161,11 +161,18 @@ func (store *systemWorkItemStore) decodeStoredRegistry(work workspace.ProjectWor
 			collection.Content[i] = record
 		}
 	}
-	hydrated, err := marshalRegistryNode(logical)
+	registry, err := decodeWorkItemRegistryNode(logical)
 	if err != nil {
-		return WorkItemRegistry{}, err
+		// Report errors at the same line positions as the previous decoder,
+		// which numbered lines in the serialized, hydrated logical registry.
+		hydrated, encodeErr := marshalRegistryNode(logical)
+		if encodeErr != nil {
+			return WorkItemRegistry{}, encodeErr
+		}
+		if _, diagnostic := decodeWorkItemRegistry(hydrated); diagnostic != nil {
+			err = diagnostic
+		}
 	}
-	registry, err := decodeWorkItemRegistry(hydrated)
 	registry.integrationEvidenceRefs = refs
 	return registry, err
 }
@@ -243,13 +250,22 @@ func IntegrationEvidenceSourceDigest(root, locator string) (string, error) {
 		return "", err
 	}
 	for _, work := range works {
-		if locator != taskContentPath(work, integrationEvidenceKind, digest) {
-			continue
+		if locator == taskContentPath(work, integrationEvidenceKind, digest) {
+			return ProjectIntegrationEvidenceSourceDigest(work, locator)
 		}
-		if _, err := evidenceStorage(newSystemWorkItemStore()).Read(work, integrationEvidenceKind, digest); err != nil {
-			return "", err
-		}
-		return digest, nil
 	}
 	return "", contentError("task_content_integrity_conflict", "integration evidence source is outside its managed binding", nil)
+}
+
+// ProjectIntegrationEvidenceSourceDigest revalidates managed evidence in an
+// already resolved ProjectWork binding without discovering Projects again.
+func ProjectIntegrationEvidenceSourceDigest(work workspace.ProjectWork, locator string) (string, error) {
+	digest := "sha256:" + filepath.Base(locator)
+	if !digestPattern.MatchString(digest) || locator != taskContentPath(work, integrationEvidenceKind, digest) {
+		return "", contentError("task_content_integrity_conflict", "integration evidence source is outside its managed binding", nil)
+	}
+	if _, err := evidenceStorage(newSystemWorkItemStore()).Read(work, integrationEvidenceKind, digest); err != nil {
+		return "", err
+	}
+	return digest, nil
 }
