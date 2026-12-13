@@ -63,6 +63,11 @@ run_ok check "$workspace" "${integrate[@]}" --check
 [[ $(git hash-object "$store") == "$store_sha" && $(git -C "$epic" rev-parse HEAD) == "$base_oid" ]] || fail 'check had an effect'
 confirm=$(field "$temp_root/check.stdout" plan.sha256)
 run_ok apply "$workspace" "${integrate[@]}" --apply --confirm "$confirm"
+python3 -m json.tool "$temp_root/apply.stdout" >/dev/null || fail 'apply stdout was not JSON'
+grep -Fxq 'Worktree removed, branch deleted' "$temp_root/apply.stderr" || fail 'apply did not report retirement on stderr'
+[[ ! -e "$task" ]] || fail 'apply did not retire the Task worktree'
+run_ok check-after-apply "$workspace" "${integrate[@]}" --check
+[[ $(field "$temp_root/check-after-apply.stdout" classification) == exact_effect ]] || fail 'check after apply was not exact_effect'
 [[ $(field "$temp_root/apply.stdout" classification) == exact_effect ]] || fail 'apply was not exact_effect'
 [[ $(git -C "$epic" rev-parse HEAD) == "$result_oid" ]] || fail 'Epic did not reach the exact result'
 [[ $(git -C "$repository" rev-parse refs/heads/main) == "$base_oid" ]] || fail 'ordinary main changed'

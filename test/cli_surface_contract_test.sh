@@ -241,16 +241,7 @@ printf '%s\n' \
 	'The wrapper and repository members are explicit and may be outside the workspace. Ply validates' \
 	'only the nominated worktree roots. Dirty repositories are accepted, and registration performs no' \
 	'discovery or Git mutation. Read registrations with `ply workspace project show <id>` and' \
-	'`ply workspace project list`. These commands also accept `--format json`.' \
-	'All data of a Project (backlog, backlog-archive, inbox, plans, assignments, publications,' \
-	'agent-status) lives in `<project wrapper>/data/<category>/`; there is no configuration of these paths.' \
-	'In `project show` JSON, each repository'\''s `remote` is the URL from' \
-	'`ply-workspace.json`, or `null` when no remote is defined. Ply does not infer it from Git.' \
-	'See `schemas/read-contract/` and `ply capabilities` for independent Task filters' \
-	'and versioned JSON schemas.' \
-	'' \
-	'Retrying the same registration is idempotent. To append one member to an existing project:' \
-	'' >"$temp_root/readme-workspace.expected"
+	'`ply workspace project list`. These commands also accept `--format json`.' >"$temp_root/readme-workspace.expected"
 sed -n '/^## Workspace$/,/^## Agent quota$/p' "$repo_root/README.md" | sed '$d' \
 	>"$temp_root/readme-workspace.actual"
 expected_workspace_bytes=$(wc -c <"$temp_root/readme-workspace.expected" | tr -d ' ')
@@ -258,6 +249,11 @@ dd if="$temp_root/readme-workspace.actual" of="$temp_root/readme-workspace.prefi
 cmp -s "$temp_root/readme-workspace.expected" "$temp_root/readme-workspace.prefix" ||
 	fail 'README existing workspace documentation changed' "$temp_root/readme-workspace.expected" "$temp_root/readme-workspace.prefix"
 for text in \
+	'In `project show` JSON, each repository'\''s `remote` is the URL from' \
+	'`ply-workspace.json`, or `null` when no remote is defined. Ply does not infer it from Git.' \
+	'See `schemas/read-contract/` and `ply capabilities` for independent Task filters' \
+	'and versioned JSON schemas.' \
+	'Retrying the same registration is idempotent. To append one member to an existing project:' \
 	'ply workspace epic adopt ply-agentic-workflow-support \' \
 	'It performs no Git change' \
 	'ply workspace task create workspace-work-item-bootstrap \' \

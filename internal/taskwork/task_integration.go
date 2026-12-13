@@ -1127,11 +1127,14 @@ func checkPersistedIntegration(d Dependencies, root string, projects workspace.P
 		return TaskIntegrationResult{}, true, workspace.WorkError(workspace.ErrorTaskIntegrationConflict, "integration authority has no intent", nil)
 	}
 	attempt := findAttemptForAuthority(registry, authority.ID)
-	ctx.Source, err = d.IntegrationGit.ObserveIntegrationWorktree(authority.Plan.Task.SourceLocator, authority.Plan.Task.SourceRef)
-	if err != nil {
-		return TaskIntegrationResult{}, true, err
+	// Successful retirement removes the source worktree after recording the result.
+	if result == nil || ctx.Task.WorktreeState != WorkItemRetired {
+		ctx.Source, err = d.IntegrationGit.ObserveIntegrationWorktree(authority.Plan.Task.SourceLocator, authority.Plan.Task.SourceRef)
+		if err != nil {
+			return TaskIntegrationResult{}, true, err
+		}
+		ctx.SourceObserved = true
 	}
-	ctx.SourceObserved = true
 	ctx.ParentObservation, err = d.IntegrationGit.ObserveIntegrationWorktree(authority.Plan.Epic.ParentLocator, authority.Plan.Epic.ParentRef)
 	if err != nil {
 		return TaskIntegrationResult{}, true, err
@@ -1139,7 +1142,6 @@ func checkPersistedIntegration(d Dependencies, root string, projects workspace.P
 	ctx.ParentObserved = true
 	historical := false
 	if result != nil {
-		observations := []IntegrationWorktreeObservation{ctx.Source, ctx.ParentObservation}
 		parent := ctx.ParentObservation
 		if parent.OID != input.ExpectedResultOID && parent.Clean && parent.Symbolic && len(parent.InProgress) == 0 && parent.GitCommonDir == authority.Plan.Repository.GitCommonDir {
 			ancestor, e := d.IntegrationGit.CheckAncestor(ctx.Repo, input.ExpectedResultOID, parent.OID)
@@ -1149,8 +1151,14 @@ func checkPersistedIntegration(d Dependencies, root string, projects workspace.P
 			if ancestor {
 				// Later Epic work does not undo the recorded effect.
 				historical = true
-				observations = observations[:1]
 			}
+		}
+		var observations []IntegrationWorktreeObservation
+		if ctx.SourceObserved {
+			observations = append(observations, ctx.Source)
+		}
+		if !historical {
+			observations = append(observations, parent)
 		}
 		for _, observed := range observations {
 			if observed.OID != input.ExpectedResultOID || observed.Tree != ctx.ResultTree || observed.GitCommonDir != authority.Plan.Repository.GitCommonDir || !observed.Clean || !observed.Symbolic || len(observed.InProgress) != 0 {
