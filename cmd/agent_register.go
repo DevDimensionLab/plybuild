@@ -167,6 +167,9 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"Ply puts the status prefix of the agent's role in front of the label of its Herdr tab (see ply agent-status); the rest of the\n" +
 			"label stays. A label is display only and never identifies an agent.\n" +
 			"In a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\n" +
+			"A hello that creates the post of an agent Ply started (PLY_AGENT_STARTED_BY=ply and PLY_ACTOR equal to --name) takes its plan from\n" +
+			"PLY_AGENT_PLAN (<project>:PLAN-<n>); another form gives a warning and no plan. A hello that replaces a post keeps its plan; see\n" +
+			"ply agent plan.\n" +
 			"The answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\n" +
 			"A deviation is a warning, never a refusal.",
 		Example: "  ply agent hello --name ply-planner --role planner --project ply --repo ply-planner",
@@ -179,6 +182,9 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			agent, err := d.hello(agentregister.Record{Name: name, Role: role, Project: project, Repo: repo, Model: model, Effort: effort, StartedBy: agentregister.StartedByAgent}, supplied)
 			if err != nil {
 				return err
+			}
+			if agent.warning != "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", agent.warning)
 			}
 			if format == "json" {
 				writeAgentTabFailure(cmd.ErrOrStderr(), agent.tab)
@@ -208,8 +214,11 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 	list := prepare(&cobra.Command{
 		Use:   "list [--project <project-id>]",
 		Short: "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",
-		Long: "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by, and\n" +
+		Long: "Each agent has its post (actor, name, role, project, repo, task, plan, cwd, provider, model, registered_at, started_by, and\n" +
 			"registered_pane, the Herdr pane it registered from, left out outside Herdr), conversation_id,\n" +
+			"plan is the plan the agent works on now, {\"project\": \"<project-id>\", \"id\": \"PLAN-<n>\"} as ply agent plan set it or Ply gave it\n" +
+			"at start, or null, also for an agent without a post. It is not checked when listed: a plan that is done or removed stays until\n" +
+			"the agent changes it.\n" +
 			"observed (workspace, pane, tab_id, tab_label, tab_name (the label without Ply's status prefix), foreground_cwd and state from Herdr, left\n" +
 			"out when unknown; error when a Herdr read failed;\n" +
 			"context_used_percent, read from the status line of the pane of a Claude («ctx <n>%») or Codex («Context <n>% left»), left out\n" +
@@ -404,7 +413,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 	})
 	forget.Flags().StringVar(&actor, "actor", "", "the session to forget, <provider>:<session> as ply agent list shows it (required)")
 
-	return []*cobra.Command{hello, list, forget}
+	return []*cobra.Command{hello, list, forget, newAgentPlanCommand(d)}
 }
 
 // store is the register of this machine, $XDG_STATE_HOME/ply/agents.
@@ -424,6 +433,8 @@ type agentHello struct {
 	Deviations []string               `json:"deviations"`
 	// tab is what the sync did to the agent's tab, reported on stderr.
 	tab *agentTab
+	// warning is reported on stderr, never as a refusal.
+	warning string
 }
 
 // hello writes the post of this session and returns the agent as list shows it.
@@ -454,6 +465,7 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	if err != nil {
 		return agentHello{}, err
 	}
+	invalidPlan := false
 	if os.Getenv("PLY_AGENT_STARTED_BY") == agentregister.StartedByPly && os.Getenv("PLY_ACTOR") == r.Name {
 		r.StartedBy = agentregister.StartedByPly
 		if model := os.Getenv(agentModelEnv); !supplied["model"] && model != "" {
@@ -461,6 +473,14 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 		}
 		if effort := os.Getenv(agentEffortEnv); !supplied["effort"] && effort != "" {
 			r.Effort, supplied["effort"] = effort, true
+		}
+		// Only a hello that creates the post takes the plan (Store.Hello).
+		if raw := os.Getenv(agentPlanEnv); raw != "" {
+			if p, ok := agentregister.ParsePlan(raw, ""); ok {
+				r.Plan = &p
+			} else {
+				invalidPlan = true
+			}
 		}
 		if raw := os.Getenv(agentQuotaOverrideEnv); raw != "" {
 			if err := json.Unmarshal([]byte(raw), &r.QuotaOverride); err != nil {
@@ -479,8 +499,13 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 			}
 		}
 	}
-	if _, err = store.Hello(r, supplied); err != nil {
+	_, created, err := store.Hello(r, supplied)
+	if err != nil {
 		return agentHello{}, err
+	}
+	warning := ""
+	if created && invalidPlan {
+		warning = agentPlanEnv + " is not <project>:PLAN-<n>; the post gets no plan from it"
 	}
 	tab := d.syncAgentTab(r.Actor, nil)
 	if tab != nil && tab.Renamed {
@@ -492,7 +517,7 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	}
 	for _, agent := range agentregister.Merge(records, herdr, nil, inRepo) {
 		if agent.Actor == r.Actor {
-			return agentHello{agent.Record, agent.Observed, agent.Deviations, tab}, nil
+			return agentHello{agent.Record, agent.Observed, agent.Deviations, tab, warning}, nil
 		}
 	}
 	return agentHello{}, &agentregister.Error{Class: agentregister.ClassIOError, Detail: "the post was written but could not be read back"}

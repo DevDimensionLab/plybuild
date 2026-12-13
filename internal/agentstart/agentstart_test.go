@@ -274,6 +274,12 @@ func testInput(t *testing.T) StartInput {
 
 func str(s string) *string { return &s }
 
+// readBack is r as a call that only reads it returns it.
+func readBack(r Receipt) Receipt {
+	r.Read = true
+	return r
+}
+
 // inBubble runs one start or resume in a synctest bubble, so the await
 // deadline and pauses use the bubble's clock and cannot run out under load.
 func inBubble(t *testing.T, do func() (Receipt, error)) (r Receipt, err error) {
@@ -429,7 +435,7 @@ func TestAgentStartSameInputTwiceSendsNothingAgain(t *testing.T) {
 	calls, checks := f.total(), pre
 	before, _ := os.ReadFile(in.ReceiptPath)
 	second, err := run(t, in, f, nil)
-	if err != nil || !reflect.DeepEqual(second, first) {
+	if err != nil || !reflect.DeepEqual(second, readBack(first)) {
 		t.Fatalf("%+v %v", second, err)
 	}
 	if f.total() != calls || pre != checks {
@@ -939,7 +945,7 @@ func TestAgentStartReadsLegacyReceiptsWithoutClaimingInputBinding(t *testing.T) 
 			in.Precondition = func() error { pre++; return nil }
 			again, err := run(t, in, f, nil)
 			wantCode(t, err, CodeLegacyUnbound)
-			if !reflect.DeepEqual(again, got) || f.total() != 0 || pre != 0 {
+			if !reflect.DeepEqual(again, readBack(got)) || f.total() != 0 || pre != 0 {
 				t.Fatal("legacy receipt re-run or treated as bound")
 			}
 			after, _ := os.ReadFile(in.ReceiptPath)
@@ -1249,8 +1255,8 @@ func TestAgentResumeRefusesDifferentObservedAgentKeepingReceiptForLaterResume(t 
 			if e.Stage != StageAwaitReady || f.count("agent", "prompt") != 0 || f.count("agent", "start") != 1 || f.count("tab", "create") != 1 {
 				t.Fatalf("%+v calls=%q", e, f.calls)
 			}
-			if stored, _ := ReadReceipt(in.ReceiptPath); !reflect.DeepEqual(got, stored) {
-				t.Fatalf("stored receipt not returned: %+v", got)
+			if stored, _ := ReadReceipt(in.ReceiptPath); !reflect.DeepEqual(got, readBack(stored)) {
+				t.Fatalf("stored receipt not returned as read: %+v", got)
 			}
 			wantUnchanged(t, in, raw)
 			f.agent = nil
@@ -1313,9 +1319,13 @@ func TestAgentResumeNotReadyOrPreconditionKeepsReceiptForLaterResume(t *testing.
 		f := newFake(t, in)
 		raw := stoppedAtTrust(t, in, f)
 		f.working = true
-		_, err := resume(t, in, f)
+		got, err := resume(t, in, f)
 		if e := wantCode(t, err, ClassNotReady); e.Stage != StageAwaitReady || f.count("agent", "prompt") != 0 {
 			t.Fatalf("%+v", e)
+		}
+		// A resume that only observed and sent nothing started nothing.
+		if !got.Read {
+			t.Fatalf("observing resume not marked as a read: %+v", got)
 		}
 		wantUnchanged(t, in, raw)
 		f.working = false
@@ -1433,7 +1443,7 @@ func TestAgentResumeNeverResendsUnknownPromptOrContinuesUnfinishedOwner(t *testi
 			before := f.total()
 			got, err := resume(t, in, f)
 			wantCode(t, err, CodeNotResumable)
-			if f.total() != before || got.InputSHA256 == "" {
+			if f.total() != before || got.InputSHA256 == "" || !got.Read {
 				t.Fatalf("not resumable start touched Herdr or hid the receipt: %+v calls=%q", got, f.calls[before:])
 			}
 			wantUnchanged(t, in, raw)
@@ -1474,7 +1484,7 @@ func TestAgentResumeReadsBackCompleteStartWithoutEffect(t *testing.T) {
 	raw, _ := os.ReadFile(in.ReceiptPath)
 	calls, checks := f.total(), pre
 	got, err := resume(t, in, f)
-	if err != nil || !reflect.DeepEqual(got, first) || f.total() != calls || pre != checks {
+	if err != nil || !reflect.DeepEqual(got, readBack(first)) || f.total() != calls || pre != checks {
 		t.Fatalf("readback had an effect: %+v %v", got, err)
 	}
 	wantUnchanged(t, in, raw)
@@ -1542,7 +1552,7 @@ func TestAgentResumeReportsLockReleaseFailureWithoutHidingOutcome(t *testing.T) 
 			}
 			before := f.total()
 			again, err := resume(t, in, f)
-			if err != nil || !reflect.DeepEqual(again, r) || f.total() != before {
+			if err != nil || !reflect.DeepEqual(again, readBack(r)) || f.total() != before {
 				t.Fatalf("retry after release failure was not idempotent readback: %+v %v", again, err)
 			}
 		})
@@ -1570,7 +1580,7 @@ func TestAgentResumeReportsLockReleaseFailureWithoutHidingOutcome(t *testing.T) 
 			before := f.total()
 			got, err := resumeWithLockFault(t, in, f, op)
 			wantReleaseError(t, err)
-			if !reflect.DeepEqual(got, first) || f.total() != before {
+			if !reflect.DeepEqual(got, readBack(first)) || f.total() != before {
 				t.Fatalf("readback changed or touched Herdr: %+v", got)
 			}
 		})
@@ -1929,5 +1939,57 @@ func TestBeforeAgentStartSkippedWhenResumingStartedAgent(t *testing.T) {
 	r, err = resume(t, in, f)
 	if err != nil || !r.complete() || !slices.Equal(log, []string{"agent get", StagePrompt}) {
 		t.Fatalf("resume: %+v log %v err %v", r, log, err)
+	}
+}
+
+// Read tells a call that only read a receipt another call recorded from the
+// call that started the agent, also when the two run at the same time.
+func TestReadIsSetOnlyForACallThatStartedNothing(t *testing.T) {
+	in := testInput(t)
+	f := newFake(t, in)
+	synctest.Test(t, func(t *testing.T) {
+		o := ops{call: f.call, text: f.text, awaitTimeout: 300 * time.Millisecond, pause: time.Millisecond}
+		reserved, release := make(chan struct{}), make(chan struct{})
+		owner := o
+		owner.fault = func(point string) error {
+			if point == "after_reserve" {
+				close(reserved)
+				<-release
+			}
+			return nil
+		}
+		type result struct {
+			r   Receipt
+			err error
+		}
+		first := make(chan result, 1)
+		go func() {
+			r, err := start(context.Background(), in, owner)
+			first <- result{r, err}
+		}()
+		<-reserved
+		// The owner holds its reservation: this call reads it and starts nothing.
+		r, err := start(context.Background(), in, o)
+		wantCode(t, err, CodeIncompleteReservation)
+		if !r.Read {
+			t.Fatalf("concurrent start did not say it only read: %+v", r)
+		}
+		close(release)
+		got := <-first
+		if got.err != nil || got.r.Read || got.r.Reached != ReachedPromptSubmitted {
+			t.Fatalf("owner %+v %v", got.r, got.err)
+		}
+		for name, again := range map[string]func() (Receipt, error){
+			"start":  func() (Receipt, error) { return start(context.Background(), in, o) },
+			"resume": func() (Receipt, error) { return continueStart(context.Background(), in, o) },
+		} {
+			if r, err = again(); err != nil || !r.Read || r.Session != got.r.Session {
+				t.Fatalf("%s of a finished start: %+v %v", name, r, err)
+			}
+		}
+	})
+	stored, err := ReadReceipt(in.ReceiptPath)
+	if err != nil || stored.Read {
+		t.Fatalf("stored receipt %+v %v", stored, err)
 	}
 }

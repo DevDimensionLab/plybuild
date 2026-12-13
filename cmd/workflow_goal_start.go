@@ -365,7 +365,7 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 		}
 		bindTemp(out.Terminal)
 		if agentStartRegistrationMatches(out, e) {
-			if registerErr := registerGoalAgent(d, task.Task, plan, out, resume); registerErr != nil {
+			if registerErr := registerGoalAgent(d, task.Task, plan, out, resume, link); registerErr != nil {
 				fmt.Fprintf(c.ErrOrStderr(), "Warning: could not register started agent: %v; run ply agent hello in the agent session\n", registerErr)
 			}
 		}
@@ -464,7 +464,12 @@ func validateGoalTask(d taskwork.Dependencies, task taskwork.TaskReadbackResult)
 	return nil
 }
 
-func registerGoalAgent(d taskwork.Dependencies, task taskwork.TaskRecord, plan goalAgentPlan, receipt agentstart.Receipt, resume bool) error {
+// registerGoalAgent writes the post of the started agent. It gets the plan of
+// the Task's plan link only when its post has none (RegisterStart). A call
+// that only read a receipt (receipt.Read), with or without --resume and also
+// when it lost the reservation to a concurrent start, only writes a post that
+// is missing.
+func registerGoalAgent(d taskwork.Dependencies, task taskwork.TaskRecord, plan goalAgentPlan, receipt agentstart.Receipt, resume bool, link *taskjournal.PlyAction) error {
 	state, err := plyStateDir()
 	if err != nil {
 		return err
@@ -476,6 +481,14 @@ func registerGoalAgent(d taskwork.Dependencies, task taskwork.TaskRecord, plan g
 	if plan.Effort != nil {
 		r.Effort = *plan.Effort
 	}
-	_, err = agentregister.Open(filepath.Join(state, "agents"), d.WorkClock.Now).RegisterStart(r, resume)
+	if link != nil && link.Plan != nil {
+		r.Plan = &agentregister.Plan{Project: string(task.ProjectID), ID: *link.Plan}
+	}
+	store := agentregister.Open(filepath.Join(state, "agents"), d.WorkClock.Now)
+	if receipt.Read {
+		_, _, err = store.RepairStart(r)
+		return err
+	}
+	_, err = store.RegisterStart(r, resume)
 	return err
 }

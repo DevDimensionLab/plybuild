@@ -990,3 +990,11 @@ func TestFailureAfterRealReplaceLeavesExactlyOneNewRevision(t *testing.T) {
 	_, err = store.Update("PLAN-1", 1, next, "a", "retry")
 	requireClass(t, err, ClassConflict)
 }
+
+func TestValidIDAcceptsOnlyPlanIDs(t *testing.T) {
+	for id, want := range map[string]bool{"PLAN-1": true, "PLAN-999999999": true, "PLAN-0": false, "PLAN-1000000000": false, "PLAN-1/impl": false, "plan-1": false, "PLAN-1.json": false} {
+		if ValidID(id) != want {
+			t.Errorf("ValidID(%q) = %t", id, !want)
+		}
+	}
+}

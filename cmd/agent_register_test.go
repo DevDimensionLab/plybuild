@@ -115,18 +115,24 @@ func registerSession(t *testing.T, claude, codex string) string {
 
 func runAgentRegister(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...string) (string, error) {
 	t.Helper()
+	stdout, _, err := runAgentRegisterWithStderr(t, herdr, cwd, args...)
+	return stdout, err
+}
+
+func runAgentRegisterWithStderr(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...string) (string, string, error) {
+	t.Helper()
 	t.Chdir(cwd)
 	parent := &cobra.Command{Use: "agent"}
 	parent.AddCommand(newAgentRegisterCommands(agentRegisterDependencies{
 		workspace: workspace.SystemDependencies(), herdr: herdr, now: func() time.Time { return registerNow },
 	})...)
 	parent.SilenceUsage, parent.SilenceErrors = true, true // as RootCmd under ExecuteE
-	var stdout bytes.Buffer
+	var stdout, stderr bytes.Buffer
 	parent.SetOut(&stdout)
-	parent.SetErr(&bytes.Buffer{})
+	parent.SetErr(&stderr)
 	parent.SetArgs(args)
 	err := parent.Execute()
-	return stdout.String(), err
+	return stdout.String(), stderr.String(), err
 }
 
 type registerHello struct {
@@ -877,7 +883,7 @@ func TestAgentWithoutSubcommandIsStillTheQuotaView(t *testing.T) {
 	for _, sub := range command.Commands() {
 		names = append(names, sub.Name())
 	}
-	if !reflect.DeepEqual(names, []string{"assignment", "choose", "compact", "define", "definition", "forget", "hello", "learning", "list", "message", "policy", "start"}) {
+	if !reflect.DeepEqual(names, []string{"assignment", "choose", "compact", "define", "definition", "forget", "hello", "learning", "list", "message", "plan", "policy", "start"}) {
 		t.Fatalf("subcommands %v", names)
 	}
 	out, _, err := runAgent(t, fakes, "agent")
@@ -1395,5 +1401,250 @@ func TestAgentListWithAnInvalidStatusFileRenamesNothing(t *testing.T) {
 	agentListJSON(t, herdr, root)
 	if len(herdr.renames) != 0 {
 		t.Fatalf("renames %q", herdr.renames)
+	}
+}
+
+// addAgentPlan adds PLAN-1 to project of the workspace at root.
+func addAgentPlan(t *testing.T, root, project string) {
+	t.Helper()
+	if _, err := runPlan(t, root, planV1Snapshot, "add", "--project", project, "--actor", "tester", "--reason", "test"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentListShowsThePlanOfThePost(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	directory := registerSession(t, "s-live", "")
+	cwd := filepath.Join(root, "a", "app")
+	store := agentregister.Open(directory, func() time.Time { return registerNow })
+	with := agentRecordForTest(root)
+	with.Plan = &agentregister.Plan{Project: "b", ID: "PLAN-4"}
+	without := agentRecordForTest(root)
+	without.Actor, without.Name = "claude:s-other", "other"
+	for _, r := range []agentregister.Record{with, without} {
+		if _, err := store.Put(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-live", "w1:p1", "w1:t1", cwd),
+		herdrAgent("claude", "s-other", "w1:p2", "w1:t2", cwd), herdrAgent("codex", "t-none", "w1:p3", "w1:t3", cwd)}}
+	out, err := runAgentRegister(t, herdr, cwd, "list", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Agents []map[string]json.RawMessage `json:"agents"`
+	}
+	if err := json.Unmarshal([]byte(out), &raw); err != nil || len(raw.Agents) != 3 {
+		t.Fatalf("list %s %v", out, err)
+	}
+	plans := map[string]string{}
+	for _, agent := range raw.Agents {
+		var actor string
+		_ = json.Unmarshal(agent["actor"], &actor)
+		plan, found := agent["plan"]
+		if !found {
+			t.Fatalf("agent without plan field: %s", out)
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, plan); err != nil {
+			t.Fatal(err)
+		}
+		plans[actor] = compact.String()
+	}
+	want := map[string]string{"claude:s-live": `{"project":"b","id":"PLAN-4"}`, "claude:s-other": "null", "codex:t-none": "null"}
+	if !reflect.DeepEqual(plans, want) {
+		t.Fatalf("plans %v, want %v", plans, want)
+	}
+}
+
+func TestAgentPlanSetAndClearChangeOnlyThePlanOfThisSession(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	directory := registerSession(t, "s-new", "")
+	cwd := filepath.Join(root, "a", "app")
+	addAgentPlan(t, root, "a")
+	addAgentPlan(t, root, "b")
+	store := agentregister.Open(directory, func() time.Time { return registerNow.Add(-time.Hour) })
+	// Herdr still shows the older session s-old in w1:p1, which s-new took.
+	old := agentRecordForTest(root)
+	old.Actor, old.RegisteredPane = "claude:s-old", "w1:p1"
+	if _, err := store.Put(old); err != nil {
+		t.Fatal(err)
+	}
+	// Registered half an hour before the CLI's clock, so a rewrite of
+	// registered_at would show.
+	post := agentRecordForTest(root)
+	post.Actor, post.RegisteredPane = "claude:s-new", "w1:p1"
+	stored, err := agentregister.Open(directory, func() time.Time { return registerNow.Add(-30 * time.Minute) }).Put(post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-old", "w1:p1", "w1:t1", cwd)}}
+	before := agentListJSON(t, herdr, cwd)
+	requireStaleBinding := func(list registerList) {
+		t.Helper()
+		for _, agent := range list.Agents {
+			switch agent.Actor {
+			case "claude:s-new":
+				if agent.Observed.Pane != "w1:p1" || !slices.Contains(agent.Deviations, agentregister.DeviationHerdrSessionStale) {
+					t.Fatalf("s-new does not hold the stale pane: %+v", agent)
+				}
+			case "claude:s-old":
+				if agent.Observed.Pane != "" || !slices.Contains(agent.Deviations, agentregister.DeviationGone) {
+					t.Fatalf("s-old still bound: %+v", agent)
+				}
+			}
+		}
+	}
+	requireStaleBinding(before)
+	for _, c := range []struct {
+		args []string
+		want *agentregister.Plan
+		text string
+	}{
+		{[]string{"set", "PLAN-1"}, &agentregister.Plan{Project: "a", ID: "PLAN-1"}, "planner claude:s-new plan a:PLAN-1\n"},
+		{[]string{"set", "b:PLAN-1"}, &agentregister.Plan{Project: "b", ID: "PLAN-1"}, "planner claude:s-new plan b:PLAN-1\n"},
+		{[]string{"clear"}, nil, "planner claude:s-new plan -\n"},
+	} {
+		out, err := runAgentRegister(t, herdr, cwd, append([]string{"plan"}, c.args...)...)
+		if err != nil || out != c.text {
+			t.Fatalf("%v: %q %v", c.args, out, err)
+		}
+		records, _, err := store.List()
+		if err != nil || len(records) != 2 {
+			t.Fatalf("records %+v %v", records, err)
+		}
+		want := stored
+		want.Plan = c.want
+		if got := records[0]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%v: post %+v, want %+v", c.args, got, want)
+		}
+		after := agentListJSON(t, herdr, cwd)
+		requireStaleBinding(after)
+		for i := range after.Agents {
+			after.Agents[i].Plan = before.Agents[i].Plan
+		}
+		if !reflect.DeepEqual(after.Agents, before.Agents) {
+			t.Fatalf("%v: binding changed: %+v, before %+v", c.args, after.Agents, before.Agents)
+		}
+	}
+	out, err := runAgentRegister(t, herdr, cwd, "plan", "set", "b:PLAN-1", "--format", "json")
+	if keys := planKeys(t, out); err != nil || !reflect.DeepEqual(keys, []string{"kind", "schema_version", "actor", "name", "plan"}) {
+		t.Fatalf("json keys %v %v", keys, err)
+	}
+	var answer struct {
+		Kind, Actor, Name string
+		Plan              agentregister.Plan
+	}
+	if err = json.Unmarshal([]byte(out), &answer); err != nil || answer.Kind != "PlyAgentPlan@1" || answer.Actor != "claude:s-new" || answer.Name != "planner" || answer.Plan.String() != "b:PLAN-1" {
+		t.Fatalf("json %s %v", out, err)
+	}
+}
+
+func TestAgentPlanSetRefusesAnUnknownPlanAndASessionWithoutPost(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	directory := registerSession(t, "s-live", "")
+	cwd := filepath.Join(root, "a", "app")
+	addAgentPlan(t, root, "a")
+	_, err := runAgentRegister(t, &fakeAgentHerdr{}, cwd, "plan", "set", "PLAN-1")
+	requireRegisterClass(t, err, agentregister.ClassInvalidArguments)
+	if !strings.Contains(err.Error(), "ply agent hello") {
+		t.Fatalf("no way forward: %v", err)
+	}
+	if _, err = runAgentRegister(t, &fakeAgentHerdr{}, cwd, "plan", "clear"); err == nil || !strings.Contains(err.Error(), "ply agent hello") {
+		t.Fatalf("clear without post: %v", err)
+	}
+	if _, err = agentregister.Open(directory, func() time.Time { return registerNow }).Put(agentRecordForTest(root)); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"PLAN-2", "b:PLAN-1", "zz:PLAN-1"} {
+		if _, err = runAgentRegister(t, &fakeAgentHerdr{}, cwd, "plan", "set", value); err == nil || !strings.Contains(err.Error(), "not") {
+			t.Fatalf("%s: %v", value, err)
+		}
+	}
+	for _, value := range []string{"PLAN-1/impl", "PLAN-0", "plan-1"} {
+		_, err = runAgentRegister(t, &fakeAgentHerdr{}, cwd, "plan", "set", value)
+		requireRegisterClass(t, err, agentregister.ClassInvalidArguments)
+	}
+	records, _, _ := agentregister.Open(directory, time.Now).List()
+	if len(records) != 1 || records[0].Plan != nil {
+		t.Fatalf("refused set wrote %+v", records)
+	}
+}
+
+func TestAgentHelloTakesTheLaunchPlanOnlyWhenItCreatesThePost(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	directory := registerSession(t, "s-live", "")
+	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
+	t.Setenv("PLY_ACTOR", "planner")
+	t.Setenv("PLY_AGENT_PLAN", "b:PLAN-3")
+	hello := agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "planner", "--role", "developer")
+	if want := (agentregister.Plan{Project: "b", ID: "PLAN-3"}); hello.Agent.Plan == nil || *hello.Agent.Plan != want {
+		t.Fatalf("created post %+v", hello.Agent.Record)
+	}
+	store := agentregister.Open(directory, func() time.Time { return registerNow })
+	if _, err := store.SetPlan("claude:s-live", &agentregister.Plan{Project: "a", ID: "PLAN-1"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if hello = agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "planner", "--role", "developer"); hello.Agent.Plan == nil || hello.Agent.Plan.ID != "PLAN-1" {
+		t.Fatalf("existing post %+v", hello.Agent.Record)
+	}
+	if _, err := store.SetPlan("claude:s-live", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if hello = agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "planner", "--role", "developer"); hello.Agent.Plan != nil {
+		t.Fatalf("after clear %+v", hello.Agent.Record)
+	}
+}
+
+func TestAgentHelloWithAnInvalidLaunchPlanRegistersWithoutPlanAndWarns(t *testing.T) {
+	for _, value := range []string{"PLAN-3", "b:PLAN-3/impl", "b:plan"} {
+		root := newAssignmentWorkspace(t)
+		cwd := filepath.Join(root, "a", "app")
+		registerSession(t, "s-live", "")
+		t.Setenv("PLY_AGENT_STARTED_BY", "ply")
+		t.Setenv("PLY_ACTOR", "planner")
+		t.Setenv("PLY_AGENT_PLAN", value)
+		out, stderr, err := runAgentRegisterWithStderr(t, &fakeAgentHerdr{}, cwd, "hello", "--name", "planner", "--role", "developer")
+		if err != nil || !strings.HasPrefix(out, "planner claude:s-live registered\n") || strings.Count(stderr, "Warning: ") != 1 || !strings.Contains(stderr, "PLY_AGENT_PLAN") {
+			t.Fatalf("%s: %q %q %v", value, out, stderr, err)
+		}
+		if hello := agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "planner", "--role", "developer"); hello.Agent.Plan != nil {
+			t.Fatalf("%s: plan %+v", value, hello.Agent.Plan)
+		}
+	}
+}
+
+func TestAgentHelloIgnoresALaunchPlanOfAnotherAgent(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "s-live", "")
+	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
+	t.Setenv("PLY_ACTOR", "other")
+	t.Setenv("PLY_AGENT_PLAN", "b:PLAN-3")
+	if hello := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a", "app"), "--name", "planner", "--role", "developer"); hello.Agent.Plan != nil {
+		t.Fatalf("plan %+v", hello.Agent.Plan)
+	}
+}
+
+func TestAgentHelloDoesNotWarnAboutTheLaunchPlanOfAnExistingPost(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	directory := registerSession(t, "s-live", "")
+	store := agentregister.Open(directory, func() time.Time { return registerNow })
+	r := agentRecordForTest(root)
+	r.Plan = &agentregister.Plan{Project: "a", ID: "PLAN-1"}
+	if _, err := store.Put(r); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
+	t.Setenv("PLY_ACTOR", "planner")
+	t.Setenv("PLY_AGENT_PLAN", "PLAN-3")
+	_, stderr, err := runAgentRegisterWithStderr(t, &fakeAgentHerdr{}, cwd, "hello", "--name", "planner", "--role", "planner")
+	if err != nil || strings.Contains(stderr, "PLY_AGENT_PLAN") {
+		t.Fatalf("stderr %q %v", stderr, err)
+	}
+	if records, _, _ := store.List(); len(records) != 1 || records[0].Plan == nil || *records[0].Plan != *r.Plan {
+		t.Fatalf("post %+v", records)
 	}
 }

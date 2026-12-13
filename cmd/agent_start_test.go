@@ -711,7 +711,7 @@ func TestAgentResumePreservesModelUpdatedByHello(t *testing.T) {
 	r := records[0]
 	r.Model = "changed-model"
 	r.Effort = "low"
-	if _, err := store.Hello(r, map[string]bool{"model": true, "effort": true}); err != nil {
+	if _, _, err := store.Hello(r, map[string]bool{"model": true, "effort": true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runPlanAgent(t, d, "planner", "--resume"); err != nil {
@@ -720,6 +720,45 @@ func TestAgentResumePreservesModelUpdatedByHello(t *testing.T) {
 	records, _, _ = store.List()
 	if records[0].Model != r.Model || records[0].Effort != r.Effort {
 		t.Fatalf("overwrote hello: %+v", records)
+	}
+}
+
+// --resume of a finished start only reads its receipt: the post, with the
+// pane and plan the session has since changed, stays as it is.
+func TestAgentResumeOfAFinishedStartKeepsThePost(t *testing.T) {
+	_, d, _ := planAgentFixture(t)
+	d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
+	binary, _ := fakeHerdrBinary(t)
+	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
+	if _, err := runPlanAgent(t, d, "planner"); err != nil {
+		t.Fatal(err)
+	}
+	store, _ := d.register.store()
+	records, _, _ := store.List()
+	if len(records) != 1 {
+		t.Fatalf("register %+v", records)
+	}
+	r := records[0]
+	r.RegisteredPane, r.Plan = "w9:p9", &agentregister.Plan{Project: "a", ID: "PLAN-1"}
+	stored, err := store.Put(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = runPlanAgent(t, d, "planner", "--resume"); err != nil {
+		t.Fatal(err)
+	}
+	if records, _, _ = store.List(); len(records) != 1 || !reflect.DeepEqual(records[0], stored) {
+		t.Fatalf("resume changed the post: %+v, want %+v", records, stored)
+	}
+	// Without a post the same resume writes it again from the receipt.
+	if _, err = store.Forget(r.Actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = runPlanAgent(t, d, "planner", "--resume"); err != nil {
+		t.Fatal(err)
+	}
+	if records, _, _ = store.List(); len(records) != 1 || records[0].Actor != r.Actor || records[0].Name != "planner" || records[0].RegisteredPane == "" || records[0].RegisteredPane == "w9:p9" || records[0].Plan != nil {
+		t.Fatalf("missing post not repaired: %+v", records)
 	}
 }
 
@@ -1453,7 +1492,7 @@ func TestAgentStartWithNameIsUnchangedByFolderAndAgentSession(t *testing.T) {
 }
 
 func TestAgentHereEnvironmentReplacesInheritedIdentityAndWriteLocations(t *testing.T) {
-	inherited := []string{"PATH=/bin", "TMPDIR=/old", "PLY_ACTOR=other", "PLY_AGENT_STARTED_BY=human", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=c", "GOCACHE=/shared", "PLY_AGENT_MODEL=old", "PLY_AGENT_EFFORT=old", "PLY_AGENT_QUOTA_OVERRIDE=old"}
+	inherited := []string{"PATH=/bin", "TMPDIR=/old", "PLY_ACTOR=other", "PLY_AGENT_STARTED_BY=human", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=c", "GOCACHE=/shared", "PLY_AGENT_MODEL=old", "PLY_AGENT_EFFORT=old", "PLY_AGENT_QUOTA_OVERRIDE=old", "PLY_AGENT_PLAN=a:PLAN-1"}
 	got := agentHereEnv(inherited, "planner", []string{"TMPDIR=/r/.build/tmp", "GOCACHE=/r/.build/go-build"})
 	if want := []string{"PATH=/bin", "PLY_ACTOR=planner", "PLY_AGENT_STARTED_BY=ply", "TMPDIR=/r/.build/tmp", "GOCACHE=/r/.build/go-build"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("env %q; want %q", got, want)

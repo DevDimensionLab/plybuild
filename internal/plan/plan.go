@@ -180,11 +180,17 @@ const (
 	statusDone        = "done"
 )
 
+// idText is the rule of a plan ID, PLAN-<n>, with <n> as its group.
+const idText = `PLAN-([1-9][0-9]{0,8})`
+
 var (
-	idPattern     = regexp.MustCompile(`^PLAN-([1-9][0-9]{0,8})$`)
-	filePattern   = regexp.MustCompile(`^PLAN-([1-9][0-9]{0,8})\.json$`)
+	idPattern     = regexp.MustCompile(`^` + idText + `$`)
+	filePattern   = regexp.MustCompile(`^` + idText + `\.json$`)
 	stepIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 )
+
+// ValidID reports whether id is a plan ID, PLAN-<n>.
+func ValidID(id string) bool { return idPattern.MatchString(id) }
 
 // Add validates the snapshot, actor and reason before any effect, then stores
 // revision 1 of a new plan numbered one above the highest PLAN-<n>.json name.

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
@@ -440,7 +441,10 @@ func TestGoalStartResumeContinuesStoppedStartWithOnePrompt(t *testing.T) {
 	}
 	stored, _ := os.ReadFile(receipt)
 	again, err := startGoal(context.Background(), plan, receipt, herdr, func() error { return nil }, io.Discard, true)
-	if err != nil || again != r {
+	// A repeated resume only reads the receipt.
+	want := r
+	want.Read = true
+	if err != nil || again != want {
 		t.Fatalf("repeated resume: %+v %v", again, err)
 	}
 	final, _ := os.ReadFile(log)
@@ -1008,7 +1012,7 @@ func TestGoalStartRegistersTheBoundSession(t *testing.T) {
 		t.Fatalf("register %+v %+v %v", records, invalid, err)
 	}
 	r := records[0]
-	if r.Actor != "codex:"+receipt.Session || r.Task != "moved" || r.Name != "moved" || r.Cwd != worktree || r.StartedBy != "ply" || r.Model != "gpt-6-astra" || r.Effort != "high" || r.Project == "" || r.Repo == "" || receipt.Pane == "" || r.RegisteredPane != receipt.Pane {
+	if r.Actor != "codex:"+receipt.Session || r.Task != "moved" || r.Name != "moved" || r.Cwd != worktree || r.StartedBy != "ply" || r.Model != "gpt-6-astra" || r.Effort != "high" || r.Project == "" || r.Repo == "" || receipt.Pane == "" || r.RegisteredPane != receipt.Pane || r.Plan != nil {
 		t.Fatalf("post %+v", r)
 	}
 }
@@ -1052,7 +1056,7 @@ func TestGoalStartResumePreservesHelloModel(t *testing.T) {
 	r := records[0]
 	r.Model = "changed-model"
 	r.Effort = "low"
-	if _, err := store.Hello(r, map[string]bool{"model": true, "effort": true}); err != nil {
+	if _, _, err := store.Hello(r, map[string]bool{"model": true, "effort": true}); err != nil {
 		t.Fatal(err)
 	}
 	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown())
@@ -1128,5 +1132,189 @@ func TestGoalStartPromptNamesTheRegisteredAgentName(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q: %q", want, prompt)
 		}
+	}
+}
+
+func TestGoalStartGivesThePostThePlanOfTheTaskUnlessItHasOne(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeHerdrOnPath(t)
+	planID := "PLAN-5"
+	if err := recordPly(d, "moved", "planner-a", "linked", taskjournal.PlyAction{Operation: "plan_link", Plan: &planID, Refs: map[string]string{"project": "example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyGoalStart(t, d, "1"); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := plyStateDir()
+	store := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return registerNow })
+	records, _, _ := store.List()
+	if len(records) != 1 || records[0].Plan == nil || records[0].Plan.String() != "example:PLAN-5" {
+		t.Fatalf("post %+v", records)
+	}
+	own := agentregister.Plan{Project: "example", ID: "PLAN-8"}
+	if _, err := store.SetPlan(records[0].Actor, &own, ""); err != nil {
+		t.Fatal(err)
+	}
+	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown())
+	c.SetOut(&bytes.Buffer{})
+	c.SetErr(&bytes.Buffer{})
+	c.SilenceErrors = true
+	c.SilenceUsage = true
+	c.SetArgs([]string{"moved", "--spec", "moved-v1", "--revision", "1", "--herdr-workspace", "w1", "--apply", "--resume"})
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if records, _, _ = store.List(); len(records) != 1 || records[0].Plan == nil || *records[0].Plan != own {
+		t.Fatalf("resume replaced the plan of the post: %+v", records)
+	}
+}
+
+// A repeated --apply without --resume finds the finished receipt: it keeps
+// the post the session has changed, and only writes one that is missing.
+func TestGoalStartRepeatedWithoutResumeKeepsThePostAndRepairsAMissingOne(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
+			d, _, _, _, _ := goalStartFixture(t)
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			fakeHerdrOnPath(t)
+			var want *agentregister.Plan
+			if linked {
+				planID := "PLAN-5"
+				if err := recordPly(d, "moved", "planner-a", "linked", taskjournal.PlyAction{Operation: "plan_link", Plan: &planID, Refs: map[string]string{"project": "example"}}); err != nil {
+					t.Fatal(err)
+				}
+				want = &agentregister.Plan{Project: "example", ID: "PLAN-5"}
+			}
+			first, err := applyGoalStart(t, d, "1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, _ := plyStateDir()
+			store := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return registerNow })
+			records, _, _ := store.List()
+			if len(records) != 1 || !reflect.DeepEqual(records[0].Plan, want) {
+				t.Fatalf("first start %+v", records)
+			}
+			// The agent says hello with its own model and sets its plan.
+			r := records[0]
+			r.Model = "hello-model"
+			if _, _, err = store.Hello(r, map[string]bool{"model": true}); err != nil {
+				t.Fatal(err)
+			}
+			stored, err := store.SetPlan(r.Actor, &agentregister.Plan{Project: "example", ID: "PLAN-8"}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := applyGoalStart(t, d, "1")
+			if err != nil || again.Session != first.Session {
+				t.Fatalf("repeat %+v %v", again, err)
+			}
+			if records, _, _ = store.List(); len(records) != 1 || !reflect.DeepEqual(records[0], stored) {
+				t.Fatalf("repeat changed the post: %+v, want %+v", records, stored)
+			}
+			if _, err = store.Forget(r.Actor); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = applyGoalStart(t, d, "1"); err != nil {
+				t.Fatal(err)
+			}
+			if records, _, _ = store.List(); len(records) != 1 || records[0].Actor != r.Actor || records[0].Model != "gpt-6-astra" || !reflect.DeepEqual(records[0].Plan, want) {
+				t.Fatalf("repaired post %+v", records)
+			}
+		})
+	}
+}
+
+// --resume of a finished start reads its receipt and starts nothing, so it
+// only writes a post that is missing; a cleared plan stays cleared.
+func TestGoalStartResumeOfAFinishedStartKeepsThePost(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeHerdrOnPath(t)
+	planID := "PLAN-5"
+	if err := recordPly(d, "moved", "planner-a", "linked", taskjournal.PlyAction{Operation: "plan_link", Plan: &planID, Refs: map[string]string{"project": "example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyGoalStart(t, d, "1"); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := plyStateDir()
+	store := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return registerNow })
+	records, _, _ := store.List()
+	if len(records) != 1 || records[0].Plan == nil {
+		t.Fatalf("first start %+v", records)
+	}
+	stored, err := store.SetPlan(records[0].Actor, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = applyGoalStartIn(t, d, "1", "w1", "--resume"); err != nil {
+		t.Fatal(err)
+	}
+	if records, _, _ = store.List(); len(records) != 1 || !reflect.DeepEqual(records[0], stored) {
+		t.Fatalf("resume changed the post: %+v, want %+v", records, stored)
+	}
+}
+
+// A --resume that is refused starts nothing: a post whose plan was cleared
+// stays as it is.
+func TestGoalStartRefusedResumeKeepsThePost(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeHerdrOnPath(t)
+	planID := "PLAN-5"
+	if err := recordPly(d, "moved", "planner-a", "linked", taskjournal.PlyAction{Operation: "plan_link", Plan: &planID, Refs: map[string]string{"project": "example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyGoalStart(t, d, "1"); err != nil {
+		t.Fatal(err)
+	}
+	// The first start lost the answer to its prompt after the session was
+	// bound: the receipt keeps the session with the prompt pending.
+	task, err := taskwork.ShowTask(d, "moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := taskwork.LocateTask(d, task.Workspace, "moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _, err := goalStartReceipt(work, "moved", "moved-v1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt map[string]any
+	if err = json.Unmarshal(raw, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	receipt["reached"], receipt["pending"] = agentstart.ReachedSessionBound, agentstart.StagePrompt
+	receipt["failure"] = map[string]any{"stage": agentstart.StagePrompt, "class": agentstart.ClassPromptResponse, "effect_unknown": true}
+	if raw, err = json.Marshal(receipt); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := plyStateDir()
+	store := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return registerNow })
+	records, _, _ := store.List()
+	if len(records) != 1 || records[0].Plan == nil {
+		t.Fatalf("first start %+v", records)
+	}
+	stored, err := store.SetPlan(records[0].Actor, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e *agentstart.Error
+	if _, err = applyGoalStartIn(t, d, "1", "w1", "--resume"); !errors.As(err, &e) || e.Code != agentstart.CodeNotResumable {
+		t.Fatalf("resume of an unknown prompt: %v", err)
+	}
+	if records, _, _ = store.List(); len(records) != 1 || !reflect.DeepEqual(records[0], stored) {
+		t.Fatalf("refused resume changed the post: %+v, want %+v", records, stored)
 	}
 }

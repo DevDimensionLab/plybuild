@@ -73,6 +73,10 @@ func (r Receipt) EffectUnknown() bool {
 // further than before, the receipt before the call (nil when there was none).
 // A repeated start of a finished receipt returns it unchanged and so did not.
 func StartedNow(before *Receipt, after Receipt) bool {
+	// A call that only read a receipt started nothing, whatever before was.
+	if after.Read {
+		return false
+	}
 	switch after.Reached {
 	case ReachedAgentStarted, ReachedSessionBound, ReachedPromptSubmitted:
 	default:

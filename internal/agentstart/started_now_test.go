@@ -17,6 +17,8 @@ func TestStartedNowNeedsAnAgentAndProgressInThisCall(t *testing.T) {
 		{"repeat of a finished start", &Receipt{Reached: ReachedPromptSubmitted}, Receipt{Reached: ReachedPromptSubmitted}, false},
 		{"resume sends the prompt", &Receipt{Reached: ReachedSessionBound, Failure: failed}, Receipt{Reached: ReachedPromptSubmitted}, true},
 		{"resume starts the agent", &Receipt{Reached: ReachedTabCreated, Failure: failed}, Receipt{Reached: ReachedAgentStarted, Failure: failed}, true},
+		{"a call that only read another call's start", nil, Receipt{Reached: ReachedPromptSubmitted, Read: true}, false},
+		{"a resume that only read a finished start", &Receipt{Reached: ReachedSessionBound, Failure: failed}, Receipt{Reached: ReachedPromptSubmitted, Read: true}, false},
 		{"resume without progress", &Receipt{Reached: ReachedAgentStarted, Failure: failed}, Receipt{Reached: ReachedAgentStarted, Failure: failed}, false},
 	} {
 		if got := StartedNow(c.before, c.after); got != c.want {

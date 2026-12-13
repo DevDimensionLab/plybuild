@@ -24,6 +24,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
@@ -31,6 +32,7 @@ import (
 const (
 	ClassInvalidArguments = "agent_register_invalid_arguments"
 	ClassIOError          = "agent_register_io_error"
+	ClassConflict         = "agent_register_conflict"
 )
 
 // Error is one `<class>: <detail>` failure.
@@ -56,7 +58,8 @@ type QuotaOverride struct {
 
 // Record is the post of one session. Actor, <provider>:<session>, is the key;
 // Name is the identity everything stored uses. Project, Repo, Task and Model
-// are empty when they are not set.
+// are empty when they are not set. Plan is the plan the agent works on now, or
+// nil; only ply agent plan, a hello that creates the post and a Ply start set it.
 type Record struct {
 	QuotaOverride *QuotaOverride `json:"quota_override,omitempty"`
 
@@ -66,6 +69,7 @@ type Record struct {
 	Project      string `json:"project"`
 	Repo         string `json:"repo"`
 	Task         string `json:"task"`
+	Plan         *Plan  `json:"plan"`
 	Cwd          string `json:"cwd"`
 	Provider     string `json:"provider"`
 	Model        string `json:"model"`
@@ -79,6 +83,32 @@ type Record struct {
 	// HerdrSessionAtRegister is the other actor Herdr showed in that pane at
 	// hello, if any. Each hello replaces it.
 	HerdrSessionAtRegister string `json:"herdr_session_at_register,omitempty"`
+}
+
+// Plan names one plan of a Project: PLAN-<n> in Project.
+type Plan struct {
+	Project string `json:"project"`
+	ID      string `json:"id"`
+}
+
+// String is the plan as <project>:PLAN-<n>.
+func (p Plan) String() string { return p.Project + ":" + p.ID }
+
+// ParsePlan reads [<project>:]PLAN-<n>; a bare ID is a plan of project. ok is
+// false when value has another form, such as PLAN-<n>/<step>.
+func ParsePlan(value, project string) (Plan, bool) {
+	p := Plan{Project: project, ID: value}
+	if before, after, found := strings.Cut(value, ":"); found {
+		p = Plan{Project: before, ID: after}
+	}
+	return p, checkPlan(p) == ""
+}
+
+func checkPlan(p Plan) string {
+	if workspace.ValidateIdentifier("project", p.Project) != nil || !plan.ValidID(p.ID) {
+		return "plan must be <project>:PLAN-<n> with a Project ID"
+	}
+	return ""
 }
 
 // InvalidFile is a file that cannot be read; File is only its name.
@@ -126,33 +156,67 @@ func (s Store) Put(r Record) (Record, error) {
 	return s.writeLocked(func() (Record, error) { return s.put(r) })
 }
 
-// RegisterStart records a launch, preserving session-reported choices on resume.
+// RegisterStart records a launch, preserving session-reported choices on
+// resume. A plan the session has already set stays: r.Plan is given only to a
+// post without one.
 func (s Store) RegisterStart(r Record, resume bool) (Record, error) {
 	return s.writeLocked(func() (Record, error) {
-		if resume {
-			if _, err := os.Lstat(s.path(r.Actor)); err == nil {
-				old, detail := s.read(fileName(r.Actor))
-				if detail != "" {
-					return Record{}, ioError("read existing post", errors.New(detail))
+		if _, err := os.Lstat(s.path(r.Actor)); err == nil {
+			old, detail := s.read(fileName(r.Actor))
+			switch {
+			case detail != "" && resume:
+				return Record{}, ioError("read existing post", errors.New(detail))
+			case detail != "":
+				// A new start replaces an unreadable post, as before.
+			default:
+				if resume {
+					r.Model, r.Effort, r.QuotaOverride = old.Model, old.Effort, old.QuotaOverride
 				}
-				r.Model, r.Effort, r.QuotaOverride = old.Model, old.Effort, old.QuotaOverride
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return Record{}, ioError("read existing post", err)
+				if old.Plan != nil {
+					r.Plan = old.Plan
+				}
 			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return Record{}, ioError("read existing post", err)
 		}
 		return s.put(r)
 	})
 }
 
-// Hello changes only fields supplied by the session, preserving launch metadata.
-func (s Store) Hello(r Record, supplied map[string]bool) (Record, error) {
-	return s.writeLocked(func() (Record, error) {
+// RepairStart writes r only when the session has no post, as a repeated start
+// of a finished launch does; an existing post stays as it is and is returned.
+// written says whether r was written.
+func (s Store) RepairStart(r Record) (stored Record, written bool, err error) {
+	stored, err = s.writeLocked(func() (Record, error) {
+		if _, err := os.Lstat(s.path(r.Actor)); err == nil {
+			old, detail := s.read(fileName(r.Actor))
+			if detail != "" {
+				return Record{}, ioError("read existing post", errors.New(detail))
+			}
+			return old, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return Record{}, ioError("read existing post", err)
+		}
+		written = true
+		return s.put(r)
+	})
+	return stored, written && err == nil, err
+}
+
+// Hello changes only fields supplied by the session, preserving launch
+// metadata. created says whether hello wrote a new post (or replaced an
+// unreadable one) rather than changing a post it read.
+func (s Store) Hello(r Record, supplied map[string]bool) (stored Record, created bool, err error) {
+	stored, err = s.writeLocked(func() (Record, error) {
+		created = true
 		if _, err := os.Lstat(s.path(r.Actor)); err == nil {
 			old, detail := s.read(fileName(r.Actor))
 			if detail != "" {
 				return s.put(r)
 			}
-			r.Task, r.StartedBy, r.QuotaOverride = old.Task, old.StartedBy, old.QuotaOverride
+			created = false
+			// The plan of a post stays; only a hello that creates the post sets it.
+			r.Task, r.StartedBy, r.QuotaOverride, r.Plan = old.Task, old.StartedBy, old.QuotaOverride, old.Plan
 			if !supplied["project"] {
 				r.Project = old.Project
 			}
@@ -169,6 +233,29 @@ func (s Store) Hello(r Record, supplied map[string]bool) (Record, error) {
 			return Record{}, ioError("read existing post", err)
 		}
 		return s.put(r)
+	})
+	return stored, created && err == nil, err
+}
+
+// SetPlan sets the plan of the post of actor, or clears it when plan is nil.
+// Every other field, registered_at too, stays as it is. A non-empty project is
+// the Project a bare plan ID was read in: the post must still have it.
+func (s Store) SetPlan(actor string, p *Plan, project string) (Record, error) {
+	return s.writeLocked(func() (Record, error) {
+		if _, err := os.Lstat(s.path(actor)); errors.Is(err, fs.ErrNotExist) {
+			return Record{}, invalidArguments("this session has no post; run ply agent hello first")
+		} else if err != nil {
+			return Record{}, ioError("read existing post", err)
+		}
+		r, detail := s.read(fileName(actor))
+		if detail != "" {
+			return Record{}, ioError("read existing post", errors.New(detail))
+		}
+		if project != "" && r.Project != project {
+			return Record{}, &Error{Class: ClassConflict, Detail: "the post's project changed from " + project + " while the plan was read; run ply agent plan set again"}
+		}
+		r.Plan = p
+		return s.write(r)
 	})
 }
 
@@ -196,6 +283,11 @@ func (s Store) put(r Record) (Record, error) {
 		return Record{}, invalidArguments("register directory must be absolute")
 	}
 	r.RegisteredAt = s.now().UTC().Format(timeLayout)
+	return s.write(r)
+}
+
+// write stores r as it is.
+func (s Store) write(r Record) (Record, error) {
 	if detail := check(r); detail != "" {
 		return Record{}, invalidArguments(detail)
 	}
@@ -220,14 +312,19 @@ func (s Store) Forget(actor string) (bool, error) {
 	if !actorPattern.MatchString(actor) {
 		return false, invalidArguments(actorRule)
 	}
-	err := os.Remove(s.path(actor))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, ioError("remove post", err)
-	}
-	return true, nil
+	removed := false
+	_, err := s.writeLocked(func() (Record, error) {
+		err := os.Remove(s.path(actor))
+		if errors.Is(err, fs.ErrNotExist) {
+			return Record{}, nil
+		}
+		if err != nil {
+			return Record{}, ioError("remove post", err)
+		}
+		removed = true
+		return Record{}, nil
+	})
+	return removed && err == nil, err
 }
 
 // List returns every readable post sorted by actor, and every file that
@@ -314,6 +411,8 @@ func check(r Record) string {
 		return "project must be a Project ID"
 	case r.Repo != "" && workspace.ValidateIdentifier("repository", r.Repo) != nil:
 		return "repo must be a repository ID"
+	case r.Plan != nil && checkPlan(*r.Plan) != "":
+		return checkPlan(*r.Plan)
 	case r.Task != "" && !plainText(r.Task), r.Model != "" && !plainText(r.Model), r.Effort != "" && !plainText(r.Effort):
 		return "task, model and effort must be one line of at most 200 characters"
 	case r.RegisteredPane != "" && !plainText(r.RegisteredPane):

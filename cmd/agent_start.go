@@ -530,6 +530,7 @@ func agentHereEnv(inherited []string, name string, set []string) []string {
 		agentModelEnv:            true,
 		agentEffortEnv:           true,
 		agentQuotaOverrideEnv:    true,
+		agentPlanEnv:             true,
 	}
 	for _, value := range set {
 		key, _, _ := strings.Cut(value, "=")
@@ -585,7 +586,13 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 		if e != nil {
 			return receipt, errors.Join(startErr, e)
 		}
-		_, e = store.RegisterStart(agentregister.Record{QuotaOverride: p.QuotaOverride, Actor: in.Provider + ":" + receipt.Session, Name: p.Name, Role: p.definition.Role, Project: p.Project, Repo: p.definition.Repo, Cwd: p.Cwd, Provider: in.Provider, Model: p.Choice.Model, Effort: p.Choice.Effort, StartedBy: agentregister.StartedByPly, RegisteredPane: receipt.Pane}, resume)
+		r := agentregister.Record{QuotaOverride: p.QuotaOverride, Actor: in.Provider + ":" + receipt.Session, Name: p.Name, Role: p.definition.Role, Project: p.Project, Repo: p.definition.Repo, Cwd: p.Cwd, Provider: in.Provider, Model: p.Choice.Model, Effort: p.Choice.Effort, StartedBy: agentregister.StartedByPly, RegisteredPane: receipt.Pane}
+		// A call that only read the receipt only writes a post that is missing.
+		if receipt.Read {
+			_, _, e = store.RepairStart(r)
+		} else {
+			_, e = store.RegisterStart(r, resume)
+		}
 		startErr = errors.Join(startErr, e)
 	}
 	return receipt, startErr

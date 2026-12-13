@@ -107,6 +107,10 @@ type Receipt struct {
 	// CodexUpdateSkipped records that Ply chose Skip in Codex's update prompt.
 	CodexUpdateSkipped bool `json:"codex_update_skipped,omitempty"`
 	Legacy             bool `json:"legacy,omitempty"`
+	// Read is true when this call did not carry the start on: it neither
+	// started the agent nor sent the prompt, though an observing resume may
+	// have answered a startup dialog. It is never stored.
+	Read bool `json:"-"`
 }
 
 type Error struct {
@@ -240,7 +244,9 @@ func start(ctx context.Context, in StartInput, o ops) (Receipt, error) {
 	}
 	f, err := os.OpenFile(in.ReceiptPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, receiptMode)
 	if errors.Is(err, fs.ErrExist) {
-		return existing(in, digest)
+		stored, err := existing(in, digest)
+		stored.Read = true
+		return stored, err
 	}
 	if err != nil {
 		return Receipt{}, &Error{Code: CodeReceiptUnavailable, Err: err}
@@ -292,6 +298,8 @@ func continueStart(ctx context.Context, in StartInput, o ops) (_ Receipt, err er
 		}
 	}()
 	stored, err := bound(in, digest)
+	// Until this call continues the start, it has only read the receipt.
+	stored.Read = true
 	switch {
 	case err != nil:
 		return stored, err
@@ -301,6 +309,7 @@ func continueStart(ctx context.Context, in StartInput, o ops) (_ Receipt, err er
 		return stored, &Error{Code: CodeNotResumable, Err: errors.New("only a finished start stopped before its prompt can continue; nothing was sent")}
 	}
 	s := &session{ctx: ctx, in: in, o: o, r: stored, observing: true}
+	s.r.Read = false
 	if s.r.Reached == ReachedTabCreated {
 		if s.r.Pending == "" && s.r.Failure.Stage == StageAgentStart && !s.r.Failure.EffectUnknown {
 			// The stop came before any agent start, so start it now.

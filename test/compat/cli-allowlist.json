@@ -240,7 +240,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\nworking directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n~/.local/state); hello again from the same session replaces it. The name matches ^[a-z0-9][a-z0-9-]{0,63}$.\nPly puts the status prefix of the agent's role in front of the label of its Herdr tab (see ply agent-status); the rest of the\nlabel stays. A label is display only and never identifies an agent.\nIn a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\nThe answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\nA deviation is a warning, never a refusal.",
+        "long": "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\nworking directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n~/.local/state); hello again from the same session replaces it. The name matches ^[a-z0-9][a-z0-9-]{0,63}$.\nPly puts the status prefix of the agent's role in front of the label of its Herdr tab (see ply agent-status); the rest of the\nlabel stays. A label is display only and never identifies an agent.\nIn a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\nA hello that creates the post of an agent Ply started (PLY_AGENT_STARTED_BY=ply and PLY_ACTOR equal to --name) takes its plan from\nPLY_AGENT_PLAN (<project>:PLAN-<n>); another form gives a warning and no plan. A hello that replaces a post keeps its plan; see\nply agent plan.\nThe answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\nA deviation is a warning, never a refusal.",
         "path": "ply agent hello",
         "runnable": true,
         "short": "Register this agent session on this machine",
@@ -323,7 +323,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Each agent has its post (actor, name, role, project, repo, task, cwd, provider, model, registered_at, started_by, and\nregistered_pane, the Herdr pane it registered from, left out outside Herdr), conversation_id,\nobserved (workspace, pane, tab_id, tab_label, tab_name (the label without Ply's status prefix), foreground_cwd and state from Herdr, left\nout when unknown; error when a Herdr read failed;\ncontext_used_percent, read from the status line of the pane of a Claude (\u00abctx <n>%\u00bb) or Codex (\u00abContext <n>% left\u00bb), left out\nwhen it cannot be read within half a second), status\n(its own ply agent-status post, or null), agent_work (agent_ref, derived from conversation_id, and the register capability,\nor null without a conversation or a pane; a planner keeps its agent_ref across a restart) and deviations. An unknown state\nis not a deviation, and readers must accept\ndeviations they do not know:\n  cwd_outside_repo    the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n  unregistered        Herdr answered and has a Claude or Codex agent without a post\n  gone                Herdr answered and does not know the registered session\n  duplicate_name      two live sessions are registered with the same name\n  duplicate_planner   two live sessions are registered with role planner in the same project and repo\n  herdr_session_stale Herdr shows an older session in the pane this post registered from; this post, the newest from that\n                      pane, has taken the pane and the older one is gone\n  needs_answer_without_question  an active needs_answer post has no waiting question from its actor in the Project\nconversation_id (conv_ and 32 hex) is derived from the agent register and Herdr. The single live post with role\nplanner and both project and repo set has the conversation of (project, repo, planner), so it keeps it across a restart with\na new session; every other agent with a session has the conversation of its actor. It is left out for an agent without a\nsession, and for a planner post while Herdr is unavailable, since liveness is then unknown. A publication can store the\npublisher's conversation at publish time.\nWith --advice an agent also gets model_not_advised when its provider is at the quota floor or its model is reported used up, and\nprovider_not_advised when its provider is quota_skewed (not for role reviewer) or the owner prefers another one.\nWith --project only agents registered in that Project are listed; unregistered agents are listed only without it.\nsources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\nProject, plus workflow-input:<project> for every Project. Outside a workspace the register and\nHerdr are still listed; no directory is then judged and no status post is read.\nFiles that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\nNothing is written, except that a tab whose status prefix no longer matches is renamed (see ply agent-status): a tab Herdr\nshows an agent in, or the tab of a pane an agent of this workspace registered from and is gone from. That happens only when\nHerdr, the workspace, status posts and question inventories could be read and no register or status file is invalid. A failed rename is\nwritten to stderr.\nDelivered messages set the recipient's status post to working for 4h. A waiting ply workflow input question gives its session's\ntab the needs_answer prefix while leaving the stored post as it is.\nText lines are <name> <actor> <role> <project> <state> <pane> <context> [<deviations>], with - for what is not known, then\ninvalid <file>: <error> and unavailable <source>: <error>.",
+        "long": "Each agent has its post (actor, name, role, project, repo, task, plan, cwd, provider, model, registered_at, started_by, and\nregistered_pane, the Herdr pane it registered from, left out outside Herdr), conversation_id,\nplan is the plan the agent works on now, {\"project\": \"<project-id>\", \"id\": \"PLAN-<n>\"} as ply agent plan set it or Ply gave it\nat start, or null, also for an agent without a post. It is not checked when listed: a plan that is done or removed stays until\nthe agent changes it.\nobserved (workspace, pane, tab_id, tab_label, tab_name (the label without Ply's status prefix), foreground_cwd and state from Herdr, left\nout when unknown; error when a Herdr read failed;\ncontext_used_percent, read from the status line of the pane of a Claude (\u00abctx <n>%\u00bb) or Codex (\u00abContext <n>% left\u00bb), left out\nwhen it cannot be read within half a second), status\n(its own ply agent-status post, or null), agent_work (agent_ref, derived from conversation_id, and the register capability,\nor null without a conversation or a pane; a planner keeps its agent_ref across a restart) and deviations. An unknown state\nis not a deviation, and readers must accept\ndeviations they do not know:\n  cwd_outside_repo    the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n  unregistered        Herdr answered and has a Claude or Codex agent without a post\n  gone                Herdr answered and does not know the registered session\n  duplicate_name      two live sessions are registered with the same name\n  duplicate_planner   two live sessions are registered with role planner in the same project and repo\n  herdr_session_stale Herdr shows an older session in the pane this post registered from; this post, the newest from that\n                      pane, has taken the pane and the older one is gone\n  needs_answer_without_question  an active needs_answer post has no waiting question from its actor in the Project\nconversation_id (conv_ and 32 hex) is derived from the agent register and Herdr. The single live post with role\nplanner and both project and repo set has the conversation of (project, repo, planner), so it keeps it across a restart with\na new session; every other agent with a session has the conversation of its actor. It is left out for an agent without a\nsession, and for a planner post while Herdr is unavailable, since liveness is then unknown. A publication can store the\npublisher's conversation at publish time.\nWith --advice an agent also gets model_not_advised when its provider is at the quota floor or its model is reported used up, and\nprovider_not_advised when its provider is quota_skewed (not for role reviewer) or the owner prefers another one.\nWith --project only agents registered in that Project are listed; unregistered agents are listed only without it.\nsources names what was read, each ok or unavailable with an error: herdr, workspace and agent-status:<project> for every\nProject, plus workflow-input:<project> for every Project. Outside a workspace the register and\nHerdr are still listed; no directory is then judged and no status post is read.\nFiles that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\nNothing is written, except that a tab whose status prefix no longer matches is renamed (see ply agent-status): a tab Herdr\nshows an agent in, or the tab of a pane an agent of this workspace registered from and is gone from. That happens only when\nHerdr, the workspace, status posts and question inventories could be read and no register or status file is invalid. A failed rename is\nwritten to stderr.\nDelivered messages set the recipient's status post to working for 4h. A waiting ply workflow input question gives its session's\ntab the needs_answer prefix while leaving the stored post as it is.\nText lines are <name> <actor> <role> <project> <state> <pane> <context> [<deviations>], with - for what is not known, then\ninvalid <file>: <error> and unavailable <source>: <error>.",
         "path": "ply agent list",
         "runnable": true,
         "short": "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",
@@ -333,6 +333,50 @@
       },
       "kind": "command_added",
       "path": "ply agent list"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply agent plan set PLAN-391\n  ply agent plan set agents:PLAN-1\n  ply agent plan clear",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for plan"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "The plan is a field of this session's post in the register (see ply agent hello), shown as plan in ply agent list:\n{\"project\": \"<project-id>\", \"id\": \"PLAN-<n>\"}, or null. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID;\nwithout a post, run ply agent hello first. set and clear change only the plan; registered_at and every other field stay.\nA planner sets its plan when it starts and when it chooses or changes work. Ply never derives the plan from a plan's owner\nor from an earlier session, and never checks it again: a plan that is later done or removed stays until the agent changes it.",
+        "path": "ply agent plan",
+        "runnable": true,
+        "short": "Set or clear the plan this agent works on now",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "plan"
+      },
+      "kind": "command_added",
+      "path": "ply agent plan"
     },
     {
       "after": {
@@ -16221,7 +16265,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. --model and --effort, each optional, are passed to the agent CLI as goal-start does (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent's name in the register is --label in lower case, by default the Assignment ID in lower case (assignment-7); it must match ^[a-z0-9][a-z0-9-]{0,63}$ or the start is refused. The initial prompt passes it as --name, and the agent gets PLY_ACTOR=<name>, PLY_AGENT_STARTED_BY=ply and, when given, PLY_AGENT_MODEL and PLY_AGENT_EFFORT, which ply agent hello reads. A name that a live agent is registered with is refused before the tab opens; a gone post does not hold its name. The start is logged in the Project's agent choice log (ply agent choose log); --choice names the choice_id from ply agent choose it was made from, and an id the log does not hold as a choice gives a warning, never a stop. No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished.\n\nBefore launch, Ply registers folder trust in ~/.claude.json (or $CLAUDE_CONFIG_DIR/.claude.json) for Claude and ~/.codex/config.toml (or $CODEX_HOME/config.toml) for Codex. On stderr it prints 'folder trust: present <path>', 'folder trust: written <path> (<file>)', or a warning with the file and reason. A warning allows launch to continue.",
+        "long": "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. --model and --effort, each optional, are passed to the agent CLI as goal-start does (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent's name in the register is --label in lower case, by default the Assignment ID in lower case (assignment-7); it must match ^[a-z0-9][a-z0-9-]{0,63}$ or the start is refused. The initial prompt passes it as --name, and the agent gets PLY_ACTOR=<name>, PLY_AGENT_STARTED_BY=ply and, when given, PLY_AGENT_MODEL and PLY_AGENT_EFFORT, which ply agent hello reads. The first ref of the Assignment that names a plan (PLAN-<n> of --project or <project>:PLAN-<n>; PLAN-<n>/<step> does not) gives PLY_AGENT_PLAN=<project>:PLAN-<n>, which hello stores as the agent's plan; when the Assignment cannot be read or that plan does not exist, the agent starts without it and one warning is written. A name that a live agent is registered with is refused before the tab opens; a gone post does not hold its name. The start is logged in the Project's agent choice log (ply agent choose log); --choice names the choice_id from ply agent choose it was made from, and an id the log does not hold as a choice gives a warning, never a stop. No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished.\n\nBefore launch, Ply registers folder trust in ~/.claude.json (or $CLAUDE_CONFIG_DIR/.claude.json) for Claude and ~/.codex/config.toml (or $CODEX_HOME/config.toml) for Codex. On stderr it prints 'folder trust: present <path>', 'folder trust: written <path> (<file>)', or a warning with the file and reason. A warning allows launch to continue.",
         "path": "ply agent assignment",
         "runnable": true,
         "short": "Start Claude or Codex with the Assignment skill in a new visible Herdr tab",
@@ -19066,6 +19110,63 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for clear"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply agent plan clear",
+        "runnable": true,
+        "short": "Clear the plan of this session's post",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "clear"
+      },
+      "kind": "command_added",
+      "path": "ply agent plan clear"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for deliver"
           },
           {
@@ -20602,6 +20703,63 @@
       },
       "kind": "command_added",
       "path": "ply agent message send"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for set"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "A bare PLAN-<n> is a plan of the post's project. The plan must exist (as ply plan show finds it), or nothing is written.",
+        "path": "ply agent plan set",
+        "runnable": true,
+        "short": "Set the plan of this session's post",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "set [<project>:]PLAN-<n>"
+      },
+      "kind": "command_added",
+      "path": "ply agent plan set"
     },
     {
       "after": {

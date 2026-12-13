@@ -84,6 +84,9 @@ func TestPutRefusesInvalidPosts(t *testing.T) {
 		"unknown starter":         func(r *Record) { r.StartedBy = "someone" },
 		"pane with newline":       func(r *Record) { r.RegisteredPane = "w1:p1\nx" },
 		"session with newline":    func(r *Record) { r.HerdrSessionAtRegister = "claude:s-old\nx" },
+		"plan without project":    func(r *Record) { r.Plan = &Plan{ID: "PLAN-1"} },
+		"plan with invalid id":    func(r *Record) { r.Plan = &Plan{Project: "ply", ID: "PLAN-0"} },
+		"plan with a step":        func(r *Record) { r.Plan = &Plan{Project: "ply", ID: "PLAN-1/impl"} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := testStore(t)
@@ -230,7 +233,7 @@ func TestHelloRepairsOnlyItsOwnUnreadablePost(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.Hello(r, nil); err != nil {
+	if _, _, err := s.Hello(r, nil); err != nil {
 		t.Fatal(err)
 	}
 	records, invalid, err := s.List()
@@ -243,16 +246,185 @@ func TestHelloReplacesTheRegisteredPaneAndAnEmptyOneClearsIt(t *testing.T) {
 	s := testStore(t)
 	r := planner()
 	r.RegisteredPane = "w1:p1"
-	if _, err := s.Hello(r, nil); err != nil {
+	if _, _, err := s.Hello(r, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.RegisteredPane = ""
-	got, err := s.Hello(r, nil)
+	got, _, err := s.Hello(r, nil)
 	if err != nil || got.RegisteredPane != "" {
 		t.Fatalf("hello %+v %v", got, err)
 	}
 	records, _, err := s.List()
 	if err != nil || len(records) != 1 || records[0].RegisteredPane != "" {
 		t.Fatalf("list %+v %v", records, err)
+	}
+}
+
+func TestRegisterStartOnResumeAndHelloKeepThePlan(t *testing.T) {
+	s := testStore(t)
+	r := planner()
+	r.Plan = &Plan{Project: "agents", ID: "PLAN-1"}
+	if _, err := s.Put(r); err != nil {
+		t.Fatal(err)
+	}
+	started := planner()
+	started.Plan = &Plan{Project: "ply", ID: "PLAN-9"}
+	got, err := s.RegisterStart(started, true)
+	if err != nil || got.Plan == nil || *got.Plan != *r.Plan {
+		t.Fatalf("resume %+v %v", got, err)
+	}
+	hello := planner()
+	hello.Plan = &Plan{Project: "ply", ID: "PLAN-9"}
+	if got, _, err = s.Hello(hello, nil); err != nil || got.Plan == nil || *got.Plan != *r.Plan {
+		t.Fatalf("hello %+v %v", got, err)
+	}
+	if _, err = s.SetPlan(r.Actor, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err = s.Hello(hello, nil); err != nil || got.Plan != nil {
+		t.Fatalf("hello after clear %+v %v", got, err)
+	}
+	if got, err = s.RegisterStart(started, true); err != nil || got.Plan == nil || *got.Plan != *started.Plan {
+		t.Fatalf("resume of a post without plan %+v %v", got, err)
+	}
+	// A start of the same session keeps the plan it already set.
+	if got, err = s.RegisterStart(planner(), false); err != nil || got.Plan == nil || *got.Plan != *started.Plan {
+		t.Fatalf("new start %+v %v", got, err)
+	}
+}
+
+func TestRegisterStartGivesThePlanOnlyToAPostWithoutOne(t *testing.T) {
+	s := testStore(t)
+	launch := planner()
+	launch.Plan = &Plan{Project: "ply", ID: "PLAN-5"}
+	got, err := s.RegisterStart(launch, false)
+	if err != nil || got.Plan == nil || *got.Plan != *launch.Plan {
+		t.Fatalf("first start %+v %v", got, err)
+	}
+	if _, err = s.SetPlan(launch.Actor, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = s.RegisterStart(launch, false); err != nil || got.Plan == nil || *got.Plan != *launch.Plan {
+		t.Fatalf("post without plan %+v %v", got, err)
+	}
+}
+
+func TestRepairStartWritesOnlyAMissingPost(t *testing.T) {
+	s := testStore(t)
+	launch := planner()
+	launch.Plan = &Plan{Project: "ply", ID: "PLAN-5"}
+	got, written, err := s.RepairStart(launch)
+	if err != nil || !written || got.Plan == nil || *got.Plan != *launch.Plan {
+		t.Fatalf("missing post %+v %t %v", got, written, err)
+	}
+	own := Plan{Project: "agents", ID: "PLAN-8"}
+	stored, err := s.SetPlan(launch.Actor, &own, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := launch
+	changed.Model, changed.Name = "other-model", "other"
+	s.now = func() time.Time { return storeNow.Add(time.Hour) }
+	if got, written, err = s.RepairStart(changed); err != nil || written || !reflect.DeepEqual(got, stored) {
+		t.Fatalf("existing post %+v %t %v, want %+v", got, written, err, stored)
+	}
+	records, _, err := s.List()
+	if err != nil || len(records) != 1 || !reflect.DeepEqual(records[0], stored) {
+		t.Fatalf("list %+v %v", records, err)
+	}
+}
+
+func TestHelloSaysWhetherItCreatedThePost(t *testing.T) {
+	s := testStore(t)
+	if _, created, err := s.Hello(planner(), nil); err != nil || !created {
+		t.Fatalf("first hello %t %v", created, err)
+	}
+	if _, created, err := s.Hello(planner(), nil); err != nil || created {
+		t.Fatalf("second hello %t %v", created, err)
+	}
+}
+
+func TestSetPlanRefusesAPostWhoseProjectChanged(t *testing.T) {
+	s := testStore(t)
+	if _, err := s.Put(planner()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.SetPlan("claude:s-1", &Plan{Project: "agents", ID: "PLAN-1"}, "agents")
+	var typed *Error
+	if !errors.As(err, &typed) || typed.Class != ClassConflict {
+		t.Fatalf("changed project: %v", err)
+	}
+	if got, err := s.SetPlan("claude:s-1", &Plan{Project: "ply", ID: "PLAN-1"}, "ply"); err != nil || got.Plan == nil {
+		t.Fatalf("same project %+v %v", got, err)
+	}
+}
+
+func TestHelloCreatingThePostStoresItsPlan(t *testing.T) {
+	s := testStore(t)
+	r := planner()
+	r.Plan = &Plan{Project: "ply", ID: "PLAN-3"}
+	got, _, err := s.Hello(r, nil)
+	if err != nil || got.Plan == nil || *got.Plan != *r.Plan {
+		t.Fatalf("hello %+v %v", got, err)
+	}
+}
+
+func TestSetPlanChangesOnlyThePlan(t *testing.T) {
+	s := testStore(t)
+	r := planner()
+	r.RegisteredPane, r.Model = "w1:p1", "native"
+	stored, err := s.Put(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return storeNow.Add(time.Hour) }
+	plan := &Plan{Project: "agents", ID: "PLAN-1"}
+	got, err := s.SetPlan(r.Actor, plan, "")
+	want := stored
+	want.Plan = plan
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("set %+v %v, want %+v", got, err, want)
+	}
+	records, _, err := s.List()
+	if err != nil || len(records) != 1 || !reflect.DeepEqual(records[0], want) {
+		t.Fatalf("list %+v %v", records, err)
+	}
+	if got, err = s.SetPlan(r.Actor, nil, ""); err != nil || got.Plan != nil || got.RegisteredAt != stored.RegisteredAt {
+		t.Fatalf("clear %+v %v", got, err)
+	}
+}
+
+func TestSetPlanWithoutAPostOrWithAnInvalidPlanIsRefused(t *testing.T) {
+	s := testStore(t)
+	_, err := s.SetPlan("claude:s-1", &Plan{Project: "ply", ID: "PLAN-1"}, "")
+	var typed *Error
+	if !errors.As(err, &typed) || typed.Class != ClassInvalidArguments || !strings.Contains(typed.Detail, "ply agent hello") {
+		t.Fatalf("without post: %v", err)
+	}
+	if _, err = s.Put(planner()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SetPlan("claude:s-1", &Plan{Project: "ply", ID: "PLAN-x"}, ""); !errors.As(err, &typed) || typed.Class != ClassInvalidArguments {
+		t.Fatalf("invalid plan: %v", err)
+	}
+}
+
+func TestParsePlanReadsABareOrAProjectPrefixedID(t *testing.T) {
+	for value, want := range map[string]*Plan{
+		"PLAN-7":        {Project: "ply", ID: "PLAN-7"},
+		"agents:PLAN-1": {Project: "agents", ID: "PLAN-1"},
+		"PLAN-7/impl":   nil,
+		"PLAN-0":        nil,
+		"a b:PLAN-1":    nil,
+		":PLAN-1":       nil,
+		"ASSIGNMENT-1":  nil,
+	} {
+		got, ok := ParsePlan(value, "ply")
+		if (want == nil) == ok || (want != nil && got != *want) {
+			t.Fatalf("%q: %+v %t", value, got, ok)
+		}
+	}
+	if _, ok := ParsePlan("PLAN-7", ""); ok {
+		t.Fatal("bare ID without a project")
 	}
 }

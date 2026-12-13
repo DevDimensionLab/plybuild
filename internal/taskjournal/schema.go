@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
+	"github.com/devdimensionlab/plybuild/internal/plan"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -226,8 +227,6 @@ var Outcomes = []string{"pass", "fail", "complete", "blocked", "unknown", "defer
 // PlyOperations are the operations Ply records in a Task journal.
 var PlyOperations = []string{"plan_link", "task_create", "goal_register", "worktree_create", "worktree_retire", "worktree_discard", "goal_start_reserved", "goal_start_started", "goal_start_prompt_submitted", "integration", "lifecycle", "epic_integrate"}
 
-var planIDPattern = regexp.MustCompile(`^PLAN-[1-9][0-9]{0,8}$`)
-
 func validateCommon(c Common, kind, task string) error {
 	if c.Kind != "ply.workspace.task-journal-"+kind+"-input" || c.SchemaVersion != 1 || c.TaskID != task || !keyPattern.MatchString(c.PublicationKey) {
 		return invalid("input kind, version, Task or publication key differs")
@@ -304,7 +303,7 @@ func validateEventInput(ev *EventInput) error {
 		return invalid("invalid event type, title or detail (detail must be empty in v1)")
 	}
 	if p := ev.Ply; p != nil {
-		if !one(p.Operation, PlyOperations...) || p.Plan != nil && !planIDPattern.MatchString(*p.Plan) || p.PlanStep != nil && (p.Plan == nil || !textOK(*p.PlanStep, 64, false)) || len(p.Refs) > 16 {
+		if !one(p.Operation, PlyOperations...) || p.Plan != nil && !plan.ValidID(*p.Plan) || p.PlanStep != nil && (p.Plan == nil || !textOK(*p.PlanStep, 64, false)) || len(p.Refs) > 16 {
 			return invalid("invalid ply action")
 		}
 		for k, v := range p.Refs {

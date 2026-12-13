@@ -16,6 +16,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 func TestAgentAssignmentBuildsPullPrompt(t *testing.T) {
@@ -153,7 +154,7 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		}
 		return stderr.String()
 	}
-	if stderr := run(); len(got) != 1 || !slices.Equal(got[0], []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply"}) || strings.Count(stderr, "Warning: ") != 2 || !strings.Contains(stderr, cwd) {
+	if stderr := run(); len(got) != 1 || !slices.Equal(got[0], []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply"}) || strings.Count(stderr, "Warning: ") != 3 || !strings.Contains(stderr, cwd) {
 		t.Fatalf("no build dir ignored: env %q, stderr %q", got, stderr)
 	}
 	ignoreBuildDir(t, root)
@@ -163,9 +164,10 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	seen := map[string]bool{}
 	for start := 1; start <= 2; start++ {
 		stderr := run()
-		wantStatus := "folder trust: present " + root + "\n"
+		// ASSIGNMENT-7 does not exist, so the agent starts without a plan.
+		wantStatus := "Warning: ASSIGNMENT-7 gives the agent no plan: assignment_not_found: ASSIGNMENT-7\nfolder trust: present " + root + "\n"
 		if start == 1 {
-			wantStatus = "folder trust: written " + root + " (" + filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json") + ")\n"
+			wantStatus = "Warning: ASSIGNMENT-7 gives the agent no plan: assignment_not_found: ASSIGNMENT-7\nfolder trust: written " + root + " (" + filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json") + ")\n"
 		}
 		if len(got) != start+1 || len(got[start]) != 7 || stderr != wantStatus {
 			t.Fatalf("build dir ignored: env %q, stderr %q", got, stderr)
@@ -401,5 +403,80 @@ func TestAgentAssignmentRefusesTheDefaultNameALiveAgentHolds(t *testing.T) {
 	command.SetArgs([]string{"ASSIGNMENT-7", "--project", "a", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})
 	if err := command.Execute(); err == nil || !strings.Contains(err.Error(), "agent_running: assignment-7 in w1:p1") {
 		t.Fatalf("live default name: %v", err)
+	}
+}
+
+func TestAgentAssignmentGivesTheAgentTheFirstPlanOfTheAssignment(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	addAgentPlan(t, root, "a")
+	addAgentPlan(t, root, "b")
+	for _, refs := range [][]string{
+		{"backlog:20261208-ddb72c6e", "PLAN-1/impl", "PLAN-1"},
+		{"b:PLAN-1", "PLAN-1"},
+		{"PLAN-1/impl", "PLAN-352 c3"},
+		nil,
+		{"PLAN-9", "b:PLAN-1"},
+	} {
+		args := []string{"add", "--project", "a", "--title", "T", "--repo", "a-app"}
+		for _, ref := range refs {
+			args = append(args, "--ref", ref)
+		}
+		if _, err := runAssignment(t, root, "x", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project, err := resolveAssignmentProject(workspace.SystemDependencies(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignments, err := project.Data().Assignments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(assignments, "ASSIGNMENT-6.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		id, plan string
+		warned   bool
+	}{
+		{"ASSIGNMENT-1", "a:PLAN-1", false},
+		{"ASSIGNMENT-2", "b:PLAN-1", false},
+		{"ASSIGNMENT-3", "", false},
+		{"ASSIGNMENT-4", "", false},
+		{"ASSIGNMENT-5", "", true},
+		{"ASSIGNMENT-6", "", true},
+		{"ASSIGNMENT-99", "", true},
+	} {
+		var env []string
+		starts := 0
+		command := newAgentAssignmentCommand(func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+			starts++
+			env = in.Env
+			return agentlaunch.Result{State: "agent_observed"}, nil
+		}, time.Now, herdrWith())
+		var stderr bytes.Buffer
+		command.SetOut(&bytes.Buffer{})
+		command.SetErr(&stderr)
+		command.SetArgs([]string{c.id, "--project", "a", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})
+		if err := command.Execute(); err != nil || starts != 1 {
+			t.Fatalf("%s: %d starts, %v", c.id, starts, err)
+		}
+		var plans []string
+		for _, entry := range env {
+			if value, found := strings.CutPrefix(entry, "PLY_AGENT_PLAN="); found {
+				plans = append(plans, value)
+			}
+		}
+		if want := []string{c.plan}; (c.plan == "" && plans != nil) || (c.plan != "" && !slices.Equal(plans, want)) {
+			t.Fatalf("%s: env %q, want plan %q", c.id, env, c.plan)
+		}
+		if warnings := strings.Count(stderr.String(), "Warning: "+c.id+" gives the agent no plan"); (warnings == 1) != c.warned || warnings > 1 {
+			t.Fatalf("%s: stderr %q", c.id, stderr.String())
+		}
 	}
 }

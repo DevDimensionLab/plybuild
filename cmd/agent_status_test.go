@@ -573,3 +573,22 @@ func TestAgentTabSyncsOneAtATime(t *testing.T) {
 		t.Fatalf("renames %q, want %q", fake.renames, want)
 	}
 }
+
+func TestAgentStatusSetLeavesThePlanOfTheRegisterPost(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	cwd := filepath.Join(root, "a", "app")
+	directory := registerSession(t, "s-1", "")
+	putTabAgent(t, directory, cwd, "planner", "claude:s-1", "w1:p1", registerNow)
+	store := agentregister.Open(directory, func() time.Time { return registerNow })
+	plan := agentregister.Plan{Project: "b", ID: "PLAN-2"}
+	if _, err := store.SetPlan("claude:s-1", &plan, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runAgentStatus(t, root, "set", "--project", "a", "--actor", "claude:s-1", "--pane", "w1:p1", "--state", "working", "--for", "1h", "--ref", "PLAN-1"); err != nil {
+		t.Fatal(err)
+	}
+	records, _, err := store.List()
+	if err != nil || len(records) != 1 || records[0].Plan == nil || *records[0].Plan != plan {
+		t.Fatalf("post %+v %v", records, err)
+	}
+}
