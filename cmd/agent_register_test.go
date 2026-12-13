@@ -457,22 +457,22 @@ func TestAgentListProjectsWorkFromTheObservedPane(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &list); err != nil || len(list.Agents) != 6 {
 		t.Fatalf("list: %s; %v", out, err)
 	}
-	eligible := map[string]agentwork.Observation{live.Pane: live, sessionless.Pane: sessionless}
+	records, _, err := agentregister.Open(directory, time.Now).List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := map[string]string{}
+	for _, recipient := range agentwork.Recipients(records, herdr.agents) {
+		refs[recipient.Agent.Actor] = recipient.Ref
+	}
+	// The stale row claude:new has the pane where Herdr shows claude:old.
+	eligible := map[string]agentwork.Observation{"claude:new": herdr.agents[0], "codex:live": live, "codex:invalid": invalid}
 	projected := map[string]int{}
 	for _, row := range list.Agents {
-		switch row.Actor {
-		case "":
-			if string(row.Work) == "null" {
-				continue
-			}
-		case "codex:invalid":
-			if row.Observation.Workspace != invalid.Workspace || string(row.Work) != "null" {
-				t.Errorf("invalid workspace: observed = %+v, agent_work = %q", row.Observation, []byte(row.Work))
-			}
-			continue
-		case "claude:new", "claude:old":
+		observation, ok := eligible[row.Actor]
+		if !ok {
 			if string(row.Work) != "null" {
-				t.Errorf("%s agent_work = %q, want explicit null", row.Actor, []byte(row.Work))
+				t.Errorf("%q agent_work = %q, want explicit null", row.Actor, []byte(row.Work))
 			}
 			continue
 		}
@@ -481,24 +481,19 @@ func TestAgentListProjectsWorkFromTheObservedPane(t *testing.T) {
 			Capabilities map[string]agentwork.Capability `json:"capabilities"`
 		}
 		if err := json.Unmarshal(row.Work, &work); err != nil {
-			t.Errorf("pane %s agent_work: %v", row.Observation.Pane, err)
+			t.Errorf("%s agent_work: %v", row.Actor, err)
 			continue
 		}
-		projected[row.Observation.Pane]++
-		observation, ok := eligible[row.Observation.Pane]
-		wantState := "unknown"
-		if row.Observation.Pane == sessionless.Pane {
-			wantState = "disabled"
-		}
+		projected[row.Actor]++
 		registration := work.Capabilities["register"]
-		if !ok || row.Observation.Workspace != observation.Workspace || work.Ref != observation.Ref() ||
-			len(work.Capabilities) != 1 || registration.State != wantState ||
+		if row.Observation.Pane != observation.Pane || row.Observation.Workspace != observation.Workspace ||
+			work.Ref == "" || work.Ref != refs[row.Actor] || len(work.Capabilities) != 1 || registration.State != "unknown" ||
 			registration.Subject != (agentwork.Subject{AgentRef: work.Ref}) {
-			t.Errorf("pane %s workspace = %q, agent_work = %s", row.Observation.Pane, row.Observation.Workspace, row.Work)
+			t.Errorf("%s observed = %+v, agent_work = %s", row.Actor, row.Observation, row.Work)
 		}
 	}
-	if projected[live.Pane] != 1 || projected[sessionless.Pane] != 1 {
-		t.Errorf("each eligible pane must project once: %v", projected)
+	if len(projected) != len(eligible) {
+		t.Errorf("each row with a conversation and a pane must have agent_work: %v", projected)
 	}
 }
 

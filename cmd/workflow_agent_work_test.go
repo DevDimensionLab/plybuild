@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -130,13 +131,18 @@ func TestFollowupListSelectsTargetAndReportsStore(t *testing.T) {
 		Root:    root,
 		Now:     func() time.Time { return registerNow },
 		Runtime: &fakeAgentHerdr{agents: []agentwork.Observation{first, second}},
+		Records: func() ([]agentregister.Record, []agentregister.InvalidFile, error) { return nil, nil, nil },
+	}
+	refs := map[string]string{}
+	for _, recipient := range agentwork.Recipients(nil, []agentwork.Observation{first, second}) {
+		refs[recipient.Shown[0].Session] = recipient.Ref
 	}
 	for _, observation := range []agentwork.Observation{first, second} {
 		_, err := svc.Register("a", agentwork.Draft{
 			PublicationKey: observation.Session,
 			OwnerRef:       "owner", MandateRef: "mandate",
 			Registrar: agentwork.Registrar{Kind: agentwork.HumanRequested, ActorRef: "human"},
-			TargetRef: observation.Ref(), WaitKind: "status", WaitRef: observation.Ref(),
+			TargetRef: refs[observation.Session], WaitKind: "status", WaitRef: refs[observation.Session],
 			NextCheckAtUTC: registerNow.Format(time.RFC3339),
 		})
 		if err != nil {
@@ -158,7 +164,7 @@ func TestFollowupListSelectsTargetAndReportsStore(t *testing.T) {
 		count int
 	}{
 		{"all", nil, 2},
-		{"selected", []string{"--target", first.Ref()}, 1},
+		{"selected", []string{"--target", refs[first.Session]}, 1},
 		{"unknown", []string{"--target", "unknown"}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -170,7 +176,7 @@ func TestFollowupListSelectsTargetAndReportsStore(t *testing.T) {
 			if err != nil || json.Unmarshal([]byte(out), &got) != nil {
 				t.Fatalf("list = %q, %v", out, err)
 			}
-			if len(got.Items) != tc.count || got.Items == nil || (tc.count == 1 && got.Items[0].TargetRef != first.Ref()) {
+			if len(got.Items) != tc.count || got.Items == nil || (tc.count == 1 && got.Items[0].TargetRef != refs[first.Session]) {
 				t.Errorf("items = %+v, want %d matching", got.Items, tc.count)
 			}
 			if len(got.Sources) != 1 || got.Sources[0].Source != "ply.followups" || got.Sources[0].Status != "available" {
@@ -211,5 +217,25 @@ func TestFollowupListReportsInvalidStoreAsError(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Fatalf("invalid store produced a result: %q", out.String())
+	}
+}
+
+func TestFollowupServiceReadsTheAgentRegister(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	directory := registerSession(t, "s-1", "")
+	if _, err := agentregister.Open(directory, func() time.Time { return registerNow }).Put(agentRecordForTest(root)); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := strings.Repeat("0", 32) + ".json"
+	if err := os.WriteFile(filepath.Join(directory, unreadable), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := systemAgentWork(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, invalid, err := svc.Records()
+	if err != nil || len(records) != 1 || records[0].Actor != agentRecordForTest(root).Actor || len(invalid) != 1 || invalid[0].File != unreadable {
+		t.Fatalf("records = %+v, invalid = %+v, %v", records, invalid, err)
 	}
 }

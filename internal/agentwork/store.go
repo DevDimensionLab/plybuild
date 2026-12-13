@@ -21,7 +21,6 @@ type operation struct {
 type record struct {
 	Value      Followup             `json:"value"`
 	TargetRefs []string             `json:"target_refs"`
-	Target     Identity             `json:"target"`
 	Draft      Draft                `json:"draft"`
 	Requests   map[string]operation `json:"requests"`
 }
@@ -162,7 +161,7 @@ func (s *Service) List(due bool) (List, error) {
 	for _, id := range ids {
 		f := records[id].Value
 		if !due || f.State == "waiting" && f.Transport.State == "not_sent" && s.isDue(f) {
-			o.Items = append(o.Items, s.publicWithNative(f, NativeSnapshot{}))
+			o.Items = append(o.Items, s.public(f))
 		}
 	}
 	o.Sources = []Source{followupListSource()}

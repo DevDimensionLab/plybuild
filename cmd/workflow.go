@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workflownotification"
@@ -19,7 +18,7 @@ func newWorkflowCommand() *cobra.Command {
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error { return nil },
 	}
 	command.AddCommand(newWorkflowGoalStartCommand(taskwork.SystemDependencies(), systemAgentQuotaReaders()))
-	command.AddCommand(newFollowupCommand(agentwork.System))
+	command.AddCommand(newFollowupCommand(systemAgentWork))
 	command.AddCommand(newWorkflowStatusCommand(taskwork.SystemDependencies()))
 	command.AddCommand(newWorkflowTraceCommand(taskwork.SystemDependencies()))
 	command.AddCommand(NewWorkflowNotificationCommand(workflownotification.SystemDependencies()))

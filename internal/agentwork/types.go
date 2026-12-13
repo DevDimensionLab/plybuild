@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 )
 
 const (
@@ -30,8 +32,6 @@ func hash(v any) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])
 }
-func (i Identity) sessionKey() string { return i.Provider + ":" + i.Session }
-func (i Identity) Ref() string        { return "agr_" + hash(i) }
 func (i Identity) valid() bool {
 	return (i.Provider == "codex" || i.Provider == "claude") && plain(i.Session) && plain(i.Workspace) && plain(i.Tab) && plain(i.Pane) && plain(i.Terminal)
 }
@@ -68,18 +68,12 @@ type Work struct {
 	Freshness           string  `json:"freshness"`
 	SourceObservedAtUTC *string `json:"source_observed_at_utc"`
 }
-type Binding struct {
-	Identity
-	Work Work
-	Veto string
-}
 type NativeSnapshot struct {
 	CoverageUnknown      bool
 	VetoCoverageComplete bool
 	Vetoes               map[string]string
 	Available            bool
 	Partial              bool
-	Bindings             []Binding
 }
 type Registrar struct {
 	Kind     string `json:"kind"`
@@ -189,6 +183,9 @@ type Service struct {
 	Root    string
 	Now     func() time.Time
 	Runtime Runtime
+	// Records reads the agent register that Recipients resolves agent_ref
+	// with, and the posts that cannot be read (agentregister.Store.List).
+	Records func() ([]agentregister.Record, []agentregister.InvalidFile, error)
 	Native  func() NativeSnapshot
 	Send    func(Identity, string) error
 	Fault   func(string) error

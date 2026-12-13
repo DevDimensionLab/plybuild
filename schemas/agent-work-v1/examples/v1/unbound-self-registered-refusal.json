@@ -9,9 +9,9 @@
   "mandate_ref": "mandate-fixture",
   "registrar": {
     "kind": "agent_self_registered",
-    "actor_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44"
+    "actor_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282"
   },
-  "target_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44",
+  "target_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282",
   "wait_kind": "review",
   "wait_ref": "review-fixture",
   "work": null,
@@ -33,7 +33,7 @@
       "state": "enabled",
       "reason": "Owner declaration and expected revision are required.",
       "subject": {
-        "agent_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44",
+        "agent_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282",
         "followup_id": "fup_c14d34f98e3bfa2b19e501cab6236b91bdbd1615c6688284d7276a5aac26f91d",
         "revision": 2,
         "generation": 1,
@@ -44,7 +44,7 @@
       "state": "unknown",
       "reason": "Fresh target/readiness and native veto revalidation are required.",
       "subject": {
-        "agent_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44",
+        "agent_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282",
         "followup_id": "fup_c14d34f98e3bfa2b19e501cab6236b91bdbd1615c6688284d7276a5aac26f91d",
         "revision": 2,
         "generation": 1,
@@ -55,7 +55,7 @@
       "state": "enabled",
       "reason": "Matching recipient, generation and revision are required; report is self-reported.",
       "subject": {
-        "agent_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44",
+        "agent_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282",
         "followup_id": "fup_c14d34f98e3bfa2b19e501cab6236b91bdbd1615c6688284d7276a5aac26f91d",
         "revision": 2,
         "generation": 1,
@@ -66,7 +66,7 @@
       "state": "enabled",
       "reason": "Makes this unconsumed cycle due.",
       "subject": {
-        "agent_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44",
+        "agent_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282",
         "followup_id": "fup_c14d34f98e3bfa2b19e501cab6236b91bdbd1615c6688284d7276a5aac26f91d",
         "revision": 2,
         "generation": 1,

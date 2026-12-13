@@ -3,15 +3,35 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/privatestore"
 	"github.com/spf13/cobra"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
+	"time"
 )
 
 type agentWorkFactory func(string) (*agentwork.Service, error)
+
+// systemAgentWork is the follow-up service of the workspace at root; it
+// resolves agent_ref with the agent register of this machine.
+func systemAgentWork(root string) (*agentwork.Service, error) {
+	s, err := agentwork.System(root)
+	if err != nil {
+		return nil, err
+	}
+	s.Records = func() ([]agentregister.Record, []agentregister.InvalidFile, error) {
+		state, err := plyStateDir()
+		if err != nil {
+			return nil, nil, err
+		}
+		return agentregister.Open(filepath.Join(state, "agents"), time.Now).List()
+	}
+	return s, nil
+}
 
 func agentWorkOutput(cmd *cobra.Command, format string, v any) error {
 	if format == "json" || workflowStatusJSON(cmd) {

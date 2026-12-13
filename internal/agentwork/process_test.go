@@ -19,7 +19,7 @@ func TestFollowupDispatchProcessChild(t *testing.T) {
 	}
 	now := time.Date(2026, 10, 23, 13, 0, 0, 0, time.UTC)
 	i := Identity{Provider: "codex", Session: "session-fixture", Workspace: "w-fixture", Tab: "tab-fixture", Pane: "pane-fixture", Terminal: "terminal-fixture"}
-	s := &Service{Root: root, Now: func() time.Time { return now }, Runtime: &fakeRuntime{agents: []Observation{{Identity: i, Status: "idle", Ready: boolp(true)}}}, Native: func() NativeSnapshot {
+	s := &Service{Root: root, Now: func() time.Time { return now }, Runtime: &fakeRuntime{agents: []Observation{{Identity: i, Status: "idle", Ready: boolp(true)}}}, Records: noPosts, Native: func() NativeSnapshot {
 		return NativeSnapshot{Available: true, VetoCoverageComplete: true, Vetoes: map[string]string{}}
 	}, Send: func(Identity, string) error {
 		f, e := os.OpenFile(filepath.Join(root, "input-count"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
@@ -117,12 +117,7 @@ func TestFollowupMalformedStoreDoesNotAffectAgentRegistrationProjection(t *testi
 	if _, e = s.List(false); e == nil {
 		t.Fatal("malformed source accepted by list")
 	}
-	agents, e := s.Runtime.List()
-	if e != nil {
-		t.Fatal(e)
-	}
-	registrations, partial := ProjectRegistrations(agents)
-	if partial || len(registrations) != 1 || registrations[0] == nil || registrations[0].AgentRef != d.TargetRef {
-		t.Fatal(registrations, partial)
+	if ref := s.refOf(t, "pane-fixture"); ref != d.TargetRef {
+		t.Fatal(ref, d.TargetRef)
 	}
 }

@@ -181,9 +181,10 @@ func TestQuestionHistoryDoesNotControlHumanFollowup(t *testing.T) {
 				t.Fatal(err)
 			}
 			qualifyTestCallback(t, root, binary)
-			s := &Service{Root: root, Now: func() time.Time { return now }, Runtime: rt, Native: func() NativeSnapshot { return readNative(d, root) }, Send: func(i Identity, _ string) error { sent[i]++; return nil }}
+			s := &Service{Root: root, Now: func() time.Time { return now }, Runtime: rt, Records: noPosts, Native: func() NativeSnapshot { return readNative(d, root) }, Send: func(i Identity, _ string) error { sent[i]++; return nil }}
 			for _, target := range []Identity{a, bi} {
-				draft := Draft{PublicationKey: "f03/" + target.Session, OwnerRef: "owner", MandateRef: "mandate", Registrar: Registrar{Kind: HumanRequested, ActorRef: "human"}, TargetRef: target.Ref(), WaitKind: "status", WaitRef: target.Ref(), NextCheckAtUTC: now.Format(time.RFC3339)}
+				ref := s.refOf(t, target.Pane)
+				draft := Draft{PublicationKey: "f03/" + target.Session, OwnerRef: "owner", MandateRef: "mandate", Registrar: Registrar{Kind: HumanRequested, ActorRef: "human"}, TargetRef: ref, WaitKind: "status", WaitRef: ref, NextCheckAtUTC: now.Format(time.RFC3339)}
 				f, err := s.Register(s.onlyProject(), draft)
 				if err != nil {
 					t.Fatal(err)

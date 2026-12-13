@@ -51,7 +51,7 @@ func TestHerdrRuntimeSerializerDefaultsAndPrivacy(t *testing.T) {
 	}
 	s, d, _ := fixture(t)
 	s.Runtime = h
-	d.TargetRef = agents[0].Ref()
+	d.TargetRef = s.refOf(t, agents[0].Pane)
 	f, e := s.Register(s.onlyProject(), d)
 	if e != nil {
 		t.Fatal(e)

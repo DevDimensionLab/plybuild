@@ -11,31 +11,16 @@
     "kind": "human_requested",
     "actor_ref": "human-fixture"
   },
-  "target_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44",
+  "target_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282",
   "wait_kind": "review",
   "wait_ref": "review-fixture",
-  "work": {
-    "project_id": "project-fixture",
-    "repo_id": "repo-fixture",
-    "epic_id": "epic-fixture",
-    "task_id": "task-fixture",
-    "run_id": "run-fixture",
-    "attempt_ref": "run-fixture",
-    "phase": "working",
-    "next_actor": "agent",
-    "next_action": "continue_delivery",
-    "reason": "Read the registered native action before continuing.",
-    "detail_ref": "workflow.trace:task-fixture",
-    "source": "registered",
-    "freshness": "fresh",
-    "source_observed_at_utc": null
-  },
+  "work": null,
   "next_check_at_utc": "2026-10-23T13:00:00Z",
   "state": "cancelled",
   "cycle": 1,
   "transport": {
     "dispatch_subject": {
-      "agent_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44",
+      "agent_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282",
       "followup_id": "fup_c14d34f98e3bfa2b19e501cab6236b91bdbd1615c6688284d7276a5aac26f91d",
       "revision": 2,
       "generation": 1,
@@ -54,7 +39,7 @@
       "state": "disabled",
       "reason": "Follow-up is closed.",
       "subject": {
-        "agent_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44",
+        "agent_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282",
         "followup_id": "fup_c14d34f98e3bfa2b19e501cab6236b91bdbd1615c6688284d7276a5aac26f91d",
         "revision": 3,
         "generation": 1,
@@ -65,7 +50,7 @@
       "state": "disabled",
       "reason": "Follow-up is closed.",
       "subject": {
-        "agent_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44",
+        "agent_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282",
         "followup_id": "fup_c14d34f98e3bfa2b19e501cab6236b91bdbd1615c6688284d7276a5aac26f91d",
         "revision": 3,
         "generation": 1,
@@ -76,7 +61,7 @@
       "state": "disabled",
       "reason": "Follow-up is closed.",
       "subject": {
-        "agent_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44",
+        "agent_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282",
         "followup_id": "fup_c14d34f98e3bfa2b19e501cab6236b91bdbd1615c6688284d7276a5aac26f91d",
         "revision": 3,
         "generation": 1,
@@ -87,7 +72,7 @@
       "state": "disabled",
       "reason": "Follow-up is closed.",
       "subject": {
-        "agent_ref": "agr_70b55b85ecb5c489f1c2e75cc83da6534d34778391af64695d438332757bdd44",
+        "agent_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282",
         "followup_id": "fup_c14d34f98e3bfa2b19e501cab6236b91bdbd1615c6688284d7276a5aac26f91d",
         "revision": 3,
         "generation": 1,

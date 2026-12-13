@@ -29,61 +29,60 @@ func (s *Service) native() NativeSnapshot {
 	}
 	return s.Native()
 }
-func binding(n NativeSnapshot, i Identity) (*Work, string) {
-	var found *Binding
-	for j := range n.Bindings {
-		b := &n.Bindings[j]
-		if b.Identity == i {
-			if found != nil {
-				return nil, "ambiguous_binding"
-			}
-			found = b
-		}
-	}
+
+// veto is the native veto of actor, "clear" when there is none, or why the
+// coverage is unknown.
+func veto(n NativeSnapshot, actor string) string {
 	if !n.Available {
-		return nil, "native_coverage_unknown"
+		return "native_coverage_unknown"
 	}
-	if found == nil {
-		if !n.CoverageUnknown && n.VetoCoverageComplete {
-			if veto := n.Vetoes[i.sessionKey()]; veto != "" {
-				return nil, veto
-			}
-			return nil, "clear"
-		}
-		return nil, "native_veto_coverage_unknown"
+	if n.CoverageUnknown || !n.VetoCoverageComplete {
+		return "native_veto_coverage_unknown"
 	}
-	w := found.Work
-	if n.CoverageUnknown {
-		return &w, "native_veto_coverage_unknown"
+	if veto := n.Vetoes[actor]; veto != "" {
+		return veto
 	}
-	if veto := n.Vetoes[i.sessionKey()]; veto != "" && veto != "registered_session_requires_exact_binding" {
-		return &w, veto
-	}
-	return &w, found.Veto
+	return "clear"
 }
-func (s *Service) find(ref string) (Identity, *Work, error) {
+
+// recipient is the one agent Herdr shows for ref (Recipients) and the actor
+// of its row, or why there is none: a post cannot be read, so the row of ref
+// is not known to be the only one; no row has ref; or its rows show more than
+// one pane.
+func (s *Service) recipient(ref string) (Observation, string, error) {
+	if s.Records == nil {
+		return Observation{}, "", fmt.Errorf("agent_register_unavailable")
+	}
+	records, invalid, e := s.Records()
+	if e != nil {
+		return Observation{}, "", fmt.Errorf("agent_register_unavailable")
+	}
+	if len(invalid) > 0 {
+		return Observation{}, "", fmt.Errorf("agent_register_incomplete")
+	}
 	if s.Runtime == nil {
-		return Identity{}, nil, fmt.Errorf("agent_source_unavailable")
+		return Observation{}, "", fmt.Errorf("agent_source_unavailable")
 	}
 	agents, e := s.Runtime.List()
 	if e != nil {
-		return Identity{}, nil, fmt.Errorf("agent_source_unavailable")
+		return Observation{}, "", fmt.Errorf("agent_source_unavailable")
 	}
-	var target *Identity
-	for _, a := range agents {
-		if a.Ref() == ref && a.valid() {
-			if target != nil {
-				return Identity{}, nil, fmt.Errorf("agent_binding_ambiguous")
-			}
-			i := a.Identity
-			target = &i
+	var shown []Observation
+	var actor string
+	for _, r := range Recipients(records, agents) {
+		if r.Ref == ref {
+			shown, actor = append(shown, r.Shown...), r.Agent.Actor
 		}
 	}
-	if target == nil {
-		return Identity{}, nil, fmt.Errorf("agent_target_unavailable")
+	switch {
+	case len(shown) == 0:
+		return Observation{}, "", fmt.Errorf("agent_target_unavailable")
+	case len(shown) > 1:
+		return Observation{}, "", fmt.Errorf("agent_binding_ambiguous")
+	case !shown[0].valid():
+		return Observation{}, "", fmt.Errorf("agent_target_unavailable")
 	}
-	w, _ := binding(s.native(), *target)
-	return *target, w, nil
+	return shown[0], actor, nil
 }
 
 // Register records d as a follow-up of project.
@@ -136,29 +135,21 @@ func (s *Service) Register(project string, d Draft) (Followup, error) {
 		if len(db.Records) >= 512 {
 			return fmt.Errorf("followup_record_limit")
 		}
-		target, _, e := s.find(d.TargetRef)
-		if e != nil {
+		if _, _, e := s.recipient(d.TargetRef); e != nil {
 			return e
 		}
 		out = Followup{Kind: FollowupKind, SchemaVersion: 1, ID: id, Revision: 1, Generation: 1, OwnerRef: d.OwnerRef, MandateRef: d.MandateRef, Registrar: d.Registrar, TargetRef: d.TargetRef, WaitKind: d.WaitKind, WaitRef: d.WaitRef, Work: nil, NextCheckAtUTC: d.NextCheckAtUTC, State: "waiting", Cycle: 1, Transport: Transport{State: "not_sent", Reason: "Registered; no input attempted.", CycleRef: cycleRef(id, 1)}, RegisteredAtUTC: s.now()}
-		db.Records[id] = record{Value: out, Target: target, TargetRefs: []string{d.TargetRef}, Draft: d, Requests: map[string]operation{}}
+		db.Records[id] = record{Value: out, TargetRefs: []string{d.TargetRef}, Draft: d, Requests: map[string]operation{}}
 		db.Keys[d.PublicationKey] = id
 		return save(store, db)
 	})
 	return s.public(out), e
 }
-func (s *Service) public(f Followup) Followup { return s.publicWithNative(f, s.native()) }
-func (s *Service) publicWithNative(f Followup, n NativeSnapshot) Followup {
+func (s *Service) public(f Followup) Followup {
 	if f.History == nil {
 		f.History = []CycleHistory{}
 	}
 	f.Work = nil
-	for _, b := range n.Bindings {
-		if b.Identity.Ref() == f.TargetRef {
-			f.Work, _ = binding(n, b.Identity)
-			break
-		}
-	}
 	f.Capabilities = map[string]Capability{}
 	for _, op := range []string{"request", "cancel", "recheck", "dispatch"} {
 		f.Capabilities[op] = Capability{State: "disabled", Reason: "Follow-up is closed."}
@@ -170,8 +161,8 @@ func (s *Service) publicWithNative(f Followup, n NativeSnapshot) Followup {
 		}
 	}()
 	if f.State != "waiting" {
-		if canRequestAfterFulfilled(f) {
-			f.Capabilities["request"] = Capability{State: "enabled", Reason: "Explicit owner request with current revision opens a new status cycle after the fulfilled receipt; prior cycle stays consumed."}
+		if canRequestNewStatusCycle(f) {
+			f.Capabilities["request"] = Capability{State: "enabled", Reason: "Explicit owner request with current revision opens a new status cycle; the earlier cycle is archived and never replayed."}
 		}
 		return f
 	}
@@ -186,6 +177,9 @@ func (s *Service) publicWithNative(f Followup, n NativeSnapshot) Followup {
 	} else {
 		f.Capabilities["dispatch"] = Capability{State: "disabled", Reason: "Cycle consumed; no replay, including unknown possible send."}
 		f.Capabilities["request"] = Capability{State: "disabled", Reason: "A recipient waiting recheck is required to create a new cycle."}
+		if canRequestNewStatusCycle(f) {
+			f.Capabilities["request"] = Capability{State: "enabled", Reason: "Explicit owner request with current revision opens a new status cycle; the consumed cycle is not replayed."}
+		}
 	}
 	return f
 }
@@ -226,14 +220,14 @@ func (s *Service) Mutate(id, op string, m Mutation) (Followup, error) {
 		if m.OwnerRef != f.OwnerRef || m.ExpectedRevision != f.Revision || m.Generation != f.Generation {
 			return fmt.Errorf("followup_revision_or_owner_conflict")
 		}
-		newStatusCycle := op == "request" && canRequestAfterFulfilled(f)
+		newStatusCycle := op == "request" && canRequestNewStatusCycle(f)
 		if f.State != "waiting" && !newStatusCycle {
 			return fmt.Errorf("followup_closed")
 		}
 		switch op {
 		case "request":
 			if newStatusCycle {
-				advanceCycle(&f, s.now(), "Explicit owner request opened a new status cycle after a fulfilled recipient report.")
+				advanceCycle(&f, s.now(), "Explicit owner request opened a new status cycle.")
 				break
 			}
 			if f.Transport.State != "not_sent" {
@@ -246,10 +240,10 @@ func (s *Service) Mutate(id, op string, m Mutation) (Followup, error) {
 			if strings.TrimSpace(m.Done+m.Next+m.Blocker+m.Summary) == "" || !reportText(m.Done) || !reportText(m.Next) || !reportText(m.Blocker) || m.TargetRef != f.TargetRef || m.Outcome != "waiting" && m.Outcome != "fulfilled" && m.Outcome != "cancelled" || !reportText(m.Summary) {
 				return fmt.Errorf("followup_invalid_recheck")
 			}
-			// Re-resolve the complete target identity, never a friendly label/pane alone.
-			target, _, e := s.find(m.TargetRef)
-			if e != nil || target != r.Target {
-				return fmt.Errorf("followup_recipient_changed")
+			// The agent_ref must resolve to exactly one agent, which may be a
+			// later session than the one the follow-up was registered with.
+			if _, _, e := s.recipient(m.TargetRef); e != nil {
+				return fmt.Errorf("followup_recipient_unresolved")
 			}
 			if m.Outcome == "waiting" && !timeValid(m.NextCheckAtUTC) {
 				return fmt.Errorf("followup_recheck_requires_explicit_time")
@@ -272,34 +266,38 @@ func (s *Service) Mutate(id, op string, m Mutation) (Followup, error) {
 	})
 	return s.public(out), e
 }
-func (s *Service) eligibility(r record) (Identity, string) {
-	if s.Runtime == nil {
-		return r.Target, "agent_source_unknown"
+
+// eligibility is the agent to send f to, or why nothing is sent. Herdr is
+// addressed with the session it shows, which may be older than the
+// recipient's own (agentregister.Bind), as for messages; the native veto is
+// that of the recipient's actor.
+func (s *Service) eligibility(f Followup) (Identity, string) {
+	target, actor, e := s.recipient(f.TargetRef)
+	if e != nil {
+		return Identity{}, e.Error()
 	}
-	a, e := s.Runtime.Get(r.Target)
-	if e != nil || !a.valid() || a.Identity != r.Target {
-		return r.Target, "target_identity_unknown_or_changed"
+	a, e := s.Runtime.Get(target.Identity)
+	if e != nil || a.Provider != target.Provider || a.Session != target.Session || a.Pane != target.Pane {
+		return target.Identity, "target_identity_unknown_or_changed"
 	}
 	if a.Status == "working" {
-		return a.Identity, "working_deferred"
+		return target.Identity, "working_deferred"
 	}
 	if a.Status != "idle" && a.Status != "done" {
-		return a.Identity, "agent_state_veto"
+		return target.Identity, "agent_state_veto"
 	}
-	if a.Ready == nil || !*a.Ready {
-		return a.Identity, "interactive_readiness_unknown"
+	// Only an explicit interactive_ready false stops the send; a pane a human
+	// started has no such field (owner 12.12.2026, PLAN-387 D16 A).
+	if a.Ready != nil && !*a.Ready {
+		return target.Identity, "interactive_not_ready"
 	}
 	if a.LaunchPending {
-		return a.Identity, "launch_pending"
+		return target.Identity, "launch_pending"
 	}
-	_, veto := binding(s.native(), a.Identity)
-	if veto != "clear" {
-		if veto == "" {
-			veto = "native_veto_unknown"
-		}
-		return a.Identity, veto
+	if v := veto(s.native(), actor); v != "clear" {
+		return target.Identity, v
 	}
-	return a.Identity, ""
+	return target.Identity, ""
 }
 
 // Dispatch reserves unknown durably before the one possible input. This lock
@@ -323,7 +321,7 @@ func (s *Service) Dispatch(id string) (Followup, error) {
 		if out.State != "waiting" || out.Transport.State != "not_sent" || !s.isDue(out) {
 			return nil
 		}
-		target, reason := s.eligibility(r)
+		target, reason := s.eligibility(out)
 		if reason != "" {
 			if out.Transport.Reason == reason {
 				return nil
@@ -396,14 +394,32 @@ func reportText(s string) bool {
 	return len(utf16.Encode([]rune(s))) <= 256 && !strings.ContainsFunc(s, unicode.IsControl) && !privateText(s)
 }
 
-// A fulfilled status receipt closes that control, not the user's ability to ask
-// a later explicit question. Unknown/unanswered consumed cycles cannot enter
-// this path. Revision/owner/generation and request-ID checks still run first.
-func canRequestAfterFulfilled(f Followup) bool {
-	return f.State == "fulfilled" && f.WaitKind == "status" && f.Recheck != nil && f.Recheck.Outcome == "fulfilled" && f.Recheck.Cycle == f.Cycle && f.Recheck.ReporterRef == f.TargetRef
+// canRequestNewStatusCycle reports whether the owner's explicit request opens
+// a new cycle of the status follow-up f: after a fulfilled report of its
+// cycle, after cancellation and after a consumed cycle without an answer
+// (owner 12.12.2026, PLAN-387 D16 B). Dispatch never opens one itself.
+// Revision/owner/generation and request-ID checks still run first.
+func canRequestNewStatusCycle(f Followup) bool {
+	if f.WaitKind != "status" {
+		return false
+	}
+	switch f.State {
+	case "fulfilled":
+		return f.Recheck != nil && f.Recheck.Outcome == "fulfilled" && f.Recheck.Cycle == f.Cycle && f.Recheck.ReporterRef == f.TargetRef
+	case "cancelled":
+		return true
+	case "waiting":
+		return f.Transport.State != "not_sent"
+	}
+	return false
 }
 func advanceCycle(f *Followup, next, reason string) {
-	f.History = append(f.History, CycleHistory{Cycle: f.Cycle, Transport: f.Transport, Recheck: f.Recheck})
+	recheck := f.Recheck
+	if recheck != nil && recheck.Cycle != f.Cycle {
+		// The last report belongs to an earlier cycle; this one had no answer.
+		recheck = nil
+	}
+	f.History = append(f.History, CycleHistory{Cycle: f.Cycle, Transport: f.Transport, Recheck: recheck})
 	f.Cycle++
 	f.State = "waiting"
 	f.NextCheckAtUTC = next

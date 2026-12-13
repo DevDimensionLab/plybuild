@@ -38,13 +38,18 @@ func TestNativeSnapshotIgnoresOldRunFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := readNative(d, root)
-	if !n.Available || n.Partial || n.CoverageUnknown || !n.VetoCoverageComplete || len(n.Bindings) != 0 || len(n.Vetoes) != 0 {
+	if !n.Available || n.Partial || n.CoverageUnknown || !n.VetoCoverageComplete || len(n.Vetoes) != 0 {
 		t.Fatalf("old Run files changed the native snapshot: %+v", n)
 	}
 }
 
 func TestFollowupRevalidatesNativeBasisAfterRead(t *testing.T) {
-	for _, state := range []string{"partial", "unavailable", "same_session_veto"} {
+	for state, reason := range map[string]string{
+		"coverage_unknown":    "native_veto_coverage_unknown",
+		"coverage_incomplete": "native_veto_coverage_unknown",
+		"unavailable":         "native_coverage_unknown",
+		"same_session_veto":   "native_refusal",
+	} {
 		t.Run(state, func(t *testing.T) {
 			s, d, sends := fixture(t)
 			d.NextCheckAtUTC = s.now()
@@ -55,27 +60,21 @@ func TestFollowupRevalidatesNativeBasisAfterRead(t *testing.T) {
 			basis := s.native()
 			reads := 0
 			s.Native = func() NativeSnapshot { reads++; return basis }
-			first, err := s.Show(f.ID)
-			if err != nil || first.Work == nil || reads != 1 {
-				t.Fatalf("show did not read current native work: reads=%d work=%+v err=%v", reads, first.Work, err)
+			if _, err := s.Show(f.ID); err != nil || reads != 0 {
+				t.Fatalf("show read the native basis: reads=%d err=%v", reads, err)
 			}
-			basis.Bindings = append([]Binding(nil), basis.Bindings...)
 			switch state {
-			case "partial":
+			case "coverage_unknown":
 				basis.Partial, basis.CoverageUnknown = true, true
+			case "coverage_incomplete":
+				basis.Partial, basis.VetoCoverageComplete = true, false
 			case "unavailable":
-				basis.Available, basis.Bindings = false, nil
+				basis.Available = false
 			case "same_session_veto":
 				basis.Vetoes = map[string]string{s.Runtime.(*fakeRuntime).agents[0].Identity.sessionKey(): "native_refusal"}
 			}
-			out, err := s.Show(f.ID)
-			wantWork := state != "unavailable"
-			if err != nil || reads != 2 || (out.Work != nil) != wantWork {
-				t.Fatalf("show reused native work: reads=%d work=%+v err=%v", reads, out.Work, err)
-			}
-			before := reads
 			result, err := s.Dispatch(f.ID)
-			if err != nil || sends.Load() != 0 || result.Transport.State != "not_sent" || reads <= before {
+			if err != nil || sends.Load() != 0 || result.Transport.State != "not_sent" || result.Transport.Reason != reason || reads == 0 {
 				t.Fatalf("dispatch reused read authority: reads=%d sends=%d result=%+v err=%v", reads, sends.Load(), result, err)
 			}
 		})

@@ -8,10 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 )
 
 func fixture(t *testing.T) (*Service, Draft, *atomic.Int32) {
@@ -25,25 +28,69 @@ func fixture(t *testing.T) (*Service, Draft, *atomic.Int32) {
 		t.Fatal(e)
 	}
 	defineProjects(t, root, "project-fixture")
-	s := &Service{Root: root, Now: func() time.Time { return now }, Runtime: rt, Native: func() NativeSnapshot {
-		return NativeSnapshot{Available: true, Bindings: []Binding{{Identity: target, Work: Work{ProjectID: "project-fixture", RepoID: "repo-fixture", EpicID: "epic-fixture", TaskID: "task-fixture", RunID: "run-fixture", AttemptRef: "run-fixture", Phase: "working", NextActor: "agent", NextAction: "continue_delivery", Reason: "Read the registered native action before continuing.", DetailRef: "workflow.trace:task-fixture", Source: "registered", Freshness: "fresh"}, Veto: "clear"}}}
+	s := &Service{Root: root, Now: func() time.Time { return now }, Runtime: rt, Records: noPosts, Native: func() NativeSnapshot {
+		return NativeSnapshot{Available: true, VetoCoverageComplete: true, Vetoes: map[string]string{}}
 	}, Send: func(Identity, string) error { calls.Add(1); return nil }}
 	binary, e := os.Executable()
 	if e != nil {
 		t.Fatal(e)
 	}
 	qualifyTestCallback(t, root, binary)
-	d := Draft{PublicationKey: "review/1", OwnerRef: "owner-fixture", MandateRef: "mandate-fixture", Registrar: Registrar{Kind: HumanRequested, ActorRef: "human-fixture"}, TargetRef: target.Ref(), WaitKind: "review", WaitRef: "review-fixture", NextCheckAtUTC: now.Add(time.Minute).Format(time.RFC3339)}
+	d := Draft{PublicationKey: "review/1", OwnerRef: "owner-fixture", MandateRef: "mandate-fixture", Registrar: Registrar{Kind: HumanRequested, ActorRef: "human-fixture"}, TargetRef: s.refOf(t, target.Pane), WaitKind: "review", WaitRef: "review-fixture", NextCheckAtUTC: now.Add(time.Minute).Format(time.RFC3339)}
 	return s, d, calls
+}
+
+// noPosts is an empty agent register.
+func noPosts() ([]agentregister.Record, []agentregister.InvalidFile, error) { return nil, nil, nil }
+
+// posts is an agent register holding records.
+func posts(records ...agentregister.Record) func() ([]agentregister.Record, []agentregister.InvalidFile, error) {
+	return func() ([]agentregister.Record, []agentregister.InvalidFile, error) { return records, nil, nil }
+}
+
+// sessionKey is the actor of the agent Herdr shows as i, the key of its native veto.
+func (i Identity) sessionKey() string { return i.Provider + ":" + i.Session }
+
+// refIn is the agent_ref the resolution gives the agent Herdr shows in pane.
+func refIn(t *testing.T, records []agentregister.Record, agents []Observation, pane string) string {
+	t.Helper()
+	for _, r := range Recipients(records, agents) {
+		for _, o := range r.Shown {
+			if o.Pane == pane {
+				return r.Ref
+			}
+		}
+	}
+	t.Fatalf("no agent_ref for pane %s", pane)
+	return ""
+}
+
+// refOf is refIn for the register and Herdr of s.
+func (s *Service) refOf(t *testing.T, pane string) string {
+	t.Helper()
+	records, _, e := s.Records()
+	if e != nil {
+		t.Fatal(e)
+	}
+	agents, e := s.Runtime.List()
+	if e != nil {
+		t.Fatal(e)
+	}
+	return refIn(t, records, agents, pane)
 }
 
 type fakeRuntime struct {
 	agents []Observation
 	err    error
+	// got replaces what get shows for a pane.
+	got map[string]Observation
 }
 
 func (f *fakeRuntime) List() ([]Observation, error) { return f.agents, f.err }
 func (f *fakeRuntime) Get(i Identity) (Observation, error) {
+	if o, ok := f.got[i.Pane]; ok {
+		return o, nil
+	}
 	for _, a := range f.agents {
 		if a.Identity == i {
 			return a, nil
@@ -152,18 +199,13 @@ func TestFollowupVetoAndTargetRevalidation(t *testing.T) {
 		change func(*Service)
 	}{
 		{"working", func(s *Service) { s.Runtime.(*fakeRuntime).agents[0].Status = "working" }},
-		{"readiness_unknown", func(s *Service) { s.Runtime.(*fakeRuntime).agents[0].Ready = nil }},
+		{"not_ready", func(s *Service) { s.Runtime.(*fakeRuntime).agents[0].Ready = boolp(false) }},
 		{"launch_pending", func(s *Service) { s.Runtime.(*fakeRuntime).agents[0].LaunchPending = true }},
 		{"new_session", func(s *Service) { s.Runtime.(*fakeRuntime).agents[0].Session = "reused-pane" }},
 		{"native_unknown", func(s *Service) { s.Native = func() NativeSnapshot { return NativeSnapshot{} } }},
 		{"refusal", func(s *Service) {
 			n := s.Native()
-			n.Bindings[0].Veto = "refusal"
-			s.Native = func() NativeSnapshot { return n }
-		}},
-		{"refusal", func(s *Service) {
-			n := s.Native()
-			n.Bindings[0].Veto = "refusal"
+			n.Vetoes[s.Runtime.(*fakeRuntime).agents[0].sessionKey()] = "refusal"
 			s.Native = func() NativeSnapshot { return n }
 		}},
 	} {
@@ -337,49 +379,35 @@ func TestFollowupUnboundSelfRegisteredRuntime(t *testing.T) {
 // R1 regression: unrelated historical diagnostics do not become this target's
 // veto. Actual refusal or unidentifiable relevant coverage must still prevent input.
 func TestFollowupTargetSpecificVetoCoverage(t *testing.T) {
-	for _, bound := range []bool{true, false} {
-		name := "unbound"
-		if bound {
-			name = "bound"
-		}
-		t.Run(name, func(t *testing.T) {
-			s, d, c := fixture(t)
-			d.NextCheckAtUTC = s.now()
-			d.Registrar = Registrar{Kind: AgentSelfRegistered, ActorRef: d.TargetRef}
-			a := s.Runtime.(*fakeRuntime).agents[0].Identity
-			n := s.native()
-			n.Partial = true
-			n.VetoCoverageComplete = true
-			n.Vetoes = map[string]string{"claude:old-target-b": "native_sources_unknown"}
-			if !bound {
-				n.Bindings = nil
-			}
-			s.Native = func() NativeSnapshot { return n }
-			f, e := s.Register(s.onlyProject(), d)
-			if e != nil {
-				t.Fatal(e)
-			}
-			f, e = s.Dispatch(f.ID)
-			if e != nil || c.Load() != 1 || f.Transport.State != "sent" {
-				t.Fatal("unrelated B diagnostic vetoed A", f, e)
-			}
-			_ = a
-		})
+	s, d, c := fixture(t)
+	d.NextCheckAtUTC = s.now()
+	d.Registrar = Registrar{Kind: AgentSelfRegistered, ActorRef: d.TargetRef}
+	n := s.native()
+	n.Partial = true
+	n.VetoCoverageComplete = true
+	n.Vetoes = map[string]string{"claude:old-target-b": "native_sources_unknown"}
+	s.Native = func() NativeSnapshot { return n }
+	f, e := s.Register(s.onlyProject(), d)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f, e = s.Dispatch(f.ID)
+	if e != nil || c.Load() != 1 || f.Transport.State != "sent" {
+		t.Fatal("unrelated B diagnostic vetoed A", f, e)
 	}
 }
-func seedHistoricalRetarget(t *testing.T, s *Service, f Followup, next Identity) (Followup, Mutation) {
+func seedHistoricalRetarget(t *testing.T, s *Service, f Followup, next string) (Followup, Mutation) {
 	t.Helper()
 	m := mutation(f, "historical-retarget")
-	m.TargetRef = next.Ref()
+	m.TargetRef = next
 	err := s.locked(func(db *database) error {
 		r := db.Records[f.ID]
 		f.Generation++
 		f.Revision++
-		f.TargetRef = next.Ref()
+		f.TargetRef = next
 		f.Work = nil
 		r.Value = f
-		r.Target = next
-		r.TargetRefs = append(r.TargetRefs, next.Ref())
+		r.TargetRefs = append(r.TargetRefs, next)
 		r.Requests[m.RequestID] = operation{hash(struct {
 			Op       string
 			Mutation Mutation
@@ -413,9 +441,10 @@ func TestFollowupHistoricalRetarget(t *testing.T) {
 			next := s.Runtime.(*fakeRuntime).agents[0]
 			next.Session, next.Pane, next.Terminal = "historical-session", "historical-pane", "historical-terminal"
 			s.Runtime.(*fakeRuntime).agents = append(s.Runtime.(*fakeRuntime).agents, next)
-			historical, m := seedHistoricalRetarget(t, s, f, next.Identity)
+			nextRef := s.refOf(t, next.Pane)
+			historical, m := seedHistoricalRetarget(t, s, f, nextRef)
 			original, err := s.RequestStatus(f.ID, m.RequestID)
-			if err != nil || original.Generation != 2 || original.TargetRef != next.Ref() {
+			if err != nil || original.Generation != 2 || original.TargetRef != nextRef {
 				t.Fatal(original, err)
 			}
 			beforeDB, err := s.read()
@@ -473,7 +502,7 @@ func TestFollowupHistoricalRetarget(t *testing.T) {
 				t.Fatal(got, err)
 			}
 			shown, err := s.Show(f.ID)
-			if err != nil || shown.Generation != 2 || shown.TargetRef != next.Ref() || !reflect.DeepEqual(shown.Transport, originalTransport) {
+			if err != nil || shown.Generation != 2 || shown.TargetRef != nextRef || !reflect.DeepEqual(shown.Transport, originalTransport) {
 				t.Fatal(shown, err)
 			}
 			listed, err := s.List(false)
@@ -488,7 +517,7 @@ func TestFollowupHistoricalRetarget(t *testing.T) {
 			if _, err = s.Dispatch(f.ID); err != nil || calls.Load() != 1 {
 				t.Fatal("replayed dispatch", err, calls.Load())
 			}
-			d.PublicationKey, d.TargetRef, d.WaitRef = "alias-new-target", next.Ref(), next.Ref()
+			d.PublicationKey, d.TargetRef, d.WaitRef = "alias-new-target", nextRef, nextRef
 			if _, err = s.Register(s.onlyProject(), d); err == nil || err.Error() != "followup_status_target_already_registered" {
 				t.Fatal("historical lineage", err)
 			}
@@ -496,7 +525,7 @@ func TestFollowupHistoricalRetarget(t *testing.T) {
 				t.Fatal("historical read or rejected mutation wrote store")
 			}
 			db, err := s.read()
-			if err != nil || db.Records[f.ID].Target != next.Identity || len(db.Records[f.ID].TargetRefs) != 2 {
+			if err != nil || len(db.Records[f.ID].TargetRefs) != 2 {
 				t.Fatal(db, err)
 			}
 		})
@@ -526,7 +555,8 @@ func TestFollowupStatusCancelRegisterNewTarget(t *testing.T) {
 		calls.Add(1)
 		return nil
 	}
-	d.PublicationKey, d.TargetRef, d.WaitRef = "new-status-target", next.Ref(), next.Ref()
+	nextRef := s.refOf(t, next.Pane)
+	d.PublicationKey, d.TargetRef, d.WaitRef = "new-status-target", nextRef, nextRef
 	replacement, err := s.Register(s.onlyProject(), d)
 	if err != nil || replacement.ID == f.ID {
 		t.Fatal(replacement, err)
@@ -540,7 +570,7 @@ func TestFollowupStatusCancelRegisterNewTarget(t *testing.T) {
 		t.Fatal(calls.Load())
 	}
 	sent, err := s.Show(replacement.ID)
-	if err != nil || sent.Transport.State != "sent" || sent.Transport.DispatchSubject.AgentRef != next.Ref() {
+	if err != nil || sent.Transport.State != "sent" || sent.Transport.DispatchSubject.AgentRef != nextRef {
 		t.Fatal(sent, err)
 	}
 }
@@ -599,47 +629,285 @@ func TestFollowupExplicitStatusRequestAfterFulfilled(t *testing.T) {
 	if e != nil || replay.Cycle != 2 || replay.Revision != f.Revision {
 		t.Fatal("lost new-cycle reply opened another cycle", replay, e)
 	}
-	if f.Work == nil || f.Work.Phase != "working" {
-		t.Fatal("native work changed", f.Work)
+	if f.Work != nil {
+		t.Fatal("native work joined", f.Work)
 	}
 	f, e = s.Dispatch(f.ID)
 	if e != nil || f.Transport.State != "sent" || c.Load() != 2 {
 		t.Fatal(f, e, c.Load())
 	}
-	if _, e = s.Mutate(f.ID, "request", mutation(f, "new-ui-alias")); e == nil {
-		t.Fatal("consumed second cycle rearmed without receipt")
+	if _, e = s.Dispatch(f.ID); e != nil || c.Load() != 2 {
+		t.Fatal("consumed second cycle replayed", e, c.Load())
 	}
 }
-func TestFollowupExplicitNewStatusCycleStillRejectsUnknownAndCancellation(t *testing.T) {
-	for _, state := range []string{"unknown", "cancelled"} {
-		t.Run(state, func(t *testing.T) {
-			s, d, _ := fixture(t)
-			d.WaitKind = "status"
-			d.WaitRef = d.TargetRef
-			d.NextCheckAtUTC = s.now()
-			if state == "unknown" {
-				s.Send = func(Identity, string) error { return errors.New("lost ACK") }
-			}
-			f, e := s.Register(s.onlyProject(), d)
-			if e != nil {
-				t.Fatal(e)
-			}
-			f, e = s.Dispatch(f.ID)
-			if e != nil {
-				t.Fatal(e)
-			}
-			if state == "cancelled" {
-				f, e = s.Mutate(f.ID, "cancel", mutation(f, "cancel"))
+
+// B (owner 12.12.2026, PLAN-387 D16): the owner's explicit request opens a new
+// status cycle also after cancellation and after a consumed cycle without an
+// answer. Dispatch alone never sends again, and other wait kinds keep the rule.
+func TestFollowupExplicitStatusRequestOpensNewCycle(t *testing.T) {
+	for _, state := range []string{"sent", "unknown", "cancelled", "cancelled_unsent", "rechecked_then_sent"} {
+		for _, kind := range []string{"status", "review"} {
+			t.Run(state+"/"+kind, func(t *testing.T) {
+				s, d, c := fixture(t)
+				if kind == "status" {
+					d.WaitKind, d.WaitRef = "status", d.TargetRef
+				}
+				d.NextCheckAtUTC = s.now()
+				if state == "unknown" {
+					s.Send = func(Identity, string) error { c.Add(1); return errors.New("lost ACK") }
+				}
+				f, e := s.Register(s.onlyProject(), d)
 				if e != nil {
 					t.Fatal(e)
 				}
+				if state != "cancelled_unsent" {
+					if f, e = s.Dispatch(f.ID); e != nil {
+						t.Fatal(e)
+					}
+				}
+				if state == "cancelled" || state == "cancelled_unsent" {
+					if f, e = s.Mutate(f.ID, "cancel", mutation(f, "cancel")); e != nil {
+						t.Fatal(e)
+					}
+				}
+				cycle := 1
+				if state == "rechecked_then_sent" {
+					m := mutation(f, "recipient-waits")
+					m.Outcome, m.Summary, m.NextCheckAtUTC = "waiting", "Waiting for review", s.now()
+					if f, e = s.Mutate(f.ID, "recheck", m); e != nil {
+						t.Fatal(e)
+					}
+					if f, e = s.Dispatch(f.ID); e != nil || f.Transport.State != "sent" {
+						t.Fatal(f, e)
+					}
+					cycle = 2
+				}
+				sends := c.Load()
+				if f, e = s.Dispatch(f.ID); e != nil || c.Load() != sends {
+					t.Fatal("dispatch sent again by itself", e, c.Load())
+				}
+				if request := f.Capabilities["request"]; (request.State == "enabled") != (kind == "status") {
+					t.Fatalf("request capability = %+v", request)
+				}
+				got, e := s.Mutate(f.ID, "request", mutation(f, "owner-asks-again"))
+				if kind != "status" {
+					shown, err := s.Show(f.ID)
+					if e == nil || err != nil || shown.Cycle != cycle || len(shown.History) != cycle-1 {
+						t.Fatal("other wait kind rearmed", shown, e, err)
+					}
+					return
+				}
+				if e != nil || got.State != "waiting" || got.Cycle != cycle+1 || got.Transport.State != "not_sent" || len(got.History) != cycle || got.History[cycle-1].Recheck != nil {
+					t.Fatal("owner request opened no new status cycle", got, e)
+				}
+				if got, e = s.Dispatch(got.ID); e != nil || got.Transport.State == "not_sent" || c.Load() != sends+1 {
+					t.Fatal("new cycle not sent", got, e, c.Load())
+				}
+			})
+		}
+	}
+}
+
+// planner is the register post of the planner of Project p and repo r that
+// registered from pane.
+func planner(actor, pane string) agentregister.Record {
+	return agentregister.Record{Actor: actor, Name: "plan", Role: agentregister.RolePlanner, Project: "p", Repo: "r", Provider: "claude", RegisteredPane: pane, RegisteredAt: "2026-12-13T10:00:00Z"}
+}
+
+// idle is an idle Claude agent Herdr shows in pane without interactive_ready,
+// as for an agent a human started.
+func idle(session, pane string) Observation {
+	return Observation{Identity: Identity{Provider: "claude", Session: session, Workspace: "w", Tab: "tab-" + pane, Pane: pane, Terminal: "terminal-" + pane}, Status: "idle"}
+}
+
+// statusTo registers a due status follow-up to the agent Herdr shows in pane
+// and records where s sends.
+func statusTo(t *testing.T, s *Service, pane string) (Followup, *[]Identity) {
+	t.Helper()
+	var sent []Identity
+	s.Send = func(i Identity, _ string) error { sent = append(sent, i); return nil }
+	ref := s.refOf(t, pane)
+	f, e := s.Register(s.onlyProject(), Draft{PublicationKey: "status/" + pane, OwnerRef: "owner", MandateRef: "mandate", Registrar: Registrar{Kind: HumanRequested, ActorRef: "human"}, TargetRef: ref, WaitKind: "status", WaitRef: ref, NextCheckAtUTC: s.now()})
+	if e != nil {
+		t.Fatal(e)
+	}
+	return f, &sent
+}
+
+// Herdr is addressed with the session it shows in a stale pane; the native
+// veto is that of the resolved row's actor (agentregister.Bind).
+func TestFollowupDispatchToStalePaneUsesHerdrSession(t *testing.T) {
+	shown := idle("old", "w:p1")
+	other := func(change func(*Observation)) Observation {
+		o := shown
+		change(&o)
+		return o
+	}
+	for _, tc := range []struct {
+		name   string
+		got    Observation
+		vetoes map[string]string
+		sends  int
+		reason string
+	}{
+		{"herdr_session", shown, nil, 1, ""},
+		{"other_session", idle("other", "w:p1"), nil, 0, "target_identity_unknown_or_changed"},
+		{"other_pane", other(func(o *Observation) { o.Pane = "w:p9" }), nil, 0, "target_identity_unknown_or_changed"},
+		{"other_provider", other(func(o *Observation) { o.Provider = "codex" }), nil, 0, "target_identity_unknown_or_changed"},
+		{"other_tab", other(func(o *Observation) { o.Tab = "tab-moved" }), nil, 1, ""},
+		{"veto_of_registered_actor", shown, map[string]string{"claude:new": "native_refusal"}, 0, "native_refusal"},
+		{"veto_of_herdr_session", shown, map[string]string{"claude:old": "native_refusal"}, 1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := fixture(t)
+			stale := planner("claude:new", "w:p1")
+			stale.HerdrSessionAtRegister = "claude:old"
+			rt := &fakeRuntime{agents: []Observation{shown}}
+			s.Records, s.Runtime = posts(stale), rt
+			vetoes := tc.vetoes
+			if vetoes == nil {
+				vetoes = map[string]string{}
 			}
-			if _, e = s.Mutate(f.ID, "request", mutation(f, "new-explicit-id")); e == nil {
-				t.Fatal("unfulfilled cycle rearmed")
+			s.Native = func() NativeSnapshot {
+				return NativeSnapshot{Available: true, VetoCoverageComplete: true, Vetoes: vetoes}
 			}
-			got, e := s.Show(f.ID)
-			if e != nil || got.Cycle != 1 || len(got.History) != 0 {
-				t.Fatal(got, e)
+			f, sent := statusTo(t, s, "w:p1")
+			rt.got = map[string]Observation{"w:p1": tc.got}
+			f, e := s.Dispatch(f.ID)
+			if e != nil || len(*sent) != tc.sends || tc.sends == 1 && (*sent)[0] != shown.Identity || tc.reason != "" && f.Transport.Reason != tc.reason {
+				t.Fatalf("sent=%v transport=%+v err=%v", *sent, f.Transport, e)
+			}
+		})
+	}
+}
+
+// A (owner 12.12.2026, PLAN-387 D16): only interactive_ready false stops a send.
+func TestFollowupDispatchAcceptsMissingReadiness(t *testing.T) {
+	s, d, c := fixture(t)
+	d.NextCheckAtUTC = s.now()
+	s.Runtime.(*fakeRuntime).agents[0].Ready = nil
+	f, e := s.Register(s.onlyProject(), d)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if f, e = s.Dispatch(f.ID); e != nil || c.Load() != 1 || f.Transport.State != "sent" {
+		t.Fatal("missing interactive_ready stopped the send", f, e)
+	}
+}
+
+func TestFollowupDispatchNeedsExactlyOneRecipient(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		change       func(*Service, *fakeRuntime)
+	}{
+		{"two_panes", "agent_binding_ambiguous", func(_ *Service, rt *fakeRuntime) {
+			rt.agents = append(rt.agents, idle("s1", "w:p2"))
+		}},
+		{"two_planners", "agent_target_unavailable", func(s *Service, rt *fakeRuntime) {
+			s.Records = posts(planner("claude:s1", "w:p1"), planner("claude:s2", "w:p2"))
+			rt.agents = append(rt.agents, idle("s2", "w:p2"))
+		}},
+		{"unknown_ref", "agent_target_unavailable", func(_ *Service, rt *fakeRuntime) { rt.agents = []Observation{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := fixture(t)
+			rt := &fakeRuntime{agents: []Observation{idle("s1", "w:p1")}}
+			s.Records, s.Runtime = posts(planner("claude:s1", "w:p1")), rt
+			f, sent := statusTo(t, s, "w:p1")
+			tc.change(s, rt)
+			f, e := s.Dispatch(f.ID)
+			if e != nil || len(*sent) != 0 || f.Transport.Reason != tc.reason {
+				t.Fatalf("sent=%v transport=%+v err=%v", *sent, f.Transport, e)
+			}
+			again, e := s.Dispatch(f.ID)
+			if e != nil || again.Revision != f.Revision {
+				t.Fatal("reason written again", again, e)
+			}
+			if tc.name == "unknown_ref" {
+				d := Draft{PublicationKey: "unknown", OwnerRef: "owner", MandateRef: "other", Registrar: Registrar{Kind: HumanRequested, ActorRef: "human"}, TargetRef: f.TargetRef, WaitKind: "status", WaitRef: f.TargetRef, NextCheckAtUTC: s.now()}
+				if _, e := s.Register(s.onlyProject(), d); e == nil || e.Error() != "agent_target_unavailable" {
+					t.Fatal("registered to an unknown agent_ref", e)
+				}
+			}
+		})
+	}
+}
+
+func TestFollowupGoneThenNewSessionSendsToTheNew(t *testing.T) {
+	s, _, _ := fixture(t)
+	rt := &fakeRuntime{agents: []Observation{idle("s1", "w:p1")}}
+	s.Records, s.Runtime = posts(planner("claude:s1", "w:p1")), rt
+	f, sent := statusTo(t, s, "w:p1")
+	rt.agents = []Observation{}
+	f, e := s.Dispatch(f.ID)
+	if e != nil || len(*sent) != 0 || f.Transport.State != "not_sent" || f.Transport.Reason != "agent_target_unavailable" {
+		t.Fatalf("gone planner: sent=%v transport=%+v err=%v", *sent, f.Transport, e)
+	}
+	next := planner("claude:s2", "w:p2")
+	next.RegisteredAt = "2026-12-13T11:00:00Z"
+	s.Records = posts(planner("claude:s1", "w:p1"), next)
+	rt.agents = []Observation{idle("s2", "w:p2")}
+	if f, e = s.Dispatch(f.ID); e != nil || len(*sent) != 1 || (*sent)[0].Pane != "w:p2" || f.Transport.State != "sent" {
+		t.Fatalf("new planner session: sent=%v transport=%+v err=%v", *sent, f.Transport, e)
+	}
+	m := mutation(f, "new-session-answers")
+	m.Outcome, m.Summary = "fulfilled", "Planning the next step"
+	if f, e = s.Mutate(f.ID, "recheck", m); e != nil || f.State != "fulfilled" {
+		t.Fatal("recheck from the new session refused", f, e)
+	}
+}
+
+// A register post that cannot be read may be the agent that took the pane, so
+// nothing is sent until the register is whole again.
+func TestFollowupDispatchWaitsForAWholeRegister(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		broken      agentregister.Record
+		sendsAfter  int
+		reasonAfter string
+	}{
+		// B took A's pane; Herdr still shows A there.
+		{"newer_post_in_the_pane", agentregister.Record{Actor: "claude:b", Name: "dev-b", Role: "developer", Provider: "claude", RegisteredPane: "w:p1", HerdrSessionAtRegister: "claude:a"}, 0, "agent_target_unavailable"},
+		{"unrelated_post", agentregister.Record{Actor: "claude:c", Name: "dev-c", Role: "developer", Provider: "claude", RegisteredPane: "w:p9"}, 1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := fixture(t)
+			dir := t.TempDir()
+			clock := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+			store := agentregister.Open(dir, func() time.Time { return clock })
+			put := func(r agentregister.Record) {
+				t.Helper()
+				r.Cwd, r.StartedBy = dir, agentregister.StartedByAgent
+				if _, e := store.Put(r); e != nil {
+					t.Fatal(e)
+				}
+			}
+			put(agentregister.Record{Actor: "claude:a", Name: "dev-a", Role: "developer", Provider: "claude", RegisteredPane: "w:p1"})
+			before, e := os.ReadDir(dir)
+			if e != nil {
+				t.Fatal(e)
+			}
+			s.Records, s.Runtime = store.List, &fakeRuntime{agents: []Observation{idle("a", "w:p1")}}
+			f, sent := statusTo(t, s, "w:p1")
+			clock = clock.Add(time.Hour)
+			put(tc.broken)
+			after, e := os.ReadDir(dir)
+			if e != nil || len(after) != len(before)+1 {
+				t.Fatal(after, e)
+			}
+			for _, entry := range after {
+				if !slices.ContainsFunc(before, func(b os.DirEntry) bool { return b.Name() == entry.Name() }) {
+					if e := os.WriteFile(filepath.Join(dir, entry.Name()), []byte("{"), 0o644); e != nil {
+						t.Fatal(e)
+					}
+				}
+			}
+			if f, e = s.Dispatch(f.ID); e != nil || len(*sent) != 0 || f.Transport.State != "not_sent" || f.Transport.Reason != "agent_register_incomplete" {
+				t.Fatalf("sent with an unreadable post: sent=%v transport=%+v err=%v", *sent, f.Transport, e)
+			}
+			put(tc.broken)
+			if f, e = s.Dispatch(f.ID); e != nil || len(*sent) != tc.sendsAfter || tc.reasonAfter != "" && f.Transport.Reason != tc.reasonAfter {
+				t.Fatalf("after the post was fixed: sent=%v transport=%+v err=%v", *sent, f.Transport, e)
 			}
 		})
 	}
