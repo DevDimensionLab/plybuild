@@ -13,7 +13,6 @@ const (
 	HumanRequested      = "human_requested"
 	AgentSelfRegistered = "agent_self_registered"
 	FollowupKind        = "AgentFollowup@1"
-	OverviewKind        = "AgentWorkReadback@1"
 	ListKind            = "AgentFollowupList@1"
 )
 
@@ -178,27 +177,6 @@ type Source struct {
 	Freshness           string  `json:"freshness"`
 	SourceObservedAtUTC *string `json:"source_observed_at_utc"`
 	Coverage            string  `json:"coverage"`
-}
-type Agent struct {
-	AgentRef      string                `json:"agent_ref"`
-	Provider      string                `json:"provider"`
-	Status        string                `json:"status"`
-	Pane          string                `json:"pane"`
-	FollowupRefs  []Subject             `json:"followup_refs"`
-	Workspace     string                `json:"workspace"`
-	Tab           string                `json:"tab"`
-	TabLabel      string                `json:"tab_label,omitempty"`
-	BindingStatus string                `json:"binding_status"`
-	Work          *Work                 `json:"work"`
-	Capabilities  map[string]Capability `json:"capabilities"`
-}
-type Overview struct {
-	Kind          string     `json:"kind"`
-	SchemaVersion int        `json:"schema_version"`
-	ObservedAtUTC string     `json:"observed_at_utc"`
-	Sources       []Source   `json:"sources"`
-	Agents        []Agent    `json:"agents"`
-	Followups     []Followup `json:"followups"`
 }
 type List struct {
 	Kind          string     `json:"kind"`

@@ -5,21 +5,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-func runtimeScript(t *testing.T, body string) HerdrRuntime {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "herdr-fixture")
-	if e := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0700); e != nil {
-		t.Fatal(e)
-	}
-	return HerdrRuntime{Executable: p, Timeout: time.Second}
+// fakeHerdr answers Herdr calls in memory, so a test waits on state instead
+// of on process start under machine load. Process bounds have their own tests.
+func fakeHerdr(answer func(ctx context.Context, args []string) (string, error)) HerdrRuntime {
+	return HerdrRuntime{Executable: "herdr", run: func(ctx context.Context, stdout, _ io.Writer, args ...string) error {
+		out, err := answer(ctx, args)
+		if err == nil {
+			_, err = io.WriteString(stdout, out)
+		}
+		return err
+	}}
 }
+
 func TestHerdrRuntimeMalformedTruncatedUnavailable(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -49,40 +51,16 @@ func TestHerdrRuntimeSerializerDefaultsAndPrivacy(t *testing.T) {
 	}
 	s, d, _ := fixture(t)
 	s.Runtime = h
-	v, e := s.Overview()
+	d.TargetRef = agents[0].Ref()
+	f, e := s.Register(s.onlyProject(), d)
 	if e != nil {
 		t.Fatal(e)
 	}
-	b, _ := json.Marshal(v)
+	b, _ := json.Marshal(f)
 	if strings.Contains(string(b), "secret-") {
 		t.Fatal("private source metadata escaped")
 	}
-	d.TargetRef = agents[0].Ref()
-	if _, e = s.Register(s.onlyProject(), d); e != nil {
-		t.Fatal(e)
-	}
 }
-func TestAgentWorkLimitsAndPartialPreserveKnown(t *testing.T) {
-	s, _, _ := fixture(t)
-	rt := s.Runtime.(*fakeRuntime)
-	one := rt.agents[0]
-	for n := 0; n < 4097; n++ {
-		rt.agents = append(rt.agents, one)
-	}
-	v, e := s.Overview()
-	if e != nil || v.Sources[0].Status != "partial" {
-		t.Fatal(v, e)
-	}
-	n := s.native()
-	n.Partial = true
-	s.Native = func() NativeSnapshot { return n }
-	rt.agents = []Observation{one}
-	v, e = s.Overview()
-	if e != nil || v.Agents[0].Work == nil || v.Sources[1].Status != "partial" {
-		t.Fatal(v, e)
-	}
-}
-
 func TestHerdrRuntimePaneTextReadsThePaneAsIs(t *testing.T) {
 	var got [][]string
 	h := fakeHerdr(func(_ context.Context, args []string) (string, error) {

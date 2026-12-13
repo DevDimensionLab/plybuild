@@ -367,24 +367,6 @@ func TestFollowupTargetSpecificVetoCoverage(t *testing.T) {
 		})
 	}
 }
-func TestAgentWorkRosterFixturesHaveDistinctCurrentPanes(t *testing.T) {
-	b, e := os.ReadFile("../../schemas/agent-work-v1/examples/v1/overview-bound-unbound.json")
-	if e != nil {
-		t.Fatal(e)
-	}
-	var v Overview
-	if e = json.Unmarshal(b, &v); e != nil {
-		t.Fatal(e)
-	}
-	seen := map[string]bool{}
-	for _, a := range v.Agents {
-		key := a.Workspace + ":" + a.Pane
-		if seen[key] {
-			t.Fatal("R2: two current agents share one pane")
-		}
-		seen[key] = true
-	}
-}
 func seedHistoricalRetarget(t *testing.T, s *Service, f Followup, next Identity) (Followup, Mutation) {
 	t.Helper()
 	m := mutation(f, "historical-retarget")
@@ -498,11 +480,7 @@ func TestFollowupHistoricalRetarget(t *testing.T) {
 			if err != nil || len(listed.Items) != 1 || !reflect.DeepEqual(listed.Items[0], shown) {
 				t.Fatal(listed, err)
 			}
-			overview, err := s.Overview()
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, value := range []Followup{shown, original, listed.Items[0], overview.Followups[0]} {
+			for _, value := range []Followup{shown, original, listed.Items[0]} {
 				if _, ok := value.Capabilities["retarget"]; ok {
 					t.Fatal("retarget capability", value)
 				}

@@ -121,21 +121,11 @@ func TestAgentWorkContractFixtures(t *testing.T) {
 		t.Fatal(e)
 	}
 	artifact(t, "unknown-no-replay", uf)
-	n := u.Runtime.(*fakeRuntime).agents[0]
-	n.Session = "replacement-fixture"
-	n.Pane = "replacement-pane-fixture"
-	n.Terminal = "replacement-terminal-fixture"
-	u.Runtime.(*fakeRuntime).agents = append(u.Runtime.(*fakeRuntime).agents, n)
 	uf, e = u.Mutate(uf.ID, "cancel", mutation(uf, "cancel-1"))
 	if e != nil {
 		t.Fatal(e)
 	}
 	artifact(t, "cancelled", uf)
-	v, e := u.Overview()
-	if e != nil {
-		t.Fatal(e)
-	}
-	artifact(t, "overview-bound-unbound", v)
 	for _, state := range []string{"clear", "refusal", "partial"} {
 		self, sd, _ := fixture(t)
 		sd.NextCheckAtUTC = self.now()
@@ -161,13 +151,4 @@ func TestAgentWorkContractFixtures(t *testing.T) {
 		}
 		artifact(t, "unbound-self-registered-"+state, sf)
 	}
-
-	partial := u.native()
-	partial.Partial = true
-	u.Native = func() NativeSnapshot { return partial }
-	v, e = u.Overview()
-	if e != nil {
-		t.Fatal(e)
-	}
-	artifact(t, "overview-partial", v)
 }

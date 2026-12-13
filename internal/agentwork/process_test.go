@@ -1,7 +1,6 @@
 package agentwork
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -98,7 +97,7 @@ func TestFollowupConcurrentProcessesAndProcessDeath(t *testing.T) {
 		})
 	}
 }
-func TestFollowupMalformedStorePreservesOtherStatusSources(t *testing.T) {
+func TestFollowupMalformedStoreDoesNotAffectAgentRegistrationProjection(t *testing.T) {
 	s, d, _ := fixture(t)
 	f, e := s.Register(s.onlyProject(), d)
 	if e != nil {
@@ -115,9 +114,15 @@ func TestFollowupMalformedStorePreservesOtherStatusSources(t *testing.T) {
 	if _, e = s.Show(f.ID); e == nil {
 		t.Fatal("malformed source accepted")
 	}
-	v, e := s.Overview()
-	if e != nil || len(v.Agents) != 1 || v.Sources[2].Status != "unavailable" {
-		b, _ := json.Marshal(v)
-		t.Fatal(string(b), e)
+	if _, e = s.List(false); e == nil {
+		t.Fatal("malformed source accepted by list")
+	}
+	agents, e := s.Runtime.List()
+	if e != nil {
+		t.Fatal(e)
+	}
+	registrations, partial := ProjectRegistrations(agents)
+	if partial || len(registrations) != 1 || registrations[0] == nil || registrations[0].AgentRef != d.TargetRef {
+		t.Fatal(registrations, partial)
 	}
 }

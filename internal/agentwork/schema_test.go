@@ -25,7 +25,7 @@ func TestAgentWorkSchemaFieldParity(t *testing.T) {
 	if e = json.Unmarshal(b, &schema); e != nil {
 		t.Fatal(e)
 	}
-	for name, v := range map[string]any{"RegisterRequest": Draft{}, "Mutation": Mutation{}, "Registrar": Registrar{}, "CycleHistory": CycleHistory{}, "Followup": Followup{}, "Work": Work{}, "Subject": Subject{}, "Capability": Capability{}, "Transport": Transport{}, "Recheck": Recheck{}, "Source": Source{}, "Agent": Agent{}, "Overview": Overview{}, "List": List{}} {
+	for name, v := range map[string]any{"RegisterRequest": Draft{}, "Mutation": Mutation{}, "Registrar": Registrar{}, "CycleHistory": CycleHistory{}, "Followup": Followup{}, "Work": Work{}, "Subject": Subject{}, "Capability": Capability{}, "Transport": Transport{}, "Recheck": Recheck{}, "Source": Source{}, "List": List{}} {
 		typ := reflect.TypeOf(v)
 		def, ok := schema.Defs[name]
 		if !ok {
@@ -54,32 +54,5 @@ func TestAgentWorkSchemaFieldParity(t *testing.T) {
 		if count != len(def.Properties) {
 			t.Errorf("%s has schema-only fields", name)
 		}
-	}
-}
-
-func TestTabLabelFixtureCompatibility(t *testing.T) {
-	read := func(name string) Overview {
-		t.Helper()
-		b, e := os.ReadFile("../../schemas/agent-work-v1/examples/v1/" + name + ".json")
-		if e != nil {
-			t.Fatal(e)
-		}
-		var v Overview
-		if e = json.Unmarshal(b, &v); e != nil {
-			t.Fatal(e)
-		}
-		return v
-	}
-	old, current := read("overview-bound-unbound"), read("overview-tab-label")
-	if current.Kind != OverviewKind || current.SchemaVersion != 1 || current.Agents[0].TabLabel != "T965226AF owner Actual tab labels in Agent work" {
-		t.Fatal("optional label fixture changed contract", current)
-	}
-	current.Agents[0].TabLabel = ""
-	if !reflect.DeepEqual(old, current) {
-		t.Fatal("additive fixture changed existing fields")
-	}
-	b, _ := json.Marshal(current)
-	if strings.Contains(string(b), "tab_label") {
-		t.Fatal("old producer now requires label")
 	}
 }

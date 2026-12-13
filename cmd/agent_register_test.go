@@ -457,25 +457,7 @@ func TestAgentListProjectsWorkFromTheObservedPane(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &list); err != nil || len(list.Agents) != 6 {
 		t.Fatalf("list: %s; %v", out, err)
 	}
-	svc := &agentwork.Service{Root: root, Runtime: herdr, Now: func() time.Time { return registerNow }}
-	workflow := newAgentWorkCommand(func(string) (*agentwork.Service, error) { return svc, nil }, nil)
-	var other bytes.Buffer
-	workflow.SetOut(&other)
-	workflow.SetArgs([]string{"--format", "json"})
-	if err := workflow.Execute(); err != nil {
-		t.Fatal(err)
-	}
-	var overview agentwork.Overview
-	if err := json.Unmarshal(other.Bytes(), &overview); err != nil {
-		t.Fatal(err)
-	}
-	if len(overview.Agents) != 3 {
-		t.Fatalf("workflow agents should exclude invalid and repeated observations: %+v", overview.Agents)
-	}
-	byPane := map[string]agentwork.Agent{}
-	for _, row := range overview.Agents {
-		byPane[row.Pane] = row
-	}
+	eligible := map[string]agentwork.Observation{live.Pane: live, sessionless.Pane: sessionless}
 	projected := map[string]int{}
 	for _, row := range list.Agents {
 		switch row.Actor {
@@ -503,11 +485,16 @@ func TestAgentListProjectsWorkFromTheObservedPane(t *testing.T) {
 			continue
 		}
 		projected[row.Observation.Pane]++
-		want := byPane[row.Observation.Pane]
-		if row.Observation.Workspace != "w1" || work.Ref == "" || work.Ref != want.AgentRef ||
-			len(work.Capabilities) != 1 || work.Capabilities["register"] != want.Capabilities["register"] {
-			t.Errorf("pane %s workspace = %q, agent_work = %s, workflow row = %+v",
-				row.Observation.Pane, row.Observation.Workspace, row.Work, want)
+		observation, ok := eligible[row.Observation.Pane]
+		wantState := "unknown"
+		if row.Observation.Pane == sessionless.Pane {
+			wantState = "disabled"
+		}
+		registration := work.Capabilities["register"]
+		if !ok || row.Observation.Workspace != observation.Workspace || work.Ref != observation.Ref() ||
+			len(work.Capabilities) != 1 || registration.State != wantState ||
+			registration.Subject != (agentwork.Subject{AgentRef: work.Ref}) {
+			t.Errorf("pane %s workspace = %q, agent_work = %s", row.Observation.Pane, row.Observation.Workspace, row.Work)
 		}
 	}
 	if projected[live.Pane] != 1 || projected[sessionless.Pane] != 1 {

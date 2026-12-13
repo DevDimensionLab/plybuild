@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
@@ -9,44 +8,16 @@ import (
 	"github.com/spf13/cobra"
 	"io"
 	"os"
-	"os/signal"
 	"slices"
-	"syscall"
 )
 
 type agentWorkFactory func(string) (*agentwork.Service, error)
-
-// agentMetadataReader reads the public agent metadata for --metadata-only.
-type agentMetadataReader func(context.Context) agentwork.MetadataReadback
-
-func herdrAgentMetadata(ctx context.Context) agentwork.MetadataReadback {
-	return agentwork.StatusMetadataContext(ctx, agentwork.HerdrRuntime{Executable: "herdr"})
-}
 
 func agentWorkOutput(cmd *cobra.Command, format string, v any) error {
 	if format == "json" || workflowStatusJSON(cmd) {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(v)
 	}
 	switch x := v.(type) {
-	case agentwork.MetadataReadback:
-		fmt.Fprintf(cmd.OutOrStdout(), "Agent metadata · read %s · source %s · coverage %s\n", x.ObservedAtUTC, x.Sources[0].Status, x.Sources[0].Coverage)
-		for _, a := range x.Agents {
-			fmt.Fprintf(cmd.OutOrStdout(), "%s %s · %s · tab %s · workspace %s\n", a.Pane, a.Provider, a.Status, a.Tab, a.Workspace)
-		}
-	case agentwork.Overview:
-		fmt.Fprintf(cmd.OutOrStdout(), "Agent work · read %s\n", x.ObservedAtUTC)
-		for _, s := range x.Sources {
-			fmt.Fprintf(cmd.OutOrStdout(), "Source %s: %s · freshness %s\n", s.Source, s.Status, s.Freshness)
-		}
-		for _, a := range x.Agents {
-			fmt.Fprintf(cmd.OutOrStdout(), "%s %s · %s · pane %s · binding %s\n", a.AgentRef, a.Provider, a.Status, a.Pane, a.BindingStatus)
-			if a.Work != nil {
-				fmt.Fprintf(cmd.OutOrStdout(), "  Task %s · Run %s · registered %s · next %s: %s\n", a.Work.TaskID, a.Work.RunID, a.Work.Phase, a.Work.NextActor, a.Work.NextAction)
-			}
-		}
-		for _, f := range x.Followups {
-			printFollowup(cmd, f)
-		}
 	case agentwork.List:
 		fmt.Fprintf(cmd.OutOrStdout(), "Follow-ups · read %s\n", x.ObservedAtUTC)
 		for _, f := range x.Items {
@@ -72,33 +43,6 @@ func agentWorkFormat(cmd *cobra.Command, format string) error {
 		return fmt.Errorf("agent_work_json_format_conflict")
 	}
 	return nil
-}
-func newAgentWorkCommand(factory agentWorkFactory, metadata agentMetadataReader) *cobra.Command {
-	var root, format string
-	var metadataOnly bool
-	c := &cobra.Command{Use: "agents", SilenceUsage: true, Short: "Read public fresh agent observations and separate native work/follow-ups", Args: cobra.NoArgs, PersistentPreRunE: func(*cobra.Command, []string) error { return nil }, RunE: func(cmd *cobra.Command, _ []string) error {
-		if e := agentWorkFormat(cmd, format); e != nil {
-			return e
-		}
-		if metadataOnly {
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			return agentWorkOutput(cmd, format, metadata(ctx))
-		}
-		s, e := factory(root)
-		if e != nil {
-			return e
-		}
-		o, e := s.Overview()
-		if e != nil {
-			return e
-		}
-		return agentWorkOutput(cmd, format, o)
-	}}
-	c.Flags().BoolVar(&metadataOnly, "metadata-only", false, "read only versioned public status metadata; no native work or history reads")
-	c.Flags().StringVar(&root, "workspace", "", "physical Ply workspace root (default: discover)")
-	c.Flags().StringVar(&format, "format", "text", "text or json")
-	return c
 }
 func readAgentWorkInput(path string, out any) error {
 	f, e := os.Open(path)

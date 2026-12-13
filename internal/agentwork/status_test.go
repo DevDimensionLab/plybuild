@@ -2,68 +2,46 @@ package agentwork
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
-	"sync"
 	"testing"
 )
 
-func TestAgentWorkPrivacyBindingAndReadOnly(t *testing.T) {
-	s, _, _ := fixture(t)
-	second := s.Runtime.(*fakeRuntime).agents[0]
-	second.Session = "private-unbound"
-	second.Pane = "private-pane"
-	s.Runtime.(*fakeRuntime).agents = append(s.Runtime.(*fakeRuntime).agents, second)
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			v, e := s.Overview()
-			if e != nil {
-				t.Error(e)
-				return
-			}
-			b, _ := json.Marshal(v)
-			for _, secret := range []string{"session-fixture", "terminal-fixture", "private-unbound"} {
-				if strings.Contains(string(b), secret) {
-					t.Error("private identity leaked")
-				}
-			}
-			if len(v.Agents) != 2 || v.Agents[0].Work == nil && v.Agents[1].Work == nil {
-				t.Error(v)
-			}
-			for _, a := range v.Agents {
-				if a.Status == "done" && a.Work != nil && a.Work.Phase != "working" {
-					t.Error("turn marked native delivered")
-				}
-			}
-		}()
+func TestProjectRegistrationsProtectsPrivateIdentity(t *testing.T) {
+	complete := Observation{Identity: Identity{
+		Provider: "codex", Session: "session-fixture", Workspace: "w", Tab: "t", Pane: "p", Terminal: "terminal-fixture",
+	}}
+	incomplete := complete
+	incomplete.Session = ""
+	incomplete.Pane = "q"
+	invalid := complete
+	invalid.Workspace = "invalid workspace"
+	got, partial := ProjectRegistrations([]Observation{complete, incomplete, complete, invalid})
+	if !partial || len(got) != 4 || got[0] == nil || got[1] == nil || got[2] != nil || got[3] != nil {
+		t.Fatalf("unexpected registrations: %v (partial=%t)", got, partial)
 	}
-	wg.Wait()
-	db, e := s.read()
-	if e != nil || db.Sequence != 0 {
-		t.Fatal("read created state", e)
+	for i, want := range []struct {
+		ref   string
+		state string
+	}{{complete.Ref(), "unknown"}, {incomplete.Ref(), "disabled"}} {
+		registration := got[i].Capabilities["register"]
+		if got[i].AgentRef != want.ref || registration.Subject != (Subject{AgentRef: want.ref}) || registration.State != want.state {
+			t.Errorf("registration %d: %+v", i, got[i])
+		}
+	}
+	b, err := json.Marshal(got)
+	if err != nil || strings.Contains(string(b), "session-fixture") || strings.Contains(string(b), "terminal-fixture") {
+		t.Fatal("private identity leaked", err)
 	}
 }
-func TestAgentWorkSourceOutcomesAndReusedPane(t *testing.T) {
-	s, _, _ := fixture(t)
-	rt := s.Runtime.(*fakeRuntime)
-	rt.agents = nil
-	v, e := s.Overview()
-	if e != nil || v.Sources[0].Status != "empty" {
-		t.Fatal(v, e)
-	}
-	rt.err = errors.New("secret source output")
-	v, e = s.Overview()
-	b, _ := json.Marshal(v)
-	if e != nil || v.Sources[0].Status != "unavailable" || strings.Contains(string(b), "secret") {
-		t.Fatal(v, e)
-	}
-	rt.err = nil
-	rt.agents = []Observation{{Identity: Identity{Provider: "codex", Pane: "reuse", Session: "replacement", Workspace: "w", Tab: "t", Terminal: "term"}, Status: "done"}}
-	v, e = s.Overview()
-	if e != nil || v.Agents[0].Work != nil || v.Agents[0].BindingStatus != "unbound" {
-		t.Fatal(v, e)
+
+func TestProjectRegistrationsReportsTruncation(t *testing.T) {
+	one := Observation{Identity: Identity{
+		Provider: "codex", Session: "session", Workspace: "w", Tab: "t", Pane: "p", Terminal: "terminal",
+	}}
+	agents := make([]Observation, 4097)
+	agents[0] = one
+	got, partial := ProjectRegistrations(agents)
+	if !partial || len(got) != 4096 || got[0] == nil || got[0].AgentRef != one.Ref() {
+		t.Fatalf("unexpected truncated projection: length=%d partial=%t", len(got), partial)
 	}
 }

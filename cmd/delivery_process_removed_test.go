@@ -43,7 +43,6 @@ func TestOldDeliveryProcessCommandsAndFlagsDoNotExist(t *testing.T) {
 		{"workspace", "task", "queue", "set"},
 		{"workflow", "goal-start"},
 		{"workflow", "status"},
-		{"workflow", "agents"},
 		{"workflow", "input"},
 		{"workflow", "notification", "send"},
 	} {

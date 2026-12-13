@@ -2,7 +2,6 @@ package agentwork
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -89,48 +88,6 @@ func TestProducerAnswerPrivacyBeforeStorage(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-func TestProducerBothLabelProjections(t *testing.T) {
-	labels := append(privateAnswerValues(), "", " ", "bad\nlabel", strings.Repeat("😀", 129), "Vanlig agentnavn", strings.Repeat("😀", 128))
-	for _, label := range labels {
-		t.Run(label, func(t *testing.T) {
-			s, _, _ := fixture(t)
-			p := filepath.Join(t.TempDir(), "label")
-			writeLabelResponse(t, p, label)
-			h := fakeHerdr(func(_ context.Context, args []string) (string, error) {
-				switch args[0] + " " + args[1] {
-				case "agent list":
-					return `{"result":{"type":"agent_list","agents":[{"agent":"codex","agent_status":"idle","workspace_id":"w-fixture","tab_id":"tab-fixture","pane_id":"pane-fixture","terminal_id":"terminal-fixture","agent_session":{"agent":"codex","kind":"id","value":"session-fixture"}}]}}`, nil
-				case "tab list":
-					b, e := os.ReadFile(p)
-					return string(b), e
-				}
-				return "", fmt.Errorf("exit 9")
-			})
-			s.Runtime = h
-			rich, e := s.Overview()
-			if e != nil || len(rich.Agents) != 1 {
-				t.Fatal(rich, e)
-			}
-			meta := StatusMetadata(h)
-			if len(meta.Agents) != 1 {
-				t.Fatal(meta)
-			}
-			want := ""
-			if label == "Vanlig agentnavn" || label == strings.Repeat("😀", 128) {
-				want = label
-			}
-			for _, got := range []string{rich.Agents[0].TabLabel, meta.Agents[0].TabLabel} {
-				if got != want {
-					t.Errorf("label %q want %q", got, want)
-				}
-			}
-			raw := metadataRaw(map[string]any{"result": map[string]any{"type": "agent_list", "agents": []any{metadataRow("p")}}})
-			if got := metadataFixture(t, raw); len(got.Agents) != 1 {
-				t.Fatal(got)
-			}
-		})
 	}
 }
 func TestProducerQualifiedCallbackBeforeClaim(t *testing.T) {

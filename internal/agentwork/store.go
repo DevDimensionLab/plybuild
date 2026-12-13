@@ -139,15 +139,6 @@ func (s *Service) Show(id string) (Followup, error) {
 	return s.public(r.Value), nil
 }
 func (s *Service) List(due bool) (List, error) {
-	out, err := s.list(due, func() NativeSnapshot { return NativeSnapshot{} })
-	if err == nil {
-		out.Sources = []Source{followupListSource()}
-	}
-	return out, err
-}
-
-// list projects each row against one request-local native basis.
-func (s *Service) list(due bool, native func() NativeSnapshot) (List, error) {
 	o := List{Kind: ListKind, SchemaVersion: 1, ObservedAtUTC: s.now(), Items: []Followup{}}
 	works, e := s.stores()
 	if e != nil {
@@ -168,13 +159,13 @@ func (s *Service) list(due bool, native func() NativeSnapshot) (List, error) {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	n := native()
 	for _, id := range ids {
 		f := records[id].Value
 		if !due || f.State == "waiting" && f.Transport.State == "not_sent" && s.isDue(f) {
-			o.Items = append(o.Items, s.publicWithNative(f, n))
+			o.Items = append(o.Items, s.publicWithNative(f, NativeSnapshot{}))
 		}
 	}
+	o.Sources = []Source{followupListSource()}
 	return o, nil
 }
 func cycleRef(id string, cycle int) string { return id + "/cycle/" + strconv.Itoa(cycle) }
