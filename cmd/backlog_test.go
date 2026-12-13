@@ -902,3 +902,141 @@ func TestBacklogShowJSONGivesFilePathAndState(t *testing.T) {
 	}
 	show(string(backlog.FileMissing))
 }
+
+func TestBacklogTypeSetChangeAndClear(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	flags := []string{"--project", "ply", "--format", "json"}
+	added := f.success(t, "details", append([]string{"add", "--title", "Classify"}, flags...)...)
+	id := decodeBacklogItem(t, added).ID
+	if strings.Contains(added, `"type"`) {
+		t.Fatalf("new item without type = %s", added)
+	}
+
+	for _, value := range []string{"feil-drift", "feil", "ustabil-test", "funksjon", "ide", "prosess", "samlesak", "uklar"} {
+		out := f.success(t, "", append([]string{"type", id, value}, flags...)...)
+		if !strings.Contains(out, `"type": "`+value+`"`) {
+			t.Fatalf("type %s = %s", value, out)
+		}
+	}
+	path := filepath.Join(f.roots["ply"], "data", "backlog", id+".json")
+	oldTime := time.Unix(123456789, 0)
+	if err := os.Chtimes(path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	f.success(t, "", append([]string{"type", id, "uklar"}, flags...)...)
+	info, err := os.Stat(path)
+	if err != nil || !info.ModTime().Equal(oldTime) {
+		t.Fatalf("setting the same type rewrote the item: %v, %v", info, err)
+	}
+
+	for _, args := range [][]string{
+		{"type", id}, {"type", id, "feil", "--clear"}, {"type", id, ""},
+		{"type", id, "Feil"}, {"add", "--title", "Invalid", "--type", "future"},
+	} {
+		_, err := f.run("details", append(args, flags...)...)
+		var failure *backlog.Error
+		if !errors.As(err, &failure) || failure.Class != backlog.ClassInvalidArguments {
+			t.Errorf("%q error = %v, want invalid_arguments", args, err)
+		}
+	}
+	for _, args := range [][]string{{"type", id, "Feil"}, {"add", "--title", "Invalid", "--type", "future"}} {
+		_, err := f.run("details", append(args, flags...)...)
+		const want = backlog.ClassInvalidArguments + ": type must be one of feil-drift, feil, ustabil-test, funksjon, ide, prosess, samlesak, uklar"
+		if err == nil || err.Error() != want {
+			t.Errorf("%q error = %v, want %s", args, err, want)
+		}
+	}
+	_, err = f.run("", append([]string{"type", "20261101-0000000b", "feil"}, flags...)...)
+	var failure *backlog.Error
+	if !errors.As(err, &failure) || failure.Class != backlog.ClassItemNotFound {
+		t.Errorf("type for unknown item = %v, want item_not_found", err)
+	}
+	if out := f.success(t, "", append([]string{"type", id, "--clear"}, flags...)...); out != added {
+		t.Fatalf("type --clear = %s, want %s", out, added)
+	}
+}
+
+func TestBacklogAddAndFilterByType(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	flags := []string{"--project", "ply", "--format", "json"}
+	source := filepath.Join(t.TempDir(), "spec.md")
+	if err := os.WriteFile(source, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	add := func(value string, extra ...string) string {
+		t.Helper()
+		args := []string{"add", "--title", "Classify", "--type", value, "--priority", "7"}
+		out := f.success(t, "details", append(append(args, extra...), flags...)...)
+		id := decodeBacklogItem(t, out).ID
+		shown := f.success(t, "", append([]string{"show", id}, flags...)...)
+		for _, result := range []string{out, shown} {
+			hasType := strings.Contains(result, `"type"`)
+			if (value == "" && hasType) || (value != "" && !strings.Contains(result, `"type": "`+value+`"`)) {
+				t.Fatalf("type %q in %s", value, result)
+			}
+		}
+		return id
+	}
+	defect := add("feil")
+	feature := add("funksjon", "--file", source)
+	untyped := add("")
+	for value, id := range map[string]string{"feil": defect, "funksjon": feature, "": untyped} {
+		out := f.success(t, "", append([]string{"list", "--type", value, "--priority", "7"}, flags...)...)
+		items := decodeBacklogList(t, out).Items
+		if len(items) != 1 || items[0].ID != id || (value == "") == strings.Contains(out, `"type"`) {
+			t.Errorf("list --type %q = %s, want %s", value, out, id)
+		}
+	}
+	shown := f.success(t, "", "show", defect, "--project", "ply")
+	list := f.success(t, "", "list", "--project", "ply", "--type", "feil")
+	if !strings.Contains(shown, "priority: 7\ntype: feil\n") || !strings.Contains(list, "priority: 7  type: feil\n") {
+		t.Fatalf("show = %s, list = %s", shown, list)
+	}
+}
+
+func TestBacklogStoredUnknownTypeCanBeReadReplacedAndCleared(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	const id = "20261101-0000000b"
+	stored := `{"id":"` + id + `","title":"Old","text":"details","created_at":"2026-11-01T10:00:00Z","status":"open","notes":[],"type":"future"}`
+	path := writeBacklogItem(t, filepath.Join(f.roots["ply"], "data", "backlog"), id, stored)
+	for _, args := range [][]string{{"show", id}, {"list"}, {"list", "--type", "future"}} {
+		textOutput := f.success(t, "", append(args, "--project", "ply")...)
+		jsonOutput := f.success(t, "", append(args, "--project", "ply", "--format", "json")...)
+		if !strings.Contains(textOutput, "type: future\n") || !strings.Contains(jsonOutput, `"type": "future"`) {
+			t.Errorf("%v = %s / %s", args, textOutput, jsonOutput)
+		}
+	}
+	flags := []string{"--project", "ply", "--format", "json"}
+	if out := f.success(t, "", append([]string{"list", "--type", "Future"}, flags...)...); len(decodeBacklogList(t, out).Items) != 0 {
+		t.Errorf("non-exact type filter matched: %s", out)
+	}
+
+	replaced := f.success(t, "", append([]string{"type", id, "ide"}, flags...)...)
+	if !strings.Contains(replaced, `"type": "ide"`) {
+		t.Errorf("type replace = %s", replaced)
+	}
+	if err := os.WriteFile(path, []byte(stored), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.success(t, "", append([]string{"type", id, "--clear"}, flags...)...)
+	shown := f.success(t, "", append([]string{"show", id}, flags...)...)
+	if strings.Contains(shown, `"type"`) {
+		t.Errorf("show after clearing unknown type = %s", shown)
+	}
+}
+
+func TestBacklogShowsArchivedUnknownType(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	const id = "20261101-0000000b"
+	stored := `{"id":"` + id + `","title":"Old","text":"details","created_at":"2026-11-01T10:00:00Z","status":"done","notes":[],"type":"future"}`
+	writeBacklogItem(t, filepath.Join(f.roots["ply"], "data", "backlog"), id, stored)
+	f.success(t, "", "archive", id, "--group", "g", "--new-group", "--project", "ply")
+
+	for _, args := range [][]string{{"show", id}, {"group", "g"}} {
+		textOutput := f.success(t, "", append(args, "--project", "ply")...)
+		jsonOutput := f.success(t, "", append(args, "--project", "ply", "--format", "json")...)
+		if !strings.Contains(textOutput, "type: future\n") || !strings.Contains(jsonOutput, `"type": "future"`) {
+			t.Errorf("%v = %s / %s", args, textOutput, jsonOutput)
+		}
+	}
+}

@@ -77,6 +77,7 @@ type Item struct {
 	Topics    []string `json:"topics,omitempty"`
 	Agent     string   `json:"agent,omitempty"`
 	Priority  Priority `json:"priority,omitempty"`
+	Type      Type     `json:"type,omitempty"`
 }
 
 // Summary is one item as shown by List.
@@ -91,6 +92,7 @@ type Summary struct {
 	Topics    []string `json:"topics,omitempty"`
 	Agent     string   `json:"agent,omitempty"`
 	Priority  Priority `json:"priority,omitempty"`
+	Type      Type     `json:"type,omitempty"`
 }
 
 // InvalidFile is a *.json file in the backlog directory that cannot be read as an item.
@@ -158,7 +160,7 @@ func (s Store) List() (ListResult, error) {
 		if len(item.Notes) > 0 {
 			updated = item.Notes[len(item.Notes)-1].At
 		}
-		result.Items = append(result.Items, Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority})
+		result.Items = append(result.Items, Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type})
 	}
 	sort.Slice(result.Items, func(i, j int) bool {
 		a, b := result.Items[i], result.Items[j]
@@ -183,11 +185,11 @@ func (s Store) Read(id string) (Item, error) {
 
 // Add creates a new item with a trimmed one-line title and verbatim text.
 func (s Store) Add(title, text string) (Item, error) {
-	return s.AddWithAgentAndPriority(title, text, "", "")
+	return s.AddWithAgentAndPriority(title, text, "", "", "")
 }
 
-// AddWithAgentAndPriority creates an item with an optional agent and priority.
-func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Priority) (Item, error) {
+// AddWithAgentAndPriority creates an item with an optional agent, priority and type.
+func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Priority, itemType Type) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
 	}
@@ -202,6 +204,9 @@ func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Prior
 		return Item{}, err
 	}
 	if err := priority.Validate(); err != nil {
+		return Item{}, err
+	}
+	if err := itemType.Validate(); err != nil {
 		return Item{}, err
 	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
@@ -221,7 +226,7 @@ func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Prior
 		if taken {
 			continue
 		}
-		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, Agent: agent, Priority: priority}
+		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, Agent: agent, Priority: priority, Type: itemType}
 		return item, s.write(item)
 	}
 	return Item{}, errNoUniqueID

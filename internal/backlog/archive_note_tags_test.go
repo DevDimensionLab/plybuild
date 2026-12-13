@@ -179,12 +179,56 @@ func TestSetPriorityAcceptsOnlyOneToTen(t *testing.T) {
 	for _, value := range []string{"0", "11", "07", "7.0", "+7", " 7", "p1", "p2", "p3"} {
 		_, err := f.store.SetPriority(item.ID, Priority(value))
 		requireClass(t, err, ClassInvalidArguments)
-		_, err = f.store.AddWithAgentAndPriority("t", "x", "", Priority(value))
+		_, err = f.store.AddWithAgentAndPriority("t", "x", "", Priority(value), "")
 		requireClass(t, err, ClassInvalidArguments)
 	}
 	for _, value := range []string{"1", "10", ""} {
 		if set, err := f.store.SetPriority(item.ID, Priority(value)); err != nil || set.Priority != Priority(value) {
 			t.Fatalf("SetPriority(%q) = %q, %v", value, set.Priority, err)
 		}
+	}
+}
+
+func TestArchiveCarriesTypeAndDetectsDifferentTypeOnRetry(t *testing.T) {
+	f := newArchiveFixture(t)
+	item := f.done(t, "")
+	data, err := os.ReadFile(f.store.path(item.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withType := strings.Replace(string(data), `"status": "done",`, `"status": "done", "type": "future",`, 1)
+	writeItemFile(t, f.store, item.ID, withType)
+
+	f.archiveOK(t, item.ID, "g", true)
+	group, err := f.archive.ReadGroup("g")
+	if err != nil || len(group.Items) != 1 {
+		t.Fatalf("group = %+v, %v", group, err)
+	}
+	encoded, err := json.Marshal(group.Items[0])
+	if err != nil || !strings.Contains(string(encoded), `"type":"future"`) {
+		t.Fatalf("archived item = %s, %v", encoded, err)
+	}
+
+	writeItemFile(t, f.store, item.ID, strings.Replace(withType, `"future"`, `"feil"`, 1))
+	before := f.tree(t)
+	_, err = f.store.Archive(item.ID, f.archive, "g", false)
+	requireClass(t, err, ClassArchiveConflict)
+	f.requireUnchanged(t, before)
+}
+
+func TestReadRejectsNonStringTypes(t *testing.T) {
+	f := newArchiveFixture(t)
+	item := f.done(t, "")
+	data, err := os.ReadFile(f.store.path(item.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{`null`, `1`, `true`, `[]`, `{}`} {
+		t.Run(value, func(t *testing.T) {
+			raw := strings.Replace(string(data), `"status": "done",`, `"status": "done", "type": `+value+`,`, 1)
+			writeItemFile(t, f.store, item.ID, raw)
+			_, err := f.store.Read(item.ID)
+			requireClass(t, err, ClassInvalidArguments)
+		})
 	}
 }

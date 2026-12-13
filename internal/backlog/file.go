@@ -34,11 +34,11 @@ const (
 // file at the absolute path source. The source is opened read-only and never changed.
 // The item file is written last; a failed write removes the copy only when the item is proven absent.
 func (s Store) AddFile(title, source string) (Item, error) {
-	return s.AddFileWithAgentAndPriority(title, source, "", "")
+	return s.AddFileWithAgentAndPriority(title, source, "", "", "")
 }
 
-// AddFileWithAgentAndPriority creates an item with a file copy and an optional agent and priority.
-func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority Priority) (Item, error) {
+// AddFileWithAgentAndPriority creates an item with a file copy and an optional agent, priority and type.
+func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority Priority, itemType Type) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
 	}
@@ -50,6 +50,9 @@ func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority
 		return Item{}, err
 	}
 	if err := priority.Validate(); err != nil {
+		return Item{}, err
+	}
+	if err := itemType.Validate(); err != nil {
 		return Item{}, err
 	}
 	if !filepath.IsAbs(source) {
@@ -108,7 +111,7 @@ func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority
 			return Item{}, ioError("move file", err)
 		}
 		moved = true
-		item := Item{ID: id, Title: title, Text: "", CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, File: &File{Name: name, Size: size}, Agent: agent, Priority: priority}
+		item := Item{ID: id, Title: title, Text: "", CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, File: &File{Name: name, Size: size}, Agent: agent, Priority: priority, Type: itemType}
 		if err := s.publish(item, directory); err != nil {
 			// Replaced=false does not prove absence; only a missing item file does.
 			if _, statErr := os.Lstat(s.path(id)); errors.Is(statErr, fs.ErrNotExist) {
