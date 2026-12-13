@@ -1,7 +1,6 @@
 package agentwork
 
 import (
-	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -12,11 +11,7 @@ func TestHumanFollowupIgnoresOpenQuestion(t *testing.T) {
 	target := Identity{"claude", "human-chosen-session", "workspace", "tab", "pane", "terminal"}
 	askQuestion(t, h, root, repo, "human-followup", &target.Session)
 	before := treeSnapshot(t, humanInputStore(t, root))
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	qualifyTestCallback(t, root, binary)
+	setTestPlyPATH(t)
 	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
 	sends := 0
 	agents := []Observation{{Identity: target, Status: "idle", Ready: boolp(true)}}

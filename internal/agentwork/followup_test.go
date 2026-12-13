@@ -31,13 +31,18 @@ func fixture(t *testing.T) (*Service, Draft, *atomic.Int32) {
 	s := &Service{Root: root, Now: func() time.Time { return now }, Runtime: rt, Records: noPosts, Native: func() NativeSnapshot {
 		return NativeSnapshot{Available: true, VetoCoverageComplete: true, Vetoes: map[string]string{}}
 	}, Send: func(Identity, string) error { calls.Add(1); return nil }}
-	binary, e := os.Executable()
-	if e != nil {
-		t.Fatal(e)
-	}
-	qualifyTestCallback(t, root, binary)
+	setTestPlyPATH(t)
 	d := Draft{PublicationKey: "review/1", OwnerRef: "owner-fixture", MandateRef: "mandate-fixture", Registrar: Registrar{Kind: HumanRequested, ActorRef: "human-fixture"}, TargetRef: s.refOf(t, target.Pane), WaitKind: "review", WaitRef: "review-fixture", NextCheckAtUTC: now.Add(time.Minute).Format(time.RFC3339)}
 	return s, d, calls
+}
+
+func setTestPlyPATH(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ply"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
 }
 
 // noPosts is an empty agent register.

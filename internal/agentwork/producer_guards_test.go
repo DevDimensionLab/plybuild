@@ -1,9 +1,6 @@
 package agentwork
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,25 +9,6 @@ import (
 	"testing"
 )
 
-func qualifyTestCallback(t *testing.T, root, path string) {
-	t.Helper()
-	path, e := filepath.EvalSymlinks(path)
-	if e != nil {
-		t.Fatal(e)
-	}
-	b, e := os.ReadFile(path)
-	if e != nil {
-		t.Fatal(e)
-	}
-	raw, _ := json.Marshal(map[string]any{"path": path, "sha256": fmt.Sprintf("sha256:%x", sha256.Sum256(b)), "qualification_ref": "TA2E037F9-tests"})
-	dir := root
-	if e = os.MkdirAll(dir, 0700); e != nil {
-		t.Fatal(e)
-	}
-	if e = os.WriteFile(filepath.Join(dir, "ply-callback.local.json"), raw, 0600); e != nil {
-		t.Fatal(e)
-	}
-}
 func privateAnswerValues() []string {
 	return []string{"/Users/me", "/uSeRs/me", "/private/file", "/home/me", "/tmp/build", "~/repo", `~\repo`, "xoxb-value", "xoxa-value", "xoxp-value", "xoxr-value", "xoxs-value", "xapp-value", "TOKEN=value", "password=value", "secret=value", "run 12345678-abcd-abcd-abcd-123456789abc"}
 }
@@ -90,75 +68,75 @@ func TestProducerAnswerPrivacyBeforeStorage(t *testing.T) {
 		}
 	}
 }
-func TestProducerQualifiedCallbackBeforeClaim(t *testing.T) {
-	for _, mode := range []string{"missing-config", "missing", "changed", "relative", "no-evidence", "not-executable", "valid"} {
-		t.Run(mode, func(t *testing.T) {
-			s, d, calls := fixture(t)
-			d.NextCheckAtUTC = s.now()
-			f, e := s.Register(s.onlyProject(), d)
-			if e != nil {
-				t.Fatal(e)
-			}
-			path := filepath.Join(t.TempDir(), "qualified ply")
-			if e = os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0700); e != nil {
-				t.Fatal(e)
-			}
-			path, e = filepath.EvalSymlinks(path)
-			if e != nil {
-				t.Fatal(e)
-			}
-			qualifyTestCallback(t, s.Root, path)
-			switch mode {
-			case "missing-config":
-				os.Remove(filepath.Join(s.Root, "ply-callback.local.json"))
-			case "relative", "no-evidence":
-				configPath := filepath.Join(s.Root, "ply-callback.local.json")
-				raw, _ := os.ReadFile(configPath)
-				var pin map[string]any
-				json.Unmarshal(raw, &pin)
-				if mode == "relative" {
-					pin["path"] = "ply"
-				} else {
-					delete(pin, "qualification_ref")
-				}
-				raw, _ = json.Marshal(pin)
-				os.WriteFile(configPath, raw, 0600)
-			case "not-executable":
-				os.Chmod(path, 0600)
-			case "missing":
-				os.Remove(path)
-			case "changed":
-				os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0700)
-			}
-			old := t.TempDir()
-			os.WriteFile(filepath.Join(old, "ply"), []byte("#!/bin/sh\nexit 99\n"), 0700)
-			t.Setenv("PATH", old)
-			var message string
-			s.Send = func(_ Identity, m string) error { calls.Add(1); message = m; return nil }
-			before, _ := s.read()
-			got, e := s.Dispatch(f.ID)
-			if mode != "valid" {
-				after, _ := s.read()
-				if e == nil || calls.Load() != 0 || !reflect.DeepEqual(before, after) {
-					t.Fatal("unqualified executor consumed cycle", got, e)
-				}
-				return
-			}
-			if e != nil || calls.Load() != 1 {
-				t.Fatal(got, e)
-			}
-			if !strings.HasPrefix(message, "Status question from the user:") {
-				t.Error("useful question must come first", message)
-			}
-			for _, text := range []string{path, "outcome=fulfilled", "UTF-16", "summary", "done", "next", "blocker", "generation", "cycle", "waiting", "no authority"} {
-				if !strings.Contains(message, text) {
-					t.Errorf("missing %q", text)
-				}
-			}
-			if bytes.Contains([]byte(message), []byte("`ply workflow")) {
-				t.Fatal("PATH callback")
-			}
-		})
+func TestDispatchUsesPlyFromPATH(t *testing.T) {
+	s, d, calls := fixture(t)
+	d.NextCheckAtUTC = s.now()
+	f, err := s.Register(s.onlyProject(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bin, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(bin, "test's ply")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(target), filepath.Join(bin, "ply")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	var message string
+	s.Send = func(_ Identity, m string) error {
+		calls.Add(1)
+		message = m
+		return nil
+	}
+
+	got, err := s.Dispatch(f.ID)
+	if err != nil || got.Transport.State != "sent" || calls.Load() != 1 {
+		t.Fatalf("dispatch = %s, sends = %d, error = %v", got.Transport.State, calls.Load(), err)
+	}
+	if !strings.HasPrefix(message, "Status question from the user:") {
+		t.Error("useful question must come first", message)
+	}
+	quoted := "'" + filepath.Join(bin, "test'\\''s ply") + "'"
+	for _, text := range []string{
+		"`" + quoted + " workflow followup show " + f.ID + " ",
+		"`" + quoted + " workflow followup recheck " + f.ID + " ",
+		"outcome=fulfilled", "UTF-16", "summary", "done", "next", "blocker", "generation", "cycle", "waiting", "no authority",
+	} {
+		if !strings.Contains(message, text) {
+			t.Errorf("missing %q in prompt: %s", text, message)
+		}
+	}
+}
+
+func TestDispatchRequiresPlyBeforeClaim(t *testing.T) {
+	s, d, calls := fixture(t)
+	t.Setenv("PATH", t.TempDir())
+	d.NextCheckAtUTC = s.now()
+	f, err := s.Register(s.onlyProject(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.Dispatch(f.ID)
+	if err == nil || err.Error() != "followup_ply_not_found" {
+		t.Errorf("dispatch error = %v, want followup_ply_not_found", err)
+	}
+	after, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 0 || got.Transport.State != "not_sent" || !reflect.DeepEqual(before, after) {
+		t.Fatalf("missing ply consumed cycle: transport = %+v, sends = %d", got.Transport, calls.Load())
 	}
 }
 

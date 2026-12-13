@@ -2,6 +2,8 @@ package agentwork
 
 import (
 	"fmt"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -300,6 +302,22 @@ func (s *Service) eligibility(f Followup) (Identity, string) {
 	return target.Identity, ""
 }
 
+func statusCallbackCommand() (string, error) {
+	path, err := exec.LookPath("ply")
+	if err != nil {
+		return "", fmt.Errorf("followup_ply_not_found")
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("followup_ply_not_found")
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("followup_ply_not_found")
+	}
+	return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'", nil
+}
+
 // Dispatch reserves unknown durably before the one possible input. This lock
 // serializes cancellation with this attempt, but Herdr get→prompt is
 // best effort: a provider may change session or queue input between those calls.
@@ -335,7 +353,7 @@ func (s *Service) Dispatch(id string) (Followup, error) {
 		if s.Send == nil {
 			return fmt.Errorf("followup_transport_unavailable")
 		}
-		callback, e := s.callbackExecutor()
+		callback, e := statusCallbackCommand()
 		if e != nil {
 			return e
 		}

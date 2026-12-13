@@ -176,11 +176,7 @@ func TestQuestionHistoryDoesNotControlHumanFollowup(t *testing.T) {
 			rt := &fakeRuntime{agents: []Observation{{Identity: a, Status: "idle", Ready: boolp(true)}, {Identity: bi, Status: "idle", Ready: boolp(true)}}}
 			sent := map[Identity]int{}
 			before := treeSnapshot(t, store)
-			binary, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			qualifyTestCallback(t, root, binary)
+			setTestPlyPATH(t)
 			s := &Service{Root: root, Now: func() time.Time { return now }, Runtime: rt, Records: noPosts, Native: func() NativeSnapshot { return readNative(d, root) }, Send: func(i Identity, _ string) error { sent[i]++; return nil }}
 			for _, target := range []Identity{a, bi} {
 				ref := s.refOf(t, target.Pane)
