@@ -82,13 +82,15 @@ func isolate() (string, error) {
 		return "", err
 	}
 	for name, dir := range map[string]string{
-		"HOME":            "home",
-		"TMPDIR":          "tmp",
-		"GOTMPDIR":        "tmp",
-		"XDG_CONFIG_HOME": "home/.config",
-		"XDG_STATE_HOME":  "home/.local/state",
-		"XDG_CACHE_HOME":  "home/.cache",
-		"XDG_DATA_HOME":   "home/.local/share",
+		"HOME":              "home",
+		"CLAUDE_CONFIG_DIR": "providers/claude",
+		"CODEX_HOME":        "providers/codex",
+		"TMPDIR":            "tmp",
+		"GOTMPDIR":          "tmp",
+		"XDG_CONFIG_HOME":   "home/.config",
+		"XDG_STATE_HOME":    "home/.local/state",
+		"XDG_CACHE_HOME":    "home/.cache",
+		"XDG_DATA_HOME":     "home/.local/share",
 	} {
 		path := filepath.Join(root, filepath.FromSlash(dir))
 		if err := os.MkdirAll(path, 0o700); err != nil {

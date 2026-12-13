@@ -17,12 +17,16 @@ import (
 )
 
 type fakeLaunch struct {
-	calls  []agentlaunch.Request
-	result agentlaunch.Result
-	err    error
+	checkCwd func(string)
+	calls    []agentlaunch.Request
+	result   agentlaunch.Result
+	err      error
 }
 
 func (f *fakeLaunch) start(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+	if f.checkCwd != nil {
+		f.checkCwd(in.Cwd)
+	}
 	f.calls = append(f.calls, in)
 	return f.result, f.err
 }
@@ -57,6 +61,7 @@ func TestPublicationShareStartsOneClaudeInTheRunDirectory(t *testing.T) {
 	}
 	launch := &fakeLaunch{result: agentlaunch.Result{State: "agent_observed", Pane: "p1", Tab: "t1", Agent: "claude", Session: "s1"}}
 	args := []string{"share", "--project", "a", "--repo", "a-app", "--category", "code-health-history", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe, "--actor", "plyapp-server"}
+	launch.checkCwd = checkLaunchTrust(t, "claude")
 	share, err := runShare(t, root, launch, args...)
 	if err != nil || share.Kind != publication.ShareKind || share.State != publication.ShareStatePending || share.Run != v.Run ||
 		share.Session == nil || share.Session.Pane != "p1" || share.Session.ID != "s1" || share.Actor != "plyapp-server" {

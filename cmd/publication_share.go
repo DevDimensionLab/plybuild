@@ -48,7 +48,7 @@ func addShareCommands(command *cobra.Command, addFlags func(*cobra.Command) *cob
 		Long: "Reserve the share of the path in share.json, then start one Claude in a new visible Herdr tab in the run's directory with /ply-publication-share as its first prompt.\n" +
 			"The agent publishes the run as a private Claude artifact and records the link with share-result; each path keeps one fixed link that a share of a newer run updates.\n" +
 			"A run the path already shows is returned without an agent. An attempt that is pending or unknown is refused until share-result ends it. A failed or unknown start is recorded and never retried.\n" +
-			"Without --run the newest run is shared. The caller must run in Herdr. The actor is --actor or PLY_ACTOR.",
+			"Without --run the newest run is shared. The caller must run in Herdr. The actor is --actor or PLY_ACTOR." + folderTrustHelp,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := open()
 			if err != nil {
@@ -70,6 +70,7 @@ func addShareCommands(command *cobra.Command, addFlags func(*cobra.Command) *cob
 			if !started {
 				return readback(cmd, share)
 			}
+			ensureFolderTrust(cmd.Context(), cmd.ErrOrStderr(), request.Agent, request.Cwd, request.Env)
 			result, launchErr := start(cmd.Context(), request)
 			state, detail, session := launchOutcome(result, launchErr)
 			if share, err = s.FinishShareLaunch(path, v.Run, session, state, detail); err != nil {

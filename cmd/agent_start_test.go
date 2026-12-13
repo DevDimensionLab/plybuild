@@ -233,10 +233,12 @@ func TestAgentTabStartsBothProvidersAndRestartsAfterTheyLeave(t *testing.T) {
 			d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
 			binary, log := fakeHerdrBinary(t)
 			d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
+			checkTrust := checkLaunchTrust(t, provider, filepath.Dir(binary.Path))
 			out, err := runPlanAgent(t, d, "planner", "--project", "a")
 			if err != nil || !strings.Contains(out, `"reached": "prompt_submitted"`) {
 				t.Fatalf("start %s %v", out, err)
 			}
+			checkTrust(filepath.Join(root, "a/app"))
 			calls := planAgentCalls(t, log)
 			if !strings.Contains(calls, "--label planner --env PLY_ACTOR=planner") || !strings.Contains(calls, "--kind "+provider) {
 				t.Fatalf("calls %s", calls)
@@ -611,6 +613,7 @@ func TestAgentStartIgnoresLiveAgentInTabLabeledWithTheName(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			root, d, h := planAgentFixture(t)
 			ignoreBuildDir(t, root)
+			checkLaunchTrust(t, "claude")
 			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 			h.agents = []agentwork.Observation{herdrAgent("codex", "", "w1:p2", "w1:t2", "")}
 			called := false
@@ -841,6 +844,7 @@ func TestAgentStartWarnsAboutUnboundAgentInWorkingDirectory(t *testing.T) {
 						t.Fatal(err)
 					}
 					ignoreBuildDir(t, root)
+					checkLaunchTrust(t, "claude")
 					h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "old-launcher"}}
 					h.agents = []agentwork.Observation{herdrAgent(provider, "", "w1:p2", "w1:t2", filepath.Join(p.Cwd, subdir))}
 					called := false
@@ -968,6 +972,7 @@ func TestAgentStartAllowsNamedTabWithoutLiveAgent(t *testing.T) {
 func TestAgentHereLeavesTheLabelOfItsOwnTab(t *testing.T) {
 	root, d, h := planAgentFixture(t)
 	ignoreBuildDir(t, root)
+	checkLaunchTrust(t, "claude")
 	t.Setenv("HERDR_PANE_ID", "w1:p2")
 	h.tabs = []agentwork.Tab{{ID: "w1:t1", Label: "other"}, {ID: "w1:t2", Label: "shell"}}
 	called := false
@@ -997,13 +1002,48 @@ func TestAgentStartAllowsAgentInSiblingDirectory(t *testing.T) {
 }
 
 func TestAgentHereStartsInOwnNamedTabWithOnlyItsShell(t *testing.T) {
-	_, d, h := planAgentFixture(t)
+	root, d, h := planAgentFixture(t)
 	t.Setenv("HERDR_PANE_ID", "w1:p2")
 	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
+	pinPlanAgentProvider(t, root, "claude")
+	checkTrust := checkLaunchTrust(t, "claude")
 	called := false
-	d.here = func(string, string, string, string, string, string, []string) error { called = true; return nil }
+	d.here = func(string, string, string, string, string, string, []string) error {
+		checkTrust(filepath.Join(root, "a/app"))
+		called = true
+		return nil
+	}
 	if _, err := runPlanAgent(t, d, "planner", "--here"); err != nil || !called {
 		t.Fatalf("own shell tab blocked exec: called=%v err=%v", called, err)
+	}
+}
+
+func TestAgentHereStartsWithWarningWhenTrustLockIsBusy(t *testing.T) {
+	root, d, _ := planAgentFixture(t)
+	pinPlanAgentProvider(t, root, "claude")
+	checkLaunchTrust(t, "claude")
+	state, err := plyStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := filelock.Acquire(filepath.Join(state, "folder-trust.lock"), filelock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := lock.Release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	called := false
+	d.here = func(string, string, string, string, string, string, []string) error { called = true; return nil }
+	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--here")
+	want := "Warning: folder trust: " + filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json")
+	if err != nil || !called || !strings.Contains(stderr, want) || !strings.Contains(stderr, filelock.ErrBusy.Error()) {
+		t.Fatalf("started=%t, stderr %q, err %v", called, stderr, err)
 	}
 }
 
@@ -1450,6 +1490,7 @@ func TestAgentHereGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	const key = "agent-start:planner"
 	root, d, _ := planAgentFixture(t)
 	cwd := filepath.Join(root, "a/app")
+	checkLaunchTrust(t, "claude")
 	marker := filepath.Join(root, ".build", "tmp", agentTempIDOf(key)+".json")
 	var got [][]string
 	var bound []string
@@ -1495,6 +1536,7 @@ func TestAgentTabGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	const key = "agent-start:planner"
 	root, d, _ := planAgentFixture(t)
 	cwd := filepath.Join(root, "a/app")
+	checkLaunchTrust(t, "claude")
 	d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
 	binary, log := fakeHerdrBinary(t)
 	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }

@@ -19,9 +19,10 @@ import (
 )
 
 var (
-	ErrInvalid  = errors.New("invalid")
-	ErrConflict = errors.New("conflict")
-	ErrUnknown  = errors.New("unknown")
+	ErrInvalid       = errors.New("invalid")
+	ErrConflict      = errors.New("conflict")
+	ErrUnknown       = errors.New("unknown")
+	ErrNotRepository = errors.New("not a git repository")
 )
 
 type State int
@@ -122,23 +123,32 @@ type Identity struct {
 
 // Error is an ErrUnknown Identify step failure; Err is the original run error, nil when malformed.
 type Error struct {
-	Op  string
-	Err error
-	msg string
+	Op            string
+	Err           error
+	msg           string
+	notRepository bool
 }
 
-func (e *Error) Error() string        { return e.msg }
-func (e *Error) Is(target error) bool { return target == ErrUnknown }
-func (e *Error) Unwrap() error        { return e.Err }
+func (e *Error) Error() string { return e.msg }
+func (e *Error) Is(target error) bool {
+	return target == ErrUnknown || (target == ErrNotRepository && e.notRepository)
+}
+func (e *Error) Unwrap() error { return e.Err }
 
 // Identify reads worktree status, toplevel and common dir of the absolute dir
 // without classifying them. A common-dir failure keeps the partial Identity.
 func Identify(ctx context.Context, runner process.Runner, dir string) (Identity, error) {
+	return IdentifyWithin(ctx, runner, dir, "")
+}
+
+// IdentifyWithin limits Git discovery to the supplied GIT_CEILING_DIRECTORIES.
+// ErrNotRepository distinguishes Git's report of absence from other failures.
+func IdentifyWithin(ctx context.Context, runner process.Runner, dir, ceiling string) (Identity, error) {
 	if ctx == nil || runner == nil || !filepath.IsAbs(dir) {
 		return Identity{}, fail(ErrInvalid, "context, runner and absolute directory are required")
 	}
 	var identity Identity
-	inside, err := identityLine(ctx, runner, dir, OpInsideWorkTree, "--is-inside-work-tree")
+	inside, err := identityLine(ctx, runner, dir, ceiling, OpInsideWorkTree, "--is-inside-work-tree")
 	switch {
 	case err != nil:
 		return identity, err
@@ -148,17 +158,22 @@ func Identify(ctx context.Context, runner process.Runner, dir string) (Identity,
 		return identity, &Error{Op: OpInsideWorkTree, msg: fmt.Sprintf("%v: %s %s: malformed", ErrUnknown, OpInsideWorkTree, dir)}
 	}
 	identity.Worktree = true
-	if identity.Toplevel, err = identityLine(ctx, runner, dir, OpToplevel, "--path-format=absolute", "--show-toplevel"); err != nil {
+	if identity.Toplevel, err = identityLine(ctx, runner, dir, ceiling, OpToplevel, "--path-format=absolute", "--show-toplevel"); err != nil {
 		return identity, err
 	}
-	identity.CommonDir, err = identityLine(ctx, runner, dir, OpCommonDir, "--path-format=absolute", "--git-common-dir")
+	identity.CommonDir, err = identityLine(ctx, runner, dir, ceiling, OpCommonDir, "--path-format=absolute", "--git-common-dir")
 	return identity, err
 }
 
-func identityLine(ctx context.Context, runner process.Runner, dir, op string, args ...string) (string, error) {
-	stdout, _, _, err := run(ctx, runner, dir, append([]string{"rev-parse"}, args...)...)
+func identityLine(ctx context.Context, runner process.Runner, dir, ceiling, op string, args ...string) (string, error) {
+	var env []string
+	if ceiling != "" {
+		env = []string{"GIT_CEILING_DIRECTORIES=" + ceiling}
+	}
+	stdout, stderr, code, err := runEnv(ctx, runner, dir, env, append([]string{"rev-parse"}, args...)...)
 	if err != nil {
-		return "", &Error{Op: op, Err: err, msg: fmt.Sprintf("%v: %s %s: %v", ErrUnknown, op, dir, err)}
+		absent := op == OpInsideWorkTree && code == 128 && strings.HasPrefix(stderr, "fatal: not a git repository (or any")
+		return "", &Error{Op: op, Err: err, notRepository: absent, msg: fmt.Sprintf("%v: %s %s: %v", ErrUnknown, op, dir, err)}
 	}
 	value, ok := SingleLine(stdout)
 	if !ok || value == "" {

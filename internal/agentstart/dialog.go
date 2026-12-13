@@ -150,21 +150,52 @@ func (s *session) dialog() (startupDialog, int, bool) {
 	return startupDialog{}, 0, false
 }
 
-// blockedOnDialog reports whether a failed agent start left the reserved agent
-// blocked on a startup dialog that Ply answers.
-func (s *session) blockedOnDialog() bool {
+// Codex displays the repository-root note only for some directories. The
+// paragraphs between the directory, question and choices can wrap.
+var codexFolderAccess = startupDialog{
+	source: "visible",
+	header: func(cwd string) []headerLine {
+		h := headerLines(equals("Folder access"), equals(cwd), equals("Trust this folder?"), prefixed("Codex can read, edit, and run files here"))
+		h[1].wrapped, h[3].wrapped = true, true
+		return h
+	},
+	options:  []func(string) bool{equals("1. Trust and continue"), equals("2. Back to Agent Command Center")},
+	selected: "› ", footer: "enter continue · esc back · ⌃c quit",
+}
+
+func (s *session) codexTrustPrompt() bool {
+	if s.in.Provider != ProviderCodex {
+		return false
+	}
+	_, ok := s.choice(codexFolderAccess)
+	return ok
+}
+
+func (s *session) trustPromptError() error {
+	return s.fail(StageAwaitReady, ClassTrustPrompt, false, errors.New("answer the folder trust prompt in the tab, then run again with --resume"))
+}
+
+// blockedOnDialog checks the reserved agent's identity before classifying
+// its screen. Codex folder trust is left to the owner in the tab.
+func (s *session) blockedOnDialog() (blocked, trust bool) {
 	raw, err := s.o.call(s.ctx, s.in.Herdr, []string{"agent", "get", s.r.Pane})
 	if err != nil {
-		return false
+		return false, false
 	}
 	var got struct {
 		Agent agentView `json:"agent"`
 	}
 	if json.Unmarshal(raw, &got) != nil || s.identity(got.Agent) != nil || got.Agent.Status != "blocked" {
-		return false
+		return false, false
+	}
+	if s.codexTrustPrompt() {
+		if got.Agent.Session != nil {
+			s.r.Session = got.Agent.Session.Value
+		}
+		return true, true
 	}
 	_, _, ok := s.dialog()
-	return ok
+	return ok, false
 }
 
 // answerDialog selects the target option once in each startup dialog Ply

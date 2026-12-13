@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -80,9 +81,19 @@ func TestAgentAssignmentStartsCodexWithSkillMention(t *testing.T) {
 	if err = os.WriteFile(codex, nil, 0700); err != nil {
 		t.Fatal(err)
 	}
+	_, main := goalGitRepo(t)
+	worktree := filepath.Join(t.TempDir(), "linked")
+	if output, err := exec.Command("git", "-C", main, "worktree", "add", "--detach", worktree).CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %s %v", output, err)
+	}
+	checkTrust := checkLaunchTrust(t, "codex")
 	called := false
 	command := newAgentAssignmentCommand(func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
 		called = true
+		if in.Cwd != worktree {
+			t.Fatalf("launch cwd %q, want %q", in.Cwd, worktree)
+		}
+		checkTrust(main)
 		if in.InitialPrompt != "$ply-assignment ASSIGNMENT-7 --project ply --workspace "+root+" --name assignment-7" || in.Agent != "codex" || in.Executable != codex || !slices.Equal(in.Args, []string{"--no-daemon"}) {
 			t.Fatalf("%+v", in)
 		}
@@ -90,7 +101,7 @@ func TestAgentAssignmentStartsCodexWithSkillMention(t *testing.T) {
 	}, time.Now, herdrWith())
 	var out bytes.Buffer
 	command.SetOut(&out)
-	command.SetArgs([]string{"ASSIGNMENT-7", "--project", "ply", "--herdr-workspace", "w7", "--provider", "codex", "--claude-bin", exe, "--codex-bin", codex, "--herdr-bin", exe})
+	command.SetArgs([]string{"ASSIGNMENT-7", "--project", "ply", "--cwd", worktree, "--herdr-workspace", "w7", "--provider", "codex", "--claude-bin", exe, "--codex-bin", codex, "--herdr-bin", exe})
 	if err = command.Execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +130,7 @@ func TestAgentAssignmentRejectsUnknownProviderBeforeLookup(t *testing.T) {
 func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	cwd := filepath.Join(root, "a/app")
+	checkLaunchTrust(t, "claude")
 	t.Setenv("HERDR_SOCKET_PATH", "")
 	exe, err := os.Executable()
 	if err != nil {
@@ -151,7 +163,11 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	seen := map[string]bool{}
 	for start := 1; start <= 2; start++ {
 		stderr := run()
-		if len(got) != start+1 || len(got[start]) != 7 || stderr != "" {
+		wantStatus := "folder trust: present " + root + "\n"
+		if start == 1 {
+			wantStatus = "folder trust: written " + root + " (" + filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json") + ")\n"
+		}
+		if len(got) != start+1 || len(got[start]) != 7 || stderr != wantStatus {
 			t.Fatalf("build dir ignored: env %q, stderr %q", got, stderr)
 		}
 		own := strings.TrimPrefix(got[start][0], "TMPDIR=")

@@ -28,6 +28,20 @@ func Replace(destination string, contents []byte, mode fs.FileMode) error {
 	return replace(destination, contents, mode, systemOperations())
 }
 
+// ReplaceWhen performs Replace with a final check after closing the prepared
+// temporary file and immediately before renaming it. A failed check leaves
+// the destination untouched.
+func ReplaceWhen(destination string, contents []byte, mode fs.FileMode, check func() error) error {
+	ops := systemOperations()
+	ops.replace = func(source, destination string) error {
+		if err := check(); err != nil {
+			return err
+		}
+		return platformReplace(source, destination)
+	}
+	return replace(destination, contents, mode, ops)
+}
+
 // operations is a private, per-call fault seam; production has no mutable hooks.
 type operations struct {
 	createTemp    func(string, string) (*os.File, error)

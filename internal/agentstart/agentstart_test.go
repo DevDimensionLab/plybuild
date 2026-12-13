@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -352,8 +353,11 @@ func TestAgentStartArgvPerProviderKeepsDefaults(t *testing.T) {
 				{"pane", "process-info", "--pane", "w1:p2"},
 				c.start,
 				{"agent", "get", "w1:p2"},
-				{"agent", "prompt", "w1:p2", "do the bounded work", "--wait", "--until", "working", "--timeout", "10000"},
 			}
+			if in.Provider == ProviderCodex {
+				want = append(want, []string{"pane", "read", "w1:p2", "--source", "visible", "--lines", "60"})
+			}
+			want = append(want, []string{"agent", "prompt", "w1:p2", "do the bounded work", "--wait", "--until", "working", "--timeout", "10000"})
 			if fmt.Sprint(f.calls) != fmt.Sprint(want) {
 				t.Fatalf("argv\n got %q\nwant %q", f.calls, want)
 			}
@@ -750,7 +754,7 @@ func TestAgentStartPreconditionFailureAfterPartialEffectIsKnownPerStep(t *testin
 	}{
 		{1, StageTabCreate, ReachedReserved, 0},
 		{2, StageAgentStart, ReachedTabCreated, 2},
-		{3, StagePrompt, ReachedSessionBound, 4},
+		{3, StagePrompt, ReachedSessionBound, 5},
 	}
 	for _, c := range cases {
 		t.Run(c.stage, func(t *testing.T) {
@@ -1144,7 +1148,15 @@ func wantResumed(t *testing.T, in StartInput, f *fakeHerdr, before int) Receipt 
 	if len(after) < 2 {
 		t.Fatalf("calls after stop: %q", after)
 	}
-	for _, c := range after[:len(after)-1] {
+	beforePrompt := after[:len(after)-1]
+	if in.Provider == ProviderCodex {
+		last := len(beforePrompt) - 1
+		if !slices.Equal(beforePrompt[last], []string{"pane", "read", r.Pane, "--source", "visible", "--lines", "60"}) {
+			t.Fatalf("missing trust prompt check: %q", after)
+		}
+		beforePrompt = beforePrompt[:last]
+	}
+	for _, c := range beforePrompt {
 		if fmt.Sprint(c) != fmt.Sprint([]string{"agent", "get", r.Pane}) {
 			t.Fatalf("resume made a call other than agent get before the prompt: %q", after)
 		}
@@ -1844,5 +1856,78 @@ func TestAgentStartBusyShellStopsWithKnownNoStartAndResumeStarts(t *testing.T) {
 				t.Fatalf("want one more agent start and one prompt: %q", f.calls)
 			}
 		})
+	}
+}
+
+func TestCodexTrustPromptStopsAndResumesOnce(t *testing.T) {
+	for _, blocked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("blocked=%t", blocked), func(t *testing.T) {
+			in := testInput(t)
+			f := newFake(t, in)
+			note := ""
+			if blocked {
+				note = "Note: You're in a subdirectory of a Git project. Trusting will apply to the repository root: /main\n"
+				f.startFails = true
+				f.agent = func(a map[string]any) { a["agent_status"] = "blocked" }
+			}
+			f.screen = "Folder access\n" + in.Cwd + "\n" + note + "Trust this folder?\nCodex can read, edit, and run files here, subject to your permission settings.\nOnly continue if you trust these files.\n\n› 1. Trust and continue\n2. Back to Agent Command Center\nenter continue · esc back · ⌃c quit\n"
+			if blocked {
+				f.screen = strings.Replace(f.screen, "files here, subject", "files here,\n subject", 1)
+			}
+			r, err := run(t, in, f, nil)
+			if err == nil || !strings.Contains(err.Error(), "--resume") || r.Failure == nil || r.Failure.Class != "trust_prompt" || r.Failure.Stage != StageAwaitReady || r.Failure.EffectUnknown || r.Session != "sess-1" || r.Pending != "" || f.count("agent", "prompt") != 0 || len(f.keys()) != 0 {
+				t.Fatalf("trust prompt: %+v %v", r, err)
+			}
+			f.startFails, f.agent, f.screen = false, nil, ""
+			for range 2 {
+				r, err = resume(t, in, f)
+				if err != nil || r.Reached != ReachedPromptSubmitted || f.count("agent", "prompt") != 1 || f.count("agent", "start") != 1 {
+					t.Fatalf("resume: %+v %v", r, err)
+				}
+			}
+		})
+	}
+}
+
+func TestBeforeAgentStartRunsOnceBeforeFirstStartAttempt(t *testing.T) {
+	for _, busy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("busy=%t", busy), func(t *testing.T) {
+			in := testInput(t)
+			var log []string
+			in.BeforeAgentStart = func() { log = append(log, "before") }
+			f := newFake(t, in)
+			f.log = &log
+			want := []string{StageTabCreate, "pane process-info", "before", StageAgentStart}
+			if busy {
+				f.busyStarts = 1
+				want = append(want, "pane process-info", StageAgentStart)
+			}
+			want = append(want, "agent get", StagePrompt)
+			if _, err := run(t, in, f, nil); err != nil || !slices.Equal(log, want) {
+				t.Fatalf("start log %v, want %v: %v", log, want, err)
+			}
+			log = nil
+			if r, err := resume(t, in, f); err != nil || !r.complete() || len(log) != 0 {
+				t.Fatalf("completed receipt: %v, log %v, err %v", r, log, err)
+			}
+		})
+	}
+}
+
+func TestBeforeAgentStartSkippedWhenResumingStartedAgent(t *testing.T) {
+	in := testInput(t)
+	var log []string
+	in.BeforeAgentStart = func() { log = append(log, "before") }
+	f := newFake(t, in)
+	f.log, f.working = &log, true
+	r, err := run(t, in, f, nil)
+	if err == nil || r.Reached != ReachedAgentStarted {
+		t.Fatalf("expected stop after agent start, got %+v %v", r, err)
+	}
+	log = nil
+	f.working = false
+	r, err = resume(t, in, f)
+	if err != nil || !r.complete() || !slices.Equal(log, []string{"agent get", StagePrompt}) {
+		t.Fatalf("resume: %+v log %v err %v", r, log, err)
 	}
 }

@@ -1,0 +1,124 @@
+package cmd
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+// The launch must already have registered the requested directory when the
+// provider receives control. Each fixture has a fresh provider configuration.
+func checkLaunchTrust(t *testing.T, provider string, herdrDir ...string) func(string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("CODEX_HOME", dir)
+	name, initial := "config.toml", ""
+	if provider == "claude" {
+		name, initial = ".claude.json", "{}"
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(initial), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The fake Herdr copies the file as it receives the agent start call.
+	if len(herdrDir) > 0 {
+		if err := os.Symlink(path, filepath.Join(herdrDir[0], "provider-config")); err != nil {
+			t.Fatal(err)
+		}
+		path = filepath.Join(herdrDir[0], "config-at-start")
+	}
+	return func(expected string) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config struct {
+			Projects map[string]struct {
+				Accepted bool   `json:"hasTrustDialogAccepted"`
+				Level    string `toml:"trust_level"`
+			}
+		}
+		if provider == "claude" {
+			err = json.Unmarshal(data, &config)
+			if err != nil || !config.Projects[expected].Accepted {
+				t.Fatalf("Claude trust for %q: %s (%v)", expected, data, err)
+			}
+		} else {
+			err = toml.Unmarshal(data, &config)
+			if err != nil || config.Projects[expected].Level != "trusted" {
+				t.Fatalf("Codex trust for %q: %s (%v)", expected, data, err)
+			}
+		}
+	}
+}
+
+func TestFolderTrustReportsOneLinePerStart(t *testing.T) {
+	cwd := filepath.Join(t.TempDir(), "two\nlines")
+	if err := os.Mkdir(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	shown := strings.ReplaceAll(cwd, "\n", `\n`)
+	checkLaunchTrust(t, "claude")
+	config := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json")
+	var stderr strings.Builder
+	for _, want := range []string{"folder trust: written " + shown + " (" + config + ")\n", "folder trust: present " + shown + "\n"} {
+		ensureFolderTrust(t.Context(), &stderr, "claude", cwd, nil)
+		if stderr.String() != want {
+			t.Fatalf("stderr %q, want %q", stderr.String(), want)
+		}
+		stderr.Reset()
+	}
+	if err := os.Remove(config); err != nil {
+		t.Fatal(err)
+	}
+	ensureFolderTrust(t.Context(), &stderr, "claude", cwd, nil)
+	if got := stderr.String(); !strings.HasPrefix(got, "Warning: folder trust: ") || !strings.Contains(got, config) || strings.Count(got, "\n") != 1 {
+		t.Fatalf("warning: %q", got)
+	}
+}
+
+func TestFolderTrustWarningWithoutConfigPath(t *testing.T) {
+	for _, source := range []string{"state", "provider"} {
+		t.Run(source, func(t *testing.T) {
+			var want error
+			if source == "state" {
+				t.Setenv("XDG_STATE_HOME", "")
+				t.Setenv("HOME", "")
+				t.Setenv("USERPROFILE", "")
+				_, want = plyStateDir()
+				if want == nil {
+					t.Fatal("expected state directory lookup to fail")
+				}
+			} else {
+				want = errors.New("unknown provider \"other\"")
+			}
+			var stderr strings.Builder
+			ensureFolderTrust(t.Context(), &stderr, "other", t.TempDir(), nil)
+			if got := stderr.String(); got != "Warning: folder trust: "+want.Error()+"\n" {
+				t.Fatalf("warning %q", got)
+			}
+		})
+	}
+}
+
+func TestFolderTrustHelpExplainsHowToResume(t *testing.T) {
+	for _, args := range [][]string{{"agent", "start"}, {"workflow", "goal-start"}} {
+		c, _, err := RootCmd.Find(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"trust_prompt", "answer", "in the tab", "--resume"} {
+			if !strings.Contains(c.Long, want) {
+				t.Errorf("%s help lacks %q", c.CommandPath(), want)
+			}
+		}
+	}
+}

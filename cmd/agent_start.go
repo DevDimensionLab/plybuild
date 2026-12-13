@@ -361,7 +361,7 @@ func readAgentStartReceipt(path string) (agentstart.Receipt, error) {
 func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 	var project, herdrWorkspace, override string
 	var check, printPrompt, here, resume bool
-	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed.", Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed." + folderTrustHelp + folderTrustResumeHelp, Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		fromFolder := len(args) == 0
 		if (check && printPrompt) || (here && (check || printPrompt || resume)) || (printPrompt && resume) {
 			return fmt.Errorf("--check, --print-prompt and --here are mutually exclusive")
@@ -468,6 +468,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			env, _ := p.launchMetadataEnv(agentBuildEnvHere(p.Cwd, p.root, agentStartKey(p.Name), p.Name, c.ErrOrStderr()), "")
 			// The agent replaces this process, so the start is logged first.
 			d.logStart(p, c.ErrOrStderr())
+			ensureFolderTrust(c.Context(), c.ErrOrStderr(), string(p.Choice.Provider), p.Cwd, env)
 			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.prompt(), p.Name, env)
 		}
 		p.Workspace = herdrWorkspace
@@ -576,6 +577,7 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 	}
 	env, bindTemp := agentBuildEnv(p.Cwd, p.root, in.Key, p.Name, stderr)
 	in.Env = append(in.Env, env...)
+	in.BeforeAgentStart = func() { ensureFolderTrust(ctx, stderr, in.Provider, in.Cwd, in.Env) }
 	receipt, startErr := run(ctx, in)
 	bindTemp(receipt.Terminal)
 	if agentStartRegistrationMatches(receipt, startErr) {

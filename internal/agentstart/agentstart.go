@@ -35,6 +35,7 @@ const (
 	ClassBinaryChanged  = "binary_changed"
 	ClassTabResponse    = "tab_response"
 	ClassAgentResponse  = "agent_response"
+	ClassTrustPrompt    = "trust_prompt"
 	ClassNotReady       = "not_ready"
 	ClassPromptResponse = "prompt_response"
 
@@ -75,6 +76,8 @@ type StartInput struct {
 	Prompt       string
 	Herdr        HerdrBinary
 	Precondition func() error
+	// BeforeAgentStart runs once, after reservation and checks, when this call actually launches a provider.
+	BeforeAgentStart func()
 }
 
 type StartFailure struct {
@@ -415,6 +418,10 @@ func (s *session) effect(stage, class string, args []string) (json.RawMessage, e
 	if err := s.begin(stage); err != nil {
 		return nil, err
 	}
+	if stage == StageAgentStart && s.in.BeforeAgentStart != nil {
+		s.in.BeforeAgentStart()
+		s.in.BeforeAgentStart = nil
+	}
 	raw, err := s.o.call(s.ctx, s.in.Herdr, args)
 	if err != nil {
 		return nil, s.fail(stage, class, true, err)
@@ -472,7 +479,15 @@ func (s *session) startAgent() error {
 			continue
 		}
 		var coded *Error
-		if !errors.As(err, &coded) || coded.Code != ClassAgentResponse || !s.blockedOnDialog() {
+		if !errors.As(err, &coded) || coded.Code != ClassAgentResponse {
+			return err
+		}
+		blocked, trust := s.blockedOnDialog()
+		if trust {
+			s.r.Reached, s.r.Pending = ReachedAgentStarted, ""
+			return s.trustPromptError()
+		}
+		if !blocked {
 			return err
 		}
 		s.r.Failure = nil
@@ -528,6 +543,9 @@ func (s *session) pauseUntil(deadline time.Time, cause error) error {
 }
 
 func (s *session) prompt() error {
+	if s.codexTrustPrompt() {
+		return s.trustPromptError()
+	}
 	if _, err := s.effect(StagePrompt, ClassPromptResponse, promptArgs(s.r.Pane, s.in.Prompt)); err != nil {
 		return err
 	}
@@ -612,6 +630,10 @@ func (s *session) awaitReady() error {
 			return nil
 		}
 		if a.Status == "blocked" {
+			if s.codexTrustPrompt() {
+				s.r.Session = observed
+				return s.trustPromptError()
+			}
 			if err = s.answerDialog(deadline); err != nil {
 				return err
 			}

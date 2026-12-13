@@ -13,6 +13,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/taskjournal"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -174,7 +175,7 @@ func TestGoalStartResumePreservesAlreadyStartedHistoricalGoal(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := taskwork.GoalStartReceiptPath(work, "moved", "moved-v1", 2)
-	started, err := startGoal(context.Background(), plan, path, herdr, nil)
+	started, err := startGoal(context.Background(), plan, path, herdr, nil, io.Discard, false)
 	if err != nil || started.Reached != agentstart.ReachedPromptSubmitted {
 		t.Fatalf("historical start: %+v %v", started, err)
 	}
@@ -308,7 +309,9 @@ case "$1 $2" in
   echo '{"result":{"root_pane":{"pane_id":"w1:p2","tab_id":"w1:t2","terminal_id":"term-2","workspace_id":"w1"}}}';;
 "pane list") echo '{"result":{"panes":[]}}';;
 "pane process-info") echo '{"result":{"process_info":{"pane_id":"w1:p2","shell_pid":40,"foreground_process_group_id":40,"foreground_processes":[{"pid":40}]}}}';;
-"agent start") echo "$3" > $state/name; echo "$5" > $state/kind; [ -f $state/fail-start ] && exit 1; echo '{"result":{"ok":true}}';;
+"agent start")
+  if [ -L "$state/provider-config" ]; then cp "$state/provider-config" "$state/config-at-start" || exit 1; fi
+  echo "$3" > $state/name; echo "$5" > $state/kind; [ -f $state/fail-start ] && exit 1; echo '{"result":{"ok":true}}';;
 "agent get")
   n=$(cat $state/name); k=$(cat $state/kind); c=$(cat $state/cwd)
   echo '{"result":{"agent":{"workspace_id":"w1","tab_id":"w1:t2","pane_id":"w1:p2","terminal_id":"term-2","foreground_cwd":"'$c'","name":"'$n'","agent":"'$k'","agent_status":"idle","interactive_ready":true,"launch_pending":false,"agent_session":{"agent":"'$k'","kind":"id","value":"s1"}}}}';;
@@ -330,17 +333,26 @@ func TestGoalStartStartsEitherProviderOnceThroughSharedOwner(t *testing.T) {
 			wt := t.TempDir()
 			receipt := filepath.Join(t.TempDir(), "goal-start", "task-1.json")
 			plan := goalAgentPlan{Task: "task-1", Worktree: wt, Workspace: "w1", Provider: provider, Goal: json.RawMessage(`{"executor":{"provider":"` + provider + `"}}`)}
-			r, err := startGoal(context.Background(), plan, receipt, herdr, func() error { return nil })
+			checkTrust := checkLaunchTrust(t, provider, filepath.Dir(herdr.Path))
+			r, err := startGoal(context.Background(), plan, receipt, herdr, func() error { return nil }, io.Discard, false)
 			if err != nil || r.Reached != agentstart.ReachedPromptSubmitted || r.Provider != provider {
 				t.Fatalf("%+v %v", r, err)
 			}
+			checkTrust(wt)
 			raw, _ := os.ReadFile(log)
 			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 			nativeFlags := map[string]string{"claude": "", "codex": " -- --no-daemon"}[provider]
-			if len(lines) < 5 || !strings.HasPrefix(lines[0], "tab create") || lines[1] != "pane process-info --pane w1:p2" || !strings.HasSuffix(lines[2], "--kind "+provider+" --pane w1:p2 --timeout 30000"+nativeFlags) || lines[3] != "agent get w1:p2" || !strings.HasPrefix(lines[4], "agent prompt w1:p2 ") || strings.Count(string(raw), "agent prompt") != 1 {
+			promptAt := 4
+			if provider == "codex" {
+				if len(lines) <= promptAt || lines[promptAt] != "pane read w1:p2 --source visible --lines 60" {
+					t.Fatalf("missing trust prompt check: %q", lines)
+				}
+				promptAt++
+			}
+			if len(lines) <= promptAt || !strings.HasPrefix(lines[0], "tab create") || lines[1] != "pane process-info --pane w1:p2" || !strings.HasSuffix(lines[2], "--kind "+provider+" --pane w1:p2 --timeout 30000"+nativeFlags) || lines[3] != "agent get w1:p2" || !strings.HasPrefix(lines[promptAt], "agent prompt w1:p2 ") || strings.Count(string(raw), "agent prompt") != 1 {
 				t.Fatalf("argv: %q", lines)
 			}
-			if _, err = startGoal(context.Background(), plan, receipt, herdr, func() error { return nil }); err != nil {
+			if _, err = startGoal(context.Background(), plan, receipt, herdr, func() error { return nil }, io.Discard, false); err != nil {
 				t.Fatal(err)
 			}
 			again, _ := os.ReadFile(log)
@@ -348,7 +360,7 @@ func TestGoalStartStartsEitherProviderOnceThroughSharedOwner(t *testing.T) {
 				t.Fatal("same Goal start repeated an effect")
 			}
 			plan.Goal = json.RawMessage(`{"executor":{"provider":"` + provider + `"},"changed":true}`)
-			_, err = startGoal(context.Background(), plan, receipt, herdr, func() error { return nil })
+			_, err = startGoal(context.Background(), plan, receipt, herdr, func() error { return nil }, io.Discard, false)
 			var e *agentstart.Error
 			if !errors.As(err, &e) || e.Code != agentstart.CodeInputMismatch {
 				t.Fatalf("changed Goal not refused: %v", err)
@@ -374,7 +386,7 @@ func TestGoalStartRefusesReceiptFromEarlierPromptWithoutEffect(t *testing.T) {
 			}
 			calls, _ := os.ReadFile(log)
 			stored, _ := os.ReadFile(receipt)
-			_, err := startGoal(context.Background(), plan, receipt, herdr, func() error { return nil })
+			_, err := startGoal(context.Background(), plan, receipt, herdr, func() error { return nil }, io.Discard, false)
 			var e *agentstart.Error
 			if !errors.As(err, &e) || e.Code != agentstart.CodeInputMismatch {
 				t.Fatalf("earlier prompt not refused: %v", err)
@@ -408,7 +420,7 @@ func TestGoalStartResumeContinuesStoppedStartWithOnePrompt(t *testing.T) {
 	}
 	receipt := filepath.Join(t.TempDir(), "goal-start", "task-1.json")
 	plan := goalAgentPlan{Task: "task-1", Worktree: t.TempDir(), Workspace: "w1", Provider: "claude", Goal: json.RawMessage(`{"executor":{"provider":"claude"}}`)}
-	r, err := startGoal(context.Background(), plan, receipt, herdr, func() error { return nil })
+	r, err := startGoal(context.Background(), plan, receipt, herdr, func() error { return nil }, io.Discard, false)
 	var e *agentstart.Error
 	if !errors.As(err, &e) || e.Code != agentstart.ClassAgentResponse || r.Pending != agentstart.StageAgentStart {
 		t.Fatalf("start did not stop at agent start: %+v %v", r, err)
@@ -417,7 +429,7 @@ func TestGoalStartResumeContinuesStoppedStartWithOnePrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped, _ := os.ReadFile(log)
-	r, err = resumeGoal(context.Background(), plan, receipt, herdr, func() error { return nil })
+	r, err = startGoal(context.Background(), plan, receipt, herdr, func() error { return nil }, io.Discard, true)
 	if err != nil || r.Reached != agentstart.ReachedPromptSubmitted || r.Failure != nil {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -427,7 +439,7 @@ func TestGoalStartResumeContinuesStoppedStartWithOnePrompt(t *testing.T) {
 		t.Fatalf("resume calls: %q", added)
 	}
 	stored, _ := os.ReadFile(receipt)
-	again, err := resumeGoal(context.Background(), plan, receipt, herdr, func() error { return nil })
+	again, err := startGoal(context.Background(), plan, receipt, herdr, func() error { return nil }, io.Discard, true)
 	if err != nil || again != r {
 		t.Fatalf("repeated resume: %+v %v", again, err)
 	}
