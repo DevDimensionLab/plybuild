@@ -12,6 +12,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/quotahistory"
 	"github.com/google/uuid"
 )
 
@@ -22,7 +23,33 @@ const (
 	ReserveFull   = "full"
 )
 
-var ErrReserveExpired = errors.New("--expires must be in the future")
+// The reasons a reserve is in the used list.
+const (
+	UsedManual        = "manual"
+	UsedObservedReset = "observed_reset"
+)
+
+// The limits of an early reset, see earlyReset.
+const (
+	earlyResetLead    = time.Hour
+	earlyResetMaxUsed = 5.0
+	earlyResetMinDrop = 20.0
+)
+
+var (
+	ErrReserveExpired    = errors.New("--expires must be in the future")
+	errNoMatchingReserve = errors.New("no matching unexpired reserve")
+)
+
+// observedResetReserves names the reserve type an early reset of a weekly
+// history series uses. A model reserve is never used from an observation.
+var observedResetReserves = map[string]struct {
+	provider Source
+	kind     string
+}{
+	"codex.weekly":  {SourceCodex, ReserveFull},
+	"claude.weekly": {SourceClaude, ReserveWeekly},
+}
 
 type Reserve struct {
 	ID        string    `json:"id"`
@@ -49,6 +76,22 @@ func ValidateReserveType(provider Source, kind, model string) error {
 	return nil
 }
 
+// ReserveUse says when and why a reserve was used. Series and ObservedAt are
+// the history series and the observation time of the point that showed the
+// early reset; a manual use has neither.
+type ReserveUse struct {
+	UsedAt     time.Time  `json:"used_at"`
+	Reason     string     `json:"reason"`
+	Series     string     `json:"series,omitempty"`
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
+}
+
+// UsedReserve is an entry of the used list: the reserve and its use.
+type UsedReserve struct {
+	Reserve
+	ReserveUse
+}
+
 func (r Reserve) valid(now time.Time) bool {
 	return strings.TrimSpace(r.ID) != "" && r.ExpiresAt.After(now) && ValidateReserveType(r.Provider, r.Kind, r.Model) == nil
 }
@@ -56,10 +99,12 @@ func (r Reserve) valid(now time.Time) bool {
 func reservesPath() string { return filepath.Join(filepath.Dir(reportsPath()), "quota-reserves.json") }
 
 // reserveFile retains the original JSON entries and extension fields. Only
-// an explicitly consumed entry is removed; reads project the known live entries.
+// an explicitly consumed or removed entry is taken out; reads project the
+// known live entries. used keeps every consumed entry and is never pruned.
 type reserveFile struct {
 	fields  map[string]json.RawMessage
 	entries []json.RawMessage
+	used    []json.RawMessage
 }
 
 func readReserveFile() (reserveFile, error) {
@@ -84,6 +129,11 @@ func readReserveFile() (reserveFile, error) {
 			return file, err
 		}
 	}
+	if raw := file.fields["used"]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &file.used); err != nil {
+			return file, err
+		}
+	}
 	return file, nil
 }
 
@@ -105,6 +155,23 @@ func ReadReserves(now time.Time) ([]Reserve, error) {
 	return reserves, nil
 }
 
+// ReadUsedReserves returns the used list in the order the reserves were
+// used, skipping entries that cannot be read.
+func ReadUsedReserves() ([]UsedReserve, error) {
+	file, err := readReserveFile()
+	if err != nil {
+		return nil, err
+	}
+	used := []UsedReserve{}
+	for _, raw := range file.used {
+		var u UsedReserve
+		if json.Unmarshal(raw, &u) == nil && u.ID != "" {
+			used = append(used, u)
+		}
+	}
+	return used, nil
+}
+
 func AddReserve(r Reserve, now time.Time) (Reserve, error) {
 	if err := ValidateReserveType(r.Provider, r.Kind, r.Model); err != nil {
 		return Reserve{}, err
@@ -118,37 +185,85 @@ func AddReserve(r Reserve, now time.Time) (Reserve, error) {
 	if err != nil {
 		return Reserve{}, err
 	}
-	err = changeReserves(func(current []json.RawMessage) ([]json.RawMessage, error) { return append(current, raw), nil })
+	err = changeReserves(func(file *reserveFile) error {
+		file.entries = append(file.entries, raw)
+		return nil
+	})
 	return r, err
 }
 
-// UseReserve consumes the earliest matching reserve, or the requested ID, and
-// removes the model reports the reset makes void (backlog 20261210-041dfdef).
+// UseReserve consumes the earliest matching reserve, or the requested ID, as
+// useReserve does.
 func UseReserve(provider Source, kind, model, id string, now time.Time) (Reserve, error) {
 	if err := ValidateReserveType(provider, kind, model); err != nil {
 		return Reserve{}, err
 	}
-	var used Reserve
-	err := changeReserves(func(current []json.RawMessage) ([]json.RawMessage, error) {
+	used, err := useReserve(provider, kind, model, id, ReserveUse{UsedAt: now.UTC().Truncate(time.Second), Reason: UsedManual}, now)
+	return used.Reserve, err
+}
+
+// earlyReset tells whether next shows that the provider reset the window
+// before its time: next was observed more than earlyResetLead before the
+// reset of previous, its used percent is at most earlyResetMaxUsed, and it
+// fell at least earlyResetMinDrop points. An ordinary reset is observed
+// seconds after its time (Claude's observation time is the local clock), and
+// Claude's used percent falls a few points without a reset. The reset times
+// are not compared: Claude's weekly reset is fixed, and Codex's moves by
+// seconds between reads. On 2026-12-14 the rule found the three early resets
+// in this machine's history and no other point.
+func earlyReset(previous, next quotahistory.Point) bool {
+	return previous.ResetsAt != nil && previous.ResetsAt.Sub(next.At) > earlyResetLead &&
+		next.Used <= earlyResetMaxUsed && previous.Used-next.Used >= earlyResetMinDrop
+}
+
+// UseObservedReset consumes the earliest reserve an early reset between two
+// points of a weekly history series used, as useReserve does: codex full for
+// codex.weekly and claude weekly for claude.weekly. ok is false when the
+// points show no early reset or no such reserve is stored.
+func UseObservedReset(series string, previous, next quotahistory.Point, now time.Time) (used UsedReserve, ok bool, err error) {
+	reserve, known := observedResetReserves[series]
+	if !known || !earlyReset(previous, next) {
+		return UsedReserve{}, false, nil
+	}
+	observed := next.At.UTC().Truncate(time.Second)
+	used, err = useReserve(reserve.provider, reserve.kind, "", "", ReserveUse{UsedAt: now.UTC().Truncate(time.Second), Reason: UsedObservedReset, Series: series, ObservedAt: &observed}, now)
+	if errors.Is(err, errNoMatchingReserve) {
+		return UsedReserve{}, false, nil
+	}
+	return used, used.ID != "", err
+}
+
+// useReserve moves the earliest matching reserve, or the requested ID, to
+// the used list with its use, and removes the model reports the reset makes
+// void (backlog 20261210-041dfdef).
+func useReserve(provider Source, kind, model, id string, use ReserveUse, now time.Time) (UsedReserve, error) {
+	used := UsedReserve{ReserveUse: use}
+	err := changeReserves(func(file *reserveFile) error {
 		selected := -1
-		for i, raw := range current {
+		for i, raw := range file.entries {
 			var r Reserve
 			if json.Unmarshal(raw, &r) != nil || !r.valid(now) {
 				continue
 			}
 			if r.Provider == provider && r.Kind == kind && r.Model == model && (id == "" || r.ID == id) {
 				if selected < 0 || r.ExpiresAt.Before(used.ExpiresAt) {
-					selected, used = i, r
+					selected, used.Reserve = i, r
 				}
 			}
 		}
 		if selected < 0 {
-			return nil, fmt.Errorf("no matching unexpired reserve")
+			return errNoMatchingReserve
 		}
-		return append(current[:selected], current[selected+1:]...), nil
+		entry, err := usedEntry(file.entries[selected], use)
+		if err != nil {
+			return err
+		}
+		file.used = append(file.used, entry)
+		file.entries = append(file.entries[:selected], file.entries[selected+1:]...)
+		return nil
 	})
 	if err != nil {
-		return used, err
+		return UsedReserve{}, err
 	}
 	if err := clearResetReports(provider, kind, model, now); err != nil {
 		return used, fmt.Errorf("reserve %s used, but its model reports were not cleared: %w", used.ID, err)
@@ -156,7 +271,44 @@ func UseReserve(provider Source, kind, model, id string, now time.Time) (Reserve
 	return used, nil
 }
 
-func changeReserves(change func([]json.RawMessage) ([]json.RawMessage, error)) error {
+// usedEntry is the stored entry with the fields of its use added.
+func usedEntry(raw json.RawMessage, use ReserveUse) (json.RawMessage, error) {
+	entry := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return nil, err
+	}
+	added, err := json.Marshal(use)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(added, &entry); err != nil {
+		return nil, err
+	}
+	return json.Marshal(entry)
+}
+
+// RemoveReserve takes the stored entry with id out of the reserves, also an
+// expired one or one of an unknown type, and returns it. It is no use: the
+// entry is not added to the used list and no model report is removed.
+func RemoveReserve(id string) (json.RawMessage, error) {
+	var removed json.RawMessage
+	err := changeReserves(func(file *reserveFile) error {
+		for i, raw := range file.entries {
+			var entry struct {
+				ID string `json:"id"`
+			}
+			if id != "" && json.Unmarshal(raw, &entry) == nil && entry.ID == id {
+				removed = raw
+				file.entries = append(file.entries[:i], file.entries[i+1:]...)
+				return nil
+			}
+		}
+		return fmt.Errorf("no stored reserve has the ID %q", id)
+	})
+	return removed, err
+}
+
+func changeReserves(change func(*reserveFile) error) error {
 	path := reservesPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
@@ -170,13 +322,17 @@ func changeReserves(change func([]json.RawMessage) ([]json.RawMessage, error)) e
 	if err != nil {
 		return err
 	}
-	file.entries, err = change(file.entries)
-	if err != nil {
+	if err := change(&file); err != nil {
 		return err
 	}
 	file.fields["reserves"], err = json.Marshal(file.entries)
 	if err != nil {
 		return err
+	}
+	if len(file.used) > 0 {
+		if file.fields["used"], err = json.Marshal(file.used); err != nil {
+			return err
+		}
 	}
 	data, err := json.Marshal(file.fields)
 	if err != nil {

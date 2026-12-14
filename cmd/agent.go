@@ -36,8 +36,9 @@ type agentQuotaReaders struct {
 	// Claude Code when no fresh read is stored. nil measures nothing.
 	claudeModels func(ctx context.Context, policy quota.Policy, now time.Time, refresh bool) ([]quota.Report, error)
 	now          func() time.Time
-	// record appends a point to the quota history; nil records nothing.
-	record func(series string, p quotahistory.Point) error
+	// record appends a point to the quota history and answers as
+	// quotahistory's Record; nil records nothing.
+	record func(series string, p quotahistory.Point) (previous *quotahistory.Point, written bool, err error)
 }
 
 func systemAgentQuotaReaders() agentQuotaReaders {
@@ -190,7 +191,9 @@ single quotes) or just the quoted relay path. Undo by restoring the previous
 command. See README "Agent quota" for details.
 
 Each read snapshot also adds its shared 5-hour and 7-day windows to this
-machine's quota history (see ply quota history); that never changes the output.
+machine's quota history (see ply quota history). A weekly point that shows an
+early reset uses a stored reset (see ply quota reserve) and says so on stderr;
+otherwise this never changes the output.
 
 An agent reports a used-up model with ply quota report --exhausted, or a remaining
 percentage with --remaining. ply quota prefer sets an expiring owner preference.
@@ -223,8 +226,8 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 			codex, codexErr := readers.codex(cmd.Context())
 			claude, claudeErr := readers.claude()
 			now := readers.now()
-			recordAgentHistory(readers.record, codex, codexErr)
-			recordAgentHistory(readers.record, claude, claudeErr)
+			recordAgentHistory(cmd.ErrOrStderr(), readers.record, codex, codexErr, now)
+			recordAgentHistory(cmd.ErrOrStderr(), readers.record, claude, claudeErr, now)
 			policy := readAgentPolicyOrDefault(cmd.ErrOrStderr())
 			report := agentReport{Reserves: readQuotaReserves(cmd.ErrOrStderr(), now), Preference: readQuotaPreference(cmd.ErrOrStderr(), now), SchemaVersion: 1, Providers: []agentProvider{
 				agentProviderResult(quota.SourceCodex, codex, codexErr, now),
@@ -275,8 +278,10 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 // agentHistorySeries names the history series of the shared five-hour and weekly windows.
 var agentHistorySeries = map[int]string{quota.MinutesFiveHour: "five_hour", quota.MinutesWeekly: "weekly"}
 
-// recordAgentHistory adds the shared windows of a read snapshot to the history.
-func recordAgentHistory(record func(string, quotahistory.Point) error, snapshot *quota.Snapshot, err error) {
+// recordAgentHistory adds the shared windows of a read snapshot to the
+// history. Only the call that wrote a point looks at what it shows after the
+// point before it (see useObservedQuotaReset).
+func recordAgentHistory(stderr io.Writer, record func(string, quotahistory.Point) (*quotahistory.Point, bool, error), snapshot *quota.Snapshot, err error, now time.Time) {
 	if record == nil || err != nil || snapshot == nil {
 		return
 	}
@@ -285,7 +290,12 @@ func recordAgentHistory(record func(string, quotahistory.Point) error, snapshot 
 		if !ok || w.Pool != "" {
 			continue
 		}
-		logHistoryError(record(string(snapshot.Source)+"."+window, quotahistory.Point{At: snapshot.ObservedAt, Used: w.UsedPercent, ResetsAt: w.ResetsAt}))
+		series, p := string(snapshot.Source)+"."+window, quotahistory.Point{At: snapshot.ObservedAt, Used: w.UsedPercent, ResetsAt: w.ResetsAt}
+		previous, written, err := record(series, p)
+		logHistoryError(err)
+		if written && previous != nil {
+			useObservedQuotaReset(stderr, series, *previous, p, now)
+		}
 	}
 }
 

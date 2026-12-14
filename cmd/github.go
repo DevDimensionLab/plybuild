@@ -59,9 +59,12 @@ func systemGitHubActionsEnv(runner process.Runner) githubActionsEnv {
 		details: func(ctx context.Context, ids []string) ([]githubprs.Detailed, error) {
 			return githubprs.Details(ctx, runner, ids)
 		},
-		now:    time.Now,
-		home:   os.UserHomeDir,
-		record: recordQuotaHistory,
+		now:  time.Now,
+		home: os.UserHomeDir,
+		record: func(series string, p quotahistory.Point) error {
+			_, _, err := recordQuotaHistory(series, p)
+			return err
+		},
 		ensure: func(ctx context.Context, owner, name string) (githubrepo.Repo, bool, error) {
 			return githubrepo.EnsurePrivate(ctx, runner, owner, name)
 		},

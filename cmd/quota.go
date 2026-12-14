@@ -26,13 +26,14 @@ type quotaEnv struct {
 	claude func() (*quota.Snapshot, error)
 }
 
-// recordQuotaHistory appends p to series in this machine's quota history.
-func recordQuotaHistory(series string, p quotahistory.Point) error {
+// recordQuotaHistory appends p to series in this machine's quota history and
+// answers as quotahistory's Record.
+func recordQuotaHistory(series string, p quotahistory.Point) (*quotahistory.Point, bool, error) {
 	dir, err := quotahistory.DefaultDir(os.Getenv, os.UserHomeDir)
-	if err == nil {
-		_, err = quotahistory.Open(dir).Record(series, p)
+	if err != nil {
+		return nil, false, err
 	}
-	return err
+	return quotahistory.Open(dir).Record(series, p)
 }
 
 // logHistoryError keeps a failed history write out of the command's output and exit status.
@@ -78,7 +79,8 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 	history := &cobra.Command{
 		Use:   "history",
 		Short: "Show the quota points ply agent and ply github actions quota have recorded on this machine",
-		Long: "Read the quota history in $XDG_STATE_HOME/" + quotahistory.StateFile + " (by default below ~/.local/state). ply agent and\n" +
+		Long: "Read the quota history in $XDG_STATE_HOME/" + quotahistory.StateFile + " (by default below ~/.local/state). ply agent, the commands\n" +
+			"that read the quota to choose or start an agent (ply agent choose, ply agent start, ply agent list --advice, ply workflow goal-start) and\n" +
 			"ply github actions quota add a point when a value changed or the last point is ten minutes older; this command only reads,\n" +
 			"without network or workspace. Series: claude.five_hour, claude.weekly, codex.five_hour and codex.weekly (used percent) and\n" +
 			"github.actions (used minutes this month, with the included minutes as limit). Without --since the last 8 days are read;\n" +

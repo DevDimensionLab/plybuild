@@ -51,11 +51,13 @@ var (
 	stopQuotaSignals   = func(c chan<- os.Signal) { signal.Stop(c) }
 )
 
-// readAgentAssessment reads the quota; refresh lets it start Claude Code to
-// measure Claude's model limits (see readQuotaReports). With refresh, SIGINT
-// or SIGTERM during the reads cancels them, whose readers then stop and wait
-// for their process groups, and gives errQuotaReadInterrupted; after the reads
-// the signals end Ply as usual.
+// readAgentAssessment reads the quota and adds it to the history as ply agent
+// does, so a reserve that an early reset used is not counted in the same
+// call; refresh lets it start Claude Code to measure Claude's model limits
+// (see readQuotaReports). With refresh, SIGINT or SIGTERM during the reads
+// cancels them, whose readers then stop and wait for their process groups,
+// and gives errQuotaReadInterrupted; after the reads the signals end Ply as
+// usual.
 func readAgentAssessment(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, policy quota.Policy, refresh bool) (quota.Assessment, error) {
 	interrupted := func() bool { return false }
 	if refresh {
@@ -92,6 +94,8 @@ func readAgentAssessment(ctx context.Context, stderr io.Writer, readers agentQuo
 	codex, codexErr := readers.codex(ctx)
 	claude, claudeErr := readers.claude()
 	now := readers.now()
+	recordAgentHistory(stderr, readers.record, codex, codexErr, now)
+	recordAgentHistory(stderr, readers.record, claude, claudeErr, now)
 	reports := readQuotaReports(ctx, stderr, readers, policy, now, refresh)
 	preference, reserves := readQuotaPreference(stderr, now), readQuotaReserves(stderr, now)
 	if interrupted() {

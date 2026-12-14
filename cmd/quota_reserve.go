@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/quotahistory"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
@@ -21,17 +22,67 @@ func readQuotaReserves(stderr io.Writer, now time.Time) []quota.Reserve {
 	return reserves
 }
 
+// useObservedQuotaReset uses the stored reset that an early reset between two
+// written points of a weekly history series consumed. It says so on stderr,
+// and warns there when it fails; the command's result never changes.
+func useObservedQuotaReset(stderr io.Writer, series string, previous, next quotahistory.Point, now time.Time) {
+	used, ok, err := quota.UseObservedReset(series, previous, next, now)
+	if ok {
+		fmt.Fprintf(stderr, "quota reserve %s used: %s was reset early at %s\n", used.ID, used.Series, agentTime(*used.ObservedAt))
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: quota reserve after the early reset of %s: %v\n", series, err)
+	}
+}
+
 func newQuotaReserveCommand(env quotaEnv) *cobra.Command {
-	root := &cobra.Command{Use: "reserve", Short: "Manage stored quota resets on this machine", Args: cobra.NoArgs}
+	root := &cobra.Command{Use: "reserve", Short: "Manage stored quota resets on this machine", Args: cobra.NoArgs,
+		Long: "A stored reset counts as extra weekly capacity in ply agent choose until it is used, removed or expired.\n\n" +
+			"Ply uses one itself when a command that records the weekly quota (see ply quota history) sees an early reset: the used\n" +
+			"percent fell to almost nothing well before the reset time of the point before. The earliest unexpired codex full reset\n" +
+			"(series codex.weekly) or claude weekly reset (claude.weekly) is then used as by use, with the reason observed_reset, and\n" +
+			"the command says so on stderr. A model reset is never used this way. A provider that resets early for another reason\n" +
+			"uses a stored reset too; add it again with add.\n\n" +
+			"use is for a reset you used yourself (reason manual). remove takes out an entry that should not be there. list shows the\n" +
+			"stored and the used resets."}
 	for _, action := range []string{"add", "use", "list"} {
 		root.AddCommand(newQuotaReserveAction(env, action))
 	}
+	root.AddCommand(newQuotaReserveRemoveCommand())
 	return root
+}
+
+func newQuotaReserveRemoveCommand() *cobra.Command {
+	var id, format string
+	c := &cobra.Command{Use: "remove", Short: "Remove one stored reset by ID without counting it as used", Args: cobra.NoArgs,
+		Long: "Take the stored reset with --id out of the list, also when it has expired or has a type this Ply does not know.\n" +
+			"It is for an entry that was registered by mistake. Unlike use, remove tells of no reset: the model reports stay,\n" +
+			"and the entry is not added to the used resets. The answer is the removed entry.",
+		RunE: func(c *cobra.Command, _ []string) error {
+			if format != "text" && format != "json" {
+				return quotaInvalid("--format must be text or json")
+			}
+			if id == "" {
+				return quotaInvalid("--id is required")
+			}
+			removed, err := quota.RemoveReserve(id)
+			if err != nil {
+				return err
+			}
+			if format == "json" {
+				return writeAssignmentJSON(c.OutOrStdout(), removed)
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "%s removed\n", id)
+			return err
+		}}
+	c.Flags().StringVar(&id, "id", "", "reserve ID (required)")
+	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	return c
 }
 
 func newQuotaReserveAction(env quotaEnv, action string) *cobra.Command {
 	var provider, kind, model, id, expires, format string
-	c := &cobra.Command{Use: action, Short: map[string]string{"add": "Add one stored reset", "use": "Remove the earliest matching reset or a specific ID, and the model reports it resets", "list": "Show unexpired stored resets"}[action], Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+	c := &cobra.Command{Use: action, Short: map[string]string{"add": "Add one stored reset", "use": "Remove the earliest matching reset or a specific ID, and the model reports it resets", "list": "Show unexpired stored resets and the used ones"}[action], Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
 		if format != "text" && format != "json" {
 			return quotaInvalid("--format must be text or json")
 		}
@@ -41,13 +92,21 @@ func newQuotaReserveAction(env quotaEnv, action string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			used, err := quota.ReadUsedReserves()
+			if err != nil {
+				return err
+			}
 			if format == "json" {
 				return writeAssignmentJSON(c.OutOrStdout(), struct {
-					Kind     string          `json:"kind"`
-					Reserves []quota.Reserve `json:"reserves"`
-				}{quota.ReservesKind, reserves})
+					Kind     string              `json:"kind"`
+					Reserves []quota.Reserve     `json:"reserves"`
+					Used     []quota.UsedReserve `json:"used"`
+				}{quota.ReservesKind, reserves, used})
 			}
-			return writeQuotaReservesText(c.OutOrStdout(), reserves)
+			if err := writeQuotaReservesText(c.OutOrStdout(), reserves); err != nil {
+				return err
+			}
+			return writeQuotaUsedReservesText(c.OutOrStdout(), used)
 		}
 		source := quota.Source(provider)
 		if err := quota.ValidateReserveType(source, kind, model); err != nil {
@@ -93,6 +152,22 @@ func newQuotaReserveAction(env quotaEnv, action string) *cobra.Command {
 func writeQuotaReservesText(w io.Writer, reserves []quota.Reserve) error {
 	for _, r := range reserves {
 		if _, err := fmt.Fprintf(w, "%s %s\n", r.ID, quotaReserveDetails(r)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeQuotaUsedReservesText writes a used reset as its stored line followed
+// by used, the time, the reason and, when it was observed, the series and the
+// observation time of the early reset.
+func writeQuotaUsedReservesText(w io.Writer, used []quota.UsedReserve) error {
+	for _, u := range used {
+		line := fmt.Sprintf("%s %s used %s %s", u.ID, quotaReserveDetails(u.Reserve), agentTime(u.UsedAt), u.Reason)
+		if u.ObservedAt != nil {
+			line += fmt.Sprintf(" %s %s", u.Series, agentTime(*u.ObservedAt))
+		}
+		if _, err := fmt.Fprintln(w, line); err != nil {
 			return err
 		}
 	}

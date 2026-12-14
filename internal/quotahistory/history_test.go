@@ -21,7 +21,7 @@ func point(when string, used float64) Point { return Point{At: at(when), Used: u
 
 func record(t *testing.T, s Store, series string, p Point) bool {
 	t.Helper()
-	written, err := s.Record(series, p)
+	_, written, err := s.Record(series, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,12 +60,34 @@ func TestRecordKeepsOnePointPerChangeOrTenMinutes(t *testing.T) {
 	if len(h.Series) != 1 || len(h.Series[0].Points) != 4 || h.Series[0].Unit != "percent" || h.Series[0].Points[3].ResetsAt == nil {
 		t.Fatalf("%+v", h)
 	}
-	if _, err := s.Record("claude.daily", point("2026-11-28T10:00:00Z", 1)); err == nil {
+	if _, _, err := s.Record("claude.daily", point("2026-11-28T10:00:00Z", 1)); err == nil {
 		t.Fatal("unknown series recorded")
 	}
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestRecordReturnsTheLastPointBeforeTheCall(t *testing.T) {
+	s := Open(t.TempDir())
+	first := Point{At: at("2026-12-12T03:57:55Z"), Used: 76, ResetsAt: ptr(at("2026-12-14T15:39:31Z"))}
+	second := Point{At: at("2026-12-12T04:01:58Z"), Used: 0, ResetsAt: ptr(at("2026-12-19T04:01:57Z"))}
+	if previous, written, err := s.Record("codex.weekly", first); err != nil || !written || previous != nil {
+		t.Fatalf("first point: %+v %v %v", previous, written, err)
+	}
+	if previous, written, err := s.Record("claude.weekly", second); err != nil || !written || previous != nil {
+		t.Fatalf("first point of another series: %+v %v %v", previous, written, err)
+	}
+	for _, written := range []bool{true, false} { // the second call leaves the same point out
+		wantUsed, wantAt := first.Used, first.At
+		if !written {
+			wantUsed, wantAt = second.Used, second.At
+		}
+		previous, got, err := s.Record("codex.weekly", second)
+		if err != nil || got != written || previous == nil || previous.Used != wantUsed || !previous.At.Equal(wantAt) || previous.ResetsAt == nil {
+			t.Fatalf("written %v: %+v %v %v", written, previous, got, err)
+		}
+	}
+}
 
 func TestRecordComparesAcrossTheMonthBoundary(t *testing.T) {
 	dir := t.TempDir()
@@ -96,7 +118,7 @@ func TestConcurrentRecordsKeepWholeLines(t *testing.T) {
 	var group sync.WaitGroup
 	for i := range 10 {
 		group.Go(func() {
-			if _, err := s.Record("codex.five_hour", Point{At: at("2026-11-28T10:00:00Z").Add(time.Duration(i) * time.Minute), Used: float64(i)}); err != nil {
+			if _, _, err := s.Record("codex.five_hour", Point{At: at("2026-11-28T10:00:00Z").Add(time.Duration(i) * time.Minute), Used: float64(i)}); err != nil {
 				t.Error(err)
 			}
 		})
@@ -158,7 +180,7 @@ func TestRecordFailsInAReadOnlyDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-	if _, err := Open(filepath.Join(dir, "history")).Record("claude.weekly", point("2026-11-28T10:00:00Z", 1)); err == nil {
+	if _, _, err := Open(filepath.Join(dir, "history")).Record("claude.weekly", point("2026-11-28T10:00:00Z", 1)); err == nil {
 		t.Fatal("recorded in a read-only directory")
 	}
 }

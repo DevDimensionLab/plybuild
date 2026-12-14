@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/quotahistory"
 )
 
 func runQuotaReserve(t *testing.T, now time.Time, args ...string) (string, error) {
@@ -83,5 +86,108 @@ func TestQuotaReserveAddExpiredIsUsageError(t *testing.T) {
 		if err == nil || !strings.HasPrefix(err.Error(), "quota_invalid_arguments:") || !strings.Contains(err.Error(), "--expires") || out != "" {
 			t.Fatalf("expired add: %s %v", out, err)
 		}
+	}
+}
+
+// quotaReserveList is the JSON answer of ply quota reserve list.
+type quotaReserveList struct {
+	Kind     string              `json:"kind"`
+	Reserves []quota.Reserve     `json:"reserves"`
+	Used     []quota.UsedReserve `json:"used"`
+}
+
+func listQuotaReserves(t *testing.T, now time.Time) quotaReserveList {
+	t.Helper()
+	out, err := runQuotaReserve(t, now, "list", "--format", "json")
+	var list quotaReserveList
+	if err != nil || json.Unmarshal([]byte(out), &list) != nil || list.Kind != quota.ReservesKind || list.Reserves == nil || list.Used == nil {
+		t.Fatalf("list: %s %v", out, err)
+	}
+	return list
+}
+
+// Backlog 20261214-f0abf252: an entry that should not be there is removed
+// without the effects of a use.
+func TestQuotaReserveRemoveTakesTheEntryWithTheIDAndIsNoUse(t *testing.T) {
+	quotaReportState(t)
+	add := func(expires time.Time) quota.Reserve {
+		t.Helper()
+		r, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: expires}, reportNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	wrong, kept := add(reportNow.Add(time.Hour)), add(reportNow.Add(2*time.Hour))
+	if err := quota.WriteReport(quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: reportNow, ResetsAt: reportNow.Add(72 * time.Hour), Reporter: "test"}, reportNow); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"remove"},
+		{"remove", "--id", "absent"},
+		{"remove", "--id", wrong.ID, "--provider", "codex"},
+		{"remove", "--id", wrong.ID, "--kind", "full"},
+		{"remove", "--id", wrong.ID, "--format", "yaml"},
+	} {
+		if out, err := runQuotaReserve(t, reportNow, args...); err == nil {
+			t.Fatalf("accepted %v: %s", args, out)
+		}
+	}
+	if _, err := runQuotaReserve(t, reportNow, "remove", "--id", "absent"); err == nil || !strings.Contains(err.Error(), "absent") {
+		t.Fatalf("unknown ID: %v", err)
+	}
+	if list := listQuotaReserves(t, reportNow); len(list.Reserves) != 2 {
+		t.Fatalf("a refused remove changed the reserves: %+v", list)
+	}
+	// The clock is after the entry's expiry: remove finds it all the same.
+	out, err := runQuotaReserve(t, reportNow.Add(90*time.Minute), "remove", "--id", wrong.ID, "--format", "json")
+	var removed quota.Reserve
+	if err != nil || json.Unmarshal([]byte(out), &removed) != nil || removed.ID != wrong.ID || !removed.ExpiresAt.Equal(wrong.ExpiresAt) {
+		t.Fatalf("remove: %s %v", out, err)
+	}
+	if out, err := runQuotaReserve(t, reportNow, "remove", "--id", kept.ID); err != nil || out != kept.ID+" removed\n" {
+		t.Fatalf("remove text: %q %v", out, err)
+	}
+	if list := listQuotaReserves(t, reportNow); len(list.Reserves) != 0 || len(list.Used) != 0 {
+		t.Fatalf("after remove: %+v", list)
+	}
+	if reports, err := quota.ReadReports(reportNow); err != nil || len(reports) != 1 {
+		t.Fatalf("remove touched the model reports: %+v %v", reports, err)
+	}
+}
+
+func TestQuotaReserveListShowsTheUsedResets(t *testing.T) {
+	quotaReportState(t)
+	var ids []string
+	for range 3 {
+		r, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: reportNow.Add(time.Duration(len(ids)+1) * time.Hour)}, reportNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, r.ID)
+	}
+	if out, err := runQuotaReserve(t, reportNow, "use", "--provider", "codex", "--kind", "full"); err != nil || !strings.Contains(out, ids[0]) {
+		t.Fatalf("use: %s %v", out, err)
+	}
+	resets, observed := reportNow.Add(48*time.Hour), reportNow.Add(time.Minute)
+	if _, ok, err := quota.UseObservedReset("codex.weekly", quotahistory.Point{At: reportNow, Used: 76, ResetsAt: &resets}, quotahistory.Point{At: observed, Used: 0}, observed.Add(5*time.Second)); err != nil || !ok {
+		t.Fatalf("observed reset: %v %v", ok, err)
+	}
+	list := listQuotaReserves(t, reportNow)
+	if len(list.Reserves) != 1 || list.Reserves[0].ID != ids[2] || len(list.Used) != 2 {
+		t.Fatalf("list: %+v", list)
+	}
+	manual, seen := list.Used[0], list.Used[1]
+	if manual.ID != ids[0] || manual.Reason != quota.UsedManual || !manual.UsedAt.Equal(reportNow) || manual.Provider != quota.SourceCodex || manual.Kind != quota.ReserveFull || manual.ObservedAt != nil {
+		t.Fatalf("manual use: %+v", manual)
+	}
+	if seen.ID != ids[1] || seen.Reason != quota.UsedObservedReset || seen.Series != "codex.weekly" || seen.ObservedAt == nil || !seen.ObservedAt.Equal(observed) {
+		t.Fatalf("observed use: %+v", seen)
+	}
+	want := ids[2] + " codex full expires 2026-12-06T17:02:00Z\n" +
+		ids[0] + " codex full expires 2026-12-06T15:02:00Z used 2026-12-06T14:02:00Z manual\n" +
+		ids[1] + " codex full expires 2026-12-06T16:02:00Z used 2026-12-06T14:03:05Z observed_reset codex.weekly 2026-12-06T14:03:00Z\n"
+	if out, err := runQuotaReserve(t, reportNow, "list"); err != nil || out != want {
+		t.Fatalf("text %q %v, want %q", out, err, want)
 	}
 }

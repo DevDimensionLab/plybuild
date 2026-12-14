@@ -455,7 +455,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Show the remaining subscription quota reported for Codex and Claude on this\nmachine. This is the provider-reported account quota, not Task usage, tokens\nleft in a conversation, money or a guarantee that the next model call succeeds.\n\nCodex is read directly: a short-lived 'codex app-server' answers\naccount/rateLimits/read with the existing Codex login (15 s deadline; no\nthreads, turns or inference). Values are stale after 120 s.\n\nClaude has no quota command. Claude Code reports rate_limits only to its status\nline, so the separate claude-statusline-relay records a private snapshot that\nthis command reads. It updates only while a Claude Code session is running and\nis stale after 3600 s. Only ~/.claude/settings.json is inspected; project\nstatus line overrides and CLAUDE_CONFIG_DIR are not detected.\n\nOne-time relay setup (not done automatically; the relay is not part of Ply\nreleases or Homebrew): build it from a Ply checkout to a stable absolute path,\n\n  go build -o /stable/path/claude-statusline-relay ./cmd/claude-statusline-relay\n\nthen set statusLine.command in ~/.claude/settings.json to\n'/stable/path/claude-statusline-relay' --then '<previous command>' (POSIX\nsingle quotes) or just the quoted relay path. Undo by restoring the previous\ncommand. See README \"Agent quota\" for details.\n\nEach read snapshot also adds its shared 5-hour and 7-day windows to this\nmachine's quota history (see ply quota history); that never changes the output.\n\nAn agent reports a used-up model with ply quota report --exhausted, or a remaining\npercentage with --remaining. ply quota prefer sets an expiring owner preference.\nThe current preference and model reports are shown before the read windows.\nIf the policy file cannot be read, this view uses the default policy and warns. Each\nprovider lists the reports that hold under reports (source agent-reported),\nalso without a snapshot, until their resets_at. They are what an agent said,\nnot a measured window, and never change the status or the exit status.\nClaude's model limits (such as Fable) that ply agent choose, ply agent start or\nply workflow goal-start measured from Claude Code in the last 10 minutes are\nlisted with source provider-measured and replace an agent's report for the same\nmodel; this view never starts Claude Code to measure.\n\nStatus: ok, not_configured, waiting, not_reported, unsupported or error. The\nexit status is 1 when any source has status error. --json (before or after\nagent) prints one schema_version 1 document; raw provider data is never shown.",
+        "long": "Show the remaining subscription quota reported for Codex and Claude on this\nmachine. This is the provider-reported account quota, not Task usage, tokens\nleft in a conversation, money or a guarantee that the next model call succeeds.\n\nCodex is read directly: a short-lived 'codex app-server' answers\naccount/rateLimits/read with the existing Codex login (15 s deadline; no\nthreads, turns or inference). Values are stale after 120 s.\n\nClaude has no quota command. Claude Code reports rate_limits only to its status\nline, so the separate claude-statusline-relay records a private snapshot that\nthis command reads. It updates only while a Claude Code session is running and\nis stale after 3600 s. Only ~/.claude/settings.json is inspected; project\nstatus line overrides and CLAUDE_CONFIG_DIR are not detected.\n\nOne-time relay setup (not done automatically; the relay is not part of Ply\nreleases or Homebrew): build it from a Ply checkout to a stable absolute path,\n\n  go build -o /stable/path/claude-statusline-relay ./cmd/claude-statusline-relay\n\nthen set statusLine.command in ~/.claude/settings.json to\n'/stable/path/claude-statusline-relay' --then '<previous command>' (POSIX\nsingle quotes) or just the quoted relay path. Undo by restoring the previous\ncommand. See README \"Agent quota\" for details.\n\nEach read snapshot also adds its shared 5-hour and 7-day windows to this\nmachine's quota history (see ply quota history). A weekly point that shows an\nearly reset uses a stored reset (see ply quota reserve) and says so on stderr;\notherwise this never changes the output.\n\nAn agent reports a used-up model with ply quota report --exhausted, or a remaining\npercentage with --remaining. ply quota prefer sets an expiring owner preference.\nThe current preference and model reports are shown before the read windows.\nIf the policy file cannot be read, this view uses the default policy and warns. Each\nprovider lists the reports that hold under reports (source agent-reported),\nalso without a snapshot, until their resets_at. They are what an agent said,\nnot a measured window, and never change the status or the exit status.\nClaude's model limits (such as Fable) that ply agent choose, ply agent start or\nply workflow goal-start measured from Claude Code in the last 10 minutes are\nlisted with source provider-measured and replace an agent's report for the same\nmodel; this view never starts Claude Code to measure.\n\nStatus: ok, not_configured, waiting, not_reported, unsupported or error. The\nexit status is 1 when any source has status error. --json (before or after\nagent) prints one schema_version 1 document; raw provider data is never shown.",
         "path": "ply agent",
         "runnable": true,
         "short": "Show remaining Codex and Claude subscription quota",
@@ -2041,7 +2041,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read the quota history in $XDG_STATE_HOME/ply/quota-history (by default below ~/.local/state). ply agent and\nply github actions quota add a point when a value changed or the last point is ten minutes older; this command only reads,\nwithout network or workspace. Series: claude.five_hour, claude.weekly, codex.five_hour and codex.weekly (used percent) and\ngithub.actions (used minutes this month, with the included minutes as limit). Without --since the last 8 days are read;\nboth bounds are inclusive RFC 3339 times. Lines that cannot be read are listed under invalid.",
+        "long": "Read the quota history in $XDG_STATE_HOME/ply/quota-history (by default below ~/.local/state). ply agent, the commands\nthat read the quota to choose or start an agent (ply agent choose, ply agent start, ply agent list --advice, ply workflow goal-start) and\nply github actions quota add a point when a value changed or the last point is ten minutes older; this command only reads,\nwithout network or workspace. Series: claude.five_hour, claude.weekly, codex.five_hour and codex.weekly (used percent) and\ngithub.actions (used minutes this month, with the included minutes as limit). Without --since the last 8 days are read;\nboth bounds are inclusive RFC 3339 times. Lines that cannot be read are listed under invalid.",
         "path": "ply quota history",
         "runnable": true,
         "short": "Show the quota points ply agent and ply github actions quota have recorded on this machine",
@@ -12325,7 +12325,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "",
+        "long": "A stored reset counts as extra weekly capacity in ply agent choose until it is used, removed or expired.\n\nPly uses one itself when a command that records the weekly quota (see ply quota history) sees an early reset: the used\npercent fell to almost nothing well before the reset time of the point before. The earliest unexpired codex full reset\n(series codex.weekly) or claude weekly reset (claude.weekly) is then used as by use, with the reason observed_reset, and\nthe command says so on stderr. A model reset is never used this way. A provider that resets early for another reason\nuses a stored reset too; add it again with add.\n\nuse is for a reset you used yourself (reason manual). remove takes out an entry that should not be there. list shows the\nstored and the used resets.",
         "path": "ply quota reserve",
         "runnable": false,
         "short": "Manage stored quota resets on this machine",
@@ -19381,7 +19381,7 @@
         "long": "",
         "path": "ply quota reserve list",
         "runnable": true,
-        "short": "Show unexpired stored resets",
+        "short": "Show unexpired stored resets and the used ones",
         "suggest_for": null,
         "traverse_children": false,
         "use": "list"
@@ -19624,6 +19624,76 @@
       },
       "kind": "command_added",
       "path": "ply agent choose log"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for remove"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "id",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "reserve ID (required)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Take the stored reset with --id out of the list, also when it has expired or has a type this Ply does not know.\nIt is for an entry that was registered by mistake. Unlike use, remove tells of no reset: the model reports stay,\nand the entry is not added to the used resets. The answer is the removed entry.",
+        "path": "ply quota reserve remove",
+        "runnable": true,
+        "short": "Remove one stored reset by ID without counting it as used",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "remove"
+      },
+      "kind": "command_added",
+      "path": "ply quota reserve remove"
     },
     {
       "after": {

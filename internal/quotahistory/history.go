@@ -115,10 +115,11 @@ func unit(id string) (string, bool) {
 }
 
 // Record appends p to series unless the rule above leaves it out, and says
-// whether it was written.
-func (s Store) Record(series string, p Point) (bool, error) {
+// whether it was written. previous is the last point the series had before
+// the call, read under the same lock; nil when it had none.
+func (s Store) Record(series string, p Point) (previous *Point, written bool, err error) {
 	if _, ok := unit(series); !ok {
-		return false, fmt.Errorf("%w: %s", ErrUnknownSeries, series)
+		return nil, false, fmt.Errorf("%w: %s", ErrUnknownSeries, series)
 	}
 	p.At = p.At.UTC().Truncate(time.Second)
 	if p.ResetsAt != nil {
@@ -127,40 +128,44 @@ func (s Store) Record(series string, p Point) (bool, error) {
 	}
 	directory := filepath.Join(s.dir, series)
 	if err := os.MkdirAll(directory, 0o755); err != nil {
-		return false, err
+		return nil, false, err
 	}
 	lock, err := filelock.Acquire(filepath.Join(s.dir, lockName), filelock.Options{})
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
-	written, err := s.append(directory, p)
+	previous, written, err = s.append(directory, p)
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
 		err = releaseErr
 	}
-	return written, err
+	return previous, written, err
 }
 
-func (s Store) append(directory string, p Point) (bool, error) {
+func (s Store) append(directory string, p Point) (*Point, bool, error) {
 	last, found, err := lastPoint(directory)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
-	if found && (!p.At.After(last.At) || p.sameValue(last) && p.At.Sub(last.At) < Every) {
-		return false, nil
+	var previous *Point
+	if found {
+		previous = &last
+		if !p.At.After(last.At) || p.sameValue(last) && p.At.Sub(last.At) < Every {
+			return previous, false, nil
+		}
 	}
 	line, err := json.Marshal(p)
 	if err != nil {
-		return false, err
+		return previous, false, err
 	}
 	file, err := os.OpenFile(filepath.Join(directory, p.At.Format(monthForm)+".jsonl"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 	if err != nil {
-		return false, err
+		return previous, false, err
 	}
 	_, err = file.Write(append(line, '\n'))
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
-	return err == nil, err
+	return previous, err == nil, err
 }
 
 // months returns the month files of directory, newest last.
