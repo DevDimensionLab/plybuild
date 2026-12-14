@@ -38,44 +38,27 @@ const (
 	agentQuotaOverrideEnv = "PLY_AGENT_QUOTA_OVERRIDE"
 )
 
-// agentListSource is one source ply agent list read, and why it gave nothing
-// when it is unavailable.
-type agentListRow struct {
-	agentregister.Agent
-	AgentWork *agentwork.Registration `json:"agent_work"`
-}
-
-// agentListRows gives each agent with a conversation and a pane its
-// agent_work from the one resolution the follow-ups use (agentwork.Recipients),
-// also a row with herdr_session_stale; every other row has null.
-func agentListRows(agents []agentregister.Agent, records []agentregister.Record, observations []agentwork.Observation) []agentListRow {
-	registrations := map[string]*agentwork.Registration{}
-	for _, recipient := range agentwork.Recipients(records, observations) {
-		registrations[recipient.Agent.Actor] = recipient.Registration()
-	}
+// agentListRows includes the workspace of each agent's observed Herdr pane.
+func agentListRows(agents []agentregister.Agent, observations []agentwork.Observation) []agentregister.Agent {
 	byPane := make(map[string][]int, len(observations))
 	for i, observation := range observations {
 		if observation.Pane != "" {
 			byPane[observation.Pane] = append(byPane[observation.Pane], i)
 		}
 	}
-	rows := make([]agentListRow, 0, len(agents))
-	for _, agent := range agents {
-		row := agentListRow{Agent: agent}
-		stale := slices.Contains(agent.Deviations, agentregister.DeviationHerdrSessionStale)
-		for _, i := range byPane[agent.Observed.Pane] {
+	rows := make([]agentregister.Agent, 0, len(agents))
+	for _, row := range agents {
+		stale := slices.Contains(row.Deviations, agentregister.DeviationHerdrSessionStale)
+		for _, i := range byPane[row.Observed.Pane] {
 			observation := observations[i]
-			if observation.Provider != agent.Provider || observation.Tab != agent.Observed.TabID {
+			if observation.Provider != row.Provider || observation.Tab != row.Observed.TabID {
 				continue
 			}
-			if !stale && observationActor(observation) != agent.Actor {
+			if !stale && observationActor(observation) != row.Actor {
 				continue
 			}
 			row.Observed.Workspace = observation.Workspace
 			break
-		}
-		if agent.ConversationID != "" && agent.Observed.Pane != "" {
-			row.AgentWork = registrations[agent.Actor]
 		}
 		rows = append(rows, row)
 	}
@@ -89,6 +72,8 @@ func observationActor(observation agentwork.Observation) string {
 	return observation.Provider + ":" + observation.Session
 }
 
+// agentListSource is one source ply agent list read, and why it gave nothing
+// when it is unavailable.
 type agentListSource struct {
 	Source string `json:"source"`
 	Status string `json:"status"`
@@ -223,8 +208,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"out when unknown; error when a Herdr read failed;\n" +
 			"context_used_percent, read from the status line of the pane of a Claude («ctx <n>%») or Codex («Context <n>% left»), left out\n" +
 			"when it cannot be read within half a second), status\n" +
-			"(its own ply agent-status post, or null), agent_work (agent_ref, derived from conversation_id, and the register capability,\n" +
-			"or null without a conversation or a pane; a planner keeps its agent_ref across a restart) and deviations. An unknown state\n" +
+			"(its own ply agent-status post, or null) and deviations. An unknown state\n" +
 			"is not a deviation, and readers must accept\n" +
 			"deviations they do not know:\n" +
 			"  cwd_outside_repo    the directory is under no path the workspace registry resolves (Herdr's foreground_cwd, else the post's cwd)\n" +
@@ -333,9 +317,9 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 					SchemaVersion int                         `json:"schema_version"`
 					ObservedAt    string                      `json:"observed_at"`
 					Sources       []agentListSource           `json:"sources"`
-					Agents        []agentListRow              `json:"agents"`
+					Agents        []agentregister.Agent       `json:"agents"`
 					Invalid       []agentregister.InvalidFile `json:"invalid"`
-				}{agentRegisterListKind, agentRegisterSchemaVersion, agentTime(d.now()), sources, agentListRows(agents, records, herdr.agents), invalid})
+				}{agentRegisterListKind, agentRegisterSchemaVersion, agentTime(d.now()), sources, agentListRows(agents, herdr.agents), invalid})
 			}
 			var out strings.Builder
 			for _, agent := range agents {

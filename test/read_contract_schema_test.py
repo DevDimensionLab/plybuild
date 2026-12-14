@@ -202,18 +202,21 @@ class ReadContractSchemas(unittest.TestCase):
             with self.subTest(count=count):
                 self.assertFalse(validator.is_valid(replace(example, ("project", "repo_count"), count)))
 
-    def test_catalog_followup_effect_keeps_unknown_effects_invalid(self):
+    def test_catalog_workflow_effect_is_required_and_rejects_unknown_values(self):
         example = copy.deepcopy(self.valid_examples["ply-capabilities-v1.build-known.valid.json"])
         example["workflow_extensions"] = [{
-            "id": "workflow.followup.register",
-            "command": ["workflow", "followup", "register"],
-            "mode": "status_only_v1",
-            "selectors": ["--file"],
+            "id": "workflow.input.ask",
+            "command": ["workflow", "input", "ask"],
+            "mode": "cooperative_agent_v1",
+            "selectors": ["--workspace", "--file"],
             "formats": ["text", "json"],
             "filters": [],
             "filter_policy": "none",
-            "result_schemas": [{"kind": "AgentFollowup@1", "schema_version": 1}],
-            "effect": "followup_record",
+            "result_schemas": [
+                {"kind": "ply.workflow.human-input-question", "schema_version": 1},
+                {"kind": "ply.workflow.human-input-error", "schema_version": 1},
+            ],
+            "effect": "human_input_question_publication",
         }]
         self.valid(example)
         validator = self.validators[example["kind"]]

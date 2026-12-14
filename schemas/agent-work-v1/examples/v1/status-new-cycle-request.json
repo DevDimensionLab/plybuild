@@ -1,7 +1,0 @@
-{
-  "request_id": "later-explicit-status",
-  "owner_ref": "owner-fixture",
-  "expected_revision": 4,
-  "generation": 1,
-  "target_ref": "agr_348ccf611ac881476547392ef9d089cc379fcd65d8aab62fbe01d8ba181b2282"
-}

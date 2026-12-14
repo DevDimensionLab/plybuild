@@ -424,11 +424,7 @@ func TestAgentListJoinsRegisterHerdrAndStatusPosts(t *testing.T) {
 	}
 }
 
-func (f *fakeAgentHerdr) Get(agentwork.Identity) (agentwork.Observation, error) {
-	return agentwork.Observation{}, errors.New("unexpected Get")
-}
-
-func TestAgentListProjectsWorkFromTheObservedPane(t *testing.T) {
+func TestAgentListProjectsWorkspaceFromTheObservedPane(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	cwd := filepath.Join(root, "a", "app")
 	directory := registerSession(t, "new", "")
@@ -463,43 +459,21 @@ func TestAgentListProjectsWorkFromTheObservedPane(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &list); err != nil || len(list.Agents) != 6 {
 		t.Fatalf("list: %s; %v", out, err)
 	}
-	records, _, err := agentregister.Open(directory, time.Now).List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	refs := map[string]string{}
-	for _, recipient := range agentwork.Recipients(records, herdr.agents) {
-		refs[recipient.Agent.Actor] = recipient.Ref
-	}
 	// The stale row claude:new has the pane where Herdr shows claude:old.
-	eligible := map[string]agentwork.Observation{"claude:new": herdr.agents[0], "codex:live": live, "codex:invalid": invalid}
-	projected := map[string]int{}
+	expected := map[string]agentwork.Observation{"claude:new": herdr.agents[0], "codex:live": live, "codex:invalid": invalid}
 	for _, row := range list.Agents {
-		observation, ok := eligible[row.Actor]
-		if !ok {
-			if string(row.Work) != "null" {
-				t.Errorf("%q agent_work = %q, want explicit null", row.Actor, []byte(row.Work))
+		if row.Work != nil {
+			t.Errorf("%q agent_work = %s, want field absent", row.Actor, row.Work)
+		}
+		if observation, ok := expected[row.Actor]; ok {
+			if row.Observation.Pane != observation.Pane || row.Observation.Workspace != observation.Workspace {
+				t.Errorf("%s observed = %+v, want pane %q and workspace %q", row.Actor, row.Observation, observation.Pane, observation.Workspace)
 			}
-			continue
-		}
-		var work struct {
-			Ref          string                          `json:"agent_ref"`
-			Capabilities map[string]agentwork.Capability `json:"capabilities"`
-		}
-		if err := json.Unmarshal(row.Work, &work); err != nil {
-			t.Errorf("%s agent_work: %v", row.Actor, err)
-			continue
-		}
-		projected[row.Actor]++
-		registration := work.Capabilities["register"]
-		if row.Observation.Pane != observation.Pane || row.Observation.Workspace != observation.Workspace ||
-			work.Ref == "" || work.Ref != refs[row.Actor] || len(work.Capabilities) != 1 || registration.State != "unknown" ||
-			registration.Subject != (agentwork.Subject{AgentRef: work.Ref}) {
-			t.Errorf("%s observed = %+v, agent_work = %s", row.Actor, row.Observation, row.Work)
+			delete(expected, row.Actor)
 		}
 	}
-	if len(projected) != len(eligible) {
-		t.Errorf("each row with a conversation and a pane must have agent_work: %v", projected)
+	if len(expected) != 0 {
+		t.Errorf("missing rows with an observed workspace: %v", expected)
 	}
 }
 

@@ -42,9 +42,6 @@ func (w ProjectWork) Lifecycle() string { return filepath.Join(w.Dir, WorkItemLi
 // their answers.
 func (w ProjectWork) HumanInput() string { return filepath.Join(w.Dir, "human-input", "v1") }
 
-// AgentWork is the directory of the Project's agent follow-ups.
-func (w ProjectWork) AgentWork() string { return filepath.Join(w.Dir, "agent-work", "v1") }
-
 // TaskProcess is the directory of the Project's Task process records: Task
 // journals with their kept sources, and goal-start receipts.
 func (w ProjectWork) TaskProcess() string { return filepath.Join(w.Dir, "task-process") }

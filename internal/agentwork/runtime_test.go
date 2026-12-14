@@ -2,7 +2,6 @@ package agentwork
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -42,23 +41,12 @@ func TestHerdrRuntimeMalformedTruncatedUnavailable(t *testing.T) {
 		})
 	}
 }
-func TestHerdrRuntimeSerializerDefaultsAndPrivacy(t *testing.T) {
+func TestHerdrRuntimeListReadsReadiness(t *testing.T) {
 	raw := `{"result":{"agents":[{"agent":"codex","agent_status":"done","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","terminal_id":"secret-terminal","interactive_ready":true,"agent_session":{"agent":"codex","kind":"id","value":"secret-session"},"title":"secret-title","tokens":{"token":"secret-token"}}]}}`
 	h := fakeHerdr(func(context.Context, []string) (string, error) { return raw, nil })
 	agents, e := h.List()
 	if e != nil || len(agents) != 1 || agents[0].LaunchPending || agents[0].Ready == nil || !*agents[0].Ready {
 		t.Fatal(agents, e)
-	}
-	s, d, _ := fixture(t)
-	s.Runtime = h
-	d.TargetRef = s.refOf(t, agents[0].Pane)
-	f, e := s.Register(s.onlyProject(), d)
-	if e != nil {
-		t.Fatal(e)
-	}
-	b, _ := json.Marshal(f)
-	if strings.Contains(string(b), "secret-") {
-		t.Fatal("private source metadata escaped")
 	}
 }
 func TestHerdrRuntimePaneTextReadsThePaneAsIs(t *testing.T) {

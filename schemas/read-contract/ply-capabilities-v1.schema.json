@@ -607,9 +607,7 @@
             "agent_reported_receipt",
             "agent_reported_continuation",
             "human_input_question_withdrawal",
-            "scoped_disposition_or_read",
-            "fixed_status_prompt_best_effort",
-            "followup_record"
+            "scoped_disposition_or_read"
           ]
         }
       },

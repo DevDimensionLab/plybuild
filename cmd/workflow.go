@@ -18,7 +18,6 @@ func newWorkflowCommand() *cobra.Command {
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error { return nil },
 	}
 	command.AddCommand(newWorkflowGoalStartCommand(taskwork.SystemDependencies(), systemAgentQuotaReaders()))
-	command.AddCommand(newFollowupCommand(systemAgentWork))
 	command.AddCommand(newWorkflowStatusCommand(taskwork.SystemDependencies()))
 	command.AddCommand(newWorkflowTraceCommand(taskwork.SystemDependencies()))
 	command.AddCommand(NewWorkflowNotificationCommand(workflownotification.SystemDependencies()))

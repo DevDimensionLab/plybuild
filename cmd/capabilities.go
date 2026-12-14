@@ -141,29 +141,6 @@ func coreCapabilities(build capabilityBuild) capabilityCatalog {
 		return extensions[i].Mode < extensions[j].Mode
 	})
 	workflow := []capabilityOperation{}
-	for _, verb := range []string{"register", "show", "list", "request", "dispatch", "recheck", "cancel", "request-status"} {
-		effect := "followup_record"
-		kind := "AgentFollowup@1"
-		if verb == "list" || verb == "show" || verb == "request-status" {
-			effect = "read"
-		}
-		if verb == "list" {
-			kind = "AgentFollowupList@1"
-		}
-		if verb == "dispatch" {
-			effect = "fixed_status_prompt_best_effort"
-		}
-		selectors := []string{"--workspace"}
-		switch verb {
-		case "register", "request", "recheck", "cancel":
-			selectors = append(selectors, "--file")
-		case "list":
-			selectors = append(selectors, "--due", "--target")
-		case "request-status":
-			selectors = append(selectors, "--request-id")
-		}
-		workflow = append(workflow, capabilityOperation{ID: "workflow.followup." + verb, Command: []string{"workflow", "followup", verb}, Mode: "status_only_v1", Selectors: selectors, Formats: []string{"text", "json"}, Filters: []string{}, FilterPolicy: "none", ResultSchemas: []capabilitySchema{{kind, &one}}, Effect: effect})
-	}
 	// cooperative_agent_v1 human input is additive and separate from schema 2.
 	inputVersion := humaninput.SchemaVersion
 	for _, input := range []struct {
