@@ -43,21 +43,23 @@ func newQuotaReserveCommand(env quotaEnv) *cobra.Command {
 			"(series codex.weekly) or claude weekly reset (claude.weekly) is then used as by use, with the reason observed_reset, and\n" +
 			"the command says so on stderr. A model reset is never used this way. A provider that resets early for another reason\n" +
 			"uses a stored reset too; add it again with add.\n\n" +
-			"use is for a reset you used yourself (reason manual). remove takes out an entry that should not be there. list shows the\n" +
-			"stored and the used resets."}
+			"use is for a reset you used yourself (reason manual). remove takes out an entry that should not be there and keeps it under\n" +
+			"removed with removed_at. list shows the stored, the used and the removed resets: JSON has reserves, used (with used_at,\n" +
+			"reason and, for observed_reset, series and observed_at) and removed (with removed_at)."}
 	for _, action := range []string{"add", "use", "list"} {
 		root.AddCommand(newQuotaReserveAction(env, action))
 	}
-	root.AddCommand(newQuotaReserveRemoveCommand())
+	root.AddCommand(newQuotaReserveRemoveCommand(env))
 	return root
 }
 
-func newQuotaReserveRemoveCommand() *cobra.Command {
+func newQuotaReserveRemoveCommand(env quotaEnv) *cobra.Command {
 	var id, format string
 	c := &cobra.Command{Use: "remove", Short: "Remove one stored reset by ID without counting it as used", Args: cobra.NoArgs,
 		Long: "Take the stored reset with --id out of the list, also when it has expired or has a type this Ply does not know.\n" +
 			"It is for an entry that was registered by mistake. Unlike use, remove tells of no reset: the model reports stay,\n" +
-			"and the entry is not added to the used resets. The answer is the removed entry.",
+			"and the entry is not added to the used resets. It is kept, with removed_at, in the removed resets that list shows.\n" +
+			"The answer is the removed entry as it was stored.",
 		RunE: func(c *cobra.Command, _ []string) error {
 			if format != "text" && format != "json" {
 				return quotaInvalid("--format must be text or json")
@@ -65,7 +67,7 @@ func newQuotaReserveRemoveCommand() *cobra.Command {
 			if id == "" {
 				return quotaInvalid("--id is required")
 			}
-			removed, err := quota.RemoveReserve(id)
+			removed, err := quota.RemoveReserve(id, env.now())
 			if err != nil {
 				return err
 			}
@@ -82,7 +84,7 @@ func newQuotaReserveRemoveCommand() *cobra.Command {
 
 func newQuotaReserveAction(env quotaEnv, action string) *cobra.Command {
 	var provider, kind, model, id, expires, format string
-	c := &cobra.Command{Use: action, Short: map[string]string{"add": "Add one stored reset", "use": "Remove the earliest matching reset or a specific ID, and the model reports it resets", "list": "Show unexpired stored resets and the used ones"}[action], Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+	c := &cobra.Command{Use: action, Short: map[string]string{"add": "Add one stored reset", "use": "Remove the earliest matching reset or a specific ID, and the model reports it resets", "list": "Show unexpired stored resets and the used and removed ones"}[action], Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
 		if format != "text" && format != "json" {
 			return quotaInvalid("--format must be text or json")
 		}
@@ -96,17 +98,25 @@ func newQuotaReserveAction(env quotaEnv, action string) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			removed, err := quota.ReadRemovedReserves()
+			if err != nil {
+				return err
+			}
 			if format == "json" {
 				return writeAssignmentJSON(c.OutOrStdout(), struct {
-					Kind     string              `json:"kind"`
-					Reserves []quota.Reserve     `json:"reserves"`
-					Used     []quota.UsedReserve `json:"used"`
-				}{quota.ReservesKind, reserves, used})
+					Kind     string                 `json:"kind"`
+					Reserves []quota.Reserve        `json:"reserves"`
+					Used     []quota.UsedReserve    `json:"used"`
+					Removed  []quota.RemovedReserve `json:"removed"`
+				}{quota.ReservesKind, reserves, used, removed})
 			}
 			if err := writeQuotaReservesText(c.OutOrStdout(), reserves); err != nil {
 				return err
 			}
-			return writeQuotaUsedReservesText(c.OutOrStdout(), used)
+			if err := writeQuotaUsedReservesText(c.OutOrStdout(), used); err != nil {
+				return err
+			}
+			return writeQuotaRemovedReservesText(c.OutOrStdout(), removed)
 		}
 		source := quota.Source(provider)
 		if err := quota.ValidateReserveType(source, kind, model); err != nil {
@@ -168,6 +178,17 @@ func writeQuotaUsedReservesText(w io.Writer, used []quota.UsedReserve) error {
 			line += fmt.Sprintf(" %s %s", u.Series, agentTime(*u.ObservedAt))
 		}
 		if _, err := fmt.Fprintln(w, line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeQuotaRemovedReservesText writes a removed reset as its stored line
+// followed by removed and the time.
+func writeQuotaRemovedReservesText(w io.Writer, removed []quota.RemovedReserve) error {
+	for _, r := range removed {
+		if _, err := fmt.Fprintf(w, "%s %s removed %s\n", r.ID, quotaReserveDetails(r.Reserve), agentTime(r.RemovedAt)); err != nil {
 			return err
 		}
 	}

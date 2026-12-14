@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 )
 
 // Kind is the kind of the log as ply agent choose log shows it.
@@ -62,14 +64,17 @@ func ValidID(id string) bool { return idPattern.MatchString(id) }
 
 // Quota is one provider as Ply assessed it for the choice: percent left in
 // its lowest shared window and capacity per day, both left out when the
-// provider is unknown, whether it could be chosen and the code when not.
+// provider is unknown, whether it could be chosen and the code when not, and
+// the reserve its capacity counted, null when none (and in entries written
+// before it was logged).
 type Quota struct {
-	Provider         string   `json:"provider"`
-	RemainingPercent *float64 `json:"remaining_percent,omitempty"`
-	CapacityPerDay   *float64 `json:"capacity_per_day,omitempty"`
-	Selectable       bool     `json:"selectable"`
-	Code             string   `json:"code,omitempty"`
-	Unknown          string   `json:"unknown,omitempty"`
+	Provider         string         `json:"provider"`
+	RemainingPercent *float64       `json:"remaining_percent,omitempty"`
+	CapacityPerDay   *float64       `json:"capacity_per_day,omitempty"`
+	Selectable       bool           `json:"selectable"`
+	Code             string         `json:"code,omitempty"`
+	Unknown          string         `json:"unknown,omitempty"`
+	CountedReserve   *quota.Reserve `json:"counted_reserve"`
 }
 
 // Entry is one choice, start or outcome. Reason is the agent's reason for

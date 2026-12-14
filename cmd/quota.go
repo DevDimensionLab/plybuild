@@ -84,7 +84,12 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 			"ply github actions quota add a point when a value changed or the last point is ten minutes older; this command only reads,\n" +
 			"without network or workspace. Series: claude.five_hour, claude.weekly, codex.five_hour and codex.weekly (used percent) and\n" +
 			"github.actions (used minutes this month, with the included minutes as limit). Without --since the last 8 days are read;\n" +
-			"both bounds are inclusive RFC 3339 times. Lines that cannot be read are listed under invalid.",
+			"both bounds are inclusive RFC 3339 times. Lines that cannot be read are listed under invalid.\n\n" +
+			"In JSON each series has jumps: the falls between two read points that Ply classifies, with at (the later point), kind,\n" +
+			"from and to (the used values) and reserve_id. kind early_reset is a fall that ply quota reserve counts as an early reset;\n" +
+			"reserve_id is then the reserve Ply used for it (ply quota reserve list, used with reason observed_reset), else null.\n" +
+			"kind reset is a fall observed at or after the reset time of the point before. Other falls are not listed, nor a jump\n" +
+			"to the first point read, which has no point before it in the period.",
 		Example: "  ply quota history --format json\n  ply quota history --series claude.weekly --since 2026-11-01T00:00:00Z --format json",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
@@ -113,12 +118,13 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 			}
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
-					Kind          string `json:"kind"`
-					SchemaVersion int    `json:"schema_version"`
-					Since         string `json:"since"`
-					Until         string `json:"until"`
-					quotahistory.History
-				}{quotahistory.Kind, 1, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), h})
+					Kind          string                 `json:"kind"`
+					SchemaVersion int                    `json:"schema_version"`
+					Since         string                 `json:"since"`
+					Until         string                 `json:"until"`
+					Series        []quotaHistorySeries   `json:"series"`
+					Invalid       []quotahistory.Invalid `json:"invalid"`
+				}{quotahistory.Kind, 1, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), quotaHistoryJumps(cmd.ErrOrStderr(), h.Series), h.Invalid})
 			}
 			return writeQuotaHistoryText(cmd.OutOrStdout(), h)
 		},
@@ -300,6 +306,54 @@ func quotaPeriod(now time.Time, since, until string) (time.Time, time.Time, erro
 		}
 	}
 	return from, to, nil
+}
+
+// quotaHistoryJump is a fall between two points of a series that Ply
+// classifies (see quota.ClassifyJump).
+type quotaHistoryJump struct {
+	At        string  `json:"at"`
+	Kind      string  `json:"kind"`
+	From      float64 `json:"from"`
+	To        float64 `json:"to"`
+	ReserveID *string `json:"reserve_id"`
+}
+
+// quotaHistorySeries is a series of ply quota history with its jumps.
+type quotaHistorySeries struct {
+	quotahistory.SeriesView
+	Jumps []quotaHistoryJump `json:"jumps"`
+}
+
+// quotaHistoryJumps classifies the jumps of each series. An early reset gets
+// the reserve whose observed_reset use names its series and the second of
+// its point; a used list that cannot be read gives a warning and no IDs.
+func quotaHistoryJumps(stderr io.Writer, series []quotahistory.SeriesView) []quotaHistorySeries {
+	used, err := quota.ReadUsedReserves()
+	if err != nil {
+		fmt.Fprintln(stderr, "warning: the used quota reserves could not be read; early resets have no reserve_id")
+		logrus.Debugf("quota reserves: %v", err)
+	}
+	out := make([]quotaHistorySeries, 0, len(series))
+	for _, s := range series {
+		view := quotaHistorySeries{SeriesView: s, Jumps: []quotaHistoryJump{}}
+		for i := 1; i < len(s.Points); i++ {
+			previous, next := s.Points[i-1], s.Points[i]
+			kind := quota.ClassifyJump(previous, next)
+			if kind == "" {
+				continue
+			}
+			jump := quotaHistoryJump{At: agentTime(next.At), Kind: kind, From: previous.Used, To: next.Used}
+			for _, u := range used {
+				if kind == quota.JumpEarlyReset && u.Reason == quota.UsedObservedReset && u.Series == s.ID && u.ObservedAt != nil && u.ObservedAt.Equal(next.At.Truncate(time.Second)) {
+					id := u.ID
+					jump.ReserveID = &id
+				}
+			}
+			view.Jumps = append(view.Jumps, jump)
+		}
+		out = append(out, view)
+	}
+	return out
 }
 
 func writeQuotaHistoryText(w io.Writer, h quotahistory.History) error {

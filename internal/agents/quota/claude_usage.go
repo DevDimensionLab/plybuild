@@ -16,9 +16,13 @@ import (
 )
 
 const (
-	// claudeModelLimitsMaxAge is how long one get_usage read is used:
-	// the owner's choice D3 in PLAN-383.
-	claudeModelLimitsMaxAge = 10 * time.Minute
+	// ClaudeModelLimitsMaxAge is how long one get_usage read is used by
+	// the commands that choose or start an agent: the owner's choice D3 in
+	// PLAN-383.
+	ClaudeModelLimitsMaxAge = 10 * time.Minute
+	// ClaudeModelLimitsAnyAge uses the stored read whatever its age, for
+	// ply agent choose preview (PLAN-394).
+	ClaudeModelLimitsAnyAge = time.Duration(math.MaxInt64)
 	// DefaultClaudeUsageTimeout bounds the get_usage exchange (measured 0.5–1.6 s).
 	DefaultClaudeUsageTimeout = 5 * time.Second
 	claudeUsageRequestID      = "ply-get-usage"
@@ -51,14 +55,14 @@ type claudeModelLimits struct {
 
 // ClaudeModelReports gives a measured Report for each Claude model of the
 // policy that Claude Code's get_usage names in a model-scoped limit. A stored
-// read younger than claudeModelLimitsMaxAge is used; otherwise one read runs
-// only when refresh is true. Without Claude Code there are no reports and no
+// read younger than maxAge is used until each limit's reset; otherwise one
+// read runs only when refresh is true. Without Claude Code there are no reports and no
 // error. A failed read is not stored and gives no reports and an error. A
 // read that cannot be stored gives its reports with an error that is
 // ErrClaudeModelLimitsNotStored.
-func ClaudeModelReports(ctx context.Context, opts ClaudeUsageOptions, policy Policy, now time.Time, refresh bool) ([]Report, error) {
+func ClaudeModelReports(ctx context.Context, opts ClaudeUsageOptions, policy Policy, now time.Time, refresh bool, maxAge time.Duration) ([]Report, error) {
 	path := claudeModelLimitsPath()
-	if stored, ok := readClaudeModelLimits(path); ok && !stored.ReadAt.After(now) && now.Sub(stored.ReadAt) < claudeModelLimitsMaxAge {
+	if stored, ok := readClaudeModelLimits(path); ok && !stored.ReadAt.After(now) && now.Sub(stored.ReadAt) < maxAge {
 		return stored.reports(policy, now), nil
 	}
 	if !refresh {

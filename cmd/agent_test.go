@@ -43,9 +43,11 @@ type agentFakes struct {
 	codexCalls  int
 	claudeCalls int
 	// claudeModels is the measurement of Claude's model limits; nil measures
-	// nothing. refreshes records the refresh of each measurement.
+	// nothing. refreshes and maxAges record the refresh and the maximum age
+	// of each measurement.
 	claudeModels func(context.Context) ([]quota.Report, error)
 	refreshes    []bool
+	maxAges      []time.Duration
 }
 
 // measuredFable measures Fable with remaining percent left until a day from agentNow.
@@ -56,15 +58,16 @@ func measuredFable(remaining float64) func(context.Context) ([]quota.Report, err
 }
 
 func (f *agentFakes) readers() agentQuotaReaders {
-	var claudeModels func(context.Context, quota.Policy, time.Time, bool) ([]quota.Report, error)
+	var claudeModels func(context.Context, quota.Policy, time.Time, bool, time.Duration) ([]quota.Report, error)
 	if f.claudeModels != nil {
-		claudeModels = func(ctx context.Context, _ quota.Policy, _ time.Time, refresh bool) ([]quota.Report, error) {
-			f.refreshes = append(f.refreshes, refresh)
+		claudeModels = func(ctx context.Context, _ quota.Policy, _ time.Time, refresh bool, maxAge time.Duration) ([]quota.Report, error) {
+			f.refreshes, f.maxAges = append(f.refreshes, refresh), append(f.maxAges, maxAge)
 			return f.claudeModels(ctx)
 		}
 	}
 	return agentQuotaReaders{
-		claudeModels: claudeModels,
+		claudeModels:       claudeModels,
+		claudeModelsMaxAge: quota.ClaudeModelLimitsMaxAge,
 		codex: func(ctx context.Context) (*quota.Snapshot, error) {
 			f.codexCalls++
 			return f.codex(ctx)

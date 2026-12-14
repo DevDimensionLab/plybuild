@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -321,4 +322,103 @@ func TestAnEarlyResetThatCannotUseAReserveOnlyWarns(t *testing.T) {
 	if data, err := os.ReadFile(path); err != nil || string(data) != "{" {
 		t.Fatalf("changed file %s %v", data, err)
 	}
+}
+
+// PLAN-394: ply quota history classifies the jumps of each series with
+// quota.ClassifyJump and names the reserve an early reset used. The points
+// are this machine's: Codex's early reset on 2026-12-12, which used a
+// reserve, Claude's early reset on 2026-12-10 before the rule used reserves,
+// Claude's weekly reset on 2026-12-13 and Codex's unclassified fall on
+// 2026-12-02.
+func TestQuotaHistoryClassifiesTheJumpsOfEachSeries(t *testing.T) {
+	quotaReportState(t)
+	store := quotahistory.Open(filepath.Join(os.Getenv("XDG_STATE_HOME"), "ply", "quota-history"))
+	points := map[string][][3]any{
+		"codex.weekly": {
+			{"2026-12-02T04:35:43Z", 17.0, "2026-12-07T21:53:54Z"}, {"2026-12-02T04:45:50Z", 0.0, "2026-12-09T04:45:50Z"},
+			{"2026-12-12T03:57:55Z", 76.0, "2026-12-14T15:39:31Z"}, {"2026-12-12T04:01:58Z", 0.0, "2026-12-19T04:01:57Z"},
+		},
+		"claude.weekly": {
+			{"2026-12-10T04:57:41Z", 84.0, "2026-12-13T16:00:00Z"}, {"2026-12-10T04:59:48Z", 0.0, "2026-12-13T16:00:00Z"},
+			{"2026-12-13T15:59:00Z", 94.0, "2026-12-13T16:00:00Z"}, {"2026-12-13T16:00:59Z", 0.0, "2026-12-20T16:00:00Z"},
+		},
+	}
+	for series, list := range points {
+		for _, p := range list {
+			point := historyPointAt(t, p[0].(string), p[1].(float64), p[2].(string))
+			if _, _, err := store.Record(series, point); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	now := time.Date(2026, 12, 14, 18, 0, 0, 0, time.UTC)
+	codexReset := historyPointAt(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z")
+	used := func(series string, previous, next quotahistory.Point) string {
+		t.Helper()
+		if _, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: next.At.Add(time.Hour)}, next.At); err != nil {
+			t.Fatal(err)
+		}
+		u, ok, err := quota.UseObservedReset(series, previous, next, next.At.Add(12*time.Second))
+		if err != nil || !ok {
+			t.Fatalf("use %v %v", ok, err)
+		}
+		return u.ID
+	}
+	// A manual use and an observed one of another point are not linked.
+	if _, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: now.Add(time.Hour)}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := quota.UseReserve(quota.SourceCodex, quota.ReserveFull, "", "", now); err != nil {
+		t.Fatal(err)
+	}
+	used("codex.weekly", historyPointAt(t, "2026-12-07T15:21:28Z", 99, "2026-12-10T07:27:04Z"), historyPointAt(t, "2026-12-07T15:23:29Z", 0, "2026-12-14T15:23:29Z"))
+	reserveID := used("codex.weekly", historyPointAt(t, "2026-12-12T03:57:55Z", 76, "2026-12-14T15:39:31Z"), codexReset)
+	out, err := runQuota(t, now, "history", "--since", "2026-12-01T00:00:00Z", "--format", "json")
+	var h struct {
+		Kind          string               `json:"kind"`
+		SchemaVersion int                  `json:"schema_version"`
+		Series        []quotaHistorySeries `json:"series"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &h) != nil || h.Kind != quotahistory.Kind || h.SchemaVersion != 1 || len(h.Series) != len(quotahistory.Series) {
+		t.Fatalf("history %s %v", out, err)
+	}
+	jumps := map[string][]quotaHistoryJump{}
+	for _, s := range h.Series {
+		if s.Jumps == nil || len(s.Points) != len(points[s.ID]) {
+			t.Fatalf("series %+v", s)
+		}
+		jumps[s.ID] = s.Jumps
+	}
+	id := func(s string) *string { return &s }
+	want := map[string][]quotaHistoryJump{
+		"codex.weekly":  {{At: "2026-12-12T04:01:58Z", Kind: quota.JumpEarlyReset, From: 76, To: 0, ReserveID: id(reserveID)}},
+		"claude.weekly": {{At: "2026-12-10T04:59:48Z", Kind: quota.JumpEarlyReset, From: 84, To: 0}, {At: "2026-12-13T16:00:59Z", Kind: quota.JumpReset, From: 94, To: 0}},
+	}
+	for _, series := range []string{"claude.five_hour", "codex.five_hour", "github.actions"} {
+		want[series] = []quotaHistoryJump{}
+	}
+	if !reflect.DeepEqual(jumps, want) {
+		t.Fatalf("jumps %s, want %+v", out, want)
+	}
+	if !strings.Contains(out, `"reserve_id": null`) {
+		t.Fatalf("an early reset without a reserve has no null reserve_id: %s", out)
+	}
+}
+
+// historyPointAt is a point at observed with used and an optional reset.
+func historyPointAt(t *testing.T, observed string, used float64, resets string) quotahistory.Point {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := quotahistory.Point{At: at, Used: used}
+	if resets != "" {
+		reset, err := time.Parse(time.RFC3339, resets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.ResetsAt = &reset
+	}
+	return p
 }

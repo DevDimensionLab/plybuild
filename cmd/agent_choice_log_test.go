@@ -14,6 +14,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentchoice"
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
+	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 )
@@ -61,6 +62,30 @@ func TestAgentChooseIsLoggedInTheProjectOfTheWorkingDirectory(t *testing.T) {
 	}
 	if log := readChoiceLog(t, "--project", "a", "--name", "someone-else"); len(log.Entries) != 0 {
 		t.Fatalf("name filter %+v", log)
+	}
+}
+
+// PLAN-394: each provider of a logged choice has the reserve its capacity
+// counted, written as null when none was.
+func TestAgentChooseLogsTheCountedReservePerProvider(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	quotaReportState(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(filepath.Join(root, "a", "app"))
+	reserve, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(48 * time.Hour)}, agentNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runAgent(t, goalQuota(40, 60), "agent", "choose", "--level", "light", "--reason", "r"); err != nil {
+		t.Fatal(err)
+	}
+	e := readChoiceLog(t, "--project", "a").Entries[0]
+	if len(e.Quota) != 2 || e.Quota[0].CountedReserve == nil || *e.Quota[0].CountedReserve != reserve || e.Quota[1].CountedReserve != nil {
+		t.Fatalf("quota %+v", e.Quota)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "a", "data", "agent-choice", agentNow.Format("2006-01-02")+".jsonl"))
+	if err != nil || !strings.Contains(string(raw), `"provider":"claude","remaining_percent":60,`) || !strings.Contains(string(raw), `"counted_reserve":null}`) {
+		t.Fatalf("log line %s %v", raw, err)
 	}
 }
 

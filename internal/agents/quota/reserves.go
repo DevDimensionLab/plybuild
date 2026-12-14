@@ -29,6 +29,13 @@ const (
 	UsedObservedReset = "observed_reset"
 )
 
+// The kinds of a jump between two points of a history series, see
+// ClassifyJump.
+const (
+	JumpReset      = "reset"
+	JumpEarlyReset = "early_reset"
+)
+
 // The limits of an early reset, see earlyReset.
 const (
 	earlyResetLead    = time.Hour
@@ -92,6 +99,13 @@ type UsedReserve struct {
 	ReserveUse
 }
 
+// RemovedReserve is an entry of the removed list: the stored reserve and
+// when ply quota reserve remove took it out.
+type RemovedReserve struct {
+	Reserve
+	RemovedAt time.Time `json:"removed_at"`
+}
+
 func (r Reserve) valid(now time.Time) bool {
 	return strings.TrimSpace(r.ID) != "" && r.ExpiresAt.After(now) && ValidateReserveType(r.Provider, r.Kind, r.Model) == nil
 }
@@ -100,11 +114,13 @@ func reservesPath() string { return filepath.Join(filepath.Dir(reportsPath()), "
 
 // reserveFile retains the original JSON entries and extension fields. Only
 // an explicitly consumed or removed entry is taken out; reads project the
-// known live entries. used keeps every consumed entry and is never pruned.
+// known live entries. used keeps every consumed entry and removed every
+// removed one; neither is pruned.
 type reserveFile struct {
 	fields  map[string]json.RawMessage
 	entries []json.RawMessage
 	used    []json.RawMessage
+	removed []json.RawMessage
 }
 
 func readReserveFile() (reserveFile, error) {
@@ -131,6 +147,11 @@ func readReserveFile() (reserveFile, error) {
 	}
 	if raw := file.fields["used"]; len(raw) > 0 {
 		if err := json.Unmarshal(raw, &file.used); err != nil {
+			return file, err
+		}
+	}
+	if raw := file.fields["removed"]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &file.removed); err != nil {
 			return file, err
 		}
 	}
@@ -170,6 +191,23 @@ func ReadUsedReserves() ([]UsedReserve, error) {
 		}
 	}
 	return used, nil
+}
+
+// ReadRemovedReserves returns the removed list in the order the reserves
+// were removed, skipping entries that cannot be read.
+func ReadRemovedReserves() ([]RemovedReserve, error) {
+	file, err := readReserveFile()
+	if err != nil {
+		return nil, err
+	}
+	removed := []RemovedReserve{}
+	for _, raw := range file.removed {
+		var r RemovedReserve
+		if json.Unmarshal(raw, &r) == nil && r.ID != "" {
+			removed = append(removed, r)
+		}
+	}
+	return removed, nil
 }
 
 func AddReserve(r Reserve, now time.Time) (Reserve, error) {
@@ -216,13 +254,27 @@ func earlyReset(previous, next quotahistory.Point) bool {
 		next.Used <= earlyResetMaxUsed && previous.Used-next.Used >= earlyResetMinDrop
 }
 
+// ClassifyJump names the jump from previous to next of a history series:
+// JumpEarlyReset as earlyReset finds it, JumpReset when the used value fell
+// and next was observed at or after the reset time of previous, and "" for
+// any other pair.
+func ClassifyJump(previous, next quotahistory.Point) string {
+	switch {
+	case earlyReset(previous, next):
+		return JumpEarlyReset
+	case previous.ResetsAt != nil && !next.At.Before(*previous.ResetsAt) && next.Used < previous.Used:
+		return JumpReset
+	}
+	return ""
+}
+
 // UseObservedReset consumes the earliest reserve an early reset between two
 // points of a weekly history series used, as useReserve does: codex full for
 // codex.weekly and claude weekly for claude.weekly. ok is false when the
 // points show no early reset or no such reserve is stored.
 func UseObservedReset(series string, previous, next quotahistory.Point, now time.Time) (used UsedReserve, ok bool, err error) {
 	reserve, known := observedResetReserves[series]
-	if !known || !earlyReset(previous, next) {
+	if !known || ClassifyJump(previous, next) != JumpEarlyReset {
 		return UsedReserve{}, false, nil
 	}
 	observed := next.At.UTC().Truncate(time.Second)
@@ -254,7 +306,7 @@ func useReserve(provider Source, kind, model, id string, use ReserveUse, now tim
 		if selected < 0 {
 			return errNoMatchingReserve
 		}
-		entry, err := usedEntry(file.entries[selected], use)
+		entry, err := entryWith(file.entries[selected], use)
 		if err != nil {
 			return err
 		}
@@ -271,13 +323,14 @@ func useReserve(provider Source, kind, model, id string, use ReserveUse, now tim
 	return used, nil
 }
 
-// usedEntry is the stored entry with the fields of its use added.
-func usedEntry(raw json.RawMessage, use ReserveUse) (json.RawMessage, error) {
+// entryWith is the stored entry with the fields of fields added: the use of
+// a used entry or the removal time of a removed one.
+func entryWith(raw json.RawMessage, fields any) (json.RawMessage, error) {
 	entry := map[string]json.RawMessage{}
 	if err := json.Unmarshal(raw, &entry); err != nil {
 		return nil, err
 	}
-	added, err := json.Marshal(use)
+	added, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
 	}
@@ -287,10 +340,11 @@ func usedEntry(raw json.RawMessage, use ReserveUse) (json.RawMessage, error) {
 	return json.Marshal(entry)
 }
 
-// RemoveReserve takes the stored entry with id out of the reserves, also an
-// expired one or one of an unknown type, and returns it. It is no use: the
-// entry is not added to the used list and no model report is removed.
-func RemoveReserve(id string) (json.RawMessage, error) {
+// RemoveReserve moves the stored entry with id, also an expired one or one
+// of an unknown type, from the reserves to the removed list with removed_at
+// now, and returns the stored entry. It is no use: the entry is not added to
+// the used list and no model report is removed.
+func RemoveReserve(id string, now time.Time) (json.RawMessage, error) {
 	var removed json.RawMessage
 	err := changeReserves(func(file *reserveFile) error {
 		for i, raw := range file.entries {
@@ -298,7 +352,14 @@ func RemoveReserve(id string) (json.RawMessage, error) {
 				ID string `json:"id"`
 			}
 			if id != "" && json.Unmarshal(raw, &entry) == nil && entry.ID == id {
+				logged, err := entryWith(raw, struct {
+					RemovedAt time.Time `json:"removed_at"`
+				}{now.UTC().Truncate(time.Second)})
+				if err != nil {
+					return err
+				}
 				removed = raw
+				file.removed = append(file.removed, logged)
 				file.entries = append(file.entries[:i], file.entries[i+1:]...)
 				return nil
 			}
@@ -331,6 +392,11 @@ func changeReserves(change func(*reserveFile) error) error {
 	}
 	if len(file.used) > 0 {
 		if file.fields["used"], err = json.Marshal(file.used); err != nil {
+			return err
+		}
+	}
+	if len(file.removed) > 0 {
+		if file.fields["removed"], err = json.Marshal(file.removed); err != nil {
 			return err
 		}
 	}

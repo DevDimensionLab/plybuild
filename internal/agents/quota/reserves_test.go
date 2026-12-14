@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -416,6 +417,30 @@ func TestEarlyResetLimits(t *testing.T) {
 	}
 }
 
+// The pairs are this machine's points: the early resets of codex on
+// 2026-12-12 and claude on 2026-12-10, and claude's ordinary weekly reset on
+// 2026-12-13 (PLAN-394).
+func TestClassifyJumpNamesResetsAndEarlyResets(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		previous, next quotahistory.Point
+		want           string
+	}{
+		{"codex early reset", historyPoint(t, "2026-12-12T03:57:55Z", 76, "2026-12-14T15:39:31Z"), historyPoint(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z"), JumpEarlyReset},
+		{"claude early reset", historyPoint(t, "2026-12-10T04:57:41Z", 84, "2026-12-13T16:00:00Z"), historyPoint(t, "2026-12-10T04:59:48Z", 0, "2026-12-13T16:00:00Z"), JumpEarlyReset},
+		{"claude reset", historyPoint(t, "2026-12-13T15:59:00Z", 94, "2026-12-13T16:00:00Z"), historyPoint(t, "2026-12-13T16:00:59Z", 0, "2026-12-20T16:00:00Z"), JumpReset},
+		{"observed exactly at the reset time", historyPoint(t, "2026-12-13T15:59:00Z", 94, "2026-12-13T16:00:00Z"), historyPoint(t, "2026-12-13T16:00:00Z", 0, "2026-12-20T16:00:00Z"), JumpReset},
+		{"seconds before the reset time", historyPoint(t, "2026-12-13T15:59:00Z", 94, "2026-12-13T16:00:00Z"), historyPoint(t, "2026-12-13T15:59:59Z", 0, "2026-12-20T16:00:00Z"), ""},
+		{"no fall after the reset time", historyPoint(t, "2026-12-13T15:59:00Z", 0, "2026-12-13T16:00:00Z"), historyPoint(t, "2026-12-13T16:00:59Z", 0, "2026-12-20T16:00:00Z"), ""},
+		{"rise", historyPoint(t, "2026-12-13T10:00:00Z", 50, "2026-12-13T16:00:00Z"), historyPoint(t, "2026-12-13T10:10:00Z", 52, "2026-12-13T16:00:00Z"), ""},
+		{"previous point without a reset time", historyPoint(t, "2026-12-13T15:59:00Z", 94, ""), historyPoint(t, "2026-12-13T16:00:59Z", 0, "2026-12-20T16:00:00Z"), ""},
+	} {
+		if got := ClassifyJump(tc.previous, tc.next); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestEarlyResetWithoutAMatchingReserveIsNoError(t *testing.T) {
 	previous := historyPoint(t, "2026-12-10T04:57:41Z", 84, "2026-12-13T16:00:00Z")
 	next := historyPoint(t, "2026-12-10T04:59:48Z", 0, "2026-12-13T16:00:00Z")
@@ -517,7 +542,7 @@ func TestReserveRemoveTakesOnlyTheEntryWithTheID(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"live", "expired", "new-kind"} {
-		removed, err := RemoveReserve(id)
+		removed, err := RemoveReserve(id, reportNow)
 		var entry struct {
 			ID string `json:"id"`
 		}
@@ -530,7 +555,7 @@ func TestReserveRemoveTakesOnlyTheEntryWithTheID(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"live", "absent", ""} {
-		if removed, err := RemoveReserve(id); err == nil {
+		if removed, err := RemoveReserve(id, reportNow); err == nil {
 			t.Fatalf("removed %q: %s", id, removed)
 		}
 	}
@@ -538,10 +563,42 @@ func TestReserveRemoveTakesOnlyTheEntryWithTheID(t *testing.T) {
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("a failed remove changed the store: %s %v", after, err)
 	}
-	if want := `{"kind":"PlyQuotaReserves@1","reserves":[{"id":"kept","provider":"codex","kind":"full","expires_at":"2026-12-12T22:36:00Z"},7,null,"future entry"]}` + "\n"; string(after) != want {
+	if want := `{"kind":"PlyQuotaReserves@1","removed":[` +
+		`{"expires_at":"2026-12-12T22:36:00Z","id":"live","kind":"full","provider":"codex","removed_at":"2026-12-06T14:02:00Z"},` +
+		`{"expires_at":"2026-12-06T14:02:00Z","id":"expired","kind":"full","provider":"codex","removed_at":"2026-12-06T14:02:00Z"},` +
+		`{"expires_at":"2026-12-12T22:36:00Z","id":"new-kind","kind":"future","model":{"next":"format"},"provider":"codex","removed_at":"2026-12-06T14:02:00Z"}],` +
+		`"reserves":[{"id":"kept","provider":"codex","kind":"full","expires_at":"2026-12-12T22:36:00Z"},7,null,"future entry"]}` + "\n"; string(after) != want {
 		t.Fatalf("store %s, want %s", after, want)
 	}
 	if got, err := os.ReadFile(reportsPath()); err != nil || string(got) != string(reports) {
 		t.Fatalf("reports changed: %s %v", got, err)
+	}
+}
+
+func TestReserveRemoveKeepsTheUsedListAndListsTheRemovedEntry(t *testing.T) {
+	reportState(t)
+	week := 7 * 24 * time.Hour
+	used := addReserve(t, Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: reportNow.Add(week)}, reportNow)
+	removed := addReserve(t, Reserve{Provider: SourceClaude, Kind: ReserveModel, Model: "claude-fable-5-2", ExpiresAt: reportNow.Add(week)}, reportNow)
+	if _, err := UseReserve(SourceCodex, ReserveFull, "", used.ID, reportNow); err != nil {
+		t.Fatal(err)
+	}
+	before, err := ReadUsedReserves()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := reportNow.Add(90*time.Minute + 500*time.Millisecond)
+	if _, err := RemoveReserve(removed.ID, at); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := ReadUsedReserves(); err != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("used %+v %v, want %+v", after, err, before)
+	}
+	want := []RemovedReserve{{Reserve: removed, RemovedAt: at.Truncate(time.Second)}}
+	if got, err := ReadRemovedReserves(); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("removed %+v %v, want %+v", got, err, want)
+	}
+	if stored, _ := reserveIDs(t, reportNow); len(stored) != 0 {
+		t.Fatalf("stored %v", stored)
 	}
 }

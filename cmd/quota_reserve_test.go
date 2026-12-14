@@ -91,16 +91,17 @@ func TestQuotaReserveAddExpiredIsUsageError(t *testing.T) {
 
 // quotaReserveList is the JSON answer of ply quota reserve list.
 type quotaReserveList struct {
-	Kind     string              `json:"kind"`
-	Reserves []quota.Reserve     `json:"reserves"`
-	Used     []quota.UsedReserve `json:"used"`
+	Kind     string                 `json:"kind"`
+	Reserves []quota.Reserve        `json:"reserves"`
+	Used     []quota.UsedReserve    `json:"used"`
+	Removed  []quota.RemovedReserve `json:"removed"`
 }
 
 func listQuotaReserves(t *testing.T, now time.Time) quotaReserveList {
 	t.Helper()
 	out, err := runQuotaReserve(t, now, "list", "--format", "json")
 	var list quotaReserveList
-	if err != nil || json.Unmarshal([]byte(out), &list) != nil || list.Kind != quota.ReservesKind || list.Reserves == nil || list.Used == nil {
+	if err != nil || json.Unmarshal([]byte(out), &list) != nil || list.Kind != quota.ReservesKind || list.Reserves == nil || list.Used == nil || list.Removed == nil {
 		t.Fatalf("list: %s %v", out, err)
 	}
 	return list
@@ -148,8 +149,17 @@ func TestQuotaReserveRemoveTakesTheEntryWithTheIDAndIsNoUse(t *testing.T) {
 	if out, err := runQuotaReserve(t, reportNow, "remove", "--id", kept.ID); err != nil || out != kept.ID+" removed\n" {
 		t.Fatalf("remove text: %q %v", out, err)
 	}
-	if list := listQuotaReserves(t, reportNow); len(list.Reserves) != 0 || len(list.Used) != 0 {
+	list := listQuotaReserves(t, reportNow)
+	if len(list.Reserves) != 0 || len(list.Used) != 0 || len(list.Removed) != 2 {
 		t.Fatalf("after remove: %+v", list)
+	}
+	if r := list.Removed[0]; r.Reserve != wrong || !r.RemovedAt.Equal(reportNow.Add(90*time.Minute)) || list.Removed[1].Reserve != kept || !list.Removed[1].RemovedAt.Equal(reportNow) {
+		t.Fatalf("removed: %+v", list.Removed)
+	}
+	want := wrong.ID + " codex full expires 2026-12-06T15:02:00Z removed 2026-12-06T15:32:00Z\n" +
+		kept.ID + " codex full expires 2026-12-06T16:02:00Z removed 2026-12-06T14:02:00Z\n"
+	if out, err := runQuotaReserve(t, reportNow, "list"); err != nil || out != want {
+		t.Fatalf("text %q %v, want %q", out, err, want)
 	}
 	if reports, err := quota.ReadReports(reportNow); err != nil || len(reports) != 1 {
 		t.Fatalf("remove touched the model reports: %+v %v", reports, err)
