@@ -482,8 +482,8 @@ func TestGoalStartMeasuresClaudeModelsWithRefresh(t *testing.T) {
 	fakes := goalQuota(60, 60)
 	fakes.claudeModels = measuredFable(40)
 	previewGoalQuota(t, d, fakes)
-	if len(fakes.refreshes) != 1 || !fakes.refreshes[0] {
-		t.Fatalf("refreshes %v, want one with refresh", fakes.refreshes)
+	if len(fakes.measures) != 1 || fakes.measures[0] != quota.ClaudeMeasureUnpaced {
+		t.Fatalf("measures %v, want one unpaced", fakes.measures)
 	}
 }
 

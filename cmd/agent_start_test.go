@@ -1677,7 +1677,7 @@ func TestAgentCheckMeasuresClaudeModelsWithRefresh(t *testing.T) {
 	if out, err := runPlanAgent(t, d, "planner", "--project", "a", "--check"); err != nil {
 		t.Fatalf("check %s %v", out, err)
 	}
-	if len(fakes.refreshes) != 1 || !fakes.refreshes[0] {
-		t.Fatalf("refreshes %v, want one with refresh", fakes.refreshes)
+	if len(fakes.measures) != 1 || fakes.measures[0] != quota.ClaudeMeasureUnpaced {
+		t.Fatalf("measures %v, want one unpaced", fakes.measures)
 	}
 }

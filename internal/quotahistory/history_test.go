@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -182,5 +183,66 @@ func TestRecordFailsInAReadOnlyDirectory(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 	if _, _, err := Open(filepath.Join(dir, "history")).Record("claude.weekly", point("2026-11-28T10:00:00Z", 1)); err == nil {
 		t.Fatal("recorded in a read-only directory")
+	}
+}
+
+func ids(h History) []string {
+	out := []string{}
+	for _, s := range h.Series {
+		out = append(out, s.ID)
+	}
+	return out
+}
+
+func TestClaudeModelSeriesAreRecordedAndReadAfterTheFixedSeries(t *testing.T) {
+	dir := t.TempDir()
+	s := Open(dir)
+	for _, id := range []string{"claude.model.", "claude.model.Fable", "claude.model.a.b", "claude.model.a/b", "claude.model.../x", "claude.model.fable 5", "codex.model.astra"} {
+		if _, _, err := s.Record(id, point("2026-12-14T10:00:00Z", 1)); !errors.Is(err, ErrUnknownSeries) {
+			t.Fatalf("record %q: %v", id, err)
+		}
+		if ValidSeries(id) {
+			t.Fatalf("%q is valid", id)
+		}
+		if _, err := s.Read([]string{id}, at("2026-12-14T00:00:00Z"), at("2026-12-15T00:00:00Z")); !errors.Is(err, ErrUnknownSeries) {
+			t.Fatalf("read %q: %v", id, err)
+		}
+	}
+	reset := at("2026-12-20T16:00:00Z")
+	if !ValidSeries("claude.model.fable") || !record(t, s, "claude.model.fable", Point{At: at("2026-12-14T10:00:00Z"), Used: 60, ResetsAt: &reset}) {
+		t.Fatal("claude.model.fable was not recorded")
+	}
+	if !record(t, s, "claude.model.astra-2", point("2026-12-14T10:00:00Z", 5)) {
+		t.Fatal("claude.model.astra-2 was not recorded")
+	}
+	// Neither a directory that is no series nor a file with a series name is listed.
+	if err := os.MkdirAll(filepath.Join(dir, "claude.model.Other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "claude.model.file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := read(t, s, nil, "2026-12-14T00:00:00Z", "2026-12-15T00:00:00Z")
+	want := []string{"claude.five_hour", "claude.weekly", "codex.five_hour", "codex.weekly", "github.actions", "claude.model.astra-2", "claude.model.fable"}
+	if got := ids(h); !slices.Equal(got, want) {
+		t.Fatalf("series %v, want %v", got, want)
+	}
+	fable := h.Series[6]
+	if fable.Unit != "percent" || len(fable.Points) != 1 || fable.Points[0].Used != 60 || !fable.Points[0].At.Equal(at("2026-12-14T10:00:00Z")) || fable.Points[0].ResetsAt == nil || !fable.Points[0].ResetsAt.Equal(reset) {
+		t.Fatalf("%+v", fable)
+	}
+	// Outside the period the series on disk is still listed, without points.
+	if h := read(t, s, nil, "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z"); !slices.Equal(ids(h), want) || len(h.Series[6].Points) != 0 {
+		t.Fatalf("outside the period: %+v", h.Series)
+	}
+	h = read(t, s, []string{"claude.model.unused", "claude.model.fable", "claude.weekly", "claude.model.fable"}, "2026-12-14T00:00:00Z", "2026-12-15T00:00:00Z")
+	if got, want := ids(h), []string{"claude.weekly", "claude.model.fable", "claude.model.unused"}; !slices.Equal(got, want) {
+		t.Fatalf("named series %v, want %v", got, want)
+	}
+	if unused := h.Series[2]; unused.Unit != "percent" || unused.Points == nil || len(unused.Points) != 0 || len(h.Series[1].Points) != 1 {
+		t.Fatalf("%+v", h.Series)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "claude.model.unused")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a read created a series: %v", err)
 	}
 }

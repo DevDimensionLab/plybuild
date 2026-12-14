@@ -992,8 +992,8 @@ func TestAgentListAdviceUsesAssessmentAndOnlyKnownLiveModels(t *testing.T) {
 			if tc.reason == "" && strings.Contains(out.String(), "_not_advised") {
 				t.Fatalf("unexpected advice %s", out.String())
 			}
-			if (tc.reason != "" && len(fakes.refreshes) != 1) || slices.Contains(fakes.refreshes, true) {
-				t.Fatalf("refreshes %v, want one without refresh", fakes.refreshes)
+			if (tc.reason != "" && len(fakes.measures) != 1) || slices.ContainsFunc(fakes.measures, func(m quota.ClaudeMeasure) bool { return m != quota.ClaudeMeasureNever }) {
+				t.Fatalf("measures %v, want one that never measures", fakes.measures)
 			}
 		})
 	}

@@ -227,8 +227,8 @@ func TestAgentChooseSkipsAFableMeasuredUsedUp(t *testing.T) {
 	if err != nil || !strings.Contains(out, "  claude-fable-5-2: quota_model_exhausted\n") {
 		t.Fatalf("text %s %v", out, err)
 	}
-	if want := []bool{true, true}; !slices.Equal(fakes.refreshes, want) {
-		t.Fatalf("refreshes %v, want %v", fakes.refreshes, want)
+	if want := []quota.ClaudeMeasure{quota.ClaudeMeasureUnpaced, quota.ClaudeMeasureUnpaced}; !slices.Equal(fakes.measures, want) {
+		t.Fatalf("measures %v, want %v", fakes.measures, want)
 	}
 }
 

@@ -17,19 +17,19 @@ import (
 // user message is ever sent, so no turn or inference starts.
 const claudeUsageRequest = `{"type":"control_request","request_id":"` + claudeUsageRequestID + `","request":{"subtype":"get_usage","skip_behaviors":true}}`
 
-// readClaudeUsage runs one short-lived Claude Code in dir, asks get_usage and
-// gives the model-scoped limits of its answer. Without Claude Code it gives
+// claudeUsageExecutable finds Claude Code. Without it the error is
 // ErrCLINotFound.
-func readClaudeUsage(ctx context.Context, opts ClaudeUsageOptions, dir string, now time.Time) ([]claudeModelLimit, error) {
+func claudeUsageExecutable(opts ClaudeUsageOptions) (string, error) {
 	home := opts.Home
 	if home == "" {
 		home = homeDir()
 	}
-	executable, err := locateCLI("claude", opts.Executable, os.Getenv("PATH"), cliSearchDirs(home))
-	if err != nil {
-		return nil, err
-	}
-	timeout := opts.Timeout
+	return locateCLI("claude", opts.Executable, os.Getenv("PATH"), cliSearchDirs(home))
+}
+
+// readClaudeUsage runs one short-lived Claude Code, executable, in dir, asks
+// get_usage and gives the model-scoped limits of its answer.
+func readClaudeUsage(ctx context.Context, executable string, timeout time.Duration, dir string, now time.Time) ([]claudeModelLimit, error) {
 	if timeout <= 0 {
 		timeout = DefaultClaudeUsageTimeout
 	}

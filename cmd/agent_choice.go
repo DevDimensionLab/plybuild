@@ -51,52 +51,59 @@ var (
 	stopQuotaSignals   = func(c chan<- os.Signal) { signal.Stop(c) }
 )
 
+// watchQuotaSignals gives a context that SIGINT or SIGTERM cancels, so the
+// quota readers that use it stop and wait for their process groups. The
+// caller ends the watch by calling interrupted once, which says whether a
+// signal came; after that the signals end Ply as usual.
+func watchQuotaSignals(ctx context.Context) (watched context.Context, interrupted func() bool) {
+	watched, cancel := context.WithCancel(ctx)
+	signals, quit, exited := make(chan os.Signal, 1), make(chan struct{}), make(chan struct{})
+	received := false
+	notifyQuotaSignals(signals)
+	go func() {
+		defer close(exited)
+		select {
+		case <-signals:
+			received = true
+			cancel()
+		case <-quit:
+		}
+	}()
+	// A signal the goroutine did not take before it ended stays in the
+	// buffer, also one that arrives until stopQuotaSignals returns; after
+	// that no signal reaches the channel.
+	return watched, func() bool {
+		defer cancel()
+		close(quit)
+		<-exited
+		stopQuotaSignals(signals)
+		select {
+		case <-signals:
+			received = true
+		default:
+		}
+		return received
+	}
+}
+
 // readAgentAssessment reads the quota and adds it to the history as ply agent
 // does, so a reserve that an early reset used is not counted in the same
 // call; refresh lets it start Claude Code to measure Claude's model limits
-// (see readQuotaReports). With refresh, SIGINT or SIGTERM during the reads
-// cancels them, whose readers then stop and wait for their process groups,
-// and gives errQuotaReadInterrupted; after the reads the signals end Ply as
-// usual.
+// whatever the last attempt (see readQuotaReports). With refresh, SIGINT or
+// SIGTERM during the reads cancels them (see watchQuotaSignals) and gives
+// errQuotaReadInterrupted.
 func readAgentAssessment(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, policy quota.Policy, refresh bool) (quota.Assessment, error) {
-	interrupted := func() bool { return false }
+	interrupted, measure := func() bool { return false }, quota.ClaudeMeasureNever
 	if refresh {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(ctx)
-		defer cancel()
-		signals, quit, exited := make(chan os.Signal, 1), make(chan struct{}), make(chan struct{})
-		received := false
-		notifyQuotaSignals(signals)
-		go func() {
-			defer close(exited)
-			select {
-			case <-signals:
-				received = true
-				cancel()
-			case <-quit:
-			}
-		}()
-		// A signal the goroutine did not take before it ended stays in the
-		// buffer, also one that arrives until stopQuotaSignals returns; after
-		// that no signal reaches the channel.
-		interrupted = func() bool {
-			close(quit)
-			<-exited
-			stopQuotaSignals(signals)
-			select {
-			case <-signals:
-				received = true
-			default:
-			}
-			return received
-		}
+		measure = quota.ClaudeMeasureUnpaced
+		ctx, interrupted = watchQuotaSignals(ctx)
 	}
 	codex, codexErr := readers.codex(ctx)
 	claude, claudeErr := readers.claude()
 	now := readers.now()
 	recordAgentHistory(stderr, readers.record, codex, codexErr, now)
 	recordAgentHistory(stderr, readers.record, claude, claudeErr, now)
-	reports := readQuotaReports(ctx, stderr, readers, policy, now, refresh)
+	reports := readQuotaReports(ctx, stderr, readers, policy, now, measure)
 	preference, reserves := readQuotaPreference(stderr, now), readQuotaReserves(stderr, now)
 	if interrupted() {
 		return quota.Assessment{}, errQuotaReadInterrupted

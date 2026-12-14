@@ -13,12 +13,30 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/quotahistory"
+)
+
+// ClaudeMeasure says when ClaudeModelReports may start Claude Code.
+type ClaudeMeasure int
+
+const (
+	// ClaudeMeasureNever uses only a stored read (ply agent list, ply agent
+	// choose preview).
+	ClaudeMeasureNever ClaudeMeasure = iota
+	// ClaudeMeasurePaced measures when the stored read is too old, but not
+	// within ClaudeModelLimitsMaxAge of the last attempt (ply agent, which
+	// runs every minute: the owner's choice D1 in PLAN-395).
+	ClaudeMeasurePaced
+	// ClaudeMeasureUnpaced measures when the stored read is too old,
+	// whatever the last attempt (the commands that choose or start an agent).
+	ClaudeMeasureUnpaced
 )
 
 const (
 	// ClaudeModelLimitsMaxAge is how long one get_usage read is used by
-	// the commands that choose or start an agent: the owner's choice D3 in
-	// PLAN-383.
+	// ply agent and the commands that choose or start an agent: the owner's
+	// choice D3 in PLAN-383.
 	ClaudeModelLimitsMaxAge = 10 * time.Minute
 	// ClaudeModelLimitsAnyAge uses the stored read whatever its age, for
 	// ply agent choose preview (PLAN-394).
@@ -46,62 +64,139 @@ type claudeModelLimit struct {
 	ResetsAt    time.Time `json:"resets_at"`
 }
 
-// claudeModelLimits is one stored get_usage read. The file is internal to
-// Ply and has no compatibility.
+// claudeModelLimits is the last successful get_usage read (ReadAt and
+// Limits; none when ReadAt is zero) and the time of the last attempt to
+// read, successful or not. The file is internal to Ply and has no
+// compatibility.
 type claudeModelLimits struct {
-	ReadAt time.Time          `json:"read_at"`
-	Limits []claudeModelLimit `json:"limits"`
+	AttemptedAt time.Time          `json:"attempted_at,omitzero"`
+	ReadAt      time.Time          `json:"read_at,omitzero"`
+	Limits      []claudeModelLimit `json:"limits,omitempty"`
+}
+
+// acquireClaudeModelLimitsLock takes the lock of the measurement; tests
+// replace it to know when a call waits for the lock.
+var acquireClaudeModelLimitsLock = func(path string) (*filelock.Lock, error) {
+	return filelock.Acquire(path, filelock.Options{})
 }
 
 // ClaudeModelReports gives a measured Report for each Claude model of the
 // policy that Claude Code's get_usage names in a model-scoped limit. A stored
 // read younger than maxAge is used until each limit's reset; otherwise one
-// read runs only when refresh is true. Without Claude Code there are no reports and no
-// error. A failed read is not stored and gives no reports and an error. A
-// read that cannot be stored gives its reports with an error that is
-// ErrClaudeModelLimitsNotStored.
-func ClaudeModelReports(ctx context.Context, opts ClaudeUsageOptions, policy Policy, now time.Time, refresh bool, maxAge time.Duration) ([]Report, error) {
+// read runs when measure allows it, under the lock file next to the store, so
+// only one call measures at a time: a call that waited for the lock uses what
+// was stored meanwhile. The attempt is stored before Claude Code starts, with
+// the last read unchanged. Each limit of a new read is given to record (nil
+// records nothing) as a point of the series quotahistory.ClaudeModelSeries
+// plus its label in lower case; a label that gives no valid series gives no
+// point.
+//
+// Without Claude Code there are no reports, no error and no stored attempt. A
+// failed read is not stored and gives no reports and an error. A read that
+// cannot be stored gives its reports with an error that is
+// ErrClaudeModelLimitsNotStored. With ClaudeMeasurePaced an attempt that
+// cannot be stored is an error and nothing is measured.
+func ClaudeModelReports(ctx context.Context, opts ClaudeUsageOptions, policy Policy, now time.Time, measure ClaudeMeasure, maxAge time.Duration, record func(series string, p quotahistory.Point)) ([]Report, error) {
 	path := claudeModelLimitsPath()
-	if stored, ok := readClaudeModelLimits(path); ok && !stored.ReadAt.After(now) && now.Sub(stored.ReadAt) < maxAge {
-		return stored.reports(policy, now), nil
+	seen := readClaudeModelLimits(path)
+	if seen.readWithin(maxAge, now) {
+		return seen.reports(policy, now), nil
 	}
-	if !refresh {
+	if measure == ClaudeMeasureNever || measure == ClaudeMeasurePaced && seen.attemptedRecently(now) {
 		return nil, nil
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	limits, err := readClaudeUsage(ctx, opts, dir, now)
+	executable, err := claudeUsageExecutable(opts)
 	if errors.Is(err, ErrCLINotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	read := claudeModelLimits{ReadAt: now, Limits: limits}
-	data, err := json.Marshal(read)
-	if err == nil {
-		err = atomicfile.Replace(path, append(data, '\n'), 0o600)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	lock, err := acquireClaudeModelLimitsLock(path + ".lock")
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Release()
+	read, err := measureClaudeModelLimitsLocked(ctx, executable, opts.Timeout, path, seen, now, measure, maxAge, record)
+	return read.reports(policy, now), err
+}
+
+// measureClaudeModelLimitsLocked is the part of ClaudeModelReports that runs
+// under the lock, for a call that saw seen in the store before it had the
+// lock. It gives the read to report: the stored one when another call stored
+// it meanwhile, else a new one, and none when the call must not measure or
+// the read failed.
+func measureClaudeModelLimitsLocked(ctx context.Context, executable string, timeout time.Duration, path string, seen claudeModelLimits, now time.Time, measure ClaudeMeasure, maxAge time.Duration, record func(series string, p quotahistory.Point)) (claudeModelLimits, error) {
+	// A call that held the lock meanwhile read its clock after this one, so
+	// its times can be later than now: a time later than the one seen before
+	// the lock is a recent one.
+	stored := readClaudeModelLimits(path)
+	if stored.readWithin(maxAge, now) || stored.ReadAt.After(seen.ReadAt) {
+		return stored, nil
+	}
+	if measure == ClaudeMeasurePaced && (stored.attemptedRecently(now) || stored.AttemptedAt.After(seen.AttemptedAt)) {
+		return claudeModelLimits{}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return claudeModelLimits{}, fmt.Errorf("claude get_usage: %w", err)
+	}
+	stored.AttemptedAt = now
+	if err := stored.write(path); err != nil && measure == ClaudeMeasurePaced {
+		return claudeModelLimits{}, fmt.Errorf("claude get_usage attempt could not be stored: %w", err)
+	}
+	limits, err := readClaudeUsage(ctx, executable, timeout, filepath.Dir(path), now)
+	if err != nil {
+		return claudeModelLimits{}, err
+	}
+	read := claudeModelLimits{AttemptedAt: now, ReadAt: now, Limits: limits}
+	err = read.write(path)
+	if record != nil {
+		for _, limit := range limits {
+			if series := quotahistory.ClaudeModelSeries + strings.ToLower(limit.Label); quotahistory.ValidSeries(series) {
+				record(series, quotahistory.Point{At: now, Used: limit.UsedPercent, ResetsAt: &limit.ResetsAt})
+			}
+		}
 	}
 	if err != nil {
-		return read.reports(policy, now), fmt.Errorf("%w: %v", ErrClaudeModelLimitsNotStored, err)
+		return read, fmt.Errorf("%w: %v", ErrClaudeModelLimitsNotStored, err)
 	}
-	return read.reports(policy, now), nil
+	return read, nil
 }
 
 func claudeModelLimitsPath() string {
 	return filepath.Join(filepath.Dir(reportsPath()), claudeModelLimitsFile)
 }
 
-// readClaudeModelLimits treats a file that cannot be read as missing.
-func readClaudeModelLimits(path string) (claudeModelLimits, bool) {
+// readClaudeModelLimits treats a file that cannot be read as empty.
+func readClaudeModelLimits(path string) claudeModelLimits {
 	var stored claudeModelLimits
 	data, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(data, &stored) != nil || stored.ReadAt.IsZero() {
-		return claudeModelLimits{}, false
+	if err != nil || json.Unmarshal(data, &stored) != nil {
+		return claudeModelLimits{}
 	}
-	return stored, true
+	return stored
+}
+
+func (l claudeModelLimits) write(path string) error {
+	data, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	return atomicfile.Replace(path, append(data, '\n'), 0o600)
+}
+
+// readWithin says whether there is a read younger than maxAge at now.
+func (l claudeModelLimits) readWithin(maxAge time.Duration, now time.Time) bool {
+	return !l.ReadAt.IsZero() && !l.ReadAt.After(now) && now.Sub(l.ReadAt) < maxAge
+}
+
+// attemptedRecently says whether a read was attempted less than
+// ClaudeModelLimitsMaxAge before now.
+func (l claudeModelLimits) attemptedRecently(now time.Time) bool {
+	return !l.AttemptedAt.IsZero() && !l.AttemptedAt.After(now) && now.Sub(l.AttemptedAt) < ClaudeModelLimitsMaxAge
 }
 
 // reports gives one report per policy model whose ID has a hyphen-separated

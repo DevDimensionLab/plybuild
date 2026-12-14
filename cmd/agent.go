@@ -33,9 +33,10 @@ type agentQuotaReaders struct {
 	codex  func(context.Context) (*quota.Snapshot, error)
 	claude func() (*quota.Snapshot, error)
 	// claudeModels measures Claude's model limits; a stored read younger
-	// than maxAge is used, and refresh lets it start Claude Code when none
-	// is stored. nil measures nothing.
-	claudeModels func(ctx context.Context, policy quota.Policy, now time.Time, refresh bool, maxAge time.Duration) ([]quota.Report, error)
+	// than maxAge is used, and measure says when it may start Claude Code
+	// without one. It gives each limit of a new read to record. nil measures
+	// nothing.
+	claudeModels func(ctx context.Context, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(series string, p quotahistory.Point)) ([]quota.Report, error)
 	// claudeModelsMaxAge is the maxAge readQuotaReports gives claudeModels.
 	claudeModelsMaxAge time.Duration
 	now                func() time.Time
@@ -48,8 +49,8 @@ func systemAgentQuotaReaders() agentQuotaReaders {
 	return agentQuotaReaders{
 		codex:  func(ctx context.Context) (*quota.Snapshot, error) { return quota.ReadCodex(ctx, quota.CodexOptions{}) },
 		claude: func() (*quota.Snapshot, error) { return quota.ReadClaude(quota.ClaudeOptions{}) },
-		claudeModels: func(ctx context.Context, policy quota.Policy, now time.Time, refresh bool, maxAge time.Duration) ([]quota.Report, error) {
-			return quota.ClaudeModelReports(ctx, quota.ClaudeUsageOptions{}, policy, now, refresh, maxAge)
+		claudeModels: func(ctx context.Context, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(string, quotahistory.Point)) ([]quota.Report, error) {
+			return quota.ClaudeModelReports(ctx, quota.ClaudeUsageOptions{}, policy, now, measure, maxAge, record)
 		},
 		claudeModelsMaxAge: quota.ClaudeModelLimitsMaxAge,
 		now:                time.Now,
@@ -111,8 +112,11 @@ func agentModelReports(source quota.Source, reports []quota.Report, minRemaining
 // and the manual ones for models without a measurement (the owner's choice
 // D4 in PLAN-383). A report file that cannot be read or a measurement that
 // fails gives a warning on stderr, never an error; a failed measurement counts
-// none of its reports, one that could not be stored counts them all.
-func readQuotaReports(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, policy quota.Policy, now time.Time, refresh bool) []quota.Report {
+// none of its reports, one that could not be stored counts them all. measure
+// says when Claude Code may be started to measure; a new measurement adds its
+// model limits to the history with readers.record, and no reserve is used
+// for what they show.
+func readQuotaReports(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure) []quota.Report {
 	reports, err := quota.ReadReports(now)
 	if err != nil {
 		fmt.Fprintln(stderr, "warning: quota reports could not be read; none are shown or counted")
@@ -121,7 +125,14 @@ func readQuotaReports(ctx context.Context, stderr io.Writer, readers agentQuotaR
 	if readers.claudeModels == nil {
 		return reports
 	}
-	measured, err := readers.claudeModels(ctx, policy, now, refresh, readers.claudeModelsMaxAge)
+	var record func(string, quotahistory.Point)
+	if readers.record != nil {
+		record = func(series string, p quotahistory.Point) {
+			_, _, err := readers.record(series, p)
+			logHistoryError(err)
+		}
+	}
+	measured, err := readers.claudeModels(ctx, policy, now, measure, readers.claudeModelsMaxAge, record)
 	switch {
 	case errors.Is(err, quota.ErrClaudeModelLimitsNotStored):
 		fmt.Fprintln(stderr, "warning: Claude's model limits were measured but could not be stored; the measurement is used")
@@ -208,11 +219,21 @@ If the policy file cannot be read, this view uses the default policy and warns. 
 provider lists the reports that hold under reports (source agent-reported),
 also without a snapshot, until their resets_at. They are what an agent said,
 not a measured window, and never change the status or the exit status.
-Claude's model limits (such as Fable) that ply agent choose, ply agent start or
-ply workflow goal-start measured from Claude Code in the last 10 minutes are
-listed with source provider-measured and replace an agent's report for the same
-model; this view never starts Claude Code to measure. ply agent choose preview
-uses the latest measurement whatever its age, until each limit's reset.
+Claude's model limits (such as Fable) are measured by asking Claude Code: one
+short-lived 'claude -p' answers a get_usage control request (5 s deadline; no
+message, turn or inference). A measurement is used for 10 minutes and listed
+with source provider-measured; it replaces an agent's report for the same
+model. This view measures when the last measurement is 10 minutes old, but not
+within 10 minutes of the last attempt, so a failing measurement is tried once
+in 10 minutes. ply agent choose, ply agent start and ply workflow goal-start
+measure after 10 minutes whatever the last attempt. Only one command measures
+at a time; one that waited uses the new measurement. SIGINT or SIGTERM while
+this view measures stops Claude Code and ends the command with an error and no
+output. Each new measurement adds a point per model limit to the quota history
+series claude.model.<label>, such as claude.model.fable; no reserve is used for
+what that series shows. ply agent list and ply agent choose preview never
+measure; the preview uses the latest measurement whatever its age, until each
+limit's reset.
 
 Status: ok, not_configured, waiting, not_reported, unsupported or error. The
 exit status is 1 when any source has status error. --json (before or after
@@ -240,7 +261,13 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 				agentProviderResult(quota.SourceCodex, codex, codexErr, now),
 				agentProviderResult(quota.SourceClaude, claude, claudeErr, now),
 			}}
-			reports := readQuotaReports(cmd.Context(), cmd.ErrOrStderr(), readers, policy, now, false)
+			// plyapp-server ends a ply agent that outlives its deadline with
+			// SIGTERM: the measurement then stops with its Claude Code.
+			measuring, interrupted := watchQuotaSignals(cmd.Context())
+			reports := readQuotaReports(measuring, cmd.ErrOrStderr(), readers, policy, now, quota.ClaudeMeasurePaced)
+			if interrupted() {
+				return errQuotaReadInterrupted
+			}
 			assessment := quota.Assess(map[quota.Source]quota.Reading{
 				quota.SourceCodex: {Snapshot: codex, Err: codexErr}, quota.SourceClaude: {Snapshot: claude, Err: claudeErr},
 			}, reports, report.Preference, report.Reserves, policy, now)

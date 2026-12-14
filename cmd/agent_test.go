@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/quotahistory"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
@@ -43,10 +44,10 @@ type agentFakes struct {
 	codexCalls  int
 	claudeCalls int
 	// claudeModels is the measurement of Claude's model limits; nil measures
-	// nothing. refreshes and maxAges record the refresh and the maximum age
-	// of each measurement.
+	// nothing. measures and maxAges record when each call could measure and
+	// its maximum age.
 	claudeModels func(context.Context) ([]quota.Report, error)
-	refreshes    []bool
+	measures     []quota.ClaudeMeasure
 	maxAges      []time.Duration
 }
 
@@ -58,10 +59,10 @@ func measuredFable(remaining float64) func(context.Context) ([]quota.Report, err
 }
 
 func (f *agentFakes) readers() agentQuotaReaders {
-	var claudeModels func(context.Context, quota.Policy, time.Time, bool, time.Duration) ([]quota.Report, error)
+	var claudeModels func(context.Context, quota.Policy, time.Time, quota.ClaudeMeasure, time.Duration, func(string, quotahistory.Point)) ([]quota.Report, error)
 	if f.claudeModels != nil {
-		claudeModels = func(ctx context.Context, _ quota.Policy, _ time.Time, refresh bool, maxAge time.Duration) ([]quota.Report, error) {
-			f.refreshes, f.maxAges = append(f.refreshes, refresh), append(f.maxAges, maxAge)
+		claudeModels = func(ctx context.Context, _ quota.Policy, _ time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, _ func(string, quotahistory.Point)) ([]quota.Report, error) {
+			f.measures, f.maxAges = append(f.measures, measure), append(f.maxAges, maxAge)
 			return f.claudeModels(ctx)
 		}
 	}
@@ -474,7 +475,8 @@ func TestAgentInventoryDistinguishesCountedAndSavedReserves(t *testing.T) {
 	}
 }
 
-func TestAgentJSONShowsAMeasuredModelReportWithoutStartingAMeasurement(t *testing.T) {
+// ply agent measures paced: at most one attempt in ten minutes (PLAN-395).
+func TestAgentJSONShowsAMeasuredModelReportAndMeasuresPaced(t *testing.T) {
 	quotaReportState(t)
 	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrCLINotFound }, claude: func() (*quota.Snapshot, error) { return nil, nil }, claudeModels: measuredFable(40)}
 	out, stderr, err := runAgent(t, fakes, "agent", "--json")
@@ -483,7 +485,7 @@ func TestAgentJSONShowsAMeasuredModelReportWithoutStartingAMeasurement(t *testin
 	if err != nil || !strings.Contains(out, want) || stderr != "" {
 		t.Fatalf("err %v stderr %q\n%s", err, stderr, out)
 	}
-	if len(fakes.refreshes) != 1 || fakes.refreshes[0] {
-		t.Fatalf("refreshes %v, want one without refresh", fakes.refreshes)
+	if len(fakes.measures) != 1 || fakes.measures[0] != quota.ClaudeMeasurePaced {
+		t.Fatalf("measures %v, want one paced", fakes.measures)
 	}
 }

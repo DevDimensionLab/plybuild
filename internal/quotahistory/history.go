@@ -31,14 +31,22 @@ const StateFile = "ply/quota-history"
 // Spec is one series with the unit of its used value.
 type Spec struct{ ID, Unit string }
 
-// Series are the recorded series in their fixed order.
+// Series are the recorded series with a fixed ID, in their fixed order. The
+// series of Claude's model limits follow them (see ClaudeModelSeries).
 var Series = []Spec{
 	{"claude.five_hour", "percent"}, {"claude.weekly", "percent"},
 	{"codex.five_hour", "percent"}, {"codex.weekly", "percent"},
 	{"github.actions", "minutes"},
 }
 
-// ErrUnknownSeries is returned for a series that is not in Series.
+// ClaudeModelSeries starts the ID of the series of one of Claude's model
+// limits, in percent: claude.model.<label>, such as claude.model.fable. The
+// label is what Claude Code names the limit, in lower case; it is part of a
+// directory name, so it has only a-z, 0-9 and hyphens.
+const ClaudeModelSeries = "claude.model."
+
+// ErrUnknownSeries is returned for a series that is neither in Series nor a
+// ClaudeModelSeries.
 var ErrUnknownSeries = errors.New("unknown quota series")
 
 // Every is the time after which an unchanged value is written again.
@@ -111,7 +119,16 @@ func unit(id string) (string, bool) {
 			return s.Unit, true
 		}
 	}
+	if label, ok := strings.CutPrefix(id, ClaudeModelSeries); ok && label != "" && strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-") == "" {
+		return "percent", true
+	}
 	return "", false
+}
+
+// ValidSeries says whether id names a series.
+func ValidSeries(id string) bool {
+	_, ok := unit(id)
+	return ok
 }
 
 // Record appends p to series unless the rule above leaves it out, and says
@@ -242,7 +259,9 @@ func parse(line []byte) (Point, error) {
 }
 
 // Read returns the points of ids (every series when empty) observed from
-// since through until, sorted and without repeated observation times.
+// since through until, sorted and without repeated observation times: first
+// the series of Series, then the ClaudeModelSeries by ID. Without ids those
+// are the ones with a directory; a named one without points is empty.
 func (s Store) Read(ids []string, since, until time.Time) (History, error) {
 	history := History{Series: []SeriesView{}, Invalid: []Invalid{}}
 	for _, id := range ids {
@@ -250,7 +269,11 @@ func (s Store) Read(ids []string, since, until time.Time) (History, error) {
 			return history, fmt.Errorf("%w: %s", ErrUnknownSeries, id)
 		}
 	}
-	for _, spec := range Series {
+	models, err := s.claudeModelSeries(ids)
+	if err != nil {
+		return history, err
+	}
+	for _, spec := range append(slices.Clone(Series), models...) {
 		if len(ids) > 0 && !slices.Contains(ids, spec.ID) {
 			continue
 		}
@@ -261,6 +284,31 @@ func (s Store) Read(ids []string, since, until time.Time) (History, error) {
 		history.Series = append(history.Series, SeriesView{ID: spec.ID, Unit: spec.Unit, Points: points})
 	}
 	return history, nil
+}
+
+// claudeModelSeries returns the ClaudeModelSeries among ids, or those with a
+// directory when ids is empty, sorted by ID.
+func (s Store) claudeModelSeries(ids []string) ([]Spec, error) {
+	names := slices.Clone(ids)
+	if len(ids) == 0 {
+		entries, err := os.ReadDir(s.dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				names = append(names, entry.Name())
+			}
+		}
+	}
+	slices.Sort(names)
+	var specs []Spec
+	for _, name := range slices.Compact(names) {
+		if u, ok := unit(name); ok && strings.HasPrefix(name, ClaudeModelSeries) {
+			specs = append(specs, Spec{name, u})
+		}
+	}
+	return specs, nil
 }
 
 func (s Store) readSeries(id string, since, until time.Time, history *History) ([]Point, error) {

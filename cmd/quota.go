@@ -83,14 +83,20 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 			"that read the quota to choose or start an agent (ply agent choose, ply agent start, ply agent list --advice, ply workflow goal-start) and\n" +
 			"ply github actions quota add a point when a value changed or the last point is ten minutes older; this command only reads,\n" +
 			"without network or workspace. Series: claude.five_hour, claude.weekly, codex.five_hour and codex.weekly (used percent) and\n" +
-			"github.actions (used minutes this month, with the included minutes as limit). Without --since the last 8 days are read;\n" +
+			"github.actions (used minutes this month, with the included minutes as limit). After them comes one series per model limit of\n" +
+			"Claude that Ply has measured: " + quotahistory.ClaudeModelSeries + "<label> (used percent), such as claude.model.fable, sorted by ID; the label is\n" +
+			"Claude Code's name of the limit in lower case, with a-z, 0-9 and hyphens. ply agent, ply agent choose, ply agent start and\n" +
+			"ply workflow goal-start add a point to it for each new measurement, which they make at most every 10 minutes (see\n" +
+			"ply agent --help). --series may name such a series that has no points. Without --since the last 8 days are read;\n" +
 			"both bounds are inclusive RFC 3339 times. Lines that cannot be read are listed under invalid.\n\n" +
 			"In JSON each series has jumps: the falls between two read points that Ply classifies, with at (the later point), kind,\n" +
 			"from and to (the used values) and reserve_id. kind early_reset is a fall that ply quota reserve counts as an early reset;\n" +
 			"reserve_id is then the reserve Ply used for it (ply quota reserve list, used with reason observed_reset), else null.\n" +
 			"kind reset is a fall observed at or after the reset time of the point before. Other falls are not listed, nor a jump\n" +
-			"to the first point read, which has no point before it in the period.",
-		Example: "  ply quota history --format json\n  ply quota history --series claude.weekly --since 2026-11-01T00:00:00Z --format json",
+			"to the first point read, which has no point before it in the period. A claude.model series has the same jumps, but Ply\n" +
+			"uses no reserve for them: reserve_id is always null there.",
+		Example: "  ply quota history --format json\n  ply quota history --series claude.weekly --since 2026-11-01T00:00:00Z --format json\n" +
+			"  ply quota history --series claude.model.fable --format json",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return quotaInvalid("expected no positional arguments")
