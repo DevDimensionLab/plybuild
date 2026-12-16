@@ -49,12 +49,13 @@ var (
 )
 
 // observedResetReserves names the reserve type an early reset of a weekly
-// history series uses. A model reserve is never used from an observation.
+// history series uses. A codex full or model reserve is never used from an
+// observation: Codex resets early without using a stored reset
+// (agents:ASSIGNMENT-2613).
 var observedResetReserves = map[string]struct {
 	provider Source
 	kind     string
 }{
-	"codex.weekly":  {SourceCodex, ReserveFull},
 	"claude.weekly": {SourceClaude, ReserveWeekly},
 }
 
@@ -269,9 +270,9 @@ func ClassifyJump(previous, next quotahistory.Point) string {
 }
 
 // UseObservedReset consumes the earliest reserve an early reset between two
-// points of a weekly history series used, as useReserve does: codex full for
-// codex.weekly and claude weekly for claude.weekly. ok is false when the
-// points show no early reset or no such reserve is stored.
+// points of a weekly history series used, as useReserve does: claude weekly
+// for claude.weekly. ok is false for another series, when the points show no
+// early reset or when no such reserve is stored.
 func UseObservedReset(series string, previous, next quotahistory.Point, now time.Time) (used UsedReserve, ok bool, err error) {
 	reserve, known := observedResetReserves[series]
 	if !known || ClassifyJump(previous, next) != JumpEarlyReset {

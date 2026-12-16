@@ -93,8 +93,8 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 			"from and to (the used values) and reserve_id. kind early_reset is a fall that ply quota reserve counts as an early reset;\n" +
 			"reserve_id is then the reserve Ply used for it (ply quota reserve list, used with reason observed_reset), else null.\n" +
 			"kind reset is a fall observed at or after the reset time of the point before. Other falls are not listed, nor a jump\n" +
-			"to the first point read, which has no point before it in the period. A claude.model series has the same jumps, but Ply\n" +
-			"uses no reserve for them: reserve_id is always null there.",
+			"to the first point read, which has no point before it in the period. Only claude.weekly uses a reserve: in codex.weekly\n" +
+			"and claude.model series reserve_id is null, except for a reserve Ply used before it stopped doing so for codex.weekly.",
 		Example: "  ply quota history --format json\n  ply quota history --series claude.weekly --since 2026-11-01T00:00:00Z --format json\n" +
 			"  ply quota history --series claude.model.fable --format json",
 		Args: func(cmd *cobra.Command, args []string) error {

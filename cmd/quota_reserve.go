@@ -39,13 +39,14 @@ func newQuotaReserveCommand(env quotaEnv) *cobra.Command {
 	root := &cobra.Command{Use: "reserve", Short: "Manage stored quota resets on this machine", Args: cobra.NoArgs,
 		Long: "A stored reset counts as extra weekly capacity in ply agent choose until it is used, removed or expired.\n\n" +
 			"Ply uses one itself when a command that records the weekly quota (see ply quota history) sees an early reset: the used\n" +
-			"percent fell to almost nothing well before the reset time of the point before. The earliest unexpired codex full reset\n" +
-			"(series codex.weekly) or claude weekly reset (claude.weekly) is then used as by use, with the reason observed_reset, and\n" +
-			"the command says so on stderr. A model reset is never used this way. A provider that resets early for another reason\n" +
-			"uses a stored reset too; add it again with add.\n\n" +
-			"use is for a reset you used yourself (reason manual). remove takes out an entry that should not be there and keeps it under\n" +
-			"removed with removed_at. list shows the stored, the used and the removed resets: JSON has reserves, used (with used_at,\n" +
-			"reason and, for observed_reset, series and observed_at) and removed (with removed_at)."}
+			"percent fell to almost nothing well before the reset time of the point before. The earliest unexpired claude weekly reset\n" +
+			"(series claude.weekly) is then used as by use, with the reason observed_reset, and the command says so on stderr. If\n" +
+			"Claude reset early for another reason, add the stored reset again with add. A codex full or model reset is never used\n" +
+			"this way, since Codex also resets early without using a stored reset.\n\n" +
+			"use is for a reset you used yourself (reason manual), and the only way a codex full or model reset is used. remove\n" +
+			"takes out an entry that should not be there and keeps it under removed with removed_at. list shows the stored, the used\n" +
+			"and the removed resets: JSON has reserves, used (with used_at, reason and, for observed_reset, series and observed_at)\n" +
+			"and removed (with removed_at)."}
 	for _, action := range []string{"add", "use", "list"} {
 		root.AddCommand(newQuotaReserveAction(env, action))
 	}

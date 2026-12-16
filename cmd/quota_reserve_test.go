@@ -180,23 +180,32 @@ func TestQuotaReserveListShowsTheUsedResets(t *testing.T) {
 		t.Fatalf("use: %s %v", out, err)
 	}
 	resets, observed := reportNow.Add(48*time.Hour), reportNow.Add(time.Minute)
-	if _, ok, err := quota.UseObservedReset("codex.weekly", quotahistory.Point{At: reportNow, Used: 76, ResetsAt: &resets}, quotahistory.Point{At: observed, Used: 0}, observed.Add(5*time.Second)); err != nil || !ok {
+	previous, next := quotahistory.Point{At: reportNow, Used: 76, ResetsAt: &resets}, quotahistory.Point{At: observed, Used: 0}
+	if used, ok, err := quota.UseObservedReset("codex.weekly", previous, next, observed.Add(5*time.Second)); err != nil || ok {
+		t.Fatalf("observed codex reset used %+v %v %v", used, ok, err)
+	}
+	claude, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceClaude, Kind: quota.ReserveWeekly, ExpiresAt: reportNow.Add(4 * time.Hour)}, reportNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := quota.UseObservedReset("claude.weekly", previous, next, observed.Add(5*time.Second)); err != nil || !ok {
 		t.Fatalf("observed reset: %v %v", ok, err)
 	}
 	list := listQuotaReserves(t, reportNow)
-	if len(list.Reserves) != 1 || list.Reserves[0].ID != ids[2] || len(list.Used) != 2 {
+	if len(list.Reserves) != 2 || list.Reserves[0].ID != ids[1] || list.Reserves[1].ID != ids[2] || len(list.Used) != 2 {
 		t.Fatalf("list: %+v", list)
 	}
 	manual, seen := list.Used[0], list.Used[1]
 	if manual.ID != ids[0] || manual.Reason != quota.UsedManual || !manual.UsedAt.Equal(reportNow) || manual.Provider != quota.SourceCodex || manual.Kind != quota.ReserveFull || manual.ObservedAt != nil {
 		t.Fatalf("manual use: %+v", manual)
 	}
-	if seen.ID != ids[1] || seen.Reason != quota.UsedObservedReset || seen.Series != "codex.weekly" || seen.ObservedAt == nil || !seen.ObservedAt.Equal(observed) {
+	if seen.ID != claude.ID || seen.Reason != quota.UsedObservedReset || seen.Series != "claude.weekly" || seen.ObservedAt == nil || !seen.ObservedAt.Equal(observed) {
 		t.Fatalf("observed use: %+v", seen)
 	}
-	want := ids[2] + " codex full expires 2026-12-06T17:02:00Z\n" +
+	want := ids[1] + " codex full expires 2026-12-06T16:02:00Z\n" +
+		ids[2] + " codex full expires 2026-12-06T17:02:00Z\n" +
 		ids[0] + " codex full expires 2026-12-06T15:02:00Z used 2026-12-06T14:02:00Z manual\n" +
-		ids[1] + " codex full expires 2026-12-06T16:02:00Z used 2026-12-06T14:03:05Z observed_reset codex.weekly 2026-12-06T14:03:00Z\n"
+		claude.ID + " claude weekly expires 2026-12-06T18:02:00Z used 2026-12-06T14:03:05Z observed_reset claude.weekly 2026-12-06T14:03:00Z\n"
 	if out, err := runQuotaReserve(t, reportNow, "list"); err != nil || out != want {
 		t.Fatalf("text %q %v, want %q", out, err, want)
 	}

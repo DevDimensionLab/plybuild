@@ -310,12 +310,9 @@ func addReserve(t *testing.T, r Reserve, now time.Time) Reserve {
 	return added
 }
 
-// The points are the ones this machine recorded: Codex was reset on
-// 2026-12-12, two and a half days early, and Claude on 2026-12-10 with an
-// unchanged reset time (backlog 20261214-ef44878a).
+// The points are the ones this machine recorded: Claude was reset on
+// 2026-12-10 with an unchanged reset time (backlog 20261214-ef44878a).
 func TestEarlyResetUsesTheEarliestReserveOfItsType(t *testing.T) {
-	codexPrevious := historyPoint(t, "2026-12-12T03:57:55Z", 76, "2026-12-14T15:39:31Z")
-	codexNext := historyPoint(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z")
 	claudePrevious := historyPoint(t, "2026-12-10T04:57:41Z", 84, "2026-12-13T16:00:00Z")
 	claudeNext := historyPoint(t, "2026-12-10T04:59:48Z", 0, "2026-12-13T16:00:00Z")
 	for _, tc := range []struct {
@@ -325,7 +322,6 @@ func TestEarlyResetUsesTheEarliestReserveOfItsType(t *testing.T) {
 		kind           string
 		reportsLeft    string
 	}{
-		{"codex.weekly", codexPrevious, codexNext, SourceCodex, ReserveFull, "claude/claude-fable-5-2"},
 		{"claude.weekly", claudePrevious, claudeNext, SourceClaude, ReserveWeekly, "codex/gpt-6-astra"},
 	} {
 		t.Run(tc.series, func(t *testing.T) {
@@ -335,9 +331,6 @@ func TestEarlyResetUsesTheEarliestReserveOfItsType(t *testing.T) {
 			later := addReserve(t, Reserve{Provider: tc.provider, Kind: tc.kind, ExpiresAt: now.Add(2 * week)}, now)
 			first := addReserve(t, Reserve{Provider: tc.provider, Kind: tc.kind, ExpiresAt: now.Add(week)}, now)
 			other := Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: now.Add(3 * week)}
-			if tc.provider == SourceCodex {
-				other = Reserve{Provider: SourceClaude, Kind: ReserveWeekly, ExpiresAt: now.Add(3 * week)}
-			}
 			other = addReserve(t, other, now)
 			model := addReserve(t, Reserve{Provider: SourceClaude, Kind: ReserveModel, Model: "claude-fable-5-2", ExpiresAt: now.Add(time.Hour)}, now)
 			for _, r := range []Report{{Provider: SourceClaude, Model: "claude-fable-5-2"}, {Provider: SourceCodex, Model: "gpt-6-astra"}} {
@@ -370,6 +363,9 @@ func TestEarlyResetUsesTheEarliestReserveOfItsType(t *testing.T) {
 	}
 }
 
+// Codex resets early without using a stored reset: on 2026-12-12 and
+// 2026-12-14 its weekly quota fell to 0 while the reset stayed available in
+// ChatGPT (agents:ASSIGNMENT-2613). A codex full reserve is used only by hand.
 func TestPointsThatShowNoEarlyResetUseNoReserve(t *testing.T) {
 	previous := historyPoint(t, "2026-12-12T03:57:55Z", 76, "2026-12-14T15:39:31Z")
 	for _, tc := range []struct {
@@ -377,31 +373,36 @@ func TestPointsThatShowNoEarlyResetUseNoReserve(t *testing.T) {
 		series         string
 		previous, next quotahistory.Point
 	}{
-		{"reset at its time, seen after it", "codex.weekly", previous, historyPoint(t, "2026-12-14T15:39:40Z", 0, "2026-12-21T15:39:31Z")},
-		{"reset seen seconds before the previous reset time", "codex.weekly", previous, historyPoint(t, "2026-12-14T15:39:02Z", 0, "2026-12-21T15:39:02Z")},
-		{"reset an hour before the previous reset time", "codex.weekly", previous, historyPoint(t, "2026-12-14T14:39:31Z", 0, "2026-12-21T14:39:31Z")},
-		{"reset time moved by seconds", "codex.weekly", previous, historyPoint(t, "2026-12-12T03:58:55Z", 76, "2026-12-14T15:40:34Z")},
-		{"fall of 17 points", "codex.weekly", historyPoint(t, "2026-12-12T03:57:55Z", 17, "2026-12-14T15:39:31Z"), historyPoint(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z")},
-		{"fall to 40 percent", "codex.weekly", previous, historyPoint(t, "2026-12-12T04:01:58Z", 40, "2026-12-14T15:39:31Z")},
-		{"fall to 6 percent", "codex.weekly", previous, historyPoint(t, "2026-12-12T04:01:58Z", 6, "2026-12-19T04:01:57Z")},
-		{"previous point without a reset time", "codex.weekly", historyPoint(t, "2026-12-12T03:57:55Z", 76, ""), historyPoint(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z")},
+		{"reset at its time, seen after it", "claude.weekly", previous, historyPoint(t, "2026-12-14T15:39:40Z", 0, "2026-12-21T15:39:31Z")},
+		{"reset seen seconds before the previous reset time", "claude.weekly", previous, historyPoint(t, "2026-12-14T15:39:02Z", 0, "2026-12-21T15:39:02Z")},
+		{"reset an hour before the previous reset time", "claude.weekly", previous, historyPoint(t, "2026-12-14T14:39:31Z", 0, "2026-12-21T14:39:31Z")},
+		{"reset time moved by seconds", "claude.weekly", previous, historyPoint(t, "2026-12-12T03:58:55Z", 76, "2026-12-14T15:40:34Z")},
+		{"fall of 17 points", "claude.weekly", historyPoint(t, "2026-12-12T03:57:55Z", 17, "2026-12-14T15:39:31Z"), historyPoint(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z")},
+		{"fall to 40 percent", "claude.weekly", previous, historyPoint(t, "2026-12-12T04:01:58Z", 40, "2026-12-14T15:39:31Z")},
+		{"fall to 6 percent", "claude.weekly", previous, historyPoint(t, "2026-12-12T04:01:58Z", 6, "2026-12-19T04:01:57Z")},
+		{"previous point without a reset time", "claude.weekly", historyPoint(t, "2026-12-12T03:57:55Z", 76, ""), historyPoint(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z")},
+		{"codex early reset", "codex.weekly", previous, historyPoint(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z")},
 		{"five-hour window", "codex.five_hour", previous, historyPoint(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reportState(t)
 			now := tc.next.At.Add(12 * time.Second)
-			reserve := addReserve(t, Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: now.Add(7 * 24 * time.Hour)}, now)
-			if err := WriteReport(Report{Provider: SourceCodex, Model: "gpt-6-astra", ReportedAt: now, ResetsAt: now.Add(72 * time.Hour), Reporter: "test"}, now); err != nil {
-				t.Fatal(err)
+			codex := addReserve(t, Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: now.Add(7 * 24 * time.Hour)}, now)
+			claude := addReserve(t, Reserve{Provider: SourceClaude, Kind: ReserveWeekly, ExpiresAt: now.Add(8 * 24 * time.Hour)}, now)
+			for _, r := range []Report{{Provider: SourceClaude, Model: "claude-fable-5-2"}, {Provider: SourceCodex, Model: "gpt-6-astra"}} {
+				r.ReportedAt, r.ResetsAt, r.Reporter = now, now.Add(72*time.Hour), "test"
+				if err := WriteReport(r, now); err != nil {
+					t.Fatal(err)
+				}
 			}
 			used, ok, err := UseObservedReset(tc.series, tc.previous, tc.next, now)
 			if err != nil || ok {
 				t.Fatalf("used %+v %v %v", used, ok, err)
 			}
-			if stored, log := reserveIDs(t, now); !slices.Equal(stored, []string{reserve.ID}) || len(log) != 0 {
+			if stored, log := reserveIDs(t, now); !slices.Equal(stored, []string{codex.ID, claude.ID}) || len(log) != 0 {
 				t.Fatalf("stored %v, used %v", stored, log)
 			}
-			if reports, err := ReadReports(now); err != nil || len(reports) != 1 {
+			if reports, err := ReadReports(now); err != nil || len(reports) != 2 {
 				t.Fatalf("reports %+v %v", reports, err)
 			}
 		})
@@ -473,7 +474,7 @@ func TestEarlyResetWithAnUnreadableReserveFileFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := historyPoint(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z")
-	if _, ok, err := UseObservedReset("codex.weekly", historyPoint(t, "2026-12-12T03:57:55Z", 76, "2026-12-14T15:39:31Z"), next, next.At); err == nil || ok {
+	if _, ok, err := UseObservedReset("claude.weekly", historyPoint(t, "2026-12-12T03:57:55Z", 76, "2026-12-14T15:39:31Z"), next, next.At); err == nil || ok {
 		t.Fatalf("used from an unreadable file: %v %v", ok, err)
 	}
 	if data, err := os.ReadFile(reservesPath()); err != nil || string(data) != "{" {

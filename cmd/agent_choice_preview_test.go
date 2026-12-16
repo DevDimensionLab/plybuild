@@ -191,9 +191,9 @@ func stateFiles(t *testing.T, roots ...string) map[string]string {
 // would record and use a reserve for, and in a Project where choose logs.
 func TestAgentChoosePreviewWritesNothing(t *testing.T) {
 	root := newAssignmentWorkspace(t)
-	f := newEarlyResetFixture(t)
+	f := newEarlyResetFixture(t, quota.SourceClaude)
 	t.Chdir(filepath.Join(root, "a", "app"))
-	reserve := f.addCodexReserve(t, "2026-12-20T06:08:00Z")
+	reserve := f.addReserve(t, "2026-12-16T06:08:00Z")
 	f.run(t, "agent", "--json")
 	f.reset(t)
 	state := os.Getenv("XDG_STATE_HOME")
@@ -204,8 +204,15 @@ func TestAgentChoosePreviewWritesNothing(t *testing.T) {
 	before := stateFiles(t, state, root)
 	out, _ := f.run(t, "agent", "choose", "preview", "--format", "json")
 	var p choicePreview
-	if err := json.Unmarshal([]byte(out), &p); err != nil || p.Providers[0].CountedReserve == nil || p.Providers[0].CountedReserve.ID != reserve.ID {
+	if err := json.Unmarshal([]byte(out), &p); err != nil {
 		t.Fatalf("preview %s %v", out, err)
+	}
+	counted := false
+	for _, provider := range p.Providers {
+		counted = counted || provider.Source == quota.SourceClaude && provider.CountedReserve != nil && provider.CountedReserve.ID == reserve.ID
+	}
+	if !counted {
+		t.Fatalf("the preview did not count the claude reserve: %s", out)
 	}
 	if after := stateFiles(t, state, root); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the preview wrote:\nbefore %v\nafter  %v", before, after)
@@ -222,7 +229,7 @@ func TestAgentChoosePreviewWritesNothing(t *testing.T) {
 		}
 	}
 	joined := strings.Join(changed, "\n")
-	for _, want := range []string{"codex.weekly", "quota-reserves.json", "agent-choice"} {
+	for _, want := range []string{"claude.weekly", "quota-reserves.json", "agent-choice"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("choose did not write %s: %v", want, changed)
 		}

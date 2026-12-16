@@ -183,35 +183,54 @@ func weeklySnapshot(t *testing.T, source quota.Source, observed string, used flo
 }
 
 // earlyResetFixture gives the test its own state with the history of this
-// machine around Codex's early reset on 2026-12-12 (backlog
-// 20261214-ef44878a): the readers record to that history, show the weekly
-// window as 76 percent used, and after reset() as reset.
+// machine around an early reset of the weekly window of source (backlog
+// 20261214-ef44878a): Claude's on 2026-12-10 or Codex's on 2026-12-12. The
+// readers record to that history, show source's weekly window as used, and
+// after reset() as reset; the other provider's window stays the same.
 type earlyResetFixture struct {
 	readers agentQuotaReaders
-	codex   *quota.Snapshot
+	source  quota.Source
+	weekly  *quota.Snapshot
 	now     time.Time
 }
 
-func newEarlyResetFixture(t *testing.T) *earlyResetFixture {
+// earlyResets holds the point before and the point of each early reset.
+var earlyResets = map[quota.Source][2][3]any{
+	quota.SourceClaude: {{"2026-12-10T04:57:41Z", 84.0, "2026-12-13T16:00:00Z"}, {"2026-12-10T04:59:48Z", 0.0, "2026-12-13T16:00:00Z"}},
+	quota.SourceCodex:  {{"2026-12-12T03:57:55Z", 76.0, "2026-12-14T15:39:31Z"}, {"2026-12-12T04:01:58Z", 0.0, "2026-12-19T04:01:57Z"}},
+}
+
+func newEarlyResetFixture(t *testing.T, source quota.Source) *earlyResetFixture {
 	t.Helper()
 	quotaReportState(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	f := &earlyResetFixture{codex: weeklySnapshot(t, quota.SourceCodex, "2026-12-12T03:57:55Z", 76, "2026-12-14T15:39:31Z"), now: time.Date(2026, 12, 12, 3, 58, 0, 0, time.UTC)}
-	claude := weeklySnapshot(t, quota.SourceClaude, "2026-12-12T03:50:00Z", 30, "2026-12-13T16:00:00Z")
-	f.readers = (&agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return f.codex, nil }, claude: func() (*quota.Snapshot, error) { return claude, nil }}).readers()
+	f := &earlyResetFixture{source: source}
+	f.see(t, earlyResets[source][0][0].(string), earlyResets[source][0][1].(float64), earlyResets[source][0][2].(string))
+	f.now = f.weekly.ObservedAt.Add(5 * time.Second)
+	codex := func(context.Context) (*quota.Snapshot, error) { return f.weekly, nil }
+	claude := func() (*quota.Snapshot, error) { return f.weekly, nil }
+	if source == quota.SourceClaude {
+		other := weeklySnapshot(t, quota.SourceCodex, "2026-12-10T04:50:00Z", 30, "2026-12-14T15:39:31Z")
+		codex = func(context.Context) (*quota.Snapshot, error) { return other, nil }
+	} else {
+		other := weeklySnapshot(t, quota.SourceClaude, "2026-12-12T03:50:00Z", 30, "2026-12-13T16:00:00Z")
+		claude = func() (*quota.Snapshot, error) { return other, nil }
+	}
+	f.readers = (&agentFakes{codex: codex, claude: claude}).readers()
 	f.readers.record, f.readers.now = recordQuotaHistory, func() time.Time { return f.now }
 	return f
 }
 
-// see shows the readers a later Codex snapshot.
+// see shows the readers a later weekly snapshot of the fixture's source.
 func (f *earlyResetFixture) see(t *testing.T, observed string, used float64, resets string) {
 	t.Helper()
-	f.codex = weeklySnapshot(t, quota.SourceCodex, observed, used, resets)
-	f.now = f.codex.ObservedAt.Add(12 * time.Second)
+	f.weekly = weeklySnapshot(t, f.source, observed, used, resets)
+	f.now = f.weekly.ObservedAt.Add(12 * time.Second)
 }
 
 func (f *earlyResetFixture) reset(t *testing.T) {
-	f.see(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z")
+	p := earlyResets[f.source][1]
+	f.see(t, p[0].(string), p[1].(float64), p[2].(string))
 }
 
 func (f *earlyResetFixture) run(t *testing.T, args ...string) (stdout, stderr string) {
@@ -224,13 +243,19 @@ func (f *earlyResetFixture) run(t *testing.T, args ...string) (stdout, stderr st
 	return out.String(), errOut.String()
 }
 
-func (f *earlyResetFixture) addCodexReserve(t *testing.T, expires string) quota.Reserve {
+// addReserve stores a weekly reserve of the fixture's source: claude weekly
+// or codex full.
+func (f *earlyResetFixture) addReserve(t *testing.T, expires string) quota.Reserve {
 	t.Helper()
 	at, err := time.Parse(time.RFC3339, expires)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: at}, f.now)
+	kind := quota.ReserveWeekly
+	if f.source == quota.SourceCodex {
+		kind = quota.ReserveFull
+	}
+	r, err := quota.AddReserve(quota.Reserve{Provider: f.source, Kind: kind, ExpiresAt: at}, f.now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,28 +263,34 @@ func (f *earlyResetFixture) addCodexReserve(t *testing.T, expires string) quota.
 }
 
 func TestAgentChooseDoesNotCountTheReserveOfAnEarlyResetItSees(t *testing.T) {
-	f := newEarlyResetFixture(t)
-	// The reserve expires within a week of both reset times, so it counts
+	f := newEarlyResetFixture(t, quota.SourceClaude)
+	// The reserve expires within a week of the reset time, so it counts
 	// before the reset and would count after it.
-	reserve := f.addCodexReserve(t, "2026-12-20T06:08:00Z")
+	reserve := f.addReserve(t, "2026-12-16T06:08:00Z")
 	choose := func() (quota.GuardProvider, string) {
 		t.Helper()
 		out, stderr := f.run(t, "agent", "choose", "--level", "expert", "--reason", "r", "--format", "json")
 		var choice quota.AgentChoice
-		if err := json.Unmarshal([]byte(out), &choice); err != nil || len(choice.Providers) == 0 || choice.Providers[0].Source != quota.SourceCodex {
+		if err := json.Unmarshal([]byte(out), &choice); err != nil {
 			t.Fatalf("choice %s %v", out, err)
 		}
-		return choice.Providers[0].GuardProvider, stderr
+		for _, p := range choice.Providers {
+			if p.Source == quota.SourceClaude {
+				return p.GuardProvider, stderr
+			}
+		}
+		t.Fatalf("choice without claude %s", out)
+		return quota.GuardProvider{}, ""
 	}
-	if codex, stderr := choose(); codex.CountedReserve == nil || codex.CountedReserve.ID != reserve.ID || strings.Contains(stderr, "quota reserve") {
-		t.Fatalf("before the reset: %+v %s", codex, stderr)
+	if claude, stderr := choose(); claude.CountedReserve == nil || claude.CountedReserve.ID != reserve.ID || strings.Contains(stderr, "quota reserve") {
+		t.Fatalf("before the reset: %+v %s", claude, stderr)
 	}
 	f.reset(t)
-	codex, stderr := choose()
-	if codex.CountedReserve != nil || codex.RefillPercent != 0 || codex.RemainingPercent != 100 {
-		t.Fatalf("the call that saw the reset counted the reserve: %+v", codex)
+	claude, stderr := choose()
+	if claude.CountedReserve != nil || claude.RefillPercent != 0 || claude.RemainingPercent != 100 {
+		t.Fatalf("the call that saw the reset counted the reserve: %+v", claude)
 	}
-	if want := "quota reserve " + reserve.ID + " used: codex.weekly was reset early at 2026-12-12T04:01:58Z\n"; !strings.Contains(stderr, want) {
+	if want := "quota reserve " + reserve.ID + " used: claude.weekly was reset early at 2026-12-10T04:59:48Z\n"; !strings.Contains(stderr, want) {
 		t.Fatalf("stderr %q, want %q", stderr, want)
 	}
 	used, err := quota.ReadUsedReserves()
@@ -268,16 +299,35 @@ func TestAgentChooseDoesNotCountTheReserveOfAnEarlyResetItSees(t *testing.T) {
 	}
 }
 
+// Codex resets early without using a stored reset (agents:ASSIGNMENT-2613):
+// its reserve stays until it is used by hand.
+func TestACodexEarlyResetUsesNoReserve(t *testing.T) {
+	f := newEarlyResetFixture(t, quota.SourceCodex)
+	reserve := f.addReserve(t, "2026-12-26T06:08:00Z")
+	f.run(t, "agent", "--json")
+	f.reset(t)
+	if _, stderr := f.run(t, "agent", "--json"); strings.Contains(stderr, "quota reserve") {
+		t.Fatalf("stderr %q", stderr)
+	}
+	reserves, err := quota.ReadReserves(f.now)
+	if err != nil || len(reserves) != 1 || reserves[0].ID != reserve.ID {
+		t.Fatalf("reserves %+v %v", reserves, err)
+	}
+	if used, err := quota.ReadUsedReserves(); err != nil || len(used) != 0 {
+		t.Fatalf("used %+v %v", used, err)
+	}
+}
+
 func TestAnEarlyResetSeenAgainUsesNoSecondReserve(t *testing.T) {
-	f := newEarlyResetFixture(t)
-	first, second := f.addCodexReserve(t, "2026-12-26T06:08:00Z"), f.addCodexReserve(t, "2026-12-27T06:08:00Z")
+	f := newEarlyResetFixture(t, quota.SourceClaude)
+	first, second := f.addReserve(t, "2026-12-26T06:08:00Z"), f.addReserve(t, "2026-12-27T06:08:00Z")
 	f.run(t, "agent", "--json")
 	f.reset(t)
 	if _, stderr := f.run(t, "agent", "--json"); !strings.Contains(stderr, "quota reserve "+first.ID+" used") {
 		t.Fatalf("stderr %q", stderr)
 	}
 	_, again := f.run(t, "agent", "--json") // the same point is not written again
-	f.see(t, "2026-12-12T04:02:58Z", 0, "2026-12-19T04:02:58Z")
+	f.see(t, "2026-12-10T05:00:48Z", 0, "2026-12-13T16:00:00Z")
 	_, later := f.run(t, "agent", "--json") // a later point comes after the reset one
 	if strings.Contains(again+later, "quota reserve") {
 		t.Fatalf("stderr %q %q", again, later)
@@ -291,10 +341,10 @@ func TestAnEarlyResetSeenAgainUsesNoSecondReserve(t *testing.T) {
 // Only a written point is compared with the point before it: an observation
 // older than the last point is left out of the history.
 func TestAPointThatIsNotWrittenUsesNoReserve(t *testing.T) {
-	f := newEarlyResetFixture(t)
-	reserve := f.addCodexReserve(t, "2026-12-26T06:08:00Z")
+	f := newEarlyResetFixture(t, quota.SourceClaude)
+	reserve := f.addReserve(t, "2026-12-26T06:08:00Z")
 	f.run(t, "agent", "--json")
-	f.see(t, "2026-12-12T03:57:00Z", 0, "2026-12-19T03:57:00Z")
+	f.see(t, "2026-12-10T04:57:00Z", 0, "2026-12-13T16:00:00Z")
 	if _, stderr := f.run(t, "agent", "--json"); strings.Contains(stderr, "quota reserve") {
 		t.Fatalf("stderr %q", stderr)
 	}
@@ -305,7 +355,7 @@ func TestAPointThatIsNotWrittenUsesNoReserve(t *testing.T) {
 }
 
 func TestAnEarlyResetThatCannotUseAReserveOnlyWarns(t *testing.T) {
-	f := newEarlyResetFixture(t)
+	f := newEarlyResetFixture(t, quota.SourceClaude)
 	f.run(t, "agent", "--json")
 	path := filepath.Join(os.Getenv("XDG_STATE_HOME"), "ply", "quota-reserves.json")
 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
@@ -313,7 +363,7 @@ func TestAnEarlyResetThatCannotUseAReserveOnlyWarns(t *testing.T) {
 	}
 	f.reset(t)
 	out, stderr := f.run(t, "agent", "--json")
-	if !strings.Contains(stderr, "warning: quota reserve after the early reset of codex.weekly: ") {
+	if !strings.Contains(stderr, "warning: quota reserve after the early reset of claude.weekly: ") {
 		t.Fatalf("stderr %q", stderr)
 	}
 	if !strings.Contains(out, `"reserves":[]`) || !strings.Contains(out, `"used_percent":0`) {
@@ -326,10 +376,9 @@ func TestAnEarlyResetThatCannotUseAReserveOnlyWarns(t *testing.T) {
 
 // PLAN-394: ply quota history classifies the jumps of each series with
 // quota.ClassifyJump and names the reserve an early reset used. The points
-// are this machine's: Codex's early reset on 2026-12-12, which used a
-// reserve, Claude's early reset on 2026-12-10 before the rule used reserves,
-// Claude's weekly reset on 2026-12-13 and Codex's unclassified fall on
-// 2026-12-02.
+// are this machine's: Codex's early reset on 2026-12-12, which uses no
+// reserve, Claude's early reset on 2026-12-10, which used one, Claude's weekly
+// reset on 2026-12-13 and Codex's unclassified fall on 2026-12-02.
 func TestQuotaHistoryClassifiesTheJumpsOfEachSeries(t *testing.T) {
 	quotaReportState(t)
 	store := quotahistory.Open(filepath.Join(os.Getenv("XDG_STATE_HOME"), "ply", "quota-history"))
@@ -352,10 +401,9 @@ func TestQuotaHistoryClassifiesTheJumpsOfEachSeries(t *testing.T) {
 		}
 	}
 	now := time.Date(2026, 12, 14, 18, 0, 0, 0, time.UTC)
-	codexReset := historyPointAt(t, "2026-12-12T04:01:58Z", 0, "2026-12-19T04:01:57Z")
 	used := func(series string, previous, next quotahistory.Point) string {
 		t.Helper()
-		if _, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: next.At.Add(time.Hour)}, next.At); err != nil {
+		if _, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceClaude, Kind: quota.ReserveWeekly, ExpiresAt: next.At.Add(time.Hour)}, next.At); err != nil {
 			t.Fatal(err)
 		}
 		u, ok, err := quota.UseObservedReset(series, previous, next, next.At.Add(12*time.Second))
@@ -371,8 +419,8 @@ func TestQuotaHistoryClassifiesTheJumpsOfEachSeries(t *testing.T) {
 	if _, err := quota.UseReserve(quota.SourceCodex, quota.ReserveFull, "", "", now); err != nil {
 		t.Fatal(err)
 	}
-	used("codex.weekly", historyPointAt(t, "2026-12-07T15:21:28Z", 99, "2026-12-10T07:27:04Z"), historyPointAt(t, "2026-12-07T15:23:29Z", 0, "2026-12-14T15:23:29Z"))
-	reserveID := used("codex.weekly", historyPointAt(t, "2026-12-12T03:57:55Z", 76, "2026-12-14T15:39:31Z"), codexReset)
+	used("claude.weekly", historyPointAt(t, "2026-12-03T15:21:28Z", 99, "2026-12-06T16:00:00Z"), historyPointAt(t, "2026-12-03T15:23:29Z", 0, "2026-12-06T16:00:00Z"))
+	reserveID := used("claude.weekly", historyPointAt(t, "2026-12-10T04:57:41Z", 84, "2026-12-13T16:00:00Z"), historyPointAt(t, "2026-12-10T04:59:48Z", 0, "2026-12-13T16:00:00Z"))
 	out, err := runQuota(t, now, "history", "--since", "2026-12-01T00:00:00Z", "--format", "json")
 	var h struct {
 		Kind          string               `json:"kind"`
@@ -391,8 +439,8 @@ func TestQuotaHistoryClassifiesTheJumpsOfEachSeries(t *testing.T) {
 	}
 	id := func(s string) *string { return &s }
 	want := map[string][]quotaHistoryJump{
-		"codex.weekly":  {{At: "2026-12-12T04:01:58Z", Kind: quota.JumpEarlyReset, From: 76, To: 0, ReserveID: id(reserveID)}},
-		"claude.weekly": {{At: "2026-12-10T04:59:48Z", Kind: quota.JumpEarlyReset, From: 84, To: 0}, {At: "2026-12-13T16:00:59Z", Kind: quota.JumpReset, From: 94, To: 0}},
+		"codex.weekly":  {{At: "2026-12-12T04:01:58Z", Kind: quota.JumpEarlyReset, From: 76, To: 0}},
+		"claude.weekly": {{At: "2026-12-10T04:59:48Z", Kind: quota.JumpEarlyReset, From: 84, To: 0, ReserveID: id(reserveID)}, {At: "2026-12-13T16:00:59Z", Kind: quota.JumpReset, From: 94, To: 0}},
 	}
 	for _, series := range []string{"claude.five_hour", "codex.five_hour", "github.actions"} {
 		want[series] = []quotaHistoryJump{}
