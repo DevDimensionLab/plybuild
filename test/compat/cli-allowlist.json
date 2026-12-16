@@ -473,7 +473,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply backlog list --project ply\n  echo 'Text' | ply backlog add --project ply --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog --workspace ~/ws add --project ply --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value ready 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
+        "example": "  ply backlog list --project ply\n  echo 'Text' | ply backlog add --project ply --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog when --project ply 20261104-47530e79 night\n  ply backlog list --project ply --when night\n  ply backlog --workspace ~/ws add --project ply --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value done 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
         "flags": [
           {
             "annotations": {
@@ -512,7 +512,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read, append to and set the status (open, ready or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin; note --author records who wrote it, and tags replaces the item's repo and topic lists. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type.\n--workspace selects a workspace by its physical root instead of the current directory.",
+        "long": "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin; note --author records who wrote it, and tags replaces the item's repo and topic lists. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. when sets or clears when to take an item (night or day), and list --when filters by exact value.\n--workspace selects a workspace by its physical root instead of the current directory.",
         "path": "ply backlog",
         "runnable": true,
         "short": "Read, append to and set status in a project backlog",
@@ -530,7 +530,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply backlog status --project ply --value ready 20261104-47530e79",
+        "example": "  ply backlog status --project ply --value done 20261104-47530e79",
         "flags": [
           {
             "annotations": {},
@@ -586,7 +586,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "status (open, ready or done)"
+            "usage": "status (open or done)"
           }
         ],
         "has_args_validator": true,
@@ -598,7 +598,7 @@
         "long": "",
         "path": "ply backlog status",
         "runnable": true,
-        "short": "Set the status of a backlog item to open, ready or done",
+        "short": "Set the status of a backlog item to open or done",
         "suggest_for": null,
         "traverse_children": false,
         "use": "status <item-id>"
@@ -14605,7 +14605,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "only items with this status (open, ready or done)"
+            "usage": "only items with this status (open or done)"
           },
           {
             "annotations": {},
@@ -14632,6 +14632,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "only items with this exact type (use --type \"\" for items without a type)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "when",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only items with this exact when value (use --when \"\" for items without a value)"
           }
         ],
         "has_args_validator": true,
@@ -14643,7 +14656,7 @@
         "long": "",
         "path": "ply backlog list",
         "runnable": true,
-        "short": "List backlog items, optionally filtering by status, repo, topic, agent, priority or type",
+        "short": "List backlog items, optionally filtering by status, repo, topic, agent, priority, type or when",
         "suggest_for": null,
         "traverse_children": false,
         "use": "list"
@@ -18094,6 +18107,89 @@
       },
       "kind": "command_added",
       "path": "ply backlog type"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "clear",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "remove the when value"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for when"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog when",
+        "runnable": true,
+        "short": "Set or clear when to take a backlog item",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "when <item-id> <night|day|--clear>"
+      },
+      "kind": "command_added",
+      "path": "ply backlog when"
     },
     {
       "after": {

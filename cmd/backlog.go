@@ -49,8 +49,8 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	backlogCommand := &cobra.Command{
 		Use:     "backlog",
 		Short:   "Read, append to and set status in a project backlog",
-		Long:    "Read, append to and set the status (open, ready or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin; note --author records who wrote it, and tags replaces the item's repo and topic lists. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type.\n--workspace selects a workspace by its physical root instead of the current directory.",
-		Example: "  ply backlog list --project ply\n  echo 'Text' | ply backlog add --project ply --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog --workspace ~/ws add --project ply --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value ready 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
+		Long:    "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin; note --author records who wrote it, and tags replaces the item's repo and topic lists. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. when sets or clears when to take an item (night or day), and list --when filters by exact value.\n--workspace selects a workspace by its physical root instead of the current directory.",
+		Example: "  ply backlog list --project ply\n  echo 'Text' | ply backlog add --project ply --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog when --project ply 20261104-47530e79 night\n  ply backlog list --project ply --when night\n  ply backlog --workspace ~/ws add --project ply --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value done 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			return nil
 		},
@@ -71,8 +71,9 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 
 	var project, format, title, value, filter, file, author, repoFilter, topicFilter string
 	var agent, agentFilter, priority, priorityFilter, itemType, typeFilter string
+	var whenFilter string
 	var repos, topics []string
-	var clearTags, clearAgent, clearPriority, clearType bool
+	var clearTags, clearAgent, clearPriority, clearType, clearWhen bool
 	var noteNumber int
 	addFlags := func(command *cobra.Command) *cobra.Command {
 		command.Flags().StringVar(&project, "project", "", "project ID")
@@ -149,13 +150,13 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 
 	listCommand := addFlags(&cobra.Command{
 		Use:   "list",
-		Short: "List backlog items, optionally filtering by status, repo, topic, agent, priority or type",
+		Short: "List backlog items, optionally filtering by status, repo, topic, agent, priority, type or when",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
 				return err
 			}
 			if cmd.Flags().Changed("status") && !validBacklogStatus(filter) {
-				return backlogInvalidArguments("--status must be open, ready or done")
+				return backlogInvalidArguments("--status must be open or done")
 			}
 			if err := backlog.ValidateAgent(agentFilter); err != nil {
 				return err
@@ -185,7 +186,12 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 				value := backlog.Type(typeFilter)
 				matchType = &value
 			}
-			result.Items = filterBacklogItems(result.Items, backlog.Status(filter), repoFilter, topicFilter, matchAgent, matchPriority, matchType)
+			var matchWhen *backlog.When
+			if cmd.Flags().Changed("when") {
+				value := backlog.When(whenFilter)
+				matchWhen = &value
+			}
+			result.Items = filterBacklogItems(result.Items, backlog.Status(filter), repoFilter, topicFilter, matchAgent, matchPriority, matchType, matchWhen)
 			if format == "json" {
 				return writeBacklogJSON(cmd.OutOrStdout(), struct {
 					Project string `json:"project"`
@@ -195,12 +201,13 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			return writeBacklogListText(cmd.OutOrStdout(), project, filter, result)
 		},
 	})
-	listCommand.Flags().StringVar(&filter, "status", "", "only items with this status (open, ready or done)")
+	listCommand.Flags().StringVar(&filter, "status", "", "only items with this status (open or done)")
 	listCommand.Flags().StringVar(&repoFilter, "repo", "", "only items tagged with this repo ID")
 	listCommand.Flags().StringVar(&topicFilter, "topic", "", "only items tagged with this topic, ignoring case")
 	listCommand.Flags().StringVar(&agentFilter, "agent", "", "only items with this exact agent name")
 	listCommand.Flags().StringVar(&priorityFilter, "priority", "", "only items with this exact priority (1 to 10)")
 	listCommand.Flags().StringVar(&typeFilter, "type", "", `only items with this exact type (use --type "" for items without a type)`)
+	listCommand.Flags().StringVar(&whenFilter, "when", "", `only items with this exact when value (use --when "" for items without a value)`)
 	showCommand := addFlags(&cobra.Command{
 		Use:   "show <item-id>",
 		Short: "Show one active or archived backlog item",
@@ -514,16 +521,45 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 		},
 	})
 	typeCommand.Flags().BoolVar(&clearType, "clear", false, "remove the type")
+	whenCommand := addFlags(&cobra.Command{
+		Use:   "when <item-id> <night|day|--clear>",
+		Short: "Set or clear when to take a backlog item",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if clearWhen {
+				return validate(1)(cmd, args)
+			}
+			if err := validate(2)(cmd, args); err != nil {
+				return err
+			}
+			return backlog.When(args[1]).Validate()
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store, err := open()
+			if err != nil {
+				return err
+			}
+			var value backlog.When
+			if !clearWhen {
+				value = backlog.When(args[1])
+			}
+			item, err := store.SetWhen(args[0], value)
+			if err != nil {
+				return err
+			}
+			return renderItem(cmd, store, item)
+		},
+	})
+	whenCommand.Flags().BoolVar(&clearWhen, "clear", false, "remove the when value")
 	statusCommand := addFlags(&cobra.Command{
 		Use:     "status <item-id>",
-		Short:   "Set the status of a backlog item to open, ready or done",
-		Example: "  ply backlog status --project ply --value ready 20261104-47530e79",
+		Short:   "Set the status of a backlog item to open or done",
+		Example: "  ply backlog status --project ply --value done 20261104-47530e79",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(1)(cmd, args); err != nil {
 				return err
 			}
 			if !validBacklogStatus(value) {
-				return backlogInvalidArguments("--value must be open, ready or done")
+				return backlogInvalidArguments("--value must be open or done")
 			}
 			return nil
 		},
@@ -539,7 +575,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			return renderItem(cmd, store, item)
 		},
 	})
-	statusCommand.Flags().StringVar(&value, "value", "", "status (open, ready or done)")
+	statusCommand.Flags().StringVar(&value, "value", "", "status (open or done)")
 	var group string
 	var newGroup bool
 	openArchive := func() (backlog.Store, backlog.Archive, error) {
@@ -618,7 +654,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			return writeBacklogArchivedItemsText(cmd.OutOrStdout(), archive, read.Items, "")
 		},
 	})
-	backlogCommand.AddCommand(listCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, archiveCommand, groupsCommand, groupCommand)
+	backlogCommand.AddCommand(listCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, whenCommand, archiveCommand, groupsCommand, groupCommand)
 	return backlogCommand
 }
 
@@ -653,19 +689,19 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 
 func validBacklogStatus(value string) bool {
 	switch backlog.Status(value) {
-	case backlog.StatusOpen, backlog.StatusReady, backlog.StatusDone:
+	case backlog.StatusOpen, backlog.StatusDone:
 		return true
 	}
 	return false
 }
 
-// filterBacklogItems matches status, repo, agent, priority, type and case-insensitive topic.
-func filterBacklogItems(items []backlog.Summary, status backlog.Status, repo, topic string, agent *string, priority *backlog.Priority, itemType *backlog.Type) []backlog.Summary {
+// filterBacklogItems matches status, repo, agent, priority, type, when and case-insensitive topic.
+func filterBacklogItems(items []backlog.Summary, status backlog.Status, repo, topic string, agent *string, priority *backlog.Priority, itemType *backlog.Type, when *backlog.When) []backlog.Summary {
 	filtered := []backlog.Summary{}
 	for _, item := range items {
 		if (status == "" || item.Status == status) && (repo == "" || slices.Contains(item.Repos, repo)) &&
 			(agent == nil || item.Agent == *agent) && (priority == nil || item.Priority == *priority) &&
-			(itemType == nil || item.Type == *itemType) &&
+			(itemType == nil || item.Type == *itemType) && (when == nil || item.When == *when) &&
 			(topic == "" || slices.ContainsFunc(item.Topics, func(t string) bool { return strings.EqualFold(t, topic) })) {
 			filtered = append(filtered, item)
 		}
@@ -709,6 +745,9 @@ func writeBacklogListText(out io.Writer, project, filter string, result backlog.
 		}
 		if item.Type != "" {
 			fmt.Fprintf(&b, "  type: %s", item.Type)
+		}
+		if item.When != "" {
+			fmt.Fprintf(&b, "  when: %s", item.When)
 		}
 		b.WriteByte('\n')
 	}
@@ -787,6 +826,9 @@ func writeBacklogItemText(out io.Writer, store backlog.Store, item backlog.Item,
 	}
 	if item.Type != "" {
 		fmt.Fprintf(&b, "type: %s\n", item.Type)
+	}
+	if item.When != "" {
+		fmt.Fprintf(&b, "when: %s\n", item.When)
 	}
 	if item.File != nil {
 		path, state, err := store.FileState(item)

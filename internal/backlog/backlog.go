@@ -57,12 +57,11 @@ type Status string
 
 // The only valid statuses; any transition between them is allowed.
 const (
-	StatusOpen  Status = "open"
-	StatusReady Status = "ready"
-	StatusDone  Status = "done"
+	StatusOpen Status = "open"
+	StatusDone Status = "done"
 )
 
-func (s Status) valid() bool { return s == StatusOpen || s == StatusReady || s == StatusDone }
+func (s Status) valid() bool { return s == StatusOpen || s == StatusDone }
 
 // Item is the exact content of one item file.
 type Item struct {
@@ -78,6 +77,7 @@ type Item struct {
 	Agent     string   `json:"agent,omitempty"`
 	Priority  Priority `json:"priority,omitempty"`
 	Type      Type     `json:"type,omitempty"`
+	When      When     `json:"when,omitempty"`
 }
 
 // Summary is one item as shown by List.
@@ -93,6 +93,7 @@ type Summary struct {
 	Agent     string   `json:"agent,omitempty"`
 	Priority  Priority `json:"priority,omitempty"`
 	Type      Type     `json:"type,omitempty"`
+	When      When     `json:"when,omitempty"`
 }
 
 // InvalidFile is a *.json file in the backlog directory that cannot be read as an item.
@@ -160,7 +161,7 @@ func (s Store) List() (ListResult, error) {
 		if len(item.Notes) > 0 {
 			updated = item.Notes[len(item.Notes)-1].At
 		}
-		result.Items = append(result.Items, Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type})
+		result.Items = append(result.Items, Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, When: item.When})
 	}
 	sort.Slice(result.Items, func(i, j int) bool {
 		a, b := result.Items[i], result.Items[j]
@@ -267,7 +268,7 @@ func (s Store) SetStatus(id string, status Status) (Item, error) {
 		return Item{}, invalidArguments("invalid item id")
 	}
 	if !status.valid() {
-		return Item{}, invalidArguments("status must be open, ready or done")
+		return Item{}, invalidArguments("status must be open or done")
 	}
 	if _, err := os.Stat(s.dir); errors.Is(err, fs.ErrNotExist) {
 		return Item{}, notFound(id)

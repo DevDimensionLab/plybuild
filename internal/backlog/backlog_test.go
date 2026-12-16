@@ -326,7 +326,7 @@ func TestDirectoryMustBeAbsolute(t *testing.T) {
 	requireClass(t, err, ClassInvalidArguments)
 	_, err = store.AddNote(statusItemID, "x")
 	requireClass(t, err, ClassInvalidArguments)
-	_, err = store.SetStatus(statusItemID, StatusReady)
+	_, err = store.SetStatus(statusItemID, StatusDone)
 	requireClass(t, err, ClassInvalidArguments)
 	if strings.Contains(err.Error(), "relative") {
 		t.Fatalf("error leaks directory: %v", err)
@@ -462,13 +462,14 @@ func statusItemFile(status string) string {
 
 func TestMissingNullOrUnknownStatusIsInvalidWithoutRewrite(t *testing.T) {
 	cases := map[string]struct{ status, detail string }{
-		"missing":      {"", "missing status"},
-		"null":         {"  \"status\": null,\n", "missing status"},
-		"empty":        {"  \"status\": \"\",\n", "missing status"},
-		"legacy ready": {"  \"ready\": true,\n", "missing status"},
-		"unknown":      {"  \"status\": \"closed\",\n", "invalid status"},
-		"wrong case":   {"  \"status\": \"Ready\",\n", "invalid status"},
-		"not a string": {"  \"status\": 1,\n", "invalid item JSON"},
+		"missing":              {"", "missing status"},
+		"null":                 {"  \"status\": null,\n", "missing status"},
+		"empty":                {"  \"status\": \"\",\n", "missing status"},
+		"legacy ready":         {"  \"ready\": true,\n", "missing status"},
+		"unknown":              {"  \"status\": \"closed\",\n", "invalid status"},
+		"removed ready status": {"  \"status\": \"ready\",\n", "invalid status"},
+		"wrong case":           {"  \"status\": \"Ready\",\n", "invalid status"},
+		"not a string":         {"  \"status\": 1,\n", "invalid item JSON"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -522,8 +523,8 @@ func TestSetStatusAllowsEveryTransitionAndChangesOnlyStatus(t *testing.T) {
 			"  ]\n" +
 			"}\n"
 	}
-	// open→ready→done→open→done→ready→open covers every transition, including reopening.
-	for _, status := range []Status{StatusReady, StatusDone, StatusOpen, StatusDone, StatusReady, StatusOpen} {
+	// open→done→open covers every transition, including reopening.
+	for _, status := range []Status{StatusDone, StatusOpen} {
 		set, err := store.SetStatus(item.ID, status)
 		if err != nil || set.Status != status || set.Text != "text\n" || len(set.Notes) != 1 {
 			t.Fatalf("set status %s = %+v, %v", status, set, err)
@@ -541,7 +542,7 @@ func TestSetStatusAllowsEveryTransitionAndChangesOnlyStatus(t *testing.T) {
 }
 
 func TestSetStatusToSameValueWritesNothing(t *testing.T) {
-	for _, status := range []Status{StatusOpen, StatusReady, StatusDone} {
+	for _, status := range []Status{StatusOpen, StatusDone} {
 		t.Run(string(status), func(t *testing.T) {
 			store := testStore(t)
 			contents := statusItemFile("  \"status\": \"" + string(status) + "\",\n")
@@ -567,9 +568,9 @@ func TestSetStatusToSameValueWritesNothing(t *testing.T) {
 }
 
 func TestListShowsEveryStatus(t *testing.T) {
-	store := testStore(t, 0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03)
+	store := testStore(t, 0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02)
 	statuses := map[string]Status{}
-	for _, status := range []Status{StatusOpen, StatusReady, StatusDone} {
+	for _, status := range []Status{StatusOpen, StatusDone} {
 		item, err := store.Add(string(status), "x")
 		if err != nil {
 			t.Fatal(err)
@@ -580,7 +581,7 @@ func TestListShowsEveryStatus(t *testing.T) {
 		statuses[item.ID] = status
 	}
 	result, err := store.List()
-	if err != nil || len(result.Items) != 3 {
+	if err != nil || len(result.Items) != len(statuses) {
 		t.Fatalf("list = %+v, %v", result, err)
 	}
 	for _, summary := range result.Items {
@@ -667,7 +668,7 @@ func TestSetStatusWaitsForBacklogLock(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := store.SetStatus(item.ID, StatusReady)
+		_, err := store.SetStatus(item.ID, StatusDone)
 		done <- err
 	}()
 	select {
@@ -681,16 +682,16 @@ func TestSetStatusWaitsForBacklogLock(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if read, err := store.Read(item.ID); err != nil || read.Status != StatusReady {
+	if read, err := store.Read(item.ID); err != nil || read.Status != StatusDone {
 		t.Fatalf("read = %+v, %v", read, err)
 	}
 }
 
 func TestSetStatusErrors(t *testing.T) {
 	store := testStore(t)
-	_, err := store.SetStatus("../x", StatusReady)
+	_, err := store.SetStatus("../x", StatusDone)
 	requireClass(t, err, ClassInvalidArguments)
-	_, err = store.SetStatus(statusItemID, StatusReady)
+	_, err = store.SetStatus(statusItemID, StatusDone)
 	requireClass(t, err, ClassItemNotFound)
 	if _, err := os.Stat(store.dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("backlog directory stat = %v", err)
@@ -708,28 +709,48 @@ func TestSetStatusErrors(t *testing.T) {
 	for _, status := range []Status{"", "closed", "Ready"} {
 		_, err := store.SetStatus(item.ID, status)
 		requireClass(t, err, ClassInvalidArguments)
-		if err.Error() != ClassInvalidArguments+": status must be open, ready or done" {
+		if err.Error() != ClassInvalidArguments+": status must be open or done" {
 			t.Fatalf("set status %q = %v", status, err)
 		}
 	}
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
 		t.Fatalf("file changed after rejected status: %s, %v", after, err)
 	}
-	_, err = store.SetStatus("20261104-00000000", StatusReady)
+	_, err = store.SetStatus("20261104-00000000", StatusDone)
 	requireClass(t, err, ClassItemNotFound)
 	invalidPath := writeItemFile(t, store, "20261103-0badf00d", "{\"id\": ")
 	modified := ageFile(t, invalidPath)
-	_, err = store.SetStatus("20261103-0badf00d", StatusReady)
+	_, err = store.SetStatus("20261103-0badf00d", StatusDone)
 	requireClass(t, err, ClassItemInvalid)
 	requireFileUnchanged(t, invalidPath, "{\"id\": ", modified)
 
 	readOnlyBacklog(t, store)
-	_, err = store.SetStatus(item.ID, StatusReady)
+	_, err = store.SetStatus(item.ID, StatusDone)
 	requireClass(t, err, ClassIOError)
 	if strings.Contains(err.Error(), store.dir) {
 		t.Fatalf("error leaks root: %v", err)
 	}
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
 		t.Fatalf("file changed after failed write: %s, %v", after, err)
+	}
+}
+
+func TestStoredWhenMustBeAString(t *testing.T) {
+	for _, value := range []string{"null", "1"} {
+		t.Run(value, func(t *testing.T) {
+			store := testStore(t)
+			contents := statusItemFile("  \"status\": \"open\",\n  \"when\": " + value + ",\n")
+			writeItemFile(t, store, statusItemID, contents)
+			_, err := store.Read(statusItemID)
+			requireClass(t, err, ClassInvalidArguments)
+			if err.Error() != ClassInvalidArguments+": when must be a string" {
+				t.Fatalf("read = %v", err)
+			}
+			list, err := store.List()
+			want := []InvalidFile{{File: statusItemID + ".json", Error: "when must be a string"}}
+			if err != nil || len(list.Items) != 0 || !reflect.DeepEqual(list.Invalid, want) {
+				t.Fatalf("list = %+v, %v", list, err)
+			}
+		})
 	}
 }

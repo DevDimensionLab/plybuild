@@ -60,12 +60,12 @@ func copyPath(store Store, item Item) string {
 
 func TestItemWithoutFileKeepsBytesThroughNoteAndStatus(t *testing.T) {
 	store := testStore(t)
-	contents := statusItemFile("  \"status\": \"ready\",\n")
+	contents := statusItemFile("  \"status\": \"open\",\n")
 	path := writeItemFile(t, store, statusItemID, contents)
 	if _, err := store.AddNote(statusItemID, "n"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SetStatus(statusItemID, StatusReady); err != nil {
+	if _, err := store.SetStatus(statusItemID, StatusOpen); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.SetStatus(statusItemID, StatusDone); err != nil {

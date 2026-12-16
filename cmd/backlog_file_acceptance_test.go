@@ -78,12 +78,12 @@ func TestBacklogFileImportAcceptance(t *testing.T) {
 	if out, err := note.CombinedOutput(); err != nil {
 		t.Fatalf("note: %v %s", err, out)
 	}
-	f.success(t, downloads, backlogAt(ws, "status", "--project", "ply", "--value", "ready", item.ID)...)
+	f.success(t, downloads, backlogAt(ws, "status", "--project", "ply", "--value", "done", item.ID)...)
 	if err := os.Remove(filepath.Join(downloads, "min spec.md")); err != nil {
 		t.Fatal(err)
 	}
 	text := f.success(t, downloads, backlogAt(ws, "show", "--project", "ply", item.ID)...)
-	wantHead := fmt.Sprintf("%s  Spec for ny app\nCreated: %s\nStatus: ready\nFile: min spec.md (%d bytes, present)\nPath: %s\n\n\n\nNote 1 ", item.ID, item.CreatedAt, len(original), copied)
+	wantHead := fmt.Sprintf("%s  Spec for ny app\nCreated: %s\nStatus: done\nFile: min spec.md (%d bytes, present)\nPath: %s\n\n\n\nNote 1 ", item.ID, item.CreatedAt, len(original), copied)
 	if !strings.HasPrefix(text, wantHead) || !strings.Contains(text, "Notat\n") || strings.Contains(text, "Min spec") {
 		t.Fatalf("show text %q, want prefix %q", text, wantHead)
 	}

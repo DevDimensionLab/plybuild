@@ -52,7 +52,7 @@ func TestAddNoteAsRejectsInvalidAuthorWithoutWriting(t *testing.T) {
 func TestSetTagsReplacesAndClearsWithoutTouchingContent(t *testing.T) {
 	store := testStore(t)
 	contents := "{\n  \"id\": \"" + statusItemID + "\",\n  \"title\": \"t\",\n  \"text\": \"\",\n  \"created_at\": \"2026-11-04T21:30:00Z\",\n" +
-		"  \"status\": \"ready\",\n  \"notes\": [\n    {\n      \"at\": \"2026-11-04T21:30:00Z\",\n      \"text\": \"n\",\n      \"author\": \"Per\"\n    }\n  ],\n" +
+		"  \"status\": \"done\",\n  \"notes\": [\n    {\n      \"at\": \"2026-11-04T21:30:00Z\",\n      \"text\": \"n\",\n      \"author\": \"Per\"\n    }\n  ],\n" +
 		"  \"file\": {\n    \"name\": \"spec.md\",\n    \"size\": 3\n  }\n}\n"
 	path := writeItemFile(t, store, statusItemID, contents)
 	item, err := store.SetTags(statusItemID, []string{"ply", " plybuild ", "ply"}, []string{" Backlog og notater ", "PWA", "backlog OG notater"})

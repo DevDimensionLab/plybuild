@@ -171,10 +171,6 @@ func TestArchiveRejectionsChangeNoFiles(t *testing.T) {
 	f.archiveOK(t, other.ID, "andre", true)
 	restore(t, f.store.dir, active, other.ID)
 	open, _ := f.store.Add("Åpen", "x")
-	ready, _ := f.store.Add("Klar", "x")
-	if _, err := f.store.SetStatus(ready.ID, StatusReady); err != nil {
-		t.Fatal(err)
-	}
 	target := f.done(t, "")
 	before := f.tree(t)
 	for _, test := range []struct {
@@ -183,7 +179,6 @@ func TestArchiveRejectionsChangeNoFiles(t *testing.T) {
 		class     string
 	}{
 		{open.ID, "andre", false, ClassItemNotDone},
-		{ready.ID, "andre", false, ClassItemNotDone},
 		{target.ID, "Ugyldig", true, ClassInvalidArguments},
 		{target.ID, "-x", true, ClassInvalidArguments},
 		{target.ID, strings.Repeat("a", 64), true, ClassInvalidArguments},
