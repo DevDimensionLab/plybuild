@@ -36,6 +36,9 @@ const (
 	agentModelEnv         = "PLY_AGENT_MODEL"
 	agentEffortEnv        = "PLY_AGENT_EFFORT"
 	agentQuotaOverrideEnv = "PLY_AGENT_QUOTA_OVERRIDE"
+	agentProjectEnv       = "PLY_AGENT_PROJECT"
+	agentRepoEnv          = "PLY_AGENT_REPO"
+	agentTaskEnv          = "PLY_AGENT_TASK"
 )
 
 // agentListRows includes the workspace of each agent's observed Herdr pane.
@@ -152,9 +155,10 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"Ply puts the status prefix of the agent's role in front of the label of its Herdr tab (see ply agent-status); the rest of the\n" +
 			"label stays. A label is display only and never identifies an agent.\n" +
 			"In a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\n" +
-			"A hello that creates the post of an agent Ply started (PLY_AGENT_STARTED_BY=ply and PLY_ACTOR equal to --name) takes its plan from\n" +
-			"PLY_AGENT_PLAN (<project>:PLAN-<n>); another form gives a warning and no plan. A hello that replaces a post keeps its plan; see\n" +
-			"ply agent plan.\n" +
+			"Hello reads launch metadata when PLY_AGENT_STARTED_BY=ply and PLY_ACTOR is the name or <provider>:<name>. PLY_AGENT_PROJECT and\n" +
+			"PLY_AGENT_REPO are checked like --project and --repo. PLY_AGENT_MODEL and PLY_AGENT_EFFORT supply the model and effort. Explicit flags\n" +
+			"take precedence. A new post takes its Task from PLY_AGENT_TASK and its plan from PLY_AGENT_PLAN (<project>:PLAN-<n>); an invalid\n" +
+			"plan gives a warning. A hello that replaces a post keeps its Task and plan. Use ply agent plan to change its plan.\n" +
 			"The answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\n" +
 			"A deviation is a warning, never a refusal.",
 		Example: "  ply agent hello --name ply-planner --role planner --project ply --repo ply-planner",
@@ -433,6 +437,18 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	if r.Cwd, err = workspace.ProjectPhysicalWorkingDirectory(d.workspace.Files); err != nil {
 		return agentHello{}, err
 	}
+	actor := os.Getenv("PLY_ACTOR")
+	startedByPly := os.Getenv("PLY_AGENT_STARTED_BY") == agentregister.StartedByPly &&
+		(actor == r.Name || actor == taskactor.Agent(provider, r.Name))
+	if startedByPly {
+		if project := os.Getenv(agentProjectEnv); !supplied["project"] && project != "" {
+			r.Project, supplied["project"] = project, true
+		}
+		if repo := os.Getenv(agentRepoEnv); !supplied["repo"] && repo != "" {
+			r.Repo, supplied["repo"] = repo, true
+		}
+		r.Task = os.Getenv(agentTaskEnv)
+	}
 	// A working directory in no workspace is outside every registered path.
 	inRepo := func(string) bool { return false }
 	found, err := d.readWorkspace()
@@ -450,7 +466,7 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 		return agentHello{}, err
 	}
 	invalidPlan := false
-	if os.Getenv("PLY_AGENT_STARTED_BY") == agentregister.StartedByPly && os.Getenv("PLY_ACTOR") == r.Name {
+	if startedByPly {
 		r.StartedBy = agentregister.StartedByPly
 		if model := os.Getenv(agentModelEnv); !supplied["model"] && model != "" {
 			r.Model, supplied["model"] = model, true

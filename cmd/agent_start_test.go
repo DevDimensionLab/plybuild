@@ -1493,6 +1493,7 @@ func TestAgentStartWithNameIsUnchangedByFolderAndAgentSession(t *testing.T) {
 
 func TestAgentHereEnvironmentReplacesInheritedIdentityAndWriteLocations(t *testing.T) {
 	inherited := []string{"PATH=/bin", "TMPDIR=/old", "PLY_ACTOR=other", "PLY_AGENT_STARTED_BY=human", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=c", "GOCACHE=/shared", "PLY_AGENT_MODEL=old", "PLY_AGENT_EFFORT=old", "PLY_AGENT_QUOTA_OVERRIDE=old", "PLY_AGENT_PLAN=a:PLAN-1"}
+	inherited = append(inherited, "PLY_AGENT_PROJECT=a", "PLY_AGENT_REPO=a-app", "PLY_AGENT_TASK=old-task")
 	got := agentHereEnv(inherited, "planner", []string{"TMPDIR=/r/.build/tmp", "GOCACHE=/r/.build/go-build"})
 	if want := []string{"PATH=/bin", "PLY_ACTOR=planner", "PLY_AGENT_STARTED_BY=ply", "TMPDIR=/r/.build/tmp", "GOCACHE=/r/.build/go-build"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("env %q; want %q", got, want)

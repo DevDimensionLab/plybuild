@@ -909,6 +909,42 @@ func TestAgentHelloUsesLaunchModelAndEffortForItsPlyAgent(t *testing.T) {
 	}
 }
 
+func TestAgentHelloIgnoresLaunchMetadataOfAnotherTask(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "", "s-live")
+	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
+	t.Setenv("PLY_ACTOR", "codex:goal-task")
+	t.Setenv("PLY_AGENT_PROJECT", "a")
+	t.Setenv("PLY_AGENT_REPO", "a-app")
+	t.Setenv("PLY_AGENT_TASK", "goal-task")
+	t.Setenv("PLY_AGENT_PLAN", "a:PLAN-3")
+	t.Setenv("PLY_AGENT_MODEL", "launch-model")
+	t.Setenv("PLY_AGENT_EFFORT", "high")
+	r := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a/app"), "--name", "other-task", "--role", "developer").Agent
+	if r.Project != "" || r.Repo != "" || r.Task != "" || r.Plan != nil || r.Model != "" || r.Effort != "" || r.StartedBy != "agent" {
+		t.Fatalf("hello used metadata of another task: %+v", r)
+	}
+}
+
+func TestAgentHelloChecksLaunchProjectAndPrefersTheFlag(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "", "s-live")
+	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
+	t.Setenv("PLY_ACTOR", "codex:goal-task")
+	t.Setenv("PLY_AGENT_PROJECT", "unknown")
+	t.Setenv("PLY_AGENT_REPO", "a-app")
+	t.Setenv("PLY_AGENT_TASK", "goal-task")
+	cwd := filepath.Join(root, "a/app")
+	_, err := runAgentRegister(t, &fakeAgentHerdr{}, cwd, "hello", "--name", "goal-task", "--role", "developer")
+	if err == nil || err.Error() != "agent_register_invalid_arguments: project unknown is not registered in the workspace" {
+		t.Fatalf("unregistered launch project returned %v", err)
+	}
+	r := agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "goal-task", "--role", "developer", "--project", "a").Agent
+	if r.Project != "a" || r.Repo != "a-app" || r.Task != "goal-task" {
+		t.Fatalf("hello did not use the project flag and launch repo and task: %+v", r)
+	}
+}
+
 func TestAgentHelloPreservesOmittedFieldsAndPlyOrigin(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	directory := registerSession(t, "s-live", "")

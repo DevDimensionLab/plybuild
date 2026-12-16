@@ -178,12 +178,12 @@ func (p agentStartPlan) prompt() string {
 }
 
 // plyAgentEnv is what ply agent hello reads from an agent Ply started: its
-// name and that Ply started it when name is given, then the model and effort
+// actor and that Ply started it when the actor is given, then the model and effort
 // that are given.
-func plyAgentEnv(name, model, effort string) []string {
+func plyAgentEnv(actor, model, effort string) []string {
 	var env []string
-	if name != "" {
-		env = append(env, "PLY_ACTOR="+name, "PLY_AGENT_STARTED_BY="+agentregister.StartedByPly)
+	if actor != "" {
+		env = append(env, "PLY_ACTOR="+actor, "PLY_AGENT_STARTED_BY="+agentregister.StartedByPly)
 	}
 	if model != "" {
 		env = append(env, agentModelEnv+"="+model)
@@ -531,6 +531,9 @@ func agentHereEnv(inherited []string, name string, set []string) []string {
 		agentEffortEnv:           true,
 		agentQuotaOverrideEnv:    true,
 		agentPlanEnv:             true,
+		agentProjectEnv:          true,
+		agentRepoEnv:             true,
+		agentTaskEnv:             true,
 	}
 	for _, value := range set {
 		key, _, _ := strings.Cut(value, "=")
