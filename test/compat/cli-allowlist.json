@@ -1497,7 +1497,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "A plan describes one larger piece of work for agents and humans: PLAN-<n>, a goal, scope, owner, status and ordered steps. It grants no mandate, starts nothing and is never derived from Task, Assignment or agent status.\nEach plan is one JSON file holding every revision, in <project wrapper>/data/plans/.\nWithout --project the single Project whose wrapper contains the current directory or selected workspace root is used.\nadd and update read one complete snapshot as JSON from stdin. To change a plan, read it with show --format json, edit .plan and write it back with update --revision <the revision read>.",
+        "long": "A plan describes one larger piece of work for agents and humans: PLAN-<n>, a goal, scope, owner, status and ordered steps. It grants no mandate, starts nothing and is never derived from Task, Assignment or agent status.\nEach JSON file in <project wrapper>/data/plans/ holds the latest plan and the revision number, time, actor and reason for every revision.\nWithout --project the single Project whose wrapper contains the current directory or selected workspace root is used.\nadd and update read one complete snapshot as JSON from stdin. To change a plan, read it with show --format json, edit .plan and write it back with update --revision <the revision read>.",
         "path": "ply plan",
         "runnable": true,
         "short": "Add, update, show, list and trace the plans of a Project",
@@ -13856,7 +13856,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Store the snapshot as the next revision when --revision is the current revision. Otherwise plan_conflict is returned and nothing is written: read the plan again and decide; there is no merge or retry.\nAn identical snapshot is stored as a new revision too. If the result is unknown, run show before writing again.",
+        "long": "Store the snapshot as the next revision when --revision is the current revision. Otherwise plan_conflict is returned and nothing is written: read the plan again and decide; there is no merge or retry.\nOnly the latest snapshot is kept. Even an identical snapshot adds a history entry. If the result is unknown, run show before writing again.",
         "path": "ply plan update",
         "runnable": true,
         "short": "Store a complete JSON snapshot on stdin as the next revision",
@@ -18267,7 +18267,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "int",
-            "usage": "revision to show (default: the latest)"
+            "usage": "require the latest plan to have this revision"
           }
         ],
         "has_args_validator": true,
@@ -18276,10 +18276,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The text view is short: title, status, goal, summary, owner, next action, attention and the ordered steps with their next action and attention. --details adds scope, details, results, decisions, learning, dependencies and refs.\nJSON always holds the whole revision.",
+        "long": "The text view is short: title, status, goal, summary, owner, next action, attention and the ordered steps with their next action and attention. --details adds scope, details, results, decisions, learning, dependencies and refs.\nJSON holds the complete latest plan. Only the latest revision can be shown.",
         "path": "ply plan show",
         "runnable": true,
-        "short": "Show the latest or one earlier revision of a plan",
+        "short": "Show the latest revision of a plan",
         "suggest_for": null,
         "traverse_children": false,
         "use": "show <PLAN-n> [--revision <r>] [--details]"
@@ -18945,7 +18945,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Revisions are listed in ascending order, never truncated. Read one with show --revision.",
+        "long": "History lists metadata for every revision in ascending order. Only the latest plan is stored.",
         "path": "ply plan history",
         "runnable": true,
         "short": "List revision, time, actor and reason of every revision",

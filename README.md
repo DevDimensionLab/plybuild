@@ -974,9 +974,11 @@ revision you read; a stale revision gets `plan_conflict` and writes nothing. `wa
 shown revision and never stored. JSON readbacks are `PlyPlanReadback@1`,
 `PlyPlanList@1` and `PlyPlanHistory@1`.
 
-Each plan is one file `<plans>/PLAN-<n>.json` holding every revision, in
-`<project wrapper>/data/plans/`. Writes lock `<plans>/.lock` and
-replace the file atomically; reads take no lock and create nothing. A file that cannot
+Each `PLAN-<n>.json` in `<project wrapper>/data/plans/` holds the latest plan and the
+revision number, time, actor and reason for every revision. Use `show` for the latest
+plan and `history` for its revision metadata. An explicit `show --revision` must match
+the latest revision. Writes lock `.lock` in the plans directory and replace the file
+atomically. Reads take no lock and create nothing. A file that cannot
 be read is listed under `invalid` and never overwritten. A file is limited to 8 MiB
 including history; beyond it `update` returns `plan_full` and keeps the file. On
 `result unknown`, run `show` or `list` before writing again.

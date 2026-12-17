@@ -1,5 +1,5 @@
 // Package plan stores a Project's plans as one JSON file each,
-// <directory>/PLAN-<n>.json, holding every revision of the plan. Writes take
+// <directory>/PLAN-<n>.json, holding the latest plan and its revision metadata. Writes take
 // an exclusive lock on <directory>/.lock and replace the file atomically;
 // reads take none and create nothing. Errors are *Error with a fixed Class
 // and a detail that never contains absolute paths or submitted text.
@@ -163,7 +163,7 @@ func Open(directory string) Store {
 const (
 	lockName          = ".lock"
 	fileSuffix        = ".json"
-	schemaVersion     = 1
+	schemaVersion     = 2
 	maxNumber         = 999999999
 	maxSnapshotBytes  = 128 * 1024
 	maxFileBytes      = 8 << 20
@@ -237,7 +237,7 @@ func (s Store) Update(id string, expected int, snapshot []byte, actor, reason st
 	})
 }
 
-// Show returns the latest revision, or revision when it is positive.
+// Show returns the latest plan. A positive revision must match the latest revision.
 func (s Store) Show(id string, revision int) (View, error) {
 	if !idPattern.MatchString(id) {
 		return View{}, invalidArguments("invalid plan id")
@@ -249,13 +249,13 @@ func (s Store) Show(id string, revision int) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	if revision == 0 {
-		revision = len(d.Revisions)
+	if revision > 0 && revision < len(d.Revisions) {
+		return View{}, &Error{Class: ClassNotFound, Detail: fmt.Sprintf("%s revision %d: only the latest revision is stored", id, revision)}
 	}
 	if revision > len(d.Revisions) {
 		return View{}, &Error{Class: ClassNotFound, Detail: fmt.Sprintf("%s has no revision %d", id, revision)}
 	}
-	return d.view(revision), nil
+	return d.view(), nil
 }
 
 // History returns the metadata of every revision in ascending order.
@@ -267,11 +267,7 @@ func (s Store) History(id string) ([]HistoryEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	history := make([]HistoryEntry, 0, len(d.Revisions))
-	for _, r := range d.Revisions {
-		history = append(history, HistoryEntry{Revision: r.Revision, At: r.At, Actor: r.Actor, Reason: r.Reason})
-	}
-	return history, nil
+	return d.Revisions, nil
 }
 
 // List returns the latest revision of every readable plan, most recently
@@ -305,7 +301,7 @@ func (s Store) List(status string) (ListResult, error) {
 			result.Invalid = append(result.Invalid, InvalidFile{File: name, Error: detail(err)})
 			continue
 		}
-		v := d.view(len(d.Revisions))
+		v := d.view()
 		if status != "" && v.Plan.Status != status {
 			continue
 		}
@@ -329,27 +325,20 @@ func (s Store) List(status string) (ListResult, error) {
 
 // document is the exact content of one plan file.
 type document struct {
-	SchemaVersion int        `json:"schema_version"`
-	ID            string     `json:"id"`
-	Revisions     []revision `json:"revisions"`
+	SchemaVersion int            `json:"schema_version"`
+	ID            string         `json:"id"`
+	Plan          Plan           `json:"plan"`
+	Revisions     []HistoryEntry `json:"revisions"`
 }
 
-type revision struct {
-	Revision int    `json:"revision"`
-	At       string `json:"at"`
-	Actor    string `json:"actor"`
-	Reason   string `json:"reason"`
-	Plan     Plan   `json:"plan"`
-}
-
-func (d document) view(n int) View {
-	r := d.Revisions[n-1]
-	v := View{ID: d.ID, Revision: n, CreatedAt: d.Revisions[0].At, UpdatedAt: r.At, Actor: r.Actor, Reason: r.Reason, Plan: r.Plan}
-	v.NeedsHuman = r.Plan.Attention != nil && r.Plan.Attention.NeedsHuman
-	v.Progress.Total = len(r.Plan.Steps)
+func (d document) view() View {
+	r := d.Revisions[len(d.Revisions)-1]
+	v := View{ID: d.ID, Revision: r.Revision, CreatedAt: d.Revisions[0].At, UpdatedAt: r.At, Actor: r.Actor, Reason: r.Reason, Plan: d.Plan}
+	v.NeedsHuman = d.Plan.Attention != nil && d.Plan.Attention.NeedsHuman
+	v.Progress.Total = len(d.Plan.Steps)
 	counts := map[string]*int{"planned": &v.Progress.Planned, "active": &v.Progress.Active, "waiting": &v.Progress.Waiting,
 		"blocked": &v.Progress.Blocked, "done": &v.Progress.Done, "unknown": &v.Progress.Unknown}
-	for _, step := range r.Plan.Steps {
+	for _, step := range d.Plan.Steps {
 		*counts[step.Status]++
 		if step.Attention != nil && step.Attention.NeedsHuman {
 			v.NeedsHuman = true
@@ -419,13 +408,14 @@ func (s Store) highestNumber() (int, error) {
 	return highest, nil
 }
 
-// write appends p as the next revision of d and replaces d's file.
+// write replaces the snapshot and appends the next history entry.
 func (s Store) write(d document, p Plan, actor, reason string) (View, error) {
 	at := s.now().UTC().Format(timeLayout)
 	if n := len(d.Revisions); n > 0 && at < d.Revisions[n-1].At {
 		at = d.Revisions[n-1].At // a clock behind the file must not break its order
 	}
-	d.Revisions = append(d.Revisions, revision{Revision: len(d.Revisions) + 1, At: at, Actor: actor, Reason: reason, Plan: p})
+	d.Plan = p
+	d.Revisions = append(d.Revisions, HistoryEntry{Revision: len(d.Revisions) + 1, At: at, Actor: actor, Reason: reason})
 	next := len(d.Revisions)
 	contents, err := encode(d)
 	if err != nil {
@@ -441,7 +431,7 @@ func (s Store) write(d document, p Plan, actor, reason string) (View, error) {
 		}
 		return View{}, ioError(fmt.Sprintf("write %s revision %d", d.ID, next), err, nothingWritten)
 	}
-	return d.view(next), nil
+	return d.view(), nil
 }
 
 func encode(d document) ([]byte, error) {
@@ -505,6 +495,9 @@ func decodeDocument(id string, contents []byte) (document, error) {
 	if err := json.Unmarshal(contents, &version); err != nil {
 		return document{}, invalid("invalid JSON")
 	}
+	if string(version.SchemaVersion) == "1" {
+		return document{}, invalid("old plan format (schema_version 1)")
+	}
 	if string(version.SchemaVersion) != strconv.Itoa(schemaVersion) {
 		return document{}, invalid("unknown schema_version")
 	}
@@ -529,9 +522,9 @@ func decodeDocument(id string, contents []byte) (document, error) {
 		case !validLine(r.Reason, maxReasonRunes):
 			return document{}, invalid(fmt.Sprintf("revision %d: invalid reason", r.Revision))
 		}
-		if detail := checkPlan(r.Plan); detail != "" {
-			return document{}, invalid(fmt.Sprintf("revision %d: %s", r.Revision, detail))
-		}
+	}
+	if detail := checkPlan(d.Plan); detail != "" {
+		return document{}, invalid(fmt.Sprintf("revision %d: %s", len(d.Revisions), detail))
 	}
 	return d, nil
 }
@@ -566,9 +559,9 @@ var (
 		"learning": {leaf, false}, "refs": {leaf, false}, "steps": {&shape{elements: stepShape}, true},
 	}}
 	documentShape = &shape{fields: map[string]field{
-		"schema_version": {leaf, true}, "id": {leaf, true},
+		"schema_version": {leaf, true}, "id": {leaf, true}, "plan": {planShape, true},
 		"revisions": {&shape{elements: &shape{fields: map[string]field{
-			"revision": {leaf, true}, "at": {leaf, true}, "actor": {leaf, true}, "reason": {leaf, true}, "plan": {planShape, true},
+			"revision": {leaf, true}, "at": {leaf, true}, "actor": {leaf, true}, "reason": {leaf, true},
 		}}}, true},
 	}}
 )

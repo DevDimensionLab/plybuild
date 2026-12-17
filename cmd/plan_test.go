@@ -112,9 +112,11 @@ func TestPlanAddShowUpdateListHistoryInJSON(t *testing.T) {
 	if err != nil || !strings.Contains(updated, `"revision": 2`) {
 		t.Fatalf("update %q %v", updated, err)
 	}
-	old, err := runPlan(t, app, "", "show", "PLAN-1", "--revision", "1", "--format", "json")
-	if err != nil || old != added {
-		t.Fatalf("revision 1 after update %q %v", old, err)
+	_, err = runPlan(t, app, "", "show", "PLAN-1", "--revision", "1", "--format", "json")
+	requirePlanClass(t, err, plan.ClassNotFound)
+	latest, err := runPlan(t, app, "", "show", "PLAN-1", "--revision", "2", "--format", "json")
+	if err != nil || latest != updated {
+		t.Fatalf("show latest revision %q %v", latest, err)
 	}
 	_, err = runPlan(t, app, planV1Snapshot, "update", "PLAN-1", "--revision", "1", "--actor", "a", "--reason", "stale")
 	requirePlanClass(t, err, plan.ClassConflict)

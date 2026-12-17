@@ -88,7 +88,7 @@ func encodeView(t *testing.T, v View) string {
 	return string(encoded)
 }
 
-func TestAddShowUpdateHistoryKeepEveryRevision(t *testing.T) {
+func TestUpdatesKeepLatestPlanAndEveryHistoryEntry(t *testing.T) {
 	store, dir := testStore(t)
 	added, err := store.Add([]byte(specExample), "ply-epic", "Brukeren valgte planverk i Ply")
 	if err != nil {
@@ -108,7 +108,6 @@ func TestAddShowUpdateHistoryKeepEveryRevision(t *testing.T) {
 	if err != nil || encodeView(t, shown) != encodeView(t, added) {
 		t.Fatalf("show %+v %v", shown, err)
 	}
-	firstBytes := encodeView(t, shown)
 
 	next := edit(t, func(d map[string]any) {
 		step(d, 0)["status"] = "done"
@@ -136,9 +135,9 @@ func TestAddShowUpdateHistoryKeepEveryRevision(t *testing.T) {
 		t.Fatalf("identical update %+v %v", same, err)
 	}
 
-	old, err := store.Show("PLAN-1", 1)
-	if err != nil || encodeView(t, old) != firstBytes {
-		t.Fatalf("revision 1 changed after updates: %v\n%s\n%s", err, encodeView(t, old), firstBytes)
+	_, err = store.Show("PLAN-1", 1)
+	if detail := requireClass(t, err, ClassNotFound).Detail; !strings.Contains(detail, "only the latest revision is stored") {
+		t.Fatal(detail)
 	}
 	latest, err := store.Show("PLAN-1", 0)
 	if err != nil || encodeView(t, latest) != encodeView(t, same) {
@@ -171,8 +170,11 @@ func TestAddShowUpdateHistoryKeepEveryRevision(t *testing.T) {
 		Revisions     []json.RawMessage `json:"revisions"`
 	}
 	contents, err := os.ReadFile(filepath.Join(dir, "PLAN-1.json"))
-	if err != nil || json.Unmarshal(contents, &file) != nil || file.SchemaVersion != 1 || file.ID != "PLAN-1" || len(file.Revisions) != 3 {
+	if err != nil || json.Unmarshal(contents, &file) != nil || file.SchemaVersion != 2 || file.ID != "PLAN-1" || len(file.Revisions) != 3 {
 		t.Fatalf("file %s %v", contents, err)
+	}
+	if bytes.Count(contents, []byte(`"plan":`)) != 1 || bytes.Contains(contents, []byte(added.Plan.Summary)) {
+		t.Fatal("file should contain only the latest snapshot")
 	}
 	if bytes.Contains(contents, []byte("needs_human")) || bytes.Contains(contents, []byte("progress")) {
 		t.Fatalf("derived values stored: %s", contents)
@@ -569,6 +571,21 @@ func TestRejectsInvalidIDsAndArguments(t *testing.T) {
 	}
 }
 
+func TestOldPlanFormatReportsItsVersion(t *testing.T) {
+	store, dir := testStore(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"schema_version":1,"id":"PLAN-1","revisions":[{"revision":1,"at":"2026-11-12T07:00:01Z","actor":"a","reason":"r","plan":` + specExample + `}]}`
+	if err := os.WriteFile(filepath.Join(dir, "PLAN-1.json"), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := store.Show("PLAN-1", 0)
+	if detail := requireClass(t, err, ClassInvalid).Detail; !strings.Contains(detail, "old plan format (schema_version 1)") {
+		t.Fatal(detail)
+	}
+}
+
 func TestStoredFileProblemsAreInvalidAndNeverOverwritten(t *testing.T) {
 	valid := func(t *testing.T) (Store, string, string) {
 		store, dir := testStore(t)
@@ -581,9 +598,9 @@ func TestStoredFileProblemsAreInvalidAndNeverOverwritten(t *testing.T) {
 		return store, dir, readFile(t, filepath.Join(dir, "PLAN-1.json"))
 	}
 	cases := map[string]func(string) string{
-		"unknown schema": func(s string) string { return strings.Replace(s, `"schema_version": 1`, `"schema_version": 2`, 1) },
+		"unknown schema": func(s string) string { return strings.Replace(s, `"schema_version": 2`, `"schema_version": 3`, 1) },
 		"newer schema field": func(s string) string {
-			return strings.Replace(s, `"schema_version": 1,`, `"schema_version": 2, "extra": true,`, 1)
+			return strings.Replace(s, `"schema_version": 2,`, `"schema_version": 3, "extra": true,`, 1)
 		},
 		"other id": func(s string) string { return strings.Replace(s, `"id": "PLAN-1"`, `"id": "PLAN-2"`, 1) },
 		"duplicate key": func(s string) string {
@@ -595,8 +612,10 @@ func TestStoredFileProblemsAreInvalidAndNeverOverwritten(t *testing.T) {
 		"bad time": func(s string) string {
 			return strings.Replace(s, `"at": "2026-11-12T07:00:01Z"`, `"at": "yesterday"`, 1)
 		},
-		"invalid plan":  func(s string) string { return strings.Replace(s, `"status": "active"`, `"status": "paused"`, 1) },
-		"no revisions":  func(s string) string { return `{"schema_version": 1, "id": "PLAN-1", "revisions": []}` },
+		"invalid plan": func(s string) string { return strings.Replace(s, `"status": "active"`, `"status": "paused"`, 1) },
+		"no revisions": func(s string) string {
+			return `{"schema_version": 2, "id": "PLAN-1", "plan":` + specExample + `, "revisions": []}`
+		},
 		"invalid UTF-8": func(s string) string { return strings.Replace(s, "Planverk", "Plan\xffverk", 1) },
 	}
 	for name, corrupt := range cases {
@@ -668,28 +687,46 @@ func requireInvalidAndKept(t *testing.T, store Store, path, contents string) {
 	}
 }
 
-func TestFileLimitRefusesUpdateAndKeepsFile(t *testing.T) {
-	store, dir := testStore(t)
+func TestManyLargeUpdatesKeepOnlyLatestSnapshot(t *testing.T) {
+	store, _ := testStore(t)
 	big := edit(t, func(d map[string]any) { d["details"] = strings.Repeat("d", 120*1024) })
-	v, err := store.Add(big, "a", "r")
+	v, err := store.Add(big, "a", "created")
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "PLAN-1.json")
-	for {
-		before := readFile(t, path)
-		next, err := store.Update(v.ID, v.Revision, big, "a", "r")
-		if err != nil {
-			requireClass(t, err, ClassFull)
-			if readFile(t, path) != before {
-				t.Fatal("full update changed the file")
-			}
-			if len(before) > maxFileBytes || v.Revision < 60 {
-				t.Fatalf("refused at %d bytes, revision %d", len(before), v.Revision)
-			}
-			return
+	for revision := 1; revision < 80; revision++ {
+		if _, err := store.Update(v.ID, revision, big, "a", "updated"); err != nil {
+			t.Fatalf("update to revision %d: %v", revision+1, err)
 		}
-		v = next
+	}
+}
+
+func TestFileLimitRefusesUpdateAndKeepsFile(t *testing.T) {
+	store, dir := testStore(t)
+	// Seed a valid history just below 8 MiB so one large snapshot crosses the limit.
+	var history bytes.Buffer
+	reason := strings.Repeat("r", maxReasonRunes)
+	revisions := 0
+	for history.Len() < maxFileBytes-32*1024 {
+		if revisions > 0 {
+			history.WriteByte(',')
+		}
+		revisions++
+		fmt.Fprintf(&history, `{"revision":%d,"at":"2026-11-12T07:00:01Z","actor":"a","reason":"%s"}`, revisions, reason)
+	}
+	before := fmt.Sprintf(`{"schema_version":2,"id":"PLAN-1","plan":%s,"revisions":[%s]}`, specExample, history.Bytes())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "PLAN-1.json")
+	if err := os.WriteFile(path, []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	big := edit(t, func(d map[string]any) { d["details"] = strings.Repeat("d", 120*1024) })
+	_, err := store.Update("PLAN-1", revisions, big, "a", "r")
+	requireClass(t, err, ClassFull)
+	if readFile(t, path) != before {
+		t.Fatal("full update changed the file")
 	}
 }
 

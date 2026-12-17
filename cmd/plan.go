@@ -30,7 +30,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 		Use:   "plan",
 		Short: "Add, update, show, list and trace the plans of a Project",
 		Long: "A plan describes one larger piece of work for agents and humans: PLAN-<n>, a goal, scope, owner, status and ordered steps. It grants no mandate, starts nothing and is never derived from Task, Assignment or agent status.\n" +
-			"Each plan is one JSON file holding every revision, in <project wrapper>/data/plans/.\n" +
+			"Each JSON file in <project wrapper>/data/plans/ holds the latest plan and the revision number, time, actor and reason for every revision.\n" +
 			"Without --project the single Project whose wrapper contains the current directory or selected workspace root is used.\n" +
 			"add and update read one complete snapshot as JSON from stdin. To change a plan, read it with show --format json, edit .plan and write it back with update --revision <the revision read>.",
 		Example: "  ply plan add --project ply --actor ply-epic --reason 'Brukeren valgte oppdraget' < plan.json\n" +
@@ -157,7 +157,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 		Use:   "update <PLAN-n> --revision <r> --actor <actor> --reason <reason> < plan.json",
 		Short: "Store a complete JSON snapshot on stdin as the next revision",
 		Long: "Store the snapshot as the next revision when --revision is the current revision. Otherwise plan_conflict is returned and nothing is written: read the plan again and decide; there is no merge or retry.\n" +
-			"An identical snapshot is stored as a new revision too. If the result is unknown, run show before writing again.",
+			"Only the latest snapshot is kept. Even an identical snapshot adds a history entry. If the result is unknown, run show before writing again.",
 		Args: validate(1, "revision", "actor", "reason"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return write(cmd, func(s plan.Store, snapshot []byte) (plan.View, error) {
@@ -171,9 +171,9 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 
 	showCommand := addFlags(&cobra.Command{
 		Use:   "show <PLAN-n> [--revision <r>] [--details]",
-		Short: "Show the latest or one earlier revision of a plan",
+		Short: "Show the latest revision of a plan",
 		Long: "The text view is short: title, status, goal, summary, owner, next action, attention and the ordered steps with their next action and attention. --details adds scope, details, results, decisions, learning, dependencies and refs.\n" +
-			"JSON always holds the whole revision.",
+			"JSON holds the complete latest plan. Only the latest revision can be shown.",
 		Args: validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := open()
@@ -187,7 +187,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 			return readback(cmd, v, sharedExperience(resolved, planWords(v.Plan)))
 		},
 	})
-	showCommand.Flags().IntVar(&revision, "revision", 0, "revision to show (default: the latest)")
+	showCommand.Flags().IntVar(&revision, "revision", 0, "require the latest plan to have this revision")
 	showCommand.Flags().BoolVar(&details, "details", false, "add scope, details, results, decisions, learning and refs to the text view")
 
 	listCommand := addFlags(&cobra.Command{
@@ -259,7 +259,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	addFlags(&cobra.Command{
 		Use:   "history <PLAN-n>",
 		Short: "List revision, time, actor and reason of every revision",
-		Long:  "Revisions are listed in ascending order, never truncated. Read one with show --revision.",
+		Long:  "History lists metadata for every revision in ascending order. Only the latest plan is stored.",
 		Args:  validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := open()
