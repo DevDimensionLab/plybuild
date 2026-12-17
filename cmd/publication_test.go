@@ -154,7 +154,10 @@ printf '%s\n' '{"result":{"agents":[{"agent":"codex","agent_session":{"agent":"c
 	if want == "" {
 		t.Fatal("fixture has no conversation")
 	}
-	dir := producerDir(t, root, "review", map[string]string{"index.html": "review"})
+	dir := producerDir(t, root, "review", map[string]string{
+		"index.html":  "review",
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
 	publish := func(category, want string) string {
 		t.Helper()
 		out, err := runPublication(t, root, "publish", "--project", "a", "--format", "json",
@@ -287,6 +290,16 @@ func TestPublicationStoresMoreThan20MiB(t *testing.T) {
 	info, err := os.Stat(filepath.Join(v.Path, "index.html"))
 	if err != nil || info.Size() != size {
 		t.Fatalf("stored entry %v %v", info, err)
+	}
+}
+
+func TestPublicationReviewRequiresManifest(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	dir := producerDir(t, root, "review", map[string]string{"slides.md": "# Review"})
+	out, err := runPublication(t, root, "publish", "--project", "a", "--category", "review",
+		"--dir", dir, "--entry", "slides.md", "--title", "Review")
+	if err == nil || err.Error() != "publication_invalid_arguments: review.json is required for --category review" || out != "" {
+		t.Fatalf("publish output = %q, error = %v", out, err)
 	}
 }
 

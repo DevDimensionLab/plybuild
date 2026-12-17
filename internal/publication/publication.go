@@ -369,6 +369,11 @@ func (s Store) Publish(r Request) (View, error) {
 	if !containsFile(files, r.Entry) {
 		return View{}, invalid("--entry must name a file in --dir")
 	}
+	if r.Category == reviewCategory {
+		if err := validateReview(r, files); err != nil {
+			return View{}, err
+		}
+	}
 	if err := os.MkdirAll(filepath.Join(s.root, relative), 0o755); err != nil {
 		return View{}, ioError("create publication directory", err)
 	}

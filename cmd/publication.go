@@ -129,6 +129,7 @@ func newPublicationCommandWith(d workspace.Dependencies, start func(context.Cont
 		Short: "Store the files of a directory as a new run",
 		Long: "Copy every regular file under --dir as a new run of the repo (--repo) or the whole Project (no --repo), the category and optionally the agent.\n" +
 			"--entry names the file to open; --plan links the run to a plan of the Project, which must exist; --source is a short producer ID such as a commit.\n" +
+			"--category review requires review.json with format_version 2 and a non-empty title. Optional images must list .png or .svg files at the root of --dir and include every inline image in a Markdown entry. Optional video and poster must name files at the root of --dir.\n" +
 			"Symlinks, publication.json at the top, and more than 1000 files are refused before anything is stored. The actor is --actor or PLY_ACTOR.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := open()

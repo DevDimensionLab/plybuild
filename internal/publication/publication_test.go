@@ -1,0 +1,115 @@
+package publication
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func reviewSource(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"diagram.svg", "shot.PNG", "clip.mp4", "poster.png", "picture.jpg", "sub/nested.svg"} {
+		target := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestPublishRejectsInvalidReviewBeforeCreatingStore(t *testing.T) {
+	const manifest = `{"format_version":2,"title":"Review"}`
+	tests := []struct {
+		name, manifest, slides, detail string
+	}{
+		{name: "missing manifest", detail: "review.json is required for --category review"},
+		{name: "invalid JSON", manifest: `{"title":`, detail: "review.json must contain a valid JSON object"},
+		{name: "null manifest", manifest: "null", detail: "review.json must contain a valid JSON object"},
+		{name: "blank title", manifest: `{"format_version":2,"title":"  "}`, detail: "review.json title must be a non-empty string"},
+		{name: "missing version", manifest: `{"title":"Review"}`, detail: "review.json format_version must be the number 2"},
+		{name: "wrong version", manifest: `{"format_version":1,"title":"Review"}`, detail: "review.json format_version must be the number 2"},
+		{name: "quoted version", manifest: `{"format_version":"2","title":"Review"}`, detail: "review.json format_version must be the number 2"},
+		{name: "images object", manifest: `{"format_version":2,"title":"Review","images":{}}`, detail: "review.json images must be a list of strings"},
+		{name: "null images", manifest: `{"format_version":2,"title":"Review","images":null}`, detail: "review.json images must be a list of strings"},
+		{name: "null image", manifest: `{"format_version":2,"title":"Review","images":[null]}`, detail: "review.json images must be a list of strings"},
+		{name: "number image", manifest: `{"format_version":2,"title":"Review","images":[2]}`, detail: "review.json images must be a list of strings"},
+		{name: "missing image", manifest: `{"format_version":2,"title":"Review","images":["absent.svg"]}`, detail: `review.json image names "absent.svg", which must be a file at the root of the package`},
+		{name: "nested image", manifest: `{"format_version":2,"title":"Review","images":["sub/nested.svg"]}`, detail: `review.json image names "sub/nested.svg", which must be a file at the root of the package`},
+		{name: "unsupported image", manifest: `{"format_version":2,"title":"Review","images":["picture.jpg"]}`, detail: `review.json image names "picture.jpg", which must have a .png or .svg extension`},
+		{name: "missing video", manifest: `{"format_version":2,"title":"Review","video":"absent.mp4"}`, detail: `review.json video names "absent.mp4", which must be a file at the root of the package`},
+		{name: "missing poster", manifest: `{"format_version":2,"title":"Review","poster":"absent.png"}`, detail: `review.json poster names "absent.png", which must be a file at the root of the package`},
+		{name: "invalid poster", manifest: `{"format_version":2,"title":"Review","poster":true}`, detail: "review.json poster must be a file name"},
+		{name: "unlisted slide image", manifest: manifest, slides: "![Diagram](diagram.svg)", detail: `"slides.md" references image "diagram.svg", which is not listed in review.json images`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := reviewSource(t)
+			if err := os.WriteFile(filepath.Join(dir, "slides.md"), []byte(tt.slides), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tt.manifest != "" {
+				if err := os.WriteFile(filepath.Join(dir, "review.json"), []byte(tt.manifest), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			root := filepath.Join(t.TempDir(), "publications")
+			run, err := Open(root).Publish(Request{Project: "a", Category: "review", Dir: dir, Entry: "slides.md", Title: "Review"})
+			if err == nil || err.Error() != ClassInvalidArguments+": "+tt.detail || run.Run != "" {
+				t.Errorf("publish run = %q, error = %v, want %q", run.Run, err, tt.detail)
+			}
+			if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("refusal created the publication store or it cannot be checked: %v", err)
+			}
+		})
+	}
+}
+
+func TestPublishStoresReviewWithMedia(t *testing.T) {
+	dir := reviewSource(t)
+	files := map[string]string{
+		"slides.md":   "# Review\n\n![Diagram](diagram.svg)\n\n![Shot](shot.PNG)\n\n```md\n![Example](unlisted.svg)\n```\n\n![Reference][ref]\n\n[ref]: unlisted.svg\n",
+		"review.json": `{"format_version":2,"title":"Review","images":["diagram.svg","shot.PNG"],"video":"clip.mp4","poster":"poster.png"}`,
+	}
+	for name, contents := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := Open(filepath.Join(t.TempDir(), "publications"))
+	run, err := s.Publish(Request{Project: "a", Category: "review", Dir: dir, Entry: "slides.md", Title: "Review"})
+	if err != nil || run.Run == "" {
+		t.Fatalf("publish run = %q, error = %v", run.Run, err)
+	}
+	for _, name := range []string{"slides.md", "review.json", "diagram.svg", "shot.PNG", "clip.mp4", "poster.png"} {
+		want, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(run.Path, name))
+		if err != nil || string(got) != string(want) {
+			t.Errorf("stored %s = %q, %v, want %q", name, got, err, want)
+		}
+	}
+}
+
+func TestPublishStoresOtherCategoryWithoutReviewManifest(t *testing.T) {
+	dir := t.TempDir()
+	const contents = "![Diagram](diagram.svg)"
+	if err := os.WriteFile(filepath.Join(dir, "entry.md"), []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := Open(filepath.Join(t.TempDir(), "publications"))
+	run, err := s.Publish(Request{Project: "a", Category: "code-map", Dir: dir, Entry: "entry.md", Title: "Map"})
+	if err != nil || run.Run == "" {
+		t.Fatalf("publish run = %q, error = %v", run.Run, err)
+	}
+	got, err := os.ReadFile(filepath.Join(run.Path, "entry.md"))
+	if err != nil || string(got) != contents {
+		t.Errorf("stored entry = %q, %v, want %q", got, err, contents)
+	}
+}

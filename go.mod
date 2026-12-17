@@ -7,6 +7,7 @@ toolchain go1.27.4
 require (
 	github.com/MichaelMure/go-term-markdown v0.1.4
 	github.com/devdimensionlab/mvn-pom-mutator v0.2.3
+	github.com/gomarkdown/markdown v0.0.0-20260824151336-45814d58469f
 	github.com/google/uuid v1.4.0
 	github.com/manifoldco/promptui v0.9.0
 	github.com/mattn/go-runewidth v0.0.17
@@ -32,7 +33,6 @@ require (
 	github.com/eliukblau/pixterm/pkg/ansimage v0.0.0-20191210081756-9fb6cf8c2f75 // indirect
 	github.com/fatih/color v1.15.0 // indirect
 	github.com/fsnotify/fsnotify v1.6.0 // indirect
-	github.com/gomarkdown/markdown v0.0.0-20260824151336-45814d58469f // indirect
 	github.com/google/go-cmp v0.6.0 // indirect
 	github.com/hashicorp/hcl v1.0.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect

@@ -1,0 +1,109 @@
+package publication
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/gomarkdown/markdown"
+	"github.com/gomarkdown/markdown/ast"
+	"github.com/gomarkdown/markdown/parser"
+)
+
+const (
+	reviewCategory = "review"
+	reviewManifest = "review.json"
+)
+
+func validateReview(r Request, files []sourceFile) error {
+	if !containsFile(files, reviewManifest) {
+		return invalid(reviewManifest + " is required for --category review")
+	}
+	raw, err := os.ReadFile(filepath.Join(r.Dir, reviewManifest))
+	if err != nil {
+		return ioError("read "+reviewManifest, err)
+	}
+	var manifest *struct {
+		Title, Images, Video, Poster json.RawMessage
+		FormatVersion                json.RawMessage `json:"format_version"`
+	}
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &manifest) != nil || manifest == nil {
+		return invalid(reviewManifest + " must contain a valid JSON object")
+	}
+	var title string
+	if json.Unmarshal(manifest.Title, &title) != nil || strings.TrimSpace(title) == "" {
+		return invalid(reviewManifest + " title must be a non-empty string")
+	}
+	// plyapp-server selects the format 2 renderer only for the JSON token 2.
+	if string(manifest.FormatVersion) != "2" {
+		return invalid(reviewManifest + " format_version must be the number 2")
+	}
+
+	checkAsset := func(field, name string) error {
+		// plyapp-server serves media by a single file name at the package root.
+		if !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") ||
+			strings.ContainsFunc(name, unicode.IsControl) || !containsFile(files, name) {
+			return invalid(fmt.Sprintf("%s %s names %q, which must be a file at the root of the package", reviewManifest, field, name))
+		}
+		return nil
+	}
+	images := make(map[string]bool)
+	if manifest.Images != nil {
+		var names []*string
+		if json.Unmarshal(manifest.Images, &names) != nil || names == nil {
+			return invalid(reviewManifest + " images must be a list of strings")
+		}
+		for _, name := range names {
+			if name == nil {
+				return invalid(reviewManifest + " images must be a list of strings")
+			}
+			if err := checkAsset("image", *name); err != nil {
+				return err
+			}
+			switch strings.ToLower(path.Ext(*name)) {
+			case ".png", ".svg":
+				images[*name] = true
+			default:
+				return invalid(fmt.Sprintf("%s image names %q, which must have a .png or .svg extension", reviewManifest, *name))
+			}
+		}
+	}
+	for _, media := range []struct {
+		field string
+		value json.RawMessage
+	}{{"video", manifest.Video}, {"poster", manifest.Poster}} {
+		if media.value == nil {
+			continue
+		}
+		var name *string
+		if json.Unmarshal(media.value, &name) != nil || name == nil {
+			return invalid(fmt.Sprintf("%s %s must be a file name", reviewManifest, media.field))
+		}
+		if err := checkAsset(media.field, *name); err != nil {
+			return err
+		}
+	}
+	if !strings.EqualFold(path.Ext(r.Entry), ".md") {
+		return nil
+	}
+	slides, err := os.ReadFile(filepath.Join(r.Dir, filepath.FromSlash(r.Entry)))
+	if err != nil {
+		return ioError(fmt.Sprintf("read %q", r.Entry), err)
+	}
+	inlineImages := parser.New()
+	inlineImages.ReferenceOverride = func(string) (*parser.Reference, bool) { return nil, true }
+	var linkError error
+	ast.WalkFunc(markdown.Parse(slides, inlineImages), func(node ast.Node, entering bool) ast.WalkStatus {
+		if image, ok := node.(*ast.Image); ok && entering && !images[string(image.Destination)] {
+			linkError = invalid(fmt.Sprintf("%q references image %q, which is not listed in %s images", r.Entry, image.Destination, reviewManifest))
+			return ast.Terminate
+		}
+		return ast.GoToNext
+	})
+	return linkError
+}
