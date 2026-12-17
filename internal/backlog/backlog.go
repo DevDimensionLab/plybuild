@@ -65,35 +65,35 @@ func (s Status) valid() bool { return s == StatusOpen || s == StatusDone }
 
 // Item is the exact content of one item file.
 type Item struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Text      string   `json:"text"`
-	CreatedAt string   `json:"created_at"`
-	Status    Status   `json:"status"`
-	Notes     []Note   `json:"notes"`
-	File      *File    `json:"file,omitempty"`
-	Repos     []string `json:"repos,omitempty"`
-	Topics    []string `json:"topics,omitempty"`
-	Agent     string   `json:"agent,omitempty"`
-	Priority  Priority `json:"priority,omitempty"`
-	Type      Type     `json:"type,omitempty"`
-	When      When     `json:"when,omitempty"`
+	ID         string     `json:"id"`
+	Title      string     `json:"title"`
+	Text       string     `json:"text"`
+	CreatedAt  string     `json:"created_at"`
+	Status     Status     `json:"status"`
+	Notes      []Note     `json:"notes"`
+	File       *File      `json:"file,omitempty"`
+	Repos      []string   `json:"repos,omitempty"`
+	Topics     []string   `json:"topics,omitempty"`
+	Agent      string     `json:"agent,omitempty"`
+	Priority   Priority   `json:"priority,omitempty"`
+	Type       Type       `json:"type,omitempty"`
+	Automation Automation `json:"automation,omitempty"`
 }
 
 // Summary is one item as shown by List.
 type Summary struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	CreatedAt string   `json:"created_at"`
-	UpdatedAt string   `json:"updated_at"`
-	NoteCount int      `json:"note_count"`
-	Status    Status   `json:"status"`
-	Repos     []string `json:"repos,omitempty"`
-	Topics    []string `json:"topics,omitempty"`
-	Agent     string   `json:"agent,omitempty"`
-	Priority  Priority `json:"priority,omitempty"`
-	Type      Type     `json:"type,omitempty"`
-	When      When     `json:"when,omitempty"`
+	ID         string     `json:"id"`
+	Title      string     `json:"title"`
+	CreatedAt  string     `json:"created_at"`
+	UpdatedAt  string     `json:"updated_at"`
+	NoteCount  int        `json:"note_count"`
+	Status     Status     `json:"status"`
+	Repos      []string   `json:"repos,omitempty"`
+	Topics     []string   `json:"topics,omitempty"`
+	Agent      string     `json:"agent,omitempty"`
+	Priority   Priority   `json:"priority,omitempty"`
+	Type       Type       `json:"type,omitempty"`
+	Automation Automation `json:"automation,omitempty"`
 }
 
 // InvalidFile is a *.json file in the backlog directory that cannot be read as an item.
@@ -161,7 +161,7 @@ func (s Store) List() (ListResult, error) {
 		if len(item.Notes) > 0 {
 			updated = item.Notes[len(item.Notes)-1].At
 		}
-		result.Items = append(result.Items, Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, When: item.When})
+		result.Items = append(result.Items, Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Automation: item.Automation})
 	}
 	sort.Slice(result.Items, func(i, j int) bool {
 		a, b := result.Items[i], result.Items[j]

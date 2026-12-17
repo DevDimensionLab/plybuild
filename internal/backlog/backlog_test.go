@@ -735,19 +735,19 @@ func TestSetStatusErrors(t *testing.T) {
 	}
 }
 
-func TestStoredWhenMustBeAString(t *testing.T) {
+func TestStoredAutomationMustBeAString(t *testing.T) {
 	for _, value := range []string{"null", "1"} {
 		t.Run(value, func(t *testing.T) {
 			store := testStore(t)
-			contents := statusItemFile("  \"status\": \"open\",\n  \"when\": " + value + ",\n")
+			contents := statusItemFile("  \"status\": \"open\",\n  \"automation\": " + value + ",\n")
 			writeItemFile(t, store, statusItemID, contents)
 			_, err := store.Read(statusItemID)
 			requireClass(t, err, ClassInvalidArguments)
-			if err.Error() != ClassInvalidArguments+": when must be a string" {
+			if err.Error() != ClassInvalidArguments+": automation must be a string" {
 				t.Fatalf("read = %v", err)
 			}
 			list, err := store.List()
-			want := []InvalidFile{{File: statusItemID + ".json", Error: "when must be a string"}}
+			want := []InvalidFile{{File: statusItemID + ".json", Error: "automation must be a string"}}
 			if err != nil || len(list.Items) != 0 || !reflect.DeepEqual(list.Invalid, want) {
 				t.Fatalf("list = %+v, %v", list, err)
 			}

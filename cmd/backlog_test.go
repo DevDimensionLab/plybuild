@@ -1039,7 +1039,7 @@ func TestBacklogShowsArchivedUnknownType(t *testing.T) {
 	}
 }
 
-func TestBacklogWhenSetChangeFilterAndClear(t *testing.T) {
+func TestBacklogAutomationSetChangeFilterAndClear(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
 	flags := []string{"--project", "ply", "--format", "json"}
 	add := func(title string) backlog.Item {
@@ -1049,76 +1049,98 @@ func TestBacklogWhenSetChangeFilterAndClear(t *testing.T) {
 	target, unset := add("Scheduled"), add("Unscheduled")
 	id := target.ID
 	path := filepath.Join(f.roots["ply"], "data", "backlog", id+".json")
-	checkFilter := func(value, wantID string) {
-		t.Helper()
-		out := f.success(t, "", append([]string{"list", "--when", value}, flags...)...)
-		items := decodeBacklogList(t, out).Items
-		if len(items) != 1 || items[0].ID != wantID {
-			t.Fatalf("list --when %q = %s, want %s", value, out, wantID)
-		}
-		if value != "" && !strings.Contains(out, `"when": "`+value+`"`) {
-			t.Fatalf("list --when %q omitted when: %s", value, out)
+	for _, args := range [][]string{{"show", unset.ID}, {"list", "--automation", ""}} {
+		textOutput := f.success(t, "", append(args, "--project", "ply")...)
+		jsonOutput := f.success(t, "", append(args, "--project", "ply", "--format", "json")...)
+		if strings.Contains(textOutput, "automation:") || strings.Contains(jsonOutput, `"automation"`) {
+			t.Errorf("empty automation was shown for %v: %s / %s", args, textOutput, jsonOutput)
 		}
 	}
-	for _, value := range []string{"night", "day"} {
-		out := f.success(t, "", append([]string{"when", id, value}, flags...)...)
+	checkFilter := func(value, wantID string) {
+		t.Helper()
+		out := f.success(t, "", append([]string{"list", "--automation", value}, flags...)...)
+		items := decodeBacklogList(t, out).Items
+		if len(items) != 1 || items[0].ID != wantID {
+			t.Fatalf("list --automation %q = %s, want %s", value, out, wantID)
+		}
+		if value != "" && !strings.Contains(out, `"automation": "`+value+`"`) {
+			t.Fatalf("list --automation %q omitted automation: %s", value, out)
+		}
+	}
+	for _, value := range []string{"yes", "no"} {
+		out := f.success(t, "", append([]string{"automation", id, value}, flags...)...)
 		shown := f.success(t, "", append([]string{"show", id}, flags...)...)
 		stored, err := os.ReadFile(path)
-		if err != nil || !strings.Contains(out, `"when": "`+value+`"`) || out != shown || out != string(stored) {
-			t.Fatalf("when %s = %s, show = %s, stored = %s, err = %v", value, out, shown, stored, err)
+		if err != nil || !strings.Contains(out, `"automation": "`+value+`"`) || out != shown || out != string(stored) {
+			t.Fatalf("automation %s = %s, show = %s, stored = %s, err = %v", value, out, shown, stored, err)
 		}
 		checkFilter(value, id)
-		for _, args := range [][]string{{"show", id}, {"list", "--when", value}} {
-			if out := f.success(t, "", append(args, "--project", "ply")...); !strings.Contains(out, "when: "+value+"\n") {
+		for _, args := range [][]string{{"show", id}, {"list", "--automation", value}} {
+			if out := f.success(t, "", append(args, "--project", "ply")...); !strings.Contains(out, "automation: "+value+"\n") {
 				t.Errorf("%v = %s", args, out)
 			}
 		}
 	}
 	checkFilter("", unset.ID)
-	if out := f.success(t, "", append([]string{"list", "--when", "night"}, flags...)...); len(decodeBacklogList(t, out).Items) != 0 {
-		t.Fatalf("night still listed after changing to day: %s", out)
+	if out := f.success(t, "", append([]string{"list", "--automation", "night"}, flags...)...); len(decodeBacklogList(t, out).Items) != 0 {
+		t.Fatalf("unexpected automation result: %s", out)
 	}
 
 	oldTime := time.Unix(123456789, 0)
 	if err := os.Chtimes(path, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
-	f.success(t, "", append([]string{"when", id, "day"}, flags...)...)
-	for _, value := range []string{"", "Night", "night,day"} {
-		_, err := f.run("", append([]string{"when", id, value}, flags...)...)
-		if err == nil || err.Error() != backlog.ClassInvalidArguments+": when must be night or day" {
-			t.Errorf("when %q error = %v", value, err)
+	f.success(t, "", append([]string{"automation", id, "no"}, flags...)...)
+	for _, value := range []string{"", "Yes", "yes,no"} {
+		_, err := f.run("", append([]string{"automation", id, value}, flags...)...)
+		if err == nil || err.Error() != backlog.ClassInvalidArguments+": automation must be yes or no" {
+			t.Errorf("automation %q error = %v", value, err)
 		}
 	}
 	if info, err := os.Stat(path); err != nil || !info.ModTime().Equal(oldTime) {
-		t.Fatalf("repeated or rejected when rewrote the item: %v, %v", info, err)
+		t.Fatalf("repeated or rejected automation rewrote the item: %v, %v", info, err)
 	}
 	done := f.success(t, "", append([]string{"status", id, "--value", "done"}, flags...)...)
-	if !strings.Contains(done, `"when": "day"`) {
-		t.Fatalf("status done lost when: %s", done)
+	if !strings.Contains(done, `"automation": "no"`) {
+		t.Fatalf("status done lost automation: %s", done)
 	}
-	cleared := f.success(t, "", append([]string{"when", id, "--clear"}, flags...)...)
+	cleared := f.success(t, "", append([]string{"automation", id, "--clear"}, flags...)...)
 	stored, err := os.ReadFile(path)
-	if err != nil || strings.Contains(cleared, `"when"`) || cleared != string(stored) {
-		t.Fatalf("when --clear = %s, stored = %s, err = %v", cleared, stored, err)
+	if err != nil || strings.Contains(cleared, `"automation"`) || cleared != string(stored) {
+		t.Fatalf("automation --clear = %s, stored = %s, err = %v", cleared, stored, err)
 	}
 }
 
-func TestBacklogStoredWhenIsVisibleAndFilterable(t *testing.T) {
+func TestBacklogStoredUnknownAutomationIsVisibleAndFilterable(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
 	const id = "20261101-0000000b"
-	const stored = `{"id":"` + id + `","title":"Old","text":"details","created_at":"2026-11-01T10:00:00Z","status":"done","notes":[],"when":"future"}`
+	const stored = `{"id":"` + id + `","title":"Old","text":"details","created_at":"2026-11-01T10:00:00Z","status":"done","notes":[],"automation":"future"}`
 	writeBacklogItem(t, filepath.Join(f.roots["ply"], "data", "backlog"), id, stored)
-	for _, args := range [][]string{{"show", id}, {"list"}, {"list", "--when", "future"}} {
+	for _, args := range [][]string{{"show", id}, {"list"}, {"list", "--automation", "future"}} {
 		textOutput := f.success(t, "", append(args, "--project", "ply")...)
 		jsonOutput := f.success(t, "", append(args, "--project", "ply", "--format", "json")...)
-		if !strings.Contains(textOutput, "when: future\n") || !strings.Contains(jsonOutput, `"when": "future"`) {
+		if !strings.Contains(textOutput, "automation: future\n") || !strings.Contains(jsonOutput, `"automation": "future"`) {
 			t.Errorf("%v = %s / %s", args, textOutput, jsonOutput)
 		}
 	}
 	f.success(t, "", "archive", "--project", "ply", "--group", "test", "--new-group", id)
-	if out := f.success(t, "", "group", "--project", "ply", "--format", "json", "test"); strings.Contains(out, `"when"`) {
-		t.Fatalf("archived item retained when: %s", out)
+	if out := f.success(t, "", "group", "--project", "ply", "--format", "json", "test"); strings.Contains(out, `"automation"`) {
+		t.Fatalf("archived item retained automation: %s", out)
+	}
+}
+
+func TestBacklogLegacyWhenCommandAndFlagAreRejected(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	for _, test := range []struct {
+		args []string
+		want string
+	}{{[]string{"when"}, "unknown backlog command"}, {[]string{"list", "--when", "night", "--project", "ply"}, "invalid flag"}} {
+		_, err := f.run("", test.args...)
+		if err == nil {
+			t.Errorf("%v was accepted", test.args)
+		} else if !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%v error = %v, want %q", test.args, err, test.want)
+		}
 	}
 }
 
