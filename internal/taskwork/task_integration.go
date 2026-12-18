@@ -15,6 +15,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const integrationReasonTaskHasNoCommits = "task_has_no_commits"
+
 type IntegrationStatusEntry struct {
 	RecordKind         string  `yaml:"record_kind" json:"record_kind"`
 	PathBase64         string  `yaml:"path_base64" json:"path_base64"`
@@ -613,6 +615,9 @@ func buildIntegrationPlan(d Dependencies, root string, projects workspace.Projec
 	} else if parentObs.OID != input.ExpectedParentOID || parentObs.Tree != ctx.ParentTree {
 		conflict("parent_moved")
 	}
+	if source.OID == ctx.ResultOID && source.OID == task.Worktree.OID {
+		block(integrationReasonTaskHasNoCommits)
+	}
 	if !ancestor {
 		conflict("result_not_descendant")
 	}
@@ -908,6 +913,9 @@ func observeAuthorityPrecondition(d Dependencies, root string, ctx integrationCo
 	current.ReflogObserved = true
 	if !sameRepositoryObservation(repository, ctx.Repository) || !sameIntegrationWorktree(source, worktreeFromPlan(authority.Plan.ObservedSource)) || !sameIntegrationWorktree(parent, worktreeFromPlan(authority.Plan.ObservedParent)) || !reflect.DeepEqual(reflog, authority.Plan.ObservedReflog) {
 		return current, "Repository, source, parent, inventory, or reflog state changed after confirmation."
+	}
+	if source.OID == ctx.Task.Worktree.OID {
+		return current, "The Task worktree has no commits beyond its start commit."
 	}
 	return current, ""
 }

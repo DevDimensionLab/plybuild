@@ -275,6 +275,85 @@ func newIntegrationJourneyFixtureHistory(t *testing.T, priorEpicWork bool) integ
 	return integrationJourneyFixture{workItemJourneyFixture: base, root: filepath.Dir(base.wrapper), taskPath: taskPath, resultOID: resultOID, resultTree: resultTree}
 }
 
+func TestTaskIntegrationBlocksWorktreeWithoutCommits(t *testing.T) {
+	t.Parallel()
+	fixture := newWorkItemJourneyFixture(t)
+	taskPath := filepath.Join(fixture.wrapper, "task")
+	create, err := ParseTaskWorktreeCreateInput("task", "task", taskPath, fixture.oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateTaskWorktree(fixture.dependencies, create); err != nil {
+		t.Fatal(err)
+	}
+	registry := testWork(t, filepath.Dir(fixture.wrapper)).Registry()
+	before, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shown, err := ShowTask(fixture.dependencies, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shown.Integration == nil {
+		t.Fatal("task show has no integration readback")
+	}
+	rendered := RenderTaskIntegrationText(*shown.Integration)
+	for _, want := range []string{"Status: Task work has not started.", "Next action: Complete and commit the Task work before integration."} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("task show missing %q in:\n%s", want, rendered)
+		}
+	}
+
+	input := TaskIntegrationInput{TaskID: "task", ExpectedResultOID: fixture.oid, ExpectedParentOID: fixture.oid}
+	checked, err := CheckTaskIntegration(fixture.dependencies, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := integrationPlanFromReadback(t, checked.Readback)
+	if checked.Readback.Classification != "blocked" || !strings.Contains(plan, `"reasons":["task_has_no_commits"]`) {
+		t.Errorf("check = %s, want blocked with task_has_no_commits", checked.Readback.Classification)
+	}
+	input.Apply, input.Confirmation = true, integrationDigest(t, checked.Readback)
+	applied, err := ApplyTaskIntegration(fixture.dependencies, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.Readback.Classification != "blocked" || integrationReadbackMember(t, applied.Readback.Value, "integration_result") != nil {
+		t.Errorf("apply = %s, want blocked with no integration result", applied.Readback.Classification)
+	}
+	after, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Error("integration changed the registry")
+	}
+}
+
+func TestTaskIntegrationRecognizesCommittedWorkAlreadyInParent(t *testing.T) {
+	t.Parallel()
+	fixture := newIntegrationJourneyFixture(t)
+	runLocalGit(t, filepath.Join(fixture.wrapper, "epic"), "merge", "--ff-only", fixture.resultOID)
+
+	shown, err := ShowTask(fixture.dependencies, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shown.Integration == nil || shown.Integration.Classification != "already_integrated" {
+		t.Fatalf("task show integration = %#v, want already_integrated", shown.Integration)
+	}
+	input := TaskIntegrationInput{TaskID: "task", ExpectedResultOID: fixture.resultOID, ExpectedParentOID: fixture.oid}
+	checked, err := CheckTaskIntegration(fixture.dependencies, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked.Readback.Classification != "already_integrated" {
+		t.Fatalf("check = %s, want already_integrated", checked.Readback.Classification)
+	}
+}
+
 func TestTaskIntegrationCheckAndSingleConfirmedApply(t *testing.T) {
 	t.Parallel()
 	fixture := newIntegrationJourneyFixture(t)

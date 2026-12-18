@@ -3,6 +3,7 @@ package taskwork
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -22,6 +23,7 @@ type WorkspaceTaskIntegrationReadback struct {
 	EpicID               EpicID
 	ParentRef            string
 	ParentOID            string
+	taskHasNoCommits     bool
 }
 
 func MarshalTaskIntegrationReadback(result WorkspaceTaskIntegrationReadback) ([]byte, error) {
@@ -83,7 +85,7 @@ func newIntegrationReadback(root string, registry WorkItemRegistry, ctx integrat
 	} else if plan.ObservedParent.OID != "" {
 		parentOID = plan.ObservedParent.OID
 	}
-	return WorkspaceTaskIntegrationReadback{Value: readback, Classification: classification, GitChanged: changed, RecoveryStatus: recovery, NextAction: next, TaskID: ctx.Task.ID, ResultOID: ctx.ResultOID, EpicID: ctx.Epic.ID, ParentRef: ctx.Parent.Worktree.Ref, ParentOID: parentOID}
+	return WorkspaceTaskIntegrationReadback{Value: readback, Classification: classification, GitChanged: changed, RecoveryStatus: recovery, NextAction: next, TaskID: ctx.Task.ID, ResultOID: ctx.ResultOID, EpicID: ctx.Epic.ID, ParentRef: ctx.Parent.Worktree.Ref, ParentOID: parentOID, taskHasNoCommits: slices.Contains(plan.Reasons, integrationReasonTaskHasNoCommits)}
 }
 
 const integrationReadbackKind = "WorkspaceTaskIntegrationReadback@6"
@@ -323,6 +325,9 @@ func integrationConflictGuidance(registry WorkItemRegistry, ctx integrationConte
 	if reasons.any("source_not_clean", "parent_not_clean", "result_not_descendant") {
 		return integrationStop(fmt.Sprintf("Task %s source or Epic %s parent is dirty, in progress, or the result is not descended from the expected parent (%s). Resolve the Git condition and run check again.", ctx.Task.ID, ctx.Epic.ID, strings.Join(plan.Reasons, ", ")))
 	}
+	if plan.Readiness == "blocked" && reasons.any(integrationReasonTaskHasNoCommits) {
+		return IntegrationNextAction{Kind: "resolve_blocker", Reason: "Complete and commit the Task work before integration.", Argv: []string{}}
+	}
 	return integrationObservedConflictGuidance(registry, ctx, plan, reasons)
 }
 
@@ -483,7 +488,9 @@ func collectionFreshness(known bool) string {
 
 func RenderTaskIntegrationText(r WorkspaceTaskIntegrationReadback) string {
 	status := map[string]string{"ready": "The exact integration plan is ready; no write was made.", "exact_effect": "The local Epic parent was fast-forwarded to the exact Task result.", "already_integrated": "The local Epic parent already contains the exact Task result; no Git attempt was made.", "no_effect": "The Git attempt made no observable change.", "blocked": "Integration is blocked by a prerequisite.", "conflict": "Integration conflicts with persisted or observed state.", "partial": "A non-exact Git effect was observed.", "unknown": "The integration effect could not be classified safely."}[r.Classification]
-	if status == "" {
+	if r.Classification == "blocked" && r.taskHasNoCommits {
+		status = "Task work has not started."
+	} else if status == "" {
 		status = r.Classification
 	}
 	changed := "unknown"
