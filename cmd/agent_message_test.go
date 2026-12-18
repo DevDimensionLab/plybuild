@@ -56,6 +56,8 @@ func (f *fakeMessageHerdr) PromptUntilWorking(_ agentwork.Identity, message stri
 	f.sent = append(f.sent, message)
 	return f.promptErr
 }
+func (f *fakeMessageHerdr) SendText(string, string) error { panic("unexpected pane text send") }
+func (f *fakeMessageHerdr) SendKey(string, string) error  { panic("unexpected pane key send") }
 
 // messageWorld is a workspace where this session is registered as a-plan in
 // Project a, and b-plan, an idle Claude with an empty field, in Project b.

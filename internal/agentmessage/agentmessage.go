@@ -55,11 +55,13 @@ const (
 	ReasonInputHasText            = "input_has_text"
 	ReasonInputUnreadable         = "input_unreadable"
 
-	ReasonSending            = "sending"
-	ReasonWorkingNotObserved = "working_not_observed"
-	ReasonPromptFailed       = "prompt_failed"
-	ReasonNotInQueue         = "not_in_queue"
-	ReasonAlreadyOnScreen    = "already_on_screen"
+	ReasonSending                 = "sending"
+	ReasonWorkingNotObserved      = "working_not_observed"
+	ReasonPromptFailed            = "prompt_failed"
+	ReasonNotInQueue              = "not_in_queue"
+	ReasonAlreadyOnScreen         = "already_on_screen"
+	ReasonInputMessageNotObserved = "input_message_not_observed"
+	ReasonTabFailed               = "tab_failed"
 	// The line still stood in the field after Herdr saw the agent working.
 	ReasonInputStillHasMessage = "input_still_has_message"
 
@@ -76,6 +78,8 @@ type Herdr interface {
 	PaneText(pane string, lines int, ansi bool) (string, error)
 	Prompt(agentwork.Identity, string) error
 	PromptUntilWorking(agentwork.Identity, string) error
+	SendText(pane, text string) error
+	SendKey(pane, key string) error
 	Tabs() ([]agentwork.Tab, error)
 }
 
@@ -117,7 +121,7 @@ const (
 	// box, what stands below it and a dialog in its place.
 	fieldLines = 30
 	// fieldSettle bounds how long the field is read again, every fieldPoll,
-	// for the sent line to leave it.
+	// for the sent line to appear in it or leave it.
 	fieldSettle = 2 * time.Second
 	fieldPoll   = 250 * time.Millisecond
 )
@@ -234,7 +238,8 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 		return nil
 	}
 	attempt := Attempt{At: d.at()}
-	target, screen, reason := d.prepare(&attempt, message.To)
+	mark := message.From + ": message " + message.ID + ": "
+	target, screen, reason := d.prepare(&attempt, message.To, mark)
 	if reason == "" {
 		// The attempt stands as unknown while the line is sent, so a crash
 		// here never looks like nothing was sent.
@@ -242,7 +247,10 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 		if err := save(attempt); err != nil {
 			return Result{}, err
 		}
-		attempt.Outcome, attempt.Reason = d.send(target, attempt.State, screen, message)
+		line := mark + message.Title + ". Run: ply assignment show " + message.ID + " --project " + d.Project
+		attempt.Outcome, attempt.Reason = d.send(target, attempt.State, screen, mark, line)
+	} else if reason == ReasonAlreadyOnScreen {
+		attempt.Outcome, attempt.Reason = OutcomeUnknown, reason
 	} else {
 		attempt.Outcome, attempt.Reason = OutcomeNotDelivered, reason
 	}
@@ -255,7 +263,8 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 // prepare checks the recipient's posts, finds its pane, checks its state and
 // reads its input field. It fills in the attempt as far as it gets and returns
 // the reason nothing can be sent, or "" with the pane and the screen it read.
-func (d Delivery) prepare(attempt *Attempt, to string) (agentwork.Identity, string, string) {
+// Only message delivery passes a message mark and can queue to a working Codex.
+func (d Delivery) prepare(attempt *Attempt, to, messageMark string) (agentwork.Identity, string, string) {
 	// The register may have changed since the message was stored: the posts
 	// with the name must still agree on the Project it is stored in.
 	for _, r := range d.Records {
@@ -308,13 +317,18 @@ func (d Delivery) prepare(attempt *Attempt, to string) (agentwork.Identity, stri
 	case seen.LaunchPending || seen.Ready != nil && !*seen.Ready,
 		seen.Status != "idle" && seen.Status != "done" && seen.Status != "working":
 		return target, "", ReasonRecipientStateUnknown
-	// Text sent to a working Codex is not queued before Tab; not built yet.
-	case seen.Status == "working" && seen.Provider == agentregister.Providers[1]:
+	case messageMark == "" && seen.Status == "working" && seen.Provider == agentregister.Providers[1]:
 		return target, "", ReasonRecipientWorking
 	}
 	screen, err := d.Herdr.PaneText(target.Pane, fieldLines, true)
 	if err != nil {
 		return target, "", ReasonInputUnreadable
+	}
+	if seen.Status == "working" && seen.Provider == agentregister.Providers[1] {
+		plain := style.ReplaceAllString(screen, "")
+		if strings.Contains(strings.Join(strings.Fields(plain), " "), strings.TrimSpace(messageMark)) {
+			return target, "", ReasonAlreadyOnScreen
+		}
 	}
 	switch reader(seen.Provider)(screen) {
 	case agentinput.Empty, agentinput.Suggestion:
@@ -362,9 +376,7 @@ func reader(provider string) func(string) agentinput.Reading {
 var style = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 // send submits the one line and returns the outcome with its reason.
-func (d Delivery) send(target agentwork.Identity, state, screen string, message assignment.Assignment) (string, string) {
-	mark := message.From + ": message " + message.ID + ": "
-	line := mark + message.Title + ". Run: ply assignment show " + message.ID + " --project " + d.Project
+func (d Delivery) send(target agentwork.Identity, state, screen, mark, line string) (string, string) {
 	if state != "working" {
 		switch err := d.Herdr.PromptUntilWorking(target, line); {
 		case err == nil:
@@ -373,6 +385,9 @@ func (d Delivery) send(target agentwork.Identity, state, screen string, message 
 			return OutcomeNotDelivered, ReasonRecipientBlocked
 		}
 		return OutcomeUnknown, ReasonWorkingNotObserved
+	}
+	if target.Provider == agentregister.Providers[1] {
+		return d.queueCodex(target.Pane, line)
 	}
 	// A working Claude queues the line. It is delivered when it then stands
 	// on the screen; a line from an earlier attempt would prove nothing.

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,8 @@ type fakeHerdr struct {
 	// afterSend are the screens read with styles after a line was sent,
 	// one per read; the last one stays.
 	afterSend  []string
+	afterTab   []string
+	beforeTab  func()
 	sent       []string
 	reads      [][2]any
 	tabs       []agentwork.Tab
@@ -117,6 +120,20 @@ func (f *fakeHerdr) PromptUntilWorking(i agentwork.Identity, message string) err
 	return f.waitErr
 }
 
+func (f *fakeHerdr) SendText(pane, message string) error {
+	f.sent = append(f.sent, "text "+pane+" "+message)
+	return f.promptErr
+}
+
+func (f *fakeHerdr) SendKey(pane, key string) error {
+	if f.beforeTab != nil {
+		f.beforeTab()
+	}
+	f.sent = append(f.sent, "key "+pane+" "+key)
+	f.afterSend = f.afterTab
+	return f.waitErr
+}
+
 func live(provider, session, pane, status string) agentwork.Observation {
 	return agentwork.Observation{Identity: agentwork.Identity{Provider: provider, Session: session, Workspace: "w1", Tab: "w1:t1", Pane: pane, Terminal: "term"}, Status: status}
 }
@@ -189,6 +206,46 @@ func TestDeliverToADoneCodex(t *testing.T) {
 	requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "codex:t1", Pane: "w2:p4", State: "done", Outcome: OutcomeDelivered})
 }
 
+func TestDeliverToAWorkingCodexQueuesOnlyAfterTheMessageAppearsInTheField(t *testing.T) {
+	codexTyped := pad + "\r\n\x1b[1m\x1b[48;2;65;69;76m› " + messageLine + "\x1b[0m\r\n" + pad
+	queued := "\x1b[2m• \x1b[0mQueued follow-up inputs\r\n  ↳ \x1b[2;3m" + messageLine + "\x1b[0m\r\n"
+	wrapped := strings.Replace(queued, "Spørsmål om plan", "Spørsmål om\r\n    plan", 1)
+	for name, tc := range map[string]struct {
+		screen          string
+		afterSend       []string
+		afterTab        []string
+		outcome, reason string
+		actions         int
+	}{
+		"queued after the field and queue draw":       {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{codexTyped, wrapped + codexEmpty}, OutcomeDelivered, "", 2},
+		"line never appears in the field":             {codexEmpty, []string{codexEmpty}, nil, OutcomeUnknown, ReasonInputMessageNotObserved, 1},
+		"line appears outside the field":              {codexEmpty, []string{messageLine + "\r\n" + codexEmpty}, nil, OutcomeUnknown, ReasonInputMessageNotObserved, 1},
+		"line already in the queue":                   {queued + codexEmpty, nil, nil, OutcomeUnknown, ReasonAlreadyOnScreen, 0},
+		"line already in the field":                   {codexTyped, nil, nil, OutcomeUnknown, ReasonAlreadyOnScreen, 0},
+		"field contains other text":                   {strings.Replace(codexTyped, messageLine, "other text", 1), nil, nil, OutcomeNotDelivered, ReasonInputHasText, 0},
+		"line still in the field after Tab":           {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{codexTyped}, OutcomeUnknown, ReasonInputStillHasMessage, 2},
+		"queue shows the line but the field has text": {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{queued + codexTyped}, OutcomeUnknown, ReasonInputStillHasMessage, 2},
+		"line outside the queue after Tab":            {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{"• Queued follow-up inputs\r\n  ↳ other text\r\n    ⇧← edit last queued message\r\n  ↳ " + messageLine + "\r\n" + codexEmpty}, OutcomeUnknown, ReasonNotInQueue, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, herdr, _ := fixture(t, "working")
+			herdr.agents = []agentwork.Observation{live("codex", "t1", "w1:p1", "working")}
+			herdr.screen, herdr.afterSend, herdr.afterTab = tc.screen, tc.afterSend, tc.afterTab
+			d.Records = []agentregister.Record{post("codex", "t1", recipientName)}
+			herdr.beforeTab = func() {
+				if len(herdr.reads) != 4 {
+					t.Fatalf("Tab followed %d screen reads, want four (one before typing and three after)", len(herdr.reads))
+				}
+			}
+			requireOutcome(t, deliver(t, d), tc.outcome, tc.reason)
+			want := []string{"text w1:p1 " + messageLine, "key w1:p1 tab"}[:tc.actions]
+			if !slices.Equal(herdr.sent, want) {
+				t.Fatalf("sent %q, want %q", herdr.sent, want)
+			}
+		})
+	}
+}
+
 func TestDeliverToAWorkingClaudeQueuesAndLooksForTheMessage(t *testing.T) {
 	for name, tc := range map[string]struct {
 		screen, after   string
@@ -222,11 +279,6 @@ func TestDeliverRefusesWithoutSending(t *testing.T) {
 		reason string
 		logged Attempt
 	}{
-		"codex working": {func(d *Delivery, h *fakeHerdr) {
-			h.agents = []agentwork.Observation{live("codex", "t1", "w1:p1", "working")}
-			h.screen = codexEmpty
-			d.Records = []agentregister.Record{post("codex", "t1", recipientName)}
-		}, ReasonRecipientWorking, Attempt{Session: "codex:t1", Pane: "w1:p1", State: "working"}},
 		"blocked":          {func(_ *Delivery, h *fakeHerdr) { h.agents[0].Status = "blocked" }, ReasonRecipientBlocked, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "blocked"}},
 		"refused by herdr": {func(_ *Delivery, h *fakeHerdr) { h.waitErr = agentwork.ErrAgentBlocked }, ReasonRecipientBlocked, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
 		"state unknown":    {func(_ *Delivery, h *fakeHerdr) { h.agents[0].Status = "unknown" }, ReasonRecipientStateUnknown, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "unknown"}},
@@ -291,6 +343,7 @@ func TestDeliverToAnIdleAgentReadsTheFieldAgainAfterSending(t *testing.T) {
 		waited          bool
 	}{
 		"field empty":                 {"claude", claudeEmpty, []string{claudeEmpty}, OutcomeDelivered, "", false},
+		"codex field empty":           {"codex", codexEmpty, []string{codexEmpty}, OutcomeDelivered, "", false},
 		"only a suggestion":           {"claude", claudeEmpty, []string{claudeDim}, OutcomeDelivered, "", false},
 		"line leaves after a while":   {"claude", claudeEmpty, []string{claudeSent, claudeSent, claudeEmpty}, OutcomeDelivered, "", false},
 		"line stays in the field":     {"claude", claudeEmpty, []string{claudeSent}, OutcomeUnknown, ReasonInputStillHasMessage, true},

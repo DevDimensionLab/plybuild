@@ -1,0 +1,107 @@
+package agentmessage
+
+import (
+	"strings"
+
+	"github.com/devdimensionlab/plybuild/internal/agentinput"
+)
+
+// queueCodex types once and presses Tab only after the message is visible in
+// the composer. The queue and the empty composer must be visible together.
+func (d Delivery) queueCodex(pane, line string) (string, string) {
+	if err := d.Herdr.SendText(pane, line); err != nil {
+		return OutcomeUnknown, ReasonPromptFailed
+	}
+	if reason := d.waitForCodexScreen(pane, func(screen string, field agentinput.Reading) string {
+		if field == agentinput.Typed && codexFieldContains(screen, line) {
+			return ""
+		}
+		return ReasonInputMessageNotObserved
+	}); reason != "" {
+		return OutcomeUnknown, reason
+	}
+	if err := d.Herdr.SendKey(pane, "tab"); err != nil {
+		return OutcomeUnknown, ReasonTabFailed
+	}
+	if reason := d.waitForCodexScreen(pane, func(screen string, field agentinput.Reading) string {
+		if field == agentinput.Typed {
+			if codexFieldContains(screen, line) {
+				return ReasonInputStillHasMessage
+			}
+			return ReasonInputHasText
+		}
+		if codexQueueContains(screen, line) {
+			return ""
+		}
+		return ReasonNotInQueue
+	}); reason != "" {
+		return OutcomeUnknown, reason
+	}
+	return OutcomeDelivered, ""
+}
+
+// waitForCodexScreen returns the last reason when the display does not reach
+// the expected state. A failed or unreadable read never confirms an action.
+func (d Delivery) waitForCodexScreen(pane string, check func(string, agentinput.Reading) string) string {
+	deadline := d.Now().Add(fieldSettle)
+	for {
+		reason := ReasonInputUnreadable
+		if screen, err := d.Herdr.PaneText(pane, fieldLines, true); err == nil {
+			switch field := agentinput.Codex(screen); field {
+			case agentinput.Empty, agentinput.Suggestion, agentinput.Typed:
+				reason = check(style.ReplaceAllString(screen, ""), field)
+			}
+		}
+		if reason == "" || !d.Now().Before(deadline) {
+			return reason
+		}
+		d.Sleep(fieldPoll)
+	}
+}
+
+func codexFieldContains(screen, line string) bool {
+	rows := strings.Split(screen, "\n")
+	for i := len(rows) - 1; i >= 0; i-- {
+		if text, ok := strings.CutPrefix(rows[i], "› "); ok {
+			return matchesCodexLine(text, rows[i+1:], line)
+		}
+	}
+	return false
+}
+
+func codexQueueContains(screen, line string) bool {
+	rows := strings.Split(screen, "\n")
+	inQueue := false
+	for i, row := range rows {
+		switch {
+		case strings.TrimSpace(row) == "• Queued follow-up inputs":
+			inQueue = true
+		case inQueue && strings.HasPrefix(row, "  ↳ "):
+			if matchesCodexLine(strings.TrimPrefix(row, "  ↳ "), rows[i+1:], line) {
+				return true
+			}
+		case !strings.HasPrefix(row, "    "), strings.TrimSpace(row) == "⇧← edit last queued message":
+			inQueue = false
+		}
+	}
+	return false
+}
+
+// A logical input can wrap across terminal rows, with indentation and padding.
+func matchesCodexLine(first string, next []string, want string) bool {
+	part := strings.TrimRight(first, " \r")
+	for _, row := range next {
+		rest, ok := strings.CutPrefix(want, part)
+		if !ok || rest == "" {
+			return ok
+		}
+		if !strings.HasPrefix(row, "  ") {
+			return false
+		}
+		want, part = strings.TrimPrefix(rest, " "), strings.TrimSpace(row)
+		if part == "" {
+			return false
+		}
+	}
+	return part == want
+}

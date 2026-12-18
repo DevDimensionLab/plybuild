@@ -182,6 +182,18 @@ func (h HerdrRuntime) PaneText(pane string, lines int, ansi bool) (string, error
 	return string(data), e
 }
 
+// SendText writes literal text without submitting it.
+func (h HerdrRuntime) SendText(pane, text string) error {
+	_, err := h.callBytes("pane", "send-text", pane, text)
+	return err
+}
+
+// SendKey sends one key to the pane.
+func (h HerdrRuntime) SendKey(pane, key string) error {
+	_, err := h.callBytes("pane", "send-keys", pane, key)
+	return err
+}
+
 // PromptUntilWorking submits message to an agent that is not working and
 // returns nil when Herdr then observed it working. ErrAgentBlocked means
 // nothing was sent; after any other error the input may have been sent.

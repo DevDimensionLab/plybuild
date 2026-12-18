@@ -59,6 +59,8 @@ func (f *fakeCompactHerdr) PromptUntilWorking(_ agentwork.Identity, message stri
 	f.sent = append(f.sent, message)
 	return nil
 }
+func (f *fakeCompactHerdr) SendText(string, string) error { panic("unexpected pane text send") }
+func (f *fakeCompactHerdr) SendKey(string, string) error  { panic("unexpected pane key send") }
 
 // compactWorld is messageWorld with b-plan at 10% context, which /compact
 // takes to 0% after one poll in which it works.
