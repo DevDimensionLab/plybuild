@@ -959,7 +959,7 @@ agent status; refs are stored as plain data and never resolved.
 
 ```sh
 ply plan add --project ply --actor ply-epic --reason 'Brukeren valgte oppdraget' < plan.json
-ply plan list --project ply                       # --status <status>, --format json
+ply plan list --project ply                       # --status <status>, --ref <text> (repeatable), --format json
 ply plan show PLAN-1 --project ply                # short view; --details, --revision <r>
 ply plan update PLAN-1 --project ply --revision 1 --actor ply-epic --reason 'Spec ferdig' < plan.json
 ply plan history PLAN-1 --project ply

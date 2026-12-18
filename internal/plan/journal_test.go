@@ -32,7 +32,7 @@ func TestJournalKeepsRecordsOfAnExistingPlanInOrder(t *testing.T) {
 	if !reflect.DeepEqual(got, []JournalEntry{first, second}) {
 		t.Fatalf("records changed: %+v", got)
 	}
-	if list, err := store.List(""); err != nil || len(list.Items) != 1 || len(list.Invalid) != 0 {
+	if list, err := store.List("", nil); err != nil || len(list.Items) != 1 || len(list.Invalid) != 0 {
 		t.Fatalf("journal file disturbs list: %+v %v", list, err)
 	}
 	if _, err := store.AppendJournal("PLAN-1", JournalEntry{Type: "step_started", Title: "x", ActorID: "a", Role: "planner"}); err == nil {

@@ -272,8 +272,8 @@ func (s Store) History(id string) ([]HistoryEntry, error) {
 
 // List returns the latest revision of every readable plan, most recently
 // updated first with ascending number as tiebreaker, optionally only those
-// with status. Unreadable *.json files are always listed under Invalid.
-func (s Store) List(status string) (ListResult, error) {
+// with status or refs. Unreadable *.json files are always listed under Invalid.
+func (s Store) List(status string, refs []string) (ListResult, error) {
 	if status != "" && !contains(Statuses, status) {
 		return ListResult{}, invalidArguments("status must be one of " + strings.Join(Statuses, ", "))
 	}
@@ -305,6 +305,9 @@ func (s Store) List(status string) (ListResult, error) {
 		if status != "" && v.Plan.Status != status {
 			continue
 		}
+		if !matchesRefs(v.Plan, refs) {
+			continue
+		}
 		numbers[v.ID], _ = strconv.Atoi(match[1])
 		result.Items = append(result.Items, ListItem{
 			ID: v.ID, Title: v.Plan.Title, Selection: v.Plan.Selection, Status: v.Plan.Status, Owner: v.Plan.Owner,
@@ -321,6 +324,31 @@ func (s Store) List(status string) (ListResult, error) {
 	})
 	sort.Slice(result.Invalid, func(i, j int) bool { return result.Invalid[i].File < result.Invalid[j].File })
 	return result, nil
+}
+
+func matchesRefs(p Plan, refs []string) bool {
+	if len(refs) == 0 {
+		return true
+	}
+	match := func(candidates []string) bool {
+		for _, candidate := range candidates {
+			for _, ref := range refs {
+				if candidate == ref {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if match(p.Refs) {
+		return true
+	}
+	for _, step := range p.Steps {
+		if match(step.Refs) {
+			return true
+		}
+	}
+	return false
 }
 
 // document is the exact content of one plan file.

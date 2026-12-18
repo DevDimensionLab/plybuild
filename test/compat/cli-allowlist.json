@@ -19176,16 +19176,29 @@
           },
           {
             "annotations": {},
-            "default": "",
+            "default": "[]",
             "deprecated": "",
             "hidden": false,
-            "name": "status",
+            "name": "ref",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "only Assignments that carry this ref or have it as ID (repeatable: all must be present)"
+          },
+          {
+            "annotations": {},
+            "default": "available",
+            "deprecated": "",
+            "hidden": false,
+            "name": "view",
             "no_opt_default": "",
             "scope": "local",
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "only plans with this status: planned, active, waiting, blocked, done, unknown"
+            "usage": "available, taken, archive or all"
           }
         ],
         "has_args_validator": true,
@@ -19194,16 +19207,16 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Files that cannot be read are always listed under invalid, also with --status.\nText lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a human answer is needed.",
-        "path": "ply plan list",
+        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
+        "path": "ply assignment list",
         "runnable": true,
-        "short": "List the latest revision of every plan, most recently updated first",
+        "short": "List Assignments by number, and files that cannot be read",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "list [--status <status>]"
+        "use": "list [--view available|taken|archive|all] [--ref <ref>]..."
       },
       "kind": "command_added",
-      "path": "ply plan list"
+      "path": "ply assignment list"
     },
     {
       "after": {
@@ -19268,20 +19281,20 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "stringArray",
-            "usage": "only Assignments that carry this ref or have it as ID (repeatable: all must be present)"
+            "usage": "only plans with this exact ref on the plan or a step (repeatable; any match)"
           },
           {
             "annotations": {},
-            "default": "available",
+            "default": "",
             "deprecated": "",
             "hidden": false,
-            "name": "view",
+            "name": "status",
             "no_opt_default": "",
             "scope": "local",
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "available, taken, archive or all"
+            "usage": "only plans with this status: planned, active, waiting, blocked, done, unknown"
           }
         ],
         "has_args_validator": true,
@@ -19290,16 +19303,16 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
-        "path": "ply assignment list",
+        "long": "Files that cannot be read are always listed under invalid, also with --status and --ref. --ref matches refs on the plan or any step exactly; repeated values match when any one is present.\nText lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a human answer is needed.",
+        "path": "ply plan list",
         "runnable": true,
-        "short": "List Assignments by number, and files that cannot be read",
+        "short": "List the latest revision of every plan, most recently updated first",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "list [--view available|taken|archive|all] [--ref <ref>]..."
+        "use": "list [--status <status>] [--ref <text>]..."
       },
       "kind": "command_added",
-      "path": "ply assignment list"
+      "path": "ply plan list"
     },
     {
       "after": {

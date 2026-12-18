@@ -307,7 +307,7 @@ func TestConcurrentAddsGetUniqueIDs(t *testing.T) {
 		}
 		seen[id] = true
 	}
-	list, err := store.List("")
+	list, err := store.List("", nil)
 	if err != nil || len(list.Items) != writers || len(list.Invalid) != 0 {
 		t.Fatalf("list %+v %v", list, err)
 	}
@@ -448,7 +448,7 @@ func TestNeedsHumanIsDerivedFromPlanOrAnyStep(t *testing.T) {
 	if v, err := store.Add([]byte(specExample), "a", "r"); err != nil || v.NeedsHuman {
 		t.Fatalf("no attention %+v %v", v, err)
 	}
-	list, err := store.List("")
+	list, err := store.List("", nil)
 	if err != nil || len(list.Items) != 3 {
 		t.Fatalf("list %+v %v", list, err)
 	}
@@ -485,7 +485,7 @@ func TestListSortsByUpdateAndKeepsInvalidUnderFilter(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "notes.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	list, err := store.List("")
+	list, err := store.List("", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,17 +501,17 @@ func TestListSortsByUpdateAndKeepsInvalidUnderFilter(t *testing.T) {
 		item.Summary == "" || item.NextAction != "Ferdigstill spec" || item.Progress.Total != 4 || item.UpdatedAt == "" {
 		t.Fatalf("item %+v", item)
 	}
-	filtered, err := store.List("planned")
+	filtered, err := store.List("planned", nil)
 	if err != nil || !reflect.DeepEqual(itemIDs(filtered), []string{"PLAN-1"}) || !reflect.DeepEqual(filtered.Invalid, wantInvalid) {
 		t.Fatalf("filtered %+v %v", filtered, err)
 	}
-	_, err = store.List("paused")
+	_, err = store.List("paused", nil)
 	requireClass(t, err, ClassInvalidArguments)
 }
 
 func TestReadsCreateAndChangeNothing(t *testing.T) {
 	store, dir := testStore(t)
-	list, err := store.List("")
+	list, err := store.List("", nil)
 	if err != nil || len(list.Items) != 0 || list.Items == nil || list.Invalid == nil {
 		t.Fatalf("empty list %+v %v", list, err)
 	}
@@ -530,8 +530,8 @@ func TestReadsCreateAndChangeNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := treeState(t, dir)
-	_, _ = store.List("")
-	_, _ = store.List("active")
+	_, _ = store.List("", nil)
+	_, _ = store.List("active", nil)
 	_, _ = store.Show("PLAN-1", 0)
 	_, _ = store.Show("PLAN-1", 1)
 	_, _ = store.Show("PLAN-2", 0)
@@ -678,7 +678,7 @@ func requireInvalidAndKept(t *testing.T, store Store, path, contents string) {
 	if readFile(t, path) != contents {
 		t.Fatal("invalid file was overwritten")
 	}
-	list, err := store.List("")
+	list, err := store.List("", nil)
 	if err != nil || !reflect.DeepEqual(itemIDs(list), []string{"PLAN-2"}) || len(list.Invalid) != 1 || list.Invalid[0].File != "PLAN-1.json" {
 		t.Fatalf("list %+v %v", list, err)
 	}
@@ -986,7 +986,7 @@ func TestProcessesWriteThroughSeparateStores(t *testing.T) {
 			}
 			seen[result] = true
 		}
-		if list, err := store.List(""); err != nil || len(list.Items) != processes || len(list.Invalid) != 0 {
+		if list, err := store.List("", nil); err != nil || len(list.Items) != processes || len(list.Invalid) != 0 {
 			t.Fatalf("list %+v %v", list, err)
 		}
 	})

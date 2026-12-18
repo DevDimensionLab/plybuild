@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -221,6 +222,82 @@ func TestPlanListAndShowFromOutsideWorkspace(t *testing.T) {
 		if err != nil || !strings.Contains(out, "PLAN-1") || !strings.Contains(out, "Planverk i Ply") {
 			t.Errorf("plan %v: %q, %v", args, out, err)
 		}
+	}
+}
+
+func TestPlanListFiltersByRef(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	addPlan := func(refs, stepRefs []string, status string) {
+		t.Helper()
+		var snapshot map[string]any
+		if err := json.Unmarshal([]byte(planV1Snapshot), &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if refs == nil {
+			delete(snapshot, "refs")
+		} else {
+			snapshot["refs"] = refs
+		}
+		snapshot["status"] = status
+		steps := snapshot["steps"].([]any)
+		if stepRefs != nil {
+			steps[0].(map[string]any)["refs"] = stepRefs
+		}
+		data, err := json.Marshal(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runPlan(t, root, string(data), "add", "--project", "a", "--actor", "tester", "--reason", "fixture"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addPlan([]string{"alpha"}, nil, "active")
+	addPlan(nil, []string{"beta"}, "active")
+	addPlan([]string{"alpha-extra"}, nil, "planned")
+	addPlan([]string{"CaseSensitive"}, nil, "active")
+	if err := os.WriteFile(filepath.Join(root, "a", "data", "plans", "PLAN-9.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	listIDs := func(t *testing.T, args ...string) []string {
+		t.Helper()
+		out, err := runPlan(t, root, "", append([]string{"list", "--project", "a", "--format", "json"}, args...)...)
+		if err != nil {
+			t.Fatalf("list %v: %v", args, err)
+		}
+		var listed plan.ListResult
+		if err := json.Unmarshal([]byte(out), &listed); err != nil {
+			t.Fatal(err)
+		}
+		if len(listed.Invalid) != 1 || listed.Invalid[0].File != "PLAN-9.json" {
+			t.Fatalf("list %v invalid files: %+v", args, listed.Invalid)
+		}
+		ids := make([]string, len(listed.Items))
+		for i, item := range listed.Items {
+			ids[i] = item.ID
+		}
+		sort.Strings(ids)
+		return ids
+	}
+
+	for _, test := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "plan ref", args: []string{"--ref", "alpha"}, want: []string{"PLAN-1"}},
+		{name: "step ref", args: []string{"--ref", "beta"}, want: []string{"PLAN-2"}},
+		{name: "no match", args: []string{"--ref", "missing"}, want: []string{}},
+		{name: "repeated refs match either", args: []string{"--ref", "alpha", "--ref", "beta"}, want: []string{"PLAN-1", "PLAN-2"}},
+		{name: "combined status", args: []string{"--ref", "alpha", "--status", "active"}, want: []string{"PLAN-1"}},
+		{name: "substring does not match", args: []string{"--ref", "alpha-ex"}, want: []string{}},
+		{name: "case sensitive", args: []string{"--ref", "casesensitive"}, want: []string{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := listIDs(t, test.args...); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("list %v IDs %v, want %v", test.args, got, test.want)
+			}
+		})
 	}
 }
 

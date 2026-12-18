@@ -60,7 +60,7 @@ func TestLockFreeReadSeesWholeFileAcrossConcurrentReplacement(t *testing.T) {
 				}
 			})
 		}
-		list, err := reader.List("")
+		list, err := reader.List("", nil)
 		if err != nil || len(list.Items) != 1 || list.Items[0].Revision != 3 || len(list.Invalid) != 0 {
 			t.Fatalf("list during replacement %+v %v", list, err)
 		}
@@ -101,7 +101,7 @@ func TestLockFreeReadSeesWholeFileAcrossConcurrentReplacement(t *testing.T) {
 		reader.beforeOpen = nil
 		err = readWithin(t, func() error { _, err := reader.Show("PLAN-1", 0); return err })
 		requireClass(t, err, ClassInvalid)
-		list, err := reader.List("")
+		list, err := reader.List("", nil)
 		if err != nil || len(list.Invalid) != 1 || list.Invalid[0].File != "PLAN-1.json" {
 			t.Fatalf("list %+v %v", list, err)
 		}

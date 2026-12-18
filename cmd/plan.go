@@ -54,6 +54,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	})
 
 	var root, project, format, actor, reason, status string
+	var refs []string
 	var revision int
 	var details bool
 	command.PersistentFlags().StringVar(&root, "workspace", "", "physical workspace root (default: the workspace containing the current directory)")
@@ -191,9 +192,9 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	showCommand.Flags().BoolVar(&details, "details", false, "add scope, details, results, decisions, learning and refs to the text view")
 
 	listCommand := addFlags(&cobra.Command{
-		Use:   "list [--status <status>]",
+		Use:   "list [--status <status>] [--ref <text>]...",
 		Short: "List the latest revision of every plan, most recently updated first",
-		Long: "Files that cannot be read are always listed under invalid, also with --status.\n" +
+		Long: "Files that cannot be read are always listed under invalid, also with --status and --ref. --ref matches refs on the plan or any step exactly; repeated values match when any one is present.\n" +
 			"Text lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a human answer is needed.",
 		Args: validate(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -201,7 +202,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := s.List(status)
+			result, err := s.List(status, refs)
 			if err != nil {
 				return err
 			}
@@ -218,6 +219,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 		},
 	})
 	listCommand.Flags().StringVar(&status, "status", "", "only plans with this status: "+strings.Join(plan.Statuses, ", "))
+	listCommand.Flags().StringArrayVar(&refs, "ref", nil, "only plans with this exact ref on the plan or a step (repeatable; any match)")
 
 	command.AddCommand(newPlanJournalCommand(&project, open))
 
