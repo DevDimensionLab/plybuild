@@ -162,6 +162,15 @@ func TestReadCodexParentCancellationIsNotOwnTimeout(t *testing.T) {
 	}
 }
 
+func TestCodexStreamEndedReturnsParentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := codexStreamEndedError(ctx)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 // The child holds the only write end of a FIFO and the server waits for the child,
 // so neither exits by itself. Returning proves ReadCodex did not wait for the server;
 // EOF on the FIFO proves the child was killed. No step depends on elapsed time.

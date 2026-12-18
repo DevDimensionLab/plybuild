@@ -65,7 +65,7 @@ func ReadCodex(ctx context.Context, opts CodexOptions) (*Snapshot, error) {
 				return nil, ErrTimeout
 			case line, ok := <-lines:
 				if !ok {
-					return nil, fmt.Errorf("%w: codex stream ended", ErrTimeout)
+					return nil, codexStreamEndedError(ctx)
 				}
 				var message struct {
 					ID     *int            `json:"id"`
@@ -106,6 +106,13 @@ func ReadCodex(ctx context.Context, opts CodexOptions) (*Snapshot, error) {
 		return nil, err
 	}
 	return decodeCodexRateLimits(result, time.Now())
+}
+
+func codexStreamEndedError(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("codex quota read: %w", ctx.Err())
+	}
+	return fmt.Errorf("%w: codex stream ended", ErrTimeout)
 }
 
 // readCodexLines skips lines longer than maxCodexLine and stops on EOF or done.
