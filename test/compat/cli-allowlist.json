@@ -5011,6 +5011,19 @@
             "usage": "perform the fast-forward (default: check only)"
           },
           {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "approval",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "question ID approving the review for this repository and exact Epic commit"
+          },
+          {
             "annotations": {
               "cobra_annotation_bash_completion_one_required_flag": [
                 "true"
@@ -5042,7 +5055,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "exact current target commit"
+            "usage": "exact target commit before integration"
           },
           {
             "annotations": {},
@@ -5101,6 +5114,19 @@
             "usage": "commit message for --squash"
           },
           {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "push",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "push the integrated commit to the registered remote (requires --apply)"
+          },
+          {
             "annotations": {
               "cobra_annotation_bash_completion_one_required_flag": [
                 "true"
@@ -5154,7 +5180,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Check, or with --apply perform, one local fast-forward of --target-ref to the exact Epic commit. With --squash and --message, Ply creates one commit with the Epic tree on top of the target and fast-forwards to that commit. Both commits must match the expected object IDs. The target must not have commits outside the Epic; Ply never merges or rebases. A target checked out in a worktree must be clean and moves with git merge --ff-only; otherwise only the ref moves. The reflog action is ply-workspace-epic-integrate:<epic-id>. Nothing is pushed. After integration with --apply the Epic worktree and branch are retired and the Epic archived as with epic retire, unless --keep-worktree is given; when that cannot run, stderr gives the retire command.",
+        "long": "Check, or with --apply perform, one local fast-forward of --target-ref to the exact Epic commit. With --squash and --message, Ply creates one commit with the Epic tree on top of the target and fast-forwards to that commit. Supply the target commit before integration and the exact Epic commit. The target must not have commits outside the Epic; Ply never merges or rebases. A target checked out in a worktree must be clean and moves with git merge --ff-only; otherwise only the ref moves. The reflog action is ply-workspace-epic-integrate:<epic-id>. With --approval, the recorded godta answer must match a review for this repository and Epic commit. Only --apply --push pushes the result to the registered remote, if the remote target still matches --expected-target-oid. A retry with --approval or --push recognizes the exact integrated result. After integration with --apply the Epic worktree and branch are retired and the Epic archived as with epic retire, unless --keep-worktree is given; when that cannot run, stderr gives the retire command.",
         "path": "ply workspace epic integrate",
         "runnable": true,
         "short": "Integrate the Epic into a target branch such as main",

@@ -362,3 +362,56 @@ func TestShowTaskInCreationReportsAFailedSourceObservationOnlyAsUnknown(t *testi
 		t.Errorf("source diagnostic = %v, want Git's cause", shown.Source.Diagnostic)
 	}
 }
+
+func TestPushObservesConcurrentUpdates(t *testing.T) {
+	t.Parallel()
+	repo := initWorkItemGitRepository(t)
+	remote := t.TempDir()
+	runLocalGit(t, remote, "init", "--bare")
+	base := runLocalGit(t, repo, "rev-parse", "HEAD")
+	runLocalGit(t, repo, "commit", "--allow-empty", "-m", "intermediate")
+	moved := runLocalGit(t, repo, "rev-parse", "HEAD")
+	runLocalGit(t, repo, "commit", "--allow-empty", "-m", "delivery")
+	head := runLocalGit(t, repo, "rev-parse", "HEAD")
+	runLocalGit(t, repo, "push", remote, head+":refs/heads/source")
+
+	for _, tc := range []struct{ name, remoteOID string }{{"intermediate", moved}, {"complete", head}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := "refs/heads/" + tc.name
+			runLocalGit(t, remote, "update-ref", ref, base)
+			git := systemWorkItemGit{run: func(args, env []string) GitCommandOutcome {
+				if slices.Contains(args, "push") {
+					runLocalGit(t, remote, "update-ref", ref, tc.remoteOID, base)
+				}
+				return runWorkItemGit(args, env)
+			}}
+			effect, err := git.PushIntegratedRef(workspace.RepoRecord{Locator: repo, Remote: remote}, ref, base, head)
+			if tc.remoteOID != head {
+				assertWorkErrorClass(t, err, "push_remote_moved")
+			} else if err != nil || effect != "already_pushed" {
+				t.Fatalf("another push completed: %s, %v", effect, err)
+			}
+			if got := runLocalGit(t, remote, "rev-parse", ref); got != tc.remoteOID {
+				t.Fatalf("remote moved to %s", got)
+			}
+		})
+	}
+}
+
+func TestPushUsesOriginalCommitParents(t *testing.T) {
+	t.Parallel()
+	repo := initWorkItemGitRepository(t)
+	remote := t.TempDir()
+	const ref = "refs/heads/main"
+	runLocalGit(t, remote, "init", "--bare")
+	base := runLocalGit(t, repo, "rev-parse", "HEAD")
+	runLocalGit(t, repo, "push", remote, base+":"+ref)
+	unrelated := runLocalGit(t, repo, "commit-tree", "HEAD^{tree}", "-m", "independent history")
+	runLocalGit(t, repo, "replace", "--graft", unrelated, base)
+	git := newSystemWorkItemGit(workspace.SystemDependencies().Files)
+	_, err := git.PushIntegratedRef(workspace.RepoRecord{Locator: repo, Remote: remote}, ref, base, unrelated)
+	assertWorkErrorClass(t, err, workspace.ErrorWorkRefConflict)
+	if got := runLocalGit(t, remote, "rev-parse", ref); got != base {
+		t.Fatalf("remote moved to %s", got)
+	}
+}

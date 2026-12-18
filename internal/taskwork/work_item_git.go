@@ -52,6 +52,7 @@ type WorkItemGit interface {
 	RemoveWorktree(repository workspace.RepoRecord, locator string) GitCommandOutcome
 	DeleteRef(repository workspace.RepoRecord, ref, expectedOID string) GitCommandOutcome
 	FastForwardRef(GitFastForwardInput) GitCommandOutcome
+	PushIntegratedRef(repo workspace.RepoRecord, ref, expected, result string) (string, error)
 	CommitTree(repository workspace.RepoRecord, tree, parent, message string) (string, error)
 	ObserveCommitTree(repository workspace.RepoRecord, oid string) (string, error)
 }

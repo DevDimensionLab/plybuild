@@ -107,3 +107,50 @@ func validateReview(r Request, files []sourceFile) error {
 	})
 	return linkError
 }
+
+// ReviewHasChange reads the published review named by a human-input key.
+// Changes are optional at publication time. Only an exact row can approve
+// integration, regardless of other fields or unrelated rows in the package.
+func (s Store) ReviewHasChange(project, key, repo, head string) (bool, error) {
+	run, ok := strings.CutPrefix(key, reviewCategory+"/")
+	if !ok || run == "" {
+		return false, fmt.Errorf("%q is not a review publication key", key)
+	}
+	runs, err := s.List(Filter{Category: reviewCategory, All: true, Modules: true})
+	if err != nil {
+		return false, err
+	}
+	var review *View
+	for _, v := range runs.Items {
+		if v.Project == project && v.Category == reviewCategory && strings.ToLower(v.Run) == run {
+			if review != nil {
+				return false, fmt.Errorf("more than one review matches %s in Project %s", key, project)
+			}
+			review = &v
+		}
+	}
+	if review == nil {
+		return false, fmt.Errorf("no review matches %s in Project %s", key, project)
+	}
+	raw, err := os.ReadFile(filepath.Join(review.Path, reviewManifest))
+	if err != nil {
+		return false, ioError("read "+reviewManifest, err)
+	}
+	var manifest struct {
+		Changes json.RawMessage `json:"changes"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return false, err
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(manifest.Changes, &rows); err != nil {
+		return false, nil
+	}
+	for _, row := range rows {
+		var change struct{ Repo, Head string }
+		if json.Unmarshal(row, &change) == nil && change.Repo == repo && change.Head == head {
+			return true, nil
+		}
+	}
+	return false, nil
+}

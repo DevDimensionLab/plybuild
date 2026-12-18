@@ -5,6 +5,7 @@ import "github.com/devdimensionlab/plybuild/internal/workspace"
 // Dependencies are the effects of Task work, beside the register's.
 type Dependencies struct {
 	workspace.Dependencies
+	CheckEpicApproval         func(Dependencies, string, workspace.ProjectRecord, EpicIntegrateInput) error
 	SourceReconciliationFault func(string, string) error
 	TaskContent               *TaskContentStorage
 	TaskContentIDs            TaskContentIDSource
