@@ -59,8 +59,21 @@ type HerdrBinary struct {
 	SHA256 string
 }
 
+const StartedByAgentEnv = "PLY_AGENT_STARTED_BY_AGENT"
+
+// StarterEnv also clears any inherited attribution when there is no starter.
+func StarterEnv(starter *string) string {
+	if starter == nil {
+		return StartedByAgentEnv + "="
+	}
+	return StartedByAgentEnv + "=" + *starter
+}
+
 type StartInput struct {
-	QuotaOverride *json.RawMessage
+	// StartedByAgent is attribution for the first launch. A retry or resume
+	// uses the receipt's starter regardless of who calls it.
+	StartedByAgent *string
+	QuotaOverride  *json.RawMessage
 
 	Key          string
 	ReceiptPath  string
@@ -87,7 +100,8 @@ type StartFailure struct {
 }
 
 type Receipt struct {
-	QuotaOverride *json.RawMessage `json:"quota_override,omitempty"`
+	StartedByAgent *string          `json:"started_by_agent,omitempty"`
+	QuotaOverride  *json.RawMessage `json:"quota_override,omitempty"`
 
 	Model       string        `json:"model,omitempty"`
 	Effort      string        `json:"effort,omitempty"`
@@ -254,7 +268,7 @@ func start(ctx context.Context, in StartInput, o ops) (Receipt, error) {
 	if err = f.Close(); err != nil {
 		return Receipt{}, &Error{Code: CodeReceiptUnavailable, Err: err}
 	}
-	s := &session{ctx: ctx, in: in, o: o, r: Receipt{QuotaOverride: in.QuotaOverride, Key: in.Key, Provider: in.Provider, InputSHA256: digest, Reached: ReachedReserved}}
+	s := &session{ctx: ctx, in: in, o: o, r: Receipt{StartedByAgent: in.StartedByAgent, QuotaOverride: in.QuotaOverride, Key: in.Key, Provider: in.Provider, InputSHA256: digest, Reached: ReachedReserved}}
 	if in.Model != nil {
 		s.r.Model = *in.Model
 	}
@@ -442,7 +456,7 @@ func (s *session) effect(stage, class string, args []string) (json.RawMessage, e
 }
 
 func (s *session) drive() error {
-	raw, err := s.effect(StageTabCreate, ClassTabResponse, tabArgs(s.in))
+	raw, err := s.effect(StageTabCreate, ClassTabResponse, tabArgs(s.in, s.r.StartedByAgent))
 	if err != nil {
 		return err
 	}

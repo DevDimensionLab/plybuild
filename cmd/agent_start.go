@@ -464,8 +464,13 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 					return err
 				}
 			}
+			starter, err := d.register.launchStarter()
+			if err != nil {
+				return err
+			}
 			// agentHereEnv adds the identity.
 			env, _ := p.launchMetadataEnv(agentBuildEnvHere(p.Cwd, p.root, agentStartKey(p.Name), p.Name, c.ErrOrStderr()), "")
+			env = append(env, agentstart.StarterEnv(starter))
 			// The agent replaces this process, so the start is logged first.
 			d.logStart(p, c.ErrOrStderr())
 			ensureFolderTrust(c.Context(), c.ErrOrStderr(), string(p.Choice.Provider), p.Cwd, env)
@@ -534,6 +539,8 @@ func agentHereEnv(inherited []string, name string, set []string) []string {
 		agentProjectEnv:          true,
 		agentRepoEnv:             true,
 		agentTaskEnv:             true,
+
+		agentstart.StartedByAgentEnv: true,
 	}
 	for _, value := range set {
 		key, _, _ := strings.Cut(value, "=")
@@ -576,8 +583,14 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 	run := d.start
 	if resume {
 		run = d.resume
-	} else if e := os.Remove(p.receipt); e != nil && !errors.Is(e, fs.ErrNotExist) {
-		return agentstart.Receipt{}, e
+	} else {
+		in.StartedByAgent, err = d.register.launchStarter()
+		if err != nil {
+			return agentstart.Receipt{}, err
+		}
+		if e := os.Remove(p.receipt); e != nil && !errors.Is(e, fs.ErrNotExist) {
+			return agentstart.Receipt{}, e
+		}
 	}
 	env, bindTemp := agentBuildEnv(p.Cwd, p.root, in.Key, p.Name, stderr)
 	in.Env = append(in.Env, env...)
@@ -589,7 +602,7 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 		if e != nil {
 			return receipt, errors.Join(startErr, e)
 		}
-		r := agentregister.Record{QuotaOverride: p.QuotaOverride, Actor: in.Provider + ":" + receipt.Session, Name: p.Name, Role: p.definition.Role, Project: p.Project, Repo: p.definition.Repo, Cwd: p.Cwd, Provider: in.Provider, Model: p.Choice.Model, Effort: p.Choice.Effort, StartedBy: agentregister.StartedByPly, RegisteredPane: receipt.Pane}
+		r := agentregister.Record{QuotaOverride: p.QuotaOverride, Actor: in.Provider + ":" + receipt.Session, Name: p.Name, Role: p.definition.Role, Project: p.Project, Repo: p.definition.Repo, Cwd: p.Cwd, Provider: in.Provider, Model: p.Choice.Model, Effort: p.Choice.Effort, StartedBy: agentregister.StartedByPly, StartedByAgent: receipt.StartedByAgent, RegisteredPane: receipt.Pane}
 		// A call that only read the receipt only writes a post that is missing.
 		if receipt.Read {
 			_, _, e = store.RepairStart(r)

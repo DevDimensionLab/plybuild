@@ -76,6 +76,8 @@ type Record struct {
 	Effort       string `json:"effort,omitempty"`
 	RegisteredAt string `json:"registered_at"`
 	StartedBy    string `json:"started_by"`
+
+	StartedByAgent *string `json:"started_by_agent"`
 	// RegisteredPane is the Herdr pane the session registered from, or ""
 	// outside Herdr. Bind, and with it Merge, message delivery and agent
 	// start, uses it when Herdr shows an older session there.
@@ -217,6 +219,7 @@ func (s Store) Hello(r Record, supplied map[string]bool) (stored Record, created
 			created = false
 			// The plan of a post stays; only a hello that creates the post sets it.
 			r.Task, r.StartedBy, r.QuotaOverride, r.Plan = old.Task, old.StartedBy, old.QuotaOverride, old.Plan
+			r.StartedByAgent = old.StartedByAgent
 			if !supplied["project"] {
 				r.Project = old.Project
 			}
@@ -427,6 +430,8 @@ func check(r Record) string {
 		return "cwd must be one line without control characters"
 	case r.StartedBy != StartedByAgent && r.StartedBy != StartedByPly:
 		return "started_by must be " + StartedByAgent + " or " + StartedByPly
+	case r.StartedByAgent != nil && !NamePattern.MatchString(*r.StartedByAgent):
+		return "started_by_agent must match the agent name format"
 	case registeredErr != nil:
 		return "registered_at must be a UTC time"
 	}

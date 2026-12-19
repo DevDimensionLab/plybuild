@@ -154,7 +154,7 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		}
 		return stderr.String()
 	}
-	if stderr := run(); len(got) != 1 || !slices.Equal(got[0], []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply"}) || strings.Count(stderr, "Warning: ") != 3 || !strings.Contains(stderr, cwd) {
+	if stderr := run(); len(got) != 1 || !slices.Equal(got[0], []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}) || strings.Count(stderr, "Warning: ") != 3 || !strings.Contains(stderr, cwd) {
 		t.Fatalf("no build dir ignored: env %q, stderr %q", got, stderr)
 	}
 	ignoreBuildDir(t, root)
@@ -169,13 +169,13 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		if start == 1 {
 			wantStatus = "Warning: ASSIGNMENT-7 gives the agent no plan: assignment_not_found: ASSIGNMENT-7\nfolder trust: written " + root + " (" + filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json") + ")\n"
 		}
-		if len(got) != start+1 || len(got[start]) != 7 || stderr != wantStatus {
+		if len(got) != start+1 || len(got[start]) != 8 || stderr != wantStatus {
 			t.Fatalf("build dir ignored: env %q, stderr %q", got, stderr)
 		}
 		own := strings.TrimPrefix(got[start][0], "TMPDIR=")
 		id := filepath.Base(own)
 		want := []string{"TMPDIR=" + own, "GOTMPDIR=" + own, "GOCACHE=" + filepath.Join(cwd, ".build", "go-build"), "CLAUDE_CODE_TMPDIR=" + filepath.Join(cwd, ".build", "tmp"),
-			"GIT_CEILING_DIRECTORIES=" + tmp + string(os.PathListSeparator) + filepath.Join(cwd, ".build", "tmp"), "PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply"}
+			"GIT_CEILING_DIRECTORIES=" + tmp + string(os.PathListSeparator) + filepath.Join(cwd, ".build", "tmp"), "PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}
 		if filepath.Dir(own) != tmp || len(id) != 8 || seen[id] || !slices.Equal(got[start], want) {
 			t.Fatalf("env %q; want %q", got[start], want)
 		}
@@ -256,10 +256,10 @@ func TestAgentAssignmentNamesTheAgentByItsLabel(t *testing.T) {
 		name              string
 		env               []string
 	}{
-		{"claude", "/ply-assignment", []string{"--label", "Tab-X"}, "tab-x", []string{"PLY_ACTOR=tab-x", "PLY_AGENT_STARTED_BY=ply"}},
-		{"codex", "$ply-assignment", []string{"--label", "tab-x", "--model", "gpt-6.2-sol", "--effort", "medium"}, "tab-x", []string{"PLY_ACTOR=tab-x", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_MODEL=gpt-6.2-sol", "PLY_AGENT_EFFORT=medium"}},
-		{"claude", "/ply-assignment", []string{"--model", "claude-opus-5-5", "--effort", "high"}, "assignment-7", []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_MODEL=claude-opus-5-5", "PLY_AGENT_EFFORT=high"}},
-		{"codex", "$ply-assignment", nil, "assignment-7", []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply"}},
+		{"claude", "/ply-assignment", []string{"--label", "Tab-X"}, "tab-x", []string{"PLY_ACTOR=tab-x", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}},
+		{"codex", "$ply-assignment", []string{"--label", "tab-x", "--model", "gpt-6.2-sol", "--effort", "medium"}, "tab-x", []string{"PLY_ACTOR=tab-x", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_MODEL=gpt-6.2-sol", "PLY_AGENT_EFFORT=medium", "PLY_AGENT_STARTED_BY_AGENT="}},
+		{"claude", "/ply-assignment", []string{"--model", "claude-opus-5-5", "--effort", "high"}, "assignment-7", []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_MODEL=claude-opus-5-5", "PLY_AGENT_EFFORT=high", "PLY_AGENT_STARTED_BY_AGENT="}},
+		{"codex", "$ply-assignment", nil, "assignment-7", []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}},
 	} {
 		var in agentlaunch.Request
 		command := newAgentAssignmentCommand(func(_ context.Context, r agentlaunch.Request) (agentlaunch.Result, error) {
@@ -286,6 +286,77 @@ func TestAgentAssignmentNamesTheAgentByItsLabel(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &answer); err != nil || answer.Name != c.name || answer.State != "agent_observed" {
 			t.Fatalf("answer %s %v", out.String(), err)
 		}
+	}
+}
+
+func TestAssignmentStarterInAgentList(t *testing.T) {
+	for _, registered := range []bool{true, false} {
+		name, wantJSON, wantText := "terminal", "null", "-"
+		if registered {
+			name, wantJSON, wantText = "registered", `"caller"`, "caller"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := newAssignmentWorkspace(t)
+			registerSession(t, "", "")
+			if registered {
+				t.Setenv("CLAUDE_CODE_SESSION_ID", "parent")
+				agentHelloJSON(t, &fakeAgentHerdr{}, root, "--name", "caller", "--role", "planner")
+			}
+			t.Setenv("PLY_ACTOR", "someone-else")
+			t.Setenv("PLY_AGENT_PROJECT", "")
+			t.Setenv("PLY_AGENT_REPO", "")
+			t.Setenv("PLY_AGENT_TASK", "")
+			t.Setenv("PLY_AGENT_PLAN", "")
+			t.Setenv("PLY_AGENT_MODEL", "")
+			t.Setenv("PLY_AGENT_EFFORT", "")
+			t.Setenv("PLY_AGENT_STARTED_BY_AGENT", "inherited")
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var env []string
+			command := newAgentAssignmentCommand(func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+				env = in.Env
+				return agentlaunch.Result{State: "agent_observed"}, nil
+			}, time.Now, herdrWith())
+			command.SetOut(&bytes.Buffer{})
+			command.SetErr(&bytes.Buffer{})
+			command.SetArgs([]string{"ASSIGNMENT-7", "--project", "a", "--herdr-workspace", "w7", "--provider", "codex", "--codex-bin", exe, "--herdr-bin", exe})
+			if err := command.Execute(); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			t.Setenv("CODEX_THREAD_ID", "child")
+			for _, entry := range env {
+				key, value, _ := strings.Cut(entry, "=")
+				t.Setenv(key, value)
+			}
+			agentHelloJSON(t, &fakeAgentHerdr{}, root, "--name", "assignment-7", "--role", "delegate")
+			t.Setenv("PLY_AGENT_STARTED_BY_AGENT", "changed")
+			agentHelloJSON(t, &fakeAgentHerdr{}, root, "--name", "assignment-7", "--role", "delegate")
+
+			raw, err := runAgentRegister(t, &fakeAgentHerdr{}, root, "list", "--format", "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var list struct {
+				Agents []struct {
+					Actor   string
+					Starter json.RawMessage `json:"started_by_agent"`
+				}
+			}
+			if err := json.Unmarshal([]byte(raw), &list); err != nil {
+				t.Fatal(err)
+			}
+			if len(list.Agents) == 0 || list.Agents[0].Actor != "codex:child" || string(list.Agents[0].Starter) != wantJSON {
+				t.Fatalf("agent list = %s, want child starter %s", raw, wantJSON)
+			}
+			text, err := runAgentRegister(t, &fakeAgentHerdr{}, root, "list")
+			if err != nil || !strings.HasPrefix(text, "assignment-7 codex:child delegate - - - - "+wantText+" cwd_outside_repo,gone\n") {
+				t.Fatalf("agent list text = %q, want child starter %q: %v", text, wantText, err)
+			}
+		})
 	}
 }
 

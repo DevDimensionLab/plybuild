@@ -101,15 +101,21 @@ func newAgentAssignmentCommand(start func(context.Context, agentlaunch.Request) 
 			if err != nil {
 				return err
 			}
-			pane, err := agentRegisterDependencies{herdr: herdrAt(runtime), now: now}.namedLivePane(name)
+			register := agentRegisterDependencies{herdr: herdrAt(runtime), now: now}
+			pane, err := register.namedLivePane(name)
 			if err != nil {
 				return fmt.Errorf("cannot establish whether an agent named %s is running: %w", name, err)
 			}
 			if pane != "" {
 				return fmt.Errorf("agent_running: %s in %s; choose another --label or close that tab", name, pane)
 			}
+			starter, err := register.launchStarter()
+			if err != nil {
+				return err
+			}
 			env, bindTemp := agentBuildEnv(physical, observed.Root, "", name, cmd.ErrOrStderr())
 			env = append(env, plyAgentEnv(name, model, effort)...)
+			env = append(env, agentstart.StarterEnv(starter))
 			env = append(env, assignmentPlanEnv(cmd.ErrOrStderr(), workspace.SystemDependencies(), project, args[0])...)
 			ensureFolderTrust(cmd.Context(), cmd.ErrOrStderr(), provider, physical, env)
 			result, startErr := start(cmd.Context(), agentlaunch.Request{Agent: provider, Herdr: runtime, Executable: executable, Args: launchArgs, Cwd: physical, Workspace: herdrWorkspace, Label: label, Env: env, InitialPrompt: mention + " " + args[0] + " --project " + project + " --workspace " + observed.Root + " --name " + name, Timeout: timeout})

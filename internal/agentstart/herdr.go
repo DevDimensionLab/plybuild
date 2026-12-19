@@ -218,12 +218,12 @@ func agentName(key string) string {
 	return "ply-" + hex.EncodeToString(sum[:])[:28]
 }
 
-func tabArgs(in StartInput) []string {
+func tabArgs(in StartInput, starter *string) []string {
 	args := []string{"tab", "create", "--workspace", in.Workspace, "--cwd", in.Cwd, "--label", in.Label}
 	for _, env := range in.Env {
 		args = append(args, "--env", env)
 	}
-	return append(args, "--no-focus")
+	return append(args, "--env", StarterEnv(starter), "--no-focus")
 }
 
 // AgentFlags are the agent CLI flags for a model and an effort, each left

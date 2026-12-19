@@ -225,6 +225,33 @@ func TestAgentHereArgumentsKeepPromptAsOneArgument(t *testing.T) {
 	}
 }
 
+func TestAgentResumeRepairsThePostWithItsOriginalStarter(t *testing.T) {
+	root, d, herdr := planAgentFixture(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "parent")
+	t.Setenv("CODEX_THREAD_ID", "")
+	agentHelloJSON(t, herdr, root, "--name", "caller", "--role", "delegate")
+	d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
+	binary, log := fakeHerdrBinary(t)
+	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
+	if _, err := runPlanAgent(t, d, "planner", "--project", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := planAgentCalls(t, log); !strings.Contains(calls, "--env PLY_AGENT_STARTED_BY_AGENT=caller ") {
+		t.Fatalf("start did not pass the caller to the new agent: %s", calls)
+	}
+	if _, err := runAgentRegister(t, herdr, root, "forget", "--actor", "claude:s1"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	if _, err := runPlanAgent(t, d, "planner", "--project", "a", "--resume"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runAgentRegister(t, herdr, root, "list", "--format", "json")
+	if err != nil || !strings.Contains(out, `"started_by_agent": "caller"`) {
+		t.Fatalf("agent list = %s, want original starter caller: %v", out, err)
+	}
+}
+
 func TestAgentTabStartsBothProvidersAndRestartsAfterTheyLeave(t *testing.T) {
 	for provider, mention := range map[string]string{"claude": "/ply-agent-start", "codex": "$ply-agent-start"} {
 		t.Run(provider, func(t *testing.T) {
@@ -1587,7 +1614,7 @@ func TestAgentTabGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	ignoreBuildDir(t, root)
 	paneHerdr(t)
 	_, stderr, err = runPlanAgentWithStderr(t, d, "planner", "--project", "a")
-	want := "--env " + strings.Join(wantAgentBuildEnv(root, cwd, key), " --env ") + " --no-focus"
+	want := "--env " + strings.Join(wantAgentBuildEnv(root, cwd, key), " --env ") + " --env PLY_AGENT_STARTED_BY_AGENT= --no-focus"
 	if err != nil || !strings.Contains(planAgentCalls(t, log), want) || strings.Contains(stderr, "Warning: ") {
 		t.Fatalf("build dir ignored: %s, stderr %q, %v", planAgentCalls(t, log), stderr, err)
 	}

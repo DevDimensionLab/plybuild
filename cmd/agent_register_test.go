@@ -415,10 +415,10 @@ func TestAgentListJoinsRegisterHerdrAndStatusPosts(t *testing.T) {
 	}
 
 	text, err := runAgentRegister(t, herdr, root, "list")
-	wantText := "a-dev claude:s-1 developer a working w1:p1 - needs_answer_without_question\n" +
-		"b-dev claude:s-2 developer b working w1:p2 -\n" +
-		"left claude:s-3 developer a - - - gone\n" +
-		"- codex:stranger - - working w1:p3 - cwd_outside_repo,unregistered\n"
+	wantText := "a-dev claude:s-1 developer a working w1:p1 - - needs_answer_without_question\n" +
+		"b-dev claude:s-2 developer b working w1:p2 - -\n" +
+		"left claude:s-3 developer a - - - - gone\n" +
+		"- codex:stranger - - working w1:p3 - - cwd_outside_repo,unregistered\n"
 	if err != nil || text != wantText {
 		t.Fatalf("text %q %v", text, err)
 	}
@@ -590,8 +590,8 @@ func TestAgentListShowsTheContextUseOfEachPane(t *testing.T) {
 		t.Fatalf("context %v, want %v", got, want)
 	}
 	text, err := runAgentRegister(t, herdr, root, "list")
-	if err != nil || !strings.HasPrefix(text, "a-dev claude:s-1 developer a working w1:p1 42%\n- claude:s-3 - - working w1:p3 - unregistered\n") ||
-		!strings.HasSuffix(text, "- codex:t-1 - - working w1:p2 12% unregistered\n") {
+	if err != nil || !strings.HasPrefix(text, "a-dev claude:s-1 developer a working w1:p1 42% -\n- claude:s-3 - - working w1:p3 - - unregistered\n") ||
+		!strings.HasSuffix(text, "- codex:t-1 - - working w1:p2 12% - unregistered\n") {
 		t.Fatalf("text %q %v", text, err)
 	}
 }
@@ -708,7 +708,7 @@ func TestAgentListOutsideAWorkspaceShowsRegisterAndHerdrAndSaysWhatIsMissing(t *
 		t.Fatalf("unregistered agent %+v", stranger)
 	}
 	text, err := runAgentRegister(t, herdr, outside, "list")
-	want := "dev claude:s-1 developer a working w1:p1 -\n- codex:stranger - - working w1:p2 - unregistered\nunavailable workspace: workspace_not_found\n"
+	want := "dev claude:s-1 developer a working w1:p1 - -\n- codex:stranger - - working w1:p2 - - unregistered\nunavailable workspace: workspace_not_found\n"
 	if err != nil || text != want {
 		t.Fatalf("text %q %v", text, err)
 	}
@@ -752,7 +752,7 @@ func TestAgentListReportsAnUnreadableStatusSourceAndShowsTheRest(t *testing.T) {
 		t.Fatalf("agents %+v", list.Agents)
 	}
 	text, err := runAgentRegister(t, herdr, root, "list")
-	if err != nil || text != "dev claude:s-1 developer a working w1:p1 - needs_answer_without_question\nunavailable agent-status:b: agent_status_io_error: read agent-status directory: failed\n" {
+	if err != nil || text != "dev claude:s-1 developer a working w1:p1 - - needs_answer_without_question\nunavailable agent-status:b: agent_status_io_error: read agent-status directory: failed\n" {
 		t.Fatalf("text %q %v", text, err)
 	}
 }
@@ -1124,7 +1124,7 @@ func TestAgentListGivesThePlannerOfARepoOneConversation(t *testing.T) {
 		}
 	}
 	text, err := runAgentRegister(t, herdr, root, "list")
-	if err != nil || !strings.Contains(text, "a-plan claude:s-2 planner a working w1:p2 - duplicate_planner\n") {
+	if err != nil || !strings.Contains(text, "a-plan claude:s-2 planner a working w1:p2 - - duplicate_planner\n") {
 		t.Fatalf("text %q %v", text, err)
 	}
 }

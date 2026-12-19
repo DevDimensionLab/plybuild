@@ -92,6 +92,23 @@ func registeredRequester(records []agentregister.Record) (agentRequester, error)
 	return agentRequester{}, assignmentInvalidArguments("this session is not in the agent register; run ply agent hello first")
 }
 
+// launchStarter uses the registered-session identity shared with message send.
+func (d agentRegisterDependencies) launchStarter() (*string, error) {
+	store, err := d.store()
+	if err != nil {
+		return nil, err
+	}
+	records, _, err := store.List()
+	if err != nil {
+		return nil, err
+	}
+	caller, err := registeredRequester(records)
+	if err != nil {
+		return nil, nil
+	}
+	return &caller.name, nil
+}
+
 // deliver makes one delivery attempt for a stored message.
 func (d agentMessageDependencies) deliver(stderr io.Writer, project workspace.ProjectRecord, records []agentregister.Record, id string) (agentmessage.Result, error) {
 	directory, err := project.Data().Assignments()

@@ -355,7 +355,7 @@ func TestAgentStartArgvPerProviderKeepsDefaults(t *testing.T) {
 				t.Fatalf("%+v %v", r, err)
 			}
 			want := [][]string{
-				{"tab", "create", "--workspace", "w1", "--cwd", in.Cwd, "--label", "fixture", "--no-focus"},
+				{"tab", "create", "--workspace", "w1", "--cwd", in.Cwd, "--label", "fixture", "--env", "PLY_AGENT_STARTED_BY_AGENT=", "--no-focus"},
 				{"pane", "process-info", "--pane", "w1:p2"},
 				c.start,
 				{"agent", "get", "w1:p2"},
@@ -384,7 +384,7 @@ func TestAgentStartPassesExplicitEnvironmentToTab(t *testing.T) {
 	if _, err := run(t, in, f, nil); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"tab", "create", "--workspace", "w1", "--cwd", in.Cwd, "--label", "fixture", "--env", "A=1", "--env", "B=2", "--no-focus"}
+	want := []string{"tab", "create", "--workspace", "w1", "--cwd", in.Cwd, "--label", "fixture", "--env", "A=1", "--env", "B=2", "--env", "PLY_AGENT_STARTED_BY_AGENT=", "--no-focus"}
 	if fmt.Sprint(f.calls[0]) != fmt.Sprint(want) {
 		t.Fatalf("%q", f.calls[0])
 	}

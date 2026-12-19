@@ -17,6 +17,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/taskactor"
@@ -204,7 +205,8 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 		Use:   "list [--project <project-id>]",
 		Short: "List the agents on this machine: the register, what Herdr shows, their status posts and deviations",
 		Long: "Each agent has its post (actor, name, role, project, repo, task, plan, cwd, provider, model, registered_at, started_by, and\n" +
-			"registered_pane, the Herdr pane it registered from, left out outside Herdr), conversation_id,\n" +
+			"registered_pane, the Herdr pane it registered from, left out outside Herdr), conversation_id.\n" +
+			"started_by_agent is the registered name of the agent that started it through Ply, or null.\n" +
 			"plan is the plan the agent works on now, {\"project\": \"<project-id>\", \"id\": \"PLAN-<n>\"} as ply agent plan set it or Ply gave it\n" +
 			"at start, or null, also for an agent without a post. It is not checked when listed: a plan that is done or removed stays until\n" +
 			"the agent changes it.\n" +
@@ -241,7 +243,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"written to stderr.\n" +
 			"Delivered messages set the recipient's status post to working for 4h. A waiting ply workflow input question gives its session's\n" +
 			"tab the needs_answer prefix while leaving the stored post as it is.\n" +
-			"Text lines are <name> <actor> <role> <project> <state> <pane> <context> [<deviations>], with - for what is not known, then\n" +
+			"Text lines are <name> <actor> <role> <project> <state> <pane> <context> <started_by_agent> [<deviations>], with - for what is not known, then\n" +
 			"invalid <file>: <error> and unavailable <source>: <error>.",
 		Example: "  ply agent list --format json\n  ply agent list --project ply",
 		Args:    validate(),
@@ -327,9 +329,12 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			}
 			var out strings.Builder
 			for _, agent := range agents {
-				fields := []string{agent.Name, agent.Actor, agent.Role, agent.Project, agent.Observed.State, agent.Observed.Pane, ""}
+				fields := []string{agent.Name, agent.Actor, agent.Role, agent.Project, agent.Observed.State, agent.Observed.Pane, "", ""}
 				if used := agent.Observed.ContextUsedPercent; used != nil {
 					fields[6] = strconv.Itoa(*used) + "%"
+				}
+				if agent.StartedByAgent != nil {
+					fields[7] = *agent.StartedByAgent
 				}
 				for i, field := range fields {
 					if field == "" {
@@ -468,6 +473,9 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	invalidPlan := false
 	if startedByPly {
 		r.StartedBy = agentregister.StartedByPly
+		if starter := os.Getenv(agentstart.StartedByAgentEnv); starter != "" {
+			r.StartedByAgent = &starter
+		}
 		if model := os.Getenv(agentModelEnv); !supplied["model"] && model != "" {
 			r.Model, supplied["model"] = model, true
 		}

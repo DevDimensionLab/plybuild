@@ -1007,6 +1007,24 @@ func TestTaskAgentIsTheAgentOfTheHighestStartedGoalRevision(t *testing.T) {
 	}
 }
 
+func TestGoalStartRegistersTheStarter(t *testing.T) {
+	d, _, worktree, _, _ := goalStartFixture(t)
+	registerSession(t, "", "parent")
+	agentHelloJSON(t, &fakeAgentHerdr{}, worktree, "--name", "caller", "--role", "delegate")
+	log := fakeHerdrOnPath(t)
+	if _, err := applyGoalStart(t, d, "1"); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil || !strings.Contains(string(calls), "--env PLY_AGENT_STARTED_BY_AGENT=caller ") {
+		t.Fatalf("start did not pass the caller to the new agent: %s %v", calls, err)
+	}
+	out, err := runAgentRegister(t, &fakeAgentHerdr{}, worktree, "list", "--format", "json")
+	if err != nil || !strings.Contains(out, `"started_by_agent": "caller"`) {
+		t.Fatalf("agent list = %s, want starter caller: %v", out, err)
+	}
+}
+
 func TestGoalStartRegistersTheBoundSession(t *testing.T) {
 	for _, role := range []string{taskactor.RoleDeveloper, taskactor.RoleReviewer} {
 		t.Run(role, func(t *testing.T) {
@@ -1200,7 +1218,7 @@ func TestGoalStartMovesTempAndGoCacheToTheBuildDirsOnlyOnApply(t *testing.T) {
 	// The temp dir is named from the key of the start, as in its receipt.
 	key := taskwork.GoalStartKey("moved", "moved-v1", 1)
 	calls, _ := os.ReadFile(log)
-	if want := "--env PLY_ACTOR=codex:moved --env PLY_AGENT_STARTED_BY=ply --env PLY_AGENT_MODEL=gpt-6-astra --env PLY_AGENT_EFFORT=high --env PLY_AGENT_PROJECT=example --env PLY_AGENT_REPO=code --env PLY_AGENT_TASK=moved --env " + strings.Join(wantAgentBuildEnv(root, physical, key), " --env ") + " --no-focus"; !strings.Contains(string(calls), want) {
+	if want := "--env PLY_ACTOR=codex:moved --env PLY_AGENT_STARTED_BY=ply --env PLY_AGENT_MODEL=gpt-6-astra --env PLY_AGENT_EFFORT=high --env PLY_AGENT_PROJECT=example --env PLY_AGENT_REPO=code --env PLY_AGENT_TASK=moved --env " + strings.Join(wantAgentBuildEnv(root, physical, key), " --env ") + " --env PLY_AGENT_STARTED_BY_AGENT= --no-focus"; !strings.Contains(string(calls), want) {
 		t.Fatalf("calls: %s; want %s", calls, want)
 	}
 	own := filepath.Join(root, ".build", "tmp", agentTempIDOf(key))

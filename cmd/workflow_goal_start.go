@@ -50,6 +50,8 @@ type goalAgentPlan struct {
 	project, repo string
 	role          string
 	linkedPlan    *agentregister.Plan
+
+	startedByAgent *string
 	// buildEnv is agentBuildEnv of the worktree, set when the start is applied.
 	buildEnv []string
 }
@@ -185,6 +187,8 @@ func goalStartInput(plan goalAgentPlan, receipt string, herdr agentstart.HerdrBi
 		Prompt:       goalAgentPrompt(plan.Task, plan.role) + string(plan.Goal) + plan.Documents + plan.Journal,
 		Herdr:        herdr,
 		Precondition: precondition,
+
+		StartedByAgent: plan.startedByAgent,
 	}
 }
 
@@ -363,6 +367,13 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 		if e != nil {
 			return e
 		}
+		if !resume {
+			starter, starterErr := (agentRegisterDependencies{now: d.WorkClock.Now}).launchStarter()
+			if starterErr != nil {
+				fmt.Fprintf(c.ErrOrStderr(), "Warning: could not read the agent register to identify the starter: %v\n", starterErr)
+			}
+			plan.startedByAgent = starter
+		}
 		if e = recordPly(d, args[0], namedActor(actor), "nothing was started", taskjournal.PlyAction{Operation: "goal_start_reserved", Refs: goalRefs}); e != nil {
 			return e
 		}
@@ -496,7 +507,7 @@ func registerGoalAgent(d taskwork.Dependencies, plan goalAgentPlan, receipt agen
 	if err != nil {
 		return err
 	}
-	r := agentregister.Record{Actor: plan.Provider + ":" + receipt.Session, Name: plan.Task, Role: plan.role, Project: plan.project, Repo: plan.repo, Task: plan.Task, Plan: plan.linkedPlan, Cwd: plan.Worktree, Provider: plan.Provider, StartedBy: agentregister.StartedByPly, RegisteredPane: receipt.Pane}
+	r := agentregister.Record{Actor: plan.Provider + ":" + receipt.Session, Name: plan.Task, Role: plan.role, Project: plan.project, Repo: plan.repo, Task: plan.Task, Plan: plan.linkedPlan, Cwd: plan.Worktree, Provider: plan.Provider, StartedBy: agentregister.StartedByPly, StartedByAgent: receipt.StartedByAgent, RegisteredPane: receipt.Pane}
 	if plan.Model != nil {
 		r.Model = *plan.Model
 	}
