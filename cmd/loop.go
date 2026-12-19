@@ -18,7 +18,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const loopRunHelp = `Run one enabled job now. The trigger records why the job ran.
+const loopRunHelp = `Run one enabled job now. --trigger schedule|manual is required and records why the job ran.
 One model job run costs one agent execution and uses the provider's quota. Ply passes the
 prompt on stdin in the job's cwd and stops the process group at max_duration.
 
@@ -39,7 +39,7 @@ delivery records the outcome, reason and Assignment ID. Only delivered is ok.
 When the first consecutive skip was at least one hour ago, Ply attempts
 delivery despite busy status. It still needs a live owner and sends no new
 message while a previous one from this job is unfinished.
-The schedule determines when the next check runs.
+The schedule says when a job is due. A due job runs the next time the clock calls run.
 
 The wake object on the run and in job show/list reports consecutive_skips,
 first_skipped_at, last_escalated_at (the most recent escalated send), and
@@ -191,6 +191,7 @@ func newLoopCommand(messages agentMessageDependencies) *cobra.Command {
 	add.Long = `Add a model job or a wake job from JSON on stdin. A wake job uses type "wake",
 owner (a registered agent name) and text (a non-blank UTF-8 message of at most
 64 KiB). Its title is the message title. It needs no provider or prompt file.
+A job's schedule says when it is due; a due job runs the next time the clock calls run.
 A model job may also have an owner. Outside an agent session you may add,
 update or remove any job. Inside a session, first run ply agent hello. Your
 registered name must match the input owner on add and update, and the stored
@@ -226,7 +227,7 @@ owner on update and remove.`
 		return result, err
 	}))
 	run.Long = loopRunHelp
-	run.Flags().StringVar(&trigger, "trigger", "", "why to run the job (schedule or manual)")
+	run.Flags().StringVar(&trigger, "trigger", "", "required: why to run the job (schedule or manual)")
 	parent.AddCommand(run)
 
 	var jobID string
