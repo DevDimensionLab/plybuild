@@ -186,15 +186,21 @@ func result(id string, r *record, freshness string) Result {
 	if r.historical {
 		reasons = append(reasons, historicalReason)
 	}
-	return Result{r.Sender, "ply.workflow.notification", 1, id, Digest(r.RequestBytes), r.Request.Source, RouteView{r.Route.Name, r.Route.ChannelLabel, "claimed", r.RouteSHA}, "reported", last.State, freshness, digestValue(r.Payload), attempts, last.RetryNotBefore, reasons, r.Request.Public.NextAction, persistence, r.Request.Event}
+	var summary *string
+	if r.Request.Public.Summary != "" {
+		value := r.Request.Public.Summary
+		summary = &value
+	}
+	return Result{r.Sender, "ply.workflow.notification", 1, id, Digest(r.RequestBytes), r.Request.Source, RouteView{r.Route.Name, r.Route.ChannelLabel, "claimed", r.RouteSHA}, "reported", last.State, freshness, digestValue(r.Payload), attempts, last.RetryNotBefore, reasons, r.Request.Public.NextAction, summary, persistence, r.Request.Event}
 }
 
 type ListItem struct {
-	ID     string    `json:"id"`
-	Time   time.Time `json:"time"`
-	Sender *Sender   `json:"sender"`
-	Status string    `json:"status"`
-	Title  string    `json:"title"`
+	ID      string    `json:"id"`
+	Time    time.Time `json:"time"`
+	Sender  *Sender   `json:"sender"`
+	Status  string    `json:"status"`
+	Title   string    `json:"title"`
+	Summary *string   `json:"summary"`
 }
 
 type ListResult struct {
@@ -214,7 +220,12 @@ func listRecords(db *database, since time.Time) (any, error) {
 			return ErrorOutput(e), e
 		}
 		if since.IsZero() || at.After(since) {
-			out.Items = append(out.Items, ListItem{id, at.UTC(), r.Sender, r.Request.Public.Status, r.Request.Public.TaskTitle})
+			var summary *string
+			if r.Request.Public.Summary != "" {
+				value := r.Request.Public.Summary
+				summary = &value
+			}
+			out.Items = append(out.Items, ListItem{id, at.UTC(), r.Sender, r.Request.Public.Status, r.Request.Public.TaskTitle, summary})
 		}
 	}
 	slices.SortFunc(out.Items, func(a, b ListItem) int {

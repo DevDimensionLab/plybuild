@@ -166,6 +166,48 @@ func TestAgentEventJourneyPreservesLocalReturn(t *testing.T) {
 		t.Fatal("duplicate dispatched")
 	}
 }
+
+func TestStoredNotificationShowAndListExposeSummary(t *testing.T) {
+	f := newFixture(t)
+	preview := f.preview(t)
+	if _, err := f.apply(t, preview); err != nil {
+		t.Fatal(err)
+	}
+	show, err := Execute(f.deps, Input{Operation: "show", ID: preview.ID, Route: f.input.Route})
+	if err != nil || show.(Result).Summary == nil || *show.(Result).Summary != "Ferdig." {
+		t.Fatalf("show summary=%v, error=%v", show.(Result).Summary, err)
+	}
+	listed, err := Execute(f.deps, Input{Operation: "list", Route: f.input.Route})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary := listed.(ListResult).Items[0].Summary; summary == nil || *summary != "Ferdig." {
+		t.Fatalf("list summary=%v", summary)
+	}
+	listJSON, err := json.Marshal(listed)
+	if err != nil || !bytes.Contains(listJSON, []byte(`"summary":"Ferdig."`)) {
+		t.Fatalf("list JSON lacks summary: %s (%v)", listJSON, err)
+	}
+	encoded, err := json.Marshal(show)
+	if err != nil || !bytes.Contains(encoded, []byte(`"summary":"Ferdig."`)) {
+		t.Fatalf("show JSON lacks summary: %s (%v)", encoded, err)
+	}
+
+	completed := "2026-10-04T14:00:01Z"
+	legacy := &record{Request: Request{Public: Public{TaskTitle: "Older notification"}}, Attempts: []Attempt{{State: "transport_acknowledged", ReservedAt: "2026-10-04T14:00:00Z", CompletedAt: &completed}}}
+	legacyResult := result("legacy-id", legacy, "unknown")
+	legacyList, err := listRecords(&database{Records: map[string]*record{"legacy-id": legacy}}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, output := range []any{legacyResult, legacyList.(ListResult).Items[0]} {
+		encoded, err := json.Marshal(output)
+		if err != nil || !bytes.Contains(encoded, []byte(`"summary":null`)) {
+			t.Fatalf("missing summary is not null: %s (%v)", encoded, err)
+		}
+	}
+}
+
 func TestStrictInputAndPathBoundaries(t *testing.T) {
 	for _, variant := range []string{"duplicate", "nested-unknown", "invalid-utf8", "surrogate", "float", "null-schema", "bool-schema", "oversize", "source-duplicate", "request-symlink", "parent-symlink", "state-symlink", "state-permissions", "missing-worktree", "missing-state-parent", "credential-in-actor", "webhook-in-channel", "mention", "source-worktree-symlink"} {
 		t.Run(variant, func(t *testing.T) {

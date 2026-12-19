@@ -32,7 +32,7 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 	list := &cobra.Command{
 		Use:   "list --route FILE [--since <RFC3339>]",
 		Short: "List stored notifications newest first",
-		Long:  "Read the route's notification store without credentials. Time is the first attempt's reserved_at, status is public.status and title is public.task_title. --since selects times strictly after the given instant.",
+		Long:  "Read the route's notification store without credentials. Time is the first attempt's reserved_at, status is public.status, title is public.task_title, and summary is public.summary. --since selects times strictly after the given instant.",
 		Args: func(c *cobra.Command, args []string) error {
 			if len(args) != 0 || listRoute == "" || (listFormat != "json" && listFormat != "text") {
 				return notificationUsage(c, "Provide a route and a text or json output format.")
@@ -168,7 +168,11 @@ func renderNotification(c *cobra.Command, format string, value any) error {
 			if item.Sender != nil {
 				sender = item.Sender.Name
 			}
-			if _, err := fmt.Fprintln(c.OutOrStdout(), item.ID, item.Time.Format(time.RFC3339Nano), sender, item.Status, item.Title); err != nil {
+			summary := "-"
+			if item.Summary != nil {
+				summary = *item.Summary
+			}
+			if _, err := fmt.Fprintln(c.OutOrStdout(), item.ID, item.Time.Format(time.RFC3339Nano), sender, item.Status, item.Title, summary); err != nil {
 				return err
 			}
 		}
@@ -178,7 +182,11 @@ func renderNotification(c *cobra.Command, format string, value any) error {
 		} else {
 			fmt.Fprintln(c.OutOrStdout(), "Sender: -")
 		}
-		fmt.Fprintf(c.OutOrStdout(), "Notification: %s\nTransport: %s\nSource freshness: %s\nPersistence: %s\nKnowledge: reported; not controlled; human QA is not attested.\nNext: %s\n", v.ID, v.State, v.Freshness, v.Persistence, v.NextAction)
+		summary := "-"
+		if v.Summary != nil {
+			summary = *v.Summary
+		}
+		fmt.Fprintf(c.OutOrStdout(), "Notification: %s\nTransport: %s\nSource freshness: %s\nPersistence: %s\nKnowledge: reported; not controlled; human QA is not attested.\nSummary: %s\nNext: %s\n", v.ID, v.State, v.Freshness, v.Persistence, summary, v.NextAction)
 		for _, reason := range v.Reasons {
 			fmt.Fprintln(c.OutOrStdout(), reason.Message)
 		}

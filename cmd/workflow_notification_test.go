@@ -50,6 +50,26 @@ func TestNotificationHelpNamesShortAndHerdrRequests(t *testing.T) {
 	}
 }
 
+func TestNotificationShowAndListTextIncludeSummary(t *testing.T) {
+	value := "Ferdig."
+	var output bytes.Buffer
+	command := &cobra.Command{}
+	command.SetOut(&output)
+	if err := renderNotification(command, "text", notification.Result{ID: "notification-1", Summary: &value, NextAction: "No action"}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(output.Bytes(), []byte("Summary: Ferdig.")) {
+		t.Fatalf("show text omits summary: %s", output.String())
+	}
+	output.Reset()
+	if err := renderNotification(command, "text", notification.ListResult{Items: []notification.ListItem{{ID: "notification-1", Summary: &value}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(output.Bytes(), []byte("notification-1 ")) || !bytes.Contains(output.Bytes(), []byte(" Ferdig.")) {
+		t.Fatalf("list text omits summary: %s", output.String())
+	}
+}
+
 func TestNotificationSenderUsesRegisteredSession(t *testing.T) {
 	messageWorld(t)
 	sender, err := notificationSender()

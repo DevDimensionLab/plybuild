@@ -18481,7 +18481,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read the route's notification store without credentials. Time is the first attempt's reserved_at, status is public.status and title is public.task_title. --since selects times strictly after the given instant.",
+        "long": "Read the route's notification store without credentials. Time is the first attempt's reserved_at, status is public.status, title is public.task_title, and summary is public.summary. --since selects times strictly after the given instant.",
         "path": "ply workflow notification list",
         "runnable": true,
         "short": "List stored notifications newest first",

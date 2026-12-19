@@ -143,6 +143,7 @@ type Result struct {
 	RetryNotBefore *string   `json:"retry_not_before"`
 	Reasons        []Reason  `json:"reasons"`
 	NextAction     string    `json:"next_action"`
+	Summary        *string   `json:"summary"`
 	Persistence    string    `json:"persistence"`
 	Event          *Event    `json:"event,omitempty"`
 }
