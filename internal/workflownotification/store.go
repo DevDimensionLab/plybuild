@@ -156,7 +156,7 @@ func writeDatabase(dir *os.File, db *database) error {
 	if e != nil {
 		return e
 	}
-	return atomicState(dir, b)
+	return writePrivateStateFile(dir, "state.json", b)
 }
 func observedState(r *record) string {
 	s := r.Attempts[len(r.Attempts)-1].State

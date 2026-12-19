@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -208,5 +210,65 @@ func TestQuotaReserveListShowsTheUsedResets(t *testing.T) {
 		claude.ID + " claude weekly expires 2026-12-06T18:02:00Z used 2026-12-06T14:03:05Z observed_reset claude.weekly 2026-12-06T14:03:00Z\n"
 	if out, err := runQuotaReserve(t, reportNow, "list"); err != nil || out != want {
 		t.Fatalf("text %q %v, want %q", out, err, want)
+	}
+}
+
+func TestQuotaReserveAlertDryRunSelectsTightestReachedThreshold(t *testing.T) {
+	quotaReportState(t)
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	add := func(until time.Duration) string {
+		t.Helper()
+		r, err := quota.AddReserve(quota.Reserve{
+			Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: now.Add(until),
+		}, now.Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	expired := add(0)
+	six := add(6 * time.Hour)
+	fortyEight := add(48 * time.Hour)
+	later := add(48*time.Hour + time.Second)
+	c := newQuotaCommand(quotaEnv{
+		now:    func() time.Time { return now.Add(-72 * time.Hour) },
+		codex:  func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured },
+		claude: func() (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured },
+	})
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&out)
+	c.SilenceUsage, c.SilenceErrors = true, true
+	c.SetArgs([]string{"reserve", "alert", "--dry-run", "--now", now.Format(time.RFC3339), "--route", filepath.Join(t.TempDir(), "absent.json"), "--format", "json"})
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Reserves int `json:"reserves"`
+		Alerts   []struct {
+			ReserveID  string `json:"reserve_id"`
+			EventID    string `json:"event_id"`
+			Status     string `json:"status"`
+			Title      string `json:"title"`
+			Summary    string `json:"summary"`
+			NextAction string `json:"next_action"`
+		} `json:"alerts"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Reserves != 3 || len(got.Alerts) != 3 {
+		t.Fatalf("expired %s should be absent: %s", expired, &out)
+	}
+	first, second, skipped := got.Alerts[0], got.Alerts[1], got.Alerts[2]
+	if first.EventID != six+"-6h" || second.EventID != fortyEight+"-48h" ||
+		first.Status != "would_send" || second.Status != "would_send" ||
+		skipped.ReserveID != later || skipped.EventID != "" || skipped.Status != "skipped" {
+		t.Fatalf("thresholds: %s", &out)
+	}
+	if first.Title != "Kvote går ut innen 6h: codex full" ||
+		first.Summary != "codex full går ut 19.12 kl. 17:00. Nå: ukjent" ||
+		first.NextAction != "Bruk kvoten før den går ut, hvis det lønner seg." {
+		t.Fatalf("notification text: %+v", first)
 	}
 }

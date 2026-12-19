@@ -3853,7 +3853,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Notify one fixed Slack channel about an agent_finished, agent_stopped, or feedback_required event. A v4 request binds an explicit codex/claude provider, physical origin/context root, IANA timezone and frozen local event time, without source documents. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer, matched to the event; before_start is only valid for agent_stopped. Title/summary/action limits are 60/100/140 Unicode characters; the plain-text message has three lines and at most 480 characters. A v5 request is v4 plus the proven Herdr workspace and tab display labels, at most 32 characters each, appended to the first line. A v6 request is v4, optionally with the v5 Herdr labels, plus one owner-selected https app link; the plain text stays unchanged and Slack blocks show it as plain text with a separate Ply-built \u00c5pne plyapp link. v4, v5 and v6 share the event identity. Requests v1-v3 of the removed delivery process are refused; their stored records are read as history and never sent again. Source, sender, event and channel are claims; transport acknowledgement does not attest product correctness or human QA. No automatic detection or retry occurs.",
+        "long": "Notify one fixed Slack channel about an agent_finished, agent_stopped, or feedback_required event. A v4 request binds an explicit codex/claude provider, physical origin/context root, IANA timezone and frozen local event time, without source documents. A native quota reserve alert uses ply as its origin. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer, matched to the event; before_start is only valid for agent_stopped. Title/summary/action limits are 60/100/140 Unicode characters; the plain-text message has three lines and at most 480 characters. A v5 request is v4 plus the proven Herdr workspace and tab display labels, at most 32 characters each, appended to the first line. A v6 request is v4, optionally with the v5 Herdr labels, plus one owner-selected https app link; the plain text stays unchanged and Slack blocks show it as plain text with a separate Ply-built \u00c5pne plyapp link. v4, v5 and v6 share the event identity. Requests v1-v3 of the removed delivery process are refused; their stored records are read as history and never sent again. Source, sender, event and channel are claims; transport acknowledgement does not attest product correctness or human QA. No automatic detection or retry occurs.",
         "path": "ply workflow notification",
         "runnable": true,
         "short": "Preview and deliver agent events",
@@ -18312,6 +18312,102 @@
       },
       "kind": "command_added",
       "path": "ply plan show"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "dry-run",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "show due notices without sending or writing notification state"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for alert"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "now",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "current time, RFC 3339 (defaults to the system clock)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "route",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "notification route JSON file (default ply-log)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Send one notification per reserve within 48 hours of expiry and again within 6 hours. Only the tightest reached threshold applies. An event is never sent twice. Use --dry-run to show the notices without sending.",
+        "path": "ply quota reserve alert",
+        "runnable": true,
+        "short": "Warn when a stored quota reset is about to expire",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "alert"
+      },
+      "kind": "command_added",
+      "path": "ply quota reserve alert"
     },
     {
       "after": {

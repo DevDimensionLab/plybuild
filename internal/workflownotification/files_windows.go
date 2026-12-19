@@ -12,6 +12,6 @@ func readFile(string, int64, bool) ([]byte, error)         { return nil, unsuppo
 func readAt(*os.File, string, int64, bool) ([]byte, error) { return nil, unsupported() }
 func stateDirectory(string, bool) (*os.File, error)        { return nil, unsupported() }
 func lockState(*os.File) (func(), error)                   { return nil, unsupported() }
-func atomicState(*os.File, []byte) error                   { return unsupported() }
+func writePrivateStateFile(*os.File, string, []byte) error { return unsupported() }
 
 func bindRoot(*os.File, string, string) error { return unsupported() }

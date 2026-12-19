@@ -187,7 +187,7 @@ func writeIntegrationState(dir *os.File, db *integrationTransportState) error {
 	if err != nil {
 		return err
 	}
-	return atomicState(dir, raw)
+	return writePrivateStateFile(dir, "state.json", raw)
 }
 
 func integrationTransportObservation(e IntegrationEvent, r *integrationTransportRecord) IntegrationObservation {

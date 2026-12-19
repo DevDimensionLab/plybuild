@@ -51,6 +51,7 @@ func newQuotaReserveCommand(env quotaEnv) *cobra.Command {
 		root.AddCommand(newQuotaReserveAction(env, action))
 	}
 	root.AddCommand(newQuotaReserveRemoveCommand(env))
+	root.AddCommand(newQuotaReserveAlertCommand(env))
 	return root
 }
 

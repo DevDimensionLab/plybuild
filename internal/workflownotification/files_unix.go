@@ -152,7 +152,7 @@ func lockState(dir *os.File) (func(), error) {
 	}
 	return func() { _ = unix.Flock(fd, unix.LOCK_UN); _ = f.Close() }, nil
 }
-func atomicState(dir *os.File, data []byte) error {
+func writePrivateStateFile(dir *os.File, leaf string, data []byte) error {
 	// A unique exclusive temporary inode; the committed name is never opened for write.
 	name := ".pending-" + strings.TrimPrefix(digestValue([]any{os.Getpid(), timeNonce()}), "sha256:")
 	fd, e := unix.Openat(int(dir.Fd()), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
@@ -174,7 +174,7 @@ func atomicState(dir *os.File, data []byte) error {
 	if e != nil {
 		return e
 	}
-	if e = unix.Renameat(int(dir.Fd()), name, int(dir.Fd()), "state.json"); e != nil {
+	if e = unix.Renameat(int(dir.Fd()), name, int(dir.Fd()), leaf); e != nil {
 		return e
 	}
 	return dir.Sync()
