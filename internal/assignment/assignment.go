@@ -41,7 +41,7 @@ type Error struct{ Class, Detail string }
 
 func (e *Error) Error() string { return e.Class + ": " + e.Detail }
 
-// Assignment is the exact content of one Assignment file.
+// Assignment is a stored work description or message.
 type Assignment struct {
 	ID        string   `json:"id"`
 	Title     string   `json:"title"`
@@ -55,6 +55,9 @@ type Assignment struct {
 	// Refs are free-text references to other work, in the order given. Ply
 	// stores and filters them and never resolves them.
 	Refs []string `json:"refs,omitempty"`
+
+	// Only on disk: identifies the take that produced a reply.
+	replyRevision int
 }
 
 // Summary is one Assignment as shown by List, without its text.
@@ -64,9 +67,9 @@ type Summary struct {
 	CreatedAt string   `json:"created_at"`
 	Repos     []string `json:"repos"`
 	Topics    []string `json:"topics,omitempty"`
-	To        string   `json:"to,omitempty"`
-	From      string   `json:"from,omitempty"`
-	Refs      []string `json:"refs,omitempty"`
+	To        string   `json:"to"`
+	From      string   `json:"from"`
+	Refs      []string `json:"refs"`
 }
 
 // InvalidFile is a *.json file that cannot be read as an Assignment.
@@ -208,7 +211,7 @@ func (s Store) addLocked(assignment Assignment) (Assignment, error) {
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(assignment); err != nil {
+	if err := encoder.Encode(storedAssignment{assignment, assignment.replyRevision}); err != nil {
 		return Assignment{}, ioError("encode "+assignment.ID, err)
 	}
 	if err := s.replace(s.path(assignment.ID), buffer.Bytes(), 0o644); err != nil {
@@ -298,7 +301,7 @@ func (s Store) read(id string) (Assignment, error) {
 }
 
 // fileFields are the exact top-level keys of an Assignment file.
-var fileFields = map[string]bool{"id": true, "title": true, "text": true, "created_at": true, "repos": true, "topics": true, "to": true, "from": true, "refs": true}
+var fileFields = map[string]bool{"reply_revision": true, "id": true, "title": true, "text": true, "created_at": true, "repos": true, "topics": true, "to": true, "from": true, "refs": true}
 
 // checkKeys rejects keys that encoding/json would accept by case folding or
 // by letting the last duplicate win, so no content is silently replaced.
@@ -329,14 +332,20 @@ func checkKeys(contents []byte) error {
 	return nil
 }
 
+// storedAssignment keeps reply recovery metadata out of public readbacks.
+type storedAssignment struct {
+	Assignment
+	ReplyRevision int `json:"reply_revision,omitempty"`
+}
+
 func decode(id string, contents []byte) (Assignment, error) {
 	if err := checkKeys(contents); err != nil {
 		return Assignment{}, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(contents))
 	decoder.DisallowUnknownFields()
-	var a Assignment
-	if err := decoder.Decode(&a); err != nil {
+	var stored storedAssignment
+	if err := decoder.Decode(&stored); err != nil {
 		if strings.HasPrefix(err.Error(), "json: unknown field ") {
 			return Assignment{}, invalid("unknown field")
 		}
@@ -345,7 +354,11 @@ func decode(id string, contents []byte) (Assignment, error) {
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return Assignment{}, invalid("data after JSON value")
 	}
+	a := stored.Assignment
+	a.replyRevision = stored.ReplyRevision
 	switch {
+	case a.replyRevision < 0 || a.replyRevision > 0 && (a.To == "" || len(a.Refs) != 1 || !idPattern.MatchString(a.Refs[0])):
+		return Assignment{}, invalid("invalid reply revision")
 	case a.ID == "":
 		return Assignment{}, invalid("missing id")
 	case a.ID != id:

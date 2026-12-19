@@ -122,7 +122,13 @@ type Attempt struct {
 	Confirmation   string  `json:"confirmation"`
 	Dispatch       string  `json:"dispatch"`
 }
+type Sender struct {
+	Name  string `json:"name"`
+	Actor string `json:"actor"`
+}
+
 type Result struct {
+	Sender         *Sender   `json:"sender"`
 	Kind           string    `json:"kind"`
 	SchemaVersion  int       `json:"schema_version"`
 	ID             string    `json:"notification_id"`
@@ -158,12 +164,14 @@ func ErrorOutput(err error) ErrorResult {
 
 type Input struct {
 	Operation, File, Route, ID, Confirm string
+	Since                               time.Time
 	Apply                               bool
 }
 
 // Dependencies are an internal composition boundary. Production uses SystemDependencies;
 // test executables can replace external transport, time and durable-write fault boundaries.
 type Dependencies struct {
+	Sender    func() (*Sender, error)
 	Now       func() time.Time
 	LookupEnv func(string) (string, bool)
 	Transport func(context.Context, string, []byte) Observation

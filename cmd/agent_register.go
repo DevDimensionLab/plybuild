@@ -152,7 +152,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 		Short: "Register this agent session on this machine",
 		Long: "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\n" +
 			"working directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n" +
-			"~/.local/state); hello again from the same session replaces it. The name matches " + agentregister.NamePattern.String() + ".\n" +
+			"~/.local/state); hello again from the same session replaces it. The name matches " + agentregister.NamePattern.String() + "; owner is reserved.\n" +
 			"Ply puts the status prefix of the agent's role in front of the label of its Herdr tab (see ply agent-status); the rest of the\n" +
 			"label stays. A label is display only and never identifies an agent.\n" +
 			"In a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\n" +
@@ -561,6 +561,17 @@ func agentCheckRegistered(projects []workspace.ProjectRecord, project, repo stri
 
 // agentSession reads the provider and its session ID from the environment.
 func agentSession() (provider, session string, err error) {
+	provider, session, err = optionalAgentSession()
+	if err != nil {
+		return "", "", err
+	}
+	if session == "" {
+		return "", "", agentRegisterInvalidArguments("no session in the environment: CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID must be set")
+	}
+	return provider, session, nil
+}
+
+func optionalAgentSession() (provider, session string, err error) {
 	for _, candidate := range agentregister.Providers {
 		if value := os.Getenv(intelligenceSessionVariables[candidate]); value != "" {
 			if session != "" {
@@ -568,9 +579,6 @@ func agentSession() (provider, session string, err error) {
 			}
 			provider, session = candidate, value
 		}
-	}
-	if session == "" {
-		return "", "", agentRegisterInvalidArguments("no session in the environment: CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID must be set")
 	}
 	return provider, session, nil
 }

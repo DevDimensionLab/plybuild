@@ -48,7 +48,7 @@ func (d agentMessageDependencies) records() ([]agentregister.Record, error) {
 
 // agentRequester is who sends a message or asks for a compaction, and the
 // loop run it comes from.
-type agentRequester struct{ name, loopRunID string }
+type agentRequester struct{ name, actor, loopRunID string }
 
 // requester is the one rule for who asks. In a run of a ply loop job it is
 // loop:<job>: Ply finds the job from PLY_LOOP_RUN_ID, which it gives the job's
@@ -84,9 +84,16 @@ func registeredRequester(records []agentregister.Record) (agentRequester, error)
 	if err != nil {
 		return agentRequester{}, err
 	}
+	return requesterForSession(records, provider+":"+session)
+}
+
+func requesterForSession(records []agentregister.Record, actor string) (agentRequester, error) {
 	for _, r := range records {
-		if r.Actor == provider+":"+session {
-			return agentRequester{name: r.Name}, nil
+		if r.Actor == actor {
+			if r.Name == agentregister.OwnerName {
+				return agentRequester{}, assignmentInvalidArguments("owner is reserved")
+			}
+			return agentRequester{name: r.Name, actor: r.Actor}, nil
 		}
 	}
 	return agentRequester{}, assignmentInvalidArguments("this session is not in the agent register; run ply agent hello first")
@@ -107,6 +114,20 @@ func (d agentRegisterDependencies) launchStarter() (*string, error) {
 		return nil, nil
 	}
 	return &caller.name, nil
+}
+
+func (d agentMessageDependencies) messageSender(records []agentregister.Record) (agentRequester, error) {
+	if os.Getenv(loop.RunIDEnv) != "" {
+		return d.requester(records)
+	}
+	provider, session, err := optionalAgentSession()
+	if err != nil {
+		return agentRequester{}, err
+	}
+	if session == "" {
+		return agentRequester{name: agentregister.OwnerName}, nil
+	}
+	return requesterForSession(records, provider+":"+session)
 }
 
 // deliver makes one delivery attempt for a stored message.
@@ -187,31 +208,91 @@ func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentr
 		}
 	}
 	if from == "" {
-		sender, err := d.requester(records)
+		sender, err := d.messageSender(records)
 		if err != nil {
 			return sent, err
 		}
 		from = sender.name
 	}
-	text, err := io.ReadAll(io.LimitReader(body, assignmentStdinLimit))
+	text, err := readMessageBody(body)
 	if err != nil {
-		return sent, &assignment.Error{Class: assignment.ClassIOError, Detail: "read stdin"}
+		return sent, err
 	}
 	dir, err := resolved.Data().Assignments()
 	if err != nil {
 		return sent, err
 	}
-	added, err := assignment.Open(dir).AddMessage(title, string(text), repos, nil, to, from, refs...)
+	added, err := assignment.Open(dir).AddMessage(title, text, repos, nil, to, from, refs...)
 	if err != nil {
 		return sent, err
 	}
-	sent.Project, sent.Assignment = resolved.ID, added
-	result, err := d.deliver(stderr, resolved, records, added.ID)
+	return d.deliverStoredMessage(stderr, resolved, records, added)
+}
+
+func (d agentMessageDependencies) deliverStoredMessage(stderr io.Writer, project workspace.ProjectRecord, records []agentregister.Record, message assignment.Assignment) (sentMessage, error) {
+	sent := sentMessage{Project: project.ID, Assignment: message}
+	result, err := d.deliver(stderr, project, records, message.ID)
 	if err != nil {
-		return sent, &storedError{cause: err, id: added.ID, project: string(resolved.ID)}
+		return sent, &storedError{cause: err, id: message.ID, project: string(project.ID)}
 	}
 	sent.Delivery = &result
 	return sent, nil
+}
+
+func readMessageBody(body io.Reader) (string, error) {
+	text, err := io.ReadAll(io.LimitReader(body, assignmentStdinLimit))
+	if err != nil {
+		return "", &assignment.Error{Class: assignment.ClassIOError, Detail: "read stdin"}
+	}
+	return string(text), nil
+}
+
+func (d agentMessageDependencies) replyMessage(stderr io.Writer, records []agentregister.Record, project, id string, body io.Reader) (sentMessage, error) {
+	var sent sentMessage
+	sender, err := registeredRequester(records)
+	if err != nil {
+		return sent, err
+	}
+	resolved, err := resolveAssignmentProject(d.register.workspace, project)
+	if err != nil {
+		return sent, err
+	}
+	dir, err := resolved.Data().Assignments()
+	if err != nil {
+		return sent, err
+	}
+	text, err := readMessageBody(body)
+	if err != nil {
+		return sent, err
+	}
+	reply, err := assignment.Open(dir).Reply(id, sender.actor, sender.name, text)
+	if err != nil {
+		return sentMessage{Project: resolved.ID, Assignment: reply}, err
+	}
+	return d.deliverStoredMessage(stderr, resolved, records, reply)
+}
+
+func writeSentMessage(cmd *cobra.Command, format string, sent sentMessage, failed error) error {
+	var err error
+	if sent.Assignment.ID == "" {
+		return failed
+	}
+	if format == "json" {
+		err = writeAssignmentJSON(cmd.OutOrStdout(), sent)
+	} else {
+		answer := sent.Assignment.ID + "\n"
+		if sent.Delivery != nil {
+			answer += deliveryText(sent.Delivery.Attempt) + "\n"
+		}
+		_, err = io.WriteString(cmd.OutOrStdout(), answer)
+	}
+	if failed != nil {
+		return failed
+	}
+	if err != nil {
+		return &storedError{cause: err, id: sent.Assignment.ID, project: string(sent.Project)}
+	}
+	return notDelivered(sent.Assignment.ID, string(sent.Project), *sent.Delivery)
 }
 
 // deliveryText is one attempt as "<outcome> [<reason>]", or no_attempt;
@@ -233,7 +314,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "message",
 		Short: "Send a message to another agent by its name",
-		Long: "A message is an Assignment with to and from, stored in the recipient's Project (<project wrapper>/data/assignments/). The recipient reads it with ply assignment show, takes it when it starts and marks it done; an answer is a new message whose title names the ID it answers.\n" +
+		Long: "A message is an Assignment with to and from, stored in the recipient's Project (<project wrapper>/data/assignments/). The recipient reads it with ply assignment show, takes it when it starts and marks it done; reply stores the answer with a reference and marks the held message done.\n" +
 			"Ply delivers a message by typing one line that names the Assignment into the recipient's terminal through Herdr, and only when that is safe. Every attempt is logged in data/assignments/.delivery/ and shown by ply assignment show.\n" +
 			"Ply never tries again by itself: a message that is not delivered fails with the reason, and the sender decides what happens next.",
 		Example: "  printf '%s\\n' 'Kan du se på PLAN-12?' | ply agent message send plybuild-plan --title 'Spørsmål om PLAN-12'\n" +
@@ -268,7 +349,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	send := add(&cobra.Command{
 		Use:   "send <name> --title <title> [--repo <repo-id>]... [--ref <ref>]...",
 		Short: "Store a message to the agent with that name and deliver it once",
-		Long: "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is the name this session is registered with (ply agent hello), or loop:<job> in a run of a ply loop job: Ply finds the job from PLY_LOOP_RUN_ID in its run records and refuses an ID that is not a running run whose job holds its run lock.\n" +
+		Long: "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is owner when no agent session is present, the registered name inside an agent session, or loop:<job> in a run of a ply loop job: Ply finds the job from PLY_LOOP_RUN_ID in its run records and refuses an ID that is not a running run whose job holds its run lock.\n" +
 			"The posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\n" +
 			"Each --ref is one free-text reference to what the message is about or answers, such as ASSIGNMENT-7 or plyapp:ASSIGNMENT-12, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters. Ply stores them and never resolves them; ply assignment list --ref finds the message. The line typed into the recipient's terminal does not change.\n" +
 			"The message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types «<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>».\n" +
@@ -296,30 +377,28 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 				return err
 			}
 			sent, failed := d.sendMessage(cmd.ErrOrStderr(), records, to, "", title, cmd.InOrStdin(), repos, refs)
-			if sent.Assignment.ID == "" {
-				return failed
-			}
-			if format == "json" {
-				err = writeAssignmentJSON(cmd.OutOrStdout(), sent)
-			} else {
-				answer := sent.Assignment.ID + "\n"
-				if sent.Delivery != nil {
-					answer += deliveryText(sent.Delivery.Attempt) + "\n"
-				}
-				_, err = io.WriteString(cmd.OutOrStdout(), answer)
-			}
-			if failed != nil {
-				return failed
-			}
-			if err != nil {
-				return &storedError{cause: err, id: sent.Assignment.ID, project: string(sent.Project)}
-			}
-			return notDelivered(sent.Assignment.ID, string(sent.Project), *sent.Delivery)
+			return writeSentMessage(cmd, format, sent, failed)
 		},
 	})
 	send.Flags().StringVar(&title, "title", "", "one-line title (required)")
 	send.Flags().StringArrayVar(&refs, "ref", nil, "free-text reference to other work (repeatable)")
 	send.Flags().StringArrayVar(&repos, "repo", nil, "repo ID of the recipient's Project the message concerns (repeatable; default: the repo of the recipient's register post)")
+
+	reply := add(&cobra.Command{
+		Use:   "reply <ASSIGNMENT-n> [--project <project>]",
+		Short: "Answer a message held by this session and mark it done",
+		Long:  "Read the answer from stdin under the same text rules as send. Store it in the original Project with the original ID as its ref. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
+		Args:  validate,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			records, err := d.records()
+			if err != nil {
+				return err
+			}
+			sent, err := d.replyMessage(cmd.ErrOrStderr(), records, project, args[0], cmd.InOrStdin())
+			return writeSentMessage(cmd, format, sent, err)
+		},
+	})
+	reply.Flags().StringVar(&project, "project", "", "Project containing the original message")
 
 	deliver := add(&cobra.Command{
 		Use:   "deliver <ASSIGNMENT-n>",

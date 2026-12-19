@@ -105,11 +105,12 @@ type Lifecycle struct {
 // ViewItem is one Assignment in a view, without text or claim.
 type ViewItem struct {
 	Summary
-	State    State  `json:"state"`
-	Revision int    `json:"revision"`
-	TakenAt  string `json:"taken_at,omitempty"`
-	DoneAt   string `json:"done_at,omitempty"`
-	Actor    string `json:"actor,omitempty"`
+	State     State  `json:"state"`
+	Revision  int    `json:"revision"`
+	UpdatedAt string `json:"updated_at"`
+	TakenAt   string `json:"taken_at"`
+	DoneAt    string `json:"done_at"`
+	Actor     string `json:"actor,omitempty"`
 }
 
 // ViewResult holds one view and every unreadable file; both lists are never
@@ -596,10 +597,16 @@ func (s Store) ListView(view View, refs ...string) (ViewResult, error) {
 		if !readable {
 			continue
 		}
-		item := ViewItem{Summary: summary, State: l.State, Revision: l.Revision}
+		item := ViewItem{Summary: summary, State: l.State, Revision: l.Revision, UpdatedAt: summary.CreatedAt}
+		for _, event := range l.Events {
+			item.UpdatedAt = max(item.UpdatedAt, event.At)
+			if event.Kind == EventTaken {
+				item.TakenAt = event.At
+			}
+		}
 		switch {
 		case l.Holder != nil:
-			item.TakenAt, item.Actor = l.Holder.TakenAt, l.Holder.Actor
+			item.Actor = l.Holder.Actor
 		case l.Done != nil:
 			item.DoneAt, item.Actor = l.Done.At, l.Done.Actor
 		}

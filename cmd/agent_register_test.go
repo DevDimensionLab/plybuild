@@ -335,12 +335,13 @@ func TestAgentHelloFailsWithoutExactlyOneSessionInTheEnvironment(t *testing.T) {
 func TestAgentHelloRefusesInvalidArgumentsBeforeItWrites(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	for name, args := range map[string][]string{
-		"no name":      {"hello", "--role", "planner"},
-		"no role":      {"hello", "--name", "planner"},
-		"invalid name": {"hello", "--name", "Ply Planner", "--role", "planner"},
-		"positional":   {"hello", "planner", "--name", "planner", "--role", "planner"},
-		"format":       {"hello", "--name", "planner", "--role", "planner", "--format", "yaml"},
-		"unknown flag": {"hello", "--name", "planner", "--role", "planner", "--pane", "w1:p1"},
+		"no name":       {"hello", "--role", "planner"},
+		"no role":       {"hello", "--name", "planner"},
+		"invalid name":  {"hello", "--name", "Ply Planner", "--role", "planner"},
+		"reserved name": {"hello", "--name", "owner", "--role", "planner"},
+		"positional":    {"hello", "planner", "--name", "planner", "--role", "planner"},
+		"format":        {"hello", "--name", "planner", "--role", "planner", "--format", "yaml"},
+		"unknown flag":  {"hello", "--name", "planner", "--role", "planner", "--pane", "w1:p1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			directory := registerSession(t, "s-1", "")

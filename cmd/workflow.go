@@ -20,7 +20,9 @@ func newWorkflowCommand() *cobra.Command {
 	command.AddCommand(newWorkflowGoalStartCommand(taskwork.SystemDependencies(), systemAgentQuotaReaders()))
 	command.AddCommand(newWorkflowStatusCommand(taskwork.SystemDependencies()))
 	command.AddCommand(newWorkflowTraceCommand(taskwork.SystemDependencies()))
-	command.AddCommand(NewWorkflowNotificationCommand(workflownotification.SystemDependencies()))
+	notifications := workflownotification.SystemDependencies()
+	notifications.Sender = notificationSender
+	command.AddCommand(NewWorkflowNotificationCommand(notifications))
 	command.AddCommand(newWorkflowInputCommand(humaninput.SystemDependencies()))
 	return command
 }

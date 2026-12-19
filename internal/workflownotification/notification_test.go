@@ -534,3 +534,72 @@ func TestDocumentationFixturePassesRealValidator(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestNotificationShowPreservesSessionSender(t *testing.T) {
+	for _, sender := range []*Sender{nil, {Name: "planner", Actor: "codex:session"}} {
+		f := newFixture(t)
+		f.deps.Sender = func() (*Sender, error) { return sender, nil }
+		p := f.preview(t)
+		if _, err := f.apply(t, p); err != nil {
+			t.Fatal(err)
+		}
+		f.deps.Sender = func() (*Sender, error) { t.Fatal("readback looked up current sender"); return nil, nil }
+		out, err := Execute(f.deps, Input{Operation: "show", ID: p.ID, Route: f.input.Route})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(out)
+		value, _ := json.Marshal(sender)
+		field := append([]byte(`"sender":`), value...)
+		if !bytes.Contains(b, field) || !bytes.Contains(stateBytes(t, f), field) {
+			t.Fatalf("missing sender %s in record or show", value)
+		}
+	}
+}
+
+func TestNotificationListReadsStoredEventsWithoutCredentials(t *testing.T) {
+	f := newFixture(t)
+	for i := 1; i <= 2; i++ {
+		f.request.Event.ID = fmt.Sprintf("event-%d", i)
+		f.request.Public.TaskTitle = fmt.Sprintf("Title %d", i)
+		f.deps.Now = func() time.Time { return time.Date(2026, 10, i, 12, 0, 0, 0, time.UTC) }
+		f.save(t)
+		if _, err := f.apply(t, f.preview(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := stateBytes(t, f)
+	f.deps.LookupEnv = func(string) (string, bool) { t.Fatal("list read credentials"); return "", false }
+	for _, tc := range []struct {
+		since string
+		count int
+	}{{"", 2}, {"2026-10-01T14:00:00+02:00", 1}, {"2026-10-02T12:00:00Z", 0}} {
+		in := Input{Operation: "list", Route: f.input.Route}
+		if tc.since != "" {
+			in.Since, _ = time.Parse(time.RFC3339, tc.since)
+		}
+		out, err := Execute(f.deps, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(out)
+		var list struct {
+			Items []struct {
+				ID, Time, Status, Title string
+				Sender                  *Sender
+			}
+		}
+		if err := json.Unmarshal(b, &list); err != nil || len(list.Items) != tc.count {
+			t.Fatalf("%s: %v", b, err)
+		}
+		if len(list.Items) > 0 {
+			first := list.Items[0]
+			if first.ID == "" || first.Title != "Title 2" || first.Status != "done" || first.Time != "2026-10-02T12:00:00Z" || first.Sender != nil {
+				t.Fatal(first)
+			}
+		}
+	}
+	if !bytes.Equal(before, stateBytes(t, f)) || f.posts != 2 {
+		t.Fatal("list changed the store or sent a notification")
+	}
+}

@@ -1,24 +1,30 @@
 package workflownotification
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
 
 type record struct {
-	RequestBytes     []byte    `json:"request_bytes"`
-	RequestPath      string    `json:"request_path"`
-	Request          Request   `json:"-"`
-	Route            Route     `json:"route"`
-	RouteSHA         string    `json:"route_sha256"`
-	CredentialSHA    string    `json:"credential_sha256"`
-	Basis            string    `json:"basis"`
-	SendConfirmation string    `json:"send_confirmation"`
-	Payload          Payload   `json:"payload"`
-	Attempts         []Attempt `json:"attempts"`
+	// Legacy records omitted sender. Keep absence distinct from an explicit null
+	// when re-encoding the database for its integrity check.
+	SenderBytes      json.RawMessage `json:"sender,omitempty"`
+	Sender           *Sender         `json:"-"`
+	RequestBytes     []byte          `json:"request_bytes"`
+	RequestPath      string          `json:"request_path"`
+	Request          Request         `json:"-"`
+	Route            Route           `json:"route"`
+	RouteSHA         string          `json:"route_sha256"`
+	CredentialSHA    string          `json:"credential_sha256"`
+	Basis            string          `json:"basis"`
+	SendConfirmation string          `json:"send_confirmation"`
+	Payload          Payload         `json:"payload"`
+	Attempts         []Attempt       `json:"attempts"`
 	// historical marks a stored request older than any version this code sends.
 	historical bool
 	// id is the record's key in the state it was read from.
@@ -81,6 +87,9 @@ func readDatabase(dir *os.File) (*database, error) {
 		if r != nil {
 			r.Request, r.historical, e = parseRecordedRequest(r.RequestBytes)
 			r.id = id
+			if len(r.SenderBytes) != 0 && e == nil {
+				e = json.Unmarshal(r.SenderBytes, &r.Sender)
+			}
 		}
 		// A historical v1 gate record has no event; the state integrity digest binds its ID.
 		if r == nil || e != nil || !idPattern.MatchString(id) || (r.Request.Event != nil || !r.historical) && id != identity(r.Request) || r.Route.Name != db.Route || r.RouteSHA != db.RouteSHA || r.Basis == "" || !digestPattern.MatchString(r.CredentialSHA) || !digestPattern.MatchString(r.SendConfirmation) || len(r.Attempts) == 0 || !r.historical && digestValue(r.Payload) != digestValue(message(r.Request)) {
@@ -177,5 +186,39 @@ func result(id string, r *record, freshness string) Result {
 	if r.historical {
 		reasons = append(reasons, historicalReason)
 	}
-	return Result{"ply.workflow.notification", 1, id, Digest(r.RequestBytes), r.Request.Source, RouteView{r.Route.Name, r.Route.ChannelLabel, "claimed", r.RouteSHA}, "reported", last.State, freshness, digestValue(r.Payload), attempts, last.RetryNotBefore, reasons, r.Request.Public.NextAction, persistence, r.Request.Event}
+	return Result{r.Sender, "ply.workflow.notification", 1, id, Digest(r.RequestBytes), r.Request.Source, RouteView{r.Route.Name, r.Route.ChannelLabel, "claimed", r.RouteSHA}, "reported", last.State, freshness, digestValue(r.Payload), attempts, last.RetryNotBefore, reasons, r.Request.Public.NextAction, persistence, r.Request.Event}
+}
+
+type ListItem struct {
+	ID     string    `json:"id"`
+	Time   time.Time `json:"time"`
+	Sender *Sender   `json:"sender"`
+	Status string    `json:"status"`
+	Title  string    `json:"title"`
+}
+
+type ListResult struct {
+	Items []ListItem `json:"items"`
+}
+
+func listRecords(db *database, since time.Time) (any, error) {
+	out := ListResult{Items: []ListItem{}}
+	if db == nil {
+		return out, nil
+	}
+	for id, r := range db.Records {
+		stamp := r.Attempts[0].ReservedAt
+		at, err := time.Parse(time.RFC3339, stamp)
+		if err != nil {
+			e := fail(1, "state_corrupt", "The notification reservation time is invalid.")
+			return ErrorOutput(e), e
+		}
+		if since.IsZero() || at.After(since) {
+			out.Items = append(out.Items, ListItem{id, at.UTC(), r.Sender, r.Request.Public.Status, r.Request.Public.TaskTitle})
+		}
+	}
+	slices.SortFunc(out.Items, func(a, b ListItem) int {
+		return cmp.Or(b.Time.Compare(a.Time), strings.Compare(a.ID, b.ID))
+	})
+	return out, nil
 }

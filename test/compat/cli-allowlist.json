@@ -240,7 +240,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\nworking directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n~/.local/state); hello again from the same session replaces it. The name matches ^[a-z0-9][a-z0-9-]{0,63}$.\nPly puts the status prefix of the agent's role in front of the label of its Herdr tab (see ply agent-status); the rest of the\nlabel stays. A label is display only and never identifies an agent.\nIn a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\nHello reads launch metadata when PLY_AGENT_STARTED_BY=ply and PLY_ACTOR is the name or <provider>:<name>. PLY_AGENT_PROJECT and\nPLY_AGENT_REPO are checked like --project and --repo. PLY_AGENT_MODEL and PLY_AGENT_EFFORT supply the model and effort. Explicit flags\ntake precedence. A new post takes its Task from PLY_AGENT_TASK and its plan from PLY_AGENT_PLAN (<project>:PLAN-<n>); an invalid\nplan gives a warning. A hello that replaces a post keeps its Task and plan. Use ply agent plan to change its plan.\nThe answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\nA deviation is a warning, never a refusal.",
+        "long": "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\nworking directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n~/.local/state); hello again from the same session replaces it. The name matches ^[a-z0-9][a-z0-9-]{0,63}$; owner is reserved.\nPly puts the status prefix of the agent's role in front of the label of its Herdr tab (see ply agent-status); the rest of the\nlabel stays. A label is display only and never identifies an agent.\nIn a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\nHello reads launch metadata when PLY_AGENT_STARTED_BY=ply and PLY_ACTOR is the name or <provider>:<name>. PLY_AGENT_PROJECT and\nPLY_AGENT_REPO are checked like --project and --repo. PLY_AGENT_MODEL and PLY_AGENT_EFFORT supply the model and effort. Explicit flags\ntake precedence. A new post takes its Task from PLY_AGENT_TASK and its plan from PLY_AGENT_PLAN (<project>:PLAN-<n>); an invalid\nplan gives a warning. A hello that replaces a post keeps its Task and plan. Use ply agent plan to change its plan.\nThe answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\nA deviation is a warning, never a refusal.",
         "path": "ply agent hello",
         "runnable": true,
         "short": "Register this agent session on this machine",
@@ -3809,7 +3809,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Preview or send one agent-event notification. Read-only preview is the default. --apply requires the exact --confirm digest from preview and performs at most one Slack POST after durable reservation. Exact duplicate sends read the preserved result without another POST. Recheck that the event is current and the route is authorized before apply. Feedback requires a necessary answer; optional questions and internal corrections do not trigger notifications.",
+        "long": "Preview or send one agent-event notification. Send records the registered session sender (name and actor), or null outside an agent session. Read-only preview is the default. --apply requires the exact --confirm digest from preview and performs at most one Slack POST after durable reservation. Exact duplicate sends read the preserved result without another POST. Recheck that the event is current and the route is authorized before apply. Feedback requires a necessary answer; optional questions and internal corrections do not trigger notifications.",
         "path": "ply workflow notification send",
         "runnable": true,
         "short": "Preview or send one agent-event notification",
@@ -3923,7 +3923,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read a preserved notification without credentials or writes. Show separates transport state from source freshness. Unknown is a successful readback, never permission to resend. No locks, credentials, recovery writes or Slack calls are used.",
+        "long": "Read a preserved notification without credentials or writes. Show includes the stored sender and separates transport state from source freshness. Unknown is a successful readback, never permission to resend. No locks, credentials, recovery writes or Slack calls are used.",
         "path": "ply workflow notification show",
         "runnable": true,
         "short": "Read a preserved notification without credentials or writes",
@@ -10614,7 +10614,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "A message is an Assignment with to and from, stored in the recipient's Project (<project wrapper>/data/assignments/). The recipient reads it with ply assignment show, takes it when it starts and marks it done; an answer is a new message whose title names the ID it answers.\nPly delivers a message by typing one line that names the Assignment into the recipient's terminal through Herdr, and only when that is safe. Every attempt is logged in data/assignments/.delivery/ and shown by ply assignment show.\nPly never tries again by itself: a message that is not delivered fails with the reason, and the sender decides what happens next.",
+        "long": "A message is an Assignment with to and from, stored in the recipient's Project (<project wrapper>/data/assignments/). The recipient reads it with ply assignment show, takes it when it starts and marks it done; reply stores the answer with a reference and marks the held message done.\nPly delivers a message by typing one line that names the Assignment into the recipient's terminal through Herdr, and only when that is safe. Every attempt is logged in data/assignments/.delivery/ and shown by ply assignment show.\nPly never tries again by itself: a message that is not delivered fails with the reason, and the sender decides what happens next.",
         "path": "ply agent message",
         "runnable": true,
         "short": "Send a message to another agent by its name",
@@ -18333,6 +18333,89 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
+            "usage": "Output format: text or json"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "route",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Explicit non-secret route JSON file"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "since",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Only notifications first reserved after this RFC3339 timestamp"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read the route's notification store without credentials. Time is the first attempt's reserved_at, status is public.status and title is public.task_title. --since selects times strictly after the given instant.",
+        "path": "ply workflow notification list",
+        "runnable": true,
+        "short": "List stored notifications newest first",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list --route FILE [--since <RFC3339>]"
+      },
+      "kind": "command_added",
+      "path": "ply workflow notification list"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
             "usage": "output format (text or json)"
           },
           {
@@ -19338,102 +19421,6 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "stringArray",
-            "usage": "only Assignments that carry this ref or have it as ID (repeatable: all must be present)"
-          },
-          {
-            "annotations": {},
-            "default": "available",
-            "deprecated": "",
-            "hidden": false,
-            "name": "view",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "available, taken, archive or all"
-          }
-        ],
-        "has_args_validator": true,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
-        "path": "ply assignment list",
-        "runnable": true,
-        "short": "List Assignments by number, and files that cannot be read",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "list [--view available|taken|archive|all] [--ref <ref>]..."
-      },
-      "kind": "command_added",
-      "path": "ply assignment list"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "text",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (text or json)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for list"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
-          },
-          {
-            "annotations": {},
-            "default": "[]",
-            "deprecated": "",
-            "hidden": false,
-            "name": "ref",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "stringArray",
             "usage": "only plans with this exact ref on the plan or a step (repeatable; any match)"
           },
           {
@@ -20178,6 +20165,76 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for reply"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project containing the original message"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read the answer from stdin under the same text rules as send. Store it in the original Project with the original ID as its ref. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
+        "path": "ply agent message reply",
+        "runnable": true,
+        "short": "Answer a message held by this session and mark it done",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "reply <ASSIGNMENT-n> [--project <project>]"
+      },
+      "kind": "command_added",
+      "path": "ply agent message reply"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for request-run"
           },
           {
@@ -20532,7 +20589,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is the name this session is registered with (ply agent hello), or loop:<job> in a run of a ply loop job: Ply finds the job from PLY_LOOP_RUN_ID in its run records and refuses an ID that is not a running run whose job holds its run lock.\nThe posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\nEach --ref is one free-text reference to what the message is about or answers, such as ASSIGNMENT-7 or plyapp:ASSIGNMENT-12, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters. Ply stores them and never resolves them; ply assignment list --ref finds the message. The line typed into the recipient's terminal does not change.\nThe message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types \u00ab<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>\u00bb.\nFor a working Codex, Ply waits for the line to appear in the input field, presses Tab once, and checks that the line is in the queue and the field is empty.\nOutput is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>. When it is not delivered send exits with message_not_delivered and the message stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\nOnce the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\nReasons for not_delivered: recipient_not_running, session_not_bound <panes> (no live session has the name, but Herdr has agent panes with the name or in a tab with it as label: the agent may run without the session it registered), recipient_ambiguous (several live sessions with the name), recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), herdr_unavailable, recipient_blocked, recipient_state_unknown, input_has_text, input_unreadable, delivery_in_progress.\nAfter unknown the line may have been typed. Reasons include already_on_screen (the message was visible before sending), input_message_not_observed (the Codex field never showed the line), tab_failed (Herdr could not confirm sending Tab), not_in_queue (the queue did not show the line), and input_still_has_message (the line remained in the input field). For input_still_has_message or input_unreadable after submitting to Claude and observing working, Ply saves the last ANSI screen it could read, if any. Run ply assignment show ASSIGNMENT-n --format json to read it. Readers must accept reasons they do not know.\ndelivered means Herdr accepted the line and Ply saw a sign of it; that the recipient has read it shows only when it takes the Assignment.",
+        "long": "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is owner when no agent session is present, the registered name inside an agent session, or loop:<job> in a run of a ply loop job: Ply finds the job from PLY_LOOP_RUN_ID in its run records and refuses an ID that is not a running run whose job holds its run lock.\nThe posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\nEach --ref is one free-text reference to what the message is about or answers, such as ASSIGNMENT-7 or plyapp:ASSIGNMENT-12, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters. Ply stores them and never resolves them; ply assignment list --ref finds the message. The line typed into the recipient's terminal does not change.\nThe message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types \u00ab<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>\u00bb.\nFor a working Codex, Ply waits for the line to appear in the input field, presses Tab once, and checks that the line is in the queue and the field is empty.\nOutput is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>. When it is not delivered send exits with message_not_delivered and the message stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\nOnce the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\nReasons for not_delivered: recipient_not_running, session_not_bound <panes> (no live session has the name, but Herdr has agent panes with the name or in a tab with it as label: the agent may run without the session it registered), recipient_ambiguous (several live sessions with the name), recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), herdr_unavailable, recipient_blocked, recipient_state_unknown, input_has_text, input_unreadable, delivery_in_progress.\nAfter unknown the line may have been typed. Reasons include already_on_screen (the message was visible before sending), input_message_not_observed (the Codex field never showed the line), tab_failed (Herdr could not confirm sending Tab), not_in_queue (the queue did not show the line), and input_still_has_message (the line remained in the input field). For input_still_has_message or input_unreadable after submitting to Claude and observing working, Ply saves the last ANSI screen it could read, if any. Run ply assignment show ASSIGNMENT-n --format json to read it. Readers must accept reasons they do not know.\ndelivered means Herdr accepted the line and Ply saw a sign of it; that the recipient has read it shows only when it takes the Assignment.",
         "path": "ply agent message send",
         "runnable": true,
         "short": "Store a message to the agent with that name and deliver it once",
@@ -21312,6 +21369,141 @@
       },
       "kind": "command_added",
       "path": "ply version"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "from",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only messages from this sender"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "ref",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "only Assignments that carry this ref or have it as ID (repeatable: all must be present)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "since",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only Assignments updated after this RFC3339 timestamp"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "to",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only messages to this recipient"
+          },
+          {
+            "annotations": {},
+            "default": "available",
+            "deprecated": "",
+            "hidden": false,
+            "name": "view",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "available, taken, archive or all"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
+        "path": "ply assignment list",
+        "runnable": true,
+        "short": "List Assignments by number, and files that cannot be read",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list [--view available|taken|archive|all] [--ref <ref>]... [--to <name>] [--from <name>] [--since <RFC3339>]"
+      },
+      "kind": "command_added",
+      "path": "ply assignment list"
     },
     {
       "after": {

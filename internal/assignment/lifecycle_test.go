@@ -151,11 +151,13 @@ func TestTakeDoneJourneyArchivesWithoutOtherEffects(t *testing.T) {
 	requireView(t, s, ViewTaken, "ASSIGNMENT-2")
 
 	before := snapshotTree(t, filepath.Dir(dir))
+	finished := fixedNow.Add(time.Hour)
+	s.now = func() time.Time { return finished }
 	done, err := s.Done("ASSIGNMENT-2", claim1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if done.State != StateDone || done.Revision != 2 || done.Holder != nil || !reflect.DeepEqual(done.Done, &DoneBy{Actor: "a", At: lifecycleAt}) {
+	if done.State != StateDone || done.Revision != 2 || done.Holder != nil || !reflect.DeepEqual(done.Done, &DoneBy{Actor: "a", At: finished.UTC().Format(time.RFC3339)}) {
 		t.Fatalf("done %+v", done)
 	}
 	requireView(t, s, ViewAvailable, "ASSIGNMENT-1", "ASSIGNMENT-3")
@@ -167,7 +169,7 @@ func TestTakeDoneJourneyArchivesWithoutOtherEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	item := result.Items[0]
-	if item.State != StateDone || item.Revision != 2 || item.DoneAt != lifecycleAt || item.Actor != "a" || item.TakenAt != "" || item.Title != "T2" || result.View != ViewArchive {
+	if item.State != StateDone || item.Revision != 2 || item.UpdatedAt != finished.UTC().Format(time.RFC3339) || item.DoneAt != item.UpdatedAt || item.Actor != "a" || item.TakenAt != lifecycleAt || item.Title != "T2" || result.View != ViewArchive {
 		t.Fatalf("archive item %+v", item)
 	}
 	changed := diffTrees(before, snapshotTree(t, filepath.Dir(dir)))
@@ -823,9 +825,9 @@ func TestViewItemsCarryStateWithoutClaims(t *testing.T) {
 		return out
 	}
 	want := [][]string{
-		{"actor", "created_at", "id", "repos", "revision", "state", "taken_at", "title"},
-		{"actor", "created_at", "done_at", "id", "repos", "revision", "state", "title"},
-		{"created_at", "id", "repos", "revision", "state", "title"},
+		{"actor", "created_at", "done_at", "from", "id", "refs", "repos", "revision", "state", "taken_at", "title", "to", "updated_at"},
+		{"actor", "created_at", "done_at", "from", "id", "refs", "repos", "revision", "state", "taken_at", "title", "to", "updated_at"},
+		{"created_at", "done_at", "from", "id", "refs", "repos", "revision", "state", "taken_at", "title", "to", "updated_at"},
 	}
 	for i, item := range shape.Items {
 		if !reflect.DeepEqual(keys(item), want[i]) {

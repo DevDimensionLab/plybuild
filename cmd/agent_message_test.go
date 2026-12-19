@@ -435,8 +435,6 @@ func TestAgentMessageSendRefusesBeforeItStores(t *testing.T) {
 			"assignment_invalid_arguments: the title of a message must not contain control characters"},
 		"sender not registered": {func(t *testing.T) { t.Setenv("CLAUDE_CODE_SESSION_ID", "unregistered") }, []string{"b-plan", "--title", "T"},
 			"assignment_invalid_arguments: this session is not in the agent register; run ply agent hello first"},
-		"no session": {func(t *testing.T) { t.Setenv("CLAUDE_CODE_SESSION_ID", "") }, []string{"b-plan", "--title", "T"},
-			"agent_register_invalid_arguments: no session in the environment: CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID must be set"},
 		"repo of another project": {nil, []string{"b-plan", "--title", "T", "--repo", "a-app"},
 			"assignment_invalid_arguments: --repo must be a repo ID of project b"},
 		"name in two projects": {func(t *testing.T) {
@@ -742,6 +740,116 @@ func TestAgentMessageSendRefusesALoopRunThatIsNotRunning(t *testing.T) {
 			_, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T")
 			requireAssignmentError(t, err, "assignment_invalid_arguments: PLY_LOOP_RUN_ID names no running ply loop run in this workspace")
 			requireNoMessages(t, herdr, root)
+		})
+	}
+}
+
+func TestOwnerSendsAndAgentRepliesToTakenMessage(t *testing.T) {
+	root, herdr := messageWorld(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	run := func(body string, args ...string) string {
+		t.Helper()
+		out, err := runMessage(t, herdr, root+"/b/app", body, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	title := strings.Repeat("Æ", 200)
+	out := run("Spørsmål", "agent", "message", "send", "b-plan", "--title", title, "--format", "json")
+	var sent sentMessage
+	decodeAssignmentJSON(t, out, &sent)
+	if sent.Assignment.From != "owner" || sent.Delivery.Outcome != agentmessage.OutcomeDelivered {
+		t.Fatal(out)
+	}
+	id := sent.Assignment.ID
+	t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
+	run("", "assignment", "take", id, "--revision", "0", "--as", "claude:"+messageRecipientID)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", messageSenderID)
+	if _, err := runMessage(t, herdr, root+"/b/app", "wrong", "agent", "message", "reply", id); err == nil {
+		t.Fatal("another holder replied")
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
+	out = run("Svar\n", "agent", "message", "reply", id, "--format", "json")
+	var reply sentMessage
+	decodeAssignmentJSON(t, out, &reply)
+	a := reply.Assignment
+	if reply.Project != "b" || a.From != "b-plan" || a.To != "owner" || a.Text != "Svar\n" || a.Title != "Svar: "+strings.Repeat("Æ", 194) || !reflect.DeepEqual(a.Refs, []string{id}) || reply.Delivery.Outcome != "stored_for_owner" || len(herdr.sent) != 1 {
+		t.Fatal(out, herdr.sent)
+	}
+	var shown struct{ Lifecycle assignment.Lifecycle }
+	decodeAssignmentJSON(t, run("", "assignment", "show", id, "--format", "json"), &shown)
+	if shown.Lifecycle.State != assignment.StateDone {
+		t.Fatal(shown)
+	}
+	if _, err := runMessage(t, herdr, root+"/b/app", "duplicate", "agent", "message", "reply", id); err == nil {
+		t.Fatal("replied twice")
+	}
+}
+
+func TestAssignmentListBySenderRecipientAndChange(t *testing.T) {
+	root, herdr := messageWorld(t)
+	if _, err := runMessage(t, herdr, root, "body", "agent", "message", "send", "b-plan", "--title", "T", "--ref", "PLAN-1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		to, from, since string
+		count           int
+	}{
+		{"b-plan", "a-plan", "2000-01-01T01:00:00+01:00", 1},
+		{"other", "a-plan", "2000-01-01T00:00:00Z", 0},
+		{"b-plan", "other", "2000-01-01T00:00:00Z", 0},
+		{"b-plan", "a-plan", "2999-01-01T00:00:00Z", 0},
+	} {
+		out, err := runMessage(t, herdr, root, "", "assignment", "list", "--project", "b", "--to", tc.to, "--from", tc.from, "--since", tc.since, "--format", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var list struct{ Items []map[string]any }
+		decodeAssignmentJSON(t, out, &list)
+		if len(list.Items) != tc.count {
+			t.Fatal(out)
+		}
+		if tc.count > 0 {
+			for _, key := range []string{"to", "from", "title", "refs", "state", "created_at", "taken_at", "done_at", "updated_at"} {
+				if _, ok := list.Items[0][key]; !ok {
+					t.Fatal("missing", key, out)
+				}
+			}
+		}
+	}
+}
+
+func TestAgentReplyUsesMessageDeliveryInOriginalProject(t *testing.T) {
+	for _, tc := range []struct{ project, outcome, reason string }{
+		{"b", agentmessage.OutcomeDelivered, ""},
+		{"a", agentmessage.OutcomeNotDelivered, agentmessage.ReasonRecipientProjectChanged},
+	} {
+		t.Run(tc.project, func(t *testing.T) {
+			root, herdr := messageWorld(t)
+			registerPost(t, agentregister.Record{Actor: "claude:" + messageSenderID, Name: "a-plan", Project: tc.project, Repo: tc.project + "-app", Cwd: root + "/" + tc.project + "/app"})
+			original, err := runMessage(t, herdr, root, "question", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sent sentMessage
+			decodeAssignmentJSON(t, original, &sent)
+			t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
+			if _, err := runMessage(t, herdr, root, "", "assignment", "take", sent.Assignment.ID, "--project", "b", "--as", "claude:"+messageRecipientID, "--revision", "0"); err != nil {
+				t.Fatal(err)
+			}
+			agent := herdrAgent("claude", messageSenderID, "w1:p3", "w1:t3", root)
+			agent.Status = "idle"
+			herdr.agents = append(herdr.agents, agent)
+			out, err := runMessage(t, herdr, root, "answer", "agent", "message", "reply", sent.Assignment.ID, "--project", "b", "--format", "json")
+			if (err != nil) != (tc.reason != "") {
+				t.Fatal(out, err)
+			}
+			var reply sentMessage
+			decodeAssignmentJSON(t, out, &reply)
+			if reply.Project != "b" || reply.Assignment.To != "a-plan" || reply.Delivery.Outcome != tc.outcome || reply.Delivery.Reason != tc.reason {
+				t.Fatal(out)
+			}
 		})
 	}
 }

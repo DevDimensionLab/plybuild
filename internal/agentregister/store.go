@@ -153,6 +153,9 @@ type document struct {
 	Record
 }
 
+// OwnerName is reserved for a message sent outside an agent session.
+const OwnerName = "owner"
+
 // Put replaces the post of r.Actor with r, registered now, and returns it.
 func (s Store) Put(r Record) (Record, error) {
 	return s.writeLocked(func() (Record, error) { return s.put(r) })
@@ -284,6 +287,9 @@ func (s Store) writeLocked(write func() (Record, error)) (r Record, err error) {
 func (s Store) put(r Record) (Record, error) {
 	if !filepath.IsAbs(s.dir) {
 		return Record{}, invalidArguments("register directory must be absolute")
+	}
+	if r.Name == OwnerName {
+		return Record{}, invalidArguments("owner is reserved")
 	}
 	r.RegisteredAt = s.now().UTC().Format(timeLayout)
 	return s.write(r)

@@ -49,3 +49,16 @@ func TestNotificationHelpNamesShortAndHerdrRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationSenderUsesRegisteredSession(t *testing.T) {
+	messageWorld(t)
+	sender, err := notificationSender()
+	if err != nil || sender == nil || sender.Name != "a-plan" || sender.Actor != "claude:"+messageSenderID {
+		t.Fatalf("registered sender %v, error %v", sender, err)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	sender, err = notificationSender()
+	if err != nil || sender != nil {
+		t.Fatalf("outside session: sender %v, error %v", sender, err)
+	}
+}

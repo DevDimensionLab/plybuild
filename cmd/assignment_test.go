@@ -300,7 +300,7 @@ const assignmentBeforeRefs = `{
 }
 `
 
-func TestAssignmentWithoutRefsReadsAndListsAsBefore(t *testing.T) {
+func TestAssignmentWithoutRefsReadsAndListsWithoutRewriting(t *testing.T) {
 	_, a := refsWorkspace(t)
 	want := "{\n  \"project\": \"a\",\n  \"assignment\": " + strings.ReplaceAll(strings.TrimSuffix(assignmentBeforeRefs, "\n"), "\n", "\n  ") + `,
   "lifecycle": {
@@ -325,7 +325,7 @@ func TestAssignmentWithoutRefsReadsAndListsAsBefore(t *testing.T) {
 		Items []map[string]json.RawMessage `json:"items"`
 	}
 	decodeAssignmentJSON(t, mustRun(t, a, "list", "--format", "json"), &listed)
-	if len(listed.Items) != 3 || len(listed.Items[0]) != 7 || listed.Items[0]["refs"] != nil {
+	if len(listed.Items) != 3 || string(listed.Items[0]["refs"]) != "null" || string(listed.Items[0]["updated_at"]) != string(listed.Items[0]["created_at"]) {
 		t.Fatalf("list json %v", listed.Items)
 	}
 	// The file is still the one the earlier Ply wrote.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
 	"github.com/spf13/cobra"
@@ -27,6 +28,37 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 		return c.Help()
 	}
 	parent.SetFlagErrorFunc(func(c *cobra.Command, e error) error { return notificationUsage(c, "Invalid notification flags.") })
+	var listRoute, since, listFormat string
+	list := &cobra.Command{
+		Use:   "list --route FILE [--since <RFC3339>]",
+		Short: "List stored notifications newest first",
+		Long:  "Read the route's notification store without credentials. Time is the first attempt's reserved_at, status is public.status and title is public.task_title. --since selects times strictly after the given instant.",
+		Args: func(c *cobra.Command, args []string) error {
+			if len(args) != 0 || listRoute == "" || (listFormat != "json" && listFormat != "text") {
+				return notificationUsage(c, "Provide a route and a text or json output format.")
+			}
+			return nil
+		},
+		RunE: func(c *cobra.Command, args []string) error {
+			in := notification.Input{Operation: "list", Route: listRoute}
+			if c.Flags().Changed("since") {
+				var err error
+				in.Since, err = time.Parse(time.RFC3339, since)
+				if err != nil {
+					return notificationUsage(c, "--since must be an RFC3339 timestamp.")
+				}
+			}
+			out, err := notification.Execute(d, in)
+			if renderErr := renderNotification(c, listFormat, out); renderErr != nil {
+				return renderErr
+			}
+			return err
+		},
+	}
+	list.Flags().StringVar(&listRoute, "route", "", "Explicit non-secret route JSON file")
+	list.Flags().StringVar(&listFormat, "format", "text", "Output format: text or json")
+	list.Flags().StringVar(&since, "since", "", "Only notifications first reserved after this RFC3339 timestamp")
+	parent.AddCommand(list)
 	for _, operation := range []string{"send", "show", "retry"} {
 		operation := operation
 		var file, route, format, confirm string
@@ -39,9 +71,9 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 		long := short + ". "
 		switch operation {
 		case "send":
-			long += "Read-only preview is the default. --apply requires the exact --confirm digest from preview and performs at most one Slack POST after durable reservation. Exact duplicate sends read the preserved result without another POST. Recheck that the event is current and the route is authorized before apply. Feedback requires a necessary answer; optional questions and internal corrections do not trigger notifications."
+			long += "Send records the registered session sender (name and actor), or null outside an agent session. Read-only preview is the default. --apply requires the exact --confirm digest from preview and performs at most one Slack POST after durable reservation. Exact duplicate sends read the preserved result without another POST. Recheck that the event is current and the route is authorized before apply. Feedback requires a necessary answer; optional questions and internal corrections do not trigger notifications."
 		case "show":
-			long += "Show separates transport state from source freshness. Unknown is a successful readback, never permission to resend. No locks, credentials, recovery writes or Slack calls are used."
+			long += "Show includes the stored sender and separates transport state from source freshness. Unknown is a successful readback, never permission to resend. No locks, credentials, recovery writes or Slack calls are used."
 		case "retry":
 			long += "A fresh preview and its new --confirm digest are required for a new attempt. Only rejected, not_sent, or rate_limited after its deadline can retry. Acknowledged or unknown delivery cannot retry. No automatic retries, sleeping or force exist. A request retains the original local event timestamp and offset even if timezone data changes. Records older than v4 are history and cannot retry. Recheck the event before apply; never change event identity or route to bypass unknown."
 		}
@@ -130,7 +162,22 @@ func renderNotification(c *cobra.Command, format string, value any) error {
 		for _, reason := range v.Reasons {
 			fmt.Fprintln(c.OutOrStdout(), reason.Message)
 		}
+	case notification.ListResult:
+		for _, item := range v.Items {
+			sender := "-"
+			if item.Sender != nil {
+				sender = item.Sender.Name
+			}
+			if _, err := fmt.Fprintln(c.OutOrStdout(), item.ID, item.Time.Format(time.RFC3339Nano), sender, item.Status, item.Title); err != nil {
+				return err
+			}
+		}
 	case notification.Result:
+		if v.Sender != nil {
+			fmt.Fprintln(c.OutOrStdout(), "Sender:", v.Sender.Name, v.Sender.Actor)
+		} else {
+			fmt.Fprintln(c.OutOrStdout(), "Sender: -")
+		}
 		fmt.Fprintf(c.OutOrStdout(), "Notification: %s\nTransport: %s\nSource freshness: %s\nPersistence: %s\nKnowledge: reported; not controlled; human QA is not attested.\nNext: %s\n", v.ID, v.State, v.Freshness, v.Persistence, v.NextAction)
 		for _, reason := range v.Reasons {
 			fmt.Fprintln(c.OutOrStdout(), reason.Message)
@@ -159,4 +206,20 @@ func notificationJSONRequested(args []string) bool {
 		}
 	}
 	return format == "json"
+}
+
+func notificationSender() (*notification.Sender, error) {
+	provider, session, err := optionalAgentSession()
+	if err != nil || session == "" {
+		return nil, err
+	}
+	records, err := systemAgentMessageDependencies().records()
+	if err != nil {
+		return nil, err
+	}
+	sender, err := requesterForSession(records, provider+":"+session)
+	if err != nil {
+		return nil, err
+	}
+	return &notification.Sender{Name: sender.name, Actor: sender.actor}, nil
 }

@@ -114,6 +114,7 @@ func readOnlyHistory(t *testing.T, version int) {
 		t.Fatal(err)
 	}
 	r := db.Records[p.ID]
+	r.SenderBytes = nil // records from these versions had no sender field
 	r.RequestBytes = legacy
 	r.Basis = digestValue([]any{Digest(legacy), r.RequestPath, r.RouteSHA})
 	r.Payload = Payload{Text: "16:00:00 · claude · ply/planning\nDone: Varsler — Ferdig.\nNext: No action required.", Parse: "none"}
@@ -125,7 +126,7 @@ func readOnlyHistory(t *testing.T, version int) {
 
 	show := Input{Operation: "show", Route: f.input.Route, ID: p.ID}
 	out, err := Execute(f.deps, show)
-	if res, ok := out.(Result); err != nil || !ok || res.ID != p.ID || res.State != "rejected" || res.RequestSHA != Digest(legacy) || (version > 1) != (res.Event != nil) {
+	if res, ok := out.(Result); err != nil || !ok || res.Sender != nil || res.ID != p.ID || res.State != "rejected" || res.RequestSHA != Digest(legacy) || (version > 1) != (res.Event != nil) {
 		t.Fatal("historical record does not read back", out, err)
 	}
 	if res := out.(Result); len(res.Reasons) != 1 || res.Reasons[0].Code != "historical_request" {

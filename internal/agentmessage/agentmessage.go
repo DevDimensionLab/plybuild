@@ -35,9 +35,10 @@ const (
 // Outcomes of an attempt. Delivered means Herdr accepted the line and Ply saw
 // a sign of it; that the recipient has read it shows only as a take.
 const (
-	OutcomeDelivered    = "delivered"
-	OutcomeNotDelivered = "not_delivered"
-	OutcomeUnknown      = "unknown"
+	OutcomeStoredForOwner = "stored_for_owner"
+	OutcomeDelivered      = "delivered"
+	OutcomeNotDelivered   = "not_delivered"
+	OutcomeUnknown        = "unknown"
 )
 
 // Reasons of an attempt that is not delivered. Nothing was sent for the
@@ -196,6 +197,10 @@ func (d Delivery) Deliver(id string) (Result, error) {
 	}
 	if message.To == "" {
 		return Result{}, &assignment.Error{Class: assignment.ClassInvalidArguments, Detail: id + " is not a message: it has no recipient"}
+	}
+	if message.To == agentregister.OwnerName {
+		l, err := store.Lifecycle(id)
+		return Result{Attempt: Attempt{At: message.CreatedAt, Outcome: OutcomeStoredForOwner}, State: l.State}, err
 	}
 	if err := os.MkdirAll(filepath.Join(d.Dir, deliveryDir), 0o755); err != nil {
 		return Result{}, ioError("create the delivery directory")

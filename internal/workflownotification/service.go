@@ -56,6 +56,9 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 		}
 		return p, localError(e)
 	}
+	if in.Operation == "list" {
+		return p, nil
+	}
 	if in.Operation == "show" || in.Operation == "retry" {
 		if !idPattern.MatchString(in.ID) || p.db == nil || p.db.Records[in.ID] == nil {
 			return p, conflict("unknown_id", "No notification with this ID exists in this route.")
@@ -257,6 +260,9 @@ func Execute(d Dependencies, in Input) (output any, err error) {
 		}
 		return failureOutput(p, e), e
 	}
+	if in.Operation == "list" {
+		return listRecords(p.db, in.Since)
+	}
 	if in.Operation == "show" {
 		return result(in.ID, p.prior, freshness(p)), nil
 	}
@@ -317,6 +323,16 @@ func Execute(d Dependencies, in Input) (output any, err error) {
 		p.db = newDatabase(p.route, p.routeSHA)
 	}
 	r := p.current
+	if in.Operation == "send" && d.Sender != nil {
+		r.Sender, e = d.Sender()
+		if e != nil {
+			e = fail(2, "invalid_sender", e.Error())
+			return ErrorOutput(e), e
+		}
+	}
+	if in.Operation == "send" {
+		r.SenderBytes, _ = json.Marshal(r.Sender)
+	}
 	r.Attempts = append(append([]Attempt(nil), r.Attempts...), Attempt{Number: p.preview.NextAttempt, State: "reserved", ReservedAt: stamp(d.Now()), Confirmation: in.Confirm, Dispatch: "not_started"})
 	p.db.Records[p.preview.ID] = r
 	if e = writeDatabase(dir, p.db); e != nil {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
@@ -54,6 +55,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	})
 
 	var root, project, format, title, actor, claim, reason, view string
+	var to, from, since string
 	var repos, topics, refs []string
 	var revision int
 	var revoke bool
@@ -302,7 +304,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	doneCommand.Flags().StringVar(&claim, "claim", "", "claim printed by take (required)")
 
 	listCommand := addFlags(&cobra.Command{
-		Use:   "list [--view available|taken|archive|all] [--ref <ref>]...",
+		Use:   "list [--view available|taken|archive|all] [--ref <ref>]... [--to <name>] [--from <name>] [--since <RFC3339>]",
 		Short: "List Assignments by number, and files that cannot be read",
 		Long: "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\n" +
 			"Text lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\n" +
@@ -317,6 +319,14 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var cutoff time.Time
+			if cmd.Flags().Changed("since") {
+				var err error
+				cutoff, err = time.Parse(time.RFC3339, since)
+				if err != nil {
+					return assignmentInvalidArguments("--since must be an RFC3339 timestamp")
+				}
+			}
 			store, err := open()
 			if err != nil {
 				return err
@@ -325,6 +335,16 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			result.Items = slices.DeleteFunc(result.Items, func(item assignment.ViewItem) bool {
+				if (to != "" && item.To != to) || (from != "" && item.From != from) {
+					return true
+				}
+				if since == "" {
+					return false
+				}
+				at, _ := time.Parse(time.RFC3339, item.UpdatedAt) // validated store timestamp
+				return !at.After(cutoff)
+			})
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Project workspace.ProjectID `json:"project"`
@@ -344,7 +364,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 					fmt.Fprintf(&out, "%s %s %s %s\n", item.ID, item.CreatedAt, strings.Join(item.Repos, ","), title)
 					continue
 				}
-				at := cmp.Or(item.TakenAt, item.DoneAt, "-")
+				at := cmp.Or(item.DoneAt, item.TakenAt, "-")
 				fmt.Fprintf(&out, "%s %s %s %s %s %s\n", item.ID, item.CreatedAt, strings.Join(item.Repos, ","), item.State, at, title)
 			}
 			for _, invalid := range result.Invalid {
@@ -354,6 +374,9 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			return err
 		},
 	})
+	listCommand.Flags().StringVar(&to, "to", "", "only messages to this recipient")
+	listCommand.Flags().StringVar(&from, "from", "", "only messages from this sender")
+	listCommand.Flags().StringVar(&since, "since", "", "only Assignments updated after this RFC3339 timestamp")
 	listCommand.Flags().StringVar(&view, "view", string(assignment.ViewAvailable), "available, taken, archive or all")
 	listCommand.Flags().StringArrayVar(&refs, "ref", nil, "only Assignments that carry this ref or have it as ID (repeatable: all must be present)")
 	return command
