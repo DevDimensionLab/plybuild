@@ -16,12 +16,15 @@ import (
 )
 
 type Store struct {
-	project   string
-	area      projectdata.Area
-	root      string
-	editor    string
-	worktrees Worktrees
-	wake      Wake
+	workspaceRoot string
+	notifyFailure FailureNotifier
+	executable    func() (string, error)
+	project       string
+	area          projectdata.Area
+	root          string
+	editor        string
+	worktrees     Worktrees
+	wake          Wake
 }
 
 func Open(project string, area projectdata.Area) (Store, error) {
@@ -205,7 +208,7 @@ func (s Store) changeJob(id string, change func(Job, bool) (Job, error)) (job Jo
 	if err != nil {
 		return Job{}, err
 	}
-	if job.Type != WakeJob && job.ProviderArgs == nil {
+	if job.Type == "" && job.ProviderArgs == nil {
 		job.ProviderArgs = []string{}
 	}
 	job.UpdatedAt = time.Now().UTC()

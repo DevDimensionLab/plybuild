@@ -18494,7 +18494,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Add a model job or a wake job from JSON on stdin. A wake job uses type \"wake\",\nowner (a registered agent name) and text (a non-blank UTF-8 message of at most\n64 KiB). Its title is the message title. It needs no provider or prompt file.\nA job's schedule says when it is due; a due job runs the next time the clock calls run.\nA model job may also have an owner. Outside an agent session you may add,\nupdate or remove any job. Inside a session, first run ply agent hello. Your\nregistered name must match the input owner on add and update, and the stored\nowner on update and remove.",
+        "long": "Add a model, ply or wake job from JSON on stdin.\nA ply job uses type \"ply\", args (for example [\"workspace\",\"commit\",\"--push\"])\nand max_duration (1m to 12h). args must be a nonempty list of strings starting\nwith a command name other than \"loop\". Put flags after the command name. A ply job takes no provider, prompt, cwd, text or worktree fields.\nA wake job uses type \"wake\",\nowner (a registered agent name) and text (a non-blank UTF-8 message of at most\n64 KiB). Its title is the message title. It needs no provider or prompt file.\nA job's schedule says when it is due; a due job runs the next time the clock calls run.\nModel and ply jobs may also have an owner. Outside an agent session you may add,\nupdate or remove any job. Inside a session, first run ply agent hello. Your\nregistered name must match the input owner on add and update, and the stored\nowner on update and remove.",
         "path": "ply loop job add",
         "runnable": true,
         "short": "Add a job from JSON on stdin",
@@ -18701,6 +18701,76 @@
       },
       "kind": "command_added",
       "path": "ply agent plan clear"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for commit"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "push",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "push the current branch to origin after a commit or when ahead"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply workspace commit",
+        "runnable": true,
+        "short": "Commit changes to ply-workspace.json and agent-data in the workspace repository",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "commit"
+      },
+      "kind": "command_added",
+      "path": "ply workspace commit"
     },
     {
       "after": {
@@ -20213,7 +20283,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Run one enabled job now. --trigger schedule|manual is required and records why the job ran.\nOne model job run costs one agent execution and uses the provider's quota. Ply passes the\nprompt on stdin in the job's cwd and stops the process group at max_duration.\n\nA wake job sends its text once as a message to its owner. It starts no agent.\nAt each scheduled or manual run, Ply checks these conditions in order:\n  1. Exactly one live session is registered with the owner's name.\n  2. Herdr reports that session as idle or done.\n  3. No unfinished message from this job to the owner remains in the owner's Project.\nThe first unmet condition gives a skipped run with the reason in error.code.\nAfter a delivery attempt, delivery records the outcome, reason and Assignment ID.\nOnly delivered is ok.\n\nThe schedule says when a job is due. A due job runs the next time the clock calls run.\n\nThe wake object on the run and in job show/list reports consecutive_skips,\nfirst_skipped_at and flag_reasons. The reasons are message_not_taken (delivered\nat least one hour ago and never taken) and delivery_failed (the most recent\ndelivery was not_delivered or unknown). An empty list means no flags.\nPly checks message state at run time.\n\nA model job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own\nbranch. Ply creates an Epic <job>-<YYYYMMDD> (or -2, -3 the same day) from\nbase_ref, in worktree_parent/<epic>, reads prompt_file from that worktree and\nruns the agent there. The agent may commit; base_ref must not move. After the\nagent Ply checks that base_ref is unchanged, that head is base_ref or a\ndescendant of it and that the worktree is clean (base_changed,\nhead_not_on_base, worktree_dirty). Without a commit Ply discards the Epic.\nOtherwise it stays until the owner runs ply workspace epic integrate --apply or\nply workspace epic discard --apply; until then the job is skipped (status\nskipped, pending_review). The run's worktree field records repo, branch, base\nand head.\n\nEnvironment for a model job\n  PLY_LOOP_RUN_ID is the ID of this run.\n  PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.\n  PLY_LOOP_EPIC is the Epic of this run, for a job with a worktree.\n\nThe last nonempty line of a model job answer must be this JSON receipt:\n  {\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null,\"counts\":[{\"label\":\"Open items\",\"value\":3}]}\nbacklog_items lists IDs that exist in this project's backlog. since is the\nRFC 3339 starting timestamp used by the agent, or null.\ncounts is optional and preserves the order of up to 32 entries, each with a\none-line label of 1 to 100 characters and a nonnegative integer value.\n\nExit 0 means the run finished with status ok.",
+        "long": "Run one enabled job now. --trigger schedule|manual is required and records why the job ran.\nOne model job run costs one agent execution and uses the provider's quota. Ply passes the\nprompt on stdin in the job's cwd and stops the process group at max_duration.\n\nA ply job runs in the workspace root and executes this Ply binary with args and\nPLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok without a\nreceipt. A nonzero exit gives\ncommand_failed with the last stderr line. max_duration bounds the process group.\n\nA failed model or ply run sends its owner a message unless an earlier failure\nmessage for this job and owner is unfinished. delivery records the attempt.\n\nA wake job sends its text once as a message to its owner. It starts no agent.\nAt each scheduled or manual run, Ply checks these conditions in order:\n  1. Exactly one live session is registered with the owner's name.\n  2. Herdr reports that session as idle or done.\n  3. No unfinished message from this job to the owner remains in the owner's Project.\nThe first unmet condition gives a skipped run with the reason in error.code.\nAfter a delivery attempt, delivery records the outcome, reason and Assignment ID.\nOnly delivered is ok.\n\nThe schedule says when a job is due. A due job runs the next time the clock calls run.\n\nThe wake object on the run and in job show/list reports consecutive_skips,\nfirst_skipped_at and flag_reasons. The reasons are message_not_taken (delivered\nat least one hour ago and never taken) and delivery_failed (the most recent\ndelivery was not_delivered or unknown). An empty list means no flags.\nPly checks message state at run time.\n\nA model job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own\nbranch. Ply creates an Epic <job>-<YYYYMMDD> (or -2, -3 the same day) from\nbase_ref, in worktree_parent/<epic>, reads prompt_file from that worktree and\nruns the agent there. The agent may commit; base_ref must not move. After the\nagent Ply checks that base_ref is unchanged, that head is base_ref or a\ndescendant of it and that the worktree is clean (base_changed,\nhead_not_on_base, worktree_dirty). Without a commit Ply discards the Epic.\nOtherwise it stays until the owner runs ply workspace epic integrate --apply or\nply workspace epic discard --apply; until then the job is skipped (status\nskipped, pending_review). The run's worktree field records repo, branch, base\nand head.\n\nEnvironment for a model job\n  PLY_LOOP_RUN_ID is the ID of this run.\n  PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.\n  PLY_LOOP_EPIC is the Epic of this run, for a job with a worktree.\n\nThe last nonempty line of a model job answer must be this JSON receipt:\n  {\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null,\"counts\":[{\"label\":\"Open items\",\"value\":3}]}\nbacklog_items lists IDs that exist in this project's backlog. since is the\nRFC 3339 starting timestamp used by the agent, or null.\ncounts is optional and preserves the order of up to 32 entries, each with a\none-line label of 1 to 100 characters and a nonnegative integer value.\n\nExit 0 means the run finished with status ok.",
         "path": "ply loop run",
         "runnable": true,
         "short": "Run one job and wait for its result",
@@ -21424,7 +21494,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "List jobs across workspace projects, or in one with --project.\n\nUse --owner NAME to list model and wake jobs owned by that agent. Wake jobs\ninclude the skip count, first skip and flag reasons in wake.\n\nheartbeat is the last time a caller passed --heartbeat, with that caller's\nprocess ID (pid, null when unknown), or null. Only the scheduler (plyloop)\npasses --heartbeat; Ply stores one heartbeat per machine and does not judge\nwhether the scheduler is alive. A list without --heartbeat writes nothing.",
+        "long": "List jobs across workspace projects, or in one with --project.\n\nUse --owner NAME to list jobs owned by that agent. Wake jobs\ninclude the skip count, first skip and flag reasons in wake.\n\nheartbeat is the last time a caller passed --heartbeat, with that caller's\nprocess ID (pid, null when unknown), or null. Only the scheduler (plyloop)\npasses --heartbeat; Ply stores one heartbeat per machine and does not judge\nwhether the scheduler is alive. A list without --heartbeat writes nothing.",
         "path": "ply loop job list",
         "runnable": true,
         "short": "List jobs across workspace projects",

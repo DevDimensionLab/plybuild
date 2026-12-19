@@ -61,6 +61,14 @@ func (c *Counts) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// FailureNotifier reports the delivery outcome, or nil when a notice is pending.
+type FailureNotifier func(Job, Run) *Delivery
+
+func (s Store) WithFailureNotifier(notify FailureNotifier) Store {
+	s.notifyFailure = notify
+	return s
+}
+
 func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error) {
 	if trigger != "schedule" && trigger != "manual" {
 		return Run{}, errors.New("trigger must be schedule or manual")
@@ -93,15 +101,22 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 		return run, run.Error
 	}
 	status := OK
-	if job.Type == WakeJob {
+	switch job.Type {
+	case WakeJob:
 		status = s.runWake(&run, job)
-	} else {
+	case PlyJob:
+		s.runPly(ctx, &run, job)
+		status = finalStatus(run.Error)
+	default:
 		if err := s.runModel(ctx, &run, job, prompt, history, started); err != nil {
 			return Run{}, err
 		}
 		status = finalStatus(run.Error)
 	}
 	run.finish(status, time.Now(), time.Since(started))
+	if status == Failed && job.Type != WakeJob && job.Owner != "" && s.notifyFailure != nil {
+		run.Delivery = s.notifyFailure(job, run)
+	}
 	if err := s.writeRun(run); err != nil {
 		return Run{}, err
 	}
@@ -176,7 +191,7 @@ func (s Store) startRun(run *Run, history []Run, started time.Time) (job Job, pr
 			run.Error = fail("pending_review", "Epic "+epic+" awaits epic integrate --apply or epic discard --apply")
 			run.finish(Skipped, time.Now(), time.Since(started))
 		}
-	} else if job.Type != WakeJob {
+	} else if job.Type != WakeJob && job.Type != PlyJob {
 		prompt, err = openPrompt(job)
 		if err != nil {
 			return job, nil, fail("prompt_unreadable", "cannot read a regular prompt file inside cwd")

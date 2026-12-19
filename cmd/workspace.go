@@ -1,8 +1,12 @@
 package cmd
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 
+	"github.com/devdimensionlab/plybuild/internal/adapter/process"
+	"github.com/devdimensionlab/plybuild/internal/gitrepo"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -55,10 +59,41 @@ func newWorkspaceCommand(dependencies taskwork.Dependencies) *cobra.Command {
 	initCommand.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return workspace.InvalidArguments(err.Error())
 	})
-	workspaceCommand.AddCommand(initCommand, newWorkspaceProjectCommand(dependencies), newWorkspaceEpicCommand(dependencies), newWorkspaceTaskCommand(dependencies))
+	workspaceCommand.AddCommand(initCommand, newWorkspaceCommitCommand(dependencies.Dependencies), newWorkspaceProjectCommand(dependencies), newWorkspaceEpicCommand(dependencies), newWorkspaceTaskCommand(dependencies))
 	workspaceCommand.AddCommand(newWorkspaceStatusCommand(dependencies), newWorkspaceAttentionCommand(dependencies), newWorkspaceActivityCommand(dependencies), newWorkspaceWorktreesCommand(dependencies), newWorkspaceModulesCommand(dependencies))
 	workspaceCommand.AddCommand(newWorkspaceOverviewCommand(dependencies), newWorkspaceDefinitionCommand(dependencies.Dependencies), newWorkspaceGoCommand(dependencies))
 	return workspaceCommand
+}
+
+func newWorkspaceCommitCommand(d workspace.Dependencies) *cobra.Command {
+	var push bool
+	c := &cobra.Command{
+		Use: "commit", Short: "Commit changes to ply-workspace.json and agent-data in the workspace repository",
+		Args: viewNoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			cwd, err := workspace.ProjectPhysicalWorkingDirectory(d.Files)
+			if err != nil {
+				return err
+			}
+			root, err := workspace.LocateContainingWorkspace(d.Files, cwd)
+			if err != nil {
+				return err
+			}
+			result, err := gitrepo.CommitWorkspace(c.Context(), process.SystemRunner().Runner, root, push)
+			if viewFormat(c) == "json" {
+				return errors.Join(err, json.NewEncoder(c.OutOrStdout()).Encode(result))
+			}
+			sha := "null"
+			if result.Commit != nil {
+				sha = *result.Commit
+			}
+			_, writeErr := fmt.Fprintf(c.OutOrStdout(), "branch %s, commit %s, pushed %t\n", result.Branch, sha, result.Pushed)
+			return errors.Join(err, writeErr)
+		},
+	}
+	addViewFormat(c)
+	c.Flags().BoolVar(&push, "push", false, "push the current branch to origin after a commit or when ahead")
+	return c
 }
 
 func runInitDiscover(cmd *cobra.Command, dependencies taskwork.Dependencies, project string) error {

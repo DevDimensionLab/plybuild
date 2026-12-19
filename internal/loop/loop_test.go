@@ -397,3 +397,75 @@ func TestWakeJobRegistration(t *testing.T) {
 		}
 	}
 }
+
+func TestPlyJobValidation(t *testing.T) {
+	base := map[string]any{"id": "save", "title": "Save", "enabled": true, "schedule": "0 3 * * *", "type": "ply", "args": []string{"workspace", "commit", "--push"}, "max_duration": "1m"}
+	check := func(fields map[string]any) error {
+		data, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, err := DecodeJob(bytes.NewReader(data))
+		if err != nil {
+			return err
+		}
+		return validateJob(job)
+	}
+	if err := check(base); err != nil {
+		t.Errorf("valid command: %v", err)
+	}
+	for _, field := range []string{"provider", "model", "provider_args", "cwd", "prompt_file", "repo", "base_ref", "worktree_parent", "text"} {
+		fields := maps.Clone(base)
+		fields[field] = nil
+		requireCode(t, check(fields), "job_invalid")
+	}
+	for _, value := range []any{nil, []string{}, []string{"loop", "runs"}, []string{"--json", "loop", "run"}, []string{""}, []any{"workspace", nil}, "workspace commit"} {
+		fields := maps.Clone(base)
+		fields["args"] = value
+		requireCode(t, check(fields), "job_invalid")
+	}
+	delete(base, "max_duration")
+	requireCode(t, check(base), "job_invalid")
+}
+
+func TestPlyJobRunsCommand(t *testing.T) {
+	store, model := loopFixture(t)
+	path := filepath.Join(model.CWD, "fake-ply")
+	if err := os.WriteFile(path, []byte(`#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = workspace ] && [ "$2" = 'one argument' ] || exit 9
+printf '%s' "$PLY_LOOP_RUN_ID" > "$RUN_ID_FILE"
+printf 'unused stdout\n'
+printf 'first error\nlast error\n' >&2
+exit "$COMMAND_EXIT"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	store = store.WithPlyCommand(model.CWD, func() (string, error) { return path, nil })
+	envFile := filepath.Join(model.CWD, "run-id")
+	t.Setenv("RUN_ID_FILE", envFile)
+	job, err := DecodeJob(strings.NewReader(`{"id":"save","title":"Save","enabled":true,"schedule":"0 3 * * *","type":"ply","args":["workspace","one argument"],"max_duration":"1m"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	for _, exit := range []string{"0", "7"} {
+		t.Setenv("COMMAND_EXIT", exit)
+		run, err := store.Run(t.Context(), job.ID, "schedule")
+		id, readErr := os.ReadFile(envFile)
+		if readErr != nil || string(id) != run.ID || run.ExitCode == nil || run.Result != nil {
+			t.Fatalf("run %+v, env %q, %v", run, id, readErr)
+		}
+		if exit == "0" {
+			if err != nil || run.Status != "ok" || *run.ExitCode != 0 {
+				t.Fatalf("successful command: %+v, %v", run, err)
+			}
+		} else {
+			requireCode(t, err, "command_failed")
+			if run.Status != "failed" || *run.ExitCode != 7 || run.Error.Description != "last error" {
+				t.Fatalf("failed command: %+v", run)
+			}
+		}
+	}
+}

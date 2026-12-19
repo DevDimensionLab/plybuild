@@ -47,8 +47,12 @@ func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, l
 	if epic != "" {
 		command.Env = append(command.Env, "PLY_LOOP_EPIC="+epic)
 	}
-	// Stderr is discarded. Codex's answer comes from its last-message file.
-	stdout, exit, err := runProcess(ctx, command, job.Provider == "claude")
+	// Codex's answer comes from its last-message file.
+	stream := discardOutput
+	if job.Provider == "claude" {
+		stream = agentStdout
+	}
+	stdout, exit, err := runProcess(ctx, command, stream)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "", exit, fail(string(Timeout), "agent exceeded max_duration")
@@ -90,20 +94,33 @@ func agentMessage(stdout []byte, outputPath string) (string, bool) {
 	return *answer.Result, true
 }
 
-// runProcess waits for the provider and any inherited output pipes, under
+type outputStream int
+
+const (
+	discardOutput outputStream = iota
+	agentStdout
+	commandStderr
+)
+
+// runProcess waits for the process and any inherited output pipes, under
 // the same deadline. Closing the reader also unblocks the waiter on timeout.
-func runProcess(ctx context.Context, command *exec.Cmd, capture bool) ([]byte, *int, error) {
+func runProcess(ctx context.Context, command *exec.Cmd, stream outputStream) ([]byte, *int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, errors.Join(err, context.Cause(ctx))
 	}
-	var stdout io.ReadCloser
-	if capture {
-		var err error
-		stdout, err = command.StdoutPipe()
-		if err != nil {
-			return nil, nil, err
-		}
-		defer stdout.Close()
+	var pipe io.ReadCloser
+	var err error
+	switch stream {
+	case agentStdout:
+		pipe, err = command.StdoutPipe()
+	case commandStderr:
+		pipe, err = command.StderrPipe()
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if pipe != nil {
+		defer pipe.Close()
 	}
 
 	group, err := startProcess(command)
@@ -113,14 +130,18 @@ func runProcess(ctx context.Context, command *exec.Cmd, capture bool) ([]byte, *
 	defer group.close()
 
 	var output bytes.Buffer
+	var tail stderrTail
 	done := make(chan error, 1)
 	go func() {
 		var readErr error
-		if stdout != nil {
-			_, readErr = io.CopyN(&output, stdout, outputLimit+1)
+		switch stream {
+		case commandStderr:
+			_, readErr = io.Copy(&tail, pipe)
+		case agentStdout:
+			_, readErr = io.CopyN(&output, pipe, outputLimit+1)
 			if readErr == nil {
 				// Keep draining so a verbose provider can still finish.
-				_, readErr = io.Copy(io.Discard, stdout)
+				_, readErr = io.Copy(io.Discard, pipe)
 			} else if errors.Is(readErr, io.EOF) {
 				readErr = nil
 			}
@@ -132,12 +153,15 @@ func runProcess(ctx context.Context, command *exec.Cmd, capture bool) ([]byte, *
 	case err = <-done:
 	case <-ctx.Done():
 		group.kill()
-		if stdout != nil {
-			_ = stdout.Close()
+		if pipe != nil {
+			_ = pipe.Close()
 		}
 		<-done
 		err = errors.Join(ctx.Err(), context.Cause(ctx))
 	}
 	exit := command.ProcessState.ExitCode()
+	if stream == commandStderr {
+		return tail, &exit, err
+	}
 	return output.Bytes(), &exit, err
 }

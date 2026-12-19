@@ -12,7 +12,6 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/loop"
-	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
@@ -42,13 +41,7 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 			}
 			return result, nil
 		}
-		project, err := resolveAssignmentProject(d.register.workspace, owner.Project)
-		if err != nil {
-			return result, err
-		}
-		jobRef := "loop:" + job.Project + "/" + job.ID
-		from := "loop:" + job.ID
-		mail, err := readWakeMail(project, owner, from, jobRef, d.now())
+		mail, err := d.readLoopMail(owner.Project, job, "")
 		if err != nil {
 			return result, err
 		}
@@ -61,21 +54,56 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 			return result, nil
 		}
 
-		sent, err := d.sendMessage(stderr, records, job.Owner, from, job.Title, strings.NewReader(job.Text), nil, []string{jobRef, "loop-run:" + runID})
-		if sent.Assignment.ID == "" {
-			return result, err
-		}
-		result.Delivery = &loop.Delivery{AssignmentID: sent.Assignment.ID}
-		switch {
-		case sent.Delivery == nil:
-			result.Delivery.Outcome, result.Delivery.Reason = agentmessage.OutcomeUnknown, "delivery_error"
-		case sent.Delivery.Outcome == "":
-			result.Delivery.Outcome, result.Delivery.Reason = "no_attempt", "assignment_"+string(sent.Delivery.State)
-		default:
-			result.Delivery.Outcome, result.Delivery.Reason = sent.Delivery.Outcome, sent.Delivery.Reason
-		}
+		result.Delivery, err = d.sendLoopMessage(stderr, records, job, runID, job.Title, job.Text)
 		return result, err
 	}
+}
+
+func (d agentMessageDependencies) notifyFailure(stderr io.Writer) loop.FailureNotifier {
+	return func(job loop.Job, run loop.Run) *loop.Delivery {
+		delivery, err := d.sendFailure(stderr, job, run)
+		if err != nil && delivery == nil {
+			return &loop.Delivery{Outcome: agentmessage.OutcomeNotDelivered, Reason: err.Error()}
+		}
+		return delivery
+	}
+}
+
+func (d agentMessageDependencies) sendFailure(stderr io.Writer, job loop.Job, run loop.Run) (*loop.Delivery, error) {
+	records, err := d.records()
+	if err != nil {
+		return nil, err
+	}
+	project, _, err := agentmessage.Recipient(records, job.Owner)
+	if err != nil {
+		return nil, err
+	}
+	title := "Loop-jobb " + job.ID + " feilet: "
+	mail, err := d.readLoopMail(project, job, title)
+	if err != nil || mail.pending {
+		return nil, err
+	}
+	body := fmt.Sprintf("%s: %s\nRun-ID: %s", run.Error.Code, run.Error.Description, run.ID)
+	return d.sendLoopMessage(stderr, records, job, run.ID, title+run.Error.Code, body)
+}
+
+func loopJobRef(job loop.Job) string { return "loop:" + job.Project + "/" + job.ID }
+
+func (d agentMessageDependencies) sendLoopMessage(stderr io.Writer, records []agentregister.Record, job loop.Job, runID, title, body string) (*loop.Delivery, error) {
+	sent, err := d.sendMessage(stderr, records, job.Owner, "loop:"+job.ID, title, strings.NewReader(body), nil, []string{loopJobRef(job), "loop-run:" + runID})
+	if sent.Assignment.ID == "" {
+		return nil, err
+	}
+	delivery := &loop.Delivery{AssignmentID: sent.Assignment.ID}
+	switch {
+	case sent.Delivery == nil:
+		delivery.Outcome, delivery.Reason = agentmessage.OutcomeUnknown, "delivery_error"
+	case sent.Delivery.Outcome == "":
+		delivery.Outcome, delivery.Reason = "no_attempt", "assignment_"+string(sent.Delivery.State)
+	default:
+		delivery.Outcome, delivery.Reason = sent.Delivery.Outcome, sent.Delivery.Reason
+	}
+	return delivery, err
 }
 
 // Retain the registered Project for message observations even when no session is live.
@@ -111,8 +139,13 @@ type wakeMail struct {
 
 // ListView returns messages in Assignment order. The delivery log also includes
 // retries made independently with ply agent message deliver.
-func readWakeMail(project workspace.ProjectRecord, owner agentregister.Record, from, jobRef string, now time.Time) (wakeMail, error) {
+func (d agentMessageDependencies) readLoopMail(projectID string, job loop.Job, titlePrefix string) (wakeMail, error) {
 	var mail wakeMail
+	project, err := resolveAssignmentProject(d.register.workspace, projectID)
+	if err != nil {
+		return mail, err
+	}
+	now := d.now()
 	dir, err := project.Data().Assignments()
 	if err != nil {
 		return mail, err
@@ -125,7 +158,7 @@ func readWakeMail(project workspace.ProjectRecord, owner agentregister.Record, f
 		return mail, fmt.Errorf("read assignments in %s: %s", project.ID, list.Invalid[0].Error)
 	}
 	for _, item := range list.Items {
-		if item.To != owner.Name || item.From != from || !slices.Contains(item.Refs, jobRef) {
+		if item.To != job.Owner || item.From != "loop:"+job.ID || !slices.Contains(item.Refs, loopJobRef(job)) || !strings.HasPrefix(item.Title, titlePrefix) {
 			continue
 		}
 		attempts, err := agentmessage.Log(dir, item.ID)

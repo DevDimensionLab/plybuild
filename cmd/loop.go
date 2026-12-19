@@ -22,6 +22,14 @@ const loopRunHelp = `Run one enabled job now. --trigger schedule|manual is requi
 One model job run costs one agent execution and uses the provider's quota. Ply passes the
 prompt on stdin in the job's cwd and stops the process group at max_duration.
 
+A ply job runs in the workspace root and executes this Ply binary with args and
+PLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok without a
+receipt. A nonzero exit gives
+command_failed with the last stderr line. max_duration bounds the process group.
+
+A failed model or ply run sends its owner a message unless an earlier failure
+message for this job and owner is unfinished. delivery records the attempt.
+
 A wake job sends its text once as a message to its owner. It starts no agent.
 At each scheduled or manual run, Ply checks these conditions in order:
   1. Exactly one live session is registered with the owner's name.
@@ -74,7 +82,7 @@ type loopJobList struct {
 
 const loopJobListHelp = `List jobs across workspace projects, or in one with --project.
 
-Use --owner NAME to list model and wake jobs owned by that agent. Wake jobs
+Use --owner NAME to list jobs owned by that agent. Wake jobs
 include the skip count, first skip and flag reasons in wake.
 
 heartbeat is the last time a caller passed --heartbeat, with that caller's
@@ -106,7 +114,7 @@ type loopJobRemoval struct {
 
 type loopAction func(*cobra.Command, []string, string) (any, error)
 
-func newLoopCommand(messages agentMessageDependencies) *cobra.Command {
+func newLoopCommand(messages agentMessageDependencies, executable func() (string, error)) *cobra.Command {
 	d := messages.register.workspace
 	parent := &cobra.Command{
 		Use: "loop", Short: "Manage project jobs and run agents on demand",
@@ -123,13 +131,13 @@ func newLoopCommand(messages agentMessageDependencies) *cobra.Command {
 	work := taskwork.SystemDependencies()
 	var worktrees loopWorktrees
 	open := func(id string) (loop.Store, error) {
-		project, err := workspace.ResolveDefinedProject(d, workspace.ProjectID(id))
+		project, root, err := workspace.ResolveDefinedProjectWithRoot(d, workspace.ProjectID(id))
 		if err != nil {
 			return loop.Store{}, err
 		}
 		worktrees = loopWorktrees{d: work, project: project.ID}
 		store, err := loop.Open(string(project.ID), project.Data())
-		return store.WithWorktrees(worktrees), err
+		return store.WithWorktrees(worktrees).WithPlyCommand(root, executable), err
 	}
 	withStore := func(action func(*cobra.Command, []string, loop.Store) (any, error)) loopAction {
 		return func(cmd *cobra.Command, args []string, id string) (any, error) {
@@ -179,11 +187,15 @@ func newLoopCommand(messages agentMessageDependencies) *cobra.Command {
 		}
 		return store.Add(job)
 	}))
-	add.Long = `Add a model job or a wake job from JSON on stdin. A wake job uses type "wake",
+	add.Long = `Add a model, ply or wake job from JSON on stdin.
+A ply job uses type "ply", args (for example ["workspace","commit","--push"])
+and max_duration (1m to 12h). args must be a nonempty list of strings starting
+with a command name other than "loop". Put flags after the command name. A ply job takes no provider, prompt, cwd, text or worktree fields.
+A wake job uses type "wake",
 owner (a registered agent name) and text (a non-blank UTF-8 message of at most
 64 KiB). Its title is the message title. It needs no provider or prompt file.
 A job's schedule says when it is due; a due job runs the next time the clock calls run.
-A model job may also have an owner. Outside an agent session you may add,
+Model and ply jobs may also have an owner. Outside an agent session you may add,
 update or remove any job. Inside a session, first run ply agent hello. Your
 registered name must match the input owner on add and update, and the stored
 owner on update and remove.`
@@ -210,7 +222,7 @@ owner on update and remove.`
 	run := loopLeaf("run <id>", "Run one job and wait for its result", 1, true, withStore(func(cmd *cobra.Command, args []string, store loop.Store) (any, error) {
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer stop()
-		store = store.WithWake(messages.wake(cmd.ErrOrStderr()))
+		store = store.WithWake(messages.wake(cmd.ErrOrStderr())).WithFailureNotifier(messages.notifyFailure(cmd.ErrOrStderr()))
 		result, err := store.Run(ctx, args[0], trigger)
 		if result.ID == "" {
 			return nil, err
@@ -366,5 +378,5 @@ func writeLoopText(out io.Writer, value any) error {
 }
 
 func init() {
-	RootCmd.AddCommand(newLoopCommand(systemAgentMessageDependencies()))
+	RootCmd.AddCommand(newLoopCommand(systemAgentMessageDependencies(), os.Executable))
 }

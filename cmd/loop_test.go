@@ -31,7 +31,7 @@ func executeLoop(t *testing.T, stdin string, args ...string) (string, error) {
 
 func executeLoopWith(t *testing.T, messages agentMessageDependencies, stdin string, args ...string) (string, error) {
 	t.Helper()
-	command := newLoopCommand(messages)
+	command := newLoopCommand(messages, os.Executable)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	var out bytes.Buffer
 	command.SetArgs(append(args, "--format", "json"))
@@ -794,5 +794,78 @@ func TestWakeJobUpdateFromShowKeepsObservedStateInHistory(t *testing.T) {
 	again, err := executeLoop(t, "", "job", "show", "wake", "--project", "a")
 	if err != nil || !strings.Contains(again, `"consecutive_skips":0`) {
 		t.Fatalf("show = %s, %v", again, err)
+	}
+}
+
+func TestFailedModelRunNotifiesOwnerOnce(t *testing.T) {
+	root, h := messageWorld(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	reg := agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: h, now: time.Now}
+	msg := agentMessageDependencies{register: reg, herdr: h, now: time.Now, sleep: time.Sleep}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 7\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if err := os.WriteFile(filepath.Join(root, "prompt.md"), []byte("Test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input, err := json.Marshal(map[string]any{"id": "check", "title": "Check", "owner": "b-plan", "enabled": true, "schedule": "0 3 * * *", "provider": "claude", "cwd": root, "prompt_file": "prompt.md", "max_duration": "1m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeLoopWith(t, msg, string(input), "job", "add", "--project", "a"); err != nil {
+		t.Fatal(err)
+	}
+	mail := assignment.Open(filepath.Join(root, "b", "data", "assignments"))
+	for attempt := range 2 {
+		out, err := executeLoopWith(t, msg, "", "run", "check", "--trigger", "manual", "--project", "a")
+		var run loop.Run
+		if err == nil || json.Unmarshal([]byte(out), &run) != nil || run.Status != "failed" || run.Error == nil || run.Error.Code != "agent_failed" {
+			t.Fatalf("run: %s, %v", out, err)
+		}
+		if attempt == 0 {
+			if run.Delivery == nil || run.Delivery.Outcome != "delivered" {
+				t.Fatalf("delivery: %s", out)
+			}
+			a, err := mail.Read(run.Delivery.AssignmentID)
+			if err != nil || a.Title != "Loop-jobb check feilet: agent_failed" || a.To != "b-plan" || a.From != "loop:check" || !slices.Equal(a.Refs, []string{"loop:a/check", "loop-run:" + run.ID}) || !strings.Contains(a.Text, run.Error.Code) || !strings.Contains(a.Text, run.Error.Description) || !strings.Contains(a.Text, run.ID) {
+				t.Fatalf("message: %+v, %v", a, err)
+			}
+		}
+		list, err := mail.List()
+		if err != nil || len(list.Items) != 1 || len(h.sent) != 1 {
+			t.Fatalf("attempt %d: %+v, sent %v, %v", attempt, list, h.sent, err)
+		}
+	}
+}
+
+func TestLoopPlyCommandRunsInWorkspaceRoot(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	caller := filepath.Join(root, "b", "app")
+	t.Chdir(caller)
+	const job = `{"id":"cwd","title":"Cwd","enabled":true,"schedule":"0 3 * * *","type":"ply","args":["cwd"],"max_duration":"1m"}`
+	if _, err := executeLoop(t, job, "job", "add", "--project", "a"); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := filepath.Join(t.TempDir(), "fake-ply")
+	resultPath := filepath.Join(t.TempDir(), "cwd")
+	t.Setenv("TEST_LOOP_CWD_FILE", resultPath)
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\npwd -P > \"$TEST_LOOP_CWD_FILE\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := newLoopCommand(systemAgentMessageDependencies(), func() (string, error) { return probe, nil })
+	c.SetArgs([]string{"run", "cwd", "--project", "a", "--trigger", "manual"})
+	c.SetOut(io.Discard)
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(got)) != root {
+		t.Fatalf("command directory = %q, want workspace root %q", strings.TrimSpace(string(got)), root)
 	}
 }

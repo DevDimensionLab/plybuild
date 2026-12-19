@@ -16,35 +16,41 @@ import (
 // selects the single Project whose wrapper contains the working directory.
 // Only the ProjectRecord leaves; repository records stay private.
 func ResolveDefinedProject(d Dependencies, id ProjectID) (ProjectRecord, error) {
+	project, _, err := ResolveDefinedProjectWithRoot(d, id)
+	return project, err
+}
+
+// ResolveDefinedProjectWithRoot also returns the workspace root used to look up id.
+func ResolveDefinedProjectWithRoot(d Dependencies, id ProjectID) (ProjectRecord, string, error) {
 	if id != "" {
 		if err := ValidateIdentifier("project", string(id)); err != nil {
-			return ProjectRecord{}, err
+			return ProjectRecord{}, "", err
 		}
 	}
 	root, err := projectWorkspaceRoot(d)
 	if err != nil {
-		return ProjectRecord{}, err
+		return ProjectRecord{}, "", err
 	}
 	snapshot, err := metadataProjects(d, root)
 	if err != nil {
-		return ProjectRecord{}, err
+		return ProjectRecord{}, "", err
 	}
 	if id != "" {
 		for _, project := range snapshot.Projects {
 			if project.ID == id {
-				return project, nil
+				return project, root, nil
 			}
 		}
-		return ProjectRecord{}, projectError(ErrorProjectNotFound, fmt.Sprintf("project %s is not registered", id), nil)
+		return ProjectRecord{}, "", projectError(ErrorProjectNotFound, fmt.Sprintf("project %s is not registered", id), nil)
 	}
 	candidates, err := projectsContainingWorkingDirectory(d.Files, snapshot.Projects)
 	if err != nil {
-		return ProjectRecord{}, err
+		return ProjectRecord{}, "", err
 	}
 	if len(candidates) != 1 {
-		return ProjectRecord{}, ProjectInvalidArguments(fmt.Sprintf("project is required: %d projects contain the current directory", len(candidates)))
+		return ProjectRecord{}, "", ProjectInvalidArguments(fmt.Sprintf("project is required: %d projects contain the current directory", len(candidates)))
 	}
-	return candidates[0], nil
+	return candidates[0], root, nil
 }
 
 // DefinedProjectPaths returns every Project of the workspace that contains the
