@@ -161,17 +161,31 @@ func WithLabels(s StatusWithProcesses, labels map[string]Label, err error) Statu
 		return s
 	}
 	if err != nil {
-		reason := ReasonReadFailed
-		if errors.Is(err, ErrLabelsFormat) {
-			reason = ReasonUnknownFormat
-		}
-		s.ProcessLabelsReason = &reason
+		s.ProcessLabelsReason = processLabelsReason(err)
 		return s
 	}
 	for i, p := range s.Processes {
-		if l, ok := labels[p.Name]; ok {
-			s.Processes[i].DisplayName, s.Processes[i].Category = &l.DisplayName, l.Category
+		if displayName, category := processLabel(p.Name, labels); displayName != nil {
+			s.Processes[i].DisplayName, s.Processes[i].Category = displayName, category
 		}
 	}
 	return s
+}
+
+func processLabelsReason(err error) *string {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrLabelsFormat):
+		return ptr(ReasonUnknownFormat)
+	default:
+		return ptr(ReasonReadFailed)
+	}
+}
+
+func processLabel(name string, labels map[string]Label) (*string, *string) {
+	if l, ok := labels[name]; ok {
+		return &l.DisplayName, l.Category
+	}
+	return nil, nil
 }

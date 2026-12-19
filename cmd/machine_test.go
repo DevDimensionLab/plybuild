@@ -28,7 +28,7 @@ func runMachineWith(t *testing.T, read func() (machine.Status, error), processes
 
 func runMachineCommand(t *testing.T, read func() (machine.Status, error), processes func() ([]machine.Process, error), labels string, args ...string) (string, string, error) {
 	t.Helper()
-	c := newMachineCommand(read, processes, func() (string, error) { return labels, nil })
+	c := newMachineCommand(read, processes, nil, func() (string, error) { return labels, nil })
 	c.SilenceUsage, c.SilenceErrors = true, true // as ExecuteE sets on the root
 	var out, errOut bytes.Buffer
 	c.SetOut(&out)
@@ -156,5 +156,59 @@ func TestMachineStatusReadsThisMachineWithoutWorkspace(t *testing.T) {
 	memsize, _ := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
 	if s.MemoryTotalBytes != memsize || s.MemoryUsedPercent == nil || *s.MemoryUsedPercent <= 0 || *s.MemoryUsedPercent > 100 || s.SwapUsedBytes == nil || s.SwapTotalBytes == nil || *s.SwapUsedBytes > *s.SwapTotalBytes {
 		t.Fatalf("memory or swap: %+v, want %d bytes", s, memsize)
+	}
+}
+
+func TestMachineHistoryJSON(t *testing.T) {
+	labels := filepath.Join(t.TempDir(), "process-labels.json")
+	category := "browser"
+	if _, err := machine.SetLabel(labels, machine.Label{Name: "Browser Helper", DisplayName: "Browser tabs", Category: &category}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (machine.History, error) {
+		return machine.History{
+			Kind: machine.HistoryKind, SchemaVersion: 1, ObservedAt: "2026-12-09T12:01:40Z",
+			BootedAt: "2026-12-09T12:00:00Z", UptimeSeconds: 100, Cores: 8,
+			Processes: []machine.HistoryProcess{{
+				Name: "Browser Helper", Count: 2, CPUSeconds: 120, CPUPercentOfUptime: 120,
+			}},
+		}, nil
+	}
+	c := newMachineCommand(nil, nil, read, func() (string, error) { return labels, nil })
+	c.SilenceUsage, c.SilenceErrors = true, true
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetArgs([]string{"history", "--format", "json"})
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"kind":"MachineHistoryReadback@1","schema_version":1,"observed_at":"2026-12-09T12:01:40Z","booted_at":"2026-12-09T12:00:00Z","uptime_seconds":100,"cores":8,"processes":[{"pid":null,"name":"Browser Helper","count":2,"cpu_seconds":120,"cpu_percent_of_uptime":120,"started_at":null,"display_name":"Browser tabs","category":"browser"}],"processes_reason":null,"process_labels_reason":null}` + "\n"
+	if out.String() != want {
+		t.Fatalf("got  %s\nwant %s", out.String(), want)
+	}
+}
+
+func TestMachineHistoryReportsUnreadableProcessLabels(t *testing.T) {
+	labels := t.TempDir() // A directory cannot be read as the label file.
+	read := func() (machine.History, error) {
+		return machine.History{Processes: []machine.HistoryProcess{{Name: "node", Count: 1}}}, nil
+	}
+	for _, tc := range []struct{ format, want string }{
+		{"json", `"process_labels_reason":"read_failed"`},
+		{"text", "process labels unknown (read_failed)"},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			c := newMachineCommand(nil, nil, read, func() (string, error) { return labels, nil })
+			c.SilenceUsage, c.SilenceErrors = true, true
+			var out bytes.Buffer
+			c.SetOut(&out)
+			c.SetArgs([]string{"history", "--format", tc.format})
+			if err := c.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("output %q does not contain %q", out.String(), tc.want)
+			}
+		})
 	}
 }

@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newMachineCommand(read func() (machine.Status, error), processes func() ([]machine.Process, error), labelsPath func() (string, error)) *cobra.Command {
+func newMachineCommand(read func() (machine.Status, error), processes func() ([]machine.Process, error), readHistory func() (machine.History, error), labelsPath func() (string, error)) *cobra.Command {
 	group := &cobra.Command{Use: "machine", Short: "Read how hard this machine is working", Args: cobra.NoArgs,
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil }}
 	format, withProcesses := "text", false
@@ -37,8 +37,32 @@ func newMachineCommand(read func() (machine.Status, error), processes func() ([]
 		}}
 	status.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	status.Flags().BoolVar(&withProcesses, "processes", false, "also show the ten processes that use most CPU")
-	group.AddCommand(status, newProcessLabelCommand(labelsPath))
+	group.AddCommand(status, newMachineHistoryCommand(readHistory, labelsPath), newProcessLabelCommand(labelsPath))
 	return group
+}
+
+func newMachineHistoryCommand(read func() (machine.History, error), labelsPath func() (string, error)) *cobra.Command {
+	format := "text"
+	history := &cobra.Command{
+		Use: "history", Short: "Show cumulative CPU time by program since boot", Args: cobra.NoArgs,
+		Long: "Show cumulative CPU time since boot for the ten program names with the most CPU time among currently running processes. Processes with the same program name are combined. In cpu_percent_of_uptime, 100 means one logical core for the entire uptime. The whole machine is cores × 100. Every call reads the system and stores nothing. macOS only.",
+		RunE: func(c *cobra.Command, _ []string) error {
+			if err := checkFormat(format); err != nil {
+				return err
+			}
+			h, err := read()
+			if err != nil {
+				return err
+			}
+			if len(h.Processes) > 0 {
+				labels, err := readLabels(labelsPath)
+				h.ApplyLabels(labels, err)
+			}
+			return writeMachine(c.OutOrStdout(), format, h, h.Text())
+		},
+	}
+	history.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	return history
 }
 
 func newProcessLabelCommand(labelsPath func() (string, error)) *cobra.Command {
@@ -159,6 +183,9 @@ func init() {
 	RootCmd.AddCommand(newMachineCommand(
 		func() (machine.Status, error) { return machine.Read(system, time.Now()) },
 		system.(machine.ProcessReader).Processes,
+		func() (machine.History, error) {
+			return machine.ReadHistory(system.(machine.HistoryReader), time.Now())
+		},
 		func() (string, error) {
 			home, err := os.UserHomeDir()
 			return filepath.Join(home, filepath.FromSlash(machine.LabelsFile)), err

@@ -19019,6 +19019,63 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for history"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Show cumulative CPU time since boot for the ten program names with the most CPU time among currently running processes. Processes with the same program name are combined. In cpu_percent_of_uptime, 100 means one logical core for the entire uptime. The whole machine is cores \u00d7 100. Every call reads the system and stores nothing. macOS only.",
+        "path": "ply machine history",
+        "runnable": true,
+        "short": "Show cumulative CPU time by program since boot",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "history"
+      },
+      "kind": "command_added",
+      "path": "ply machine history"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for list"
           },
           {

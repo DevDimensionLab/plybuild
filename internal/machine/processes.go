@@ -53,7 +53,7 @@ func (s StatusWithProcesses) Text() string {
 		fmt.Fprintf(&b, "\n  processes unknown (%s)", *s.ProcessesReason)
 	}
 	for _, p := range s.Processes {
-		fmt.Fprintf(&b, "\n  %.1f%%  %.0f MiB  %d %s%s", p.CPUPercent, float64(p.RSSBytes)/(1<<20), p.PID, p.Name, p.label())
+		fmt.Fprintf(&b, "\n  %.1f%%  %.0f MiB  %d %s%s", p.CPUPercent, float64(p.RSSBytes)/(1<<20), p.PID, p.Name, processLabelText(p.DisplayName, p.Category))
 	}
 	if s.ProcessLabelsReason != nil {
 		fmt.Fprintf(&b, "\n  process labels unknown (%s)", *s.ProcessLabelsReason)
@@ -61,14 +61,14 @@ func (s StatusWithProcesses) Text() string {
 	return b.String()
 }
 
-func (p Process) label() string {
+func processLabelText(displayName, category *string) string {
 	switch {
-	case p.DisplayName == nil:
+	case displayName == nil:
 		return ""
-	case p.Category == nil:
-		return " (" + *p.DisplayName + ")"
+	case category == nil:
+		return " (" + *displayName + ")"
 	}
-	return " (" + *p.DisplayName + ", " + *p.Category + ")"
+	return " (" + *displayName + ", " + *category + ")"
 }
 
 // parseProcesses reads `ps -Ao pid=,pcpu=,rss=,comm=` output: three numbers,
@@ -101,28 +101,32 @@ func parseProcesses(out []byte, self int) []Process {
 // parseProcess reads one ps line; ok is false when it is not pid, %cpu,
 // rss and comm.
 func parseProcess(line string) (p Process, ok bool) {
-	fields, comm := numberFields(line)
+	var fields [3]string
+	name := processName(line, fields[:])
 	pid, errPID := strconv.Atoi(fields[0])
 	cpu, errCPU := strconv.ParseFloat(fields[1], 64)
 	rss, errRSS := strconv.ParseInt(fields[2], 10, 64)
-	if comm == "" || errPID != nil || errCPU != nil || errRSS != nil {
+	if name == "" || errPID != nil || errCPU != nil || errRSS != nil {
 		return p, false
 	}
-	return Process{PID: pid, Name: path.Base(comm), CPUPercent: cpu, RSSBytes: rss * 1024}, true
+	return Process{PID: pid, Name: name, CPUPercent: cpu, RSSBytes: rss * 1024}, true
 }
 
-// numberFields splits off the first three space-separated fields and returns
-// the rest of the line unchanged, so comm keeps its own spaces. comm is empty
-// when the line is too short.
-func numberFields(line string) (fields [3]string, comm string) {
+// processName fills the fields preceding comm and takes the basename of comm,
+// keeping any spaces in the name. A line without comm returns an empty name.
+func processName(line string, fields []string) string {
 	rest := line
 	for i := range fields {
 		rest = strings.TrimLeft(rest, " ")
 		end := strings.IndexByte(rest, ' ')
 		if end < 0 {
-			return fields, ""
+			return ""
 		}
 		fields[i], rest = rest[:end], rest[end:]
 	}
-	return fields, strings.TrimSpace(rest)
+	comm := strings.TrimSpace(rest)
+	if comm == "" {
+		return ""
+	}
+	return path.Base(comm)
 }

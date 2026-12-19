@@ -123,6 +123,12 @@ func coreCapabilities(build capabilityBuild) capabilityCatalog {
 		ResultSchemas: []capabilitySchema{{"WorkflowTraceReadback@1", &one}}, Effect: "read",
 	})
 	extensions = append(extensions, capabilityOperation{
+		ID: "machine.history", Command: []string{"machine", "history"}, Mode: "default",
+		Selectors: []string{}, Formats: []string{"text", "json"},
+		Filters: []string{}, FilterPolicy: "none",
+		ResultSchemas: []capabilitySchema{{machine.HistoryKind, &one}}, Effect: "read",
+	})
+	extensions = append(extensions, capabilityOperation{
 		ID: "machine.status", Command: []string{"machine", "status"}, Mode: "default",
 		Selectors: []string{}, Formats: []string{"text", "json"},
 		Filters: []string{}, FilterPolicy: "none",

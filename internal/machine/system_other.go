@@ -2,7 +2,10 @@
 
 package machine
 
-import "runtime"
+import (
+	"runtime"
+	"time"
+)
 
 type system struct{}
 
@@ -16,3 +19,5 @@ func (system) Processes() ([]Process, error)        { return nil, ErrUnsupported
 func (system) MemoryTotal() (uint64, error)         { return 0, ErrUnsupportedOS }
 func (system) VMStat() ([]byte, error)              { return nil, ErrUnsupportedOS }
 func (system) Swap() (uint64, uint64, error)        { return 0, 0, ErrUnsupportedOS }
+func (system) BootTime() (time.Time, error)         { return time.Time{}, ErrUnsupportedOS }
+func (system) ProcessHistory() ([]byte, int, error) { return nil, 0, ErrUnsupportedOS }

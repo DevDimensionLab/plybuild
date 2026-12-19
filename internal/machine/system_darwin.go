@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -49,6 +50,25 @@ func (system) Processes() ([]Process, error) {
 		return nil, err
 	}
 	return parseProcesses(out, ps.Process.Pid), nil
+}
+
+func (system) BootTime() (time.Time, error) {
+	tv, err := unix.SysctlTimeval("kern.boottime")
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(tv.Unix()), nil
+}
+
+func (system) ProcessHistory() ([]byte, int, error) {
+	ps := exec.Command("/bin/ps", "-Aww", "-o", "pid=,time=,lstart=,comm=")
+	// lstart must use English names and UTC for time.ANSIC parsing.
+	ps.Env = append(ps.Environ(), "LC_ALL=C", "TZ=UTC")
+	out, err := ps.Output()
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, ps.Process.Pid, nil
 }
 
 func (system) MemoryTotal() (uint64, error) { return unix.SysctlUint64("hw.memsize") }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -220,9 +221,9 @@ func TestCapabilitiesRetainCoreAndAdvertiseReadExtensions(t *testing.T) {
 	if len(v.Operations) != 5 {
 		t.Fatal("legacy core catalog changed")
 	}
-	want := map[string]bool{"task.list:progress": false, "task.show:progress": false, "attention:default": false, "epic.list:default": false, "journal.recent:default": false, "worktree.list:default": false, "module.list:default": false, "status:default": false, "workflow.status:default": false, "machine.status:default": false, "machine.status:processes": false}
+	want := map[string]bool{"task.list:progress": false, "task.show:progress": false, "attention:default": false, "epic.list:default": false, "journal.recent:default": false, "worktree.list:default": false, "module.list:default": false, "status:default": false, "workflow.status:default": false, "machine.status:default": false, "machine.status:processes": false, "machine.history:default": false}
 	tree := &cobra.Command{Use: "ply"}
-	tree.AddCommand(newWorkspaceCommand(taskwork.Dependencies{}), newWorkflowCommand(), newMachineCommand(nil, nil, nil))
+	tree.AddCommand(newWorkspaceCommand(taskwork.Dependencies{}), newWorkflowCommand(), newMachineCommand(nil, nil, nil, nil))
 	for _, op := range v.Extensions {
 		command, remaining, err := tree.Find(op.Command)
 		if err != nil || len(remaining) != 0 || command.Flags().Lookup("format") == nil {
@@ -237,6 +238,10 @@ func TestCapabilitiesRetainCoreAndAdvertiseReadExtensions(t *testing.T) {
 		}
 		if op.ID == "workflow.status" && (command.CommandPath() != "ply workflow status" || len(op.ResultSchemas) != 1 || op.ResultSchemas[0].Kind != "WorkflowStatusReadback@1") {
 			t.Fatalf("workflow status advertised the wrong command or contract: %+v", op)
+		}
+		if op.ID == "machine.history" && (command.CommandPath() != "ply machine history" || len(op.ResultSchemas) != 1 ||
+			op.ResultSchemas[0].Kind != machine.HistoryKind || op.ResultSchemas[0].SchemaVersion == nil || *op.ResultSchemas[0].SchemaVersion != 1) {
+			t.Fatalf("machine history advertised the wrong command or contract: %+v", op)
 		}
 		for _, flag := range append(append([]string{}, op.Filters...), op.Selectors...) {
 			if command.Flags().Lookup(strings.TrimPrefix(flag, "--")) == nil {
