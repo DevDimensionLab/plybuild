@@ -40,7 +40,7 @@ func TestBacklogFileImportAcceptance(t *testing.T) {
 	f.git(t, repo, "init", "-b", "main")
 	f.git(t, repo, "commit", "--allow-empty", "-m", "fixture")
 	f.success(t, ws, "workspace", "init")
-	definitions := `{"format_version":1,"projects":[{"id":"ply","name":"Ply","wrapper":".","repos":[{"id":"code","path":"repo"}]}]}`
+	definitions := `{"format_version":1,"projects":[{"id":"ply","name":"Ply","wrapper":".","agents":[{"name":"ply-planner","repo":"code","role":"planner","work":"standard"}],"repos":[{"id":"code","path":"repo"}]}]}`
 	mustPlanWrite(t, filepath.Join(ws, "ply-workspace.json"), definitions, 0o644)
 	backlogDir := filepath.Join(ws, "data", "backlog")
 	original := []byte("# Min spec\n\xff not UTF-8\n")
@@ -48,7 +48,7 @@ func TestBacklogFileImportAcceptance(t *testing.T) {
 	backlogAt := func(root string, args ...string) []string {
 		return append([]string{"backlog", "--workspace", root}, args...)
 	}
-	add := []string{"add", "--project", "ply", "--title", "Spec for ny app", "--file", "min spec.md", "--format", "json"}
+	add := []string{"add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Spec for ny app", "--file", "min spec.md", "--format", "json"}
 
 	f.failure(t, downloads, nil, "workspace_not_found", append([]string{"backlog"}, add...)...)
 	link := filepath.Join(f.root, "link")
@@ -58,7 +58,7 @@ func TestBacklogFileImportAcceptance(t *testing.T) {
 	for _, bad := range []string{"ws", link} {
 		f.failure(t, downloads, nil, "backlog_invalid_arguments", backlogAt(bad, add...)...)
 	}
-	f.failure(t, downloads, nil, "backlog_invalid_arguments", backlogAt(ws, "add", "--project", "ply", "--title", "t", "--file", "")...)
+	f.failure(t, downloads, nil, "backlog_invalid_arguments", backlogAt(ws, "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "t", "--file", "")...)
 
 	raw := f.success(t, downloads, backlogAt(ws, add...)...)
 	item := decodeBacklogItem(t, raw)
@@ -83,7 +83,7 @@ func TestBacklogFileImportAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := f.success(t, downloads, backlogAt(ws, "show", "--project", "ply", item.ID)...)
-	wantHead := fmt.Sprintf("%s  Spec for ny app\nCreated: %s\nStatus: done\nFile: min spec.md (%d bytes, present)\nPath: %s\n\n\n\nNote 1 ", item.ID, item.CreatedAt, len(original), copied)
+	wantHead := fmt.Sprintf("%s  Spec for ny app\nCreated: %s\nStatus: done\nagent: %s\nFile: min spec.md (%d bytes, present)\nPath: %s\n\n\n\nNote 1 ", item.ID, item.CreatedAt, backlogTestAgent, len(original), copied)
 	if !strings.HasPrefix(text, wantHead) || !strings.Contains(text, "Notat\n") || strings.Contains(text, "Min spec") {
 		t.Fatalf("show text %q, want prefix %q", text, wantHead)
 	}
@@ -147,7 +147,7 @@ func TestBacklogFileImportAcceptance(t *testing.T) {
 // maxRSSImport imports name and returns the child's peak resident set in bytes.
 func maxRSSImport(t *testing.T, f planCLIFixture, cwd, ws, name string) (int64, string) {
 	t.Helper()
-	c := exec.Command(f.binary, "backlog", "add", "--workspace", ws, "--project", "ply", "--title", name, "--file", name, "--format", "json")
+	c := exec.Command(f.binary, "backlog", "add", "--agent", backlogTestAgent, "--workspace", ws, "--project", "ply", "--title", name, "--file", name, "--format", "json")
 	c.Dir, c.Env = cwd, f.environment(nil)
 	out, err := c.Output()
 	if err != nil {

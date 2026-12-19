@@ -15,7 +15,7 @@ import (
 func threeNoteItem(t *testing.T) (Store, Item) {
 	t.Helper()
 	store := testStore(t)
-	legacy, err := store.AddFile("t", sourceFile(t, "spec.md", []byte("legacy")))
+	legacy, err := store.AddFile("t", sourceFile(t, "spec.md", []byte("legacy")), fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}

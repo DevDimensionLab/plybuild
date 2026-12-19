@@ -58,11 +58,16 @@ func agentDefinitions(d workspace.Dependencies) (string, *workspacedef.Definitio
 	if err != nil {
 		return "", nil, err
 	}
-	defs, _, err := workspacedef.Read(observed.Root)
+	defs, err := readAgentDefinitions(observed.Root)
+	return observed.Root, defs, err
+}
+
+func readAgentDefinitions(root string) (*workspacedef.Definitions, error) {
+	defs, _, err := workspacedef.Read(root)
 	if err == nil && defs == nil {
 		err = fmt.Errorf("workspace definitions not found")
 	}
-	return observed.Root, defs, err
+	return defs, err
 }
 
 // selectAgentProject permits omission only when the workspace has one Project.

@@ -76,17 +76,16 @@ func TestArchiveCarriesAgentAndDetectsDifferentAgentOnRetry(t *testing.T) {
 		}
 		return string(data)
 	}
-	withAgent := strings.Replace(readBacklog(), `"status": "done",`, `"status": "done", "agent": "ply-planner",`, 1)
-	writeItemFile(t, f.store, item.ID, withAgent)
+	withAgent := readBacklog()
 	modified := ageFile(t, f.store.path(item.ID))
-	current, err := f.store.SetAgent(item.ID, "ply-planner")
-	if err != nil || current.Agent != "ply-planner" {
+	current, err := f.store.SetAgent(item.ID, fixtureAgent)
+	if err != nil || current.Agent != fixtureAgent {
 		t.Fatalf("set same agent = %+v, %v", current, err)
 	}
 	requireFileUnchanged(t, f.store.path(item.ID), withAgent, modified)
 
 	cleared, err := f.store.SetTags(item.ID, nil, nil)
-	if err != nil || cleared.Agent != "ply-planner" || len(cleared.Repos) != 0 || len(cleared.Topics) != 0 {
+	if err != nil || cleared.Agent != fixtureAgent || len(cleared.Repos) != 0 || len(cleared.Topics) != 0 {
 		t.Fatalf("clear tags = %+v, %v", cleared, err)
 	}
 	withAgent = readBacklog()
@@ -96,11 +95,11 @@ func TestArchiveCarriesAgentAndDetectsDifferentAgentOnRetry(t *testing.T) {
 		t.Fatalf("group = %+v, %v", group, err)
 	}
 	encoded, err := json.Marshal(group.Items[0])
-	if err != nil || !strings.Contains(string(encoded), `"agent":"ply-planner"`) {
+	if err != nil || !strings.Contains(string(encoded), `"agent":"`+fixtureAgent+`"`) {
 		t.Fatalf("archived item = %s, %v", encoded, err)
 	}
 
-	writeItemFile(t, f.store, item.ID, strings.Replace(withAgent, "ply-planner", "ply-other", 1))
+	writeItemFile(t, f.store, item.ID, strings.Replace(withAgent, fixtureAgent, "ply-other", 1))
 	before := f.tree(t)
 	_, err = f.store.Archive(item.ID, f.archive, "g", false)
 	requireClass(t, err, ClassArchiveConflict)
@@ -179,7 +178,7 @@ func TestSetPriorityAcceptsOnlyOneToTen(t *testing.T) {
 	for _, value := range []string{"0", "11", "07", "7.0", "+7", " 7", "p1", "p2", "p3"} {
 		_, err := f.store.SetPriority(item.ID, Priority(value))
 		requireClass(t, err, ClassInvalidArguments)
-		_, err = f.store.AddWithAgentAndPriority("t", "x", "", Priority(value), "")
+		_, err = f.store.AddWithAgentAndPriority("t", "x", fixtureAgent, Priority(value), "")
 		requireClass(t, err, ClassInvalidArguments)
 	}
 	for _, value := range []string{"1", "10", ""} {

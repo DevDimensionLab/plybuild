@@ -52,7 +52,7 @@ func brokenMemberFixture(t *testing.T, broken memberBreak) (taskwork.Dependencie
 			}
 		}
 	}
-	definitions := `{"format_version": 1, "projects": [{"id": "ply", "name": "Ply", "wrapper": "ply", "repos": [{"id": "gone", "path": "ply/gone"}, {"id": "kept", "path": "ply/kept"}]}]}`
+	definitions := `{"format_version": 1, "projects": [{"id": "ply", "name": "Ply", "wrapper": "ply", "agents": [{"name": "ply-planner", "repo": "kept", "role": "planner", "work": "standard"}], "repos": [{"id": "gone", "path": "ply/gone"}, {"id": "kept", "path": "ply/kept"}]}]}`
 	if err := os.WriteFile(filepath.Join(root, workspace.DefinitionsFile), []byte(definitions), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestBacklogAndInboxWriteWithUnavailableMember(t *testing.T) {
 	for _, broken := range []memberBreak{missingBreak, unreadableBreaks[0]} {
 		t.Run(broken.name, func(t *testing.T) {
 			d, _ := brokenMemberFixture(t, broken)
-			if out, err := runBacklogInput(t, d, "Tekst\n", "add", "--project", "ply", "--title", "Sak", "--format", "json"); err != nil || !strings.Contains(out, `"title": "Sak"`) {
+			if out, err := runBacklogInput(t, d, "Tekst\n", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Sak", "--format", "json"); err != nil || !strings.Contains(out, `"title": "Sak"`) {
 				t.Fatalf("backlog add = %s %v", out, err)
 			}
 			if out, err := runInboxInput(t, d, messageV2Request(1, 1, "agent", "2026-12-10T14:00:00Z", "Svar"), "message", "put", "--project", "ply", "--owner", "owner-1", "--file", "-", "--format", "json"); err != nil || !strings.Contains(out, `"effect"`) {

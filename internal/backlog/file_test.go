@@ -120,7 +120,7 @@ func TestAddFileCopiesEmptyNonUTF8AndMultiBufferFiles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			store := testStore(t)
 			source := sourceFile(t, name, contents)
-			item, err := store.AddFile("  Spec  ", source)
+			item, err := store.AddFile("  Spec  ", source, fixtureAgent)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -160,7 +160,7 @@ func TestAddFileCopiesEmptyNonUTF8AndMultiBufferFiles(t *testing.T) {
 
 func TestAddFileRejectsWithoutWriting(t *testing.T) {
 	store := testStore(t)
-	if _, err := store.Add(schedulerTitle, "text"); err != nil {
+	if _, err := store.Add(schedulerTitle, "text", fixtureAgent); err != nil {
 		t.Fatal(err)
 	}
 	sources := t.TempDir()
@@ -189,7 +189,7 @@ func TestAddFileRejectsWithoutWriting(t *testing.T) {
 	before := backlogTree(t, store)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, err := store.AddFile(c.title, c.source)
+			_, err := store.AddFile(c.title, c.source, fixtureAgent)
 			if err == nil || err.Error() != ClassInvalidArguments+": "+c.detail {
 				t.Fatalf("add file = %v, want %s", err, c.detail)
 			}
@@ -210,7 +210,7 @@ func TestAddFileRejectsSymlinkedFilesDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := backlogTree(t, store)
-	_, err := store.AddFile("t", sourceFile(t, "a", []byte("x")))
+	_, err := store.AddFile("t", sourceFile(t, "a", []byte("x")), fixtureAgent)
 	if err == nil || err.Error() != ClassIOError+": files directory is not a directory" {
 		t.Fatalf("add file = %v", err)
 	}
@@ -230,11 +230,11 @@ func TestAddFileSkipsTakenAndOrphanedIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := sourceFile(t, "a", []byte("same"))
-	first, err := store.AddFile("t", source)
+	first, err := store.AddFile("t", source, fixtureAgent)
 	if err != nil || first.ID != "20261104-33333333" {
 		t.Fatalf("first = %+v, %v", first, err)
 	}
-	second, err := store.AddFile("t", source)
+	second, err := store.AddFile("t", source, fixtureAgent)
 	if err != nil || second.ID != "20261104-44444444" {
 		t.Fatalf("second = %+v, %v", second, err)
 	}
@@ -251,13 +251,13 @@ func TestAddFileSkipsTakenAndOrphanedIDs(t *testing.T) {
 func TestAddFilePublishFailure(t *testing.T) {
 	t.Run("replace fails without writing", func(t *testing.T) {
 		store := testStore(t)
-		existing, err := store.Add(schedulerTitle, "text")
+		existing, err := store.Add(schedulerTitle, "text", fixtureAgent)
 		if err != nil {
 			t.Fatal(err)
 		}
 		store.random = bytes.NewReader([]byte{0x55, 0x55, 0x55, 0x55})
 		store.replace = func(string, []byte, fs.FileMode) error { return errors.New("boom") }
-		_, err = store.AddFile("t", sourceFile(t, "a", []byte("x")))
+		_, err = store.AddFile("t", sourceFile(t, "a", []byte("x")), fixtureAgent)
 		requireClass(t, err, ClassIOError)
 		tree := backlogTree(t, store)
 		want := map[string]string{".": "dir", ".lock": "", "files": "dir", existing.ID + ".json": tree[existing.ID+".json"]}
@@ -273,7 +273,7 @@ func TestAddFilePublishFailure(t *testing.T) {
 			}
 			return errors.New("sync failed")
 		}
-		_, err := store.AddFile("t", sourceFile(t, "a", []byte("x")))
+		_, err := store.AddFile("t", sourceFile(t, "a", []byte("x")), fixtureAgent)
 		requireClass(t, err, ClassIOError)
 		result, err := store.List()
 		if err != nil || len(result.Items) != 1 || len(result.Invalid) != 0 {
@@ -289,7 +289,7 @@ func TestAddFilePublishFailure(t *testing.T) {
 	})
 	t.Run("orphans are invisible", func(t *testing.T) {
 		store := testStore(t)
-		existing, err := store.Add(schedulerTitle, "text")
+		existing, err := store.Add(schedulerTitle, "text", fixtureAgent)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -309,7 +309,7 @@ func TestAddFilePublishFailure(t *testing.T) {
 
 func TestFileState(t *testing.T) {
 	store := testStore(t)
-	item, err := store.AddFile("t", sourceFile(t, "a", []byte("x")))
+	item, err := store.AddFile("t", sourceFile(t, "a", []byte("x")), fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}

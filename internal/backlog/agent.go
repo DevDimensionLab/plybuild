@@ -6,7 +6,7 @@ import (
 	"os"
 )
 
-// SetAgent sets the responsible agent or clears it with an empty value.
+// SetAgent sets the responsible agent.
 func (s Store) SetAgent(id, agent string) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
@@ -14,7 +14,7 @@ func (s Store) SetAgent(id, agent string) (Item, error) {
 	if !itemID.MatchString(id) {
 		return Item{}, invalidArguments("invalid item id")
 	}
-	if err := ValidateAgent(agent); err != nil {
+	if err := validateRequiredAgent(agent); err != nil {
 		return Item{}, err
 	}
 	if _, err := os.Stat(s.dir); errors.Is(err, fs.ErrNotExist) {
@@ -31,6 +31,13 @@ func (s Store) SetAgent(id, agent string) (Item, error) {
 	}
 	item.Agent = agent
 	return item, s.write(item)
+}
+
+func validateRequiredAgent(agent string) error {
+	if agent == "" {
+		return invalidArguments("agent name is required")
+	}
+	return ValidateAgent(agent)
 }
 
 // ValidateAgent checks an optional agent name using the topic label rule.

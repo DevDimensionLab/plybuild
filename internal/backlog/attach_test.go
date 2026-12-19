@@ -18,7 +18,7 @@ const attachedAt = "2026-11-04T21:30:00Z"
 func textItem(t *testing.T) (Store, Item) {
 	t.Helper()
 	store := testStore(t)
-	item, err := store.Add(schedulerTitle, "text")
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestAttachCopiesFilesToTextItem(t *testing.T) {
 
 func TestAttachToLegacyFileItem(t *testing.T) {
 	store := testStore(t)
-	legacy, err := store.AddFile("t", sourceFile(t, "spec.md", []byte("legacy")))
+	legacy, err := store.AddFile("t", sourceFile(t, "spec.md", []byte("legacy")), fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestOrdinaryUpdatesKeepAttachments(t *testing.T) {
 
 func TestAttachRejectsDuplicateNames(t *testing.T) {
 	store := testStore(t)
-	legacy, err := store.AddFile("t", sourceFile(t, "spec.md", []byte("legacy")))
+	legacy, err := store.AddFile("t", sourceFile(t, "spec.md", []byte("legacy")), fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}

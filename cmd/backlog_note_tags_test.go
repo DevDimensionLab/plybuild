@@ -13,11 +13,12 @@ import (
 )
 
 func TestBacklogNoteTagsThroughNoteTagsShowListAndGroup(t *testing.T) {
-	root := t.TempDir()
+	fixture := newBacklogFixture(t, "ply")
+	root := fixture.roots["ply"]
 	dir := filepath.Join(root, "data", "backlog")
 	run := func(args ...string) (string, error) {
 		command := newBacklogCommandWithDirectory(func(string) (backlogPaths, error) {
-			return backlogPaths{directory: dir, archive: filepath.Join(root, "archive"), wrapper: root, members: []workspace.RepoID{"code", "web"}}, nil
+			return backlogPaths{directory: dir, archive: filepath.Join(root, "archive"), wrapper: root, workspace: fixture.workspace, members: []workspace.RepoID{"code", "web"}}, nil
 		})
 		command.SilenceUsage, command.SilenceErrors = true, true
 		var stdout bytes.Buffer
@@ -36,7 +37,7 @@ func TestBacklogNoteTagsThroughNoteTagsShowListAndGroup(t *testing.T) {
 		}
 		return out
 	}
-	item := decodeBacklogItem(t, ok("add", "--title", "T", "--format", "json"))
+	item := decodeBacklogItem(t, ok("add", "--agent", backlogTestAgent, "--title", "T", "--format", "json"))
 	ok("note", item.ID)
 	noted := decodeBacklogItem(t, ok("note", item.ID, "--author", "Per", "--repo", "web", "--topic", " Web app ", "--topic", "web APP", "--format", "json"))
 	if n := noted.Notes[1]; noted.Notes[0].Repos != nil || !reflect.DeepEqual([]any{n.Repos, n.Topics, n.Author}, []any{[]string{"web"}, []string{"Web app"}, "Per"}) {

@@ -34,9 +34,9 @@ func newArchiveFixture(t *testing.T) archiveFixture {
 // non-empty source makes it a file item.
 func (f archiveFixture) done(t *testing.T, source string) Item {
 	t.Helper()
-	item, err := f.store.Add("Tittel", "Tekst <æ>\n")
+	item, err := f.store.Add("Tittel", "Tekst <æ>\n", fixtureAgent)
 	if source != "" {
-		item, err = f.store.AddFile("Spec", source)
+		item, err = f.store.AddFile("Spec", source, fixtureAgent)
 	}
 	if err == nil {
 		_, err = f.store.AddNoteAs(item.ID, "med", "ply-admin")
@@ -136,7 +136,7 @@ func TestArchiveKeepsAllFieldsInOrderAndRepeatsWithoutWriting(t *testing.T) {
 	archived := f.archiveOK(t, first.ID, "backlog-kjerne", true)
 	want := ArchivedItem{ID: first.ID, Title: "Tittel", Text: "Tekst <æ>\n", CreatedAt: first.CreatedAt,
 		Notes: []ArchivedNote{{At: first.Notes[0].At, Text: "med", Author: "ply-admin"}, {At: first.Notes[1].At, Text: "uten"}},
-		Repos: []string{"ply", "gone-repo"}, Topics: []string{"Backlog", "Web app"}, ArchivedAt: "2026-11-04T21:30:00Z"}
+		Repos: []string{"ply", "gone-repo"}, Topics: []string{"Backlog", "Web app"}, Agent: fixtureAgent, ArchivedAt: "2026-11-04T21:30:00Z"}
 	if !reflect.DeepEqual(archived, want) {
 		t.Fatalf("archived = %#v", archived)
 	}
@@ -170,7 +170,7 @@ func TestArchiveRejectionsChangeNoFiles(t *testing.T) {
 	active := backlogTree(t, f.store)
 	f.archiveOK(t, other.ID, "andre", true)
 	restore(t, f.store.dir, active, other.ID)
-	open, _ := f.store.Add("Åpen", "x")
+	open, _ := f.store.Add("Åpen", "x", fixtureAgent)
 	target := f.done(t, "")
 	before := f.tree(t)
 	for _, test := range []struct {

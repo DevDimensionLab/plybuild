@@ -74,7 +74,7 @@ func TestSetTagsReplacesAndClearsWithoutTouchingContent(t *testing.T) {
 
 func TestSetTagsToSameValuesWritesNothing(t *testing.T) {
 	store := testStore(t)
-	item, err := store.Add(schedulerTitle, "text")
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestReadRejectsInvalidStoredTagsAndAuthor(t *testing.T) {
 
 func TestParallelNotesAndTagsAreNotLost(t *testing.T) {
 	store := testStore(t)
-	item, err := store.Add(schedulerTitle, "text")
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}

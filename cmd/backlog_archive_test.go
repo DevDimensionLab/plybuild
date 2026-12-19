@@ -28,7 +28,7 @@ func TestBacklogArchiveGroupsAndGroupCommands(t *testing.T) {
 	if err := os.WriteFile(source, []byte("innhold"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fileItem := decodeBacklogItem(t, f.success(t, "", "add", "--project", "ply", "--title", "Spec", "--file", source, "--format", "json"))
+	fileItem := decodeBacklogItem(t, f.success(t, "", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Spec", "--file", source, "--format", "json"))
 
 	for _, test := range []struct {
 		args []string

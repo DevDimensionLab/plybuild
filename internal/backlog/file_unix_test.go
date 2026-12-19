@@ -19,7 +19,7 @@ func TestAddFileRejectsFIFOWithoutBlocking(t *testing.T) {
 	}
 	before := backlogTree(t, store)
 	result := make(chan error, 1)
-	go func() { _, err := store.AddFile("t", fifo); result <- err }()
+	go func() { _, err := store.AddFile("t", fifo, fixtureAgent); result <- err }()
 	select {
 	case err := <-result:
 		if err == nil || err.Error() != ClassInvalidArguments+": file must be a regular file" {

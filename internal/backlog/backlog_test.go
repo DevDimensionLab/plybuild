@@ -17,6 +17,8 @@ import (
 
 var fixedTime = time.Date(2026, 11, 4, 21, 30, 0, 0, time.UTC)
 
+const fixtureAgent = "fixture-planner"
+
 const schedulerTitle = "Scheduler: kjør nattlig opprydding"
 
 func testStore(t *testing.T, random ...byte) Store {
@@ -76,7 +78,7 @@ func TestListWithoutBacklogIsEmptyAndCreatesNothing(t *testing.T) {
 func TestAddPreservesTextAndWritesIndentedItemFile(t *testing.T) {
 	store := testStore(t)
 	text := "  a\n\n## b\n---\n"
-	item, err := store.Add("  "+schedulerTitle+"  ", text)
+	item, err := store.Add("  "+schedulerTitle+"  ", text, fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +95,8 @@ func TestAddPreservesTextAndWritesIndentedItemFile(t *testing.T) {
 		"  \"text\": \"  a\\n\\n## b\\n---\\n\",\n" +
 		"  \"created_at\": \"2026-11-04T21:30:00Z\",\n" +
 		"  \"status\": \"open\",\n" +
-		"  \"notes\": []\n" +
+		"  \"notes\": [],\n" +
+		"  \"agent\": \"" + fixtureAgent + "\"\n" +
 		"}\n"
 	if string(contents) != want {
 		t.Fatalf("file =\n%s\nwant\n%s", contents, want)
@@ -111,7 +114,7 @@ func TestAddPreservesTextAndWritesIndentedItemFile(t *testing.T) {
 
 func TestAddDoesNotEscapeHTMLCharacters(t *testing.T) {
 	store := testStore(t)
-	item, err := store.Add("a <b> & c", "x <y> & z\n")
+	item, err := store.Add("a <b> & c", "x <y> & z\n", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +126,7 @@ func TestAddDoesNotEscapeHTMLCharacters(t *testing.T) {
 
 func TestNotesAppendInOrderAndKeepExistingFields(t *testing.T) {
 	store := testStore(t)
-	item, err := store.Add(schedulerTitle, "text\n")
+	item, err := store.Add(schedulerTitle, "text\n", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +151,7 @@ func TestNotesAppendInOrderAndKeepExistingFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSummary := Summary{ID: item.ID, Title: schedulerTitle, CreatedAt: "2026-11-04T21:30:00Z", UpdatedAt: "2026-11-04T23:30:00Z", NoteCount: 2, Status: StatusOpen}
+	wantSummary := Summary{ID: item.ID, Title: schedulerTitle, CreatedAt: "2026-11-04T21:30:00Z", UpdatedAt: "2026-11-04T23:30:00Z", NoteCount: 2, Status: StatusOpen, Agent: fixtureAgent}
 	if len(result.Items) != 1 || !reflect.DeepEqual(result.Items[0], wantSummary) {
 		t.Fatalf("list = %+v", result)
 	}
@@ -156,7 +159,7 @@ func TestNotesAppendInOrderAndKeepExistingFields(t *testing.T) {
 
 func TestParallelNotesAreNotLost(t *testing.T) {
 	store := testStore(t)
-	item, err := store.Add(schedulerTitle, "text")
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,12 +197,12 @@ func TestParallelNotesAreNotLost(t *testing.T) {
 func TestListSortsByCreatedAtDescendingThenID(t *testing.T) {
 	store := testStore(t, 0xbb, 0xbb, 0xbb, 0xbb, 0xaa, 0xaa, 0xaa, 0xaa, 0xcc, 0xcc, 0xcc, 0xcc)
 	for i := 0; i < 2; i++ {
-		if _, err := store.Add(fmt.Sprintf("same %d", i), "x"); err != nil {
+		if _, err := store.Add(fmt.Sprintf("same %d", i), "x", fixtureAgent); err != nil {
 			t.Fatal(err)
 		}
 	}
 	store.now = func() time.Time { return fixedTime.Add(time.Second) }
-	if _, err := store.Add("newest", "x"); err != nil {
+	if _, err := store.Add("newest", "x", fixtureAgent); err != nil {
 		t.Fatal(err)
 	}
 	result, err := store.List()
@@ -217,7 +220,7 @@ func TestListSortsByCreatedAtDescendingThenID(t *testing.T) {
 
 func TestInvalidFileIsIsolated(t *testing.T) {
 	store := testStore(t)
-	valid, err := store.Add(schedulerTitle, "text")
+	valid, err := store.Add(schedulerTitle, "text", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +266,7 @@ func TestInvalidFileIsIsolated(t *testing.T) {
 
 func TestRejectedInputsChangeNoFiles(t *testing.T) {
 	store := testStore(t, 0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02)
-	item, err := store.Add(schedulerTitle, "text")
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,14 +277,14 @@ func TestRejectedInputsChangeNoFiles(t *testing.T) {
 		class string
 		run   func() error
 	}{
-		{"empty text", ClassInvalidArguments, func() error { _, err := store.Add("t", ""); return err }},
-		{"blank text", ClassInvalidArguments, func() error { _, err := store.Add("t", " \n\t "); return err }},
-		{"large text", ClassInvalidArguments, func() error { _, err := store.Add("t", tooLarge); return err }},
-		{"invalid utf8", ClassInvalidArguments, func() error { _, err := store.Add("t", "a\xff"); return err }},
-		{"multiline title", ClassInvalidArguments, func() error { _, err := store.Add("a\nb", "x"); return err }},
-		{"carriage return title", ClassInvalidArguments, func() error { _, err := store.Add("a\rb", "x"); return err }},
-		{"blank title", ClassInvalidArguments, func() error { _, err := store.Add("  ", "x"); return err }},
-		{"long title", ClassInvalidArguments, func() error { _, err := store.Add(strings.Repeat("æ", 201), "x"); return err }},
+		{"empty text", ClassInvalidArguments, func() error { _, err := store.Add("t", "", fixtureAgent); return err }},
+		{"blank text", ClassInvalidArguments, func() error { _, err := store.Add("t", " \n\t ", fixtureAgent); return err }},
+		{"large text", ClassInvalidArguments, func() error { _, err := store.Add("t", tooLarge, fixtureAgent); return err }},
+		{"invalid utf8", ClassInvalidArguments, func() error { _, err := store.Add("t", "a\xff", fixtureAgent); return err }},
+		{"multiline title", ClassInvalidArguments, func() error { _, err := store.Add("a\nb", "x", fixtureAgent); return err }},
+		{"carriage return title", ClassInvalidArguments, func() error { _, err := store.Add("a\rb", "x", fixtureAgent); return err }},
+		{"blank title", ClassInvalidArguments, func() error { _, err := store.Add("  ", "x", fixtureAgent); return err }},
+		{"long title", ClassInvalidArguments, func() error { _, err := store.Add(strings.Repeat("æ", 201), "x", fixtureAgent); return err }},
 		{"blank note", ClassInvalidArguments, func() error { _, err := store.AddNote(item.ID, "  "); return err }},
 		{"large note", ClassInvalidArguments, func() error { _, err := store.AddNote(item.ID, tooLarge); return err }},
 		{"invalid utf8 note", ClassInvalidArguments, func() error { _, err := store.AddNote(item.ID, "\xff"); return err }},
@@ -302,7 +305,7 @@ func TestRejectedInputsChangeNoFiles(t *testing.T) {
 			}
 		})
 	}
-	if _, err := store.Add(strings.Repeat("æ", 200), strings.Repeat("a", 64*1024)); err != nil {
+	if _, err := store.Add(strings.Repeat("æ", 200), strings.Repeat("a", 64*1024), fixtureAgent); err != nil {
 		t.Fatalf("limits are inclusive: %v", err)
 	}
 }
@@ -322,7 +325,7 @@ func TestDirectoryMustBeAbsolute(t *testing.T) {
 	requireClass(t, err, ClassInvalidArguments)
 	_, err = store.Read(statusItemID)
 	requireClass(t, err, ClassInvalidArguments)
-	_, err = store.Add("t", "x")
+	_, err = store.Add("t", "x", fixtureAgent)
 	requireClass(t, err, ClassInvalidArguments)
 	_, err = store.AddNote(statusItemID, "x")
 	requireClass(t, err, ClassInvalidArguments)
@@ -341,7 +344,7 @@ func TestDirectoryThatIsAFileIsAnIOError(t *testing.T) {
 	store := Open(file)
 	_, err := store.List()
 	requireClass(t, err, ClassIOError)
-	_, err = store.Add("t", "x")
+	_, err = store.Add("t", "x", fixtureAgent)
 	requireClass(t, err, ClassIOError)
 	if strings.Contains(err.Error(), file) {
 		t.Fatalf("error leaks directory: %v", err)
@@ -359,7 +362,7 @@ func TestOpenUsesGivenDirectoryWithoutAddingAName(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "workflow")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("list created a directory: %v", err)
 	}
-	item, err := store.Add("t", "x")
+	item, err := store.Add("t", "x", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +382,7 @@ func TestAddRetriesExistingIDAtMostFiveTimes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(store.dir, "20261104-11111111.json"), []byte("keep"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	item, err := store.Add("t", "x")
+	item, err := store.Add("t", "x", fixtureAgent)
 	if err != nil || item.ID != "20261104-22222222" {
 		t.Fatalf("item = %+v, %v", item, err)
 	}
@@ -388,10 +391,10 @@ func TestAddRetriesExistingIDAtMostFiveTimes(t *testing.T) {
 	}
 
 	exhausted := testStore(t, bytes.Repeat([]byte{0x33}, 4*7)...)
-	if _, err := exhausted.Add("t", "x"); err != nil {
+	if _, err := exhausted.Add("t", "x", fixtureAgent); err != nil {
 		t.Fatal(err)
 	}
-	_, err = exhausted.Add("t", "x")
+	_, err = exhausted.Add("t", "x", fixtureAgent)
 	requireClass(t, err, ClassIOError)
 	if remaining := exhausted.random.(*bytes.Reader).Len(); remaining != 4 {
 		t.Fatalf("attempts used = %d, want 5", 6-remaining/4)
@@ -498,7 +501,7 @@ func TestMissingNullOrUnknownStatusIsInvalidWithoutRewrite(t *testing.T) {
 
 func TestSetStatusAllowsEveryTransitionAndChangesOnlyStatus(t *testing.T) {
 	store := testStore(t)
-	item, err := store.Add(schedulerTitle, "text\n")
+	item, err := store.Add(schedulerTitle, "text\n", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +523,8 @@ func TestSetStatusAllowsEveryTransitionAndChangesOnlyStatus(t *testing.T) {
 			"      \"at\": \"2026-11-04T22:30:00Z\",\n" +
 			"      \"text\": \"first\\n\"\n" +
 			"    }\n" +
-			"  ]\n" +
+			"  ],\n" +
+			"  \"agent\": \"" + fixtureAgent + "\"\n" +
 			"}\n"
 	}
 	// open→done→open covers every transition, including reopening.
@@ -534,7 +538,7 @@ func TestSetStatusAllowsEveryTransitionAndChangesOnlyStatus(t *testing.T) {
 			t.Fatalf("file =\n%s\nwant\n%s", contents, encoded(status))
 		}
 		result, err := store.List()
-		want := Summary{ID: item.ID, Title: schedulerTitle, CreatedAt: "2026-11-04T21:30:00Z", UpdatedAt: "2026-11-04T22:30:00Z", NoteCount: 1, Status: status}
+		want := Summary{ID: item.ID, Title: schedulerTitle, CreatedAt: "2026-11-04T21:30:00Z", UpdatedAt: "2026-11-04T22:30:00Z", NoteCount: 1, Status: status, Agent: fixtureAgent}
 		if err != nil || len(result.Items) != 1 || !reflect.DeepEqual(result.Items[0], want) {
 			t.Fatalf("list = %+v, %v", result, err)
 		}
@@ -571,7 +575,7 @@ func TestListShowsEveryStatus(t *testing.T) {
 	store := testStore(t, 0x01, 0x01, 0x01, 0x01, 0x02, 0x02, 0x02, 0x02)
 	statuses := map[string]Status{}
 	for _, status := range []Status{StatusOpen, StatusDone} {
-		item, err := store.Add(string(status), "x")
+		item, err := store.Add(string(status), "x", fixtureAgent)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -593,7 +597,7 @@ func TestListShowsEveryStatus(t *testing.T) {
 
 func TestStatusIsKeptByNotesAndAddStartsOpen(t *testing.T) {
 	store := testStore(t)
-	item, err := store.Add(schedulerTitle, "text")
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
 	if err != nil || item.Status != StatusOpen {
 		t.Fatalf("add = %+v, %v", item, err)
 	}
@@ -612,7 +616,7 @@ func TestStatusIsKeptByNotesAndAddStartsOpen(t *testing.T) {
 
 func TestParallelNotesAndStatusAreNotLost(t *testing.T) {
 	store := testStore(t)
-	item, err := store.Add(schedulerTitle, "text")
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -654,7 +658,7 @@ func TestParallelNotesAndStatusAreNotLost(t *testing.T) {
 
 func TestSetStatusWaitsForBacklogLock(t *testing.T) {
 	store := testStore(t)
-	item, err := store.Add(schedulerTitle, "text")
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,7 +701,7 @@ func TestSetStatusErrors(t *testing.T) {
 		t.Fatalf("backlog directory stat = %v", err)
 	}
 
-	item, err := store.Add(schedulerTitle, "text")
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
 	if err != nil {
 		t.Fatal(err)
 	}

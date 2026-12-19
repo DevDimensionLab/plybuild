@@ -33,11 +33,11 @@ const (
 // AddFile creates an item with empty text and a streamed copy of the regular
 // file at the absolute path source. The source is opened read-only and never changed.
 // The item file is written last; a failed write removes the copy only when the item is proven absent.
-func (s Store) AddFile(title, source string) (Item, error) {
-	return s.AddFileWithAgentAndPriority(title, source, "", "", "")
+func (s Store) AddFile(title, source, agent string) (Item, error) {
+	return s.AddFileWithAgentAndPriority(title, source, agent, "", "")
 }
 
-// AddFileWithAgentAndPriority creates an item with a file copy and an optional agent, priority and type.
+// AddFileWithAgentAndPriority creates an item with a file copy, an agent and optional priority and type.
 func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority Priority, itemType Type) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
@@ -46,7 +46,7 @@ func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority
 	if err != nil {
 		return Item{}, err
 	}
-	if err := ValidateAgent(agent); err != nil {
+	if err := validateRequiredAgent(agent); err != nil {
 		return Item{}, err
 	}
 	if err := priority.Validate(); err != nil {

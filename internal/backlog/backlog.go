@@ -185,11 +185,11 @@ func (s Store) Read(id string) (Item, error) {
 }
 
 // Add creates a new item with a trimmed one-line title and verbatim text.
-func (s Store) Add(title, text string) (Item, error) {
-	return s.AddWithAgentAndPriority(title, text, "", "", "")
+func (s Store) Add(title, text, agent string) (Item, error) {
+	return s.AddWithAgentAndPriority(title, text, agent, "", "")
 }
 
-// AddWithAgentAndPriority creates an item with an optional agent, priority and type.
+// AddWithAgentAndPriority creates an item with an agent and optional priority and type.
 func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Priority, itemType Type) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
@@ -201,7 +201,7 @@ func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Prior
 	if err := checkText(text); err != nil {
 		return Item{}, err
 	}
-	if err := ValidateAgent(agent); err != nil {
+	if err := validateRequiredAgent(agent); err != nil {
 		return Item{}, err
 	}
 	if err := priority.Validate(); err != nil {

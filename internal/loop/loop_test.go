@@ -147,7 +147,7 @@ func TestRunValidatesReceiptAndPreservesHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := backlog.Open(path).Add("Found", "Evidence")
+	item, err := backlog.Open(path).Add("Found", "Evidence", "fixture-planner")
 	if err != nil {
 		t.Fatal(err)
 	}

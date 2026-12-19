@@ -39,8 +39,8 @@ func newBacklogCommand(dependencies workspace.Dependencies) *cobra.Command {
 
 // backlogPaths are the directories and repo IDs of one project's backlog.
 type backlogPaths struct {
-	directory, archive, wrapper string
-	members                     []workspace.RepoID
+	directory, archive, wrapper, workspace string
+	members                                []workspace.RepoID
 }
 
 // newBacklogCommandWithDirectory builds `ply backlog`; resolve maps a project ID
@@ -49,8 +49,8 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	backlogCommand := &cobra.Command{
 		Use:     "backlog",
 		Short:   "Read, append to and set status in a project backlog",
-		Long:    "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin; note --author records who wrote it, and tags replaces the item's repo and topic lists. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. automation sets or clears whether a backlog item should be automated (yes or no), and list --automation filters by exact value.\n--workspace selects a workspace by its physical root instead of the current directory.",
-		Example: "  ply backlog list --project ply\n  echo 'Text' | ply backlog add --project ply --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog automation --project ply 20261104-47530e79 yes\n  ply backlog list --project ply --automation yes\n  ply backlog --workspace ~/ws add --project ply --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value done 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
+		Long:    "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. automation sets or clears whether a backlog item should be automated (yes or no), and list --automation filters by exact value.\n--workspace selects a workspace by its physical root instead of the current directory.",
+		Example: "  ply backlog list --project ply\n  echo 'Text' | ply backlog add --project ply --agent plybuild-plan --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog automation --project ply 20261104-47530e79 yes\n  ply backlog list --project ply --automation yes\n  ply backlog --workspace ~/ws add --project ply --agent plybuild-plan --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value done 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			return nil
 		},
@@ -73,7 +73,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	var agent, agentFilter, priority, priorityFilter, itemType, typeFilter string
 	var automationFilter string
 	var repos, topics []string
-	var clearTags, clearAgent, clearPriority, clearType, clearAutomation bool
+	var clearTags, clearPriority, clearType, clearAutomation bool
 	var noteNumber int
 	addFlags := func(command *cobra.Command) *cobra.Command {
 		command.Flags().StringVar(&project, "project", "", "project ID")
@@ -103,6 +103,31 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 		}
 		members = paths.members
 		return backlog.Open(paths.directory), nil
+	}
+	agentListCommand := func() string {
+		return "ply agent definition list --project " + project
+	}
+	checkProjectAgent := func(name string) error {
+		defs, err := readAgentDefinitions(paths.workspace)
+		if err != nil {
+			return &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read agent definitions for project " + project}
+		}
+		p, err := selectAgentProject(defs, project)
+		if err != nil {
+			return err
+		}
+		if len(p.Agents) == 0 {
+			return backlogInvalidArguments("no agent definitions in project " + project + ". Run " + agentListCommand())
+		}
+		names := make([]string, 0, len(p.Agents))
+		for _, definition := range p.Agents {
+			if definition.Name == name {
+				return nil
+			}
+			names = append(names, definition.Name)
+		}
+		slices.Sort(names)
+		return backlogInvalidArguments(fmt.Sprintf("unknown agent %q in project %s. Valid names are %s", name, project, strings.Join(names, ", ")))
 	}
 	checkMembers := func() error {
 		for _, repo := range repos {
@@ -310,11 +335,14 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 		},
 	})
 	addCommand := addFlags(&cobra.Command{
-		Use:   "add",
+		Use:   "add --agent <name>",
 		Short: "Add a backlog item with text from stdin or a copy of --file",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
 				return err
+			}
+			if agent == "" {
+				return backlogInvalidArguments("--agent <name> is required. Run " + agentListCommand() + " to find names")
 			}
 			if err := backlog.ValidateAgent(agent); err != nil {
 				return err
@@ -330,6 +358,9 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			}
 			store, err := open()
 			if err != nil {
+				return err
+			}
+			if err := checkProjectAgent(agent); err != nil {
 				return err
 			}
 			if file != "" {
@@ -356,7 +387,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	})
 	addCommand.Flags().StringVar(&title, "title", "", "one-line item title")
 	addCommand.Flags().StringVar(&file, "file", "", "store a copy of this file instead of reading stdin")
-	addCommand.Flags().StringVar(&agent, "agent", "", "responsible agent name")
+	addCommand.Flags().StringVar(&agent, "agent", "", "required name from ply agent definition list --project <project>")
 	addCommand.Flags().StringVar(&priority, "priority", "", "item priority (1 to 10, 10 the most important)")
 	addCommand.Flags().StringVar(&itemType, "type", "", "item type ("+backlog.TypeValues+")")
 	noteCommand := addFlags(&cobra.Command{
@@ -425,17 +456,14 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	tagsCommand.Flags().BoolVar(&clearTags, "clear", false, "remove all repo IDs and topics")
 	tagsCommand.Flags().IntVar(&noteNumber, "note", 0, "tag the note with this number as shown (1 is the first) instead of the item")
 	agentCommand := addFlags(&cobra.Command{
-		Use:   "agent <item-id> <name|--clear>",
-		Short: "Set or clear the responsible agent of a backlog item",
+		Use:   "agent <item-id> <name>",
+		Short: "Set a backlog item's responsible agent to a name defined in the project",
 		Args: func(cmd *cobra.Command, args []string) error {
-			if clearAgent {
-				return validate(1)(cmd, args)
-			}
 			if err := validate(2)(cmd, args); err != nil {
 				return err
 			}
 			if args[1] == "" {
-				return backlogInvalidArguments("agent name must not be empty")
+				return backlogInvalidArguments("agent name is required. Run " + agentListCommand() + " to find names")
 			}
 			return backlog.ValidateAgent(args[1])
 		},
@@ -444,18 +472,16 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err != nil {
 				return err
 			}
-			name := ""
-			if !clearAgent {
-				name = args[1]
+			if err := checkProjectAgent(args[1]); err != nil {
+				return err
 			}
-			item, err := store.SetAgent(args[0], name)
+			item, err := store.SetAgent(args[0], args[1])
 			if err != nil {
 				return err
 			}
 			return renderItem(cmd, store, item)
 		},
 	})
-	agentCommand.Flags().BoolVar(&clearAgent, "clear", false, "remove the responsible agent")
 	priorityCommand := addFlags(&cobra.Command{
 		Use:   "priority <item-id> <1-10|--clear>",
 		Short: "Set or clear the priority of a backlog item, 1 to 10 with 10 the most important",
@@ -669,7 +695,7 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 		}
 		result, err := show(id)
 		if err == nil {
-			paths := backlogPaths{wrapper: result.Project.Wrapper, members: result.Project.RepoIDs}
+			paths := backlogPaths{wrapper: result.Project.Wrapper, members: result.Project.RepoIDs, workspace: result.Workspace}
 			if paths.directory, err = result.Project.Data().Backlog(); err != nil {
 				return backlogPaths{}, err
 			}
