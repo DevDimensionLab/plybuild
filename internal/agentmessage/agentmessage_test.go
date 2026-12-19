@@ -341,14 +341,15 @@ func TestDeliverToAnIdleAgentReadsTheFieldAgainAfterSending(t *testing.T) {
 		afterSend       []string
 		outcome, reason string
 		waited          bool
+		wantScreen      *string
 	}{
-		"field empty":                 {"claude", claudeEmpty, []string{claudeEmpty}, OutcomeDelivered, "", false},
-		"codex field empty":           {"codex", codexEmpty, []string{codexEmpty}, OutcomeDelivered, "", false},
-		"only a suggestion":           {"claude", claudeEmpty, []string{claudeDim}, OutcomeDelivered, "", false},
-		"line leaves after a while":   {"claude", claudeEmpty, []string{claudeSent, claudeSent, claudeEmpty}, OutcomeDelivered, "", false},
-		"line stays in the field":     {"claude", claudeEmpty, []string{claudeSent}, OutcomeUnknown, ReasonInputStillHasMessage, true},
-		"line stays in a codex field": {"codex", codexEmpty, []string{codexSent}, OutcomeUnknown, ReasonInputStillHasMessage, true},
-		"field unreadable after":      {"claude", claudeEmpty, []string{"user@host % \r\n"}, OutcomeUnknown, ReasonInputUnreadable, true},
+		"field empty":                 {"claude", claudeEmpty, []string{claudeEmpty}, OutcomeDelivered, "", false, nil},
+		"codex field empty":           {"codex", codexEmpty, []string{codexEmpty}, OutcomeDelivered, "", false, nil},
+		"only a suggestion":           {"claude", claudeEmpty, []string{claudeDim}, OutcomeDelivered, "", false, nil},
+		"line leaves after a while":   {"claude", claudeEmpty, []string{claudeSent, claudeSent, claudeEmpty}, OutcomeDelivered, "", false, nil},
+		"line stays in the field":     {"claude", claudeEmpty, []string{claudeSent}, OutcomeUnknown, ReasonInputStillHasMessage, true, new(claudeSent)},
+		"line stays in a codex field": {"codex", codexEmpty, []string{codexSent}, OutcomeUnknown, ReasonInputStillHasMessage, true, nil},
+		"field unreadable after":      {"claude", claudeEmpty, []string{"user@host % \r\n"}, OutcomeUnknown, ReasonInputUnreadable, true, new("user@host % \r\n")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, herdr, _ := fixture(t, "idle")
@@ -366,7 +367,10 @@ func TestDeliverToAnIdleAgentReadsTheFieldAgainAfterSending(t *testing.T) {
 			if tc.waited && (waited < fieldSettle || waited > fieldSettle+fieldPoll) || !tc.waited && waited > 2*fieldPoll {
 				t.Fatalf("waited %v", waited)
 			}
-			requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: tc.provider + ":s1", Pane: "w1:p1", State: "idle", Outcome: tc.outcome, Reason: tc.reason})
+			if want := 2 + int(waited/fieldPoll); len(herdr.reads) != want {
+				t.Fatalf("read the pane %d times, want %d", len(herdr.reads), want)
+			}
+			requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: tc.provider + ":s1", Pane: "w1:p1", State: "idle", Outcome: tc.outcome, Reason: tc.reason, InputScreenANSI: tc.wantScreen})
 		})
 	}
 }

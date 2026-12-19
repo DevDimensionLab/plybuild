@@ -172,7 +172,7 @@ func (c Compaction) send(target agentwork.Identity, before *int) (string, string
 	case err != nil:
 		return OutcomeUnknown, ReasonWorkingNotObserved, nil
 	}
-	if outcome, reason := d.submitted(target); outcome != OutcomeDelivered {
+	if outcome, reason := d.submitted(target, nil); outcome != OutcomeDelivered {
 		return outcome, reason, nil
 	}
 	deadline := d.Now().Add(compactTimeout)

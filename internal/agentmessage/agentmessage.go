@@ -87,12 +87,13 @@ type Herdr interface {
 // pane and the Herdr state as far as they were found, and how it ended.
 // Readers must accept outcomes and reasons they do not know.
 type Attempt struct {
-	At      string `json:"at"`
-	Session string `json:"session,omitempty"`
-	Pane    string `json:"pane,omitempty"`
-	State   string `json:"state,omitempty"`
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason,omitempty"`
+	At              string  `json:"at"`
+	Session         string  `json:"session,omitempty"`
+	Pane            string  `json:"pane,omitempty"`
+	State           string  `json:"state,omitempty"`
+	Outcome         string  `json:"outcome"`
+	Reason          string  `json:"reason,omitempty"`
+	InputScreenANSI *string `json:"input_screen_ansi,omitempty"`
 }
 
 // Result is the attempt Deliver made, or the last logged one when it made
@@ -248,7 +249,7 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 			return Result{}, err
 		}
 		line := mark + message.Title + ". Run: ply assignment show " + message.ID + " --project " + d.Project
-		attempt.Outcome, attempt.Reason = d.send(target, attempt.State, screen, mark, line)
+		attempt.Outcome, attempt.Reason = d.send(target, &attempt, screen, mark, line)
 	} else if reason == ReasonAlreadyOnScreen {
 		attempt.Outcome, attempt.Reason = OutcomeUnknown, reason
 	} else {
@@ -376,11 +377,11 @@ func reader(provider string) func(string) agentinput.Reading {
 var style = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 // send submits the one line and returns the outcome with its reason.
-func (d Delivery) send(target agentwork.Identity, state, screen, mark, line string) (string, string) {
-	if state != "working" {
+func (d Delivery) send(target agentwork.Identity, attempt *Attempt, screen, mark, line string) (string, string) {
+	if attempt.State != "working" {
 		switch err := d.Herdr.PromptUntilWorking(target, line); {
 		case err == nil:
-			return d.submitted(target)
+			return d.submitted(target, attempt)
 		case errors.Is(err, agentwork.ErrAgentBlocked):
 			return OutcomeNotDelivered, ReasonRecipientBlocked
 		}
@@ -405,25 +406,33 @@ func (d Delivery) send(target agentwork.Identity, state, screen, mark, line stri
 
 // submitted reads the field of an agent Herdr saw working after the line was
 // sent to it, with the reader used before sending, until the field is empty
-// or holds only a suggestion, for at most fieldSettle. The field was empty
-// before, so text in it is the line. Nothing is sent again and the field is
-// never cleared.
-func (d Delivery) submitted(target agentwork.Identity) (string, string) {
+// or holds only a suggestion, for at most fieldSettle. On an unknown Claude
+// message delivery it records the last screen passed to the reader, even if
+// the last pane read failed. Compaction has no message attempt.
+func (d Delivery) submitted(target agentwork.Identity, attempt *Attempt) (string, string) {
 	read := reader(target.Provider)
 	deadline := d.Now().Add(fieldSettle)
+	var lastScreen *string
 	for {
 		reading := agentinput.Unreadable
 		if screen, err := d.Herdr.PaneText(target.Pane, fieldLines, true); err == nil {
 			reading = read(screen)
+			if attempt != nil && target.Provider == agentregister.Providers[0] {
+				lastScreen = &screen
+			}
 		}
 		switch {
 		case reading == agentinput.Empty || reading == agentinput.Suggestion:
 			return OutcomeDelivered, ""
 		case d.Now().Before(deadline):
 			d.Sleep(fieldPoll)
-		case reading == agentinput.Typed:
-			return OutcomeUnknown, ReasonInputStillHasMessage
 		default:
+			if lastScreen != nil {
+				attempt.InputScreenANSI = lastScreen
+			}
+			if reading == agentinput.Typed {
+				return OutcomeUnknown, ReasonInputStillHasMessage
+			}
 			return OutcomeUnknown, ReasonInputUnreadable
 		}
 	}

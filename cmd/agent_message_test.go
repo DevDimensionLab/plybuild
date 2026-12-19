@@ -35,6 +35,7 @@ const (
 type fakeMessageHerdr struct {
 	fakeAgentHerdr
 	screen    string
+	afterSend []string
 	sent      []string
 	promptErr error
 }
@@ -47,7 +48,16 @@ func (f *fakeMessageHerdr) Get(i agentwork.Identity) (agentwork.Observation, err
 	}
 	return agentwork.Observation{}, errors.New("agent_not_found")
 }
-func (f *fakeMessageHerdr) PaneText(string, int, bool) (string, error) { return f.screen, nil }
+func (f *fakeMessageHerdr) PaneText(string, int, bool) (string, error) {
+	if len(f.sent) == 0 || len(f.afterSend) == 0 {
+		return f.screen, nil
+	}
+	screen := f.afterSend[0]
+	if len(f.afterSend) > 1 {
+		f.afterSend = f.afterSend[1:]
+	}
+	return screen, nil
+}
 func (f *fakeMessageHerdr) Prompt(_ agentwork.Identity, message string) error {
 	f.sent = append(f.sent, message)
 	return nil
@@ -102,7 +112,11 @@ func runMessageWithStderr(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin stri
 	agent := &cobra.Command{Use: "agent"}
 	ws := workspace.SystemDependencies()
 	register := agentRegisterDependencies{workspace: ws, herdr: herdr, now: func() time.Time { return registerNow }}
-	agent.AddCommand(newAgentMessageCommand(agentMessageDependencies{register: register, herdr: herdr, now: register.now}))
+	now := registerNow
+	agent.AddCommand(newAgentMessageCommand(agentMessageDependencies{
+		register: register, herdr: herdr,
+		now: func() time.Time { return now }, sleep: func(d time.Duration) { now = now.Add(d) },
+	}))
 	command.AddCommand(agent, newAssignmentCommand(workspace.SystemDependencies()))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout, stderr bytes.Buffer
@@ -267,6 +281,65 @@ func TestAgentMessageSendStoresInTheRecipientsProjectAndDelivers(t *testing.T) {
 	// Nothing is stored in the sender's Project.
 	if out, err = runMessage(t, herdr, root, "", "assignment", "list", "--project", "a", "--view", "all"); err != nil || out != "" {
 		t.Fatalf("list a %q, %v", out, err)
+	}
+}
+
+func TestAssignmentShowIncludesLastFieldReadAfterUncertainSubmission(t *testing.T) {
+	unreadable := "\x1b[2K"
+	emptyScreen := ""
+	for _, tc := range []struct {
+		name, outcome, reason string
+		reads                 []string
+		wantScreen            *string
+	}{
+		{"still typed", agentmessage.OutcomeUnknown, agentmessage.ReasonInputStillHasMessage, []string{messageFieldTyped, messageFieldTyped + "\r\n"}, new(messageFieldTyped + "\r\n")},
+		{"unreadable", agentmessage.OutcomeUnknown, agentmessage.ReasonInputUnreadable, []string{messageFieldTyped, unreadable}, &unreadable},
+		{"blank read", agentmessage.OutcomeUnknown, agentmessage.ReasonInputUnreadable, []string{emptyScreen}, &emptyScreen},
+		{"delivered", agentmessage.OutcomeDelivered, "", []string{messageFieldTyped, messageFieldEmpty}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, herdr := messageWorld(t)
+			herdr.afterSend = tc.reads
+			out, err := runMessage(t, herdr, root, "Melding", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
+			if tc.outcome == agentmessage.OutcomeUnknown {
+				requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 unknown "+tc.reason+"; run ply agent message deliver ASSIGNMENT-1 --project b")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out, "input_screen_ansi") {
+				t.Fatal("send printed the recipient's screen")
+			}
+
+			out, err = runMessage(t, herdr, root, "", "assignment", "show", "ASSIGNMENT-1", "--project", "b", "--format", "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var shown struct {
+				Delivery []struct {
+					Outcome         string
+					Reason          string
+					InputScreenANSI *string `json:"input_screen_ansi"`
+				}
+			}
+			decodeAssignmentJSON(t, out, &shown)
+			if len(shown.Delivery) != 1 {
+				t.Fatalf("got %d delivery attempts, want 1", len(shown.Delivery))
+			}
+			attempt := shown.Delivery[0]
+			if attempt.Outcome != tc.outcome || attempt.Reason != tc.reason {
+				t.Fatalf("got %s %s, want %s %s", attempt.Outcome, attempt.Reason, tc.outcome, tc.reason)
+			}
+			switch {
+			case tc.wantScreen == nil:
+				if attempt.InputScreenANSI != nil {
+					t.Fatalf("unexpected saved screen %q", *attempt.InputScreenANSI)
+				}
+			case attempt.InputScreenANSI == nil:
+				t.Fatal("the last screen read is missing from the delivery log")
+			case *attempt.InputScreenANSI != *tc.wantScreen:
+				t.Fatalf("saved screen %q, want %q", *attempt.InputScreenANSI, *tc.wantScreen)
+			}
+		})
 	}
 }
 
