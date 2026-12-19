@@ -247,7 +247,7 @@ func readMessageBody(body io.Reader) (string, error) {
 	return string(text), nil
 }
 
-func (d agentMessageDependencies) replyMessage(stderr io.Writer, records []agentregister.Record, project, id string, body io.Reader) (sentMessage, error) {
+func (d agentMessageDependencies) replyMessage(stderr io.Writer, records []agentregister.Record, project, id string, title *string, body io.Reader) (sentMessage, error) {
 	var sent sentMessage
 	sender, err := registeredRequester(records)
 	if err != nil {
@@ -265,7 +265,7 @@ func (d agentMessageDependencies) replyMessage(stderr io.Writer, records []agent
 	if err != nil {
 		return sent, err
 	}
-	reply, err := assignment.Open(dir).Reply(id, sender.actor, sender.name, text)
+	reply, err := assignment.Open(dir).Reply(id, sender.actor, sender.name, text, title)
 	if err != nil {
 		return sentMessage{Project: resolved.ID, Assignment: reply}, err
 	}
@@ -385,20 +385,25 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	send.Flags().StringArrayVar(&repos, "repo", nil, "repo ID of the recipient's Project the message concerns (repeatable; default: the repo of the recipient's register post)")
 
 	reply := add(&cobra.Command{
-		Use:   "reply <ASSIGNMENT-n> [--project <project>]",
+		Use:   "reply <ASSIGNMENT-n> [--project <project>] [--title <title>]",
 		Short: "Answer a message held by this session and mark it done",
-		Long:  "Read the answer from stdin under the same text rules as send. Store it in the original Project with the original ID as its ref. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
+		Long:  "Read the answer from stdin under the same text rules as send. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. Store the reply in the original Project with the original ID as its ref. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
 		Args:  validate,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			records, err := d.records()
 			if err != nil {
 				return err
 			}
-			sent, err := d.replyMessage(cmd.ErrOrStderr(), records, project, args[0], cmd.InOrStdin())
+			var requestedTitle *string
+			if cmd.Flags().Changed("title") {
+				requestedTitle = &title
+			}
+			sent, err := d.replyMessage(cmd.ErrOrStderr(), records, project, args[0], requestedTitle, cmd.InOrStdin())
 			return writeSentMessage(cmd, format, sent, err)
 		},
 	})
 	reply.Flags().StringVar(&project, "project", "", "Project containing the original message")
+	reply.Flags().StringVar(&title, "title", "", "one-line reply title (default: Svar: <original title>)")
 
 	deliver := add(&cobra.Command{
 		Use:   "deliver <ASSIGNMENT-n>",

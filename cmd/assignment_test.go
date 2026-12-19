@@ -308,6 +308,7 @@ func TestAssignmentWithoutRefsReadsAndListsWithoutRewriting(t *testing.T) {
     "revision": 0,
     "holder": null,
     "done": null,
+    "read_at": null,
     "events": []
   }
 }

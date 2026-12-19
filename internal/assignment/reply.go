@@ -8,7 +8,7 @@ import (
 
 // Reply stores the response and completes the holder's claim under the same
 // lock as take, release and done. Delivery starts only after both writes.
-func (s Store) Reply(id, actor, name, text string) (reply Assignment, err error) {
+func (s Store) Reply(id, actor, name, text string, requestedTitle *string) (reply Assignment, err error) {
 	if err := checkTransition(s, id, 0); err != nil {
 		return Assignment{}, err
 	}
@@ -19,11 +19,17 @@ func (s Store) Reply(id, actor, name, text string) (reply Assignment, err error)
 	if original.To == "" {
 		return Assignment{}, invalidArguments(id + " is not a message")
 	}
-	title := []rune("Svar: " + original.Title)
-	titleText := strings.TrimSpace(string(title[:min(len(title), maxTitleRunes)]))
+	var titleText string
+	if requestedTitle == nil {
+		title := []rune("Svar: " + original.Title)
+		titleText = string(title[:min(len(title), maxTitleRunes)])
+	} else {
+		titleText = *requestedTitle
+	}
 	if err := ValidateMessageContent(titleText, text); err != nil {
 		return Assignment{}, invalidArguments(err.Error())
 	}
+	titleText = strings.TrimSpace(titleText)
 	_, err = s.transition(id, func(l Lifecycle) (*Event, error) {
 		if l.Holder == nil || l.Holder.Actor != actor {
 			return nil, conflict("this session does not hold " + id)
@@ -60,7 +66,7 @@ func (s Store) storeReplyLocked(original Assignment, revision int, title, text, 
 			return Assignment{}, err
 		}
 		if a.replyRevision == revision && a.Refs[0] == original.ID {
-			if a.Text != text {
+			if a.Text != text || a.Title != title {
 				return Assignment{}, conflict("an earlier reply to " + original.ID + " is already stored as " + a.ID)
 			}
 			return a, nil

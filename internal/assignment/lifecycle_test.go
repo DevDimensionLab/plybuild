@@ -825,9 +825,9 @@ func TestViewItemsCarryStateWithoutClaims(t *testing.T) {
 		return out
 	}
 	want := [][]string{
-		{"actor", "created_at", "done_at", "from", "id", "refs", "repos", "revision", "state", "taken_at", "title", "to", "updated_at"},
-		{"actor", "created_at", "done_at", "from", "id", "refs", "repos", "revision", "state", "taken_at", "title", "to", "updated_at"},
-		{"created_at", "done_at", "from", "id", "refs", "repos", "revision", "state", "taken_at", "title", "to", "updated_at"},
+		{"actor", "created_at", "done_at", "from", "id", "read_at", "refs", "repos", "revision", "state", "taken_at", "title", "to", "updated_at"},
+		{"actor", "created_at", "done_at", "from", "id", "read_at", "refs", "repos", "revision", "state", "taken_at", "title", "to", "updated_at"},
+		{"created_at", "done_at", "from", "id", "read_at", "refs", "repos", "revision", "state", "taken_at", "title", "to", "updated_at"},
 	}
 	for i, item := range shape.Items {
 		if !reflect.DeepEqual(keys(item), want[i]) {
@@ -873,7 +873,7 @@ func TestLifecycleIsolation(t *testing.T) {
 			t.Errorf("internal/assignment depends on %s", dep)
 		}
 	}
-	if !reflect.DeepEqual(recordFields, map[string]bool{"format": true, "id": true, "events": true}) {
+	if !reflect.DeepEqual(recordFields, map[string]bool{"format": true, "id": true, "events": true, "read_mark": true}) {
 		t.Fatalf("record keys %v", recordFields)
 	}
 	wantEvent := map[EventKind][]string{

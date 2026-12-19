@@ -10632,7 +10632,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  printf '%s\\n' 'Vis repo-tags i backlog list.' | ply assignment add --title 'Vis repo-tags' --repo ply --topic backlog\n  ply assignment show ASSIGNMENT-7 --format json\n  ply assignment take ASSIGNMENT-7 --revision 0 --as claude:<session-id>\n  ply assignment done ASSIGNMENT-7 --claim <claim>\n  ply assignment list --project ply --view archive",
+        "example": "  printf '%s\\n' 'Vis repo-tags i backlog list.' | ply assignment add --title 'Vis repo-tags' --repo ply --topic backlog\n  ply assignment show ASSIGNMENT-7 --format json\n  ply assignment take ASSIGNMENT-7 --revision 0 --as claude:<session-id>\n  ply assignment done ASSIGNMENT-7 --claim <claim>\n  ply assignment mark ASSIGNMENT-8 --read\n  ply assignment list --project ply --view archive",
         "flags": [
           {
             "annotations": {
@@ -10674,7 +10674,7 @@
         "long": "An Assignment is a short work description stored in a Project of the containing Ply workspace: ASSIGNMENT-<n>, a title, text read from stdin, one or more repo IDs of the Project and optional topics. It is never changed after add.\nAssignments live as one JSON file each in <project wrapper>/data/assignments/.\nWithout --project the single Project whose wrapper contains the current directory is used.\n--workspace selects a workspace by its physical root instead of the current directory, for an agent working outside it.\nAn agent takes an Assignment before working on it and marks it done when finished; done puts it in the archive view of list. The original file is never changed: the lifecycle is kept in data/assignments/.lifecycle/.\nAn agent session starts on one with the ply-assignment skill: /ply-assignment ASSIGNMENT-<n>.\nA message between agents (ply agent message send) is an Assignment with to and from; show and list show them.\nAn Assignment may carry refs: free-text references to other work, such as ASSIGNMENT-7, plyapp:ASSIGNMENT-12 or PLAN-352 c3. Ply stores, shows and filters them (list --ref) and never resolves them.",
         "path": "ply assignment",
         "runnable": true,
-        "short": "Add, show, list, take, release and finish the Assignments of a Project",
+        "short": "Add, show, list, take, release, finish and mark the Assignments of a Project",
         "suggest_for": null,
         "traverse_children": false,
         "use": "assignment"
@@ -19994,6 +19994,102 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for mark"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "read",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "mark as read"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "unread",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "mark as unread"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Set the read mark on a message to owner from outside an agent session. The Assignment can be available, taken or done. A changed mark updates updated_at for list --since.",
+        "path": "ply assignment mark",
+        "runnable": true,
+        "short": "Mark a message to owner read or unread",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "mark <ASSIGNMENT-n> (--read | --unread)"
+      },
+      "kind": "command_added",
+      "path": "ply assignment mark"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for preview"
           }
         ],
@@ -20262,6 +20358,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "Project containing the original message"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "title",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "one-line reply title (default: Svar: <original title>)"
           }
         ],
         "has_args_validator": true,
@@ -20270,13 +20379,13 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read the answer from stdin under the same text rules as send. Store it in the original Project with the original ID as its ref. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
+        "long": "Read the answer from stdin under the same text rules as send. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. Store the reply in the original Project with the original ID as its ref. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
         "path": "ply agent message reply",
         "runnable": true,
         "short": "Answer a message held by this session and mark it done",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "reply <ASSIGNMENT-n> [--project <project>]"
+        "use": "reply <ASSIGNMENT-n> [--project <project>] [--title <title>]"
       },
       "kind": "command_added",
       "path": "ply agent message reply"
@@ -20869,7 +20978,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Show one Assignment with its text, refs and lifecycle. A message also has to and from and, under delivery, every delivery attempt: at, session, pane, state, outcome and reason. Readers must accept outcomes and reasons they do not know.",
+        "long": "Show one Assignment with its text, refs and lifecycle, including read_at (RFC3339 or null in JSON). A message also has to and from and, under delivery, every delivery attempt: at, session, pane, state, outcome and reason. Readers must accept outcomes and reasons they do not know.",
         "path": "ply assignment show",
         "runnable": true,
         "short": "Show one Assignment with its text",
@@ -21577,7 +21686,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
+        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\nJSON items have read_at (RFC3339 or null). Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
         "path": "ply assignment list",
         "runnable": true,
         "short": "List Assignments by number, and files that cannot be read",

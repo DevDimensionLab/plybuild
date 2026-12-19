@@ -7,13 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/knowledge"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -25,7 +28,7 @@ const assignmentStdinLimit = 64*1024 + 1
 func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "assignment",
-		Short: "Add, show, list, take, release and finish the Assignments of a Project",
+		Short: "Add, show, list, take, release, finish and mark the Assignments of a Project",
 		Long: "An Assignment is a short work description stored in a Project of the containing Ply workspace: ASSIGNMENT-<n>, a title, text read from stdin, one or more repo IDs of the Project and optional topics. It is never changed after add.\n" +
 			"Assignments live as one JSON file each in <project wrapper>/data/assignments/.\n" +
 			"Without --project the single Project whose wrapper contains the current directory is used.\n" +
@@ -38,6 +41,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			"  ply assignment show ASSIGNMENT-7 --format json\n" +
 			"  ply assignment take ASSIGNMENT-7 --revision 0 --as claude:<session-id>\n" +
 			"  ply assignment done ASSIGNMENT-7 --claim <claim>\n" +
+			"  ply assignment mark ASSIGNMENT-8 --read\n" +
 			"  ply assignment list --project ply --view archive",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
@@ -156,7 +160,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	addFlags(&cobra.Command{
 		Use:   "show <ASSIGNMENT-n>",
 		Short: "Show one Assignment with its text",
-		Long:  "Show one Assignment with its text, refs and lifecycle. A message also has to and from and, under delivery, every delivery attempt: at, session, pane, state, outcome and reason. Readers must accept outcomes and reasons they do not know.",
+		Long:  "Show one Assignment with its text, refs and lifecycle, including read_at (RFC3339 or null in JSON). A message also has to and from and, under delivery, every delivery attempt: at, session, pane, state, outcome and reason. Readers must accept outcomes and reasons they do not know.",
 		Args:  validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := open()
@@ -202,11 +206,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			return err
 		}
 		if format == "json" {
-			return writeAssignmentJSON(cmd.OutOrStdout(), struct {
-				Project   workspace.ProjectID  `json:"project"`
-				ID        string               `json:"id"`
-				Lifecycle assignment.Lifecycle `json:"lifecycle"`
-			}{resolved.ID, id, lifecycle})
+			return writeAssignmentLifecycleJSON(cmd.OutOrStdout(), resolved.ID, id, lifecycle)
 		}
 		last := lifecycle.Events[len(lifecycle.Events)-1]
 		var out string
@@ -303,11 +303,49 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	})
 	doneCommand.Flags().StringVar(&claim, "claim", "", "claim printed by take (required)")
 
+	var read, unread bool
+	markCommand := addFlags(&cobra.Command{
+		Use:   "mark <ASSIGNMENT-n> (--read | --unread)",
+		Short: "Mark a message to owner read or unread",
+		Long:  "Set the read mark on a message to owner from outside an agent session. The Assignment can be available, taken or done. A changed mark updates updated_at for list --since.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := validate(1)(cmd, args); err != nil {
+				return err
+			}
+			if read == unread {
+				return assignmentInvalidArguments("exactly one of --read and --unread is required")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, session, err := optionalAgentSession(); err != nil || session != "" || os.Getenv(loop.RunIDEnv) != "" {
+				return assignmentInvalidArguments("mark must run outside an agent session")
+			}
+			store, err := open()
+			if err != nil {
+				return err
+			}
+			id := args[0]
+			lifecycle, err := store.MarkRead(id, agentregister.OwnerName, read)
+			if err != nil {
+				return err
+			}
+			if format == "json" {
+				return writeAssignmentLifecycleJSON(cmd.OutOrStdout(), resolved.ID, id, lifecycle)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s read_at:%s\n", id, assignmentReadAtText(lifecycle.ReadAt))
+			return err
+		},
+	})
+	markCommand.Flags().BoolVar(&read, "read", false, "mark as read")
+	markCommand.Flags().BoolVar(&unread, "unread", false, "mark as unread")
+
 	listCommand := addFlags(&cobra.Command{
 		Use:   "list [--view available|taken|archive|all] [--ref <ref>]... [--to <name>] [--from <name>] [--since <RFC3339>]",
 		Short: "List Assignments by number, and files that cannot be read",
 		Long: "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\n" +
 			"Text lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\n" +
+			"JSON items have read_at (RFC3339 or null). Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp.\n" +
 			"With --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
@@ -360,6 +398,9 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 				if item.To != "" {
 					title = "to:" + item.To + " from:" + item.From + " " + title
 				}
+				if item.To == agentregister.OwnerName {
+					title = "read_at:" + assignmentReadAtText(item.ReadAt) + " " + title
+				}
 				if result.View == assignment.ViewAvailable {
 					fmt.Fprintf(&out, "%s %s %s %s\n", item.ID, item.CreatedAt, strings.Join(item.Repos, ","), title)
 					continue
@@ -380,6 +421,21 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	listCommand.Flags().StringVar(&view, "view", string(assignment.ViewAvailable), "available, taken, archive or all")
 	listCommand.Flags().StringArrayVar(&refs, "ref", nil, "only Assignments that carry this ref or have it as ID (repeatable: all must be present)")
 	return command
+}
+
+func writeAssignmentLifecycleJSON(out io.Writer, project workspace.ProjectID, id string, lifecycle assignment.Lifecycle) error {
+	return writeAssignmentJSON(out, struct {
+		Project   workspace.ProjectID  `json:"project"`
+		ID        string               `json:"id"`
+		Lifecycle assignment.Lifecycle `json:"lifecycle"`
+	}{project, id, lifecycle})
+}
+
+func assignmentReadAtText(at *time.Time) string {
+	if at == nil {
+		return "-"
+	}
+	return at.Format(time.RFC3339Nano)
 }
 
 // resolveAssignmentProject maps Project lookup failures to fixed details
@@ -413,6 +469,9 @@ func writeAssignmentText(out io.Writer, a assignment.Assignment, l assignment.Li
 	fmt.Fprintf(&b, "%s %s\nrepos: %s\ntopics: %s\n", a.ID, a.Title, strings.Join(a.Repos, ", "), strings.Join(a.Topics, ", "))
 	if a.To != "" {
 		fmt.Fprintf(&b, "to: %s\nfrom: %s\n", a.To, a.From)
+	}
+	if a.To == agentregister.OwnerName {
+		fmt.Fprintf(&b, "read_at: %s\n", assignmentReadAtText(l.ReadAt))
 	}
 	if len(a.Refs) > 0 {
 		fmt.Fprintf(&b, "refs: %s\n", strings.Join(a.Refs, ", "))

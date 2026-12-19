@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -95,22 +96,24 @@ type DoneBy struct {
 
 // Lifecycle is the replayed record: Holder only when taken, Done only when done.
 type Lifecycle struct {
-	State    State   `json:"state"`
-	Revision int     `json:"revision"`
-	Holder   *Holder `json:"holder"`
-	Done     *DoneBy `json:"done"`
-	Events   []Event `json:"events"`
+	State    State      `json:"state"`
+	Revision int        `json:"revision"`
+	Holder   *Holder    `json:"holder"`
+	Done     *DoneBy    `json:"done"`
+	ReadAt   *time.Time `json:"read_at"`
+	Events   []Event    `json:"events"`
 }
 
 // ViewItem is one Assignment in a view, without text or claim.
 type ViewItem struct {
 	Summary
-	State     State  `json:"state"`
-	Revision  int    `json:"revision"`
-	UpdatedAt string `json:"updated_at"`
-	TakenAt   string `json:"taken_at"`
-	DoneAt    string `json:"done_at"`
-	Actor     string `json:"actor,omitempty"`
+	State     State      `json:"state"`
+	Revision  int        `json:"revision"`
+	UpdatedAt string     `json:"updated_at"`
+	ReadAt    *time.Time `json:"read_at"`
+	TakenAt   string     `json:"taken_at"`
+	DoneAt    string     `json:"done_at"`
+	Actor     string     `json:"actor,omitempty"`
 }
 
 // ViewResult holds one view and every unreadable file; both lists are never
@@ -126,6 +129,20 @@ type record struct {
 	Format string            `json:"format"`
 	ID     string            `json:"id"`
 	Events []json.RawMessage `json:"events"`
+	Mark   *readMark         `json:"read_mark,omitempty"`
+}
+
+// The current mark is independent of the claim and its event history.
+type readMark struct {
+	At   time.Time `json:"at"`
+	Read bool      `json:"read"`
+}
+
+func (m *readMark) readAt() *time.Time {
+	if m == nil || !m.Read {
+		return nil
+	}
+	return &m.At
 }
 
 const (
@@ -142,7 +159,7 @@ var claimPattern = regexp.MustCompile(`^c_[0-9a-f]{32}$`)
 // recordFields and eventFields are the exact keys of a record and of each
 // event kind; nothing else, such as a Task or backlog reference, is accepted.
 var (
-	recordFields = map[string]bool{"format": true, "id": true, "events": true}
+	recordFields = map[string]bool{"format": true, "id": true, "events": true, "read_mark": true}
 	eventFields  = map[EventKind]map[string]bool{
 		EventTaken:    {"seq": true, "at": true, "kind": true, "actor": true, "claim": true},
 		EventReleased: {"seq": true, "at": true, "kind": true, "actor": true, "claim": true},
@@ -281,6 +298,68 @@ func requireAvailable(id string, l Lifecycle, revision int) error {
 // validate, let decide pick the event (nil for an idempotent repeat), append
 // it and replace the record atomically.
 func (s Store) transition(id string, decide func(Lifecycle) (*Event, error)) (Lifecycle, error) {
+	return s.updateLifecycle(id, func(_ Assignment, l Lifecycle, r record) (Lifecycle, bool, error) {
+		next, err := decide(l)
+		if err != nil || next == nil {
+			return l, false, err
+		}
+		next.Seq = l.Revision + 1
+		next.At = s.now().UTC().Format(timeLayout)
+		if n := len(l.Events); n > 0 && next.At < l.Events[n-1].At {
+			next.At = l.Events[n-1].At // a clock behind the record must not break its order
+		}
+		after, err := replay(append(slices.Clone(l.Events), *next))
+		if err != nil {
+			return Lifecycle{}, false, &Error{Class: ClassIOError, Detail: "new lifecycle event does not replay"}
+		}
+		encodedEvent, err := json.Marshal(next)
+		if err != nil {
+			return Lifecycle{}, false, ioError("encode lifecycle "+id, err)
+		}
+		after.ReadAt = l.ReadAt
+		r.Events = append(r.Events, encodedEvent)
+		return after, true, s.writeLifecycle(r)
+	})
+}
+
+// MarkRead sets the read marker for a message to the specified recipient.
+// It leaves the lifecycle revision unchanged.
+func (s Store) MarkRead(id, recipient string, read bool) (Lifecycle, error) {
+	if err := checkTransition(s, id, 0); err != nil {
+		return Lifecycle{}, err
+	}
+	return s.updateLifecycle(id, func(a Assignment, l Lifecycle, r record) (Lifecycle, bool, error) {
+		if a.To == "" || a.To != recipient {
+			return Lifecycle{}, false, invalidArguments("mark requires a message to " + recipient)
+		}
+		if read == (l.ReadAt != nil) {
+			return l, false, nil
+		}
+		at := s.now().UTC()
+		updated := lifecycleUpdatedAt(a.CreatedAt, l, r.Mark)
+		if !at.After(updated) {
+			// A strict --since cursor must see the change even if the clock stalls.
+			at = updated.Add(time.Nanosecond)
+		}
+		r.Mark = &readMark{At: at, Read: read}
+		l.ReadAt = r.Mark.readAt()
+		return l, true, s.writeLifecycle(r)
+	})
+}
+
+func lifecycleUpdatedAt(createdAt string, l Lifecycle, mark *readMark) time.Time {
+	latest := createdAt
+	if n := len(l.Events); n > 0 {
+		latest = max(latest, l.Events[n-1].At)
+	}
+	at, _ := time.Parse(timeLayout, latest) // validated timestamp
+	if mark != nil && mark.At.After(at) {
+		return mark.At
+	}
+	return at
+}
+
+func (s Store) updateLifecycle(id string, update func(Assignment, Lifecycle, record) (Lifecycle, bool, error)) (Lifecycle, error) {
 	if _, err := os.Lstat(s.dir); errors.Is(err, fs.ErrNotExist) {
 		return Lifecycle{}, &Error{Class: ClassNotFound, Detail: id}
 	}
@@ -288,7 +367,7 @@ func (s Store) transition(id string, decide func(Lifecycle) (*Event, error)) (Li
 	if err != nil {
 		return Lifecycle{}, &Error{Class: ClassIOError, Detail: "lock assignments"}
 	}
-	l, wrote, err := s.transitionLocked(id, decide)
+	l, wrote, err := s.updateLifecycleLocked(id, update)
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
 		if wrote {
 			return Lifecycle{}, &Error{Class: ClassIOError, Detail: "release assignments lock after writing lifecycle " + id + uncertainSuffix}
@@ -298,48 +377,41 @@ func (s Store) transition(id string, decide func(Lifecycle) (*Event, error)) (Li
 	return l, err
 }
 
-func (s Store) transitionLocked(id string, decide func(Lifecycle) (*Event, error)) (Lifecycle, bool, error) {
-	if _, err := s.read(id); err != nil {
-		return Lifecycle{}, false, err
-	}
-	l, raw, err := s.readLifecycle(id)
+func (s Store) updateLifecycleLocked(id string, update func(Assignment, Lifecycle, record) (Lifecycle, bool, error)) (Lifecycle, bool, error) {
+	a, err := s.read(id)
 	if err != nil {
 		return Lifecycle{}, false, err
 	}
-	next, err := decide(l)
-	if err != nil || next == nil {
-		return l, false, err
-	}
-	next.Seq = l.Revision + 1
-	next.At = s.now().UTC().Format(timeLayout)
-	if n := len(l.Events); n > 0 && next.At < l.Events[n-1].At {
-		next.At = l.Events[n-1].At // a clock behind the record must not break its order
-	}
-	after, err := replay(append(slices.Clone(l.Events), *next))
+	l, r, err := s.readLifecycle(id)
 	if err != nil {
-		return Lifecycle{}, false, &Error{Class: ClassIOError, Detail: "new lifecycle event does not replay"}
+		return Lifecycle{}, false, err
 	}
-	encodedEvent, err := json.Marshal(next)
+	l, wrote, err := update(a, l, r)
 	if err != nil {
-		return Lifecycle{}, false, ioError("encode lifecycle "+id, err)
+		return Lifecycle{}, false, err
 	}
-	contents, err := encodeRecord(record{Format: lifecycleFormat, ID: id, Events: append(raw, encodedEvent)})
+	return l, wrote, nil
+}
+
+func (s Store) writeLifecycle(r record) error {
+	id := r.ID
+	contents, err := encodeRecord(r)
 	if err != nil {
-		return Lifecycle{}, false, ioError("encode lifecycle "+id, err)
+		return ioError("encode lifecycle "+id, err)
 	}
 	if err := s.ensureLifecycleDir(); err != nil {
-		return Lifecycle{}, false, err
+		return err
 	}
 	if err := s.replace(s.recordPath(id), contents, 0o644); err != nil {
 		var replaceError *atomicfile.Error
 		if errors.As(err, &replaceError) && (replaceError.Replaced || replaceError.Op == "replace") {
 			uncertain := ioError("write lifecycle "+id, err).(*Error)
 			uncertain.Detail += uncertainSuffix
-			return Lifecycle{}, false, uncertain
+			return uncertain
 		}
-		return Lifecycle{}, false, ioError("write lifecycle "+id, err)
+		return ioError("write lifecycle "+id, err)
 	}
-	return after, true, nil
+	return nil
 }
 
 func encodeRecord(r record) ([]byte, error) {
@@ -392,25 +464,26 @@ func (s Store) recordPath(id string) string {
 }
 
 // readLifecycle reads and replays one record; absent is available at
-// revision 0. It also returns the raw events, for appending.
-func (s Store) readLifecycle(id string) (Lifecycle, []json.RawMessage, error) {
+// revision 0. It also returns the underlying record.
+func (s Store) readLifecycle(id string) (Lifecycle, record, error) {
 	empty := Lifecycle{State: StateAvailable, Events: []Event{}}
+	newRecord := record{Format: lifecycleFormat, ID: id, Events: []json.RawMessage{}}
 	info, err := os.Lstat(filepath.Join(s.dir, lifecycleDir))
 	if errors.Is(err, fs.ErrNotExist) {
-		return empty, nil, nil
+		return empty, newRecord, nil
 	}
 	if err != nil {
-		return Lifecycle{}, nil, ioError("inspect lifecycle directory", err)
+		return Lifecycle{}, record{}, ioError("inspect lifecycle directory", err)
 	}
 	if !info.IsDir() {
-		return Lifecycle{}, nil, lifecycleInvalid("not a directory")
+		return Lifecycle{}, record{}, lifecycleInvalid("not a directory")
 	}
 	contents, err := readLimited(s.recordPath(id), "lifecycle "+id, lifecycleInvalid)
 	if errors.Is(err, fs.ErrNotExist) {
-		return empty, nil, nil
+		return empty, newRecord, nil
 	}
 	if err != nil {
-		return Lifecycle{}, nil, err
+		return Lifecycle{}, record{}, err
 	}
 	return decodeRecord(id, contents)
 }
@@ -449,32 +522,35 @@ func readLimited(path, name string, invalid func(string) error) ([]byte, error) 
 	return contents, nil
 }
 
-func decodeRecord(id string, contents []byte) (Lifecycle, []json.RawMessage, error) {
+func decodeRecord(id string, contents []byte) (Lifecycle, record, error) {
 	var r record
 	if err := decodeStrict(contents, recordFields, &r); err != nil {
-		return Lifecycle{}, nil, err
+		return Lifecycle{}, record{}, err
 	}
 	switch {
 	case r.Format != lifecycleFormat:
-		return Lifecycle{}, nil, lifecycleInvalid("invalid format")
+		return Lifecycle{}, record{}, lifecycleInvalid("invalid format")
 	case r.ID != id:
-		return Lifecycle{}, nil, lifecycleInvalid("id does not match file name")
-	case len(r.Events) == 0 || len(r.Events) > maxEvents:
-		return Lifecycle{}, nil, lifecycleInvalid("invalid events")
+		return Lifecycle{}, record{}, lifecycleInvalid("id does not match file name")
+	case r.Events == nil || (len(r.Events) == 0 && r.Mark == nil) || len(r.Events) > maxEvents:
+		return Lifecycle{}, record{}, lifecycleInvalid("invalid events")
+	case r.Mark != nil && r.Mark.At.IsZero():
+		return Lifecycle{}, record{}, lifecycleInvalid("invalid read mark")
 	}
 	events := make([]Event, 0, len(r.Events))
 	for _, raw := range r.Events {
 		var e Event
 		if err := decodeStrict(raw, anyEventField, &e); err != nil {
-			return Lifecycle{}, nil, err
+			return Lifecycle{}, record{}, err
 		}
 		if !validEvent(raw, e) {
-			return Lifecycle{}, nil, lifecycleInvalid("invalid event")
+			return Lifecycle{}, record{}, lifecycleInvalid("invalid event")
 		}
 		events = append(events, e)
 	}
 	l, err := replay(events)
-	return l, r.Events, err
+	l.ReadAt = r.Mark.readAt()
+	return l, r, err
 }
 
 // decodeStrict decodes one JSON object with exactly known, non-duplicate keys
@@ -597,9 +673,9 @@ func (s Store) ListView(view View, refs ...string) (ViewResult, error) {
 		if !readable {
 			continue
 		}
-		item := ViewItem{Summary: summary, State: l.State, Revision: l.Revision, UpdatedAt: summary.CreatedAt}
+		item := ViewItem{Summary: summary, State: l.State, Revision: l.Revision, ReadAt: l.ReadAt,
+			UpdatedAt: lifecycleUpdatedAt(summary.CreatedAt, l.Lifecycle, l.mark).Format(time.RFC3339Nano)}
 		for _, event := range l.Events {
-			item.UpdatedAt = max(item.UpdatedAt, event.At)
 			if event.Kind == EventTaken {
 				item.TakenAt = event.At
 			}
@@ -618,11 +694,16 @@ func (s Store) ListView(view View, refs ...string) (ViewResult, error) {
 	return result, nil
 }
 
+type listedLifecycle struct {
+	Lifecycle
+	mark *readMark
+}
+
 // listLifecycles returns the lifecycle of each readable Assignment in items
 // and reports every invalid or unreadable lifecycle entry. Only a lifecycle
 // directory that cannot be inspected or listed fails the whole list.
-func (s Store) listLifecycles(items []Summary, report func(string, error)) (map[string]Lifecycle, error) {
-	lifecycles := map[string]Lifecycle{}
+func (s Store) listLifecycles(items []Summary, report func(string, error)) (map[string]listedLifecycle, error) {
+	lifecycles := map[string]listedLifecycle{}
 	path := filepath.Join(s.dir, lifecycleDir)
 	info, err := os.Lstat(path)
 	switch {
@@ -644,12 +725,12 @@ func (s Store) listLifecycles(items []Summary, report func(string, error)) (map[
 	}
 	// Any failure to read one record, invalid or unreadable, hides only its Assignment.
 	for _, item := range items {
-		l, _, err := s.readLifecycle(item.ID)
+		l, r, err := s.readLifecycle(item.ID)
 		if err != nil {
 			report(lifecycleDir+"/"+item.ID+fileSuffix, err)
 			continue
 		}
-		lifecycles[item.ID] = l
+		lifecycles[item.ID] = listedLifecycle{l, r.Mark}
 	}
 	for _, entry := range entries {
 		name := entry.Name()

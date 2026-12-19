@@ -12,10 +12,132 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
+
+func TestAssignmentMarkOwnerMessage(t *testing.T) {
+	registerSession(t, "", "")
+	root := newAssignmentWorkspace(t)
+	a := filepath.Join(root, "a")
+	dir := filepath.Join(a, "data", "assignments")
+	message, err := assignment.Open(dir).AddMessage("Title", "Body", []string{"a-app"}, nil, "owner", "a-plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := message.ID + ".json"
+	original := treeState(t, dir)[file]
+	list := func(args ...string) []map[string]any {
+		t.Helper()
+		var result struct{ Items []map[string]any }
+		out := mustRun(t, a, append([]string{"list", "--view", "all", "--format", "json", "--to", "owner", "--ref", message.ID}, args...)...)
+		decodeAssignmentJSON(t, out, &result)
+		return result.Items
+	}
+	show := func() map[string]any {
+		t.Helper()
+		var out struct{ Lifecycle map[string]any }
+		decodeAssignmentJSON(t, mustRun(t, a, "show", message.ID, "--format", "json"), &out)
+		return out.Lifecycle
+	}
+	for _, step := range []struct {
+		flag, state string
+	}{
+		{"", "available"},
+		{"--read", "available"},
+		{"--unread", "taken"},
+		{"--read", "done"},
+	} {
+		if step.state == "taken" {
+			mustRun(t, a, "take", message.ID, "--revision", "0", "--as", "owner")
+		}
+		if step.state == "done" {
+			claim := show()["holder"].(map[string]any)["claim"].(string)
+			mustRun(t, a, "done", message.ID, "--claim", claim)
+		}
+		items := list()
+		if len(items) != 1 {
+			t.Fatalf("list before %s: %v", step.flag, items)
+		}
+		cutoff := items[0]["updated_at"].(string)
+		if step.flag != "" {
+			mustRun(t, a, "mark", message.ID, step.flag, "--format", "json")
+			items = list("--since", cutoff)
+			if len(items) != 1 || items[0]["updated_at"] == cutoff {
+				t.Fatalf("list --since %s after %s: %v", cutoff, step.flag, items)
+			}
+		}
+		shown := show()
+		for _, item := range []map[string]any{shown, items[0]} {
+			if item["state"] != step.state {
+				t.Fatalf("state after %s: %v", step.flag, item)
+			}
+			readAt, exists := item["read_at"]
+			if !exists || (readAt != nil) != (step.flag == "--read") {
+				t.Fatalf("read_at after %s: %v", step.flag, item)
+			}
+			if readAt != nil {
+				if _, err := time.Parse(time.RFC3339, readAt.(string)); err != nil || readAt != items[0]["updated_at"] {
+					t.Fatalf("read_at after %s: %v", step.flag, item)
+				}
+			}
+		}
+		textReadAt := "-"
+		if readAt, ok := shown["read_at"].(string); ok {
+			textReadAt = readAt
+		}
+		if out := mustRun(t, a, "show", message.ID); !strings.Contains(out, "\nread_at: "+textReadAt+"\n") {
+			t.Fatalf("show text after %s: %s", step.flag, out)
+		}
+		if out := mustRun(t, a, "list", "--view", "all"); !strings.Contains(out, " read_at:"+textReadAt+" ") {
+			t.Fatalf("list text after %s: %s", step.flag, out)
+		}
+	}
+	cutoff := list()[0]["updated_at"].(string)
+	mustRun(t, a, "mark", message.ID, "--read")
+	if items := list("--since", cutoff); len(items) != 0 {
+		t.Fatalf("repeating the mark updated the message: %v", items)
+	}
+	if treeState(t, dir)[file] != original {
+		t.Fatal("mark changed the message file")
+	}
+}
+
+func TestAssignmentMarkRejectsOtherRecipientsAndAgentSessions(t *testing.T) {
+	registerSession(t, "", "")
+	_, a := lifecycleWorkspace(t)
+	dir := filepath.Join(a, "data", "assignments")
+	store := assignment.Open(dir)
+	agentMessage, err := store.AddMessage("Title", "Body", []string{"a-app"}, nil, "a-plan", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerMessage, err := store.AddMessage("Title", "Body", []string{"a-app"}, nil, "owner", "a-plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := treeState(t, dir)
+	for _, flags := range [][]string{nil, {"--read", "--unread"}} {
+		_, err := runAssignment(t, a, "", append([]string{"mark", ownerMessage.ID}, flags...)...)
+		requireAssignmentError(t, err, "assignment_invalid_arguments: exactly one of --read and --unread is required")
+	}
+	for _, id := range []string{"ASSIGNMENT-1", agentMessage.ID} {
+		_, err := runAssignment(t, a, "", "mark", id, "--read")
+		requireAssignmentError(t, err, "assignment_invalid_arguments: mark requires a message to owner")
+	}
+	for _, key := range []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PLY_LOOP_RUN_ID"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, "session")
+			_, err := runAssignment(t, a, "", "mark", ownerMessage.ID, "--read")
+			requireAssignmentError(t, err, "assignment_invalid_arguments: mark must run outside an agent session")
+		})
+	}
+	if changed := changedFiles(before, treeState(t, dir)); len(changed) != 0 {
+		t.Fatalf("rejected mark changed %v", changed)
+	}
+}
 
 var takenLine = regexp.MustCompile(`^ASSIGNMENT-2 taken claim (c_[0-9a-f]{32}) revision 1\n$`)
 
@@ -217,6 +339,7 @@ func TestAssignmentLifecycleJSONShape(t *testing.T) {
     "revision": 0,
     "holder": null,
     "done": null,
+    "read_at": null,
     "events": []
   }
 }
@@ -237,7 +360,7 @@ func TestAssignmentLifecycleJSONShape(t *testing.T) {
 	}
 	claim := taken.Lifecycle.Holder.Claim
 	var lifecycleKeys map[string]json.RawMessage
-	if err := json.Unmarshal(keys["lifecycle"], &lifecycleKeys); err != nil || len(lifecycleKeys) != 5 {
+	if err := json.Unmarshal(keys["lifecycle"], &lifecycleKeys); err != nil || len(lifecycleKeys) != 6 {
 		t.Fatalf("lifecycle keys %v %v", lifecycleKeys, err)
 	}
 	if !strings.Contains(string(lifecycleKeys["holder"]), `"taken_at"`) || string(lifecycleKeys["done"]) != "null" {

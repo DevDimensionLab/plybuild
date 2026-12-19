@@ -785,6 +785,52 @@ func TestOwnerSendsAndAgentRepliesToTakenMessage(t *testing.T) {
 	if _, err := runMessage(t, herdr, root+"/b/app", "duplicate", "agent", "message", "reply", id); err == nil {
 		t.Fatal("replied twice")
 	}
+
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	var taken struct{ Lifecycle assignment.Lifecycle }
+	decodeAssignmentJSON(t, run("", "assignment", "take", a.ID, "--revision", "0", "--as", "owner", "--format", "json"), &taken)
+	if taken.Lifecycle.Holder == nil || taken.Lifecycle.Holder.Actor != "owner" {
+		t.Fatal(taken)
+	}
+	run("", "assignment", "done", a.ID, "--claim", taken.Lifecycle.Holder.Claim)
+	var archive struct{ Items []assignment.ViewItem }
+	decodeAssignmentJSON(t, run("", "assignment", "list", "--view", "archive", "--to", "owner", "--format", "json"), &archive)
+	if len(archive.Items) != 1 || archive.Items[0].ID != a.ID || archive.Items[0].State != assignment.StateDone || archive.Items[0].Actor != "owner" {
+		t.Fatal(archive)
+	}
+}
+
+func TestAgentReplyWithTitle(t *testing.T) {
+	root, herdr := messageWorld(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	original, err := runMessage(t, herdr, root, "question", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent sentMessage
+	decodeAssignmentJSON(t, original, &sent)
+	id := sent.Assignment.ID
+	t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
+	if _, err := runMessage(t, herdr, root, "", "assignment", "take", id, "--project", "b", "--as", "claude:"+messageRecipientID, "--revision", "0"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ title, detail string }{
+		{"", "title must be one non-empty line of at most 200 characters"},
+		{"invalid\nline", "the title of a message must not contain control characters"},
+		{strings.Repeat("Æ", 201), "title must be one non-empty line of at most 200 characters"},
+	} {
+		_, err := runMessage(t, herdr, root, "answer", "agent", "message", "reply", id, "--project", "b", "--title", tc.title)
+		requireAssignmentError(t, err, "assignment_invalid_arguments: "+tc.detail)
+	}
+	out, err := runMessage(t, herdr, root, "answer", "agent", "message", "reply", id, "--project", "b", "--title", " An explicit title ", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply sentMessage
+	decodeAssignmentJSON(t, out, &reply)
+	if reply.Assignment.Title != "An explicit title" || reply.Assignment.ID != "ASSIGNMENT-2" {
+		t.Fatal(out)
+	}
 }
 
 func TestAssignmentListBySenderRecipientAndChange(t *testing.T) {
