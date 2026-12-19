@@ -93,6 +93,98 @@ func TestCompactLocalTimeAndRepeatedSummary(t *testing.T) {
 		})
 	}
 }
+
+func TestCompactSenderNameLeadsFirstLine(t *testing.T) {
+	f, _ := compactFixture(t, "agent_finished", "done", "codex")
+	f.deps.Sender = func() (*Sender, error) { return &Sender{Name: "plybuild-plan", Actor: "codex:session"}, nil }
+	p := f.preview(t)
+	if !strings.HasPrefix(p.Payload.Text, "plybuild-plan · 16:00\n") || strings.Contains(p.Payload.Text, "codex") {
+		t.Fatal(p.Payload)
+	}
+	f.deps.Sender = func() (*Sender, error) { return &Sender{Name: "plybuild-plan", Actor: "codex:session"}, nil }
+	f.input.Apply = true
+	f.input.Confirm = *p.Confirmation
+	_, err := Execute(f.deps, f.input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Execute(f.deps, Input{Operation: "show", ID: identity(f.request), Route: f.input.Route})
+	if err != nil || out.(Result).Sender == nil {
+		t.Fatal(out, err)
+	}
+	f.deps.Sender = func() (*Sender, error) { t.Fatal("duplicate send looked up a new sender"); return nil, nil }
+	f.input.Apply = false
+	duplicate := f.preview(t)
+	if duplicate.Payload.Text != p.Payload.Text || duplicate.PayloadSHA != p.PayloadSHA || duplicate.RequestSHA != p.RequestSHA {
+		t.Fatal("duplicate preview changed payload", duplicate.Payload)
+	}
+	if _, err = f.apply(t, duplicate); err != nil || f.posts != 1 {
+		t.Fatal("duplicate send changed history", err, f.posts)
+	}
+	retry, err := Execute(f.deps, Input{Operation: "retry", ID: identity(f.request), Route: f.input.Route})
+	if err == nil || len(retry.(Preview).Reasons) != 1 || retry.(Preview).Reasons[0].Code != "retry_forbidden" {
+		t.Fatal("retry did not preserve the acknowledged notification", retry, err)
+	}
+	stored, err := loadDatabase(f.route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range stored.Records {
+		if record.Sender.Name != "plybuild-plan" {
+			t.Fatal("sender not stored", record.Sender)
+		}
+		if !strings.HasPrefix(record.Payload.Text, "plybuild-plan · 16:00\n") || strings.Contains(record.Payload.Text, "codex") || digestValue(record.Payload) != out.(Result).PayloadSHA {
+			t.Fatal(record.Payload)
+		}
+		return
+	}
+}
+
+func TestCompactSenderChangeAfterPreviewCannotSendChangedPayload(t *testing.T) {
+	f, _ := compactFixture(t, "agent_finished", "done", "codex")
+	name := "first-agent"
+	f.deps.Sender = func() (*Sender, error) { return &Sender{Name: name, Actor: "codex:session"}, nil }
+	p := f.preview(t)
+	name = "different-agent"
+	f.input.Apply = true
+	f.input.Confirm = *p.Confirmation
+	if _, err := Execute(f.deps, f.input); err == nil || f.posts != 0 {
+		t.Fatal("changed sender payload was sent", err, f.posts)
+	}
+}
+
+func TestCompactWithoutSenderKeepsFirstLine(t *testing.T) {
+	f, _ := compactFixture(t, "agent_finished", "done", "codex")
+	p := f.preview(t)
+	if !strings.HasPrefix(p.Payload.Text, "16:00:00 · codex\n") {
+		t.Fatal(p.Payload)
+	}
+}
+
+func TestCompactStoredPayloadAndDigestRemainUnchanged(t *testing.T) {
+	f, _ := compactFixture(t, "agent_finished", "done", "codex")
+	legacy := f.preview(t)
+	if legacy.Payload.Text != "16:00:00 · codex\nDone: Varsler — Ferdig.\nNext: No action required." {
+		t.Fatal(legacy.Payload)
+	}
+	f.deps.Sender = nil
+	p := f.preview(t)
+	if _, err := f.apply(t, p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Execute(f.deps, Input{Operation: "show", ID: p.ID, Route: f.input.Route})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(f.input.File)
+	if err != nil || !strings.Contains(string(raw), `"sender":{"actor_claim":"fixture-only"}`) || strings.Contains(string(raw), `"name"`) {
+		t.Fatalf("legacy request bytes changed: %s (%v)", raw, err)
+	}
+	result := got.(Result)
+	if result.PayloadSHA != p.PayloadSHA || result.RequestSHA != p.RequestSHA {
+		t.Fatalf("stored payload or digest changed: got=%+v want=%+v", result, p)
+	}
+}
 func TestCompactInvalidInputHasNoReservation(t *testing.T) {
 	cases := map[string]func(map[string]any){
 		"provider":     func(m map[string]any) { m["presentation"].(map[string]any)["provider"] = "model-name" },

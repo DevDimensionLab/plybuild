@@ -46,6 +46,7 @@ type Request struct {
 	Source        Source `json:"source"`
 	Sender        struct {
 		ActorClaim string `json:"actor_claim"`
+		Name       string `json:"name,omitempty"`
 	} `json:"sender"`
 	Public       Public        `json:"public"`
 	Event        *Event        `json:"event,omitempty"`

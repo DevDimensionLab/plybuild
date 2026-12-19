@@ -34,6 +34,43 @@ func sourceError(e error, existing, apply bool) error {
 	return fail(2, "invalid_source", "Source files or their identities could not be validated.")
 }
 func noEffects() []string { return []string{} }
+
+func bindSender(in Input, prior *record, d Dependencies, req Request, raw []byte) (Request, *Sender, []byte, error) {
+	originalName := req.Sender.Name
+	var sender *Sender
+	switch in.Operation {
+	case "send":
+		req.Sender.Name = ""
+		if prior != nil && prior.Request.Sender.Name != "" {
+			req.Sender.Name = prior.Request.Sender.Name
+			sender = prior.Sender
+		} else if prior == nil && d.Sender != nil {
+			var err error
+			sender, err = d.Sender()
+			if err != nil {
+				return req, nil, nil, fail(2, "invalid_sender", err.Error())
+			}
+			if sender != nil {
+				req.Sender.Name = sender.Name
+			}
+		}
+	case "retry":
+		if prior.Request.Sender.Name != "" {
+			req.Sender.Name = prior.Request.Sender.Name
+			sender = prior.Sender
+		}
+	}
+	requestBytes := raw
+	if req.Sender.Name != originalName || req.Sender.Name != "" {
+		var err error
+		requestBytes, err = json.Marshal(req)
+		if err != nil || len(requestBytes) > 64<<10 {
+			return req, nil, nil, invalid()
+		}
+	}
+	return req, sender, requestBytes, nil
+}
+
 func prepare(d Dependencies, in Input) (*prepared, error) {
 	p := &prepared{input: in}
 	routePath, e := filepath.Abs(in.Route)
@@ -92,9 +129,15 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 			p.prior = p.db.Records[identity(req)]
 		}
 	} else {
-		raw = p.prior.RequestBytes
-		req = p.prior.Request
 		requestPath = p.prior.RequestPath
+		raw, e = readFile(requestPath, 64<<10, false)
+		if e != nil {
+			return p, conflict("request_changed", "The original request file has changed or is unavailable.")
+		}
+		req, e = parseStoredRequest(raw, "")
+		if e != nil {
+			return p, e
+		}
 	}
 	p.secret, _ = d.LookupEnv(p.route.WebhookEnv)
 	if !credential(p.secret) {
@@ -106,6 +149,7 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 	if _, e = parseRequestMode(raw, p.secret, p.prior == nil); e != nil {
 		return p, e
 	}
+	originalRaw := raw
 	if req.Route != p.route.Name {
 		return p, invalid()
 	}
@@ -120,6 +164,10 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 	if e = checkSources(req); e != nil {
 		return p, sourceError(e, p.prior != nil, in.Apply)
 	}
+	req, sender, requestBytes, bindErr := bindSender(in, p.prior, d, req, raw)
+	if bindErr != nil {
+		return p, bindErr
+	}
 	// Retry is bound to the original file too, not just a deserialized copy.
 	if in.Operation == "retry" {
 		current, e := readFile(requestPath, 64<<10, false)
@@ -128,16 +176,23 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 		}
 	}
 	payload := message(req)
-	basis := digestValue([]any{Digest(raw), requestPath, p.routeSHA, p.route.StateRoot, Digest([]byte(p.secret)), digestValue(payload), req.Source})
-	p.current = &record{RequestBytes: raw, RequestPath: requestPath, Request: req, Route: p.route, RouteSHA: p.routeSHA, CredentialSHA: Digest([]byte(p.secret)), Basis: basis, Payload: payload, Attempts: []Attempt{}}
+	basis := digestValue([]any{Digest(originalRaw), requestPath, p.routeSHA, p.route.StateRoot, Digest([]byte(p.secret)), digestValue(payload), req.Source})
+	p.current = &record{RequestBytes: requestBytes, RequestPath: requestPath, Request: req, Route: p.route, RouteSHA: p.routeSHA, CredentialSHA: Digest([]byte(p.secret)), Basis: basis, Payload: payload, Attempts: []Attempt{}}
+	p.current.Sender = sender
+	p.current.SenderBytes, _ = json.Marshal(sender)
+	payload = p.current.Payload
 	if p.db != nil && p.db.RouteSHA != p.routeSHA {
 		return p, conflict("route_changed", "Route bytes differ from the original state binding.")
 	}
-	if p.prior != nil && p.prior.Basis != basis {
+	if p.prior != nil && p.prior.Basis != p.current.Basis {
 		return p, conflict("binding_changed", "The immutable notification or credential binding has changed.")
 	}
 	id := identity(req)
-	p.preview = Preview{Kind: "ply.workflow.notification-preview", SchemaVersion: 1, ID: id, RequestSHA: Digest(raw), Operation: in.Operation, Allowed: true, Reasons: []Reason{}, Route: RouteView{p.route.Name, p.route.ChannelLabel, "claimed", p.routeSHA}, StateRoot: p.route.StateRoot, NextAttempt: 1, Payload: payload, PayloadSHA: digestValue(payload), Effects: []string{"Preserve a private durable attempt reservation and receipt.", "Perform at most one Slack POST."}, SourceKind: req.Source.Kind}
+	requestSHABytes := raw
+	if in.Operation == "send" && req.Sender.Name != "" {
+		requestSHABytes = requestBytes
+	}
+	p.preview = Preview{Kind: "ply.workflow.notification-preview", SchemaVersion: 1, ID: id, RequestSHA: Digest(requestSHABytes), Operation: in.Operation, Allowed: true, Reasons: []Reason{}, Route: RouteView{p.route.Name, p.route.ChannelLabel, "claimed", p.routeSHA}, StateRoot: p.route.StateRoot, NextAttempt: 1, Payload: payload, PayloadSHA: digestValue(payload), Effects: []string{"Preserve a private durable attempt reservation and receipt.", "Perform at most one Slack POST."}, SourceKind: req.Source.Kind}
 	if p.prior != nil {
 		s := observedState(p.prior)
 		p.preview.ExistingState = &s
@@ -184,7 +239,7 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 			}
 		}
 	}
-	confirmation := digestValue([]any{basis, in.Operation, p.preview.NextAttempt, attempts, deadline})
+	confirmation := digestValue([]any{p.current.Basis, in.Operation, p.preview.NextAttempt, attempts, deadline})
 	p.preview.Confirmation = &confirmation
 	if in.Operation == "send" {
 		p.current.SendConfirmation = confirmation
@@ -323,13 +378,6 @@ func Execute(d Dependencies, in Input) (output any, err error) {
 		p.db = newDatabase(p.route, p.routeSHA)
 	}
 	r := p.current
-	if in.Operation == "send" && d.Sender != nil {
-		r.Sender, e = d.Sender()
-		if e != nil {
-			e = fail(2, "invalid_sender", e.Error())
-			return ErrorOutput(e), e
-		}
-	}
 	if in.Operation == "send" {
 		r.SenderBytes, _ = json.Marshal(r.Sender)
 	}

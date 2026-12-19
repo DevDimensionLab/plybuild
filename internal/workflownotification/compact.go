@@ -118,7 +118,9 @@ func compactMessage(r Request) Payload {
 	}
 	// The directory name stays local.
 	origin := p.LocalOccurredAt[11:19] + " · " + p.Provider
-	if r.SchemaVersion >= herdrSchema && p.Herdr != nil {
+	if r.Sender.Name != "" {
+		origin = r.Sender.Name + " · " + p.LocalOccurredAt[11:16]
+	} else if r.SchemaVersion >= herdrSchema && p.Herdr != nil {
 		origin += " · " + p.Herdr.Workspace + " › " + p.Herdr.Tab
 	}
 	text := fmt.Sprintf("%s\n%s: %s%s\nNext: %s", origin, statusLabels[r.Public.Status], r.Public.TaskTitle, summary, r.Public.NextAction)

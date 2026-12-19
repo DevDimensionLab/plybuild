@@ -3,6 +3,8 @@ package workflownotification
 import (
 	"strings"
 	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 )
 
 // Request v4 is the oldest request this code sends: a public event without
@@ -27,7 +29,7 @@ func agentSchema(version int) bool { return version >= documentlessSchema && ver
 func parseAgentRequest(r Request, m map[string]any, secret string, fresh bool) (Request, error) {
 	if !keys(m, "kind", "schema_version", "route", "source", "event", "sender", "public", "presentation") ||
 		!keys(m["event"], "id", "type", "occurred_at", "phase") ||
-		!keys(m["sender"], "actor_claim") || !keys(m["public"], "task_title", "summary", "next_action", "next_actor", "status") ||
+		(!keys(m["sender"], "actor_claim") && !keys(m["sender"], "actor_claim", "name")) || !keys(m["public"], "task_title", "summary", "next_action", "next_actor", "status") ||
 		!keys(m["source"], "kind", "activity", "run", "worktree") || r.Event == nil {
 		return r, invalid()
 	}
@@ -38,6 +40,11 @@ func parseAgentRequest(r Request, m map[string]any, secret string, fresh bool) (
 		!cleanText(r.Public.Summary, 300) || !cleanText(r.Public.NextAction, 300) ||
 		(r.Public.NextActor != "user" && r.Public.NextActor != "coordinator") {
 		return r, invalid()
+	}
+	if sender, _ := m["sender"].(map[string]any); sender != nil {
+		if _, exists := sender["name"]; exists && !agentregister.NamePattern.MatchString(r.Sender.Name) {
+			return r, invalid()
+		}
 	}
 	t, err := time.Parse("2006-01-02T15:04:05Z", e.OccurredAt)
 	if err != nil || t.Format("2006-01-02T15:04:05Z") != e.OccurredAt {

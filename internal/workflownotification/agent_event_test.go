@@ -54,7 +54,7 @@ func TestAgentEventJourneys(t *testing.T) {
 	}
 }
 func TestAgentEventValidationBeforeReservation(t *testing.T) {
-	for _, variant := range []string{"before-start-finished", "native", "bad-time", "bad-type", "empty-summary", "mention", "bad-actor", "feedback-coordinator", "feedback-no-question", "event-with-gate", "request-duplicate", "unknown-public", "fraction-schema", "worktree-in-state"} {
+	for _, variant := range []string{"before-start-finished", "native", "bad-time", "bad-type", "empty-summary", "mention", "bad-actor", "feedback-coordinator", "feedback-no-question", "bad-sender-name", "empty-sender-name", "sender-name-too-long", "event-with-gate", "request-duplicate", "unknown-public", "fraction-schema", "worktree-in-state"} {
 		t.Run(variant, func(t *testing.T) {
 			f, _ := compactFixture(t, "feedback_required", "needs_answer", "claude")
 			switch variant {
@@ -78,6 +78,10 @@ func TestAgentEventValidationBeforeReservation(t *testing.T) {
 				f.request.Public.NextActor = "coordinator"
 			case "feedback-no-question":
 				f.request.Public.Summary = "Please clarify"
+			case "bad-sender-name":
+				f.request.Sender.Name = "Agent"
+			case "sender-name-too-long":
+				f.request.Sender.Name = strings.Repeat("a", 65)
 			case "worktree-in-state":
 				f.request.Source.Worktree = filepath.Join(f.route.StateRoot, "worktree")
 				os.MkdirAll(f.request.Source.Worktree, 0700)
@@ -93,6 +97,8 @@ func TestAgentEventValidationBeforeReservation(t *testing.T) {
 				b = bytes.Replace(b, []byte(`"public":{`), []byte(`"public":{"extra":true,`), 1)
 			case "fraction-schema":
 				b = bytes.Replace(b, []byte(`"schema_version":4`), []byte(`"schema_version":4.0`), 1)
+			case "empty-sender-name":
+				b = bytes.Replace(b, []byte(`"actor_claim":"fixture-only"`), []byte(`"actor_claim":"fixture-only","name":""`), 1)
 			}
 			os.WriteFile(f.input.File, b, 0600)
 			_, err := Execute(f.deps, f.input)
