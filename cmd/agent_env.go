@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -260,7 +261,7 @@ func (t *agentTemp) removeDone(herePane string) (hereTerminal string) {
 		if marker.HerdrSocket != t.socket || live[marker.Terminal] {
 			continue
 		}
-		if err = os.RemoveAll(t.dir(id)); err == nil {
+		if err = removeAgentTempDir(t.dir(id)); err == nil {
 			err = os.Remove(t.marker(id))
 		}
 		if err != nil {
@@ -268,6 +269,38 @@ func (t *agentTemp) removeDone(herePane string) (hereTerminal string) {
 		}
 	}
 	return hereTerminal
+}
+
+func removeAgentTempDir(dir string) error {
+	err := os.RemoveAll(dir)
+	if !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	info, statErr := os.Lstat(dir)
+	if statErr != nil || !info.IsDir() {
+		return err
+	}
+
+	// Go module caches contain read-only directories. WalkDir skips symlinks,
+	// and the rooted chmod keeps changes inside this agent's directory.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil || info.Mode()&0o200 != 0 {
+			return err
+		}
+		return root.Chmod(name, info.Mode()|0o200)
+	}); err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
 }
 
 // bind records the Herdr terminal the agent of the own dir runs in. Outside

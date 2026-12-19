@@ -34,14 +34,8 @@ type goalQuotaProviderView struct {
 	ObservedAt               string         `json:"observed_at,omitempty"`
 }
 
-// checkGoalQuota reads the quota as ply agent does and the reports that
-// hold, and asks the guard about the Goal's executor.
-func checkGoalQuota(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, provider, model string) (quota.Guard, error) {
-	g, _, err := assessGoalQuota(ctx, stderr, readers, provider, model, false)
-	return g, err
-}
-
-// assessGoalQuota is checkGoalQuota with the assessment the guard used.
+// assessGoalQuota reads quota as ply agent does and returns the guard's
+// decision for the Goal's executor and the assessment it used.
 func assessGoalQuota(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, provider, model string, review bool) (quota.Guard, quota.Assessment, error) {
 	policy := readAgentPolicyOrDefault(stderr)
 	a, err := readAgentAssessment(ctx, stderr, readers, policy, true)

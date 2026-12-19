@@ -144,7 +144,7 @@ func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
 		t.Fatalf("assessment %+v", p)
 	}
 	var stderr strings.Builder
-	g, err := checkGoalQuota(context.Background(), &stderr, fakes.readers(), string(choice.Provider), choice.Model)
+	g, _, err := assessGoalQuota(context.Background(), &stderr, fakes.readers(), string(choice.Provider), choice.Model, false)
 	if err != nil || g.Status != quota.GuardOK || g.Providers[0].CapacityPerDay != 105 {
 		t.Fatalf("guard %+v %s", g, stderr.String())
 	}

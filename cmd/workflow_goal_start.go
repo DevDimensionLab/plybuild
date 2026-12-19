@@ -25,8 +25,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func goalAgentPrompt(task string) string {
-	return "Your Ply agent name is " + task + ". First run ply agent hello --name " + task + " --role developer. You own this explicit Ply Task. Read repository instructions and the preserved Goal below, including its required_inputs. Work only within its scope in this Task worktree. Send the final report and questions with ply agent message send under this name. The Goal decides return, notification, delivery and delegation; this start grants no authority beyond it and does not attest runtime permissions. Goal:\n"
+func goalAgentPrompt(task, role string) string {
+	if role == "" {
+		role = taskactor.RoleDeveloper
+	}
+	return "Your Ply agent name is " + task + ". First run ply agent hello --name " + task + " --role " + role + ". You own this explicit Ply Task. Read repository instructions and the preserved Goal below, including its required_inputs. Work only within its scope in this Task worktree. Send the final report and questions with ply agent message send under this name. The Goal decides return, notification, delivery and delegation; this start grants no authority beyond it and does not attest runtime permissions. Goal:\n"
 }
 
 type goalAgentPlan struct {
@@ -45,6 +48,7 @@ type goalAgentPlan struct {
 	// per Task, whose key is the Task.
 	Key           string `json:"-"`
 	project, repo string
+	role          string
 	linkedPlan    *agentregister.Plan
 	// buildEnv is agentBuildEnv of the worktree, set when the start is applied.
 	buildEnv []string
@@ -178,7 +182,7 @@ func goalStartInput(plan goalAgentPlan, receipt string, herdr agentstart.HerdrBi
 		Workspace:    plan.Workspace,
 		Label:        plan.Task,
 		Env:          append(env, plan.buildEnv...),
-		Prompt:       goalAgentPrompt(plan.Task) + string(plan.Goal) + plan.Documents + plan.Journal,
+		Prompt:       goalAgentPrompt(plan.Task, plan.role) + string(plan.Goal) + plan.Documents + plan.Journal,
 		Herdr:        herdr,
 		Precondition: precondition,
 	}
@@ -226,7 +230,7 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 	var spec, herdrWorkspace, actor, quotaOverride, choice string
 	var revision int
 	var apply, resume bool
-	c := &cobra.Command{Use: "goal-start TASK_ID", Short: "Start an explicitly assigned Goal in its bound Task worktree", Long: "Preview a registered Goal and existing Task worktree. The worktree must be clean on its bound ref, at the bound commit or a descendant of it. A Goal missing a provider, model or effort is stopped before a new start. --apply starts one visible Claude or Codex agent, chosen by the Goal executor provider. The executor model and effort are passed to the agent CLI (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. Ply registers the agent when the start identifies its session. The prompt names the agent after the Task ID and tells it to run ply agent hello --name <task> --role developer first. Hello can register the agent using its own session even when the start did not identify it. The tab gets PLY_ACTOR=<provider>:<task> for Ply command attribution and PLY_AGENT_STARTED_BY=ply. Hello reads PLY_AGENT_PROJECT, PLY_AGENT_REPO, PLY_AGENT_TASK, PLY_AGENT_MODEL, PLY_AGENT_EFFORT and, for a Task linked to a plan, PLY_AGENT_PLAN. When Git ignores .build/ in the Task worktree, the tab also gets GOCACHE=<worktree>/.build/go-build and CLAUDE_CODE_TMPDIR=<worktree>/.build/tmp. When Git ignores .build/ in the workspace root, it gets TMPDIR and GOTMPDIR=<workspace>/.build/tmp/<id>, a directory of this Goal revision's own that a later start removes once Herdr no longer lists the agent's terminal. GIT_CEILING_DIRECTORIES names the .build/tmp directories in use. Where .build/ is not ignored, --apply warns and starts without that part. The prompt names the ply workspace task spec show --document command that reads each Goal document; everything else is inherited runtime policy. A durable reservation per Goal revision prevents duplicate launches after failure or unknown effects; inspect its receipt and pane. A later revision of the same Task starts its own agent; a Task whose receipt names no revision, written by an earlier Ply, keeps that one receipt and starts no further revision: the next revision needs a new Task. --apply answers two startup dialogs when the pane shows exactly that dialog: Yes in Claude's folder trust for the Task worktree (receipt folder_trust_accepted) and Skip in Codex's update prompt (receipt codex_update_skipped). When the start stopped before its prompt on any other screen, settle the pane yourself and rerun with --apply --resume: it sends the same Goal prompt at most once to the same agent and never resends an unknown prompt.\n\nBefore a new start, also in the preview, Ply reads the quota as ply agent does (the Codex read can take up to 15 s). --apply refuses with quota_model_exhausted when the executor's model is reported used up with ply quota report, with quota_floor when a shared window is at or below the policy minimum, and with quota_skewed when the executor's provider has under a third of the other provider's rate while the other has at least 10 % left in every shared window. A provider's rate is its lowest shared window rate: percent left per day until the reset, where a reset under an hour ahead counts as one hour. A current ply quota prefer for the executor provider bypasses skew only. A Task registered with --role reviewer is a review start and is not refused for skew; the floor and a model reported used up still refuse it. The policy, reports and preference are assessed by the same function used by ply agent choose. If the policy file cannot be read, goal-start uses the default policy and warns; choose still fails with the filename. Skew is compared only against a provider above the floor with at least one policy model not reported exhausted. The preview shows the result as quota_guard (ok, refused with its code, or unknown) without refusing. A provider whose quota cannot be read, is stale, waits for a reset or lacks a reset time is unknown: the providers are then not compared and the start goes ahead with a warning. --quota-override \"<reason>\" starts anyway and records the reason, the code and both rates on goal_start_reserved in the Task journal; the Goal and the receipt do not carry it. --resume does not read or check quota.\n\nA start is logged in the Project's agent choice log (ply agent choose log); --choice names the choice_id from ply agent choose it was made from, and an id the log does not hold as a choice gives a warning, never a stop. The answer is the same with or without --choice.\n\nKoordinatorretur velges i Goal.constraints. Goal-start oppretter ingen koordinator og krever ingen retur." + folderTrustHelp + folderTrustResumeHelp, Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "goal-start TASK_ID", Short: "Start an explicitly assigned Goal in its bound Task worktree", Long: "Preview a registered Goal and existing Task worktree. The worktree must be clean on its bound ref, at the bound commit or a descendant of it. A Goal missing a provider, model or effort is stopped before a new start. --apply starts one visible Claude or Codex agent, chosen by the Goal executor provider. The executor model and effort are passed to the agent CLI (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. Ply registers the agent when the start identifies its session. The prompt names the agent after the Task ID and tells it to run ply agent hello --name <task> --role <role> first, using the role from the Task journal (developer by default). Hello can register the agent using its own session even when the start did not identify it. The tab gets PLY_ACTOR=<provider>:<task> for Ply command attribution and PLY_AGENT_STARTED_BY=ply. Hello reads PLY_AGENT_PROJECT, PLY_AGENT_REPO, PLY_AGENT_TASK, PLY_AGENT_MODEL, PLY_AGENT_EFFORT and, for a Task linked to a plan, PLY_AGENT_PLAN. When Git ignores .build/ in the Task worktree, the tab also gets GOCACHE=<worktree>/.build/go-build and CLAUDE_CODE_TMPDIR=<worktree>/.build/tmp. When Git ignores .build/ in the workspace root, it gets TMPDIR and GOTMPDIR=<workspace>/.build/tmp/<id>, a directory of this Goal revision's own that a later start removes once Herdr no longer lists the agent's terminal. GIT_CEILING_DIRECTORIES names the .build/tmp directories in use. Where .build/ is not ignored, --apply warns and starts without that part. The prompt names the ply workspace task spec show --document command that reads each Goal document; everything else is inherited runtime policy. A durable reservation per Goal revision prevents duplicate launches after failure or unknown effects; inspect its receipt and pane. A later revision of the same Task starts its own agent; a Task whose receipt names no revision, written by an earlier Ply, keeps that one receipt and starts no further revision: the next revision needs a new Task. --apply answers two startup dialogs when the pane shows exactly that dialog: Yes in Claude's folder trust for the Task worktree (receipt folder_trust_accepted) and Skip in Codex's update prompt (receipt codex_update_skipped). When the start stopped before its prompt on any other screen, settle the pane yourself and rerun with --apply --resume: it sends the same Goal prompt at most once to the same agent and never resends an unknown prompt.\n\nBefore a new start, also in the preview, Ply reads the quota as ply agent does (the Codex read can take up to 15 s). --apply refuses with quota_model_exhausted when the executor's model is reported used up with ply quota report, with quota_floor when a shared window is at or below the policy minimum, and with quota_skewed when the executor's provider has under a third of the other provider's rate while the other has at least 10 % left in every shared window. A provider's rate is its lowest shared window rate: percent left per day until the reset, where a reset under an hour ahead counts as one hour. A current ply quota prefer for the executor provider bypasses skew only. A Task registered with --role reviewer is a review start and is not refused for skew; the floor and a model reported used up still refuse it. The policy, reports and preference are assessed by the same function used by ply agent choose. If the policy file cannot be read, goal-start uses the default policy and warns; choose still fails with the filename. Skew is compared only against a provider above the floor with at least one policy model not reported exhausted. The preview shows the result as quota_guard (ok, refused with its code, or unknown) without refusing. A provider whose quota cannot be read, is stale, waits for a reset or lacks a reset time is unknown: the providers are then not compared and the start goes ahead with a warning. --quota-override \"<reason>\" starts anyway and records the reason, the code and both rates on goal_start_reserved in the Task journal; the Goal and the receipt do not carry it. --resume does not read or check quota.\n\nA start is logged in the Project's agent choice log (ply agent choose log); --choice names the choice_id from ply agent choose it was made from, and an id the log does not hold as a choice gives a warning, never a stop. The answer is the same with or without --choice.\n\nKoordinatorretur velges i Goal.constraints. Goal-start oppretter ingen koordinator og krever ingen retur." + folderTrustHelp + folderTrustResumeHelp, Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		if resume && !apply {
 			return fmt.Errorf("--resume requires --apply")
 		}
@@ -319,15 +323,16 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 		if link != nil && link.Plan != nil {
 			plan.linkedPlan = &agentregister.Plan{Project: plan.project, ID: *link.Plan}
 		}
+		// A journal that cannot be read gives the developer role.
+		_, records, _ := taskRecords(d, args[0])
+		plan.role = taskactor.Role(records)
 		// A start that is continued is not checked again. A new start has a
 		// complete executor, so its model is set.
 		var guard quota.Guard
 		var assessment quota.Assessment
 		if !resume {
-			// A journal that cannot be read gives the developer role.
-			_, records, _ := taskRecords(d, args[0])
 			var err error
-			guard, assessment, err = assessGoalQuota(c.Context(), c.ErrOrStderr(), readers, provider, *executor.Model, taskactor.Role(records) == taskactor.RoleReviewer)
+			guard, assessment, err = assessGoalQuota(c.Context(), c.ErrOrStderr(), readers, provider, *executor.Model, plan.role == taskactor.RoleReviewer)
 			if err != nil {
 				return err
 			}
@@ -491,7 +496,7 @@ func registerGoalAgent(d taskwork.Dependencies, plan goalAgentPlan, receipt agen
 	if err != nil {
 		return err
 	}
-	r := agentregister.Record{Actor: plan.Provider + ":" + receipt.Session, Name: plan.Task, Role: "developer", Project: plan.project, Repo: plan.repo, Task: plan.Task, Plan: plan.linkedPlan, Cwd: plan.Worktree, Provider: plan.Provider, StartedBy: agentregister.StartedByPly, RegisteredPane: receipt.Pane}
+	r := agentregister.Record{Actor: plan.Provider + ":" + receipt.Session, Name: plan.Task, Role: plan.role, Project: plan.project, Repo: plan.repo, Task: plan.Task, Plan: plan.linkedPlan, Cwd: plan.Worktree, Provider: plan.Provider, StartedBy: agentregister.StartedByPly, RegisteredPane: receipt.Pane}
 	if plan.Model != nil {
 		r.Model = *plan.Model
 	}

@@ -358,11 +358,31 @@ func TestAgentBuildEnvSetsEachPartOnlyWhereGitIgnoresTheBuildDir(t *testing.T) {
 	}
 }
 
-func TestAgentBuildEnvRemovesTheTempDirOfADoneAgent(t *testing.T) {
+func TestAgentBuildEnvRemovesReadOnlyTempOfDoneAgent(t *testing.T) {
 	root, cwd, tmp, herdr := agentTempFixture(t)
 	herdr.panes(t, "w1:p1=term-1", "w1:p2=term-2")
 	leaveAgentTemp(t, tmp, "0000aaaa", agentTempMarkerJSON("term-gone", testHerdrSocket, ""))
 	leaveAgentTemp(t, tmp, "0000bbbb", agentTempMarkerJSON("term-2", testHerdrSocket, ""))
+	done := filepath.Join(tmp, "0000aaaa")
+	module := filepath.Join(done, "mod", "example@v1.0.0")
+	if err := os.MkdirAll(module, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(module, "go.mod"), nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside")
+	if err := os.Mkdir(outside, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(module, "outside")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(module, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(module, 0o700) })
+
 	var stderr bytes.Buffer
 	if _, _ = agentBuildEnv(cwd, root, "agent-start:planner", "", &stderr); stderr.Len() != 0 {
 		t.Fatalf("stderr %q", stderr.String())
@@ -372,6 +392,13 @@ func TestAgentBuildEnvRemovesTheTempDirOfADoneAgent(t *testing.T) {
 	}
 	if !exists(filepath.Join(tmp, "0000bbbb", "left")) || !exists(filepath.Join(tmp, "0000bbbb.json")) {
 		t.Fatal("the dir or marker of the running agent was removed")
+	}
+	outsideInfo, err := os.Stat(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := outsideInfo.Mode().Perm(); got != 0o500 {
+		t.Errorf("symlink target mode = %#o, want 0500", got)
 	}
 	if herdr.calls() != "pane list\n" {
 		t.Fatalf("Herdr calls %q; want one pane list", herdr.calls())

@@ -11,6 +11,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
+	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/taskjournal"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -520,7 +521,7 @@ func TestGoalStartPromptNamesTheReaderOfEachGoalDocument(t *testing.T) {
 // goalStartFixture gives Task "moved" the registered Goal moved-v1 and a ready
 // worktree bound at the Epic's second commit, in a workspace of its own. It
 // returns the worktree, the Epic's first commit and the bound commit.
-func goalStartFixture(t *testing.T) (d taskwork.Dependencies, git func(dir string, args ...string) string, worktree, first, bound string) {
+func goalStartFixture(t *testing.T, goalFlags ...string) (d taskwork.Dependencies, git func(dir string, args ...string) string, worktree, first, bound string) {
 	t.Helper()
 	d, root := viewFixture(t)
 	git = func(dir string, args ...string) string {
@@ -551,6 +552,7 @@ func goalStartFixture(t *testing.T) (d taskwork.Dependencies, git func(dir strin
 	run("project", "add", "example", "--name", "Example", "--wrapper", root, "--repo", "code="+repo)
 	run("epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", repo, "--ref", "refs/heads/epic", "--expected-oid", bound)
 	register := []string{"task", "goal", "register", "moved", "--spec", "moved-v1", "--title", "T", "--objective", "O", "--criterion", "C", "--project", "example", "--repo", "code", "--epic", "work", "--provider", "codex", "--model", "gpt-6-astra", "--effort", "high", "--format", "json"}
+	register = append(register, goalFlags...)
 	var preview struct{ Confirmation string }
 	if err := json.Unmarshal([]byte(run(register...)), &preview); err != nil {
 		t.Fatal(err)
@@ -1006,21 +1008,36 @@ func TestTaskAgentIsTheAgentOfTheHighestStartedGoalRevision(t *testing.T) {
 }
 
 func TestGoalStartRegistersTheBoundSession(t *testing.T) {
-	d, _, worktree, _, _ := goalStartFixture(t)
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	fakeHerdrOnPath(t)
-	receipt, err := applyGoalStart(t, d, "1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	state, _ := plyStateDir()
-	records, invalid, err := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return registerNow }).List()
-	if err != nil || len(invalid) != 0 || len(records) != 1 {
-		t.Fatalf("register %+v %+v %v", records, invalid, err)
-	}
-	r := records[0]
-	if r.Actor != "codex:"+receipt.Session || r.Task != "moved" || r.Name != "moved" || r.Cwd != worktree || r.StartedBy != "ply" || r.Model != "gpt-6-astra" || r.Effort != "high" || r.Project == "" || r.Repo == "" || receipt.Pane == "" || r.RegisteredPane != receipt.Pane || r.Plan != nil {
-		t.Fatalf("post %+v", r)
+	for _, role := range []string{taskactor.RoleDeveloper, taskactor.RoleReviewer} {
+		t.Run(role, func(t *testing.T) {
+			d, _, worktree, _, _ := goalStartFixture(t, "--role", role)
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			log := fakeHerdrOnPath(t)
+			receipt, err := applyGoalStart(t, d, "1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, _ := plyStateDir()
+			records, invalid, err := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return registerNow }).List()
+			if err != nil || len(invalid) != 0 || len(records) != 1 {
+				t.Fatalf("register %+v %+v %v", records, invalid, err)
+			}
+			r := records[0]
+			if r.Actor != "codex:"+receipt.Session || r.Task != "moved" || r.Name != "moved" || r.Cwd != worktree || r.StartedBy != "ply" || r.Model != "gpt-6-astra" || r.Effort != "high" || r.Project == "" || r.Repo == "" || receipt.Pane == "" || r.RegisteredPane != receipt.Pane || r.Plan != nil {
+				t.Fatalf("post %+v", r)
+			}
+			if r.Role != role {
+				t.Errorf("registered role = %q, want %q", r.Role, role)
+			}
+			calls, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "First run ply agent hello --name moved --role " + role + "."
+			if !strings.Contains(string(calls), want) {
+				t.Errorf("prompt is missing %q; Herdr calls: %s", want, calls)
+			}
+		})
 	}
 }
 
