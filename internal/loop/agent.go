@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 )
 
 const outputLimit = 4 * 1024 * 1024
@@ -43,7 +45,7 @@ func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, l
 
 	command := exec.Command(job.Provider, args...)
 	command.Dir, command.Stdin = job.CWD, prompt
-	command.Env = append(command.Environ(), RunIDEnv+"="+runID, "PLY_LOOP_LAST_OK_AT="+lastAt)
+	command.Env = append(jobEnviron(command), RunIDEnv+"="+runID, "PLY_LOOP_LAST_OK_AT="+lastAt)
 	if epic != "" {
 		command.Env = append(command.Env, "PLY_LOOP_EPIC="+epic)
 	}
@@ -70,6 +72,13 @@ func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, l
 		return "", exit, fail("result_invalid", "cannot read the agent's answer")
 	}
 	return message, exit, nil
+}
+
+// Loop jobs run outside the Herdr pane that started the loop.
+func jobEnviron(command *exec.Cmd) []string {
+	return slices.DeleteFunc(command.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "HERDR_")
+	})
 }
 
 func agentMessage(stdout []byte, outputPath string) (string, bool) {

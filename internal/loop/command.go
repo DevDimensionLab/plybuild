@@ -32,7 +32,7 @@ func (s Store) runPly(ctx context.Context, run *Run, job Job) {
 	defer cancel()
 	command := exec.Command(path, job.Args...)
 	command.Dir = s.workspaceRoot
-	command.Env = append(command.Environ(), RunIDEnv+"="+run.ID)
+	command.Env = append(jobEnviron(command), RunIDEnv+"="+run.ID)
 	stderr, exit, err := runProcess(deadline, command, commandStderr)
 	run.ExitCode = exit
 	switch {

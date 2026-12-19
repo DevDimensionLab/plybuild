@@ -428,6 +428,46 @@ func TestPlyJobValidation(t *testing.T) {
 	requireCode(t, check(base), "job_invalid")
 }
 
+func TestJobsDoNotInheritHerdrEnvironment(t *testing.T) {
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	t.Setenv("HERDR_SOCKET_PATH", "")
+	t.Setenv("PLY_TEST_HERDR_VALUE", "kept")
+	for _, jobType := range []string{"model", "ply"} {
+		t.Run(jobType, func(t *testing.T) {
+			store, job := loopFixture(t)
+			path := filepath.Join(job.CWD, "claude")
+			reply, err := json.Marshal(map[string]string{"result": receipt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PLY_TEST_AGENT_REPLY", string(reply))
+			t.Setenv("PATH", job.CWD)
+			if err := os.WriteFile(path, []byte(`#!/bin/sh
+printf '%s\n' "${HERDR_PANE_ID-unset}" "${HERDR_SOCKET_PATH-unset}" "$PLY_TEST_HERDR_VALUE" > observed-env
+printf '%s\n' "$PLY_TEST_AGENT_REPLY"
+`), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if jobType == "ply" {
+				store = store.WithPlyCommand(job.CWD, func() (string, error) { return path, nil })
+				job, err = DecodeJob(strings.NewReader(`{"id":"save","title":"Save","enabled":true,"schedule":"0 3 * * *","type":"ply","args":["workspace"],"max_duration":"1m"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := store.Add(job); err != nil {
+				t.Fatal(err)
+			}
+			if run, err := store.Run(t.Context(), job.ID, "manual"); err != nil || run.Status != "ok" {
+				t.Fatalf("run = %+v, %v", run, err)
+			}
+			if observed, err := os.ReadFile(filepath.Join(filepath.Dir(path), "observed-env")); err != nil || string(observed) != "unset\nunset\nkept\n" {
+				t.Fatalf("job observed %q, %v", observed, err)
+			}
+		})
+	}
+}
+
 func TestPlyJobRunsCommand(t *testing.T) {
 	store, model := loopFixture(t)
 	path := filepath.Join(model.CWD, "fake-ply")
