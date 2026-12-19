@@ -19,12 +19,27 @@ type Store struct {
 	project   string
 	area      projectdata.Area
 	root      string
+	editor    string
 	worktrees Worktrees
+	wake      Wake
 }
 
 func Open(project string, area projectdata.Area) (Store, error) {
 	root, err := area.Loop()
 	return Store{project: project, area: area, root: root}, err
+}
+
+// WithEditor restricts job edits to the named agent. A process outside an agent session may edit any job.
+func (s Store) WithEditor(name string) Store {
+	s.editor = name
+	return s
+}
+
+func (s Store) checkOwner(job Job) error {
+	if s.editor != "" && job.Owner != s.editor {
+		return fail("job_owner_mismatch", "the registered agent must match the job owner")
+	}
+	return nil
 }
 
 func (s Store) Add(job Job) (Job, error) {
@@ -54,6 +69,9 @@ func (s Store) Update(id string, job Job) (Job, error) {
 			return Job{}, fail(jobNotFound, id)
 		}
 		job.Kind, job.SchemaVersion, job.Project = JobKind, 1, s.project
+		if err := s.checkOwner(previous); err != nil {
+			return Job{}, err
+		}
 		job.CreatedAt, job.RequestedRunAt = previous.CreatedAt, previous.RequestedRunAt
 		return job, nil
 	})
@@ -63,7 +81,10 @@ func (s Store) validateInput(job Job) error {
 	if job.Project != "" && job.Project != s.project {
 		return fail(jobInvalid, "input project must match --project")
 	}
-	return validateJob(job)
+	if err := validateJob(job); err != nil {
+		return err
+	}
+	return s.checkOwner(job)
 }
 
 func (s Store) Show(id string) (Job, error) {
@@ -79,6 +100,18 @@ func (s Store) Show(id string) (Job, error) {
 		return Job{}, fail(jobInvalid, "stored job does not match its identity")
 	}
 	return job, err
+}
+
+func (s Store) Details(id string) (JobDetails, error) {
+	job, err := s.Show(id)
+	if err != nil || job.Type != WakeJob {
+		return JobDetails{Job: job}, err
+	}
+	runs, err := s.jobRuns(id)
+	if err != nil {
+		return JobDetails{}, err
+	}
+	return JobDetails{Job: job, Wake: wakeState(job, runs, time.Now())}, nil
 }
 
 func (s Store) RequestRun(id string) (Job, error) {
@@ -109,6 +142,13 @@ func (s Store) Remove(id string) (err error) {
 		return err
 	}
 	defer release(lock, &err)
+	job, err := s.Show(id)
+	if err != nil {
+		return err
+	}
+	if err := s.checkOwner(job); err != nil {
+		return err
+	}
 	if err := os.Remove(s.jobPath(id)); errors.Is(err, fs.ErrNotExist) {
 		return fail(jobNotFound, id)
 	} else {
@@ -139,7 +179,7 @@ func (s Store) Jobs() ([]JobView, error) {
 		if err != nil {
 			return nil, err
 		}
-		view := JobView{Job: job}
+		view := JobView{JobDetails: JobDetails{Job: job, Wake: wakeState(job, runs, time.Now())}}
 		if len(runs) != 0 {
 			view.LastRun = &runs[0]
 			view.Running = runs[0].Status == Running
@@ -165,7 +205,7 @@ func (s Store) changeJob(id string, change func(Job, bool) (Job, error)) (job Jo
 	if err != nil {
 		return Job{}, err
 	}
-	if job.ProviderArgs == nil {
+	if job.Type != WakeJob && job.ProviderArgs == nil {
 		job.ProviderArgs = []string{}
 	}
 	job.UpdatedAt = time.Now().UTC()

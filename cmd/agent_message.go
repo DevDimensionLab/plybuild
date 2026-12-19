@@ -76,6 +76,10 @@ func (d agentMessageDependencies) requester(records []agentregister.Record) (age
 		}
 		return agentRequester{}, assignmentInvalidArguments(loop.RunIDEnv + " names no running ply loop run in this workspace")
 	}
+	return registeredRequester(records)
+}
+
+func registeredRequester(records []agentregister.Record) (agentRequester, error) {
 	provider, session, err := agentSession()
 	if err != nil {
 		return agentRequester{}, err
@@ -135,6 +139,63 @@ func (e *storedError) Error() string {
 }
 
 func (e *storedError) Unwrap() error { return e.cause }
+
+type sentMessage struct {
+	Project    workspace.ProjectID   `json:"project"`
+	Assignment assignment.Assignment `json:"assignment"`
+	Delivery   *agentmessage.Result  `json:"delivery,omitempty"`
+}
+
+// sendMessage stores one Assignment in the recipient's Project and attempts delivery once.
+// An empty sender is resolved from the current session or model job.
+func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentregister.Record, to, from, title string, body io.Reader, repos, refs []string) (sentMessage, error) {
+	var sent sentMessage
+	recipientProject, repo, err := agentmessage.Recipient(records, to)
+	if err != nil {
+		return sent, err
+	}
+	resolved, err := resolveAssignmentProject(d.register.workspace, recipientProject)
+	if err != nil {
+		return sent, err
+	}
+	if len(repos) == 0 {
+		if repo == "" {
+			return sent, assignmentInvalidArguments("--repo is required: " + to + " is not registered with one repo")
+		}
+		repos = []string{repo}
+	}
+	for _, repo := range repos {
+		if !slices.Contains(resolved.RepoIDs, workspace.RepoID(strings.TrimSpace(repo))) {
+			return sent, assignmentInvalidArguments("--repo must be a repo ID of project " + string(resolved.ID))
+		}
+	}
+	if from == "" {
+		sender, err := d.requester(records)
+		if err != nil {
+			return sent, err
+		}
+		from = sender.name
+	}
+	text, err := io.ReadAll(io.LimitReader(body, assignmentStdinLimit))
+	if err != nil {
+		return sent, &assignment.Error{Class: assignment.ClassIOError, Detail: "read stdin"}
+	}
+	dir, err := resolved.Data().Assignments()
+	if err != nil {
+		return sent, err
+	}
+	added, err := assignment.Open(dir).AddMessage(title, string(text), repos, nil, to, from, refs...)
+	if err != nil {
+		return sent, err
+	}
+	sent.Project, sent.Assignment = resolved.ID, added
+	result, err := d.deliver(stderr, resolved, records, added.ID)
+	if err != nil {
+		return sent, &storedError{cause: err, id: added.ID, project: string(resolved.ID)}
+	}
+	sent.Delivery = &result
+	return sent, nil
+}
 
 // deliveryText is one attempt as "<outcome> [<reason>]", or no_attempt;
 // session_not_bound is followed by the panes with the name.
@@ -217,64 +278,26 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			recipientProject, repo, err := agentmessage.Recipient(records, to)
-			if err != nil {
-				return err
-			}
-			resolved, err := resolveAssignmentProject(d.register.workspace, recipientProject)
-			if err != nil {
-				return err
-			}
-			if len(repos) == 0 {
-				if repo == "" {
-					return assignmentInvalidArguments("--repo is required: " + to + " is not registered with one repo")
-				}
-				repos = []string{repo}
-			}
-			for _, repo := range repos {
-				if !slices.Contains(resolved.RepoIDs, workspace.RepoID(strings.TrimSpace(repo))) {
-					return assignmentInvalidArguments("--repo must be a repo ID of project " + string(resolved.ID))
-				}
-			}
-			from, err := d.requester(records)
-			if err != nil {
-				return err
-			}
-			text, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), assignmentStdinLimit))
-			if err != nil {
-				return &assignment.Error{Class: assignment.ClassIOError, Detail: "read stdin"}
-			}
-			directory, err := resolved.Data().Assignments()
-			if err != nil {
-				return err
-			}
-			added, err := assignment.Open(directory).AddMessage(title, string(text), repos, nil, to, from.name, refs...)
-			if err != nil {
-				return err
-			}
-			// From here the message is stored: every answer names it.
-			result, failed := d.deliver(cmd.ErrOrStderr(), resolved, records, added.ID)
-			var delivery *agentmessage.Result
-			answer := added.ID + "\n"
-			if failed == nil {
-				delivery, answer = &result, answer+deliveryText(result.Attempt)+"\n"
+			sent, failed := d.sendMessage(cmd.ErrOrStderr(), records, to, "", title, cmd.InOrStdin(), repos, refs)
+			if sent.Assignment.ID == "" {
+				return failed
 			}
 			if format == "json" {
-				err = writeAssignmentJSON(cmd.OutOrStdout(), struct {
-					Project    workspace.ProjectID   `json:"project"`
-					Assignment assignment.Assignment `json:"assignment"`
-					Delivery   *agentmessage.Result  `json:"delivery,omitempty"`
-				}{resolved.ID, added, delivery})
+				err = writeAssignmentJSON(cmd.OutOrStdout(), sent)
 			} else {
+				answer := sent.Assignment.ID + "\n"
+				if sent.Delivery != nil {
+					answer += deliveryText(sent.Delivery.Attempt) + "\n"
+				}
 				_, err = io.WriteString(cmd.OutOrStdout(), answer)
 			}
-			switch {
-			case failed != nil:
-				return &storedError{cause: failed, id: added.ID, project: string(resolved.ID)}
-			case err != nil:
-				return &storedError{cause: err, id: added.ID, project: string(resolved.ID)}
+			if failed != nil {
+				return failed
 			}
-			return notDelivered(added.ID, string(resolved.ID), result)
+			if err != nil {
+				return &storedError{cause: err, id: sent.Assignment.ID, project: string(sent.Project)}
+			}
+			return notDelivered(sent.Assignment.ID, string(sent.Project), *sent.Delivery)
 		},
 	})
 	send.Flags().StringVar(&title, "title", "", "one-line title (required)")

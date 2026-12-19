@@ -2,6 +2,7 @@
 package loop
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,11 +12,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 const (
+	WakeJob     = "wake"
 	JobKind     = "PlyLoopJob@1"
 	JobListKind = "PlyLoopJobList@1"
 	jobInvalid  = "job_invalid"
@@ -30,22 +33,30 @@ type Job struct {
 	Title          string     `json:"title"`
 	Enabled        bool       `json:"enabled"`
 	Schedule       string     `json:"schedule"`
-	Provider       string     `json:"provider"`
-	Model          *string    `json:"model"`
-	ProviderArgs   []string   `json:"provider_args"`
-	CWD            string     `json:"cwd"`
+	Type           string     `json:"type,omitempty"`
+	Owner          string     `json:"owner,omitempty"`
+	Text           string     `json:"text,omitempty"`
+	Provider       string     `json:"provider,omitempty"`
+	Model          *string    `json:"model,omitempty"`
+	ProviderArgs   []string   `json:"provider_args,omitzero"`
+	CWD            string     `json:"cwd,omitempty"`
 	Repo           string     `json:"repo,omitempty"`
 	BaseRef        string     `json:"base_ref,omitempty"`
 	WorktreeParent string     `json:"worktree_parent,omitempty"`
-	PromptFile     string     `json:"prompt_file"`
-	MaxDuration    string     `json:"max_duration"`
+	PromptFile     string     `json:"prompt_file,omitempty"`
+	MaxDuration    string     `json:"max_duration,omitempty"`
 	RequestedRunAt *time.Time `json:"requested_run_at"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
-type JobView struct {
+type JobDetails struct {
 	Job
+	Wake *WakeState `json:"wake,omitempty"`
+}
+
+type JobView struct {
+	JobDetails
 	Running bool `json:"running"`
 	LastRun *Run `json:"last_run"`
 }
@@ -68,14 +79,34 @@ func DecodeJob(input io.Reader) (Job, error) {
 	var doc struct {
 		Job
 		Enabled *bool `json:"enabled"`
+		// show includes computed state; a job replacement never writes it.
+		Wake *WakeState `json:"wake"`
 	}
-	if err := decodeOne(input, &doc); err != nil {
+	// Keep the original bytes: the JSON decoder replaces invalid UTF-8 and
+	// maps both absent fields and explicit nulls to Go zero values.
+	var raw bytes.Buffer
+	if err := decodeOne(io.TeeReader(input, &raw), &doc); err != nil {
 		return Job{}, fail(jobInvalid, err.Error())
 	}
 	if doc.Enabled == nil {
 		return Job{}, fail(jobInvalid, "enabled must be a boolean")
 	}
 	doc.Job.Enabled = *doc.Enabled
+	if doc.Type == WakeJob {
+		if !utf8.Valid(raw.Bytes()) {
+			return Job{}, fail(jobInvalid, "wake job must contain valid UTF-8")
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw.Bytes(), &fields); err != nil {
+			return Job{}, fail(jobInvalid, err.Error())
+		}
+		for name := range fields {
+			switch strings.ToLower(name) {
+			case "provider", "model", "provider_args", "cwd", "prompt_file", "repo", "base_ref", "worktree_parent":
+				return Job{}, fail(jobInvalid, name+" is not used by a wake job")
+			}
+		}
+	}
 	return doc.Job, nil
 }
 
@@ -111,6 +142,20 @@ func validateJob(job Job) error {
 		return fail(jobInvalid, "title is required")
 	case !validSchedule(job.Schedule):
 		return fail(jobInvalid, "schedule must have five numeric cron fields")
+	case job.Type == WakeJob:
+		switch {
+		case strings.TrimSpace(job.Owner) == "":
+			return fail(jobInvalid, "wake job requires an owner")
+		case strings.TrimSpace(job.Text) == "":
+			return fail(jobInvalid, "wake job requires text")
+		case job.Provider != "" || job.Model != nil || job.ProviderArgs != nil || job.CWD != "" || job.PromptFile != "" || job.worktree():
+			return fail(jobInvalid, "wake job cannot have provider, prompt or worktree fields")
+		}
+		return nil
+	case job.Type != "":
+		return fail(jobInvalid, "unknown job type")
+	case job.Text != "":
+		return fail(jobInvalid, "text requires a wake job")
 	case job.Provider != "claude" && job.Provider != "codex":
 		return fail(jobInvalid, "provider must be claude or codex")
 	}

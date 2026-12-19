@@ -92,10 +92,31 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 	if run.Status == Skipped {
 		return run, run.Error
 	}
+	status := OK
+	if job.Type == WakeJob {
+		status = s.runWake(&run, job)
+	} else {
+		if err := s.runModel(ctx, &run, job, prompt, history, started); err != nil {
+			return Run{}, err
+		}
+		status = finalStatus(run.Error)
+	}
+	run.finish(status, time.Now(), time.Since(started))
+	if err := s.writeRun(run); err != nil {
+		return Run{}, err
+	}
+	if run.Error != nil {
+		return run, run.Error
+	}
+	return run, nil
+}
+
+func (s Store) runModel(ctx context.Context, run *Run, job Job, prompt *os.File, history []Run, started time.Time) error {
+	var err error
 	epic := ""
 	if job.worktree() {
-		if prompt, err = s.prepareWorktree(&run, &job, started); err != nil {
-			return Run{}, err
+		if prompt, err = s.prepareWorktree(run, &job, started); err != nil {
+			return err
 		}
 		epic = run.Worktree.Epic
 	}
@@ -115,17 +136,10 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 			run.LastMessage = shortMessage(summary)
 		}
 		if run.Worktree != nil {
-			s.checkWorktree(&run, job)
+			s.checkWorktree(run, job)
 		}
 	}
-	run.finish(finalStatus(run.Error), time.Now(), time.Since(started))
-	if err := s.writeRun(run); err != nil {
-		return Run{}, err
-	}
-	if run.Error != nil {
-		return run, run.Error
-	}
-	return run, nil
+	return nil
 }
 
 // startRun serializes the job snapshot and request clear against job updates
@@ -162,9 +176,13 @@ func (s Store) startRun(run *Run, history []Run, started time.Time) (job Job, pr
 			run.Error = fail("pending_review", "Epic "+epic+" awaits epic integrate --apply or epic discard --apply")
 			run.finish(Skipped, time.Now(), time.Since(started))
 		}
-	} else if prompt, err = openPrompt(job); err != nil {
-		return job, nil, fail("prompt_unreadable", "cannot read a regular prompt file inside cwd")
+	} else if job.Type != WakeJob {
+		prompt, err = openPrompt(job)
+		if err != nil {
+			return job, nil, fail("prompt_unreadable", "cannot read a regular prompt file inside cwd")
+		}
 	}
+	run.Wake = wakeState(job, history, run.StartedAt)
 	if err = s.writeRun(*run); err != nil {
 		return job, prompt, err
 	}

@@ -131,23 +131,35 @@ func (s Store) AddMessage(title, text string, repos, topics []string, to, from s
 	if !validLine(to, maxNameRunes) || !validLine(from, maxNameRunes) {
 		return Assignment{}, invalidArguments("to and from must be agent names of at most 64 characters")
 	}
-	if strings.ContainsFunc(title, unicode.IsControl) {
-		return Assignment{}, invalidArguments("the title of a message must not contain control characters")
-	}
 	return s.add(title, text, repos, topics, to, from, refs)
+}
+
+// ValidateMessageContent checks the title and body before a message is scheduled.
+func ValidateMessageContent(title, text string) error {
+	return validateContent(title, text, true)
+}
+
+func validateContent(title, text string, message bool) error {
+	if message && strings.ContainsFunc(title, unicode.IsControl) {
+		return errors.New("the title of a message must not contain control characters")
+	}
+	if !validTitle(strings.TrimSpace(title)) {
+		return errors.New("title must be one non-empty line of at most 200 characters")
+	}
+	if !validText(text) {
+		return errors.New("text must be non-blank UTF-8 of at most 64 KiB")
+	}
+	return nil
 }
 
 func (s Store) add(title, text string, repos, topics []string, to, from string, refs []string) (Assignment, error) {
 	if !filepath.IsAbs(s.dir) {
 		return Assignment{}, invalidArguments("assignment directory must be absolute")
 	}
+	if err := validateContent(title, text, to != ""); err != nil {
+		return Assignment{}, invalidArguments(err.Error())
+	}
 	title = strings.TrimSpace(title)
-	if !validTitle(title) {
-		return Assignment{}, invalidArguments("title must be one non-empty line of at most 200 characters")
-	}
-	if !validText(text) {
-		return Assignment{}, invalidArguments("text must be non-blank UTF-8 of at most 64 KiB")
-	}
 	repos = trimAll(repos)
 	if len(repos) == 0 || !validTags(repos, validRepo) {
 		return Assignment{}, invalidArguments("repos must be 1 to 32 distinct lowercase ASCII slugs of at most 100 characters")

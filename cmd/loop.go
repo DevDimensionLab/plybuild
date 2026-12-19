@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -17,10 +19,36 @@ import (
 )
 
 const loopRunHelp = `Run one enabled job now. The trigger records why the job ran.
-One run costs one agent execution and uses the provider's quota. Ply passes the
+One model job run costs one agent execution and uses the provider's quota. Ply passes the
 prompt on stdin in the job's cwd and stops the process group at max_duration.
 
-A job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own
+A wake job sends its text once as a message to its owner. It starts no agent.
+At each scheduled or manual run, Ply normally checks these conditions in order:
+  1. Exactly one live session is registered with the owner's name.
+  2. Its observed state is idle or done.
+  3. It has no unexpired needs_answer or waiting_background status.
+  4. The session holds no taken Assignment.
+  5. The session has no question waiting for an answer.
+  6. No unfinished message from this job to the owner remains.
+  7. Its last status report is at least 30 minutes old, or there is no post.
+Checks 4 to 6 read the owner's registered Project. A taken Assignment may name
+the owner by agent name or session actor. The first unmet condition
+gives a skipped run with the reason in error.code. After a delivery attempt,
+delivery records the outcome, reason and Assignment ID. Only delivered is ok.
+
+When the first consecutive skip was at least one hour ago, Ply attempts
+delivery despite busy status. It still needs a live owner and sends no new
+message while a previous one from this job is unfinished.
+The schedule determines when the next check runs.
+
+The wake object on the run and in job show/list reports consecutive_skips,
+first_skipped_at, last_escalated_at (the most recent escalated send), and
+flag_reasons. The reasons are skipped_for_hour, message_not_taken (delivered
+at least one hour ago and never taken) and delivery_failed (the most recent
+delivery was not_delivered or unknown). An empty list means no flags.
+Ply checks message and Assignment state at run time.
+
+A model job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own
 branch. Ply creates an Epic <job>-<YYYYMMDD> (or -2, -3 the same day) from
 base_ref, in worktree_parent/<epic>, reads prompt_file from that worktree and
 runs the agent there. The agent may commit; base_ref must not move. After the
@@ -32,12 +60,12 @@ ply workspace epic discard --apply; until then the job is skipped (status
 skipped, pending_review). The run's worktree field records repo, branch, base
 and head.
 
-Environment for the agent
+Environment for a model job
   PLY_LOOP_RUN_ID is the ID of this run.
   PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.
   PLY_LOOP_EPIC is the Epic of this run, for a job with a worktree.
 
-The last nonempty line of the answer must be this JSON receipt:
+The last nonempty line of a model job answer must be this JSON receipt:
   {"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Open items","value":3}]}
 backlog_items lists IDs that exist in this project's backlog. since is the
 RFC 3339 starting timestamp used by the agent, or null.
@@ -55,6 +83,9 @@ type loopJobList struct {
 
 const loopJobListHelp = `List jobs across workspace projects, or in one with --project.
 
+Use --owner NAME to list model and wake jobs owned by that agent. Wake jobs
+include the skip count, first skip, last escalated send and flag reasons in wake.
+
 heartbeat is the last time a caller passed --heartbeat, with that caller's
 process ID (pid, null when unknown), or null. Only the scheduler (plyloop)
 passes --heartbeat; Ply stores one heartbeat per machine and does not judge
@@ -62,10 +93,12 @@ whether the scheduler is alive. A list without --heartbeat writes nothing.`
 
 func newLoopJobListCommand(d workspace.Dependencies) *cobra.Command {
 	var heartbeat bool
+	var owner string
 	command := loopLeaf("list", "List jobs across workspace projects", 0, false, func(_ *cobra.Command, _ []string, id string) (any, error) {
-		return listLoopJobs(d, id, heartbeat)
+		return listLoopJobs(d, id, owner, heartbeat)
 	})
 	command.Long = loopJobListHelp
+	command.Flags().StringVar(&owner, "owner", "", "only jobs owned by this agent name")
 	command.Flags().BoolVar(&heartbeat, "heartbeat", false, "record that the scheduler is alive (plyloop only)")
 	return command
 }
@@ -82,7 +115,8 @@ type loopJobRemoval struct {
 
 type loopAction func(*cobra.Command, []string, string) (any, error)
 
-func newLoopCommand(d workspace.Dependencies) *cobra.Command {
+func newLoopCommand(messages agentMessageDependencies) *cobra.Command {
+	d := messages.register.workspace
 	parent := &cobra.Command{
 		Use: "loop", Short: "Manage project jobs and run agents on demand",
 		Args:              cobra.NoArgs,
@@ -115,23 +149,54 @@ func newLoopCommand(d workspace.Dependencies) *cobra.Command {
 			return action(cmd, args, store)
 		}
 	}
+	withEditor := func(action func(*cobra.Command, []string, loop.Store) (any, error)) loopAction {
+		return withStore(func(cmd *cobra.Command, args []string, store loop.Store) (any, error) {
+			if os.Getenv(intelligenceSessionVariables["claude"]) != "" || os.Getenv(intelligenceSessionVariables["codex"]) != "" {
+				records, err := messages.records()
+				if err != nil {
+					return nil, err
+				}
+				editor, err := registeredRequester(records)
+				if err != nil {
+					return nil, err
+				}
+				store = store.WithEditor(editor.name)
+			}
+			return action(cmd, args, store)
+		})
+	}
 	decodeJob := func(cmd *cobra.Command) (loop.Job, error) {
 		job, err := loop.DecodeJob(cmd.InOrStdin())
 		if err != nil {
 			return job, err
 		}
+		if job.Owner != "" && !agentregister.NamePattern.MatchString(job.Owner) {
+			return job, loop.InvalidJob("owner must match " + agentregister.NamePattern.String())
+		}
+		if job.Type == loop.WakeJob {
+			if err := assignment.ValidateMessageContent(job.Title, job.Text); err != nil {
+				return job, loop.InvalidJob(err.Error())
+			}
+		}
 		return job, worktrees.checkJob(job)
 	}
 
-	jobs.AddCommand(
-		loopLeaf("add", "Add a job from JSON on stdin", 0, true, withStore(func(cmd *cobra.Command, _ []string, store loop.Store) (any, error) {
-			job, err := decodeJob(cmd)
-			if err != nil {
-				return nil, err
-			}
-			return store.Add(job)
-		})),
-		loopLeaf("update <id>", "Replace a job from JSON on stdin", 1, true, withStore(func(cmd *cobra.Command, args []string, store loop.Store) (any, error) {
+	add := loopLeaf("add", "Add a job from JSON on stdin", 0, true, withEditor(func(cmd *cobra.Command, _ []string, store loop.Store) (any, error) {
+		job, err := decodeJob(cmd)
+		if err != nil {
+			return nil, err
+		}
+		return store.Add(job)
+	}))
+	add.Long = `Add a model job or a wake job from JSON on stdin. A wake job uses type "wake",
+owner (a registered agent name) and text (a non-blank UTF-8 message of at most
+64 KiB). Its title is the message title. It needs no provider or prompt file.
+A model job may also have an owner. Outside an agent session you may add,
+update or remove any job. Inside a session, first run ply agent hello. Your
+registered name must match the input owner on add and update, and the stored
+owner on update and remove.`
+	jobs.AddCommand(add,
+		loopLeaf("update <id>", "Replace a job from JSON on stdin", 1, true, withEditor(func(cmd *cobra.Command, args []string, store loop.Store) (any, error) {
 			job, err := decodeJob(cmd)
 			if err != nil {
 				return nil, err
@@ -139,9 +204,9 @@ func newLoopCommand(d workspace.Dependencies) *cobra.Command {
 			return store.Update(args[0], job)
 		})),
 		loopLeaf("show <id>", "Show one job", 1, true, withStore(func(_ *cobra.Command, args []string, store loop.Store) (any, error) {
-			return store.Show(args[0])
+			return store.Details(args[0])
 		})),
-		loopLeaf("remove <id>", "Remove a job and keep its run history", 1, true, withStore(func(_ *cobra.Command, args []string, store loop.Store) (any, error) {
+		loopLeaf("remove <id>", "Remove a job and keep its run history", 1, true, withEditor(func(_ *cobra.Command, args []string, store loop.Store) (any, error) {
 			return loopJobRemoval{args[0]}, store.Remove(args[0])
 		})),
 		loopLeaf("request-run <id>", "Record a request to run a job", 1, true, withStore(func(_ *cobra.Command, args []string, store loop.Store) (any, error) {
@@ -153,6 +218,7 @@ func newLoopCommand(d workspace.Dependencies) *cobra.Command {
 	run := loopLeaf("run <id>", "Run one job and wait for its result", 1, true, withStore(func(cmd *cobra.Command, args []string, store loop.Store) (any, error) {
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer stop()
+		store = store.WithWake(messages.wake(cmd.ErrOrStderr()))
 		result, err := store.Run(ctx, args[0], trigger)
 		if result.ID == "" {
 			return nil, err
@@ -213,7 +279,7 @@ func loopLeaf(use, short string, positional int, projectRequired bool, action lo
 	return command
 }
 
-func listLoopJobs(d workspace.Dependencies, only string, heartbeat bool) (loopJobList, error) {
+func listLoopJobs(d workspace.Dependencies, only, owner string, heartbeat bool) (loopJobList, error) {
 	result := loopJobList{Kind: loop.JobListKind, SchemaVersion: 1, Jobs: []loop.JobView{}}
 	var err error
 	if heartbeat {
@@ -237,7 +303,11 @@ func listLoopJobs(d workspace.Dependencies, only string, heartbeat bool) (loopJo
 		if err != nil {
 			return result, err
 		}
-		result.Jobs = append(result.Jobs, jobs...)
+		for _, job := range jobs {
+			if owner == "" || owner == job.Owner {
+				result.Jobs = append(result.Jobs, job)
+			}
+		}
 	}
 	return result, nil
 }
@@ -274,7 +344,7 @@ func listLoopRuns(d workspace.Dependencies, only, id string, limit int) (loopRun
 
 func writeLoopText(out io.Writer, value any) error {
 	switch result := value.(type) {
-	case loop.Job:
+	case loop.Job, loop.JobDetails:
 		data, err := json.MarshalIndent(result, "", "  ")
 		if err != nil {
 			return err
@@ -304,5 +374,5 @@ func writeLoopText(out io.Writer, value any) error {
 }
 
 func init() {
-	RootCmd.AddCommand(newLoopCommand(workspace.SystemDependencies()))
+	RootCmd.AddCommand(newLoopCommand(systemAgentMessageDependencies()))
 }

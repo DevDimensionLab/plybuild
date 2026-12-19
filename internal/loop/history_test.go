@@ -2,7 +2,9 @@ package loop
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -57,4 +59,48 @@ func TestRunningFindsARunningRunByItsIDWhileItsLockIsHeld(t *testing.T) {
 			t.Fatalf("%q = %+v, %t, %v", id, run, found, err)
 		}
 	}
+}
+
+func TestInterruptedWakeEndsSkipStreak(t *testing.T) {
+	store, job := loopFixture(t)
+	at := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	run := Run{Kind: RunKind, SchemaVersion: 1, ID: "abandoned", Project: "test", Job: job.ID, Status: Running, StartedAt: at.Add(time.Hour), Wake: &WakeState{FirstSkippedAt: &at, ConsecutiveSkips: 2, FlagReasons: []string{"skipped_for_hour", "delivery_failed"}}}
+	if err := store.writeRun(run); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.Runs(job.ID, 1)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("runs %v, %v", rows, err)
+	}
+	state := rows[0].Wake
+	if rows[0].Status != Interrupted || state.ConsecutiveSkips != 0 || state.FirstSkippedAt != nil || !slices.Equal(state.FlagReasons, []string{"delivery_failed"}) {
+		t.Fatalf("recovered %s with %+v", rows[0].Status, state)
+	}
+}
+
+func TestWakeViewDerivesStreakFromRunHistory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, _ := loopFixture(t)
+		job, err := store.Add(Job{Type: WakeJob, Owner: "plan", ID: "wake", Title: "Wake", Text: "Check", Schedule: "0 * * * *", Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Runs written before the wake snapshot was introduced still count.
+		first := time.Now().UTC()
+		for i, id := range []string{"first", "second"} {
+			at := first.Add(time.Duration(i) * 15 * time.Minute)
+			if err := store.writeRun(Run{Kind: RunKind, SchemaVersion: 1, Project: job.Project, Job: job.ID, ID: id, Status: Skipped, StartedAt: at, Error: fail("owner_not_idle", "busy")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(time.Hour)
+		details, err := store.Details(job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := details.Wake
+		if state.ConsecutiveSkips != 2 || state.FirstSkippedAt == nil || !state.FirstSkippedAt.Equal(first) || !slices.Equal(state.FlagReasons, []string{"skipped_for_hour"}) {
+			t.Fatalf("details %+v", state)
+		}
+	})
 }

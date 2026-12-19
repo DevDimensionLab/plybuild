@@ -1,9 +1,11 @@
 package loop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -341,5 +343,57 @@ func TestRunLastMessageOmitsTheAcceptedReceipt(t *testing.T) {
 				t.Fatalf("status %s, last_message %q, want %s %q", run.Status, run.LastMessage, tc.status, tc.want)
 			}
 		})
+	}
+}
+
+func TestWakeJobRegistration(t *testing.T) {
+	store, _ := loopFixture(t)
+	base := map[string]any{"id": "wake", "type": "wake", "owner": "plan", "title": "Wake", "text": "Hello", "enabled": true, "schedule": "* * * * *"}
+	register := func(fields map[string]any) error {
+		t.Helper()
+		body, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job, err := DecodeJob(bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		_, err = store.Add(job)
+		return err
+	}
+	for _, tc := range []struct {
+		key   string
+		value any
+	}{
+		{"owner", ""}, {"text", " "},
+		{"provider", "claude"}, {"provider", ""}, {"provider_args", []string{}}, {"model", nil}, {"cwd", "/work"}, {"prompt_file", "prompt"}, {"type", "other"},
+	} {
+		fields := maps.Clone(base)
+		fields[tc.key] = tc.value
+		requireCode(t, register(fields), "job_invalid")
+	}
+	raw, _ := json.Marshal(base)
+	job, err := DecodeJob(bytes.NewReader(bytes.Replace(raw, []byte("Hello"), []byte{0xff}, 1)))
+	if err == nil {
+		_, err = store.Add(job)
+	}
+	requireCode(t, err, "job_invalid")
+	base["text"] = strings.Repeat("ø", 32768)
+	if err := register(base); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := os.ReadFile(store.jobPath("wake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"provider", "provider_args", "model", "cwd", "prompt_file", "max_duration"} {
+		if _, present := fields[key]; present {
+			t.Errorf("stored unexpected %s", key)
+		}
 	}
 }

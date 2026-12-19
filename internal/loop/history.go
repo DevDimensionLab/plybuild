@@ -49,6 +49,8 @@ type Run struct {
 	LastMessage   string       `json:"last_message"`
 	Result        *Result      `json:"result"`
 	Error         *Error       `json:"error"`
+	Wake          *WakeState   `json:"wake,omitempty"`
+	Delivery      *Delivery    `json:"delivery,omitempty"`
 	Worktree      *RunWorktree `json:"worktree"`
 }
 
@@ -147,6 +149,9 @@ func (s Store) interruptRuns(runs []Run) error {
 		run := &runs[i]
 		if run.Status == Running {
 			run.finish(Interrupted, now, now.Sub(run.StartedAt))
+			if state := run.Wake; state != nil {
+				state.record(Interrupted, run.StartedAt, slices.Contains(state.FlagReasons, messageNotTaken), slices.Contains(state.FlagReasons, deliveryFailed))
+			}
 			if err := s.writeRun(*run); err != nil {
 				return err
 			}
