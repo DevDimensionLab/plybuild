@@ -111,7 +111,7 @@ func (s Store) Details(id string) (JobDetails, error) {
 	if err != nil {
 		return JobDetails{}, err
 	}
-	return JobDetails{Job: job, Wake: wakeState(job, runs, time.Now())}, nil
+	return JobDetails{Job: job, Wake: wakeState(job, runs)}, nil
 }
 
 func (s Store) RequestRun(id string) (Job, error) {
@@ -179,7 +179,7 @@ func (s Store) Jobs() ([]JobView, error) {
 		if err != nil {
 			return nil, err
 		}
-		view := JobView{JobDetails: JobDetails{Job: job, Wake: wakeState(job, runs, time.Now())}}
+		view := JobView{JobDetails: JobDetails{Job: job, Wake: wakeState(job, runs)}}
 		if len(runs) != 0 {
 			view.LastRun = &runs[0]
 			view.Running = runs[0].Status == Running

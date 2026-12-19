@@ -182,7 +182,7 @@ func (s Store) startRun(run *Run, history []Run, started time.Time) (job Job, pr
 			return job, nil, fail("prompt_unreadable", "cannot read a regular prompt file inside cwd")
 		}
 	}
-	run.Wake = wakeState(job, history, run.StartedAt)
+	run.Wake = wakeState(job, history)
 	if err = s.writeRun(*run); err != nil {
 		return job, prompt, err
 	}

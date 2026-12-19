@@ -23,30 +23,21 @@ One model job run costs one agent execution and uses the provider's quota. Ply p
 prompt on stdin in the job's cwd and stops the process group at max_duration.
 
 A wake job sends its text once as a message to its owner. It starts no agent.
-At each scheduled or manual run, Ply normally checks these conditions in order:
+At each scheduled or manual run, Ply checks these conditions in order:
   1. Exactly one live session is registered with the owner's name.
-  2. Its observed state is idle or done.
-  3. It has no unexpired needs_answer or waiting_background status.
-  4. The session holds no taken Assignment.
-  5. The session has no question waiting for an answer.
-  6. No unfinished message from this job to the owner remains.
-  7. Its last status report is at least 30 minutes old, or there is no post.
-Checks 4 to 6 read the owner's registered Project. A taken Assignment may name
-the owner by agent name or session actor. The first unmet condition
-gives a skipped run with the reason in error.code. After a delivery attempt,
-delivery records the outcome, reason and Assignment ID. Only delivered is ok.
+  2. Herdr reports that session as idle or done.
+  3. No unfinished message from this job to the owner remains in the owner's Project.
+The first unmet condition gives a skipped run with the reason in error.code.
+After a delivery attempt, delivery records the outcome, reason and Assignment ID.
+Only delivered is ok.
 
-When the first consecutive skip was at least one hour ago, Ply attempts
-delivery despite busy status. It still needs a live owner and sends no new
-message while a previous one from this job is unfinished.
 The schedule says when a job is due. A due job runs the next time the clock calls run.
 
 The wake object on the run and in job show/list reports consecutive_skips,
-first_skipped_at, last_escalated_at (the most recent escalated send), and
-flag_reasons. The reasons are skipped_for_hour, message_not_taken (delivered
+first_skipped_at and flag_reasons. The reasons are message_not_taken (delivered
 at least one hour ago and never taken) and delivery_failed (the most recent
 delivery was not_delivered or unknown). An empty list means no flags.
-Ply checks message and Assignment state at run time.
+Ply checks message state at run time.
 
 A model job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own
 branch. Ply creates an Epic <job>-<YYYYMMDD> (or -2, -3 the same day) from
@@ -84,7 +75,7 @@ type loopJobList struct {
 const loopJobListHelp = `List jobs across workspace projects, or in one with --project.
 
 Use --owner NAME to list model and wake jobs owned by that agent. Wake jobs
-include the skip count, first skip, last escalated send and flag reasons in wake.
+include the skip count, first skip and flag reasons in wake.
 
 heartbeat is the last time a caller passed --heartbeat, with that caller's
 process ID (pid, null when unknown), or null. Only the scheduler (plyloop)

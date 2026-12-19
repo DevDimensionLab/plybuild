@@ -3,11 +3,11 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -498,9 +498,8 @@ func TestLoopWakeRun(t *testing.T) {
 		{"no status", "ok", ""},
 		{"no session", "skipped", "owner_not_running"}, {"two sessions", "skipped", "owner_ambiguous"},
 		{"working", "skipped", "owner_not_idle"},
-		{"taken", "skipped", "assignment_taken"},
-		{"taken by name", "skipped", "assignment_taken"},
-		{"question", "skipped", "question_waiting"}, {"pending message", "skipped", "message_pending"},
+		{"taken", "ok", ""},
+		{"question", "ok", ""}, {"pending message", "skipped", "message_pending"},
 		{"input occupied", "failed", "input_has_text"},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
@@ -522,13 +521,10 @@ func TestLoopWakeRun(t *testing.T) {
 				h.agents = append(h.agents, herdrAgent("claude", "another", "w1:p3", "w1:t3", root))
 			case "working":
 				h.agents[0].Status = "working"
-			case "taken", "taken by name":
+			case "taken":
 				a, err := store.Add("Task", "Work", []string{"b-app"}, nil)
 				if err != nil {
 					t.Fatal(err)
-				}
-				if tc.scenario == "taken by name" {
-					actor = "b-plan"
 				}
 				if _, err = store.Take(a.ID, 0, actor); err != nil {
 					t.Fatal(err)
@@ -557,7 +553,7 @@ func TestLoopWakeRun(t *testing.T) {
 			}
 			if tc.status == "skipped" {
 				n := 0
-				if tc.scenario == "pending message" || tc.scenario == "taken" || tc.scenario == "taken by name" {
+				if tc.scenario == "pending message" {
 					n = 1
 				}
 				if run.Delivery != nil || len(h.sent) != 0 || len(list.Items) != n {
@@ -565,7 +561,11 @@ func TestLoopWakeRun(t *testing.T) {
 				}
 				return
 			}
-			if run.Delivery == nil || len(list.Items) != 1 {
+			wantAssignments := 1
+			if tc.scenario == "taken" {
+				wantAssignments++
+			}
+			if run.Delivery == nil || len(list.Items) != wantAssignments {
 				t.Fatalf("delivery = %s, assignments %+v", out, list.Items)
 			}
 			a, err := store.Read(run.Delivery.AssignmentID)
@@ -583,51 +583,56 @@ func TestLoopWakeRun(t *testing.T) {
 	}
 }
 
-func TestLoopWakeStatus(t *testing.T) {
-	for _, tc := range []struct {
-		state   string
-		elapsed time.Duration
-		want    string
-	}{
-		{"needs_answer", 0, "needs_answer"},
-		{"waiting_background", 0, "waiting_background"},
-		{"done", 30*time.Minute - time.Second, "owner_recently_active"},
-		{"needs_answer", 30 * time.Minute, ""},
-	} {
-		t.Run(tc.state+"/"+tc.elapsed.String(), func(t *testing.T) {
+func TestLoopWakeIgnoresStatusPosts(t *testing.T) {
+	for _, state := range []string{"needs_answer", "waiting_background", "done"} {
+		t.Run(state, func(t *testing.T) {
 			root, h := messageWorld(t)
 			h.agents[0].Status = "done"
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			ws := workspace.SystemDependencies()
 			messages := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep}
-			if _, err := executeLoopWith(t, messages, wakeJobInput, "job", "add", "--project", "a"); err != nil {
-				t.Fatal(err)
-			}
-			project, err := resolveAssignmentProject(ws, "a")
-			if err != nil {
-				t.Fatal(err)
-			}
-			store, err := loop.Open("a", project.Data())
-			if err != nil {
-				t.Fatal(err)
-			}
-			store = store.WithWake(messages.wake(io.Discard))
 			synctest.Test(t, func(t *testing.T) {
-				if _, err := runAgentStatus(t, root, "set", "--project", "b", "--actor", "claude:"+messageRecipientID, "--pane", "w1:p2", "--state", tc.state, "--for", "1m"); err != nil {
+				if _, err := executeLoopWith(t, messages, wakeJobInput, "job", "add", "--project", "a"); err != nil {
 					t.Fatal(err)
 				}
-				time.Sleep(tc.elapsed)
-				run, err := store.Run(t.Context(), "wake", "schedule")
-				if tc.want == "" {
-					if err != nil || run.Status != loop.OK || len(h.sent) != 1 {
-						t.Fatalf("expired post at 30 minutes: %+v, %v", run, err)
-					}
-				} else if err == nil || run.Status != loop.Skipped || run.Error.Code != tc.want || len(h.sent) != 0 {
-					t.Fatalf("run = %+v, %v, want skipped %s", run, err, tc.want)
+				if _, err := runAgentStatus(t, root, "set", "--project", "b", "--actor", "claude:"+messageRecipientID, "--pane", "w1:p2", "--state", state, "--for", "1m"); err != nil {
+					t.Fatal(err)
+				}
+				out, err := executeLoopWith(t, messages, "", "run", "wake", "--trigger", "schedule", "--project", "a")
+				var run loop.Run
+				if err != nil || json.Unmarshal([]byte(out), &run) != nil || run.Status != loop.OK || len(h.sent) != 1 {
+					t.Fatalf("run = %s, %v, sent %d", out, err, len(h.sent))
 				}
 			})
 		})
 	}
+}
+
+func TestLoopWakeKeepsSkippingWorkingOwnerAfterAnHour(t *testing.T) {
+	_, h := messageWorld(t)
+	h.agents[0].Status = "working"
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	ws := workspace.SystemDependencies()
+	messages := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep}
+	synctest.Test(t, func(t *testing.T) {
+		if _, err := executeLoopWith(t, messages, wakeJobInput, "job", "add", "--project", "a"); err != nil {
+			t.Fatal(err)
+		}
+		first := time.Now().UTC()
+		for i := 1; i <= 2; i++ {
+			out, err := executeLoopWith(t, messages, "", "run", "wake", "--trigger", "schedule", "--project", "a")
+			var run loop.Run
+			if err == nil || json.Unmarshal([]byte(out), &run) != nil || run.Status != loop.Skipped || run.Error == nil || run.Error.Code != "owner_not_idle" || run.Delivery != nil || len(h.sent) != 0 {
+				t.Fatalf("run %d = %s, %v, sent %d", i, out, err, len(h.sent))
+			}
+			if run.Wake == nil || run.Wake.ConsecutiveSkips != i || run.Wake.FirstSkippedAt == nil || !run.Wake.FirstSkippedAt.Equal(first) || len(run.Wake.FlagReasons) != 0 {
+				t.Fatalf("run %d wake = %+v", i, run.Wake)
+			}
+			if i == 1 {
+				time.Sleep(time.Hour)
+			}
+		}
+	})
 }
 
 func TestLoopWakeMessageContent(t *testing.T) {
@@ -654,8 +659,8 @@ func TestLoopWakeMessageContent(t *testing.T) {
 	}
 }
 
-func TestWakeEscalationAndFlags(t *testing.T) {
-	for _, scenario := range []string{"delivered", "not delivered", "unknown", "offline"} {
+func TestLoopWakeDeliveryFlags(t *testing.T) {
+	for _, scenario := range []string{"delivered", "not delivered", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
 			root, h := messageWorld(t)
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
@@ -675,13 +680,6 @@ func TestWakeEscalationAndFlags(t *testing.T) {
 				if _, err := executeLoopWith(t, d, wakeJobInput, "job", "add", "--project", "a"); err != nil {
 					t.Fatal(err)
 				}
-				busy := func() {
-					t.Helper()
-					if _, err := runAgentStatus(t, root, "set", "--project", "b", "--actor", "claude:"+messageRecipientID, "--pane", "w1:p2", "--state", "waiting_background", "--for", "4h"); err != nil {
-						t.Fatal(err)
-					}
-				}
-				busy()
 				run := func(status loop.Status, code string) loop.Run {
 					t.Helper()
 					r, err := store.Run(t.Context(), "wake", "schedule")
@@ -690,7 +688,7 @@ func TestWakeEscalationAndFlags(t *testing.T) {
 					}
 					return r
 				}
-				check := func(r loop.Run, n int, first, last *time.Time, reasons ...string) {
+				check := func(r loop.Run, n int, first *time.Time, reasons ...string) {
 					t.Helper()
 					body, err := json.Marshal(r)
 					if err != nil {
@@ -700,14 +698,10 @@ func TestWakeEscalationAndFlags(t *testing.T) {
 					if err := json.Unmarshal(body, &receipt); err != nil {
 						t.Fatal(err)
 					}
-					var state struct {
-						Skips int        `json:"consecutive_skips"`
-						First *time.Time `json:"first_skipped_at"`
-						Last  *time.Time `json:"last_escalated_at"`
-						Flags []string   `json:"flag_reasons"`
-					}
-					if err := json.Unmarshal(receipt.Wake, &state); err != nil || state.Skips != n || !reflect.DeepEqual(state.First, first) || !reflect.DeepEqual(state.Last, last) || state.Flags == nil || !slices.Equal(state.Flags, reasons) {
-						t.Fatalf("wake = %s, want count %d first %v last %v reasons %v", receipt.Wake, n, first, last, reasons)
+					state := r.Wake
+					if state == nil || state.ConsecutiveSkips != n || !slices.Equal(state.FlagReasons, reasons) || state.FlagReasons == nil ||
+						(first == nil) != (state.FirstSkippedAt == nil) || first != nil && !first.Equal(*state.FirstSkippedAt) {
+						t.Fatalf("wake = %s, want count %d first %v reasons %v", receipt.Wake, n, first, reasons)
 					}
 					for _, args := range [][]string{{"job", "show", "wake"}, {"job", "list"}} {
 						out, err := executeLoopWith(t, d, "", append(args, "--project", "a")...)
@@ -729,35 +723,23 @@ func TestWakeEscalationAndFlags(t *testing.T) {
 						}
 					}
 				}
-				first := time.Now().UTC()
-				check(run(loop.Skipped, "waiting_background"), 1, &first, nil)
-				time.Sleep(time.Hour - time.Second)
-				check(run(loop.Skipped, "waiting_background"), 2, &first, nil)
-				time.Sleep(time.Second)
-				escalated := time.Now().UTC()
 				wantMessages := 1
 				switch scenario {
-				case "offline":
-					wantMessages = 0
-					h.agents = nil
-					check(run(loop.Skipped, "owner_not_running"), 3, &first, nil, "skipped_for_hour")
 				case "not delivered", "unknown":
-					code := "input_has_text"
+					code := agentmessage.ReasonInputHasText
 					if scenario == "unknown" {
-						h.agents[0].Status = "working"
-						code = "not_in_queue"
+						h.promptErr = errors.New("working not observed")
+						code = agentmessage.ReasonWorkingNotObserved
 					} else {
 						h.screen = messageFieldTyped
 					}
 					failed := run(loop.Failed, code)
-					h.agents[0].Status = "idle"
+					h.promptErr = nil
 					h.screen = messageFieldEmpty
-					check(failed, 0, nil, &escalated, "delivery_failed")
+					check(failed, 0, nil, "delivery_failed")
 					time.Sleep(time.Second)
-					again := time.Now().UTC()
-					check(run(loop.Skipped, "waiting_background"), 1, &again, &escalated, "delivery_failed")
-					time.Sleep(time.Hour)
-					check(run(loop.Skipped, "message_pending"), 2, &again, &escalated, "skipped_for_hour", "delivery_failed")
+					first := time.Now().UTC()
+					check(run(loop.Skipped, "message_pending"), 1, &first, "delivery_failed")
 					held, err := mail.Take(failed.Delivery.AssignmentID, 0, "b-plan")
 					if err != nil {
 						t.Fatal(err)
@@ -766,23 +748,21 @@ func TestWakeEscalationAndFlags(t *testing.T) {
 						t.Fatal(err)
 					}
 					time.Sleep(time.Second)
-					next := time.Now().UTC()
-					check(run(loop.OK, ""), 0, nil, &next)
+					check(run(loop.OK, ""), 0, nil)
 					wantMessages = 2
 				case "delivered":
 					ok := run(loop.OK, "")
-					check(ok, 0, nil, &escalated)
-					busy()
+					check(ok, 0, nil)
+					time.Sleep(time.Hour - time.Second)
+					first := time.Now().UTC()
+					check(run(loop.Skipped, "message_pending"), 1, &first)
 					time.Sleep(time.Second)
-					again := time.Now().UTC()
-					check(run(loop.Skipped, "waiting_background"), 1, &again, &escalated)
-					time.Sleep(time.Hour)
-					check(run(loop.Skipped, "message_pending"), 2, &again, &escalated, "skipped_for_hour", "message_not_taken")
+					check(run(loop.Skipped, "message_pending"), 2, &first, "message_not_taken")
 					if _, err := mail.Take(ok.Delivery.AssignmentID, 0, "b-plan"); err != nil {
 						t.Fatal(err)
 					}
 					time.Sleep(time.Second)
-					check(run(loop.Skipped, "message_pending"), 3, &again, &escalated, "skipped_for_hour")
+					check(run(loop.Skipped, "message_pending"), 3, &first)
 				}
 				list, err := mail.List()
 				if err != nil || len(list.Items) != wantMessages {

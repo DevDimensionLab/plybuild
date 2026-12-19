@@ -64,7 +64,7 @@ func TestRunningFindsARunningRunByItsIDWhileItsLockIsHeld(t *testing.T) {
 func TestInterruptedWakeEndsSkipStreak(t *testing.T) {
 	store, job := loopFixture(t)
 	at := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	run := Run{Kind: RunKind, SchemaVersion: 1, ID: "abandoned", Project: "test", Job: job.ID, Status: Running, StartedAt: at.Add(time.Hour), Wake: &WakeState{FirstSkippedAt: &at, ConsecutiveSkips: 2, FlagReasons: []string{"skipped_for_hour", "delivery_failed"}}}
+	run := Run{Kind: RunKind, SchemaVersion: 1, ID: "abandoned", Project: "test", Job: job.ID, Status: Running, StartedAt: at.Add(time.Hour), Wake: &WakeState{FirstSkippedAt: &at, ConsecutiveSkips: 2, FlagReasons: []string{"delivery_failed"}}}
 	if err := store.writeRun(run); err != nil {
 		t.Fatal(err)
 	}
@@ -93,13 +93,12 @@ func TestWakeViewDerivesStreakFromRunHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		time.Sleep(time.Hour)
 		details, err := store.Details(job.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		state := details.Wake
-		if state.ConsecutiveSkips != 2 || state.FirstSkippedAt == nil || !state.FirstSkippedAt.Equal(first) || !slices.Equal(state.FlagReasons, []string{"skipped_for_hour"}) {
+		if state.ConsecutiveSkips != 2 || state.FirstSkippedAt == nil || !state.FirstSkippedAt.Equal(first) || len(state.FlagReasons) != 0 {
 			t.Fatalf("details %+v", state)
 		}
 	})
