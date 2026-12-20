@@ -1056,3 +1056,35 @@ func TestLoopPlyCommandRunsInWorkspaceRoot(t *testing.T) {
 		t.Fatalf("command directory = %q, want workspace root %q", strings.TrimSpace(string(got)), root)
 	}
 }
+
+// The job that delivers waiting messages is a ply job: Ply runs its own
+// binary with these args in the workspace root, where --pending covers every
+// Project.
+func TestLoopPlyJobRunsDeliverPending(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	const job = `{"id":"deliver-pending","title":"Lever ventende meldinger","enabled":true,"schedule":"*/15 * * * *","type":"ply","args":["agent","message","deliver","--pending"],"max_duration":"10m"}`
+	if _, err := executeLoop(t, job, "job", "add", "--project", "a"); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(t.TempDir(), "fake-ply")
+	resultPath := filepath.Join(t.TempDir(), "args")
+	t.Setenv("TEST_LOOP_ARGS_FILE", resultPath)
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\n{ pwd -P; printf '%s\\n' \"$@\"; } > \"$TEST_LOOP_ARGS_FILE\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := newLoopCommand(systemAgentMessageDependencies(), func() (string, error) { return probe, nil })
+	c.SetArgs([]string{"run", "deliver-pending", "--project", "a", "--trigger", "schedule", "--format", "json"})
+	var out bytes.Buffer
+	c.SetOut(&out)
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var run loop.Run
+	if err := json.Unmarshal(out.Bytes(), &run); err != nil || run.Status != "ok" {
+		t.Fatalf("run %s, %v", out.String(), err)
+	}
+	got, err := os.ReadFile(resultPath)
+	if err != nil || string(got) != root+"\nagent\nmessage\ndeliver\n--pending\n" {
+		t.Fatalf("command %q, %v", got, err)
+	}
+}

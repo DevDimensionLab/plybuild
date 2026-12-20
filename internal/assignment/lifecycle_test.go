@@ -1148,3 +1148,40 @@ func TestListViewWithRefsStillReportsInvalidFiles(t *testing.T) {
 		t.Fatalf("list %+v %v", result, err)
 	}
 }
+
+// The session whose label holds an Assignment marks it done without the
+// claim; no other session can, and a repeat writes nothing.
+func TestTheHolderMarksDoneWithoutTheClaim(t *testing.T) {
+	s, dir := lifecycleStore(t, 2)
+	_, err := s.DoneByHolder("ASSIGNMENT-1", "claude:s1")
+	requireConflict(t, err, "this session does not hold ASSIGNMENT-1")
+	mustTake(t, s, "ASSIGNMENT-1", 0, "claude:s1")
+	before := readRecordBytes(t, dir, "ASSIGNMENT-1")
+	_, err = s.DoneByHolder("ASSIGNMENT-1", "claude:s2")
+	requireConflict(t, err, "this session does not hold ASSIGNMENT-1")
+	if readRecordBytes(t, dir, "ASSIGNMENT-1") != before {
+		t.Fatal("a refused done wrote the record")
+	}
+
+	done, err := s.DoneByHolder("ASSIGNMENT-1", "claude:s1")
+	if err != nil || done.State != StateDone || done.Done.Actor != "claude:s1" || done.Revision != 2 {
+		t.Fatalf("done %+v %v", done, err)
+	}
+	if last := done.Events[1]; last.Kind != EventDone || last.Claim != claim1 || last.Actor != "claude:s1" {
+		t.Fatalf("event %+v", last)
+	}
+	requireView(t, s, ViewArchive, "ASSIGNMENT-1")
+
+	before = readRecordBytes(t, dir, "ASSIGNMENT-1")
+	again, err := s.DoneByHolder("ASSIGNMENT-1", "claude:s1")
+	if err != nil || !reflect.DeepEqual(again, done) || readRecordBytes(t, dir, "ASSIGNMENT-1") != before {
+		t.Fatalf("repeat done %+v %v", again, err)
+	}
+	_, err = s.DoneByHolder("ASSIGNMENT-1", "claude:s2")
+	requireConflict(t, err, "ASSIGNMENT-1 is done")
+
+	_, err = s.DoneByHolder("ASSIGNMENT-2", "two\nlines")
+	requireClass(t, err, ClassInvalidArguments)
+	_, err = s.DoneByHolder("nope", "claude:s1")
+	requireClass(t, err, ClassInvalidArguments)
+}

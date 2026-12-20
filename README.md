@@ -884,11 +884,13 @@ An agent takes an Assignment before working on it and marks it done when finishe
 ```sh
 ply assignment show ASSIGNMENT-7 --format json       # lifecycle.revision, e.g. 0
 ply assignment take ASSIGNMENT-7 --revision 0 --as claude:<session-id>
-ply assignment done ASSIGNMENT-7 --claim <claim>     # or: release --claim <claim>
+ply assignment done ASSIGNMENT-7                     # or: release --claim <claim>
 ply assignment list --view archive                   # available (default), taken, archive, all
 ```
 
-`take` prints a claim; `release` and `done` need it. `--revision` is the revision
+`take` prints a claim; `release` needs it. `done` without `--claim` is for the
+session that took the Assignment `--as <provider>:<session-id>`; with `--claim` the
+claim decides, whoever runs the command. `--revision` is the revision
 `show` just printed, so of two simultaneous takes exactly one succeeds and the other
 gets `assignment_conflict`. `release --claim` makes it available again; `done` is
 final, and a follow-up is a new Assignment. If the holder is gone (crash, lost
@@ -1300,6 +1302,27 @@ an error it cannot resolve itself.
 
 `ply agent message send <name>` stores a message to a registered agent and types
 one line naming it into the agent's terminal (see `ply agent message --help`).
+A message that is not delivered for a reason that passes (the recipient is busy,
+blocked or not running, its input field has text, Herdr does not answer) is tried
+again by `ply agent message deliver --pending`, which a `ply loop` job runs for
+every Project of the workspace; `send` then prints `retry` and exits 0. After
+`unknown` the line may already be typed, so Ply does not try again by itself.
+`ply assignment list --undelivered [--from <name>]` shows the messages that have not
+reached their recipient's terminal, and every message in `list --format json` has
+`delivery` with the last outcome, reason, `last_checked_at`, `attempts` and `retry`.
+`ply assignment list --view taken --from <name>` shows what was taken and is not done.
+
+```json
+{"id": "deliver-pending", "title": "Deliver waiting messages", "enabled": true,
+ "schedule": "*/15 * * * *", "type": "ply", "owner": "<the agent that adds the job>",
+ "args": ["agent", "message", "deliver", "--pending"], "max_duration": "10m"}
+```
+
+`--approval <hiq_id>=<option-id>` on `send` and on `ply assignment add` makes the
+Assignment an order that rests on the owner's answer to a question: Ply stores it
+only when the question is answered with that option (`approval_not_accepted`
+otherwise), and `ply assignment show` reads the question back with the option the
+owner chose, when, and the owner's comment.
 `ply agent compact run <name>` types `/compact` the same way, only when Herdr shows
 the agent idle or done and its input field is empty, also in a last read right
 before typing, waits until it no longer works and logs the attempt in `<project wrapper>/data/agent-compact/<name>.json` of

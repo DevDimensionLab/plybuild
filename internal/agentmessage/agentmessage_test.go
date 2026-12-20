@@ -296,7 +296,7 @@ func TestDeliverRefusesWithoutSending(t *testing.T) {
 		"no live session": {func(_ *Delivery, h *fakeHerdr) {
 			h.agents = []agentwork.Observation{live("claude", "s2", "w1:p2", "idle")}
 		}, ReasonRecipientNotRunning, Attempt{}},
-		"no post with the name": {func(d *Delivery, _ *fakeHerdr) { d.Records = d.Records[1:] }, ReasonRecipientNotRunning, Attempt{}},
+		"no post with the name": {func(d *Delivery, _ *fakeHerdr) { d.Records = d.Records[1:] }, ReasonRecipientNotRegistered, Attempt{}},
 		"two live sessions with the name": {func(d *Delivery, h *fakeHerdr) {
 			h.agents = append(h.agents, live("codex", "t1", "w1:p2", "idle"))
 			d.Records = append(d.Records, post("codex", "t1", recipientName))
@@ -327,7 +327,13 @@ func TestDeliverRefusesWithoutSending(t *testing.T) {
 			if len(herdr.sent) != 0 {
 				t.Fatalf("sent %q", herdr.sent)
 			}
-			tc.logged.At, tc.logged.Outcome, tc.logged.Reason = "2026-12-07T19:30:00Z", OutcomeNotDelivered, tc.reason
+			// The result is logged when it is written: a field that cannot
+			// be read is read again for fieldSettle first.
+			written := now
+			if tc.reason == ReasonInputUnreadable {
+				written = now.Add(fieldSettle)
+			}
+			tc.logged.At, tc.logged.Outcome, tc.logged.Reason = written.UTC().Format(timeLayout), OutcomeNotDelivered, tc.reason
 			requireLog(t, d, tc.logged)
 		})
 	}
@@ -370,7 +376,8 @@ func TestDeliverReadsAnUnreadableFieldAgainBeforeSending(t *testing.T) {
 		if want := 1 + int(waited/fieldPoll); len(herdr.reads) != want {
 			t.Fatalf("read the pane %d times, want %d", len(herdr.reads), want)
 		}
-		requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeNotDelivered, Reason: ReasonInputUnreadable, InputScreenANSI: new(shell)})
+		// The result is logged at the time it was written, after the wait.
+		requireLog(t, d, Attempt{At: now.Add(waited).UTC().Format(timeLayout), Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeNotDelivered, Reason: ReasonInputUnreadable, InputScreenANSI: new(shell)})
 	})
 }
 
@@ -412,7 +419,8 @@ func TestDeliverToAnIdleAgentReadsTheFieldAgainAfterSending(t *testing.T) {
 			if want := 2 + int(waited/fieldPoll); len(herdr.reads) != want {
 				t.Fatalf("read the pane %d times, want %d", len(herdr.reads), want)
 			}
-			requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: tc.provider + ":s1", Pane: "w1:p1", State: "idle", Outcome: tc.outcome, Reason: tc.reason, InputScreenANSI: tc.wantScreen})
+			// The outcome is logged at the time it was written, after the wait.
+			requireLog(t, d, Attempt{At: now.Add(waited).UTC().Format(timeLayout), Session: tc.provider + ":s1", Pane: "w1:p1", State: "idle", Outcome: tc.outcome, Reason: tc.reason, InputScreenANSI: tc.wantScreen})
 		})
 	}
 }

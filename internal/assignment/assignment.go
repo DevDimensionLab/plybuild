@@ -55,9 +55,22 @@ type Assignment struct {
 	// Refs are free-text references to other work, in the order given. Ply
 	// stores and filters them and never resolves them.
 	Refs []string `json:"refs,omitempty"`
+	// Approval is the owner's card an order rests on; nil without one.
+	Approval *Approval `json:"approval,omitempty"`
 
 	// Only on disk: identifies the take that produced a reply.
 	replyRevision int
+}
+
+// Approval names a question the owner answered and the option that is the
+// yes. Ply stores both; whoever shows the Assignment reads the card back.
+type Approval struct {
+	QuestionID string `json:"question_id"`
+	OptionID   string `json:"option_id"`
+}
+
+func (a *Approval) valid() bool {
+	return a == nil || validLine(a.QuestionID, maxRefRunes) && validLine(a.OptionID, maxRefRunes)
 }
 
 // Summary is one Assignment as shown by List, without its text.
@@ -92,12 +105,21 @@ type Store struct {
 	claim   func() (string, error)
 	syncDir func(string) error
 	lock    filelock.Options
+	// approval is stored on the Assignments this store adds.
+	approval *Approval
 }
 
 // Open returns the store for directory, the absolute Assignment directory
 // itself (not a project root). Nothing is created.
 func Open(directory string) Store {
 	return Store{dir: directory, now: time.Now, replace: atomicfile.Replace, claim: newClaim, syncDir: syncDirectory}
+}
+
+// WithApproval returns the store whose Add and AddMessage store approval on
+// the new Assignment.
+func (s Store) WithApproval(approval *Approval) Store {
+	s.approval = approval
+	return s
 }
 
 const (
@@ -175,6 +197,9 @@ func (s Store) add(title, text string, repos, topics []string, to, from string, 
 	if !validRefs(refs) {
 		return Assignment{}, invalidArguments(refsRule)
 	}
+	if !s.approval.valid() {
+		return Assignment{}, invalidArguments("approval must name a question and an option, each one line of at most 200 characters")
+	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return Assignment{}, ioError("create assignments directory", err)
 	}
@@ -182,7 +207,7 @@ func (s Store) add(title, text string, repos, topics []string, to, from string, 
 	if err != nil {
 		return Assignment{}, &Error{Class: ClassIOError, Detail: "lock assignments"}
 	}
-	assignment, err := s.addLocked(Assignment{Title: title, Text: text, Repos: repos, Topics: topics, To: to, From: from, Refs: refs})
+	assignment, err := s.addLocked(Assignment{Title: title, Text: text, Repos: repos, Topics: topics, To: to, From: from, Refs: refs, Approval: s.approval})
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
 		return Assignment{}, ioError("release assignments lock after writing "+assignment.ID, releaseErr)
 	}
@@ -301,7 +326,7 @@ func (s Store) read(id string) (Assignment, error) {
 }
 
 // fileFields are the exact top-level keys of an Assignment file.
-var fileFields = map[string]bool{"reply_revision": true, "id": true, "title": true, "text": true, "created_at": true, "repos": true, "topics": true, "to": true, "from": true, "refs": true}
+var fileFields = map[string]bool{"reply_revision": true, "id": true, "title": true, "text": true, "created_at": true, "repos": true, "topics": true, "to": true, "from": true, "refs": true, "approval": true}
 
 // checkKeys rejects keys that encoding/json would accept by case folding or
 // by letting the last duplicate win, so no content is silently replaced.
@@ -387,6 +412,8 @@ func decode(id string, contents []byte) (Assignment, error) {
 		return Assignment{}, invalid("invalid title")
 	case !validRefs(a.Refs):
 		return Assignment{}, invalid("invalid refs")
+	case !a.Approval.valid():
+		return Assignment{}, invalid("invalid approval")
 	}
 	if len(a.Topics) == 0 {
 		a.Topics = nil

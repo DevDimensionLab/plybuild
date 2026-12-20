@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,6 +39,8 @@ type fakeMessageHerdr struct {
 	afterSend []string
 	sent      []string
 	promptErr error
+	// beforeSend runs before each line is submitted.
+	beforeSend func()
 }
 
 func (f *fakeMessageHerdr) Get(i agentwork.Identity) (agentwork.Observation, error) {
@@ -63,6 +66,9 @@ func (f *fakeMessageHerdr) Prompt(_ agentwork.Identity, message string) error {
 	return nil
 }
 func (f *fakeMessageHerdr) PromptUntilWorking(_ agentwork.Identity, message string) error {
+	if f.beforeSend != nil {
+		f.beforeSend()
+	}
 	f.sent = append(f.sent, message)
 	return f.promptErr
 }
@@ -110,13 +116,7 @@ func runMessageWithStderr(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin stri
 	// The message commands and the Assignment commands that show a message.
 	command := &cobra.Command{Use: "ply"}
 	agent := &cobra.Command{Use: "agent"}
-	ws := workspace.SystemDependencies()
-	register := agentRegisterDependencies{workspace: ws, herdr: herdr, now: func() time.Time { return registerNow }}
-	now := registerNow
-	agent.AddCommand(newAgentMessageCommand(agentMessageDependencies{
-		register: register, herdr: herdr,
-		now: func() time.Time { return now }, sleep: func(d time.Duration) { now = now.Add(d) },
-	}))
+	agent.AddCommand(newAgentMessageCommand(messageDependencies(herdr)))
 	command.AddCommand(agent, newAssignmentCommand(workspace.SystemDependencies()))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout, stderr bytes.Buffer
@@ -126,6 +126,17 @@ func runMessageWithStderr(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin stri
 	command.SetArgs(args)
 	err := command.Execute()
 	return stdout.String(), stderr.String(), err
+}
+
+// messageDependencies is what the message commands read and write in a test:
+// the system workspace, herdr and a clock that only sleep moves.
+func messageDependencies(herdr *fakeMessageHerdr) agentMessageDependencies {
+	register := agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: herdr, now: func() time.Time { return registerNow }}
+	now := registerNow
+	return agentMessageDependencies{
+		register: register, herdr: herdr,
+		now: func() time.Time { return now }, sleep: func(d time.Duration) { now = now.Add(d) },
+	}
 }
 
 func messageStatusPosts(t *testing.T, root, project string) []agentstatus.Item {
@@ -183,7 +194,7 @@ func TestAgentMessageDeliveryUpdatesTheRecipientStatus(t *testing.T) {
 				if scenario == "unknown" {
 					outcome = agentmessage.OutcomeUnknown
 				}
-				if err == nil || !strings.Contains(out, "\n"+outcome+" ") || stderr != "" || len(herdr.renames) != 0 {
+				if (err == nil) != (scenario != "unknown") || !strings.Contains(out, "\n"+outcome+" ") || stderr != "" || len(herdr.renames) != 0 {
 					t.Fatalf("delivery %q, stderr %q, error %v, renames %v", out, stderr, err, herdr.renames)
 				}
 				if posts := messageStatusPosts(t, root, "b"); len(posts) != 1 || posts[0].State != "restart_ready" || posts[0].Pane != "w1:p9" {
@@ -366,19 +377,19 @@ func TestAgentMessageSendNamesThePaneOfAnUnboundSession(t *testing.T) {
 	root, herdr := messageWorld(t)
 	herdr.agents[0].Session, herdr.agents[0].Name = "other-session", "b-plan"
 	out, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T")
-	requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 not_delivered session_not_bound w1:p2; run ply agent message deliver ASSIGNMENT-1 --project b")
-	if out != "ASSIGNMENT-1\nnot_delivered session_not_bound w1:p2\n" || len(herdr.sent) != 0 {
+	if err != nil || out != "ASSIGNMENT-1\nnot_delivered session_not_bound w1:p2 retry\n" || len(herdr.sent) != 0 {
 		t.Fatalf("out %q, sent %q", out, herdr.sent)
 	}
 }
 
-func TestAgentMessageSendThatIsNotDeliveredFailsWithTheReasonAndKeepsTheMessage(t *testing.T) {
+// A send that is not delivered for a reason that passes succeeds and says
+// that Ply tries again; the message stays stored.
+func TestAgentMessageSendThatWaitsSucceedsWithTheReasonAndKeepsTheMessage(t *testing.T) {
 	root, herdr := messageWorld(t)
 	herdr.screen = messageFieldTyped
 	out, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T")
-	requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 not_delivered input_has_text; run ply agent message deliver ASSIGNMENT-1 --project b")
-	if out != "ASSIGNMENT-1\nnot_delivered input_has_text\n" || len(herdr.sent) != 0 {
-		t.Fatalf("add %q, sent %q", out, herdr.sent)
+	if err != nil || out != "ASSIGNMENT-1\nnot_delivered input_has_text retry\n" || len(herdr.sent) != 0 {
+		t.Fatalf("add %q, %v, sent %q", out, err, herdr.sent)
 	}
 	// The same message is delivered when the cause is gone; nothing is added.
 	herdr.screen = messageFieldEmpty
@@ -402,8 +413,9 @@ func TestAgentMessageSendThatIsNotDeliveredFailsWithTheReasonAndKeepsTheMessage(
 func TestAgentMessageDeliverFailsWhenItIsNotDeliveredAndAnswersForATakenMessage(t *testing.T) {
 	root, herdr := messageWorld(t)
 	herdr.agents[0].Status = "blocked"
-	_, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T")
-	requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 not_delivered recipient_blocked; run ply agent message deliver ASSIGNMENT-1 --project b")
+	if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil {
+		t.Fatal(err)
+	}
 	out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "ASSIGNMENT-1", "--project", "b", "--format", "json")
 	requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 not_delivered recipient_blocked; run ply agent message deliver ASSIGNMENT-1 --project b")
 	var delivered struct {
@@ -411,7 +423,7 @@ func TestAgentMessageDeliverFailsWhenItIsNotDeliveredAndAnswersForATakenMessage(
 		Delivery    agentmessage.Result
 	}
 	decodeAssignmentJSON(t, out, &delivered)
-	if delivered.Project != "b" || delivered.ID != "ASSIGNMENT-1" || delivered.Delivery.Reason != agentmessage.ReasonRecipientBlocked || !delivered.Delivery.Attempted {
+	if delivered.Project != "b" || delivered.ID != "ASSIGNMENT-1" || delivered.Delivery.Reason != agentmessage.ReasonRecipientBlocked || !delivered.Delivery.Attempted || !delivered.Delivery.Retry {
 		t.Fatalf("delivered %+v", delivered)
 	}
 	if _, err = runMessage(t, herdr, root, "", "assignment", "take", "ASSIGNMENT-1", "--project", "b", "--revision", "0", "--as", "claude:"+messageRecipientID); err != nil {
@@ -519,10 +531,9 @@ func TestAgentMessageSendTakesTheRepoFromTheFlagWhenThePostHasNone(t *testing.T)
 	root, herdr := messageWorld(t)
 	registerPost(t, agentregister.Record{Actor: "codex:norepo", Name: "c-plan", Project: "b"})
 	out, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "c-plan", "--title", "T", "--repo", "b-app")
-	// c-plan has no live session: stored, not delivered.
-	requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 not_delivered recipient_not_running; run ply agent message deliver ASSIGNMENT-1 --project b")
-	if out != "ASSIGNMENT-1\nnot_delivered recipient_not_running\n" {
-		t.Fatalf("out %q", out)
+	// c-plan has no live session: stored, delivered when it runs again.
+	if err != nil || out != "ASSIGNMENT-1\nnot_delivered recipient_not_running retry\n" {
+		t.Fatalf("out %q, %v", out, err)
 	}
 }
 
@@ -558,8 +569,12 @@ func TestAssignmentShowFailsOnAnUnreadableDeliveryLogButListDoesNot(t *testing.T
 	_, err = runMessage(t, herdr, root, "", "assignment", "show", "ASSIGNMENT-1", "--project", "b")
 	requireAssignmentError(t, err, "assignment_delivery_invalid: the delivery log of ASSIGNMENT-1 cannot be read")
 	out, err := runMessage(t, herdr, root, "", "assignment", "list", "--project", "b")
-	if err != nil || !strings.Contains(out, "ASSIGNMENT-1 ") || strings.Contains(out, "invalid") {
+	if err != nil || !strings.Contains(out, "ASSIGNMENT-1 ") || strings.Contains(out, "invalid") || !strings.Contains(out, " delivery:log_unreadable to:b-plan ") {
 		t.Fatalf("list %q, %v", out, err)
+	}
+	out, err = runMessage(t, herdr, root, "", "assignment", "list", "--project", "b", "--undelivered", "--format", "json")
+	if err != nil || !strings.Contains(out, `"outcome": "log_unreadable"`) || !strings.Contains(out, `"retry": false`) {
+		t.Fatalf("json list %q, %v", out, err)
 	}
 }
 
@@ -568,8 +583,9 @@ func TestAssignmentShowFailsOnAnUnreadableDeliveryLogButListDoesNot(t *testing.T
 func TestAgentMessageDeliverRechecksTheRecipientsProject(t *testing.T) {
 	root, herdr := messageWorld(t)
 	herdr.agents[0].Status = "blocked"
-	_, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T")
-	requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 not_delivered recipient_blocked; run ply agent message deliver ASSIGNMENT-1 --project b")
+	if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil {
+		t.Fatal(err)
+	}
 	herdr.agents[0].Status = "idle"
 	registerPost(t, agentregister.Record{Actor: "codex:other", Name: "b-plan", Project: "a", Repo: "a-app"})
 	out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "ASSIGNMENT-1", "--project", "b")
@@ -940,4 +956,455 @@ func refWarnings(stderr string) string {
 		}
 	}
 	return out
+}
+
+// send --format json says whether Ply tries again by itself.
+func TestAgentMessageSendPrintsRetryAsJSON(t *testing.T) {
+	root, herdr := messageWorld(t)
+	herdr.agents[0].Status = "blocked"
+	out, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var added struct{ Delivery map[string]any }
+	decodeAssignmentJSON(t, out, &added)
+	if added.Delivery["retry"] != true || added.Delivery["outcome"] != agentmessage.OutcomeNotDelivered || added.Delivery["reason"] != agentmessage.ReasonRecipientBlocked {
+		t.Fatalf("delivery %v", added.Delivery)
+	}
+}
+
+type pendingAnswer struct {
+	Projects []struct {
+		Project  string
+		Messages []agentmessage.Pending
+	}
+}
+
+// deliver --pending tries the waiting messages of every Project, oldest
+// first, sets the recipient's status as deliver does, and exits 0 also when
+// messages still wait.
+func TestAgentMessageDeliverPendingTriesTheWaitingMessagesOfEveryProject(t *testing.T) {
+	root, herdr := messageWorld(t)
+	registerPost(t, agentregister.Record{Actor: "codex:stopped", Name: "a-reviewer", Project: "a", Repo: "a-app"})
+	herdr.screen = messageFieldTyped
+	for _, to := range []string{"b-plan", "b-plan", "a-reviewer"} {
+		if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", to, "--title", "T"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, stderr, err := runMessageWithStderr(t, herdr, root, "", "agent", "message", "deliver", "--pending")
+	want := "a ASSIGNMENT-1 to:a-reviewer not_delivered recipient_not_running retry\n" +
+		"b ASSIGNMENT-1 to:b-plan not_delivered input_has_text retry\n" +
+		"b ASSIGNMENT-2 to:b-plan waits\n"
+	if err != nil || out != want || stderr != "" || len(herdr.sent) != 0 {
+		t.Fatalf("pending %q, stderr %q, %v, sent %q", out, stderr, err, herdr.sent)
+	}
+
+	herdr.screen = messageFieldEmpty
+	out, err = runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer pendingAnswer
+	decodeAssignmentJSON(t, out, &answer)
+	if len(answer.Projects) != 2 || answer.Projects[0].Project != "a" || answer.Projects[1].Project != "b" || len(answer.Projects[1].Messages) != 2 {
+		t.Fatalf("answer %+v", answer)
+	}
+	for i, message := range answer.Projects[1].Messages {
+		if message.ID != []string{"ASSIGNMENT-1", "ASSIGNMENT-2"}[i] || !message.Attempted || message.Outcome != agentmessage.OutcomeDelivered || message.Retry || message.To != "b-plan" || message.From != "a-plan" {
+			t.Fatalf("message %+v", message)
+		}
+	}
+	if len(herdr.sent) != 2 || !strings.Contains(herdr.sent[0], "ASSIGNMENT-1") || !strings.Contains(herdr.sent[1], "ASSIGNMENT-2") {
+		t.Fatalf("sent %q", herdr.sent)
+	}
+	if posts := messageStatusPosts(t, root, "b"); len(posts) != 1 || posts[0].State != "working" || posts[0].Ref != "ASSIGNMENT-2" {
+		t.Fatalf("recipient status %+v", posts)
+	}
+
+	// Only what still waits is listed; --project limits the run to one Project.
+	out, err = runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "b")
+	if err != nil || out != "" {
+		t.Fatalf("pending in b %q, %v", out, err)
+	}
+	out, err = runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "a")
+	if err != nil || out != "a ASSIGNMENT-1 to:a-reviewer not_delivered recipient_not_running retry\n" {
+		t.Fatalf("pending in a %q, %v", out, err)
+	}
+}
+
+func TestAgentMessageDeliverTakesAnIDOrPending(t *testing.T) {
+	root, herdr := messageWorld(t)
+	_, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "ASSIGNMENT-1", "--pending", "--project", "b")
+	requireAssignmentError(t, err, "assignment_invalid_arguments: --pending takes no Assignment ID")
+	_, err = runMessage(t, herdr, root, "", "agent", "message", "deliver")
+	requireAssignmentError(t, err, "assignment_invalid_arguments: expected 1 positional argument, got 0")
+}
+
+// A delivery log that cannot be read fails the run after the other messages
+// were tried, so the loop job reports it.
+func TestAgentMessageDeliverPendingFailsOnAnUnreadableLogAfterTheOthers(t *testing.T) {
+	root, herdr := messageWorld(t)
+	herdr.screen = messageFieldTyped
+	for range 2 {
+		if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependencies(), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := project.Data().Assignments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(directory+"/.delivery/ASSIGNMENT-1.json", []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	herdr.screen = messageFieldEmpty
+	out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending")
+	requireAssignmentError(t, err, "assignment_delivery_invalid: the delivery log of ASSIGNMENT-1 cannot be read")
+	if out != "b ASSIGNMENT-2 to:b-plan delivered\n" || len(herdr.sent) != 1 {
+		t.Fatalf("pending %q, sent %q", out, herdr.sent)
+	}
+}
+
+// list shows the delivery of each message, and --undelivered keeps what has
+// not reached its recipient's terminal.
+func TestAssignmentListShowsTheDeliveryOfAMessage(t *testing.T) {
+	root, herdr := messageWorld(t)
+	if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "Levert"); err != nil {
+		t.Fatal(err)
+	}
+	herdr.screen = messageFieldTyped
+	if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "Venter"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMessage(t, herdr, root, "tekst\n", "assignment", "add", "--title", "Vanlig", "--repo", "b-app", "--project", "b"); err != nil {
+		t.Fatal(err)
+	}
+	type item struct {
+		ID       string
+		Delivery *agentmessage.Status
+	}
+	list := func(args ...string) []item {
+		t.Helper()
+		out, err := runMessage(t, herdr, root, "", append([]string{"assignment", "list", "--project", "b", "--format", "json"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listed struct{ Items []item }
+		keys := decodeAssignmentJSON(t, out, &listed)
+		if !strings.Contains(string(keys["items"]), `"delivery": null`) && len(args) == 0 {
+			t.Fatalf("an Assignment that is not a message has no delivery key: %s", keys["items"])
+		}
+		return listed.Items
+	}
+	at := "2026-12-06T18:00:00Z"
+	want := []item{
+		{"ASSIGNMENT-1", &agentmessage.Status{Outcome: agentmessage.OutcomeDelivered, At: at, LastCheckedAt: at, Attempts: 1}},
+		{"ASSIGNMENT-2", &agentmessage.Status{Outcome: agentmessage.OutcomeNotDelivered, Reason: agentmessage.ReasonInputHasText, At: at, LastCheckedAt: at, Attempts: 1, Retry: true}},
+		{"ASSIGNMENT-3", nil},
+	}
+	if got := list(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("list %+v", got)
+	}
+	if got := list("--undelivered", "--from", "a-plan"); !reflect.DeepEqual(got, want[1:2]) {
+		t.Fatalf("undelivered %+v", got)
+	}
+	out, err := runMessage(t, herdr, root, "", "assignment", "list", "--project", "b")
+	if err != nil || !strings.Contains(out, " b-app to:b-plan from:a-plan Levert\n") || !strings.Contains(out, " b-app delivery:not_delivered:input_has_text to:b-plan from:a-plan Venter\n") {
+		t.Fatalf("text list %q, %v", out, err)
+	}
+	out, err = runMessage(t, herdr, root, "", "assignment", "list", "--project", "b", "--undelivered")
+	if err != nil || strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, "ASSIGNMENT-2 ") {
+		t.Fatalf("text undelivered %q, %v", out, err)
+	}
+	// A taken message is no longer undelivered: its recipient has it.
+	if _, err := runMessage(t, herdr, root, "", "assignment", "take", "ASSIGNMENT-2", "--project", "b", "--revision", "0", "--as", "claude:"+messageRecipientID); err != nil {
+		t.Fatal(err)
+	}
+	if got := list("--undelivered", "--view", "all"); len(got) != 0 {
+		t.Fatalf("undelivered after take %+v", got)
+	}
+	if got := list("--view", "taken"); len(got) != 1 || got[0].Delivery.Retry {
+		t.Fatalf("taken %+v", got)
+	}
+}
+
+// A message sent with --approval is an order: it is stored and delivered only
+// when the owner answered the card with the option the sender names.
+func TestAgentMessageSendWithApprovalNeedsTheOwnersYes(t *testing.T) {
+	root, herdr := messageWorld(t)
+	rejected := ownerCard(t, root, "rejected", "avvis", "")
+	_, err := runMessage(t, herdr, root, "Bygg det.\n", "agent", "message", "send", "b-plan", "--title", "Bygg", "--approval", rejected+"=godta")
+	requireAssignmentError(t, err, "approval_not_accepted: question "+rejected+" is answered with avvis, not godta")
+	_, err = runMessage(t, herdr, root, "Bygg det.\n", "agent", "message", "send", "b-plan", "--title", "Bygg", "--approval", "godta")
+	requireAssignmentError(t, err, "assignment_invalid_arguments: --approval must be <hiq_id>=<option-id>: a question ID and the option that is the yes")
+	requireNoMessages(t, herdr, root)
+
+	accepted := ownerCard(t, root, "accepted", "godta", "")
+	out, err := runMessage(t, herdr, root, "Bygg det.\n", "agent", "message", "send", "b-plan", "--title", "Bygg", "--approval", accepted+"=godta")
+	if err != nil || out != "ASSIGNMENT-1\ndelivered\n" || len(herdr.sent) != 1 {
+		t.Fatalf("send %q, %v, sent %q", out, err, herdr.sent)
+	}
+	out, err = runMessage(t, herdr, root, "", "assignment", "show", "ASSIGNMENT-1", "--project", "b")
+	if err != nil || !strings.Contains(out, "\napproval: "+accepted+" godta accepted ") {
+		t.Fatalf("show %q, %v", out, err)
+	}
+}
+
+// messageDirectory is the assignments directory of Project b.
+func messageDirectory(t *testing.T) (workspace.ProjectRecord, string) {
+	t.Helper()
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependencies(), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := project.Data().Assignments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project, directory
+}
+
+// The first delivery of a send does not repeat a line another delivery may
+// have sent: when deliver --pending got to the stored message first and ended
+// unknown, send submits nothing and fails so the sender looks.
+func TestAgentMessageSendDoesNotRepeatAnUnknownDeliveryThatGotThereFirst(t *testing.T) {
+	root, herdr := messageWorld(t)
+	t.Chdir(root)
+	project, directory := messageDirectory(t)
+	message, err := assignment.Open(directory).AddMessage("T", "tekst\n", []string{"b-app"}, nil, "b-plan", "a-plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(directory+"/.delivery", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := `{"attempts": [{"at": "2026-12-06T18:00:00Z", "outcome": "unknown", "reason": "working_not_observed"}]}`
+	if err := os.WriteFile(directory+"/.delivery/"+message.ID+".json", []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d := messageDependencies(herdr)
+	records, err := d.records()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := d.deliverStoredMessage(io.Discard, project, records, message)
+	if err != nil || sent.Delivery.Attempted || sent.Delivery.Retry || sent.Delivery.Outcome != agentmessage.OutcomeUnknown || len(herdr.sent) != 0 {
+		t.Fatalf("sent %+v, %v, submitted %q", sent.Delivery, err, herdr.sent)
+	}
+	command := &cobra.Command{}
+	var out bytes.Buffer
+	command.SetOut(&out)
+	err = writeSentMessage(command, "text", sent, nil)
+	requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 unknown working_not_observed; run ply agent message deliver ASSIGNMENT-1 --project b")
+	if out.String() != "ASSIGNMENT-1\nunknown working_not_observed\n" {
+		t.Fatalf("out %q", out.String())
+	}
+	// Someone who looked delivers it by hand.
+	if result, err := d.deliver(io.Discard, project, records, message.ID, false); err != nil || result.Outcome != agentmessage.OutcomeDelivered || len(herdr.sent) != 1 {
+		t.Fatalf("by hand %+v, %v, submitted %q", result, err, herdr.sent)
+	}
+}
+
+// A delivery attempt changes what a reader sees of a message, so it moves
+// updated_at and --since finds the message.
+func TestAssignmentListSinceFollowsTheLastDeliveryAttempt(t *testing.T) {
+	root, herdr := messageWorld(t)
+	t.Chdir(root)
+	_, directory := messageDirectory(t)
+	if err := os.MkdirAll(directory+"/.delivery", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Both messages were created at 10:00 and first tried at 10:01.
+	for _, id := range []string{"ASSIGNMENT-1", "ASSIGNMENT-2"} {
+		write(id+".json", `{"id":"`+id+`","title":"T","text":"x","created_at":"2026-12-06T10:00:00Z","repos":["b-app"],"to":"b-plan","from":"a-plan"}`)
+	}
+	first := `{"at": "2026-12-06T10:01:00Z", "outcome": "not_delivered", "reason": "input_has_text"}`
+	write(".delivery/ASSIGNMENT-1.json", `{"attempts": [`+first+`, {"at": "2026-12-06T10:15:00Z", "outcome": "delivered"}]}`)
+	// A run that only checked ASSIGNMENT-2 again changed nothing a reader acts on.
+	write(".delivery/ASSIGNMENT-2.json", `{"attempts": [`+first+`], "last_checked_at": "2026-12-06T10:30:00Z"}`)
+	type item struct {
+		ID        string
+		UpdatedAt string `json:"updated_at"`
+		Delivery  agentmessage.Status
+	}
+	list := func(since string) []item {
+		t.Helper()
+		out, err := runMessage(t, herdr, root, "", "assignment", "list", "--project", "b", "--view", "all", "--since", since, "--format", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listed struct{ Items []item }
+		decodeAssignmentJSON(t, out, &listed)
+		return listed.Items
+	}
+	got := list("2026-12-06T10:10:00Z")
+	if len(got) != 1 || got[0].ID != "ASSIGNMENT-1" || got[0].UpdatedAt != "2026-12-06T10:15:00Z" || got[0].Delivery.Outcome != agentmessage.OutcomeDelivered {
+		t.Fatalf("since before the attempt %+v", got)
+	}
+	if got := list("2026-12-06T10:15:00Z"); len(got) != 0 {
+		t.Fatalf("since the attempt %+v", got)
+	}
+	if got := list("2026-12-06T10:00:30Z"); len(got) != 2 || got[1].ID != "ASSIGNMENT-2" || got[1].UpdatedAt != "2026-12-06T10:01:00Z" {
+		t.Fatalf("since before the first attempts %+v", got)
+	}
+}
+
+// A send or reply that finds the recipient's lock held by another delivery
+// answers from the log: when the message already stands as unknown, the
+// sender is told so and to look, not that Ply tries again.
+func TestAgentMessageSendAnswersUnknownWhenTheRecipientsLockIsHeld(t *testing.T) {
+	root, herdr := messageWorld(t)
+	t.Chdir(root)
+	project, directory := messageDirectory(t)
+	message, err := assignment.Open(directory).AddMessage("T", "tekst\n", []string{"b-app"}, nil, "b-plan", "a-plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(directory+"/.delivery", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := filelock.Acquire(directory+"/.delivery/b-plan.lock", filelock.Options{Nonblocking: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	d := messageDependencies(herdr)
+	records, err := d.records()
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func() (string, error) {
+		t.Helper()
+		sent, err := d.deliverStoredMessage(io.Discard, project, records, message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := &cobra.Command{}
+		var out bytes.Buffer
+		command.SetOut(&out)
+		err = writeSentMessage(command, "text", sent, nil)
+		return out.String(), err
+	}
+	// Nothing is logged yet: the message waits for the delivery in progress.
+	if out, err := send(); err != nil || out != "ASSIGNMENT-1\nnot_delivered delivery_in_progress retry\n" {
+		t.Fatalf("without a log %q, %v", out, err)
+	}
+	log := `{"attempts": [{"at": "2026-12-06T18:00:00Z", "outcome": "unknown", "reason": "working_not_observed"}]}`
+	if err := os.WriteFile(directory+"/.delivery/"+message.ID+".json", []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := send()
+	requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 unknown working_not_observed; run ply agent message deliver ASSIGNMENT-1 --project b")
+	if out != "ASSIGNMENT-1\nunknown working_not_observed\n" || len(herdr.sent) != 0 {
+		t.Fatalf("out %q, submitted %q", out, herdr.sent)
+	}
+}
+
+// A register with a post that cannot be read cannot say who a recipient is:
+// deliver --pending fails for the messages it would have tried and sends
+// nothing.
+func TestAgentMessageDeliverPendingFailsWhenARegisterPostCannotBeRead(t *testing.T) {
+	root, herdr := messageWorld(t)
+	herdr.screen = messageFieldTyped
+	if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil {
+		t.Fatal(err)
+	}
+	herdr.screen = messageFieldEmpty
+	state, err := plyStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "agents", "broken.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending")
+	if err == nil || !strings.HasPrefix(err.Error(), "read agent register: broken.json: ") || out != "" || len(herdr.sent) != 0 {
+		t.Fatalf("pending %q, %v, sent %q", out, err, herdr.sent)
+	}
+	out, err = runMessage(t, herdr, root, "", "assignment", "show", "ASSIGNMENT-1", "--project", "b")
+	if err != nil || strings.Count(out, "\ndelivery: ") != 1 {
+		t.Fatalf("show %q, %v", out, err)
+	}
+	if err := os.Remove(filepath.Join(state, "agents", "broken.json")); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending")
+	if err != nil || out != "b ASSIGNMENT-1 to:b-plan delivered\n" || len(herdr.sent) != 1 {
+		t.Fatalf("pending with a readable register %q, %v, sent %q", out, err, herdr.sent)
+	}
+}
+
+// The recipient's status is set when its message is delivered, before the
+// run tries the next message.
+func TestAgentMessageDeliverPendingSetsTheStatusAtEachDelivery(t *testing.T) {
+	root, herdr := messageWorld(t)
+	herdr.screen = messageFieldTyped
+	for range 2 {
+		if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	herdr.screen = messageFieldEmpty
+	var refs []string
+	herdr.beforeSend = func() {
+		ref := ""
+		if posts := messageStatusPosts(t, root, "b"); len(posts) == 1 {
+			ref = posts[0].State + " " + posts[0].Ref
+		}
+		refs = append(refs, ref)
+	}
+	if _, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"", "working ASSIGNMENT-1"}; !reflect.DeepEqual(refs, want) {
+		t.Fatalf("status before each submission %q, want %q", refs, want)
+	}
+	if posts := messageStatusPosts(t, root, "b"); len(posts) != 1 || posts[0].Ref != "ASSIGNMENT-2" {
+		t.Fatalf("status after the run %+v", posts)
+	}
+}
+
+// A recipient whose post is gone is a lasting reason: the run, the list and a
+// later run agree that Ply does not try again, also once the name is
+// registered again.
+func TestAgentMessageDeliverPendingDoesNotTryAnUnregisteredRecipientAgain(t *testing.T) {
+	root, herdr := messageWorld(t)
+	herdr.screen = messageFieldTyped
+	if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil {
+		t.Fatal(err)
+	}
+	herdr.screen = messageFieldEmpty
+	state, err := plyStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := agentregister.Open(filepath.Join(state, "agents"), func() time.Time { return registerNow })
+	if removed, err := store.Forget("claude:" + messageRecipientID); err != nil || !removed {
+		t.Fatalf("forget: %v, %v", removed, err)
+	}
+	herdr.agents[0].Name = ""
+	out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending")
+	if err != nil || out != "b ASSIGNMENT-1 to:b-plan not_delivered recipient_not_registered\n" {
+		t.Fatalf("pending %q, %v", out, err)
+	}
+	registerPost(t, agentregister.Record{Actor: "claude:" + messageRecipientID, Name: "b-plan", Project: "b", Repo: "b-app", Cwd: filepath.Join(root, "b", "app")})
+	out, err = runMessage(t, herdr, root, "", "assignment", "list", "--project", "b", "--undelivered", "--format", "json")
+	if err != nil || !strings.Contains(out, `"reason": "recipient_not_registered"`) || !strings.Contains(out, `"retry": false`) {
+		t.Fatalf("list %q, %v", out, err)
+	}
+	out, err = runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending")
+	if err != nil || out != "" || len(herdr.sent) != 0 {
+		t.Fatalf("pending after the name registered %q, %v, sent %q", out, err, herdr.sent)
+	}
 }

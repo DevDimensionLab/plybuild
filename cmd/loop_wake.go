@@ -101,7 +101,7 @@ func (d agentMessageDependencies) sendFailure(stderr io.Writer, job loop.Job, ru
 func loopJobRef(job loop.Job) string { return "loop:" + job.Project + "/" + job.ID }
 
 func (d agentMessageDependencies) sendLoopMessage(stderr io.Writer, records []agentregister.Record, job loop.Job, runID, title, body string) (*loop.Delivery, error) {
-	sent, err := d.sendMessage(stderr, records, job.Owner, "loop:"+job.ID, title, strings.NewReader(body), nil, []string{loopJobRef(job), "loop-run:" + runID})
+	sent, err := d.sendMessage(stderr, records, job.Owner, "loop:"+job.ID, title, strings.NewReader(body), nil, []string{loopJobRef(job), "loop-run:" + runID}, nil)
 	if sent.Assignment.ID == "" {
 		return nil, err
 	}

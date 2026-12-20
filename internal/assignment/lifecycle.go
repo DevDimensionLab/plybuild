@@ -226,6 +226,28 @@ func (s Store) Done(id, claim string) (Lifecycle, error) {
 	return s.closeClaim(id, claim, EventDone)
 }
 
+// DoneByHolder is Done for the session whose label holds the Assignment, the
+// actor it gave to take, without the claim. Repeating it writes nothing.
+func (s Store) DoneByHolder(id, actor string) (Lifecycle, error) {
+	if err := checkTransition(s, id, 0); err != nil {
+		return Lifecycle{}, err
+	}
+	if !validLine(actor, maxActorRunes) {
+		return Lifecycle{}, invalidArguments("actor must be one line of 1 to 100 characters without control characters")
+	}
+	return s.transition(id, func(l Lifecycle) (*Event, error) {
+		switch {
+		case l.State == StateDone && l.Done.Actor == actor:
+			return nil, nil
+		case l.State == StateDone:
+			return nil, conflict(id + " is done")
+		case l.Holder == nil || l.Holder.Actor != actor:
+			return nil, conflict("this session does not hold " + id)
+		}
+		return &Event{Kind: EventDone, Actor: actor, Claim: l.Holder.Claim}, nil
+	})
+}
+
 // Revoke makes a taken Assignment available again without its claim, if
 // revision is still the current one. It is the recovery for a lost holder.
 func (s Store) Revoke(id string, revision int, actor, reason string) (Lifecycle, error) {

@@ -1,0 +1,142 @@
+package agentmessage
+
+import (
+	"cmp"
+
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
+)
+
+// Outcomes of a Status that no attempt has: nothing is logged for the message,
+// or its log cannot be read.
+const (
+	OutcomeNone          = "none"
+	OutcomeLogUnreadable = "log_unreadable"
+)
+
+// transient are the reasons nothing was sent for that pass without the
+// sender: the recipient gets free or starts again, its session registers, or
+// Herdr answers.
+var transient = map[string]bool{
+	ReasonDeliveryInProgress: true, ReasonHerdrUnavailable: true, ReasonRecipientNotRunning: true, ReasonRecipientAmbiguous: true,
+	ReasonRecipientBlocked: true, ReasonRecipientStateUnknown: true, ReasonRecipientWorking: true, ReasonInputHasText: true,
+	ReasonInputUnreadable: true, ReasonSessionNotBound: true,
+}
+
+// Retries reports whether DeliverPending tries a message again after last,
+// its last attempt: when there is none, or nothing was sent for a reason that
+// passes. After unknown the line may stand in the terminal, and an outcome or
+// reason this version does not know is never sent by itself.
+func Retries(last Attempt) bool {
+	return last.Outcome == "" || last.Outcome == OutcomeNotDelivered && transient[last.Reason]
+}
+
+// Status is the delivery of one message as a list shows it: its last attempt,
+// when it was last checked, how many attempts are logged and whether Ply
+// tries again by itself. Readers must accept outcomes and reasons they do not
+// know.
+type Status struct {
+	Outcome       string `json:"outcome"`
+	Reason        string `json:"reason,omitempty"`
+	At            string `json:"at,omitempty"`
+	LastCheckedAt string `json:"last_checked_at,omitempty"`
+	Attempts      int    `json:"attempts"`
+	Retry         bool   `json:"retry"`
+}
+
+// Undelivered reports whether the message with this status still waits to
+// reach its recipient's terminal.
+func (s Status) Undelivered(state assignment.State) bool {
+	return state == assignment.StateAvailable && s.Outcome != OutcomeDelivered && s.Outcome != OutcomeStoredForOwner
+}
+
+// StatusOf returns the delivery status of the message item in the assignments
+// directory dir. A message to owner is stored for the owner when it is created.
+func StatusOf(dir string, item assignment.ViewItem) (Status, error) {
+	if item.To == agentregister.OwnerName {
+		return Status{Outcome: OutcomeStoredForOwner, At: item.CreatedAt}, nil
+	}
+	attempts, lastCheckedAt, err := readLog(dir, item.ID)
+	if err != nil {
+		return Status{}, err
+	}
+	if len(attempts) == 0 {
+		return Status{Outcome: OutcomeNone, Retry: item.State == assignment.StateAvailable}, nil
+	}
+	last := attempts[len(attempts)-1]
+	return Status{Outcome: last.Outcome, Reason: last.Reason, At: last.At, LastCheckedAt: cmp.Or(lastCheckedAt, last.At),
+		Attempts: len(attempts), Retry: item.State == assignment.StateAvailable && Retries(last)}, nil
+}
+
+// Pending is one message DeliverPending looked at: the attempt it made, or
+// the last logged outcome when the message waits behind an older one to the
+// same recipient.
+type Pending struct {
+	ID        string `json:"id"`
+	To        string `json:"to"`
+	From      string `json:"from"`
+	Attempted bool   `json:"attempted"`
+	Outcome   string `json:"outcome"`
+	Reason    string `json:"reason,omitempty"`
+	Retry     bool   `json:"retry"`
+	// Session and Pane are the recipient's, as far as the attempt found them.
+	Session string `json:"session,omitempty"`
+	Pane    string `json:"pane,omitempty"`
+}
+
+// DeliverPending makes one automatic attempt (see DeliverWaiting) for every
+// available message of the directory that Retries, oldest first. When a
+// message to a recipient is not delivered, the later ones to it wait for the
+// next run. delivered, when set, is called for each message as soon as it is
+// delivered, before the next one is tried. A message that cannot be read or
+// tried fails the run after the others were tried.
+func (d Delivery) DeliverPending(delivered func(Pending)) ([]Pending, error) {
+	list, err := assignment.Open(d.Dir).ListView(assignment.ViewAvailable)
+	if err != nil {
+		return nil, err
+	}
+	var failed error
+	if len(list.Invalid) > 0 {
+		failed = &assignment.Error{Class: assignment.ClassInvalid, Detail: list.Invalid[0].File + ": " + list.Invalid[0].Error}
+	}
+	pending, waits := []Pending{}, map[string]bool{}
+	for _, item := range list.Items {
+		if item.To == "" || item.To == agentregister.OwnerName {
+			continue
+		}
+		// The log is read here only to leave out what does not wait; whether
+		// an attempt is made is decided under the recipient's lock.
+		attempts, _, err := readLog(d.Dir, item.ID)
+		if err != nil {
+			failed = cmp.Or(failed, err)
+			continue
+		}
+		var last Attempt
+		if len(attempts) > 0 {
+			last = attempts[len(attempts)-1]
+		}
+		if !Retries(last) {
+			continue
+		}
+		looked := Pending{ID: item.ID, To: item.To, From: item.From, Outcome: cmp.Or(last.Outcome, OutcomeNone), Reason: last.Reason, Retry: true}
+		if !waits[item.To] {
+			result, err := d.deliver(item.ID, true)
+			if err != nil {
+				failed = cmp.Or(failed, err)
+				continue
+			}
+			if !result.Attempted {
+				// Taken, delivered or tried by someone else since the log was read.
+				continue
+			}
+			looked.Attempted, looked.Outcome, looked.Reason, looked.Retry = true, result.Outcome, result.Reason, result.Retry
+			looked.Session, looked.Pane = result.Session, result.Pane
+			waits[item.To] = result.Outcome != OutcomeDelivered
+			if result.Outcome == OutcomeDelivered && delivered != nil {
+				delivered(looked)
+			}
+		}
+		pending = append(pending, looked)
+	}
+	return pending, failed
+}

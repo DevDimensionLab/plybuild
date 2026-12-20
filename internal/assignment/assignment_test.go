@@ -577,3 +577,60 @@ func TestReadFilesWithAndWithoutRefs(t *testing.T) {
 		})
 	}
 }
+
+// An order carries the owner's card and the option that is the yes; both are
+// stored once and read back, and a file without them has none.
+func TestAddWithApprovalRoundTrips(t *testing.T) {
+	s, dir := testStore(t)
+	approval := &Approval{QuestionID: "hiq_00000000000000000000000000000001", OptionID: "godta"}
+	added, err := s.WithApproval(approval).AddMessage("Bygg B3", "text\n", []string{"ply"}, nil, "ply-planner", "plyapp-plan")
+	if err != nil || !reflect.DeepEqual(added.Approval, approval) {
+		t.Fatalf("add %+v %v", added, err)
+	}
+	read, err := s.Read("ASSIGNMENT-1")
+	if err != nil || !reflect.DeepEqual(read, added) {
+		t.Fatalf("read %+v %v, want %+v", read, err, added)
+	}
+	contents, err := os.ReadFile(filepath.Join(dir, "ASSIGNMENT-1.json"))
+	if err != nil || !strings.Contains(string(contents), `"approval": {
+    "question_id": "hiq_00000000000000000000000000000001",
+    "option_id": "godta"
+  }`) {
+		t.Fatalf("file %s %v", contents, err)
+	}
+	plain := mustAdd(t, s, "Uten kort")
+	if plain.Approval != nil {
+		t.Fatalf("approval %+v on an Assignment added without one", plain.Approval)
+	}
+	if contents, _ := os.ReadFile(filepath.Join(dir, "ASSIGNMENT-2.json")); strings.Contains(string(contents), "approval") {
+		t.Fatalf("file %s", contents)
+	}
+}
+
+func TestApprovalIsValidatedBeforeAnyWriteAndOnRead(t *testing.T) {
+	s, dir := testStore(t)
+	for name, approval := range map[string]Approval{
+		"no question":       {OptionID: "godta"},
+		"no option":         {QuestionID: "hiq_1"},
+		"two-line question": {QuestionID: "hiq_1\nx", OptionID: "godta"},
+		"long option":       {QuestionID: "hiq_1", OptionID: strings.Repeat("a", 201)},
+	} {
+		_, err := s.WithApproval(&approval).Add("T", "text\n", []string{"ply"}, nil)
+		if requireClass(t, err, ClassInvalidArguments); t.Failed() {
+			t.Fatal(name)
+		}
+		requireAbsent(t, filepath.Join(dir, "ASSIGNMENT-1.json"))
+	}
+	for name, field := range map[string]string{
+		"not an object":  `"approval":"hiq_1"`,
+		"empty option":   `"approval":{"question_id":"hiq_1","option_id":""}`,
+		"unknown member": `"approval":{"question_id":"hiq_1","option_id":"godta","extra":1}`,
+	} {
+		writeRaw(t, dir, "ASSIGNMENT-1.json", strings.Replace(validFile("ASSIGNMENT-1"), "}", ","+field+"}", 1))
+		if _, err := s.Read("ASSIGNMENT-1"); err == nil {
+			t.Fatalf("%s was read", name)
+		} else {
+			requireClass(t, err, ClassInvalid)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
@@ -136,38 +137,133 @@ func (d agentMessageDependencies) messageSender(records []agentregister.Record) 
 	return requesterForSession(records, provider+":"+session)
 }
 
-// deliver makes one delivery attempt for a stored message.
-func (d agentMessageDependencies) deliver(stderr io.Writer, project workspace.ProjectRecord, records []agentregister.Record, id string) (agentmessage.Result, error) {
+// completeRecords are the posts of the register read now, or a failure when
+// a post cannot be read: an incomplete register cannot say whether a
+// recipient exists or is the only one with its name.
+func (d agentMessageDependencies) completeRecords() ([]agentregister.Record, error) {
+	state, err := plyStateDir()
+	if err != nil {
+		return nil, &agentregister.Error{Class: agentregister.ClassIOError, Detail: "could not resolve the state directory"}
+	}
+	records, invalid, err := agentregister.Open(filepath.Join(state, "agents"), d.now).List()
+	if err == nil && len(invalid) != 0 {
+		err = fmt.Errorf("read agent register: %s: %s", invalid[0].File, invalid[0].Error)
+	}
+	return records, err
+}
+
+// deliver makes one delivery attempt for a stored message: the one someone
+// asked for by hand, or with waiting the first one of a send, which never
+// repeats what another delivery may already have sent.
+func (d agentMessageDependencies) deliver(stderr io.Writer, project workspace.ProjectRecord, records []agentregister.Record, id string, waiting bool) (agentmessage.Result, error) {
 	directory, err := project.Data().Assignments()
 	if err != nil {
 		return agentmessage.Result{}, err
 	}
-	result, err := (agentmessage.Delivery{Dir: directory, Project: string(project.ID), Records: records, Herdr: d.herdr, Now: d.now, Sleep: d.sleep}).Deliver(id)
+	delivery := d.delivery(directory, project, records)
+	attempt := delivery.Deliver
+	if waiting {
+		attempt = delivery.DeliverWaiting
+	}
+	result, err := attempt(id)
 	// The saved screen is available through assignment show --format json.
 	result.InputScreenANSI = nil
 	if err != nil || !result.Attempted || result.Outcome != agentmessage.OutcomeDelivered {
 		return result, err
 	}
+	d.delivered(stderr, project, id, result.Attempt.Session, result.Attempt.Pane)
+	return result, nil
+}
+
+func (d agentMessageDependencies) delivery(directory string, project workspace.ProjectRecord, records []agentregister.Record) agentmessage.Delivery {
+	return agentmessage.Delivery{Dir: directory, Project: string(project.ID), Records: records, Herdr: d.herdr, Now: d.now, Sleep: d.sleep}
+}
+
+// delivered sets the working status of the recipient a message was delivered
+// to and marks its tab; a failure is a warning.
+func (d agentMessageDependencies) delivered(stderr io.Writer, project workspace.ProjectRecord, id, session, pane string) {
 	status, err := openAgentStatus(project)
 	if err == nil {
-		_, err = status.Set(result.Attempt.Session, result.Attempt.Pane, agentstatus.StateWorking, id, 4*time.Hour)
+		_, err = status.Set(session, pane, agentstatus.StateWorking, id, 4*time.Hour)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "warning: delivered %s, but could not set working status for %s in Project %s: %s\n",
-			id, result.Attempt.Session, project.ID, agentStatusErrorClass(err))
-		return result, nil
+			id, session, project.ID, agentStatusErrorClass(err))
+		return
 	}
-	writeAgentTabFailure(stderr, d.register.syncAgentTabWithWarning(result.Attempt.Session, nil, stderr))
-	return result, nil
+	writeAgentTabFailure(stderr, d.register.syncAgentTabWithWarning(session, nil, stderr))
+}
+
+// pendingProject is what deliver --pending did in one Project.
+type pendingProject struct {
+	Project  workspace.ProjectID    `json:"project"`
+	Messages []agentmessage.Pending `json:"messages"`
+}
+
+// deliverPending tries the waiting messages of the Project, or of every
+// Project of the workspace. Every attempt reads the whole register again, and
+// the recipient's status is set as each message is delivered. A Project that
+// fails does not stop the others; the first failure is returned with what was
+// done.
+func (d agentMessageDependencies) deliverPending(stderr io.Writer, project string) ([]pendingProject, error) {
+	var projects []workspace.ProjectRecord
+	if project != "" {
+		resolved, err := resolveAssignmentProject(d.register.workspace, project)
+		if err != nil {
+			return nil, err
+		}
+		projects = []workspace.ProjectRecord{resolved}
+	} else {
+		var err error
+		if projects, err = dataUsageProjects(d.register.workspace, ""); err != nil {
+			return nil, err
+		}
+	}
+	done := []pendingProject{}
+	var failed error
+	for _, project := range projects {
+		directory, err := project.Data().Assignments()
+		if err != nil {
+			failed = cmp.Or(failed, err)
+			continue
+		}
+		delivery := d.delivery(directory, project, nil)
+		delivery.Register = d.completeRecords
+		messages, err := delivery.DeliverPending(func(message agentmessage.Pending) {
+			d.delivered(stderr, project, message.ID, message.Session, message.Pane)
+		})
+		failed = cmp.Or(failed, err)
+		if messages == nil {
+			messages = []agentmessage.Pending{}
+		}
+		done = append(done, pendingProject{project.ID, messages})
+	}
+	return done, failed
 }
 
 // notDelivered is the failure of an attempt that did not end as delivered,
 // with the command that tries the same message again.
 func notDelivered(id, project string, result agentmessage.Result) error {
 	if result.Attempted && result.Outcome != agentmessage.OutcomeDelivered {
-		return &assignment.Error{Class: classNotDelivered, Detail: id + " " + deliveryText(result.Attempt) + "; run ply agent message deliver " + id + " --project " + project}
+		return notDeliveredError(id, project, result.Attempt)
 	}
 	return nil
+}
+
+func notDeliveredError(id, project string, attempt agentmessage.Attempt) error {
+	return &assignment.Error{Class: classNotDelivered, Detail: id + " " + deliveryText(attempt) + "; run ply agent message deliver " + id + " --project " + project}
+}
+
+// notSent is the failure of a send whose message waits for the sender: it is
+// still available, has not reached the recipient and Ply does not try again
+// by itself. That is also so when another delivery got to the message first
+// and may have sent its line.
+func notSent(id, project string, result agentmessage.Result) error {
+	if result.Retry || result.State != assignment.StateAvailable ||
+		result.Outcome == agentmessage.OutcomeDelivered || result.Outcome == agentmessage.OutcomeStoredForOwner {
+		return nil
+	}
+	return notDeliveredError(id, project, result.Attempt)
 }
 
 // storedError is a failure after the message was stored. It keeps the class
@@ -192,7 +288,7 @@ type sentMessage struct {
 
 // sendMessage stores one Assignment in the recipient's Project and attempts delivery once.
 // An empty sender is resolved from the current session or model job.
-func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentregister.Record, to, from, title string, body io.Reader, repos, refs []string) (sentMessage, error) {
+func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentregister.Record, to, from, title string, body io.Reader, repos, refs []string, approval *assignment.Approval) (sentMessage, error) {
 	var sent sentMessage
 	recipientProject, repo, err := agentmessage.Recipient(records, to)
 	if err != nil {
@@ -221,6 +317,9 @@ func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentr
 		from = sender.name
 		warnUnprefixedRefs(stderr, sender.project, recipientProject, refs)
 	}
+	if err := requireAccepted(d.register.workspace, approval); err != nil {
+		return sent, err
+	}
 	text, err := readMessageBody(body)
 	if err != nil {
 		return sent, err
@@ -229,7 +328,7 @@ func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentr
 	if err != nil {
 		return sent, err
 	}
-	added, err := assignment.Open(dir).AddMessage(title, text, repos, nil, to, from, refs...)
+	added, err := assignment.Open(dir).WithApproval(approval).AddMessage(title, text, repos, nil, to, from, refs...)
 	if err != nil {
 		return sent, err
 	}
@@ -255,7 +354,7 @@ func warnUnprefixedRefs(stderr io.Writer, senderProject, recipientProject string
 
 func (d agentMessageDependencies) deliverStoredMessage(stderr io.Writer, project workspace.ProjectRecord, records []agentregister.Record, message assignment.Assignment) (sentMessage, error) {
 	sent := sentMessage{Project: project.ID, Assignment: message}
-	result, err := d.deliver(stderr, project, records, message.ID)
+	result, err := d.deliver(stderr, project, records, message.ID, true)
 	if err != nil {
 		return sent, &storedError{cause: err, id: message.ID, project: string(project.ID)}
 	}
@@ -306,7 +405,11 @@ func writeSentMessage(cmd *cobra.Command, format string, sent sentMessage, faile
 	} else {
 		answer := sent.Assignment.ID + "\n"
 		if sent.Delivery != nil {
-			answer += deliveryText(sent.Delivery.Attempt) + "\n"
+			answer += deliveryText(sent.Delivery.Attempt)
+			if sent.Delivery.Retry {
+				answer += " retry"
+			}
+			answer += "\n"
 		}
 		_, err = io.WriteString(cmd.OutOrStdout(), answer)
 	}
@@ -316,7 +419,7 @@ func writeSentMessage(cmd *cobra.Command, format string, sent sentMessage, faile
 	if err != nil {
 		return &storedError{cause: err, id: sent.Assignment.ID, project: string(sent.Project)}
 	}
-	return notDelivered(sent.Assignment.ID, string(sent.Project), *sent.Delivery)
+	return notSent(sent.Assignment.ID, string(sent.Project), *sent.Delivery)
 }
 
 // deliveryText is one attempt as "<outcome> [<reason>]", or no_attempt;
@@ -333,6 +436,19 @@ func deliveryText(a agentmessage.Attempt) string {
 	return a.Outcome + " " + a.Reason
 }
 
+// pendingText is one message of deliver --pending as "<outcome> [<reason>]
+// [retry]", or waits when it stands behind an older message to its recipient.
+func pendingText(m agentmessage.Pending) string {
+	if !m.Attempted {
+		return "waits"
+	}
+	text := deliveryText(agentmessage.Attempt{Outcome: m.Outcome, Reason: m.Reason, Pane: m.Pane})
+	if m.Retry {
+		text += " retry"
+	}
+	return text
+}
+
 // newAgentMessageCommand is ply agent message: send and deliver.
 func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	command := &cobra.Command{
@@ -340,9 +456,10 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 		Short: "Send a message to another agent by its name",
 		Long: "A message is an Assignment with to and from, stored in the recipient's Project (<project wrapper>/data/assignments/). The recipient reads it with ply assignment show, takes it when it starts and marks it done; reply stores the answer with a reference and marks the held message done.\n" +
 			"Ply delivers a message by typing one line that names the Assignment into the recipient's terminal through Herdr, and only when that is safe. Every attempt is logged in data/assignments/.delivery/ and shown by ply assignment show.\n" +
-			"Ply never tries again by itself: a message that is not delivered fails with the reason, and the sender decides what happens next.",
+			"A message that is not delivered for a reason that passes is tried again by deliver --pending, which a ply loop job runs: the sender does nothing. After any other reason, and after unknown, the sender decides what happens next. ply assignment list --undelivered shows what has not reached its recipient.",
 		Example: "  printf '%s\\n' 'Kan du se på PLAN-12?' | ply agent message send plybuild-plan --title 'Spørsmål om PLAN-12'\n" +
-			"  ply agent message deliver ASSIGNMENT-9 --project ply",
+			"  ply agent message deliver ASSIGNMENT-9 --project ply\n" +
+			"  ply agent message deliver --pending",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				return assignmentInvalidArguments("unknown message command")
@@ -351,16 +468,20 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
-	var format, title, project string
+	var format, title, project, approval string
 	var repos, refs []string
-	validate := func(cmd *cobra.Command, args []string) error {
-		if len(args) != 1 {
-			return assignmentInvalidArguments(fmt.Sprintf("expected 1 positional argument, got %d", len(args)))
-		}
+	var pending bool
+	validFormat := func() error {
 		if format != "text" && format != "json" {
 			return assignmentInvalidArguments("--format must be text or json")
 		}
 		return nil
+	}
+	validate := func(cmd *cobra.Command, args []string) error {
+		if len(args) != 1 {
+			return assignmentInvalidArguments(fmt.Sprintf("expected 1 positional argument, got %d", len(args)))
+		}
+		return validFormat()
 	}
 	add := func(c *cobra.Command) *cobra.Command {
 		c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
@@ -371,16 +492,18 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	}
 
 	send := add(&cobra.Command{
-		Use:   "send <name> --title <title> [--repo <repo-id>]... [--ref <ref>]...",
+		Use:   "send <name> --title <title> [--repo <repo-id>]... [--ref <ref>]... [--approval <hiq_id>=<option-id>]",
 		Short: "Store a message to the agent with that name and deliver it once",
 		Long: "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is owner when no agent session is present, the registered name inside an agent session, or loop:<job> in a run of a ply loop job: Ply finds the job from PLY_LOOP_RUN_ID in its run records and refuses an ID that is not a running run whose job holds its run lock.\n" +
 			"The posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\n" +
 			"Each --ref is one free-text reference to what the message is about or answers, such as ASSIGNMENT-7 or plyapp:ASSIGNMENT-12, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters. Ply stores them and never resolves them; ply assignment list --ref finds the message. The line typed into the recipient's terminal does not change.\n" +
 			"The message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types «<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>».\n" +
 			"For a working Codex, Ply waits for the line to appear in the input field, presses Tab once, and checks that the line is in the queue and the field is empty.\n" +
-			"Output is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>. When it is not delivered send exits with " + classNotDelivered + " and the message stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\n" +
+			"--approval makes the message an order that rests on the owner's answer to a question: the question ID and the option that is the yes, such as hiq_…=godta. Ply reads the question and refuses with " + classApprovalNotAccepted + ", storing nothing, unless it is answered with that option. ply assignment show reads the question back.\n" +
+			"When deliver --pending got to the new message first, send makes no attempt of its own unless that one ended with a reason that passes, and prints the outcome of the attempt that was made.\n" +
+			"Output is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>, followed by retry when Ply tries again by itself; send then exits 0 and the sender does nothing. Otherwise a message that is not delivered makes send exit with " + classNotDelivered + " and stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\n" +
 			"Once the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\n" +
-			"Reasons for not_delivered: recipient_not_running, session_not_bound <panes> (no live session has the name, but Herdr has agent panes with the name or in a tab with it as label: the agent may run without the session it registered), recipient_ambiguous (several live sessions with the name), recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), herdr_unavailable, recipient_blocked, recipient_state_unknown, input_has_text, input_unreadable, delivery_in_progress.\n" +
+			"Reasons for not_delivered that Ply tries again after: recipient_not_running, session_not_bound <panes> (no live session has the name, but Herdr has agent panes with the name or in a tab with it as label: the agent may run without the session it registered), recipient_ambiguous (several live sessions with the name), herdr_unavailable, recipient_blocked, recipient_state_unknown, input_has_text, input_unreadable, delivery_in_progress. Reasons it does not try again after: recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in) and recipient_not_registered (no post and no pane has the name).\n" +
 			"After unknown the line may have been typed. Reasons include already_on_screen (the message was visible before sending), input_message_not_observed (the Codex field never showed the line), tab_failed (Herdr could not confirm sending Tab), not_in_queue (the queue did not show the line), and input_still_has_message (the line remained in the input field). For input_still_has_message or input_unreadable after submitting to Claude and observing working, and for input_unreadable when Claude's field stayed unreadable for 2 s before sending, Ply saves the last ANSI screen it could read, if any. Run ply assignment show ASSIGNMENT-n --format json to read it. Readers must accept reasons they do not know.\n" +
 			"delivered means Herdr accepted the line and Ply saw a sign of it; that the recipient has read it shows only when it takes the Assignment.",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -400,12 +523,19 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			sent, failed := d.sendMessage(cmd.ErrOrStderr(), records, to, "", title, cmd.InOrStdin(), repos, refs)
+			var order *assignment.Approval
+			if cmd.Flags().Changed("approval") {
+				if order, err = parseApproval(approval); err != nil {
+					return err
+				}
+			}
+			sent, failed := d.sendMessage(cmd.ErrOrStderr(), records, to, "", title, cmd.InOrStdin(), repos, refs, order)
 			return writeSentMessage(cmd, format, sent, failed)
 		},
 	})
 	send.Flags().StringVar(&title, "title", "", "one-line title (required)")
 	send.Flags().StringArrayVar(&refs, "ref", nil, "free-text reference to other work (repeatable)")
+	send.Flags().StringVar(&approval, "approval", "", "the owner's answer the order rests on: <hiq_id>=<option-id>")
 	send.Flags().StringArrayVar(&repos, "repo", nil, "repo ID of the recipient's Project the message concerns (repeatable; default: the repo of the recipient's register post)")
 
 	reply := add(&cobra.Command{
@@ -430,13 +560,43 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	reply.Flags().StringVar(&title, "title", "", "one-line reply title (default: Svar: <original title>)")
 
 	deliver := add(&cobra.Command{
-		Use:   "deliver <ASSIGNMENT-n>",
+		Use:   "deliver (<ASSIGNMENT-n> | --pending)",
 		Short: "Try once more to deliver a message that is not delivered",
 		Long: "Make one delivery attempt for a stored message, under the rules of send. It sends only when the message is still available and its last attempt is not delivered; otherwise it prints <id> not sent (<state>): <last outcome> and exits 0. After unknown the line may already be in the recipient's terminal: look before you deliver again.\n" +
 			"It prints <id> <outcome> [<reason>] and exits with " + classNotDelivered + " when the attempt did not end as delivered; the error ends with the command to run again.\n" +
-			"Without --project the single Project whose wrapper contains the current directory is used; the ID is the one send printed, in the recipient's Project.",
-		Args: validate,
+			"Without --project the single Project whose wrapper contains the current directory is used; the ID is the one send printed, in the recipient's Project.\n" +
+			"--pending takes no ID and tries every message that waits: available, to an agent, and either never attempted or not delivered for a reason that passes (see send), oldest first. When a message to a recipient is not delivered, the later ones to it wait for the next run and print waits. Whether a message is tried is decided under the recipient's lock from its log as it stands then, so a line another delivery may have sent is not sent again. Every attempt reads the agent register again, and a register with a post that cannot be read fails the message. The recipient's status is set as each message is delivered. An attempt that ends like the last logged one is not logged again; the log keeps last_checked_at. Without --project it covers every Project of the workspace, so a ply loop job with args [\"agent\", \"message\", \"deliver\", \"--pending\"] delivers what waits. It prints <project> <id> to:<name> <outcome> [<reason>] [retry] per message and exits 0 also when messages still wait; it fails only when a Project, an Assignment, a delivery log or the agent register cannot be read, after the others were tried.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if !pending {
+				return validate(cmd, args)
+			}
+			if len(args) != 0 {
+				return assignmentInvalidArguments("--pending takes no Assignment ID")
+			}
+			return validFormat()
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if pending {
+				done, failed := d.deliverPending(cmd.ErrOrStderr(), project)
+				if done == nil {
+					return failed
+				}
+				var err error
+				if format == "json" {
+					err = writeAssignmentJSON(cmd.OutOrStdout(), struct {
+						Projects []pendingProject `json:"projects"`
+					}{done})
+				} else {
+					var out strings.Builder
+					for _, p := range done {
+						for _, m := range p.Messages {
+							fmt.Fprintf(&out, "%s %s to:%s %s\n", p.Project, m.ID, m.To, pendingText(m))
+						}
+					}
+					_, err = io.WriteString(cmd.OutOrStdout(), out.String())
+				}
+				return cmp.Or(failed, err)
+			}
 			resolved, err := resolveAssignmentProject(d.register.workspace, project)
 			if err != nil {
 				return err
@@ -445,7 +605,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := d.deliver(cmd.ErrOrStderr(), resolved, records, args[0])
+			result, err := d.deliver(cmd.ErrOrStderr(), resolved, records, args[0], false)
 			if err != nil {
 				return err
 			}
@@ -468,6 +628,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			return notDelivered(args[0], string(resolved.ID), result)
 		},
 	})
-	deliver.Flags().StringVar(&project, "project", "", "the recipient's Project ID (default: the Project whose wrapper contains the current directory)")
+	deliver.Flags().StringVar(&project, "project", "", "the recipient's Project ID (default: the Project whose wrapper contains the current directory; with --pending every Project of the workspace)")
+	deliver.Flags().BoolVar(&pending, "pending", false, "try every message that waits instead of one")
 	return command
 }

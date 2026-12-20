@@ -34,13 +34,14 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			"Without --project the single Project whose wrapper contains the current directory is used.\n" +
 			"--workspace selects a workspace by its physical root instead of the current directory, for an agent working outside it.\n" +
 			"An agent takes an Assignment before working on it and marks it done when finished; done puts it in the archive view of list. The original file is never changed: the lifecycle is kept in data/assignments/.lifecycle/.\n" +
+			"An Assignment added with --approval is an order that rests on the owner's answer to a question; show reads the question back.\n" +
 			"An agent session starts on one with the ply-assignment skill: /ply-assignment ASSIGNMENT-<n>.\n" +
 			"A message between agents (ply agent message send) is an Assignment with to and from; show and list show them.\n" +
 			"An Assignment may carry refs: free-text references to other work, such as ASSIGNMENT-7, plyapp:ASSIGNMENT-12 or PLAN-352 c3. Ply stores, shows and filters them (list --ref) and never resolves them.",
 		Example: "  printf '%s\\n' 'Vis repo-tags i backlog list.' | ply assignment add --title 'Vis repo-tags' --repo ply --topic backlog\n" +
 			"  ply assignment show ASSIGNMENT-7 --format json\n" +
 			"  ply assignment take ASSIGNMENT-7 --revision 0 --as claude:<session-id>\n" +
-			"  ply assignment done ASSIGNMENT-7 --claim <claim>\n" +
+			"  ply assignment done ASSIGNMENT-7\n" +
 			"  ply assignment mark ASSIGNMENT-8 --read\n" +
 			"  ply assignment list --project ply --view archive",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -58,11 +59,11 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 		return assignmentInvalidArguments("invalid flag")
 	})
 
-	var root, project, format, title, actor, claim, reason, view string
+	var root, project, format, title, actor, claim, reason, view, approval string
 	var to, from, since string
 	var repos, topics, refs []string
 	var revision int
-	var revoke bool
+	var revoke, undelivered bool
 	command.PersistentFlags().StringVar(&root, "workspace", "", "physical workspace root (default: the workspace containing the current directory)")
 	addFlags := func(c *cobra.Command) *cobra.Command {
 		c.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
@@ -83,8 +84,9 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	}
 	var resolved workspace.ProjectRecord
 	var directory string
+	// rooted is d at --workspace, once open has run.
+	rooted := d
 	open := func() (assignment.Store, error) {
-		rooted := d
 		if root != "" {
 			var err error
 			if rooted, err = workspace.AtRoot(d, root); err != nil {
@@ -111,10 +113,11 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	}
 
 	addCommand := addFlags(&cobra.Command{
-		Use:   "add --title <title> --repo <repo-id>... [--topic <topic>]... [--ref <ref>]...",
+		Use:   "add --title <title> --repo <repo-id>... [--topic <topic>]... [--ref <ref>]... [--approval <hiq_id>=<option-id>]",
 		Short: "Add an Assignment with text from stdin",
 		Long: "Add an Assignment with the text read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). Each --repo must be a repo ID of the Project. It prints the new ID.\n" +
 			"Each --ref is one free-text reference, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters.\n" +
+			"--approval makes the Assignment an order that rests on the owner's answer to a question: the question ID and the option that is the yes, such as hiq_…=godta. Ply reads the question and refuses with " + classApprovalNotAccepted + ", storing nothing, unless it is answered with that option.\n" +
 			"If the answer is lost, or add fails after the file may have been written, run list and look up the title before trying again.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
@@ -138,11 +141,20 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 					return assignmentInvalidArguments("--repo must be a repo ID of project " + string(resolved.ID))
 				}
 			}
+			var order *assignment.Approval
+			if cmd.Flags().Changed("approval") {
+				if order, err = parseApproval(approval); err != nil {
+					return err
+				}
+				if err := requireAccepted(rooted, order); err != nil {
+					return err
+				}
+			}
 			text, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), assignmentStdinLimit))
 			if err != nil {
 				return &assignment.Error{Class: assignment.ClassIOError, Detail: "read stdin"}
 			}
-			added, err := store.Add(title, string(text), repos, topics, refs...)
+			added, err := store.WithApproval(order).Add(title, string(text), repos, topics, refs...)
 			if err != nil {
 				return err
 			}
@@ -156,12 +168,14 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	addCommand.Flags().StringArrayVar(&repos, "repo", nil, "repo ID of the Project the Assignment concerns (repeatable, at least one)")
 	addCommand.Flags().StringArrayVar(&topics, "topic", nil, "topic (repeatable)")
 	addCommand.Flags().StringArrayVar(&refs, "ref", nil, "free-text reference to other work (repeatable)")
+	addCommand.Flags().StringVar(&approval, "approval", "", "the owner's answer the order rests on: <hiq_id>=<option-id>")
 
 	addFlags(&cobra.Command{
 		Use:   "show <ASSIGNMENT-n>",
 		Short: "Show one Assignment with its text",
-		Long:  "Show one Assignment with its text, refs and lifecycle, including read_at (RFC3339 or null in JSON). A message also has to and from and, under delivery, every delivery attempt: at, session, pane, state, outcome and reason. Readers must accept outcomes and reasons they do not know.",
-		Args:  validate(1),
+		Long: "Show one Assignment with its text, refs and lifecycle, including read_at (RFC3339 or null in JSON). A message also has to and from and, under delivery, every delivery attempt: at, session, pane, state, outcome and reason. Readers must accept outcomes and reasons they do not know.\n" +
+			"An order shows its approval: the question, the option that is the yes and, read from the question now, status (accepted, other_option, waiting, withdrawn, not_found or unreadable), the option the owner chose, when, and the owner's comment, which is part of the decision. Readers must accept statuses they do not know. Text has approval: <question> <option> <status> [<answered_at>] and, when the owner wrote one, approval comment: <text>.",
+		Args: validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := open()
 			if err != nil {
@@ -181,17 +195,24 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 					return err
 				}
 			}
+			var order *shownApproval
+			if a.Approval != nil {
+				order = new(readApproval(rooted, *a.Approval))
+			}
 			shared := sharedExperience(resolved, strings.Join(append([]string{a.Title, a.Text}, a.Topics...), "\n"), a.Repos...)
 			if format == "json" {
+				// The approval is shown once, with its question as it is now.
+				a.Approval = nil
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Project    workspace.ProjectID    `json:"project"`
 					Assignment assignment.Assignment  `json:"assignment"`
 					Lifecycle  assignment.Lifecycle   `json:"lifecycle"`
+					Approval   *shownApproval         `json:"approval,omitempty"`
 					Delivery   []agentmessage.Attempt `json:"delivery,omitempty"`
 					Knowledge  []knowledge.Item       `json:"knowledge,omitempty"`
-				}{resolved.ID, a, lifecycle, attempts, shared})
+				}{resolved.ID, a, lifecycle, order, attempts, shared})
 			}
-			return writeAssignmentText(cmd.OutOrStdout(), a, lifecycle, attempts, shared)
+			return writeAssignmentText(cmd.OutOrStdout(), a, lifecycle, order, attempts, shared)
 		},
 	})
 
@@ -285,23 +306,33 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	releaseCommand.Flags().StringVar(&reason, "reason", "", "why the claim is revoked (with --revoke)")
 
 	doneCommand := addFlags(&cobra.Command{
-		Use:   "done <ASSIGNMENT-n> --claim <claim>",
+		Use:   "done <ASSIGNMENT-n> [--claim <claim>]",
 		Short: "Mark a taken Assignment done; it moves to the archive view",
 		Long: "The holder marks the work done. In the same atomic write the Assignment leaves the available and taken views and appears in list --view archive. Done is final; a follow-up is a new Assignment.\n" +
-			"Repeating it with the same claim changes nothing. On an uncertain result (result unknown, run show) run show before anything else.",
-		Args: func(cmd *cobra.Command, args []string) error {
-			if err := validate(1)(cmd, args); err != nil {
-				return err
-			}
-			return required(cmd, "claim")
-		},
+			"Without --claim the session itself must hold the Assignment: it was taken --as <provider>:<session-id>, the session in CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. With --claim the claim printed by take decides, whoever runs the command.\n" +
+			"Repeating it changes nothing. On an uncertain result (result unknown, run show) run show before anything else.",
+		Args: validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			holder := ""
+			if !cmd.Flags().Changed("claim") {
+				provider, session, err := optionalAgentSession()
+				if err != nil {
+					return assignmentInvalidArguments("both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set; pass --claim")
+				}
+				if session == "" {
+					return assignmentInvalidArguments("--claim is required outside an agent session")
+				}
+				holder = provider + ":" + session
+			}
 			return transition(cmd, args[0], func(store assignment.Store) (assignment.Lifecycle, error) {
+				if holder != "" {
+					return store.DoneByHolder(args[0], holder)
+				}
 				return store.Done(args[0], claim)
 			})
 		},
 	})
-	doneCommand.Flags().StringVar(&claim, "claim", "", "claim printed by take (required)")
+	doneCommand.Flags().StringVar(&claim, "claim", "", "claim printed by take (default: the session that holds the Assignment)")
 
 	var read, unread bool
 	markCommand := addFlags(&cobra.Command{
@@ -341,11 +372,13 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	markCommand.Flags().BoolVar(&unread, "unread", false, "mark as unread")
 
 	listCommand := addFlags(&cobra.Command{
-		Use:   "list [--view available|taken|archive|all] [--ref <ref>]... [--to <name>] [--from <name>] [--since <RFC3339>]",
+		Use:   "list [--view available|taken|archive|all] [--ref <ref>]... [--to <name>] [--from <name>] [--since <RFC3339>] [--undelivered]",
 		Short: "List Assignments by number, and files that cannot be read",
 		Long: "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\n" +
 			"Text lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\n" +
-			"JSON items have read_at (RFC3339 or null). Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp.\n" +
+			"JSON items have read_at (RFC3339 or null). Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp. updated_at is the latest of the lifecycle change, the read mark and, for a message, its last logged delivery attempt (delivery.at); a run that only moves last_checked_at does not change it.\n" +
+			"JSON items have delivery, null unless the item is a message: outcome and reason of the last delivery attempt, at, last_checked_at (the last time Ply tried with the same result), attempts and retry, true when Ply tries again by itself. outcome is delivered, not_delivered, unknown, stored_for_owner, none (no attempt logged) or log_unreadable. Readers must accept outcomes and reasons they do not know.\n" +
+			"--undelivered keeps the available messages that have not reached their recipient's terminal: outcome is not delivered or stored_for_owner. Their text lines have delivery:<outcome>[:<reason>] before to:. With --from <name> it is what a sender still waits to get delivered; --view taken --from <name> is what was taken and is not done.\n" +
 			"With --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
@@ -373,30 +406,57 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result.Items = slices.DeleteFunc(result.Items, func(item assignment.ViewItem) bool {
+			items := []listedAssignment{}
+			for _, item := range result.Items {
 				if (to != "" && item.To != to) || (from != "" && item.From != from) {
-					return true
+					continue
 				}
-				if since == "" {
-					return false
+				listed := listedAssignment{ViewItem: item}
+				updated, _ := time.Parse(time.RFC3339, item.UpdatedAt) // validated store timestamp
+				if item.To != "" {
+					status, err := agentmessage.StatusOf(directory, item)
+					if err != nil {
+						// One unreadable log does not stop the listing; show says why.
+						status = agentmessage.Status{Outcome: agentmessage.OutcomeLogUnreadable}
+					}
+					listed.Delivery = &status
+					// A delivery attempt changes the message as a reader sees it.
+					if at, err := time.Parse(time.RFC3339, status.At); err == nil && at.After(updated) {
+						updated = at
+						listed.UpdatedAt = at.Format(time.RFC3339Nano)
+					}
 				}
-				at, _ := time.Parse(time.RFC3339, item.UpdatedAt) // validated store timestamp
-				return !at.After(cutoff)
-			})
+				if since != "" && !updated.After(cutoff) {
+					continue
+				}
+				if !undelivered || listed.undelivered() {
+					items = append(items, listed)
+				}
+			}
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
-					Project workspace.ProjectID `json:"project"`
-					assignment.ViewResult
-				}{resolved.ID, result})
+					Project workspace.ProjectID      `json:"project"`
+					View    assignment.View          `json:"view"`
+					Items   []listedAssignment       `json:"items"`
+					Invalid []assignment.InvalidFile `json:"invalid"`
+				}{resolved.ID, result.View, items, result.Invalid})
 			}
 			var out strings.Builder
-			for _, item := range result.Items {
+			for _, listed := range items {
+				item := listed.ViewItem
 				title := item.Title
 				if len(item.Refs) > 0 {
 					title = "refs:" + strings.Join(item.Refs, ",") + " " + title
 				}
 				if item.To != "" {
 					title = "to:" + item.To + " from:" + item.From + " " + title
+				}
+				if listed.undelivered() {
+					delivery := "delivery:" + listed.Delivery.Outcome
+					if listed.Delivery.Reason != "" {
+						delivery += ":" + listed.Delivery.Reason
+					}
+					title = delivery + " " + title
 				}
 				if item.To == agentregister.OwnerName {
 					title = "read_at:" + assignmentReadAtText(item.ReadAt) + " " + title
@@ -418,9 +478,21 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	listCommand.Flags().StringVar(&to, "to", "", "only messages to this recipient")
 	listCommand.Flags().StringVar(&from, "from", "", "only messages from this sender")
 	listCommand.Flags().StringVar(&since, "since", "", "only Assignments updated after this RFC3339 timestamp")
+	listCommand.Flags().BoolVar(&undelivered, "undelivered", false, "only available messages that have not reached their recipient's terminal")
 	listCommand.Flags().StringVar(&view, "view", string(assignment.ViewAvailable), "available, taken, archive or all")
 	listCommand.Flags().StringArrayVar(&refs, "ref", nil, "only Assignments that carry this ref or have it as ID (repeatable: all must be present)")
 	return command
+}
+
+// listedAssignment is one item of list: the Assignment with its state and,
+// for a message, its delivery.
+type listedAssignment struct {
+	assignment.ViewItem
+	Delivery *agentmessage.Status `json:"delivery"`
+}
+
+func (l listedAssignment) undelivered() bool {
+	return l.Delivery != nil && l.Delivery.Undelivered(l.State)
 }
 
 func writeAssignmentLifecycleJSON(out io.Writer, project workspace.ProjectID, id string, lifecycle assignment.Lifecycle) error {
@@ -463,8 +535,9 @@ func resolveAssignmentProject(d workspace.Dependencies, value string) (workspace
 }
 
 // writeAssignmentText writes a with its text and, after a blank line, any
-// shared experience. A message also has its recipient, sender and attempts.
-func writeAssignmentText(out io.Writer, a assignment.Assignment, l assignment.Lifecycle, attempts []agentmessage.Attempt, shared []knowledge.Item) error {
+// shared experience. A message also has its recipient, sender and attempts,
+// and an order its approval.
+func writeAssignmentText(out io.Writer, a assignment.Assignment, l assignment.Lifecycle, order *shownApproval, attempts []agentmessage.Attempt, shared []knowledge.Item) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s %s\nrepos: %s\ntopics: %s\n", a.ID, a.Title, strings.Join(a.Repos, ", "), strings.Join(a.Topics, ", "))
 	if a.To != "" {
@@ -475,6 +548,12 @@ func writeAssignmentText(out io.Writer, a assignment.Assignment, l assignment.Li
 	}
 	if len(a.Refs) > 0 {
 		fmt.Fprintf(&b, "refs: %s\n", strings.Join(a.Refs, ", "))
+	}
+	if order != nil {
+		fmt.Fprintf(&b, "approval: %s\n", approvalText(*order))
+		if order.Comment != nil {
+			fmt.Fprintf(&b, "approval comment: %s\n", *order.Comment)
+		}
 	}
 	fmt.Fprintf(&b, "created: %s\nstate: %s\n", a.CreatedAt, lifecycleText(l))
 	for _, attempt := range attempts {

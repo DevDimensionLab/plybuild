@@ -1,9 +1,9 @@
 // Package agentmessage delivers a message, an Assignment with a recipient, to
 // the recipient's terminal through Herdr: one line that names the Assignment.
-// A delivery is one attempt under a lock per recipient name; nothing is ever
-// tried again by itself. Every attempt is logged in
-// <assignments>/.delivery/ASSIGNMENT-<n>.json, a list that only grows. The
-// Assignment and its lifecycle are never written.
+// A delivery is one attempt under a lock per recipient name. DeliverPending
+// tries the messages again that were not delivered for a reason that passes.
+// Every attempt is logged in <assignments>/.delivery/ASSIGNMENT-<n>.json, a
+// list that only grows. The Assignment and its lifecycle are never written.
 package agentmessage
 
 import (
@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -69,6 +70,9 @@ const (
 	// Nothing was sent: no live session has the name, but Herdr has agent
 	// panes with it as name or tab label; they are the attempt's pane.
 	ReasonSessionNotBound = "session_not_bound"
+	// Nothing was sent: the message's recipient has no post in the register
+	// and no pane with the name.
+	ReasonRecipientNotRegistered = "recipient_not_registered"
 )
 
 // Herdr is what a delivery reads from and sends through Herdr;
@@ -84,8 +88,9 @@ type Herdr interface {
 	Tabs() ([]agentwork.Tab, error)
 }
 
-// Attempt is one logged delivery attempt: when, the recipient's session and
-// pane and the Herdr state as far as they were found, and how it ended.
+// Attempt is one logged delivery attempt: when its outcome was written, the
+// recipient's session and pane and the Herdr state as far as they were found,
+// and how it ended.
 // Readers must accept outcomes and reasons they do not know.
 type Attempt struct {
 	At              string  `json:"at"`
@@ -98,22 +103,27 @@ type Attempt struct {
 }
 
 // Result is the attempt Deliver made, or the last logged one when it made
-// none because the message is not available or is already delivered.
+// none because the message is not available or is already delivered. Retry
+// says that DeliverPending tries the message again.
 type Result struct {
 	Attempt
 	Attempted bool             `json:"attempted"`
 	State     assignment.State `json:"state"`
+	Retry     bool             `json:"retry"`
 }
 
 // Delivery delivers the messages of one assignments directory. Records are
-// the posts of the agent register, read by the caller.
+// the posts of the agent register, read by the caller. With Register every
+// attempt reads the posts again right before it looks for the recipient, and
+// a register that cannot be read fails that message.
 type Delivery struct {
-	Dir     string
-	Project string
-	Records []agentregister.Record
-	Herdr   Herdr
-	Now     func() time.Time
-	Sleep   func(time.Duration)
+	Dir      string
+	Project  string
+	Records  []agentregister.Record
+	Register func() ([]agentregister.Record, error)
+	Herdr    Herdr
+	Now      func() time.Time
+	Sleep    func(time.Duration)
 }
 
 const (
@@ -129,9 +139,11 @@ const (
 )
 
 // logFile is the envelope of a delivery log. Attempts must be there: a file
-// without the list is not a log, and never an empty history.
+// without the list is not a log, and never an empty history. LastCheckedAt is
+// when DeliverPending last ended like the last attempt without logging it.
 type logFile struct {
-	Attempts *[]Attempt `json:"attempts"`
+	Attempts      *[]Attempt `json:"attempts"`
+	LastCheckedAt string     `json:"last_checked_at,omitempty"`
 }
 
 // Recipient returns the Project a message to name is stored in and the repo
@@ -166,21 +178,27 @@ func Recipient(records []agentregister.Record, name string) (project, repo strin
 // without time or outcome) fails this Assignment only; outcomes and reasons
 // this version does not know are kept as they are.
 func Log(dir, id string) ([]Attempt, error) {
+	attempts, _, err := readLog(dir, id)
+	return attempts, err
+}
+
+// readLog is Log with the time the log was last checked without a new attempt.
+func readLog(dir, id string) (attempts []Attempt, lastCheckedAt string, err error) {
 	contents, err := os.ReadFile(logPath(dir, id))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, "", nil
 	}
 	var log logFile
 	unreadable := &assignment.Error{Class: ClassDeliveryInvalid, Detail: "the delivery log of " + id + " cannot be read"}
 	if err != nil || json.Unmarshal(contents, &log) != nil || log.Attempts == nil {
-		return nil, unreadable
+		return nil, "", unreadable
 	}
 	for _, attempt := range *log.Attempts {
 		if attempt.At == "" || attempt.Outcome == "" {
-			return nil, unreadable
+			return nil, "", unreadable
 		}
 	}
-	return *log.Attempts, nil
+	return *log.Attempts, log.LastCheckedAt, nil
 }
 
 func logPath(dir, id string) string { return filepath.Join(dir, deliveryDir, id+".json") }
@@ -189,7 +207,16 @@ func logPath(dir, id string) string { return filepath.Join(dir, deliveryDir, id+
 // and not already delivered; otherwise it answers with the last attempt. A
 // second delivery to the same recipient at the same time is not delivered
 // and not logged: the log belongs to the one that holds the lock.
-func (d Delivery) Deliver(id string) (Result, error) {
+func (d Delivery) Deliver(id string) (Result, error) { return d.deliver(id, false) }
+
+// DeliverWaiting is Deliver for a delivery nobody looked at first: the first
+// one of a send and the ones DeliverPending makes. It attempts only when the
+// log, read under the recipient's lock, Retries, so a line that may have been
+// sent is never sent again by itself. An attempt that ends like the last
+// logged one, without anything sent, is not logged again.
+func (d Delivery) DeliverWaiting(id string) (Result, error) { return d.deliver(id, true) }
+
+func (d Delivery) deliver(id string, automatic bool) (Result, error) {
 	store := assignment.Open(d.Dir)
 	message, err := store.Read(id)
 	if err != nil {
@@ -207,42 +234,68 @@ func (d Delivery) Deliver(id string) (Result, error) {
 	}
 	lock, err := filelock.Acquire(filepath.Join(d.Dir, deliveryDir, message.To+".lock"), filelock.Options{Nonblocking: true})
 	if errors.Is(err, filelock.ErrBusy) {
-		return Result{Attempt: Attempt{At: d.at(), Outcome: OutcomeNotDelivered, Reason: ReasonDeliveryInProgress}, Attempted: true, State: assignment.StateAvailable}, nil
+		if automatic {
+			// Another delivery to the recipient holds the lock. A message that
+			// no automatic delivery would try answers as it stands in the log,
+			// so nobody is told to wait for an attempt that never comes.
+			standing, _, err := d.standing(store, id)
+			if err != nil || standing.State != assignment.StateAvailable || !Retries(standing.Attempt) {
+				return standing, err
+			}
+		}
+		return Result{Attempt: Attempt{At: d.at(), Outcome: OutcomeNotDelivered, Reason: ReasonDeliveryInProgress}, Attempted: true, State: assignment.StateAvailable, Retry: true}, nil
 	}
 	if err != nil {
 		return Result{}, ioError("lock the delivery to " + message.To)
 	}
-	result, err := d.deliverLocked(store, message)
+	result, err := d.deliverLocked(store, message, automatic)
 	if lock.Release() != nil && err == nil {
 		err = ioError("release the delivery lock of " + message.To)
 	}
 	return result, err
 }
 
-func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assignment) (Result, error) {
-	attempts, err := Log(d.Dir, message.ID)
+// standing is the message as it stands without a new attempt: its state, its
+// last logged attempt and whether an automatic delivery tries it again, with
+// the attempts logged so far.
+func (d Delivery) standing(store assignment.Store, id string) (Result, []Attempt, error) {
+	attempts, _, err := readLog(d.Dir, id)
 	if err != nil {
-		return Result{}, err
+		return Result{}, nil, err
 	}
-	lifecycle, err := store.Lifecycle(message.ID)
+	lifecycle, err := store.Lifecycle(id)
 	if err != nil {
-		return Result{}, err
+		return Result{}, nil, err
 	}
 	result := Result{State: lifecycle.State}
 	if len(attempts) > 0 {
 		result.Attempt = attempts[len(attempts)-1]
 	}
-	if lifecycle.State != assignment.StateAvailable || result.Outcome == OutcomeDelivered {
+	result.Retry = lifecycle.State == assignment.StateAvailable && Retries(result.Attempt)
+	return result, attempts, nil
+}
+
+func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assignment, automatic bool) (Result, error) {
+	result, attempts, err := d.standing(store, message.ID)
+	if err != nil {
+		return Result{}, err
+	}
+	if result.State != assignment.StateAvailable || result.Outcome == OutcomeDelivered || automatic && !Retries(result.Attempt) {
 		return result, nil
 	}
-	save := func(a Attempt) error {
-		all := append(attempts[:len(attempts):len(attempts)], a)
-		contents, err := json.MarshalIndent(logFile{&all}, "", "  ")
+	if d.Register != nil {
+		if d.Records, err = d.Register(); err != nil {
+			return Result{}, err
+		}
+	}
+	write := func(all []Attempt, lastCheckedAt string) error {
+		contents, err := json.MarshalIndent(logFile{&all, lastCheckedAt}, "", "  ")
 		if err != nil || atomicfile.Replace(logPath(d.Dir, message.ID), append(contents, '\n'), 0o644) != nil {
 			return ioError("write the delivery log of " + message.ID)
 		}
 		return nil
 	}
+	save := func(a Attempt) error { return write(append(attempts[:len(attempts):len(attempts)], a), "") }
 	attempt := Attempt{At: d.at()}
 	mark := message.From + ": message " + message.ID + ": "
 	target, screen, reason := d.prepare(&attempt, message.To, mark)
@@ -258,12 +311,26 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 	} else if reason == ReasonAlreadyOnScreen {
 		attempt.Outcome, attempt.Reason = OutcomeUnknown, reason
 	} else {
+		if reason == ReasonRecipientNotRunning && !slices.ContainsFunc(d.Records, func(r agentregister.Record) bool { return r.Name == message.To }) {
+			reason = ReasonRecipientNotRegistered
+		}
 		attempt.Outcome, attempt.Reason = OutcomeNotDelivered, reason
 	}
-	if err := save(attempt); err != nil {
+	// Every result is logged with the time it is written: looking for the
+	// recipient and sending take time, and the outcome of a sent line replaces
+	// the unknown written before sending, so a reader that saw that one finds
+	// this one later.
+	attempt.At = d.at()
+	if last := result.Attempt; automatic && attempt.Outcome == OutcomeNotDelivered && len(attempts) > 0 &&
+		last.Outcome == attempt.Outcome && last.Reason == attempt.Reason && last.Session == attempt.Session && last.Pane == attempt.Pane {
+		err = write(attempts, attempt.At)
+	} else {
+		err = save(attempt)
+	}
+	if err != nil {
 		return Result{}, err
 	}
-	return Result{Attempt: attempt, Attempted: true, State: lifecycle.State}, nil
+	return Result{Attempt: attempt, Attempted: true, State: result.State, Retry: Retries(attempt)}, nil
 }
 
 // prepare checks the recipient's posts, finds its pane, checks its state and

@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
@@ -437,5 +440,152 @@ func TestAssignmentHelpStatesTheRefLimits(t *testing.T) {
 	}
 	if out := mustRun(t, t.TempDir(), "add", "--help"); !strings.Contains(out, "at most 32") {
 		t.Fatalf("add help %q", out)
+	}
+}
+
+// ownerCard is a question of Project a with the options godta and avvis,
+// answered with answer and comment when answer is not empty.
+func ownerCard(t *testing.T, root, key, answer, comment string) string {
+	t.Helper()
+	for _, repo := range []string{"a/app", "a/lib", "b/app"} {
+		gitInit(t, filepath.Join(root, repo))
+	}
+	d := humaninput.SystemDependencies()
+	q, err := humaninput.AskDraft(d, root, humaninput.QuestionDraft{
+		Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, ProjectID: "a", PublicationKey: key,
+		ActivityID: "order", ActivityTitle: "Order", Provider: "claude", OriginCWD: filepath.Join(root, "a"), Text: "Skal vi bygge?", Reason: "Eieren avgjør.",
+		AnswerKind: humaninput.AnswerChoice, Options: []humaninput.Option{{ID: "godta", Label: "Godta", Consequence: "Bygges."}, {ID: "avvis", Label: "Avvis", Consequence: "Ingenting."}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer != "" {
+		value := humaninput.AnswerValue{AnswerKind: humaninput.AnswerChoice, OptionID: &answer}
+		if comment != "" {
+			value.Text = &comment
+		}
+		p, err := humaninput.PreviewAnswer(d, root, q.QuestionID, "answer-"+key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, err := humaninput.Apply(d, root, p.Request); err != nil || status.State != humaninput.StatusRecorded {
+			t.Fatalf("answer: %+v, %v", status, err)
+		}
+	}
+	return q.QuestionID
+}
+
+type shownOrder struct {
+	Assignment map[string]json.RawMessage
+	Approval   *shownApproval
+}
+
+// An order is stored only when its question is answered with the option it
+// names, and show reads the question back with the owner's comment.
+func TestAssignmentAddWithApprovalStoresAnAcceptedOrderAndShowsTheCard(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	card := ownerCard(t, root, "accepted", "godta", "Men vent til mandag.")
+	out, err := runAssignment(t, root, "Bygg det.\n", "add", "--title", "Bygg", "--repo", "a-app", "--project", "a", "--approval", card+"=godta", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var added assignmentEnvelope
+	decodeAssignmentJSON(t, out, &added)
+	if want := (&assignment.Approval{QuestionID: card, OptionID: "godta"}); !reflect.DeepEqual(added.Assignment.Approval, want) {
+		t.Fatalf("added %+v", added.Assignment)
+	}
+
+	out, err = runAssignment(t, root, "", "show", "ASSIGNMENT-1", "--project", "a", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown shownOrder
+	decodeAssignmentJSON(t, out, &shown)
+	approval := shown.Approval
+	if approval == nil || approval.QuestionID != card || approval.OptionID != "godta" || approval.Status != "accepted" ||
+		approval.AnsweredOptionID == nil || *approval.AnsweredOptionID != "godta" || approval.Comment == nil || *approval.Comment != "Men vent til mandag." {
+		t.Fatalf("approval %+v in %s", approval, out)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, *approval.AnsweredAt); err != nil {
+		t.Fatalf("answered_at %q", *approval.AnsweredAt)
+	}
+	if _, twice := shown.Assignment["approval"]; twice {
+		t.Fatalf("show has the approval twice: %s", out)
+	}
+	out, err = runAssignment(t, root, "", "show", "ASSIGNMENT-1", "--project", "a")
+	if err != nil || !strings.Contains(out, "\napproval: "+card+" godta accepted "+*approval.AnsweredAt+"\napproval comment: Men vent til mandag.\ncreated: ") {
+		t.Fatalf("text show %q, %v", out, err)
+	}
+
+	// An Assignment without --approval has none.
+	if _, err := runAssignment(t, root, "x", "add", "--title", "Vanlig", "--repo", "a-app", "--project", "a"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runAssignment(t, root, "", "show", "ASSIGNMENT-2", "--project", "a", "--format", "json")
+	if err != nil || strings.Contains(out, "approval") {
+		t.Fatalf("show without approval %q, %v", out, err)
+	}
+}
+
+func TestAssignmentAddWithApprovalRefusesWithoutTheOwnersYes(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	rejected, waiting := ownerCard(t, root, "rejected", "avvis", ""), ownerCard(t, root, "waiting", "", "")
+	missing := "hiq_" + strings.Repeat("0", 32)
+	for name, tc := range map[string]struct{ approval, want string }{
+		"other option":  {rejected + "=godta", "approval_not_accepted: question " + rejected + " is answered with avvis, not godta"},
+		"not answered":  {waiting + "=godta", "approval_not_accepted: question " + waiting + " waits for an answer"},
+		"no such card":  {missing + "=godta", "approval_not_accepted: question " + missing + " does not exist in this workspace"},
+		"no option":     {rejected, "assignment_invalid_arguments: --approval must be <hiq_id>=<option-id>: a question ID and the option that is the yes"},
+		"empty option":  {rejected + "=", "assignment_invalid_arguments: --approval must be <hiq_id>=<option-id>: a question ID and the option that is the yes"},
+		"not a card ID": {"PLAN-1=godta", "assignment_invalid_arguments: --approval must be <hiq_id>=<option-id>: a question ID and the option that is the yes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := runAssignment(t, root, "x", "add", "--title", "Bygg", "--repo", "a-app", "--project", "a", "--approval", tc.approval)
+			requireAssignmentError(t, err, tc.want)
+			if out, err := runAssignment(t, root, "", "list", "--project", "a", "--view", "all"); err != nil || out != "" {
+				t.Fatalf("stored after a refusal: %q, %v", out, err)
+			}
+		})
+	}
+}
+
+// show reads the card when it is asked: an order stored on a yes shows what
+// the card says now.
+func TestAssignmentShowReadsTheCardOfAnOrderBackEachTime(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	dir := filepath.Join(root, "a", "data", "assignments")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	waiting := ownerCard(t, root, "later", "", "")
+	order := func(id, question string) {
+		contents := fmt.Sprintf(`{"id":%q,"title":"Bygg","text":"x","created_at":"2026-12-20T10:00:00Z","repos":["a-app"],"approval":{"question_id":%q,"option_id":"godta"}}`, id, question)
+		if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func(id string) string {
+		out, err := runAssignment(t, root, "", "show", id, "--project", "a", "--format", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var shown shownOrder
+		decodeAssignmentJSON(t, out, &shown)
+		if shown.Approval.Status != "accepted" && shown.Approval.Status != "other_option" && (shown.Approval.AnsweredOptionID != nil || shown.Approval.AnsweredAt != nil) {
+			t.Fatalf("an answer without an answered card: %s", out)
+		}
+		return shown.Approval.Status
+	}
+	order("ASSIGNMENT-1", waiting)
+	order("ASSIGNMENT-2", "hiq_"+strings.Repeat("0", 32))
+	order("ASSIGNMENT-3", ownerCard(t, root, "no", "avvis", ""))
+	for id, want := range map[string]string{"ASSIGNMENT-1": "waiting", "ASSIGNMENT-2": "not_found", "ASSIGNMENT-3": "other_option"} {
+		if got := status(id); got != want {
+			t.Fatalf("%s: status %s, want %s", id, got, want)
+		}
+	}
+	out, err := runAssignment(t, root, "", "show", "ASSIGNMENT-1", "--project", "a")
+	if err != nil || !strings.Contains(out, "\napproval: "+waiting+" godta waiting\n") {
+		t.Fatalf("text show %q, %v", out, err)
 	}
 }

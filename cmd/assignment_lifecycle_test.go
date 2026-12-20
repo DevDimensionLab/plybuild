@@ -396,6 +396,8 @@ func TestAssignmentLifecycleJSONShape(t *testing.T) {
 
 func TestAssignmentLifecycleArgumentErrors(t *testing.T) {
 	_, a := lifecycleWorkspace(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
 	const claim = "c_0123456789abcdef0123456789abcdef"
 	for name, tc := range map[string]struct {
 		args []string
@@ -408,7 +410,7 @@ func TestAssignmentLifecycleArgumentErrors(t *testing.T) {
 		"take two-line actor":     {[]string{"take", "ASSIGNMENT-1", "--revision", "0", "--as", "a\nhemmelig"}, "assignment_invalid_arguments: actor must be one line of 1 to 100 characters without control characters"},
 		"take without id":         {[]string{"take", "--revision", "0", "--as", "a"}, "assignment_invalid_arguments: expected 1 positional arguments, got 0"},
 		"take bad id":             {[]string{"take", "ASSIGNMENT-01", "--revision", "0", "--as", "a"}, "assignment_invalid_arguments: invalid assignment id"},
-		"done without claim":      {[]string{"done", "ASSIGNMENT-1"}, "assignment_invalid_arguments: --claim is required"},
+		"done without claim":      {[]string{"done", "ASSIGNMENT-1"}, "assignment_invalid_arguments: --claim is required outside an agent session"},
 		"done malformed claim":    {[]string{"done", "ASSIGNMENT-1", "--claim", "c_hemmelig"}, "assignment_invalid_arguments: claim must be c_ followed by 32 lowercase hex digits"},
 		"release neither":         {[]string{"release", "ASSIGNMENT-1"}, "assignment_invalid_arguments: exactly one of --claim and --revoke is required"},
 		"release both":            {[]string{"release", "ASSIGNMENT-1", "--claim", claim, "--revoke"}, "assignment_invalid_arguments: exactly one of --claim and --revoke is required"},
@@ -538,5 +540,55 @@ func TestReadmeAllowedToolsCoverTheAssignmentLifecycle(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("README --allowedTools lacks take, done and release: %v", example)
+	}
+}
+
+// The session that holds an Assignment marks it done without the claim; the
+// label it took the Assignment with is <provider>:<session-id>.
+func TestAssignmentDoneWithoutClaimIsForTheSessionThatHoldsIt(t *testing.T) {
+	_, a := lifecycleWorkspace(t)
+	session := func(claude, codex string) {
+		t.Setenv("CLAUDE_CODE_SESSION_ID", claude)
+		t.Setenv("CODEX_THREAD_ID", codex)
+	}
+	session("s1", "")
+	_, err := runAssignment(t, a, "", "done", "ASSIGNMENT-1")
+	requireAssignmentError(t, err, "assignment_conflict: this session does not hold ASSIGNMENT-1")
+	mustRun(t, a, "take", "ASSIGNMENT-1", "--revision", "0", "--as", "claude:s1")
+
+	session("s2", "")
+	_, err = runAssignment(t, a, "", "done", "ASSIGNMENT-1")
+	requireAssignmentError(t, err, "assignment_conflict: this session does not hold ASSIGNMENT-1")
+	session("", "s1")
+	_, err = runAssignment(t, a, "", "done", "ASSIGNMENT-1")
+	requireAssignmentError(t, err, "assignment_conflict: this session does not hold ASSIGNMENT-1")
+	session("s1", "t1")
+	_, err = runAssignment(t, a, "", "done", "ASSIGNMENT-1")
+	requireAssignmentError(t, err, "assignment_invalid_arguments: both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set; pass --claim")
+	if ids := listIDs(t, a, "--view", "taken"); fmt.Sprint(ids) != "[ASSIGNMENT-1]" {
+		t.Fatalf("taken after refused done %v", ids)
+	}
+
+	session("s1", "")
+	for range 2 {
+		if out := mustRun(t, a, "done", "ASSIGNMENT-1"); out != "ASSIGNMENT-1 done revision 2\n" {
+			t.Fatalf("done %q", out)
+		}
+	}
+	if out := mustRun(t, a, "show", "ASSIGNMENT-1"); !regexp.MustCompile(`\nstate: done by claude:s1 at \S+Z \(revision 2\)\n`).MatchString(out) {
+		t.Fatalf("show %q", out)
+	}
+
+	session("", "t1")
+	mustRun(t, a, "take", "ASSIGNMENT-2", "--revision", "0", "--as", "codex:t1")
+	if out := mustRun(t, a, "done", "ASSIGNMENT-2", "--format", "json"); !strings.Contains(out, `"state": "done"`) {
+		t.Fatalf("done by codex %q", out)
+	}
+
+	// The claim decides when it is given, whoever runs the command.
+	session("s9", "")
+	claim := regexp.MustCompile(`claim (c_[0-9a-f]{32})`).FindStringSubmatch(mustRun(t, a, "take", "ASSIGNMENT-3", "--revision", "0", "--as", "someone else"))[1]
+	if out := mustRun(t, a, "done", "ASSIGNMENT-3", "--claim", claim); out != "ASSIGNMENT-3 done revision 2\n" {
+		t.Fatalf("done with claim %q", out)
 	}
 }

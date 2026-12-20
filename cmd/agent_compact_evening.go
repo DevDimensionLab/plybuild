@@ -304,7 +304,7 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 			row.Outcome = "would_send"
 		default:
 			sent, err := d.sendMessage(stderr, records, row.Name, by.name, eveningTitle,
-				strings.NewReader(eveningText), nil, []string{eveningRef})
+				strings.NewReader(eveningText), nil, []string{eveningRef}, nil)
 			row.Message = sent.Assignment.ID
 			if row.Message == "" {
 				return err
