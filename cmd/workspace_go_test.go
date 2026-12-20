@@ -71,6 +71,7 @@ func definitionsText(t *testing.T, root string) string {
 }
 
 func TestWorkspaceGoCheckExitsByStatus(t *testing.T) {
+	t.Parallel()
 	d, root := goFixture(t, "go1.26.10")
 
 	// No target: the full JSON is on stdout and the command fails.
@@ -120,6 +121,7 @@ func TestWorkspaceGoCheckExitsByStatus(t *testing.T) {
 
 // The text view shows why a row of go.work is unparsable.
 func TestWorkspaceGoCheckTextShowsTheDetail(t *testing.T) {
+	t.Parallel()
 	d, root := goFixture(t, "go1.27.4")
 	repo := filepath.Join(root, "repo")
 	if err := os.WriteFile(filepath.Join(repo, "go.work"), []byte("go 1.27\n\nuse ./missing\n"), 0o644); err != nil {
@@ -138,6 +140,7 @@ func TestWorkspaceGoCheckTextShowsTheDetail(t *testing.T) {
 }
 
 func TestWorkspaceGoCheckCommandErrors(t *testing.T) {
+	t.Parallel()
 	d, _ := goFixture(t, "go1.27.4")
 	for want, args := range map[string][]string{
 		"project other":                    {"go", "check", "--project", "other", "--format", "json"},
@@ -153,6 +156,7 @@ func TestWorkspaceGoCheckCommandErrors(t *testing.T) {
 }
 
 func TestWorkspaceGoVersionSet(t *testing.T) {
+	t.Parallel()
 	d, root := goFixture(t, "go1.26.10")
 	before := definitionsText(t, root)
 	for _, c := range []struct {

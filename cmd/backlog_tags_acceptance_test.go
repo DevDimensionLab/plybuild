@@ -15,10 +15,8 @@ import (
 // The tags journey runs the actual CLI against an isolated workspace whose
 // project has two repos.
 func TestBacklogAuthorTagsAndFiltersAcceptance(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "ply")
-	if out, err := exec.Command("go", "build", "-o", binary, "./ply").CombinedOutput(); err != nil {
-		t.Fatalf("build actual CLI: %v\n%s", err, out)
-	}
+	t.Parallel()
+	binary := builtPlyBinary(t)
 	f := newPlanCLI(t, binary)
 	ws := filepath.Join(f.root, "ws")
 	for _, repo := range []string{"code", "web"} {

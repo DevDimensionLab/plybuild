@@ -73,6 +73,7 @@ func problemTaskFixture(t *testing.T) (taskwork.Dependencies, string) {
 }
 
 func TestTaskCommandSeparatesIncompatibleDocumentsFromTaskIdentity(t *testing.T) {
+	t.Parallel()
 	d, root := problemTaskFixture(t)
 	work, err := taskwork.LocateTask(d, root, "task")
 	if err != nil {

@@ -718,14 +718,7 @@ func TestUpgradeMetadataAcceptanceUpgradeAllContinuesJobsAndProjects(t *testing.
 }
 
 func TestUpgradeMetadataAcceptanceBuiltExecutableJourney(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "ply")
-	buildContext, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	build := exec.CommandContext(buildContext, "go", "build", "-o", binary, "./cmd/ply")
-	build.Dir = testRepositoryRoot(t)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build actual CLI: %v\n%s", err, output)
-	}
+	binary := builtPlyBinary(t)
 	failed, later := upgradeAcceptanceMetadataPath("com.example", "failed"), upgradeAcceptanceMetadataPath("com.example", "later")
 	fixture := newUpgradeAcceptanceFixture(t, map[string][]upgradeAcceptanceResponse{failed: {{body: upgradeAcceptanceNoRelease}}, later: {{body: upgradeAcceptanceFallback}}})
 	directory := fixture.project("binary-journey", "<dependencies>\n"+upgradeAcceptanceDependency("com.example", "failed", "5.11.4")+upgradeAcceptanceDependency("com.example", "later", "5.11.4")+"</dependencies>\n", "")

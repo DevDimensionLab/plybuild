@@ -149,6 +149,7 @@ func (f integrateFixture) approval(t *testing.T, change, answer string) string {
 }
 
 func TestEpicIntegrationChecksApproval(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, answer, changes, failure string }{
 		{"approved", "godta", `,"changes":[{"head":7},{"repo":"repo","head":"HEAD"}]`, ""},
 		{"rejected", "avvis", `,"changes":[{"repo":"repo","head":"HEAD"}]`, "approval_not_godta"},
@@ -158,6 +159,7 @@ func TestEpicIntegrationChecksApproval(t *testing.T) {
 		{"other repo", "godta", `,"changes":[{"repo":"other","head":"HEAD"}]`, "approval_change_mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newIntegrateFixture(t)
 			id := f.approval(t, strings.ReplaceAll(tc.changes, "HEAD", f.head), tc.answer)
 			flags := []string{"--approval", id}
@@ -189,8 +191,10 @@ func TestEpicIntegrationChecksApproval(t *testing.T) {
 }
 
 func TestEpicIntegrationPushesExactResult(t *testing.T) {
+	t.Parallel()
 	for _, squash := range []bool{false, true} {
 		t.Run(fmt.Sprintf("squash=%t", squash), func(t *testing.T) {
+			t.Parallel()
 			f := newIntegrateFixture(t)
 			flags := []string{"--apply", "--push", "--format", "json"}
 			if squash {
@@ -212,6 +216,7 @@ func TestEpicIntegrationPushesExactResult(t *testing.T) {
 }
 
 func TestEpicIntegrationPushRequiresApply(t *testing.T) {
+	t.Parallel()
 	f := newIntegrateFixture(t)
 	if _, err := f.integrate(t, "--push"); err == nil || !strings.Contains(err.Error(), "--push requires --apply") {
 		t.Fatal(err)
@@ -222,6 +227,7 @@ func TestEpicIntegrationPushRequiresApply(t *testing.T) {
 }
 
 func TestEpicIntegrationRetriesPushAfterRemoteMoved(t *testing.T) {
+	t.Parallel()
 	f := newIntegrateFixture(t)
 	moved := loopGit(t, f.repo, "commit-tree", "HEAD^{tree}", "-p", f.base, "-m", "other")
 	loopGit(t, f.repo, "push", f.remote, moved+":refs/heads/main")
@@ -239,6 +245,7 @@ func TestEpicIntegrationRetriesPushAfterRemoteMoved(t *testing.T) {
 }
 
 func TestRetiredEpicCannotPushALaterTargetCommit(t *testing.T) {
+	t.Parallel()
 	f := newIntegrateFixture(t)
 	if _, err := f.integrate(t, "--apply"); err != nil {
 		t.Fatal(err)

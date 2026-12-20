@@ -123,6 +123,7 @@ func showRepositories(t *testing.T, d taskwork.Dependencies) (map[string]map[str
 }
 
 func TestProjectWithMissingMemberDirectoryStaysReadable(t *testing.T) {
+	t.Parallel()
 	d, root := missingMemberFixture(t)
 
 	out, err := runWorkspaceView(t, d, "project", "list", "--format", "json")
@@ -183,8 +184,10 @@ func TestProjectWithMissingMemberDirectoryStaysReadable(t *testing.T) {
 }
 
 func TestProjectWithUnreadableMemberStaysReadable(t *testing.T) {
+	t.Parallel()
 	for _, broken := range unreadableBreaks {
 		t.Run(broken.name, func(t *testing.T) {
+			t.Parallel()
 			d, root := brokenMemberFixture(t, broken)
 			if out, err := runWorkspaceView(t, d, "project", "list", "--format", "json"); err != nil || !strings.Contains(out, `"repo_count":2`) {
 				t.Fatalf("project list = %s %v", out, err)
@@ -227,8 +230,10 @@ func TestProjectWithUnreadableMemberStaysReadable(t *testing.T) {
 // Project, Epic and Task writes need every member's Git identity, so an
 // unavailable member stops them with an error that names it.
 func TestProjectWithUnavailableMemberKeepsWritesStrict(t *testing.T) {
+	t.Parallel()
 	for _, broken := range append([]memberBreak{missingBreak}, unreadableBreaks...) {
 		t.Run(broken.name, func(t *testing.T) {
+			t.Parallel()
 			d, root := brokenMemberFixture(t, broken)
 			extra := filepath.Join(root, "ply", "extra")
 			for _, args := range [][]string{{"init", "-q", "-b", "main", extra}, {"-C", extra, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture"}} {
@@ -270,8 +275,10 @@ func TestProjectWithUnavailableMemberKeepsWritesStrict(t *testing.T) {
 // Backlog and Inbox data live in the Project wrapper and record no member's
 // Git identity, so they are written also while a member is unavailable.
 func TestBacklogAndInboxWriteWithUnavailableMember(t *testing.T) {
+	t.Parallel()
 	for _, broken := range []memberBreak{missingBreak, unreadableBreaks[0]} {
 		t.Run(broken.name, func(t *testing.T) {
+			t.Parallel()
 			d, _ := brokenMemberFixture(t, broken)
 			if out, err := runBacklogInput(t, d, "Tekst\n", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "Sak", "--format", "json"); err != nil || !strings.Contains(out, `"title": "Sak"`) {
 				t.Fatalf("backlog add = %s %v", out, err)
@@ -286,6 +293,7 @@ func TestBacklogAndInboxWriteWithUnavailableMember(t *testing.T) {
 // Two members with one Git identity are a conflict of the Project itself, so
 // reading it still stops. The list reads no Git, so it shows the Project.
 func TestProjectMemberIdentityConflictStopsReads(t *testing.T) {
+	t.Parallel()
 	d, root := missingMemberFixture(t)
 	definitions := `{"format_version": 1, "projects": [{"id": "ply", "name": "Ply", "wrapper": "ply", "repos": [{"id": "gone", "path": "ply/kept"}, {"id": "kept", "path": "ply/kept"}]}]}`
 	if err := os.WriteFile(filepath.Join(root, workspace.DefinitionsFile), []byte(definitions), 0o600); err != nil {

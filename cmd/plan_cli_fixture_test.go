@@ -8,8 +8,38 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
+
+var builtPly struct {
+	once   sync.Once
+	path   string
+	output []byte
+	err    error
+}
+
+// builtPlyBinary builds the shipped main package once for the package's tests
+// and returns the binary.
+func builtPlyBinary(t *testing.T) string {
+	t.Helper()
+	builtPly.once.Do(func() {
+		// The binary outlives the test that builds it; the package's
+		// isolated temp root removes it.
+		var dir string
+		if dir, builtPly.err = os.MkdirTemp("", "ply-binary-"); builtPly.err != nil {
+			return
+		}
+		builtPly.path = filepath.Join(dir, "ply")
+		build := exec.Command("go", "build", "-o", builtPly.path, "./cmd/ply")
+		build.Dir = testRepositoryRoot(t)
+		builtPly.output, builtPly.err = build.CombinedOutput()
+	})
+	if builtPly.err != nil {
+		t.Fatalf("build actual CLI: %v\n%s", builtPly.err, builtPly.output)
+	}
+	return builtPly.path
+}
 
 // planCLIFixture runs a built ply binary with an isolated Git configuration
 // and a codex that fails, first on PATH, so no command reads the quota of the

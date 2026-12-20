@@ -267,6 +267,7 @@ func goalGitRepo(t *testing.T) (taskwork.TaskWorktreeBinding, string) {
 }
 
 func TestGoalStartGitGuardRequiresCleanBoundRefAndHead(t *testing.T) {
+	t.Parallel()
 	wt, dir := goalGitRepo(t)
 	if err := checkGoalGit(&wt); err != nil {
 		t.Fatal(err)
@@ -384,8 +385,10 @@ func TestGoalStartStartsEitherProviderOnceThroughSharedOwner(t *testing.T) {
 }
 
 func TestGoalStartRefusesReceiptFromEarlierPromptWithoutEffect(t *testing.T) {
+	t.Parallel()
 	for name, earlier := range map[string]string{"report file": goalPromptWithReportFile, "private coordinator": goalPromptWithPrivateCoordinator, "delivery process attestation": goalPromptAttestingDeliveryProcess} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			herdr, log := fakeHerdrBinary(t)
 			receipt := filepath.Join(t.TempDir(), "goal-start", "task-1.json")
 			plan := goalAgentPlan{Task: "task-1", Worktree: t.TempDir(), Workspace: "w1", Provider: "claude", Goal: json.RawMessage(`{"executor":{"provider":"claude"}}`)}
@@ -423,6 +426,7 @@ func TestGoalStartDoesNotCarryRawHerdrMechanics(t *testing.T) {
 }
 
 func TestGoalStartResumeContinuesStoppedStartWithOnePrompt(t *testing.T) {
+	t.Parallel()
 	herdr, log := fakeHerdrBinary(t)
 	failStart := filepath.Join(filepath.Dir(log), "fail-start")
 	if err := os.WriteFile(failStart, nil, 0600); err != nil {
@@ -522,9 +526,16 @@ func TestGoalStartPromptNamesTheReaderOfEachGoalDocument(t *testing.T) {
 // goalStartFixture gives Task "moved" the registered Goal moved-v1 and a ready
 // worktree bound at the Epic's second commit, in a workspace of its own. It
 // returns the worktree, the Epic's first commit and the bound commit.
+//
+// Building the workspace takes about 200 Git processes, so it is built once
+// for each set of goalFlags and every call restores that same directory from
+// a copy. The registry records absolute paths, so the copy cannot move. A
+// test has the workspace until the next call, so a test that uses it cannot
+// run in parallel.
 func goalStartFixture(t *testing.T, goalFlags ...string) (d taskwork.Dependencies, git func(dir string, args ...string) string, worktree, first, bound string) {
 	t.Helper()
-	d, root := viewFixture(t)
+	// Setenv makes the testing package refuse t.Parallel for this test.
+	t.Setenv("PLYTEST_GOAL_START_WORKSPACE", "1")
 	git = func(dir string, args ...string) string {
 		t.Helper()
 		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.DevNull}, args...)...).CombinedOutput()
@@ -532,6 +543,49 @@ func goalStartFixture(t *testing.T, goalFlags ...string) (d taskwork.Dependencie
 			t.Fatalf("git %v: %s", args, out)
 		}
 		return strings.TrimSpace(string(out))
+	}
+	key := strings.Join(goalFlags, "\x00")
+	built, ok := goalStartWorkspaces[key]
+	if ok {
+		if err := os.RemoveAll(built.root); err != nil {
+			t.Fatal(err)
+		}
+		copyGoalStartWorkspace(t, built.copy, built.root)
+	} else {
+		built = buildGoalStartWorkspace(t, git, goalFlags)
+		goalStartWorkspaces[key] = built
+	}
+	d = taskwork.SystemDependencies()
+	d.Files = viewCWD{d.Files, built.root}
+	return d, git, filepath.Join(built.root, "moved"), built.first, built.bound
+}
+
+// goalStartWorkspace is a built workspace of goalStartFixture: the directory
+// the tests use, the untouched copy it is restored from, and the Epic's first
+// and bound commits.
+type goalStartWorkspace struct{ root, copy, first, bound string }
+
+var goalStartWorkspaces = map[string]goalStartWorkspace{}
+
+func buildGoalStartWorkspace(t *testing.T, git func(dir string, args ...string) string, goalFlags []string) goalStartWorkspace {
+	t.Helper()
+	// The directories outlive the test that builds them; the package's
+	// isolated temp root removes them.
+	base, err := os.MkdirTemp("", "goal-start-fixture-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base, err = filepath.EvalSymlinks(base); err != nil {
+		t.Fatal(err)
+	}
+	built := goalStartWorkspace{root: filepath.Join(base, "workspace"), copy: filepath.Join(base, "copy")}
+	if err = os.Mkdir(built.root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	d := taskwork.SystemDependencies()
+	d.Files = viewCWD{d.Files, built.root}
+	if _, err = workspace.Init(d.Dependencies); err != nil {
+		t.Fatal(err)
 	}
 	run := func(args ...string) string {
 		t.Helper()
@@ -541,27 +595,68 @@ func goalStartFixture(t *testing.T, goalFlags ...string) (d taskwork.Dependencie
 		}
 		return out
 	}
-	repo := filepath.Join(root, "repo")
-	if err := os.Mkdir(repo, 0700); err != nil {
+	repo := filepath.Join(built.root, "repo")
+	if err = os.Mkdir(repo, 0700); err != nil {
 		t.Fatal(err)
 	}
 	git(repo, "init", "-q", "-b", "epic")
 	git(repo, "commit", "-q", "--allow-empty", "-m", "first")
-	first = git(repo, "rev-parse", "HEAD")
+	built.first = git(repo, "rev-parse", "HEAD")
 	git(repo, "commit", "-q", "--allow-empty", "-m", "second")
-	bound = git(repo, "rev-parse", "HEAD")
-	run("project", "add", "example", "--name", "Example", "--wrapper", root, "--repo", "code="+repo)
-	run("epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", repo, "--ref", "refs/heads/epic", "--expected-oid", bound)
+	built.bound = git(repo, "rev-parse", "HEAD")
+	run("project", "add", "example", "--name", "Example", "--wrapper", built.root, "--repo", "code="+repo)
+	run("epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", repo, "--ref", "refs/heads/epic", "--expected-oid", built.bound)
 	register := []string{"task", "goal", "register", "moved", "--spec", "moved-v1", "--title", "T", "--objective", "O", "--criterion", "C", "--project", "example", "--repo", "code", "--epic", "work", "--provider", "codex", "--model", "gpt-6-astra", "--effort", "high", "--format", "json"}
 	register = append(register, goalFlags...)
 	var preview struct{ Confirmation string }
-	if err := json.Unmarshal([]byte(run(register...)), &preview); err != nil {
+	if err = json.Unmarshal([]byte(run(register...)), &preview); err != nil {
 		t.Fatal(err)
 	}
 	run(append(register, "--apply", "--confirmation", preview.Confirmation)...)
-	worktree = filepath.Join(root, "moved")
-	run("task", "worktree", "create", "moved", "--branch", "moved", "--path", worktree, "--expected-parent-oid", bound)
-	return d, git, worktree, first, bound
+	run("task", "worktree", "create", "moved", "--branch", "moved", "--path", filepath.Join(built.root, "moved"), "--expected-parent-oid", built.bound)
+	copyGoalStartWorkspace(t, built.root, built.copy)
+	return built
+}
+
+// copyGoalStartWorkspace copies a directory tree with its modes, modification
+// times and symbolic links.
+func copyGoalStartWorkspace(t *testing.T, from, to string) {
+	t.Helper()
+	err := filepath.WalkDir(from, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(to, rel)
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case entry.IsDir():
+			return os.Mkdir(target, info.Mode().Perm()|0700)
+		case info.Mode()&os.ModeSymlink != 0:
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, target)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err = os.WriteFile(target, data, info.Mode().Perm()); err != nil {
+			return err
+		}
+		return os.Chtimes(target, info.ModTime(), info.ModTime())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func previewGoalStart(t *testing.T, d taskwork.Dependencies) (goalAgentPlan, error) {

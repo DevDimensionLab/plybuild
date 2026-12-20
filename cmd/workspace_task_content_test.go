@@ -97,6 +97,7 @@ func TestWorkspaceTaskSpecShowDocumentWritesBytesNotFormat(t *testing.T) {
 // problem show --document writes a problem document's preserved bytes the way
 // spec show --document writes a Spec document's.
 func TestWorkspaceTaskProblemShowDocumentWritesPreservedBytes(t *testing.T) {
+	t.Parallel()
 	d, _ := problemTaskFixture(t)
 	help, err := runWorkspaceView(t, d, "task", "problem", "show", "--help")
 	if err != nil || !strings.Contains(help, "--document") {

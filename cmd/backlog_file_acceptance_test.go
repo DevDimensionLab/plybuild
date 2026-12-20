@@ -20,12 +20,10 @@ import (
 // The Downloads journey runs the shipped main package, or the exact binary in
 // PLY_BACKLOG_TEST_BINARY, against an isolated registered workspace.
 func TestBacklogFileImportAcceptance(t *testing.T) {
+	t.Parallel()
 	binary := os.Getenv("PLY_BACKLOG_TEST_BINARY")
 	if binary == "" {
-		binary = filepath.Join(t.TempDir(), "ply")
-		if out, err := exec.Command("go", "build", "-o", binary, "./ply").CombinedOutput(); err != nil {
-			t.Fatalf("build actual CLI: %v\n%s", err, out)
-		}
+		binary = builtPlyBinary(t)
 	} else if !filepath.IsAbs(binary) {
 		t.Fatal("PLY_BACKLOG_TEST_BINARY must be absolute")
 	}
