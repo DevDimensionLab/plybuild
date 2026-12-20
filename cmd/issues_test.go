@@ -132,8 +132,16 @@ func executeIssuesFixture(t *testing.T, args ...string) (string, string, error) 
 	var out, stderr bytes.Buffer
 	RootCmd.SetOut(&out)
 	RootCmd.SetErr(&stderr)
-	RootCmd.SetArgs(append([]string{"issues", "list"}, args...))
+	full := append([]string{"issues", "list"}, args...)
+	RootCmd.SetArgs(full)
 	defer func() {
+		// Cobra keeps --help set on the shared command; clear it so the next run executes.
+		if c, _, err := RootCmd.Find(full); err == nil {
+			if f := c.Flags().Lookup("help"); f != nil {
+				_ = f.Value.Set("false")
+				f.Changed = false
+			}
+		}
 		RootCmd.SetOut(nil)
 		RootCmd.SetErr(nil)
 		RootCmd.SetArgs(nil)
