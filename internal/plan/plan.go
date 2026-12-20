@@ -376,14 +376,8 @@ func (d document) view() View {
 }
 
 func (s Store) checkWrite(snapshot []byte, actor, reason string) (Plan, error) {
-	if !filepath.IsAbs(s.dir) {
-		return Plan{}, invalidArguments("plans directory must be absolute")
-	}
-	if !validLine(actor, maxLineRunes) {
-		return Plan{}, invalidArguments("actor must be one non-blank line of at most 200 characters")
-	}
-	if !validLine(reason, maxReasonRunes) {
-		return Plan{}, invalidArguments("reason must be one non-blank line of at most 1000 characters")
+	if err := s.checkWriter(actor, reason); err != nil {
+		return Plan{}, err
 	}
 	if len(snapshot) > maxSnapshotBytes {
 		return Plan{}, invalidArguments("snapshot is larger than 128 KiB")
@@ -396,6 +390,19 @@ func (s Store) checkWrite(snapshot []byte, actor, reason string) (Plan, error) {
 		return Plan{}, invalidArguments("snapshot: " + detail)
 	}
 	return p, nil
+}
+
+func (s Store) checkWriter(actor, reason string) error {
+	if !filepath.IsAbs(s.dir) {
+		return invalidArguments("plans directory must be absolute")
+	}
+	if !validLine(actor, maxLineRunes) {
+		return invalidArguments("actor must be one non-blank line of at most 200 characters")
+	}
+	if !validLine(reason, maxReasonRunes) {
+		return invalidArguments("reason must be one non-blank line of at most 1000 characters")
+	}
+	return nil
 }
 
 // locked runs write under the directory lock, creating the directory only

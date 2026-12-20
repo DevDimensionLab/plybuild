@@ -965,13 +965,18 @@ ply plan add --project ply --actor ply-epic --reason 'Brukeren valgte oppdraget'
 ply plan list --project ply                       # --status <status>, --ref <text> (repeatable), --format json
 ply plan show PLAN-1 --project ply                # short view; --details, --revision <r>
 ply plan update PLAN-1 --project ply --revision 1 --actor ply-epic --reason 'Spec ferdig' < plan.json
+ply plan step set PLAN-1 spec --project ply --actor ply-epic --reason 'Spec ferdig' --status done --result-append 'Review grønn'
 ply plan history PLAN-1 --project ply
 ```
 
 `add` and `update` read one complete JSON snapshot from stdin (at most 128 KiB);
 unknown, case-folded or duplicate keys, `null` and trailing data are refused. To change
 a plan, read it with `show --format json`, edit `.plan` and write it back with the
-revision you read; a stale revision gets `plan_conflict` and writes nothing. `waiting`,
+revision you read; a stale revision gets `plan_conflict` and writes nothing. `step set`
+changes one step (`--status`, `--next`, `--result-append`, `--attention-reason` with
+`--attention-who` and `--needs-human`, or `--clear-attention`) without a revision: it
+reads, changes and writes under the plans lock with the checks of `update`, so changes
+to other steps at the same time are kept. `waiting`,
 `blocked` and `unknown` need attention, and a `done` plan needs every step done.
 `needs_human` and `progress` (counts per status, no percentage) are derived from the
 shown revision and never stored. JSON readbacks are `PlyPlanReadback@1`,

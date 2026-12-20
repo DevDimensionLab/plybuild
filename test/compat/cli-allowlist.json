@@ -1606,7 +1606,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply plan add --project ply --actor ply-epic --reason 'Brukeren valgte oppdraget' < plan.json\n  ply plan list --project ply\n  ply plan show PLAN-1 --project ply --format json\n  ply plan update PLAN-1 --project ply --revision 1 --actor ply-epic --reason 'Spec ferdig' < updated-plan.json\n  ply plan history PLAN-1 --project ply",
+        "example": "  ply plan add --project ply --actor ply-epic --reason 'Brukeren valgte oppdraget' < plan.json\n  ply plan list --project ply\n  ply plan show PLAN-1 --project ply --format json\n  ply plan update PLAN-1 --project ply --revision 1 --actor ply-epic --reason 'Spec ferdig' < updated-plan.json\n  ply plan step set PLAN-1 spec --project ply --actor ply-epic --reason 'Spec ferdig' --status done\n  ply plan history PLAN-1 --project ply",
         "flags": [
           {
             "annotations": {
@@ -1645,7 +1645,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "A plan describes one larger piece of work for agents and humans: PLAN-<n>, a goal, scope, owner, status and ordered steps. It grants no mandate, starts nothing and is never derived from Task, Assignment or agent status.\nEach JSON file in <project wrapper>/data/plans/ holds the latest plan and the revision number, time, actor and reason for every revision.\nWithout --project the single Project whose wrapper contains the current directory or selected workspace root is used.\nadd and update read one complete snapshot as JSON from stdin. To change a plan, read it with show --format json, edit .plan and write it back with update --revision <the revision read>.",
+        "long": "A plan describes one larger piece of work for agents and humans: PLAN-<n>, a goal, scope, owner, status and ordered steps. It grants no mandate, starts nothing and is never derived from Task, Assignment or agent status.\nEach JSON file in <project wrapper>/data/plans/ holds the latest plan and the revision number, time, actor and reason for every revision.\nWithout --project the single Project whose wrapper contains the current directory or selected workspace root is used.\nadd and update read one complete snapshot as JSON from stdin. To change a plan, read it with show --format json, edit .plan and write it back with update --revision <the revision read>. To change the status, next action, result or attention of one step, use step set.",
         "path": "ply plan",
         "runnable": true,
         "short": "Add, update, show, list and trace the plans of a Project",
@@ -2059,6 +2059,193 @@
       },
       "kind": "command_added",
       "path": "ply plan journal step start"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply plan step set PLAN-1 implement --project ply --actor ply-planner --reason 'Tester gr\u00f8nne' --status done --result-append 'Levert i abc1234'\n  ply plan step set PLAN-1 review --project ply --actor ply-planner --reason 'Venter p\u00e5 eier' --status waiting --attention-reason 'Godkjenn review' --attention-who eier --needs-human",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "actor",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "who writes, one line (required)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "attention-reason",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "why someone must act (with --attention-who)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "attention-who",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "who must act (with --attention-reason)"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "clear-attention",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "remove the step's attention"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for set"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "needs-human",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "the attention needs a human"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "next",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "new next action of the step"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "reason",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "why, one line (required)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "result-append",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "text added to the step's result on a new line"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "status",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "new step status: planned, active, waiting, blocked, done, unknown"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read the latest plan, change only the named step and store the plan as the next revision with the same checks as update; waiting, blocked and unknown still require attention. No --revision is needed: reading, changing and writing happen under the plans lock, so changes to other steps made at the same time are kept.\nAt least one change is required. --result-append adds its text to the step's result on a new line and creates the result when there is none. --attention-reason and --attention-who replace the step's attention; --clear-attention removes it.\nThe answer is the plan as show gives it, with the new revision. If the result is unknown, run show before writing again.",
+        "path": "ply plan step set",
+        "runnable": true,
+        "short": "Change the status, next action, result or attention of one step as the next revision",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "set <PLAN-n> <step-id> --actor <actor> --reason <reason> [--status <status>] [--next <text>] [--result-append <text>] [--attention-reason <text> --attention-who <text> [--needs-human]] [--clear-attention]"
+      },
+      "kind": "command_added",
+      "path": "ply plan step set"
     },
     {
       "after": {
@@ -12637,6 +12824,50 @@
       },
       "kind": "command_added",
       "path": "ply plan journal step"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for step"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply plan step",
+        "runnable": false,
+        "short": "Change one step of a plan",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "step"
+      },
+      "kind": "command_added",
+      "path": "ply plan step"
     },
     {
       "after": {

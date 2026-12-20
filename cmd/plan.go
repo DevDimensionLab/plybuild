@@ -32,11 +32,12 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 		Long: "A plan describes one larger piece of work for agents and humans: PLAN-<n>, a goal, scope, owner, status and ordered steps. It grants no mandate, starts nothing and is never derived from Task, Assignment or agent status.\n" +
 			"Each JSON file in <project wrapper>/data/plans/ holds the latest plan and the revision number, time, actor and reason for every revision.\n" +
 			"Without --project the single Project whose wrapper contains the current directory or selected workspace root is used.\n" +
-			"add and update read one complete snapshot as JSON from stdin. To change a plan, read it with show --format json, edit .plan and write it back with update --revision <the revision read>.",
+			"add and update read one complete snapshot as JSON from stdin. To change a plan, read it with show --format json, edit .plan and write it back with update --revision <the revision read>. To change the status, next action, result or attention of one step, use step set.",
 		Example: "  ply plan add --project ply --actor ply-epic --reason 'Brukeren valgte oppdraget' < plan.json\n" +
 			"  ply plan list --project ply\n" +
 			"  ply plan show PLAN-1 --project ply --format json\n" +
 			"  ply plan update PLAN-1 --project ply --revision 1 --actor ply-epic --reason 'Spec ferdig' < updated-plan.json\n" +
+			"  ply plan step set PLAN-1 spec --project ply --actor ply-epic --reason 'Spec ferdig' --status done\n" +
 			"  ply plan history PLAN-1 --project ply",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
@@ -169,6 +170,63 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	updateCommand.Flags().IntVar(&revision, "revision", 0, "current revision read with show (required)")
 	updateCommand.Flags().StringVar(&actor, "actor", "", "who writes, one line (required)")
 	updateCommand.Flags().StringVar(&reason, "reason", "", "why, one line (required)")
+
+	var stepStatus, stepNext, resultAppend, attentionReason, attentionWho string
+	var needsHuman, clearAttention bool
+	stepCommand := &cobra.Command{Use: "step", Short: "Change one step of a plan"}
+	command.AddCommand(stepCommand)
+	stepSetCommand := &cobra.Command{
+		Use:   "set <PLAN-n> <step-id> --actor <actor> --reason <reason> [--status <status>] [--next <text>] [--result-append <text>] [--attention-reason <text> --attention-who <text> [--needs-human]] [--clear-attention]",
+		Short: "Change the status, next action, result or attention of one step as the next revision",
+		Long: "Read the latest plan, change only the named step and store the plan as the next revision with the same checks as update; waiting, blocked and unknown still require attention. No --revision is needed: reading, changing and writing happen under the plans lock, so changes to other steps made at the same time are kept.\n" +
+			"At least one change is required. --result-append adds its text to the step's result on a new line and creates the result when there is none. --attention-reason and --attention-who replace the step's attention; --clear-attention removes it.\n" +
+			"The answer is the plan as show gives it, with the new revision. If the result is unknown, run show before writing again.",
+		Example: "  ply plan step set PLAN-1 implement --project ply --actor ply-planner --reason 'Tester grønne' --status done --result-append 'Levert i abc1234'\n" +
+			"  ply plan step set PLAN-1 review --project ply --actor ply-planner --reason 'Venter på eier' --status waiting --attention-reason 'Godkjenn review' --attention-who eier --needs-human",
+		Args: validate(2, "actor", "reason"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			change := plan.StepChange{ResultAppend: resultAppend, ClearAttention: clearAttention}
+			if cmd.Flags().Changed("status") {
+				change.Status = &stepStatus
+			}
+			if cmd.Flags().Changed("next") {
+				change.NextAction = &stepNext
+			}
+			setReason, setWho := cmd.Flags().Changed("attention-reason"), cmd.Flags().Changed("attention-who")
+			switch {
+			case setReason != setWho:
+				return planInvalidArguments("--attention-reason and --attention-who go together")
+			case needsHuman && !setReason:
+				return planInvalidArguments("--needs-human requires --attention-reason and --attention-who")
+			case setReason:
+				change.Attention = &plan.Attention{Reason: attentionReason, Who: attentionWho, NeedsHuman: needsHuman}
+			}
+			s, err := open()
+			if err != nil {
+				return err
+			}
+			v, err := s.SetStep(args[0], args[1], change, actor, reason)
+			if err != nil {
+				return err
+			}
+			if readback(cmd, v, nil) != nil {
+				return &plan.Error{Class: plan.ClassIOError, Detail: fmt.Sprintf("%s revision %d was stored; writing its readback failed; run show before writing again", v.ID, v.Revision)}
+			}
+			return nil
+		},
+	}
+	stepSetCommand.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
+	stepSetCommand.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	stepSetCommand.Flags().StringVar(&actor, "actor", "", "who writes, one line (required)")
+	stepSetCommand.Flags().StringVar(&reason, "reason", "", "why, one line (required)")
+	stepSetCommand.Flags().StringVar(&stepStatus, "status", "", "new step status: "+strings.Join(plan.Statuses, ", "))
+	stepSetCommand.Flags().StringVar(&stepNext, "next", "", "new next action of the step")
+	stepSetCommand.Flags().StringVar(&resultAppend, "result-append", "", "text added to the step's result on a new line")
+	stepSetCommand.Flags().StringVar(&attentionReason, "attention-reason", "", "why someone must act (with --attention-who)")
+	stepSetCommand.Flags().StringVar(&attentionWho, "attention-who", "", "who must act (with --attention-reason)")
+	stepSetCommand.Flags().BoolVar(&needsHuman, "needs-human", false, "the attention needs a human")
+	stepSetCommand.Flags().BoolVar(&clearAttention, "clear-attention", false, "remove the step's attention")
+	stepCommand.AddCommand(stepSetCommand)
 
 	showCommand := addFlags(&cobra.Command{
 		Use:   "show <PLAN-n> [--revision <r>] [--details]",

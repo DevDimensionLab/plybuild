@@ -151,6 +151,69 @@ func TestPlanAddShowUpdateListHistoryInJSON(t *testing.T) {
 	}
 }
 
+func TestPlanStepSetChangesOneStepAndPrintsTheReadback(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	if _, err := runPlan(t, root, planV1Snapshot, "add", "--project", "a", "--actor", "ply-epic", "--reason", "r"); err != nil {
+		t.Fatal(err)
+	}
+	set, err := runPlan(t, root, "", "step", "set", "PLAN-1", "review", "--project", "a", "--actor", "plan-step-set", "--reason", "Review venter",
+		"--status", "waiting", "--next", "Svar på review", "--result-append", "Første runde", "--attention-reason", "Godkjenn", "--attention-who", "eier", "--needs-human", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown, err := runPlan(t, root, "", "show", "PLAN-1", "--project", "a", "--format", "json")
+	if err != nil || shown != set {
+		t.Fatalf("set readback differs from show:\n%s\n%s %v", set, shown, err)
+	}
+	var readback struct {
+		Revision int       `json:"revision"`
+		Actor    string    `json:"actor"`
+		Plan     plan.Plan `json:"plan"`
+	}
+	if err := json.Unmarshal([]byte(set), &readback); err != nil {
+		t.Fatal(err)
+	}
+	review := readback.Plan.Steps[2]
+	if readback.Revision != 2 || readback.Actor != "plan-step-set" || review.Status != "waiting" || review.NextAction != "Svar på review" ||
+		review.Result != "Første runde" || review.Attention == nil || *review.Attention != (plan.Attention{Reason: "Godkjenn", Who: "eier", NeedsHuman: true}) {
+		t.Fatalf("readback %+v", readback)
+	}
+
+	text, err := runPlan(t, root, "", "step", "set", "PLAN-1", "review", "--project", "a", "--actor", "a", "--reason", "r", "--status", "active", "--clear-attention", "--result-append", "Andre runde")
+	if err != nil || !strings.Contains(text, "PLAN-1 Planverk i Ply\n") || !strings.Contains(text, "revision 3") {
+		t.Fatalf("text %q %v", text, err)
+	}
+	latest, _ := runPlan(t, root, "", "show", "PLAN-1", "--project", "a", "--format", "json")
+	var after struct {
+		Plan plan.Plan `json:"plan"`
+	}
+	if err := json.Unmarshal([]byte(latest), &after); err != nil || after.Plan.Steps[2].Attention != nil || after.Plan.Steps[2].Result != "Første runde\nAndre runde" {
+		t.Fatalf("latest %+v %v", after, err)
+	}
+
+	_, err = runPlan(t, root, "", "step", "set", "PLAN-1", "missing", "--project", "a", "--actor", "a", "--reason", "r", "--status", "done")
+	requirePlanClass(t, err, plan.ClassNotFound)
+	for name, args := range map[string][]string{
+		"no change":                 {"--actor", "a", "--reason", "r"},
+		"without actor":             {"--reason", "r", "--status", "done"},
+		"without reason":            {"--actor", "a", "--status", "done"},
+		"reason without who":        {"--actor", "a", "--reason", "r", "--attention-reason", "x"},
+		"who without reason":        {"--actor", "a", "--reason", "r", "--attention-who", "x"},
+		"needs human alone":         {"--actor", "a", "--reason", "r", "--status", "done", "--needs-human"},
+		"set and clear attention":   {"--actor", "a", "--reason", "r", "--attention-reason", "x", "--attention-who", "y", "--clear-attention"},
+		"waiting without attention": {"--actor", "a", "--reason", "r", "--status", "waiting"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := runPlan(t, root, "", append([]string{"step", "set", "PLAN-1", "spec", "--project", "a"}, args...)...)
+			requirePlanClass(t, err, plan.ClassInvalidArguments)
+		})
+	}
+	history, _ := runPlan(t, root, "", "history", "PLAN-1", "--project", "a")
+	if lines := strings.Count(history, "\n"); lines != 3 {
+		t.Fatalf("refused changes wrote: %q", history)
+	}
+}
+
 func TestPlanShortTextShowsEveryNeededHumanAction(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	// The plan is active and has no attention of its own; only a step asks.
@@ -354,7 +417,7 @@ func TestPlanIsRegisteredBesideExistingCommands(t *testing.T) {
 		return err == nil && len(rest) == 0 && found.Name() == path[len(path)-1]
 	}
 	for _, path := range [][]string{
-		{"plan", "add"}, {"plan", "update"}, {"plan", "show"}, {"plan", "list"}, {"plan", "history"},
+		{"plan", "add"}, {"plan", "update"}, {"plan", "show"}, {"plan", "list"}, {"plan", "history"}, {"plan", "step", "set"},
 		{"assignment", "show"}, {"repo", "plan"},
 	} {
 		if !find(path...) {
