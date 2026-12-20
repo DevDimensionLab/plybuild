@@ -286,12 +286,13 @@ func TestDeliverRefusesWithoutSending(t *testing.T) {
 		"launch pending":   {func(_ *Delivery, h *fakeHerdr) { h.agents[0].LaunchPending = true }, ReasonRecipientStateUnknown, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
 		"not ready":        {func(_ *Delivery, h *fakeHerdr) { h.agents[0].Ready = &no }, ReasonRecipientStateUnknown, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
 		"field has text":   {func(_ *Delivery, h *fakeHerdr) { h.screen = claudeTyped }, ReasonInputHasText, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
-		"unknown screen":   {func(_ *Delivery, h *fakeHerdr) { h.screen = "user@host % ls\r\n" }, ReasonInputUnreadable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
+		"unknown screen":   {func(_ *Delivery, h *fakeHerdr) { h.screen = "user@host % ls\r\n" }, ReasonInputUnreadable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle", InputScreenANSI: new("user@host % ls\r\n")}},
 		"dialog": {func(_ *Delivery, h *fakeHerdr) {
 			h.screen = "  ❯ No, exit\r\n    Yes\r\n\r\n  Enter to confirm · Esc to cancel"
-		}, ReasonInputUnreadable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
-		"codex screen in a claude pane": {func(_ *Delivery, h *fakeHerdr) { h.screen = codexEmpty }, ReasonInputUnreadable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
-		"field not read":                {func(_ *Delivery, h *fakeHerdr) { h.readErr = errors.New("herdr_source_unavailable") }, ReasonInputUnreadable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
+		}, ReasonInputUnreadable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle", InputScreenANSI: new("  ❯ No, exit\r\n    Yes\r\n\r\n  Enter to confirm · Esc to cancel")}},
+		"codex screen in a claude pane": {func(_ *Delivery, h *fakeHerdr) { h.screen = codexEmpty }, ReasonInputUnreadable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle", InputScreenANSI: new(codexEmpty)}},
+		// A failed read is Herdr failing, not a field that cannot be read.
+		"field not read": {func(_ *Delivery, h *fakeHerdr) { h.readErr = errors.New("herdr_source_unavailable") }, ReasonHerdrUnavailable, Attempt{Session: "claude:s1", Pane: "w1:p1", State: "idle"}},
 		"no live session": {func(_ *Delivery, h *fakeHerdr) {
 			h.agents = []agentwork.Observation{live("claude", "s2", "w1:p2", "idle")}
 		}, ReasonRecipientNotRunning, Attempt{}},
@@ -330,6 +331,47 @@ func TestDeliverRefusesWithoutSending(t *testing.T) {
 			requireLog(t, d, tc.logged)
 		})
 	}
+}
+
+// A field that cannot be read before sending is read again every fieldPoll
+// for at most fieldSettle; the line is sent once it can be read, and the last
+// screen read is logged when the delivery gives up.
+func TestDeliverReadsAnUnreadableFieldAgainBeforeSending(t *testing.T) {
+	const shell = "user@host % \r\n"
+	t.Run("readable after a while", func(t *testing.T) {
+		d, herdr, _ := fixture(t, "idle")
+		herdr.screen = shell
+		herdr.afterFieldRead = func(h *fakeHerdr) { h.afterFieldRead = func(h *fakeHerdr) { h.screen = claudeEmpty } }
+		var waited time.Duration
+		sleep := d.Sleep
+		d.Sleep = func(step time.Duration) { waited += step; sleep(step) }
+		requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+		if want := []string{"wait w1:p1 " + messageLine}; !reflect.DeepEqual(herdr.sent, want) {
+			t.Fatalf("sent %q", herdr.sent)
+		}
+		if waited != 2*fieldPoll {
+			t.Fatalf("waited %v", waited)
+		}
+		requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeDelivered})
+	})
+	t.Run("unreadable all the time", func(t *testing.T) {
+		d, herdr, _ := fixture(t, "idle")
+		herdr.screen = shell
+		var waited time.Duration
+		sleep := d.Sleep
+		d.Sleep = func(step time.Duration) { waited += step; sleep(step) }
+		requireOutcome(t, deliver(t, d), OutcomeNotDelivered, ReasonInputUnreadable)
+		if len(herdr.sent) != 0 {
+			t.Fatalf("sent %q", herdr.sent)
+		}
+		if waited < fieldSettle || waited > fieldSettle+fieldPoll {
+			t.Fatalf("waited %v", waited)
+		}
+		if want := 1 + int(waited/fieldPoll); len(herdr.reads) != want {
+			t.Fatalf("read the pane %d times, want %d", len(herdr.reads), want)
+		}
+		requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeNotDelivered, Reason: ReasonInputUnreadable, InputScreenANSI: new(shell)})
+	})
 }
 
 // Herdr seeing the agent working is not proof: the line is delivered only

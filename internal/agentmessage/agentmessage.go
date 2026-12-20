@@ -269,6 +269,9 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 // prepare checks the recipient's posts, finds its pane, checks its state and
 // reads its input field. It fills in the attempt as far as it gets and returns
 // the reason nothing can be sent, or "" with the pane and the screen it read.
+// A field it cannot read is read again every fieldPoll for at most
+// fieldSettle; when it gives up on a Claude message delivery, the attempt
+// records the last screen read.
 // Only message delivery passes a message mark and can queue to a working Codex.
 func (d Delivery) prepare(attempt *Attempt, to, messageMark string) (agentwork.Identity, string, string) {
 	// The register may have changed since the message was stored: the posts
@@ -326,23 +329,34 @@ func (d Delivery) prepare(attempt *Attempt, to, messageMark string) (agentwork.I
 	case messageMark == "" && seen.Status == "working" && seen.Provider == agentregister.Providers[1]:
 		return target, "", ReasonRecipientWorking
 	}
-	screen, err := d.Herdr.PaneText(target.Pane, fieldLines, true)
-	if err != nil {
+	read := reader(seen.Provider)
+	deadline := d.Now().Add(fieldSettle)
+	for {
+		screen, err := d.Herdr.PaneText(target.Pane, fieldLines, true)
+		if err != nil {
+			return target, "", ReasonHerdrUnavailable
+		}
+		if seen.Status == "working" && seen.Provider == agentregister.Providers[1] {
+			plain := style.ReplaceAllString(screen, "")
+			if strings.Contains(strings.Join(strings.Fields(plain), " "), strings.TrimSpace(messageMark)) {
+				return target, "", ReasonAlreadyOnScreen
+			}
+		}
+		switch read(screen) {
+		case agentinput.Empty, agentinput.Suggestion:
+			return target, screen, ""
+		case agentinput.Typed:
+			return target, "", ReasonInputHasText
+		}
+		if d.Now().Before(deadline) {
+			d.Sleep(fieldPoll)
+			continue
+		}
+		if messageMark != "" && seen.Provider == agentregister.Providers[0] {
+			attempt.InputScreenANSI = &screen
+		}
 		return target, "", ReasonInputUnreadable
 	}
-	if seen.Status == "working" && seen.Provider == agentregister.Providers[1] {
-		plain := style.ReplaceAllString(screen, "")
-		if strings.Contains(strings.Join(strings.Fields(plain), " "), strings.TrimSpace(messageMark)) {
-			return target, "", ReasonAlreadyOnScreen
-		}
-	}
-	switch reader(seen.Provider)(screen) {
-	case agentinput.Empty, agentinput.Suggestion:
-		return target, screen, ""
-	case agentinput.Typed:
-		return target, "", ReasonInputHasText
-	}
-	return target, "", ReasonInputUnreadable
 }
 
 // unbound is the reason when no live session has the name: session_not_bound
