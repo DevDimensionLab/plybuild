@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -39,7 +40,7 @@ func compactText(a agentmessage.CompactAttempt) string {
 	return text + " context " + percent(a.ContextBefore) + " -> " + percent(a.ContextAfter)
 }
 
-// newAgentCompactCommand is ply agent compact: run and log.
+// newAgentCompactCommand is ply agent compact: run, log and evening.
 func newAgentCompactCommand(d agentMessageDependencies) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "compact",
@@ -108,17 +109,7 @@ func newAgentCompactCommand(d agentMessageDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			assignments, err := resolved.Data().Assignments()
-			if err != nil {
-				return err
-			}
-			logs, err := resolved.Data().AgentCompact()
-			if err != nil {
-				return err
-			}
-			attempt, err := agentmessage.Compaction{Dir: logs, RequestedBy: by.name, LoopRunID: by.loopRunID, Delivery: agentmessage.Delivery{
-				Dir: assignments, Project: string(resolved.ID), Records: records, Herdr: d.herdr, Now: d.now, Sleep: d.sleep,
-			}}.Compact(args[0])
+			attempt, err := d.compact(resolved, records, by, args[0])
 			if err != nil {
 				return err
 			}
@@ -183,5 +174,20 @@ func newAgentCompactCommand(d agentMessageDependencies) *cobra.Command {
 	}, 0)
 	log.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
 	log.Flags().StringVar(&name, "name", "", "only the attempts of the agent with this name")
+	command.AddCommand(newAgentCompactEveningCommand(d))
 	return command
+}
+
+func (d agentMessageDependencies) compact(project workspace.ProjectRecord, records []agentregister.Record, by agentRequester, name string) (agentmessage.CompactAttempt, error) {
+	assignments, err := project.Data().Assignments()
+	if err != nil {
+		return agentmessage.CompactAttempt{}, err
+	}
+	logs, err := project.Data().AgentCompact()
+	if err != nil {
+		return agentmessage.CompactAttempt{}, err
+	}
+	return (agentmessage.Compaction{Dir: logs, RequestedBy: by.name, LoopRunID: by.loopRunID, Delivery: agentmessage.Delivery{
+		Dir: assignments, Project: string(project.ID), Records: records, Herdr: d.herdr, Now: d.now, Sleep: d.sleep,
+	}}).Compact(name)
 }

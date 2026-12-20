@@ -1,0 +1,286 @@
+package cmd
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentmessage"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/loop"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+)
+
+const preparationRef = "ply:PLAN-358/evening-compaction"
+
+func runEvening(t *testing.T, herdr *fakeCompactHerdr, now func() time.Time, args ...string) (string, error) {
+	t.Helper()
+	command := newAgentCompactCommand(agentMessageDependencies{
+		register: agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: herdr},
+		herdr:    herdr, now: now, sleep: func(time.Duration) {},
+	})
+	var stdout bytes.Buffer
+	command.SetOut(&stdout)
+	command.SetErr(&bytes.Buffer{})
+	command.SilenceUsage, command.SilenceErrors = true, true
+	command.SetArgs(append([]string{"evening"}, args...))
+	err := command.Execute()
+	return stdout.String(), err
+}
+
+func requireEveningResult(t *testing.T, out string, err error, outcome, reason string) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got eveningReport
+	decodeAssignmentJSON(t, out, &got)
+	if len(got.Agents) != 1 || got.Agents[0].Name != "b-plan" ||
+		got.Agents[0].Outcome != outcome || got.Agents[0].Reason != reason || got.Counts[outcome] != 1 {
+		t.Fatalf("evening = %s, want b-plan %s %s", out, outcome, reason)
+	}
+}
+
+func eveningStore(t *testing.T) assignment.Store {
+	t.Helper()
+	project, err := resolveAssignmentProject(workspace.SystemDependencies(), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Data().Assignments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return assignment.Open(dir)
+}
+
+func eveningLoop(t *testing.T) {
+	t.Helper()
+	writeLoopRun(t, "new-evening-job", loop.Running, true)
+	t.Setenv("PLY_LOOP_RUN_ID", loopRunID)
+}
+
+func TestEveningPreparation(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, threshold, outcome, reason string
+		send, storedOnly, duplicate, dry        bool
+		context                                 string        // context use Herdr shows; "" is 40
+		still                                   time.Duration // time since the status post; 0 is no post
+		wantStillMinutes                        int
+	}{
+		{name: "low threshold and still", state: "idle", threshold: "40", context: "25", still: 30 * time.Minute, outcome: "sent", send: true, wantStillMinutes: 30},
+		{name: "low threshold and still, dry run", state: "done", threshold: "40", context: "20", still: 45 * time.Minute, outcome: "would_send", dry: true, wantStillMinutes: 45},
+		{name: "low threshold, not still long enough", state: "idle", threshold: "40", context: "25", still: 29*time.Minute + 59*time.Second, outcome: "skipped", reason: "below_threshold"},
+		{name: "low threshold without status", state: "idle", threshold: "40", context: "39", outcome: "skipped", reason: "below_threshold"},
+		{name: "below low threshold and still", state: "idle", threshold: "40", context: "19", still: time.Hour, outcome: "skipped", reason: "below_threshold"},
+		{name: "high threshold without status", state: "idle", threshold: "40", context: "40", outcome: "sent", send: true},
+		{name: "at threshold", state: "idle", threshold: "40", outcome: "sent", send: true},
+		{name: "done", state: "done", threshold: "40", outcome: "sent", send: true},
+		{name: "below threshold", state: "idle", threshold: "41", outcome: "skipped", reason: "below_threshold"},
+		{name: "working", state: "working", threshold: "40", outcome: "skipped", reason: "agent_not_idle"},
+		{name: "ambiguous", state: "idle", threshold: "40", outcome: "skipped", reason: "several_live_sessions", duplicate: true},
+		{name: "dry run", state: "idle", threshold: "40", outcome: "would_send", dry: true},
+		{name: "stored but not delivered", state: "idle", threshold: "40", outcome: "stored", reason: "not_delivered input_has_text", storedOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, herdr := compactWorld(t)
+			herdr.agents[0].Status = tc.state
+			context := tc.context
+			if context == "" {
+				context = "40"
+			}
+			herdr.after = strings.Replace(compactAfter, "ctx 0%", "ctx "+context+"%", 1)
+			now := registerNow
+			if tc.still > 0 {
+				now = setEveningStatus(t, "claude:"+messageRecipientID, "w1:p2").Add(tc.still)
+			}
+			if tc.storedOnly {
+				herdr.screen = messageFieldTyped
+			}
+			if tc.duplicate {
+				registerPost(t, agentregister.Record{Actor: "claude:" + messageSenderID, Name: "b-plan", Project: "b", Repo: "b-app"})
+				herdr.agents = append(herdr.agents, herdrAgent("claude", messageSenderID, "w1:p3", "w1:t3", root))
+			}
+			args := []string{"--threshold", tc.threshold, "--format", "json"}
+			if tc.dry {
+				args = append(args, "--dry-run")
+			} else {
+				eveningLoop(t)
+			}
+			out, err := runEvening(t, herdr, func() time.Time { return now }, args...)
+			requireEveningResult(t, out, err, tc.outcome, tc.reason)
+			var report eveningReport
+			decodeAssignmentJSON(t, out, &report)
+			if got := report.Agents[0].StillMinutes; (got == nil) != (tc.wantStillMinutes == 0) || got != nil && *got != tc.wantStillMinutes {
+				t.Fatalf("still_minutes in %s, want %d", out, tc.wantStillMinutes)
+			}
+			items, err := eveningStore(t).ListView(assignment.ViewAll, preparationRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantStored := 0
+			if tc.send || tc.storedOnly {
+				wantStored = 1
+			}
+			if len(items.Items) != wantStored || (len(herdr.sent) == 1) != tc.send {
+				t.Fatalf("messages %+v, typed %q", items.Items, herdr.sent)
+			}
+			if wantStored > 0 && items.Items[0].From != "loop:new-evening-job" {
+				t.Fatalf("message sender %q", items.Items[0].From)
+			}
+			if wantStored > 0 {
+				stored, err := eveningStore(t).Read(items.Items[0].ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(stored.Text, "ply-agent-self-learning") || !strings.Contains(stored.Text, "ply assignment done") {
+					t.Fatalf("message %q does not ask for learning and done", stored.Text)
+				}
+			}
+		})
+	}
+}
+
+// setEveningStatus sets actor's Ply status post in Project b, as ply
+// agent-status does, and returns when it was reported.
+func setEveningStatus(t *testing.T, actor, pane string) time.Time {
+	t.Helper()
+	project, err := resolveAssignmentProject(workspace.SystemDependencies(), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openAgentStatus(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := store.Set(actor, pane, "done", "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported, err := time.Parse(time.RFC3339, item.ReportedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reported
+}
+
+func TestEveningValidatesRuleFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--low-threshold", "-1"}, "--low-threshold must be between 0 and 100"},
+		{[]string{"--low-threshold", "101", "--threshold", "100"}, "--low-threshold must be between 0 and 100"},
+		{[]string{"--low-threshold", "41"}, "--low-threshold must not be above --threshold"},
+		{[]string{"--threshold", "15"}, "--low-threshold must not be above --threshold"},
+		{[]string{"--idle-for", "0s"}, "--idle-for must be above zero"},
+		{[]string{"--idle-for", "-5m"}, "--idle-for must be above zero"},
+		{[]string{"--idle-for", "soon"}, "invalid flag"},
+	} {
+		_, herdr := compactWorld(t)
+		_, err := runEvening(t, herdr, func() time.Time { return registerNow }, append(tc.args, "--dry-run")...)
+		requireAssignmentError(t, err, "assignment_invalid_arguments: "+tc.want)
+	}
+}
+
+func TestEveningUsesPreparationHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name, prior, outcome, reason string
+		done, late, dry, tomorrow    bool
+		wantCompact                  bool
+	}{
+		{name: "prepared today", outcome: "skipped", reason: "preparation_pending"},
+		{name: "done", done: true, outcome: "compacted", wantCompact: true},
+		{name: "already tried", done: true, prior: agentmessage.OutcomeCompacted, outcome: "skipped", reason: "already_attempted"},
+		{name: "retry when nothing typed", done: true, prior: agentmessage.OutcomeNotCompacted, outcome: "compacted", wantCompact: true},
+		{name: "wait for next run", done: true, late: true, outcome: "skipped", reason: "start_deadline_passed"},
+		{name: "dry run", done: true, dry: true, outcome: "would_compact"},
+		{name: "yesterday does not count", dry: true, tomorrow: true, outcome: "would_send"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, herdr := compactWorld(t)
+			store := eveningStore(t)
+			msg, err := store.AddMessage("Forbered komprimering etter agent-restart", "Forbered komprimering etter agent-restart\n", []string{"b-app"}, nil, "b-plan", "loop:compact-evening", preparationRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.done {
+				taken, err := store.Take(msg.ID, 0, "test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.Done(msg.ID, taken.Holder.Claim); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start, err := time.Parse(time.RFC3339, msg.CreatedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.tomorrow {
+				start = start.Add(25 * time.Hour)
+				herdr.after = strings.Replace(compactAfter, "ctx 0%", "ctx 40%", 1)
+			}
+			if tc.prior != "" {
+				herdr.agents[0].Status = "idle"
+				if tc.prior == agentmessage.OutcomeNotCompacted {
+					herdr.screen = messageFieldTyped
+				}
+				recordPriorEveningAttempt(t, herdr, start, tc.prior)
+				herdr.sent, herdr.screen, herdr.states = nil, compactBefore, []string{"working", "done"}
+			}
+			if !tc.dry {
+				eveningLoop(t)
+			}
+			calls := 0
+			now := func() time.Time {
+				calls++
+				if tc.late && calls > 1 {
+					return start.Add(4*time.Minute + time.Second)
+				}
+				return start
+			}
+			args := []string{"--format", "json"}
+			if tc.dry {
+				args = append(args, "--dry-run")
+			}
+			out, err := runEvening(t, herdr, now, args...)
+			requireEveningResult(t, out, err, tc.outcome, tc.reason)
+			if (len(herdr.sent) == 1 && herdr.sent[0] == "/compact") != tc.wantCompact || !tc.wantCompact && len(herdr.sent) != 0 {
+				t.Fatalf("typed %q", herdr.sent)
+			}
+			items, err := store.ListView(assignment.ViewAll, preparationRef)
+			if err != nil || len(items.Items) != 1 {
+				t.Fatalf("messages %+v, %v", items, err)
+			}
+		})
+	}
+}
+
+func recordPriorEveningAttempt(t *testing.T, herdr *fakeCompactHerdr, now time.Time, outcome string) {
+	t.Helper()
+	d := agentMessageDependencies{
+		register: agentRegisterDependencies{workspace: workspace.SystemDependencies()},
+		herdr:    herdr, now: func() time.Time { return now }, sleep: func(time.Duration) {},
+	}
+	records, err := d.records()
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := resolveAssignmentProject(d.register.workspace, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := d.compact(project, records, agentRequester{name: "loop:compact-evening", loopRunID: loopRunID}, "b-plan")
+	if err != nil || attempt.Outcome != outcome {
+		t.Fatalf("prior = %+v, %v, want %q", attempt, err, outcome)
+	}
+}
+
+func TestEveningRequiresLoopRun(t *testing.T) {
+	_, herdr := compactWorld(t)
+	_, err := runEvening(t, herdr, func() time.Time { return registerNow })
+	requireAssignmentError(t, err, "assignment_invalid_arguments: PLY_LOOP_RUN_ID is required outside --dry-run")
+}
