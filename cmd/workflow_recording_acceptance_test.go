@@ -388,15 +388,16 @@ func TestEpicIntegrateRecordsOnNewlyIntegratedTasks(t *testing.T) {
 // blocked integration leaves them alone and says nothing about cleanup.
 func TestTaskIntegrateRetiresTheWorktree(t *testing.T) {
 	for _, c := range []struct {
-		task       string
-		extra      []string
-		locked     bool
-		integrated bool
-		gone       bool
+		task        string
+		extra       []string
+		locked      bool
+		integrated  bool
+		gone        bool
+		cwdWorktree bool
 	}{
-		{"retired", nil, false, true, true},
-		{"kept", []string{"--keep-worktree"}, false, true, false},
-		{"blocked", nil, true, false, false},
+		{"retired", nil, false, true, true, true},
+		{"kept", []string{"--keep-worktree"}, false, true, false, false},
+		{"blocked", nil, true, false, false, false},
 	} {
 		f, parent := recordingFixture(t)
 		repo := filepath.Join(f.root, "repo")
@@ -419,7 +420,11 @@ func TestTaskIntegrateRetiresTheWorktree(t *testing.T) {
 		if e := json.Unmarshal([]byte(f.success(t, f.root, append(integrate, "--check")...)), &check); e != nil {
 			t.Fatal(e)
 		}
-		_, stderr, exit := f.run(t, f.root, nil, append(append(integrate, "--apply", "--confirm", check.Plan.SHA256), c.extra...)...)
+		cwd := f.root
+		if c.cwdWorktree {
+			cwd = worktree
+		}
+		_, stderr, exit := f.run(t, cwd, nil, append(append(integrate, "--apply", "--confirm", check.Plan.SHA256), c.extra...)...)
 		if exit != 0 || (f.git(t, repo, "rev-parse", "refs/heads/epic") == candidate) != c.integrated {
 			t.Fatalf("%s: integration %d %s", c.task, exit, stderr)
 		}
@@ -431,7 +436,29 @@ func TestTaskIntegrateRetiresTheWorktree(t *testing.T) {
 		if !c.integrated && strings.Contains(stderr, "Worktree") {
 			t.Fatalf("%s: cleanup attempted after a blocked integration: %s", c.task, stderr)
 		}
+		if c.cwdWorktree {
+			if strings.Contains(stderr, "recording worktree_retire in the Task journal failed") {
+				t.Fatalf("retire journal warning from Task worktree: %s", stderr)
+			}
+			if !hasPlyOperation(t, plyActions(t, f, c.task), "worktree_retire") {
+				t.Fatal("Task worktree retirement was not recorded")
+			}
+		}
 	}
+}
+
+func hasPlyOperation(t *testing.T, events []taskjournal.Event, operation string) bool {
+	t.Helper()
+	for _, event := range events {
+		var input taskjournal.EventInput
+		if err := json.Unmarshal(event.Data, &input); err != nil {
+			t.Fatal(err)
+		}
+		if input.Ply != nil && input.Ply.Operation == operation {
+			return true
+		}
+	}
+	return false
 }
 
 // Epic -> main retires the Epic worktree and branch and archives the Epic;

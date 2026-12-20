@@ -132,6 +132,17 @@ func recordPly(d taskwork.Dependencies, task, actor, done string, records ...tas
 	return nil
 }
 
+func recordPlyAtWorkspace(d taskwork.Dependencies, root, task, actor, done string, records ...taskjournal.PlyAction) error {
+	if root != "" {
+		rooted, err := workspace.AtRoot(d.Dependencies, root)
+		if err != nil {
+			return fmt.Errorf("%s; recording %s in the Task journal failed: %w", done, records[0].Operation, err)
+		}
+		d.Dependencies = rooted
+	}
+	return recordPly(d, task, actor, done, records...)
+}
+
 func plyTitle(action taskjournal.PlyAction) string {
 	switch {
 	case action.Operation == "plan_link" && action.PlanStep != nil:

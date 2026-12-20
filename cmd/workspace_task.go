@@ -28,6 +28,7 @@ type workspaceTaskServices struct {
 }
 
 func newWorkspaceTaskCommand(dependencies taskwork.Dependencies) *cobra.Command {
+	workspaceRoot := ""
 	command := newWorkspaceTaskCommandWithServices(workspaceTaskServices{create: func(input taskwork.TaskCreateInput) (taskwork.TaskMutationResult, error) {
 		return taskwork.CreateTask(dependencies, input)
 	}, show: func(id taskwork.TaskID) (taskwork.TaskReadbackResult, error) {
@@ -53,7 +54,12 @@ func newWorkspaceTaskCommand(dependencies taskwork.Dependencies) *cobra.Command 
 	}, planLink: func(project workspace.ProjectID, plan, step, title string) (*taskjournal.PlyAction, error) {
 		return taskPlanLink(dependencies, project, plan, step, title)
 	}, record: func(task, actor, done string, records ...taskjournal.PlyAction) error {
-		return recordPly(dependencies, task, actor, done, records...)
+		if workspaceRoot == "" {
+			if observed, err := workspace.ObserveContaining(dependencies.Dependencies); err == nil {
+				workspaceRoot = observed.Root
+			}
+		}
+		return recordPlyAtWorkspace(dependencies, workspaceRoot, task, actor, done, records...)
 	}})
 	addWorkspaceTaskContentCommands(command, dependencies)
 	command.AddCommand(newWorkspaceTaskGoalCommand(dependencies))
