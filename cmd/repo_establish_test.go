@@ -222,7 +222,7 @@ func TestRepoCreateReportsResolvedStepsWithoutRegistryNote(t *testing.T) {
 
 func TestRepoCreateHelpSaysItCreatesAPrivateGitHubRepository(t *testing.T) {
 	command := newRepoCreateCommand(repoCreateEnv{})
-	if !strings.Contains(command.Long, "creates a private GitHub repository through gh") || command.Use != "create <repo-name>" {
+	if !strings.Contains(command.Long, "creates the two private GitHub repositories through gh") || command.Use != "create <repo-name>" {
 		t.Fatalf("help %q", command.Long)
 	}
 	if found, _, err := newRepoCommand(nil).Find([]string{"create"}); err != nil || found.Name() != "create" {

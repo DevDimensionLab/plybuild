@@ -177,9 +177,6 @@ func validateProjectAddInput(input ProjectAddInput) error {
 	if input.Wrapper == "" {
 		return ProjectInvalidArguments("--wrapper is required")
 	}
-	if len(input.Repos) == 0 {
-		return ProjectInvalidArguments("at least one --repo <repo-id>=<path> is required")
-	}
 	seen := make(map[RepoID]struct{}, len(input.Repos))
 	for _, repository := range input.Repos {
 		if err := ValidateIdentifier("repository", string(repository.RepoID)); err != nil {

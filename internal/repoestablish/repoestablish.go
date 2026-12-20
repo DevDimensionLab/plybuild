@@ -1,9 +1,10 @@
 // Package repoestablish establishes one repository of a Project in fixed
 // order: wrapper directory, local Git repository, its first commit, private
 // GitHub repository, remote, workspace definition, wrapper metadata and the
-// local planning repository in the wrapper. Every effect goes through
-// Dependencies; the package has no output, flags, working directory or
-// environment.
+// planning repository in the wrapper, which then gets its own private GitHub
+// repository, remote, workspace definition and wrapper metadata. Every effect
+// goes through Dependencies; the package has no output, flags, working
+// directory or environment.
 package repoestablish
 
 import (
@@ -15,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/gitrepo"
+	"github.com/devdimensionlab/plybuild/internal/wrapperplan"
 )
 
 // Request is the caller's claim. Empty override fields mean "use defaults".
@@ -40,6 +42,9 @@ type Resolved struct {
 
 const DefaultLeaf, DefaultBranch, DefaultRemote = "main", "main", "origin"
 
+// DefaultsFile holds the optional repository defaults in a Project root.
+const DefaultsFile = "ply-repo-defaults.json"
+
 type Step string
 
 const (
@@ -53,6 +58,11 @@ const (
 	StepDefine   Step = "define"
 	StepMetadata Step = "metadata"
 	StepPlan     Step = "plan"
+	// The planning repository's own GitHub repository, remote, definition and wrapper.
+	StepPlanGitHub   Step = "plan-github"
+	StepPlanRemote   Step = "plan-remote"
+	StepPlanDefine   Step = "plan-define"
+	StepPlanMetadata Step = "plan-metadata"
 )
 
 type StepResult struct {
@@ -145,6 +155,7 @@ func Run(ctx context.Context, req Request, d Dependencies) (Result, error) {
 	if err := checkNesting(ctx, r, d.Observe); err != nil {
 		return result, &Error{StepCheck, err}
 	}
+	plan, planURL := PlanRepo(r), ""
 	steps := []struct {
 		step Step
 		run  func() (bool, error)
@@ -163,6 +174,14 @@ func Run(ctx context.Context, req Request, d Dependencies) (Result, error) {
 		{StepDefine, func() (bool, error) { return d.Define(ctx, r) }},
 		{StepMetadata, func() (bool, error) { return d.SetWrapper(ctx, r) }},
 		{StepPlan, func() (bool, error) { return d.Plan(ctx, r) }},
+		{StepPlanGitHub, func() (bool, error) {
+			url, changed, err := d.GitHub(ctx, plan.GitHubOwner, plan.RepoName)
+			planURL = url
+			return changed, err
+		}},
+		{StepPlanRemote, func() (bool, error) { return d.Remote(ctx, plan.RepoDir, plan.Remote, planURL) }},
+		{StepPlanDefine, func() (bool, error) { return d.Define(ctx, plan) }},
+		{StepPlanMetadata, func() (bool, error) { return d.SetWrapper(ctx, plan) }},
 	}
 	for _, s := range steps {
 		if err := ctx.Err(); err != nil {
@@ -236,7 +255,11 @@ func resolve(req Request, setup ProjectSetup) (Resolved, error) {
 	case !filepath.IsAbs(r.ProjectRoot) || filepath.Clean(r.ProjectRoot) != r.ProjectRoot:
 		return Resolved{}, invalid("Project root %q must be an absolute clean path", r.ProjectRoot)
 	case r.GitHubOwner == "":
-		return Resolved{}, invalid("GitHub owner is required; set github_owner in the Project defaults or --github-owner")
+		defaults, lacks := filepath.Join(setup.Root, DefaultsFile), "has no github_owner"
+		if _, err := os.Lstat(defaults); os.IsNotExist(err) {
+			lacks = "does not exist"
+		}
+		return Resolved{}, invalid("GitHub owner is required: %s %s; set github_owner there or use --github-owner", defaults, lacks)
 	case !element(r.Leaf):
 		return Resolved{}, invalid("leaf %q must be one path element", r.Leaf)
 	case strings.HasPrefix(r.Branch, "-") || strings.HasPrefix(r.Remote, "-"):
@@ -248,6 +271,15 @@ func resolve(req Request, setup ProjectSetup) (Resolved, error) {
 		return Resolved{}, invalid("wrapper %s must be inside workspace %s", r.Wrapper, r.Workspace)
 	}
 	return r, nil
+}
+
+// PlanRepo is the planning repository of r as a repository of its own: named
+// <repo>-plan, in r's wrapper, on the planning branch, with r's owner and remote name.
+func PlanRepo(r Resolved) Resolved {
+	r.RepoDir = wrapperplan.Dir(r.Wrapper, r.RepoName)
+	r.Leaf = filepath.Base(r.RepoDir)
+	r.RepoName, r.Branch = r.Leaf, wrapperplan.DefaultBranch
+	return r
 }
 
 // checkPhysical requires a physical workspace and Project root, and a wrapper

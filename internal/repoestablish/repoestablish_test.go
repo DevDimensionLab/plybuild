@@ -21,10 +21,10 @@ type world struct {
 	calls     []string
 	resolved  []Resolved
 	repos     map[string]gitrepo.Repo
-	created   bool
-	remotes   map[string]string
-	defined   bool
-	wrapper   string
+	created   map[string]bool   // by GitHub owner/name
+	remotes   map[string]string // by repository directory and remote name
+	defined   map[string]bool   // by repository ID
+	wrappers  map[string]string // by repository ID
 	committed bool
 	planned   bool
 	fail      map[string]error
@@ -42,7 +42,8 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	return &world{t: t, workspace: root, setup: ProjectSetup{Root: projectRoot, GitHubOwner: "Org"},
-		repos: map[string]gitrepo.Repo{}, remotes: map[string]string{}, fail: map[string]error{}, before: map[string]func(){}}
+		repos: map[string]gitrepo.Repo{}, created: map[string]bool{}, remotes: map[string]string{}, defined: map[string]bool{},
+		wrappers: map[string]string{}, fail: map[string]error{}, before: map[string]func(){}}
 }
 
 func (w *world) request() Request {
@@ -107,34 +108,34 @@ func (w *world) deps() Dependencies {
 			if err := w.enter("github " + owner + "/" + name); err != nil {
 				return "", false, err
 			}
-			changed := !w.created
-			w.created = true
+			changed := !w.created[owner+"/"+name]
+			w.created[owner+"/"+name] = true
 			return "git@github.com:" + owner + "/" + name + ".git", changed, nil
 		},
 		Remote: func(ctx context.Context, dir, name, url string) (bool, error) {
 			if err := w.enter("remote " + dir + " " + name + " " + url); err != nil {
 				return false, err
 			}
-			changed := w.remotes[name] == ""
-			w.remotes[name] = url
+			changed := w.remotes[dir+" "+name] == ""
+			w.remotes[dir+" "+name] = url
 			return changed, nil
 		},
 		Define: func(ctx context.Context, r Resolved) (bool, error) {
 			w.resolved = append(w.resolved, r)
-			if err := w.enter("define"); err != nil {
+			if err := w.enter("define " + r.RepoName); err != nil {
 				return false, err
 			}
-			changed := !w.defined
-			w.defined = true
+			changed := !w.defined[r.RepoName]
+			w.defined[r.RepoName] = true
 			return changed, nil
 		},
 		SetWrapper: func(ctx context.Context, r Resolved) (bool, error) {
 			w.resolved = append(w.resolved, r)
-			if err := w.enter("metadata"); err != nil {
+			if err := w.enter("metadata " + r.RepoName); err != nil {
 				return false, err
 			}
-			changed := w.wrapper == ""
-			w.wrapper = r.Wrapper
+			changed := w.wrappers[r.RepoName] == ""
+			w.wrappers[r.RepoName] = r.Wrapper
 			return changed, nil
 		},
 	}
@@ -142,7 +143,8 @@ func (w *world) deps() Dependencies {
 
 func allSteps(changed bool) []StepResult {
 	steps := []StepResult{}
-	for _, step := range []Step{StepWrapper, StepInit, StepCommit, StepGitHub, StepRemote, StepDefine, StepMetadata, StepPlan} {
+	for _, step := range []Step{StepWrapper, StepInit, StepCommit, StepGitHub, StepRemote, StepDefine, StepMetadata, StepPlan,
+		StepPlanGitHub, StepPlanRemote, StepPlanDefine, StepPlanMetadata} {
 		steps = append(steps, StepResult{step, changed})
 	}
 	return steps
@@ -177,13 +179,25 @@ func TestRunResolvesOnceAndRunsStepsInOrderWithURLFlow(t *testing.T) {
 	if result.Resolved != want || result.SSHURL != url || !reflect.DeepEqual(result.Steps, allSteps(true)) {
 		t.Fatalf("result %+v", result)
 	}
-	for _, r := range w.resolved {
-		if r != want {
-			t.Fatalf("adapter got %+v", r)
-		}
+	// The planning repository is established as a repository of its own in the same wrapper.
+	planDir, planURL := filepath.Join(wrapper, "code-map-plan"), "git@github.com:Org/code-map-plan.git"
+	wantPlan := want
+	wantPlan.RepoName, wantPlan.Leaf, wantPlan.RepoDir = "code-map-plan", "code-map-plan", planDir
+	if PlanRepo(want) != wantPlan {
+		t.Fatalf("planning repository %+v", PlanRepo(want))
+	}
+	onDev := want
+	onDev.Branch = "dev"
+	if PlanRepo(onDev) != wantPlan {
+		t.Fatalf("planning repository of a repository on dev %+v", PlanRepo(onDev))
+	}
+	// check, commit, define, metadata and plan get the repository; the plan's define and metadata get the planning repository.
+	if !reflect.DeepEqual(w.resolved, []Resolved{want, want, want, want, want, wantPlan, wantPlan}) {
+		t.Fatalf("adapters got %+v", w.resolved)
 	}
 	wantCalls := []string{"prepare", "check", "observe " + wrapper, "init " + repoDir + " main", "commit " + repoDir, "github Org/code-map",
-		"remote " + repoDir + " origin " + url, "define", "metadata", "plan " + wrapper}
+		"remote " + repoDir + " origin " + url, "define code-map", "metadata code-map", "plan " + wrapper,
+		"github Org/code-map-plan", "remote " + planDir + " origin " + planURL, "define code-map-plan", "metadata code-map-plan"}
 	if !reflect.DeepEqual(w.calls, wantCalls) {
 		t.Fatalf("calls\n%q\nwant\n%q", w.calls, wantCalls)
 	}
@@ -228,6 +242,18 @@ func TestRunPrecedenceOverrideConfigConvention(t *testing.T) {
 		t.Fatalf("calls %q, result %+v", w.calls, result)
 	}
 	requireNoPath(t, filepath.Join(w.setup.Root, "code-map"))
+	// The error names the defaults file of the Project root and says what it lacks.
+	defaults := filepath.Join(w.setup.Root, DefaultsFile)
+	if !strings.Contains(err.Error(), defaults+" does not exist") || !strings.Contains(err.Error(), "--github-owner") {
+		t.Fatalf("missing defaults file: %v", err)
+	}
+	if err := os.WriteFile(defaults, []byte(`{"format_version": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Run(context.Background(), w.request(), w.deps())
+	if requireStop(t, err, StepPrepare, ErrInvalid); !strings.Contains(err.Error(), defaults+" has no github_owner") {
+		t.Fatalf("defaults file without owner: %v", err)
+	}
 }
 
 func TestRunRejectsStaticRequestWithoutPrepare(t *testing.T) {
@@ -274,7 +300,7 @@ func TestRunFullRerunIsUnchangedToTheEnd(t *testing.T) {
 		t.Fatalf("rerun %+v, error %v", result, err)
 	}
 	// The wrapper now exists, so nesting is observed at the repository directory.
-	if w.calls[2] != "observe "+result.Resolved.RepoDir || strings.Fields(w.calls[len(w.calls)-1])[0] != "plan" {
+	if w.calls[2] != "observe "+result.Resolved.RepoDir || w.calls[len(w.calls)-1] != "metadata code-map-plan" {
 		t.Fatalf("calls %q", w.calls)
 	}
 }
@@ -367,14 +393,14 @@ func TestRunPrecheckStopsWithoutEffect(t *testing.T) {
 }
 
 func TestRunStopsAtEachEffectStepWithConfirmedStepsOnly(t *testing.T) {
-	names := []string{"init", "commit", "github", "remote", "define", "metadata", "plan"}
+	names := []string{"init", "commit", "github", "remote", "define", "metadata", "plan", "plan-github", "plan-remote", "plan-define", "plan-metadata"}
 	for index, name := range names {
 		for _, kind := range []error{ErrConflict, ErrInvalid, ErrUnknown} {
 			t.Run(fmt.Sprintf("%s %v", name, kind), func(t *testing.T) {
 				w := newWorld(t)
 				d := failAt(w.deps(), name, fmt.Errorf("%w: injected", kind))
 				result, err := Run(context.Background(), w.request(), d)
-				step := []Step{StepInit, StepCommit, StepGitHub, StepRemote, StepDefine, StepMetadata, StepPlan}[index]
+				step := allSteps(true)[index+1].Step
 				requireStop(t, err, step, kind)
 				if want := allSteps(true)[:index+1]; !reflect.DeepEqual(result.Steps, want) {
 					t.Fatalf("steps %+v, want %+v", result.Steps, want)
@@ -410,9 +436,14 @@ func TestRunStopsAtEachEffectStepWithConfirmedStepsOnly(t *testing.T) {
 	})
 }
 
-// failAt replaces one effect function by a call that fails after nothing.
+// failAt makes the effect function of one step fail after nothing. A plan-
+// step fails only for the planning repository, and its repository step only
+// for the repository.
 func failAt(d Dependencies, name string, err error) Dependencies {
-	switch name {
+	plan := strings.HasPrefix(name, "plan-")
+	hit := func(repo string) bool { return strings.HasSuffix(repo, "-plan") == plan }
+	github, remote, define, metadata := d.GitHub, d.Remote, d.Define, d.SetWrapper
+	switch strings.TrimPrefix(name, "plan-") {
 	case "init":
 		d.Init = func(context.Context, string, string) (bool, error) { return false, err }
 	case "commit":
@@ -420,19 +451,39 @@ func failAt(d Dependencies, name string, err error) Dependencies {
 	case "plan":
 		d.Plan = func(context.Context, Resolved) (bool, error) { return false, err }
 	case "github":
-		d.GitHub = func(context.Context, string, string) (string, bool, error) { return "", false, err }
+		d.GitHub = func(ctx context.Context, owner, repo string) (string, bool, error) {
+			if hit(repo) {
+				return "", false, err
+			}
+			return github(ctx, owner, repo)
+		}
 	case "remote":
-		d.Remote = func(context.Context, string, string, string) (bool, error) { return false, err }
+		d.Remote = func(ctx context.Context, dir, remoteName, url string) (bool, error) {
+			if hit(dir) {
+				return false, err
+			}
+			return remote(ctx, dir, remoteName, url)
+		}
 	case "define":
-		d.Define = func(context.Context, Resolved) (bool, error) { return false, err }
+		d.Define = func(ctx context.Context, r Resolved) (bool, error) {
+			if hit(r.RepoName) {
+				return false, err
+			}
+			return define(ctx, r)
+		}
 	case "metadata":
-		d.SetWrapper = func(context.Context, Resolved) (bool, error) { return false, err }
+		d.SetWrapper = func(ctx context.Context, r Resolved) (bool, error) {
+			if hit(r.RepoName) {
+				return false, err
+			}
+			return metadata(ctx, r)
+		}
 	}
 	return d
 }
 
 func TestRunRerunAfterEachBoundaryResumes(t *testing.T) {
-	names := []string{"wrapper", "init", "commit", "github", "remote", "define", "metadata", "plan"}
+	names := []string{"wrapper", "init", "commit", "github", "remote", "define", "metadata", "plan", "plan-github", "plan-remote", "plan-define", "plan-metadata"}
 	for k := 1; k <= len(names); k++ {
 		t.Run(names[k-1], func(t *testing.T) {
 			w := newWorld(t)
@@ -477,8 +528,10 @@ func TestRunCancellationStopsBeforeTheNextStep(t *testing.T) {
 				cancel()
 			}
 			switch tc.cancelIn {
-			case "prepare", "define":
+			case "prepare":
 				w.before[tc.cancelIn] = cancel
+			case "define":
+				w.before["define code-map"] = cancel
 			case "init":
 				w.before["init "+filepath.Join(w.setup.Root, "code-map", "main")+" main"] = cancel
 			}

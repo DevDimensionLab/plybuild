@@ -26,12 +26,20 @@ func RemoveDefinitionRepo(d Dependencies, root, project, repo, path, expectedBas
 	if err != nil {
 		return DefinitionRepoResult{}, err
 	}
+	removed := false
 	mutate := func(defs *workspacedef.Definitions) (bool, error) {
-		return workspacedef.RemoveRepo(defs, project, repo, path)
+		changed, err := workspacedef.RemoveRepo(defs, project, repo, path)
+		removed = changed
+		return changed, err
 	}
 	check := func(defs workspacedef.Definitions) error {
 		if err := validateDefinitions(defs); err != nil {
 			return err
+		}
+		if removed {
+			if err := keepsRepository(defs, project, repo); err != nil {
+				return err
+			}
 		}
 		_, err := definitionProjects(observed.Root, defs)
 		return err
@@ -41,6 +49,17 @@ func RemoveDefinitionRepo(d Dependencies, root, project, repo, path, expectedBas
 		return DefinitionRepoResult{}, definitionUpdateError(err)
 	}
 	return DefinitionRepoResult{Workspace: observed.Root, ProjectID: projectID, RepoID: RepoID(repo), Path: path, Changed: result.Changed}, nil
+}
+
+// keepsRepository refuses definitions where removing repo left project without
+// repositories: only a new Project has none.
+func keepsRepository(defs workspacedef.Definitions, project, repo string) error {
+	for _, p := range defs.Projects {
+		if p.ID == project && len(p.Repos) == 0 {
+			return ProjectInvalidArguments(fmt.Sprintf("repository %s is the last member of Project %s; a Project needs at least one repository", repo, project))
+		}
+	}
+	return nil
 }
 
 // CheckRepoRemoval reports, without lock or write, whether repo can leave
@@ -94,11 +113,17 @@ func CheckRepoRemoval(d Dependencies, root, project, repo string) error {
 	}
 	candidate := *defs
 	candidate.Projects = append([]workspacedef.Project{}, defs.Projects...)
-	if _, err := workspacedef.RemoveRepo(&candidate, project, repo, member); err != nil {
+	removed, err := workspacedef.RemoveRepo(&candidate, project, repo, member)
+	if err != nil {
 		return definitionUpdateError(err)
 	}
 	if err := validateDefinitions(candidate); err != nil {
 		return err
+	}
+	if removed {
+		if err := keepsRepository(candidate, project, repo); err != nil {
+			return err
+		}
 	}
 	physicalWrapper, err := physicalLocation(d.Files, wrapper)
 	if err != nil {

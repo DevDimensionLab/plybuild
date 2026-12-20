@@ -27,7 +27,7 @@ func planWorkspace(t *testing.T) string {
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	template := filepath.Join(home, ".agents", "templates", "plan-repo")
+	template := filepath.Join(home, ".agents", "ply", "templates", "plan-repo")
 	if err := os.MkdirAll(template, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +70,35 @@ func TestRepoPlanCreatesPlanningRepositoryNamedByRepositoryID(t *testing.T) {
 	stdout, _, err = executeRepo(t, process.SystemRunner().Runner, "plan")
 	if err != nil || stdout != "Planning repository "+plan+": unchanged\n" {
 		t.Fatalf("rerun %q, error %v", stdout, err)
+	}
+}
+
+// ply repo create registers the planning repository in the repository's
+// wrapper; it does not count as a second repository of that wrapper.
+func TestRepoPlanIgnoresTheRegisteredPlanningRepositoryOfTheWrapper(t *testing.T) {
+	root := planWorkspace(t)
+	wrapper := filepath.Join(root, "a", "struct_diagram")
+	t.Chdir(wrapper)
+	if _, _, err := executeRepo(t, process.SystemRunner().Runner, "plan"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, workspacedef.File)
+	definitions, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const member = `{"id": "struct-diagram", "path": "a/struct_diagram/main", "wrapper": "a/struct_diagram"},`
+	registered := strings.Replace(string(definitions), member, member+`
+    {"id": "struct-diagram-plan", "path": "a/struct_diagram/struct-diagram-plan", "wrapper": "a/struct_diagram"},`, 1)
+	if registered == string(definitions) {
+		t.Fatal("repository missing from test fixture")
+	}
+	if err := os.WriteFile(path, []byte(registered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := executeRepo(t, process.SystemRunner().Runner, "plan")
+	if want := "Planning repository " + filepath.Join(wrapper, "struct-diagram-plan") + ": unchanged\n"; err != nil || stdout != want {
+		t.Fatalf("stdout %q, stderr %q, error %v", stdout, stderr, err)
 	}
 }
 

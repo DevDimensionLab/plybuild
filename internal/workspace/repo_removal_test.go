@@ -223,3 +223,21 @@ func TestRemoveDefinitionRepoUsesExpectedBasis(t *testing.T) {
 		}
 	}
 }
+
+// A new Project may be empty, but a repository removal never empties one.
+func TestRemoveDefinitionRepoKeepsTheLastRepository(t *testing.T) {
+	t.Parallel()
+	f := newRemovalFixture(t)
+	_, basis, err := workspacedef.Read(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.state(t)
+
+	_, err = RemoveDefinitionRepo(f.metadataDependencies(), f.root, "app", "app", "app/main", basis)
+
+	if projectClass(err) != ErrorProjectInvalidArguments || !strings.Contains(err.Error(), "at least one") {
+		t.Fatalf("error %v, want the last repository kept", err)
+	}
+	f.requireUnchanged(t, before)
+}

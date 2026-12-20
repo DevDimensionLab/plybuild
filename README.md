@@ -61,7 +61,7 @@ Use "ply [command] --help" for more information about a command.
 
 ## Planning repositories
 
-Create the local planning repository `<repo-id>-plan` of a registered repository, as the last step
+Create the local planning repository `<repo-id>-plan` of a registered repository, as the plan step
 of `ply repo create` does, from the repository's wrapper directory:
 
 ```shell
@@ -69,10 +69,13 @@ cd ply_projects/ply_structurizr
 ply repo plan
 ```
 
-The current directory must be the wrapper of exactly one repository in `ply-workspace.json`; its
-ID names the planning repository. The repository is made from the template
-`~/.agents/templates/plan-repo`, committed once on `main` and has no remote. A rerun leaves an
-existing planning repository unchanged.
+The current directory must be the wrapper of exactly one repository in `ply-workspace.json`, not
+counting its planning repository; its ID names the planning repository. The repository is made from
+the template `~/.agents/ply/templates/plan-repo`, committed once on `main` and has no remote. A rerun
+leaves an existing planning repository unchanged.
+
+`ply repo create <repo>` also gives the planning repository its own private GitHub repository
+`<repo>-plan` and remote, and registers it as a repository of the Project in the same wrapper.
 
 ## Workspace
 Initialize the current directory as an explicit Ply workspace:
@@ -102,7 +105,7 @@ repositories changes nothing; other repositories are a conflict. A workspace who
 exist only in `.ply` is refused, because the new file would hide them.
 
 From an initialized workspace, or any directory below it, register a project with an explicit
-wrapper and one or more Git worktree roots:
+wrapper and any Git worktree roots; without `--repo` the project has no repositories:
 
 ```shell script
 ply workspace project add ply \

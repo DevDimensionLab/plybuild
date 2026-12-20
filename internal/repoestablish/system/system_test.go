@@ -18,11 +18,11 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
 
-// fakeGH answers gh in process: NOT_FOUND until create, then private and empty.
-// Git runs for real.
+// fakeGH answers gh in process: each repository is NOT_FOUND until it is
+// created, then private and empty. Git runs for real.
 type fakeGH struct {
 	calls      [][]string
-	created    bool
+	created    map[string]bool // by owner/name
 	visibility string
 }
 
@@ -32,14 +32,14 @@ func (f *fakeGH) Run(c process.Command) error {
 	}
 	f.calls = append(f.calls, c.Args)
 	if c.Args[0] == "repo" {
-		f.created = true
+		f.created[c.Args[2]] = true
 		return nil
 	}
-	if !f.created {
+	owner, name := strings.TrimPrefix(c.Args[7], "owner="), strings.TrimPrefix(c.Args[9], "name=")
+	if !f.created[owner+"/"+name] {
 		fmt.Fprint(c.Stdout, `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"x"}]}`)
 		return exec.Command("/bin/sh", "-c", "exit 1").Run()
 	}
-	owner, name := strings.TrimPrefix(c.Args[7], "owner="), strings.TrimPrefix(c.Args[9], "name=")
 	visibility := f.visibility
 	if visibility == "" {
 		visibility = "PRIVATE"
@@ -91,13 +91,13 @@ func newFixture(t *testing.T) *fixture {
 	if _, err := workspace.Init(workspace.Dependencies{Files: fixedCwdFiles{workspace.SystemDependencies().Files, root}}); err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, root: root, projects: filepath.Join(root, "projects"), gh: &fakeGH{}}
+	f := &fixture{t: t, root: root, projects: filepath.Join(root, "projects"), gh: &fakeGH{created: map[string]bool{}}}
 	home := physical(t, t.TempDir())
 	write(t, filepath.Join(home, "gitconfig"), "[user]\n\tname = Ply Test\n\temail = ply@example.invalid\n")
 	t.Setenv("HOME", home)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
-	f.template = filepath.Join(home, ".agents", "templates", "plan-repo")
+	f.template = filepath.Join(home, ".agents", "ply", "templates", "plan-repo")
 	write(t, filepath.Join(f.template, "AGENTS.md"), "# {{repo}}-plan {{date}} {{project}}\n")
 	write(t, filepath.Join(f.template, "gitignore"), ".build/\n")
 	for _, dir := range []string{"projects/ply/main", "apps/app/main"} {
@@ -197,7 +197,7 @@ func TestPrepareResolvesProjectRootAgainstWorkspace(t *testing.T) {
 func TestPrepareReadsProjectDefaults(t *testing.T) {
 	f := newFixture(t)
 	d := f.deps(hooks{})
-	path := filepath.Join(f.projects, DefaultsFile)
+	path := filepath.Join(f.projects, repoestablish.DefaultsFile)
 	write(t, path, `{"format_version": 1, "github_owner": "Org", "leaf": "trunk", "branch": "dev", "remote": "up"}`)
 	setup, err := d.Prepare(context.Background(), f.request())
 	if want := (repoestablish.ProjectSetup{Root: f.projects, GitHubOwner: "Org", Leaf: "trunk", Branch: "dev", Remote: "up"}); err != nil || setup != want {
@@ -244,7 +244,7 @@ func TestRunEstablishesUnderExplicitWorkspaceOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrapper := filepath.Join(f.projects, "code-map")
-	if result.Resolved.Wrapper != wrapper || result.SSHURL != "git@github.com:Org/code-map.git" || len(result.Steps) != 8 {
+	if result.Resolved.Wrapper != wrapper || result.SSHURL != "git@github.com:Org/code-map.git" || len(result.Steps) != 12 {
 		t.Fatalf("result %+v", result)
 	}
 	for _, step := range result.Steps {
@@ -276,8 +276,16 @@ func TestRunEstablishesUnderExplicitWorkspaceOnly(t *testing.T) {
 	if log, err := exec.Command("git", "-C", plan, "log", "--format=%s", "main").Output(); err != nil || strings.Count(string(log), "\n") != 1 {
 		t.Fatalf("planning log %q, error %v", log, err)
 	}
-	if remotes, err := exec.Command("git", "-C", plan, "remote").Output(); err != nil || len(remotes) != 0 {
-		t.Fatalf("planning remotes %q, error %v", remotes, err)
+	// The planning repository has its own private GitHub repository as remote
+	// and is a member of the Project in the repository's wrapper.
+	if remote, err := exec.Command("git", "-C", plan, "remote", "get-url", "origin").Output(); err != nil || string(remote) != "git@github.com:Org/code-map-plan.git\n" {
+		t.Fatalf("planning remote %q, error %v", remote, err)
+	}
+	if len(defs.Projects[0].Repos) != 3 || !reflect.DeepEqual(defs.Projects[0].Repos[2], workspacedef.Repo{ID: "code-map-plan", Path: "projects/code-map/code-map-plan", Remote: "git@github.com:Org/code-map-plan.git", Wrapper: "projects/code-map"}) {
+		t.Fatalf("planning repository definition %+v", defs.Projects[0].Repos)
+	}
+	if !f.gh.created["Org/code-map"] || !f.gh.created["Org/code-map-plan"] || len(f.gh.created) != 2 {
+		t.Fatalf("GitHub repositories created %v", f.gh.created)
 	}
 
 	definitions, calls := f.definitions(), len(f.gh.calls)
@@ -290,8 +298,32 @@ func TestRunEstablishesUnderExplicitWorkspaceOnly(t *testing.T) {
 			t.Fatalf("rerun steps %+v", result.Steps)
 		}
 	}
-	if got := f.gh.calls[calls:]; len(got) != 1 || got[0][0] != "api" {
+	if got := f.gh.calls[calls:]; len(got) != 2 || got[0][0] != "api" || got[1][0] != "api" {
 		t.Fatalf("rerun gh calls %q", got)
+	}
+}
+
+// A new Project without repositories gets its first repository and that
+// repository's planning repository.
+func TestRunEstablishesTheFirstRepositoryOfAProjectWithoutRepositories(t *testing.T) {
+	f := newFixture(t)
+	if err := os.Mkdir(filepath.Join(f.root, "fresh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(f.root, workspacedef.File), strings.Replace(f.definitions(), `"projects": [`,
+		`"projects": [
+    {"id": "fresh", "name": "Fresh", "wrapper": "fresh", "repos": []},`, 1))
+	req := f.request()
+	req.Project = "fresh"
+	if _, err := repoestablish.Run(context.Background(), req, f.deps(hooks{})); err != nil {
+		t.Fatal(err)
+	}
+	defs, _, err := workspacedef.Read(f.root)
+	if err != nil || defs.Projects[0].ID != "fresh" || !reflect.DeepEqual(defs.Projects[0].Repos, []workspacedef.Repo{
+		{ID: "code-map", Path: "fresh/code-map/main", Remote: "git@github.com:Org/code-map.git", Wrapper: "fresh/code-map"},
+		{ID: "code-map-plan", Path: "fresh/code-map/code-map-plan", Remote: "git@github.com:Org/code-map-plan.git", Wrapper: "fresh/code-map"},
+	}) {
+		t.Fatalf("definitions %+v, error %v", defs, err)
 	}
 }
 
@@ -375,6 +407,23 @@ func TestCheckStopsBeforeWrapperOnMetadataAndTools(t *testing.T) {
 			`"repos": [{"id": "ply", "path": "projects/ply/main"}, {"id": "code-map", "path": "projects/ply/main"}]`, 1))
 		_, err := repoestablish.Run(context.Background(), f.request(), f.deps(hooks{}))
 		requireStop(t, err, repoestablish.StepCheck, repoestablish.ErrConflict)
+	})
+	t.Run("planning repository defined elsewhere", func(t *testing.T) {
+		f := newFixture(t)
+		write(t, filepath.Join(f.root, workspacedef.File), strings.Replace(f.definitions(), `"repos": [{"id": "ply", "path": "projects/ply/main"}]`,
+			`"repos": [{"id": "ply", "path": "projects/ply/main"}, {"id": "code-map-plan", "path": "projects/ply/main"}]`, 1))
+		_, err := repoestablish.Run(context.Background(), f.request(), f.deps(hooks{}))
+		requireStop(t, err, repoestablish.StepCheck, repoestablish.ErrConflict)
+		if _, err := os.Lstat(filepath.Join(f.projects, "code-map")); !os.IsNotExist(err) || len(f.gh.calls) != 0 {
+			t.Fatalf("effect before the check: %v, gh calls %q", err, f.gh.calls)
+		}
+	})
+	t.Run("planning repository name too long for an ID", func(t *testing.T) {
+		f := newFixture(t)
+		req := f.request()
+		req.RepoName = "a" + strings.Repeat("1", 58) // valid alone; -plan makes 64 characters
+		_, err := repoestablish.Run(context.Background(), req, f.deps(hooks{}))
+		requireStop(t, err, repoestablish.StepCheck, repoestablish.ErrInvalid)
 	})
 	t.Run("invalid repository ID", func(t *testing.T) {
 		f := newFixture(t)

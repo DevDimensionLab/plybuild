@@ -34,7 +34,7 @@ func TestWorkspaceProjectCommandShape(t *testing.T) {
 		long    string
 		example string
 	}{
-		{name: "add", use: "add <project-id>", short: "Register a project and its explicit repository members", long: "Register one project, its wrapper, and one or more explicit Git repository members in the containing Ply workspace.", example: "  ply workspace project add ply --name Ply --wrapper ../ply --repo ply=../ply/main"},
+		{name: "add", use: "add <project-id>", short: "Register a project and any explicit repository members", long: "Register one project, its wrapper, and any explicit Git repository members in the containing Ply workspace.\nWithout --repo the project has no repositories.", example: "  ply workspace project add ply --name Ply --wrapper ../ply --repo ply=../ply/main"},
 		{name: "show", use: "show <project-id>", short: "Show a registered project", long: "Show the stored wrapper and repository members for one project in the containing Ply workspace.", example: "  ply workspace project show ply\n  ply workspace project show --format json -- ply"},
 		{name: "list", use: "list", short: "List registered projects", long: "List projects registered in the containing Ply workspace.", example: "  ply workspace project list\n  ply workspace project list --format json"},
 	}
@@ -57,10 +57,13 @@ func TestWorkspaceProjectCommandShape(t *testing.T) {
 		flags["repo"].Shorthand != "r" || flags["repo"].Value.Type() != "stringArray" || flags["repo"].Usage != "repository member as <repo-id>=<path>" {
 		t.Fatalf("add flags = %#v", flags)
 	}
-	for _, name := range []string{"name", "wrapper", "repo"} {
+	for _, name := range []string{"name", "wrapper"} {
 		if !reflect.DeepEqual(flags[name].Annotations[cobra.BashCompOneRequiredFlag], []string{"true"}) {
 			t.Fatalf("flag %s is not required: %#v", name, flags[name].Annotations)
 		}
+	}
+	if len(flags["repo"].Annotations) != 0 {
+		t.Fatalf("flag repo is required: %#v", flags["repo"].Annotations)
 	}
 	for _, name := range []string{"show", "list"} {
 		child, _, _ := command.Find([]string{name})
@@ -162,6 +165,21 @@ func TestWorkspaceProjectEmptyListAndIdempotentAddOutput(t *testing.T) {
 	}
 }
 
+func TestWorkspaceProjectAddWithoutRepoRegistersAProjectWithoutRepositories(t *testing.T) {
+	services := workspaceProjectServices{
+		add: func(input workspace.ProjectAddInput) (workspace.ProjectResult, error) {
+			if input.ProjectID != "trip" || input.Name != "Trip" || input.Wrapper != "/trip" || len(input.Repos) != 0 {
+				t.Fatalf("add input = %#v", input)
+			}
+			return workspace.ProjectResult{Workspace: "/workspace", Project: workspace.ProjectRecord{ID: "trip", Name: "Trip", Wrapper: "/trip"}, Created: true}, nil
+		},
+	}
+	stdout, stderr, err := executeProjectCommand(t, services, "add", "trip", "--name", "Trip", "--wrapper", "/trip")
+	if want := "Added project trip (Trip) to Ply workspace /workspace.\nWrapper: /trip\nRepositories:\n"; err != nil || stderr != "" || stdout != want {
+		t.Fatalf("stdout %q, stderr %q, error %v", stdout, stderr, err)
+	}
+}
+
 func TestWorkspaceProjectRejectsArgumentsAndFlagsBeforeUseCase(t *testing.T) {
 	calls := 0
 	services := workspaceProjectServices{
@@ -178,7 +196,6 @@ func TestWorkspaceProjectRejectsArgumentsAndFlagsBeforeUseCase(t *testing.T) {
 	tests := [][]string{
 		{"add"},
 		{"add", "Trip", "--name", "Trip", "--wrapper", "/trip", "--repo", "repo=/repo"},
-		{"add", "trip", "--name", "Trip", "--wrapper", "/trip"},
 		{"add", "trip", "--name", "Trip", "--wrapper", "/trip", "--repo", "malformed"},
 		{"add", "trip", "--unknown"},
 		{"show"},

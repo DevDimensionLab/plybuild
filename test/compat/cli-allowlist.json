@@ -61,7 +61,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Create the local planning repository <repo-id>-plan in the current directory, as the last step of ply repo create does.\nThe current directory must be the wrapper of exactly one repository in ply-workspace.json; its ID names the\nplanning repository. The planning repository is made from the template ~/.agents/templates/plan-repo ({{repo}},\n{{project}} and {{date}} filled in, {{project}} with the ID of the repository's Project), committed once on main\nand has no remote. An existing planning repository is left unchanged; a conflict is never overwritten.",
+        "long": "Create the local planning repository <repo-id>-plan in the current directory, as the plan step of ply repo create\ndoes, without the GitHub repository, remote and workspace definition that ply repo create gives it.\nThe current directory must be the wrapper of exactly one repository in ply-workspace.json, not counting its\nplanning repository; its ID names the planning repository.\nThe planning repository is made from the template ~/.agents/ply/templates/plan-repo ({{repo}},\n{{project}} and {{date}} filled in, {{project}} with the ID of the repository's Project), committed once on main\nand has no remote. An existing planning repository is left unchanged; a conflict is never overwritten.",
         "path": "ply repo plan",
         "runnable": true,
         "short": "Create the planning repository of the repository whose wrapper is the current directory",
@@ -2355,7 +2355,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Establish the repository <repo-name> of a Project in fixed order: wrapper directory <Project root>/<repo-name>,\nlocal Git repository, a first commit with README.md when the branch has none, private GitHub repository, remote,\nworkspace definition, wrapper metadata and the local planning repository <repo-name>-plan in the wrapper.\nThe planning repository is made from the template ~/.agents/templates/plan-repo ({{repo}}, {{project}} and\n{{date}} filled in, {{project}} with the Project ID, gitignore named .gitignore, the template's README.md\nleft out), committed once on main and has no remote.\nThe command creates a private GitHub repository through gh when it is not visible.\nThe repository name is the repository ID, the wrapper name and the GitHub name. The Project is the one whose\nroot is the current directory unless --project is given; github_owner, leaf, branch and remote come from\nply-repo-defaults.json in the Project root unless overridden, else main, main and origin.\nCompleted steps are left unchanged on a rerun; a conflict is never overwritten.",
+        "long": "Establish the repository <repo-name> of a Project in fixed order: wrapper directory <Project root>/<repo-name>,\nlocal Git repository, a first commit with README.md when the branch has none, private GitHub repository, remote,\nworkspace definition, wrapper metadata and the planning repository <repo-name>-plan in the wrapper, which gets\nits own private GitHub repository, remote, workspace definition and wrapper metadata.\nThe planning repository is made from the template ~/.agents/ply/templates/plan-repo ({{repo}}, {{project}} and\n{{date}} filled in, {{project}} with the Project ID, gitignore named .gitignore, the template's README.md\nleft out) and committed once on main.\nThe command creates the two private GitHub repositories through gh when they are not visible.\nThe repository name is the repository ID, the wrapper name and the GitHub name. The Project is the one whose\nroot is the current directory unless --project is given; github_owner, leaf, branch and remote come from\nply-repo-defaults.json in the Project root unless overridden, else main, main and origin.\nCompleted steps are left unchanged on a rerun; a conflict is never overwritten.",
         "path": "ply repo create",
         "runnable": true,
         "short": "Create a Project repository with its wrapper, Git, GitHub, definition, metadata and planning repository",
@@ -6209,11 +6209,7 @@
             "usage": "project display name"
           },
           {
-            "annotations": {
-              "cobra_annotation_bash_completion_one_required_flag": [
-                "true"
-              ]
-            },
+            "annotations": {},
             "default": "[]",
             "deprecated": "",
             "hidden": false,
@@ -6249,10 +6245,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Register one project, its wrapper, and one or more explicit Git repository members in the containing Ply workspace.",
+        "long": "Register one project, its wrapper, and any explicit Git repository members in the containing Ply workspace.\nWithout --repo the project has no repositories.",
         "path": "ply workspace project add",
         "runnable": true,
-        "short": "Register a project and its explicit repository members",
+        "short": "Register a project and any explicit repository members",
         "suggest_for": null,
         "traverse_children": false,
         "use": "add <project-id>"

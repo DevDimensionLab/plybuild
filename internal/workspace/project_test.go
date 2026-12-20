@@ -51,6 +51,10 @@ func TestParseProjectAddInputValidatesIdentifiersNamesAndRepositories(t *testing
 		t.Fatalf("second repository = %#v", input.Repos[1])
 	}
 
+	if input, err := ParseProjectAddInput("trip", "Trip", "../trip", nil); err != nil || len(input.Repos) != 0 {
+		t.Fatalf("without repositories: %#v, %v", input, err)
+	}
+
 	valid63 := "a" + strings.Repeat("1", 62)
 	for _, value := range []string{"a", "repo-1", valid63} {
 		if _, err := ParseProjectID(value); err != nil {
@@ -81,7 +85,6 @@ func TestParseProjectAddInputValidatesIdentifiersNamesAndRepositories(t *testing
 		{name: "missing separator", id: "trip", label: "Trip", repos: []string{"repo"}, class: ErrorProjectInvalidArguments},
 		{name: "empty path", id: "trip", label: "Trip", repos: []string{"repo="}, class: ErrorProjectInvalidArguments},
 		{name: "duplicate repository ID", id: "trip", label: "Trip", repos: []string{"repo=one", "repo=two"}, class: ErrorProjectDuplicateRepo},
-		{name: "empty repositories", id: "trip", label: "Trip", class: ErrorProjectInvalidArguments},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			wrapper := "wrapper"
@@ -454,6 +457,39 @@ func TestAddProjectWritesDefinitions(t *testing.T) {
 	assertProjectErrorClass(t, err, ErrorProjectConflict)
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
 		t.Fatal("retry or conflict rewrote the definitions")
+	}
+}
+
+// A new Project may have no repositories; the first one is added afterwards.
+func TestAddProjectWithoutRepositoriesThenAddsTheFirstMember(t *testing.T) {
+	t.Parallel()
+	d, root := discoverFixture(t)
+	discoverRepo(t, filepath.Join(root, "api", "main"), "")
+	if _, err := Init(d); err != nil {
+		t.Fatal(err)
+	}
+	input := ProjectAddInput{ProjectID: "trip", Name: "Trip", Wrapper: "."}
+	result, err := AddProject(d, input)
+	if err != nil || !result.Created || result.Project.Wrapper != root || len(result.Project.RepoIDs) != 0 || len(result.Repos) != 0 {
+		t.Fatalf("result = %#v, %v", result, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, DefinitionsFile))
+	if err != nil || !strings.Contains(string(raw), `"repos": []`) {
+		t.Fatalf("definitions %s, %v", raw, err)
+	}
+	if retry, err := AddProject(d, input); err != nil || retry.Created {
+		t.Fatalf("retry = %#v, %v", retry, err)
+	}
+	if err := CheckDefinitions(d, root); err != nil {
+		t.Fatalf("definitions with an empty Project: %v", err)
+	}
+	shown, err := ShowProject(d, "trip")
+	if err != nil || shown.Project.ID != "trip" || len(shown.Repos) != 0 {
+		t.Fatalf("show = %#v, %v", shown, err)
+	}
+	added, err := AddProjectMember(d, "trip", RepoInput{RepoID: "api", Path: "api/main"})
+	if err != nil || !reflect.DeepEqual(added.Project.RepoIDs, []RepoID{"api"}) {
+		t.Fatalf("first member = %#v, %v", added, err)
 	}
 }
 

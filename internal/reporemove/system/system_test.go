@@ -116,10 +116,30 @@ func (f fixture) create(t *testing.T) repoestablish.Result {
 	deps := establish.New(process.SystemRunner().Runner, "")
 	deps.Check = func(context.Context, repoestablish.Resolved) error { return nil }
 	// These cases start from an unborn repository in a wrapper of its own; the
-	// first README commit and the planning repository are separate cases.
+	// first README commit and the planning repository, with its remote,
+	// definition and wrapper, are separate cases.
 	deps.Commit = func(context.Context, repoestablish.Resolved) (bool, error) { return false, nil }
 	deps.Plan = func(context.Context, repoestablish.Resolved) (bool, error) { return false, nil }
 	deps.GitHub = func(context.Context, string, string) (string, bool, error) { return f.url, false, nil }
+	remote, define, setWrapper := deps.Remote, deps.Define, deps.SetWrapper
+	deps.Remote = func(ctx context.Context, dir, name, url string) (bool, error) {
+		if dir != f.repo {
+			return false, nil
+		}
+		return remote(ctx, dir, name, url)
+	}
+	deps.Define = func(ctx context.Context, r repoestablish.Resolved) (bool, error) {
+		if r.RepoDir != f.repo {
+			return false, nil
+		}
+		return define(ctx, r)
+	}
+	deps.SetWrapper = func(ctx context.Context, r repoestablish.Resolved) (bool, error) {
+		if r.RepoDir != f.repo {
+			return false, nil
+		}
+		return setWrapper(ctx, r)
+	}
 	result, err := repoestablish.Run(context.Background(), repoestablish.Request{Workspace: f.root, Project: "ply", RepoName: "map",
 		Overrides: repoestablish.Overrides{GitHubOwner: "tester"}}, deps)
 	if err != nil {
@@ -317,7 +337,8 @@ func TestUnbornWithEmptyRemoteRemovesLocallyWithoutContactingRemoteAndRecreates(
 	}
 	if want := map[repoestablish.Step]bool{repoestablish.StepWrapper: true, repoestablish.StepInit: true, repoestablish.StepGitHub: false,
 		repoestablish.StepRemote: true, repoestablish.StepDefine: true, repoestablish.StepMetadata: true,
-		repoestablish.StepCommit: false, repoestablish.StepPlan: false}; !reflect.DeepEqual(outcomes, want) {
+		repoestablish.StepCommit: false, repoestablish.StepPlan: false, repoestablish.StepPlanGitHub: false,
+		repoestablish.StepPlanRemote: false, repoestablish.StepPlanDefine: false, repoestablish.StepPlanMetadata: false}; !reflect.DeepEqual(outcomes, want) {
 		t.Fatalf("recreate %+v", recreated.Steps)
 	}
 }

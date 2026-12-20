@@ -58,8 +58,8 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	var repositoryValues []string
 	addCommand := &cobra.Command{
 		Use:     "add <project-id>",
-		Short:   "Register a project and its explicit repository members",
-		Long:    "Register one project, its wrapper, and one or more explicit Git repository members in the containing Ply workspace.",
+		Short:   "Register a project and any explicit repository members",
+		Long:    "Register one project, its wrapper, and any explicit Git repository members in the containing Ply workspace.\nWithout --repo the project has no repositories.",
 		Example: "  ply workspace project add ply --name Ply --wrapper ../ply --repo ply=../ply/main",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 1 {
@@ -85,7 +85,6 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	addCommand.Flags().StringArrayVarP(&repositoryValues, "repo", "r", nil, "repository member as <repo-id>=<path>")
 	_ = addCommand.MarkFlagRequired("name")
 	_ = addCommand.MarkFlagRequired("wrapper")
-	_ = addCommand.MarkFlagRequired("repo")
 	setProjectFlagErrors(addCommand)
 
 	var showFormat string

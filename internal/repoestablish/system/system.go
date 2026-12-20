@@ -27,11 +27,8 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/wrapperplan"
 )
 
-// DefaultsFile holds the optional repository defaults in a Project root.
-const DefaultsFile = "ply-repo-defaults.json"
-
 // PlanTemplate is the planning repository template below the user's home.
-const PlanTemplate = ".agents/templates/plan-repo"
+const PlanTemplate = ".agents/ply/templates/plan-repo"
 
 // readmeMessage is the subject of the first commit of a new repository.
 const readmeMessage = "Add README"
@@ -287,7 +284,7 @@ func PrepareProject(workspaceRoot, project string) (repoestablish.ProjectSetup, 
 // defaults; anything present but not valid is invalid, never a fallback.
 func readDefaults(root string) (repoestablish.ProjectSetup, error) {
 	setup := repoestablish.ProjectSetup{Root: root}
-	path := filepath.Join(root, DefaultsFile)
+	path := filepath.Join(root, repoestablish.DefaultsFile)
 	invalid := func(reason string) (repoestablish.ProjectSetup, error) {
 		return repoestablish.ProjectSetup{}, fail(repoestablish.ErrInvalid, "Project defaults %s %s", path, reason)
 	}
@@ -362,7 +359,8 @@ func storedPath(r repoestablish.Resolved) (string, error) {
 	return filepath.ToSlash(relative), nil
 }
 
-// check reads tools, identifiers and definitions, with the repository wrapper, without effect.
+// check reads tools, identifiers and definitions, with the wrapper of the
+// repository and of its planning repository, without effect.
 func check(ctx context.Context, r repoestablish.Resolved) error {
 	for _, tool := range []string{"git", "gh"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -376,14 +374,42 @@ func check(ctx context.Context, r repoestablish.Resolved) error {
 	if _, err := workspace.ParseProjectID(r.Project); err != nil {
 		return classified{repoestablish.ErrInvalid, err}
 	}
+	if !gitrepo.ValidRemoteName(r.Remote) {
+		return fail(repoestablish.ErrInvalid, "%q is not a valid remote name", r.Remote)
+	}
+	defs, _, err := workspacedef.Read(r.Workspace)
+	if err != nil || defs == nil {
+		return fail(repoestablish.ErrInvalid, "read %s: %v", workspacedef.File, err)
+	}
+	members := []repoestablish.Resolved{r, repoestablish.PlanRepo(r)}
+	for _, member := range members {
+		if err := checkMember(defs, member); err != nil {
+			return err
+		}
+	}
+	if err := workspace.CheckDefinitions(d, r.Workspace); err != nil {
+		return classify(err, defineConflicts, repoestablish.ErrInvalid)
+	}
+	for _, member := range members {
+		for _, p := range defs.Projects {
+			for _, repo := range p.Repos {
+				if repo.ID == member.RepoName && repo.Wrapper != "" && workspace.ResolveDefinitionPath(r.Workspace, repo.Wrapper) != r.Wrapper {
+					return fail(repoestablish.ErrConflict, "repository %s already has wrapper %s, not %s", member.RepoName, workspace.ResolveDefinitionPath(r.Workspace, repo.Wrapper), r.Wrapper)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// checkMember checks the identifiers of repository r and adds it to defs as
+// the define step would, to find a conflicting definition.
+func checkMember(defs *workspacedef.Definitions, r repoestablish.Resolved) error {
 	if _, err := workspace.ParseRepoID(r.RepoName); err != nil {
 		return classified{repoestablish.ErrInvalid, err}
 	}
 	if !githubrepo.Valid(r.GitHubOwner, r.RepoName) {
 		return fail(repoestablish.ErrInvalid, "%s/%s is not a valid GitHub owner and repository name", r.GitHubOwner, r.RepoName)
-	}
-	if !gitrepo.ValidRemoteName(r.Remote) {
-		return fail(repoestablish.ErrInvalid, "%q is not a valid remote name", r.Remote)
 	}
 	input := workspace.ProjectMetadataInput{Operation: workspace.ProjectRepoWrapperSet, ProjectID: workspace.ProjectID(r.Project),
 		RepoID: workspace.RepoID(r.RepoName), Locator: r.Wrapper}
@@ -394,25 +420,11 @@ func check(ctx context.Context, r repoestablish.Resolved) error {
 	if err != nil {
 		return err
 	}
-	defs, _, err := workspacedef.Read(r.Workspace)
-	if err != nil || defs == nil {
-		return fail(repoestablish.ErrInvalid, "read %s: %v", workspacedef.File, err)
-	}
 	var defined *workspacedef.Error
 	if _, err := workspacedef.AddRepo(defs, r.Project, r.RepoName, stored, ""); errors.As(err, &defined) && defined.Kind == workspacedef.KindConflict {
 		return classified{repoestablish.ErrConflict, err}
 	} else if err != nil {
 		return classified{repoestablish.ErrInvalid, err}
-	}
-	if err := workspace.CheckDefinitions(d, r.Workspace); err != nil {
-		return classify(err, defineConflicts, repoestablish.ErrInvalid)
-	}
-	for _, p := range defs.Projects {
-		for _, repo := range p.Repos {
-			if repo.ID == r.RepoName && repo.Wrapper != "" && workspace.ResolveDefinitionPath(r.Workspace, repo.Wrapper) != r.Wrapper {
-				return fail(repoestablish.ErrConflict, "repository %s already has wrapper %s, not %s", r.RepoName, workspace.ResolveDefinitionPath(r.Workspace, repo.Wrapper), r.Wrapper)
-			}
-		}
 	}
 	return nil
 }

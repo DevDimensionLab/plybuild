@@ -225,9 +225,6 @@ func validateRegistry(registry projectRegistry) error {
 			return fmt.Errorf("project wrapper is duplicated by %s", owner)
 		}
 		wrapperOwners[project.Wrapper] = project.ID
-		if len(project.RepoIDs) == 0 {
-			return errors.New("project must reference at least one repository")
-		}
 		lastRepo := RepoID("")
 		for repoIndex, id := range project.RepoIDs {
 			if err := ValidateIdentifier("repository", string(id)); err != nil {
