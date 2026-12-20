@@ -26,14 +26,13 @@ type quotaEnv struct {
 	claude func() (*quota.Snapshot, error)
 }
 
-// recordQuotaHistory appends p to series in this machine's quota history and
-// answers as quotahistory's Record.
-func recordQuotaHistory(series string, p quotahistory.Point) (*quotahistory.Point, bool, error) {
+// recordQuotaHistory appends p to series in this machine's quota history.
+func recordQuotaHistory(series string, p quotahistory.Point) error {
 	dir, err := quotahistory.DefaultDir(os.Getenv, os.UserHomeDir)
-	if err != nil {
-		return nil, false, err
+	if err == nil {
+		_, err = quotahistory.Open(dir).Record(series, p)
 	}
-	return quotahistory.Open(dir).Record(series, p)
+	return err
 }
 
 // logHistoryError keeps a failed history write out of the command's output and exit status.
@@ -90,11 +89,10 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 			"ply agent --help). --series may name such a series that has no points. Without --since the last 8 days are read;\n" +
 			"both bounds are inclusive RFC 3339 times. Lines that cannot be read are listed under invalid.\n\n" +
 			"In JSON each series has jumps: the falls between two read points that Ply classifies, with at (the later point), kind,\n" +
-			"from and to (the used values) and reserve_id. kind early_reset is a fall that ply quota reserve counts as an early reset;\n" +
-			"reserve_id is then the reserve Ply used for it (ply quota reserve list, used with reason observed_reset), else null.\n" +
-			"kind reset is a fall observed at or after the reset time of the point before. Other falls are not listed, nor a jump\n" +
-			"to the first point read, which has no point before it in the period. Only claude.weekly uses a reserve: in codex.weekly\n" +
-			"and claude.model series reserve_id is null, except for a reserve Ply used before it stopped doing so for codex.weekly.",
+			"from and to (the used values) and reserve_id. kind early_reset is a fall to almost nothing well before the reset time of\n" +
+			"the point before; Ply uses no reserve for it, so reserve_id is null, except for a reserve an older Ply used for it (ply\n" +
+			"quota reserve list, used with reason observed_reset). kind reset is a fall observed at or after the reset time of the\n" +
+			"point before. Other falls are not listed, nor a jump to the first point read, which has no point before it in the period.",
 		Example: "  ply quota history --format json\n  ply quota history --series claude.weekly --since 2026-11-01T00:00:00Z --format json\n" +
 			"  ply quota history --series claude.model.fable --format json",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -331,8 +329,8 @@ type quotaHistorySeries struct {
 }
 
 // quotaHistoryJumps classifies the jumps of each series. An early reset gets
-// the reserve whose observed_reset use names its series and the second of
-// its point; a used list that cannot be read gives a warning and no IDs.
+// the reserve whose observed_reset use, by an older Ply, names its series and
+// the second of its point; a used list that cannot be read gives a warning and no IDs.
 func quotaHistoryJumps(stderr io.Writer, series []quotahistory.SeriesView) []quotaHistorySeries {
 	used, err := quota.ReadUsedReserves()
 	if err != nil {

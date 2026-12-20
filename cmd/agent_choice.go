@@ -87,8 +87,7 @@ func watchQuotaSignals(ctx context.Context) (watched context.Context, interrupte
 }
 
 // readAgentAssessment reads the quota and adds it to the history as ply agent
-// does, so a reserve that an early reset used is not counted in the same
-// call; refresh lets it start Claude Code to measure Claude's model limits
+// does; refresh lets it start Claude Code to measure Claude's model limits
 // whatever the last attempt (see readQuotaReports). With refresh, SIGINT or
 // SIGTERM during the reads cancels them (see watchQuotaSignals) and gives
 // errQuotaReadInterrupted.
@@ -101,8 +100,8 @@ func readAgentAssessment(ctx context.Context, stderr io.Writer, readers agentQuo
 	codex, codexErr := readers.codex(ctx)
 	claude, claudeErr := readers.claude()
 	now := readers.now()
-	recordAgentHistory(stderr, readers.record, codex, codexErr, now)
-	recordAgentHistory(stderr, readers.record, claude, claudeErr, now)
+	recordAgentHistory(readers.record, codex, codexErr)
+	recordAgentHistory(readers.record, claude, claudeErr)
 	reports := readQuotaReports(ctx, stderr, readers, policy, now, measure)
 	preference, reserves := readQuotaPreference(stderr, now), readQuotaReserves(stderr, now)
 	if interrupted() {

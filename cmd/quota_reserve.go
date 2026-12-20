@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
-	"github.com/devdimensionlab/plybuild/internal/quotahistory"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
@@ -22,31 +21,16 @@ func readQuotaReserves(stderr io.Writer, now time.Time) []quota.Reserve {
 	return reserves
 }
 
-// useObservedQuotaReset uses the stored reset that an early reset between two
-// written points of a weekly history series consumed. It says so on stderr,
-// and warns there when it fails; the command's result never changes.
-func useObservedQuotaReset(stderr io.Writer, series string, previous, next quotahistory.Point, now time.Time) {
-	used, ok, err := quota.UseObservedReset(series, previous, next, now)
-	if ok {
-		fmt.Fprintf(stderr, "quota reserve %s used: %s was reset early at %s\n", used.ID, used.Series, agentTime(*used.ObservedAt))
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "warning: quota reserve after the early reset of %s: %v\n", series, err)
-	}
-}
-
 func newQuotaReserveCommand(env quotaEnv) *cobra.Command {
 	root := &cobra.Command{Use: "reserve", Short: "Manage stored quota resets on this machine", Args: cobra.NoArgs,
 		Long: "A stored reset counts as extra weekly capacity in ply agent choose until it is used, removed or expired.\n\n" +
-			"Ply uses one itself when a command that records the weekly quota (see ply quota history) sees an early reset: the used\n" +
-			"percent fell to almost nothing well before the reset time of the point before. The earliest unexpired claude weekly reset\n" +
-			"(series claude.weekly) is then used as by use, with the reason observed_reset, and the command says so on stderr. If\n" +
-			"Claude reset early for another reason, add the stored reset again with add. A codex full or model reset is never used\n" +
-			"this way, since Codex also resets early without using a stored reset.\n\n" +
-			"use is for a reset you used yourself (reason manual), and the only way a codex full or model reset is used. remove\n" +
-			"takes out an entry that should not be there and keeps it under removed with removed_at. list shows the stored, the used\n" +
-			"and the removed resets: JSON has reserves, used (with used_at, reason and, for observed_reset, series and observed_at)\n" +
-			"and removed (with removed_at)."}
+			"Ply never uses one itself. An early reset in the weekly quota (see ply quota history) does not show which reset was used:\n" +
+			"Codex also resets early without using a stored reset, and a Claude model reset also gives back the model's share of the\n" +
+			"weekly limit.\n\n" +
+			"use is for a reset you used yourself (reason manual). remove takes out an entry that should not be there and keeps it\n" +
+			"under removed with removed_at. list shows the stored, the used and the removed resets: JSON has reserves, used (with\n" +
+			"used_at, reason and, for observed_reset, series and observed_at) and removed (with removed_at). observed_reset is the\n" +
+			"reason of a reset an older Ply used when it saw an early reset."}
 	for _, action := range []string{"add", "use", "list"} {
 		root.AddCommand(newQuotaReserveAction(env, action))
 	}

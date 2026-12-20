@@ -188,7 +188,7 @@ func stateFiles(t *testing.T, roots ...string) map[string]string {
 }
 
 // The preview writes nothing, also when it sees an early reset that choose
-// would record and use a reserve for, and in a Project where choose logs.
+// would record, and in a Project where choose logs.
 func TestAgentChoosePreviewWritesNothing(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	f := newEarlyResetFixture(t, quota.SourceClaude)
@@ -217,8 +217,8 @@ func TestAgentChoosePreviewWritesNothing(t *testing.T) {
 	if after := stateFiles(t, state, root); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the preview wrote:\nbefore %v\nafter  %v", before, after)
 	}
-	// choose, with the same quota, writes the history, uses the reserve and
-	// logs; it measures nothing here, so it starts no Claude Code.
+	// choose, with the same quota, writes the history and logs; it measures
+	// nothing here, so it starts no Claude Code.
 	f.readers.claudeModels = nil
 	f.run(t, "agent", "choose", "--level", "light", "--reason", "r")
 	after := stateFiles(t, state, root)
@@ -229,7 +229,7 @@ func TestAgentChoosePreviewWritesNothing(t *testing.T) {
 		}
 	}
 	joined := strings.Join(changed, "\n")
-	for _, want := range []string{"claude.weekly", "quota-reserves.json", "agent-choice"} {
+	for _, want := range []string{"claude.weekly", "agent-choice"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("choose did not write %s: %v", want, changed)
 		}

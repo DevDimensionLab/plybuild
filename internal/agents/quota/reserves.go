@@ -23,7 +23,9 @@ const (
 	ReserveFull   = "full"
 )
 
-// The reasons a reserve is in the used list.
+// The reasons a reserve is in the used list. Ply no longer uses a reserve
+// when it observes an early reset (backlog 20261214-63917a9a); observed_reset
+// is the reason of the entries an older Ply used that way.
 const (
 	UsedManual        = "manual"
 	UsedObservedReset = "observed_reset"
@@ -47,17 +49,6 @@ var (
 	ErrReserveExpired    = errors.New("--expires must be in the future")
 	errNoMatchingReserve = errors.New("no matching unexpired reserve")
 )
-
-// observedResetReserves names the reserve type an early reset of a weekly
-// history series uses. A codex full or model reserve is never used from an
-// observation: Codex resets early without using a stored reset
-// (agents:ASSIGNMENT-2613).
-var observedResetReserves = map[string]struct {
-	provider Source
-	kind     string
-}{
-	"claude.weekly": {SourceClaude, ReserveWeekly},
-}
 
 type Reserve struct {
 	ID        string    `json:"id"`
@@ -86,7 +77,7 @@ func ValidateReserveType(provider Source, kind, model string) error {
 
 // ReserveUse says when and why a reserve was used. Series and ObservedAt are
 // the history series and the observation time of the point that showed the
-// early reset; a manual use has neither.
+// early reset of an observed_reset use; a manual use has neither.
 type ReserveUse struct {
 	UsedAt     time.Time  `json:"used_at"`
 	Reason     string     `json:"reason"`
@@ -267,23 +258,6 @@ func ClassifyJump(previous, next quotahistory.Point) string {
 		return JumpReset
 	}
 	return ""
-}
-
-// UseObservedReset consumes the earliest reserve an early reset between two
-// points of a weekly history series used, as useReserve does: claude weekly
-// for claude.weekly. ok is false for another series, when the points show no
-// early reset or when no such reserve is stored.
-func UseObservedReset(series string, previous, next quotahistory.Point, now time.Time) (used UsedReserve, ok bool, err error) {
-	reserve, known := observedResetReserves[series]
-	if !known || ClassifyJump(previous, next) != JumpEarlyReset {
-		return UsedReserve{}, false, nil
-	}
-	observed := next.At.UTC().Truncate(time.Second)
-	used, err = useReserve(reserve.provider, reserve.kind, "", "", ReserveUse{UsedAt: now.UTC().Truncate(time.Second), Reason: UsedObservedReset, Series: series, ObservedAt: &observed}, now)
-	if errors.Is(err, errNoMatchingReserve) {
-		return UsedReserve{}, false, nil
-	}
-	return used, used.ID != "", err
 }
 
 // useReserve moves the earliest matching reserve, or the requested ID, to

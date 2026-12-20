@@ -51,8 +51,8 @@ func newAgentChoosePreviewCommand(readers agentQuotaReaders) *cobra.Command {
 	c := &cobra.Command{
 		Use: "preview", Short: "Show what ply agent choose would choose at each level now, without logging or recording", Args: cobra.NoArgs,
 		Long: "Assess the quota as ply agent choose does and choose a provider, model and effort for light, standard and expert in one call, as choose without an author.\n" +
-			"It writes nothing: no choice log, no quota history point, no reserve use and no measurement of Claude's model limits. It never starts Claude Code; Codex is read as in ply agent. Claude's model limits come from the latest stored measurement whatever its age, until each limit's reset; choose uses one only for 10 minutes and then measures again.\n" +
-			"So the preview can differ from choose: an old model measurement, and an early reset that would now use a reserve (used at the next ply agent, choose or start).\n" +
+			"It writes nothing: no choice log, no quota history point and no measurement of Claude's model limits. It never starts Claude Code; Codex is read as in ply agent. Claude's model limits come from the latest stored measurement whatever its age, until each limit's reset; choose uses one only for 10 minutes and then measures again.\n" +
+			"So the preview can differ from choose by an old model measurement.\n" +
 			"JSON is kind " + agentChoicePreviewKind + " with light, standard and expert (provider, model, effort and reason, or code and reason when no model can be chosen, as choose), providers and preference as choose gives them (counted_reserve is the reserve capacity_per_day counts, null when none; rate_per_day is the capacity without a reserve), reserves (every stored unexpired reserve, as ply agent --json) and claude_model_limits_read_at (the read time of the measurement used, null when none is).\n" +
 			"Text output is one line per level: <level> <provider> <model> <effort> — <reason>, or <level> <code> — <reason>.",
 		RunE: func(c *cobra.Command, _ []string) error {
