@@ -11,6 +11,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 )
 
@@ -48,6 +49,11 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 		result.Messages = &mail.observed
 		if skip == "" && mail.pending {
 			skip = "message_pending"
+		}
+		if skip == "" {
+			if skip, err = d.wakeBacklog(owner); err != nil {
+				return result, err
+			}
 		}
 		if skip != "" {
 			result.Skip = skip
@@ -130,6 +136,31 @@ func wakeOwner(agents []agentregister.Agent, name string) (agentregister.Record,
 		return owner.Record, "owner_not_idle"
 	}
 	return owner.Record, ""
+}
+
+// wakeBacklog gives no_backlog_item unless the owner has an open item in its Project's backlog.
+func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (string, error) {
+	project, err := resolveAssignmentProject(d.register.workspace, owner.Project)
+	if err != nil {
+		return "", err
+	}
+	dir, err := project.Data().Backlog()
+	if err != nil {
+		return "", err
+	}
+	list, err := backlog.Open(dir).List()
+	if err != nil {
+		return "", err
+	}
+	if len(list.Invalid) != 0 {
+		return "", fmt.Errorf("read backlog in %s: %s: %s", project.ID, list.Invalid[0].File, list.Invalid[0].Error)
+	}
+	for _, item := range list.Items {
+		if item.Status == backlog.StatusOpen && item.Agent == owner.Name {
+			return "", nil
+		}
+	}
+	return loop.NoBacklogItem, nil
 }
 
 type wakeMail struct {

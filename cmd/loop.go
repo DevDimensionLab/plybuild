@@ -35,6 +35,8 @@ At each scheduled or manual run, Ply checks these conditions in order:
   1. Exactly one live session is registered with the owner's name.
   2. Herdr reports that session as idle or done.
   3. No unfinished message from this job to the owner remains in the owner's Project.
+  4. The owner's Project backlog has an open item with agent set to the owner's name
+     (otherwise no_backlog_item).
 The first unmet condition gives a skipped run with the reason in error.code.
 After a delivery attempt, delivery records the outcome, reason and Assignment ID.
 Only delivered is ok.
@@ -42,7 +44,7 @@ Only delivered is ok.
 The schedule says when a job is due. A due job runs the next time the clock calls run.
 
 The wake object on the run and in job show/list reports consecutive_skips,
-first_skipped_at and flag_reasons. The reasons are message_not_taken (delivered
+first_skipped_at and flag_reasons. A no_backlog_item run ends the skip streak. The reasons are message_not_taken (delivered
 at least one hour ago and never taken) and delivery_failed (the most recent
 delivery was not_delivered or unknown). An empty list means no flags.
 Ply checks message state at run time.

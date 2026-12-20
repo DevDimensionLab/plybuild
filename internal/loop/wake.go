@@ -14,6 +14,15 @@ const (
 	deliveryFailed  = "delivery_failed"
 )
 
+// NoBacklogItem skips a wake whose owner has no open backlog item. Like
+// pending_review it waits on nothing the wake can fix, so it ends a skip streak.
+const NoBacklogItem = "no_backlog_item"
+
+// streakSkip reports whether a run continues a wake job's skip streak.
+func streakSkip(status Status, failure *Error) bool {
+	return status == Skipped && (failure == nil || failure.Code != "pending_review" && failure.Code != NoBacklogItem)
+}
+
 // Wake checks the owner and attempts at most one delivery.
 type Wake func(job Job, runID string) (WakeResult, error)
 
@@ -57,7 +66,7 @@ func wakeState(job Job, history []Run) *WakeState {
 		if run.Status == Running {
 			continue
 		}
-		streak = streak && run.Status == Skipped && (run.Error == nil || run.Error.Code != "pending_review")
+		streak = streak && streakSkip(run.Status, run.Error)
 		if streak {
 			state.ConsecutiveSkips++
 			state.FirstSkippedAt = &run.StartedAt
@@ -117,7 +126,7 @@ func (s Store) runWake(run *Run, job Job) Status {
 	if run.Delivery != nil {
 		failed = failedOutcome(run.Delivery.Outcome)
 	}
-	state.record(status, run.StartedAt, unclaimed, failed)
+	state.record(streakSkip(status, run.Error), run.StartedAt, unclaimed, failed)
 	return status
 }
 
@@ -125,6 +134,8 @@ func wakeOutcome(result WakeResult, err error) (Status, *Error) {
 	switch {
 	case err != nil:
 		return Failed, fail("wake_failed", err.Error())
+	case result.Skip == NoBacklogItem:
+		return Skipped, fail(result.Skip, "job owner has no open backlog item")
 	case result.Skip != "":
 		return Skipped, fail(result.Skip, "job owner is unavailable")
 	case result.Delivery == nil:
@@ -140,8 +151,8 @@ func wakeOutcome(result WakeResult, err error) (Status, *Error) {
 	}
 }
 
-func (s *WakeState) record(status Status, started time.Time, unclaimed, failed bool) {
-	if status == Skipped {
+func (s *WakeState) record(skipped bool, started time.Time, unclaimed, failed bool) {
+	if skipped {
 		s.ConsecutiveSkips++
 		if s.FirstSkippedAt == nil {
 			s.FirstSkippedAt = &started

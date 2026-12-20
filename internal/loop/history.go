@@ -150,7 +150,7 @@ func (s Store) interruptRuns(runs []Run) error {
 		if run.Status == Running {
 			run.finish(Interrupted, now, now.Sub(run.StartedAt))
 			if state := run.Wake; state != nil {
-				state.record(Interrupted, run.StartedAt, slices.Contains(state.FlagReasons, messageNotTaken), slices.Contains(state.FlagReasons, deliveryFailed))
+				state.record(false, run.StartedAt, slices.Contains(state.FlagReasons, messageNotTaken), slices.Contains(state.FlagReasons, deliveryFailed))
 			}
 			if err := s.writeRun(*run); err != nil {
 				return err

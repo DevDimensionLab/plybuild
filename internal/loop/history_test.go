@@ -87,12 +87,17 @@ func TestWakeViewDerivesStreakFromRunHistory(t *testing.T) {
 		}
 		// Runs written before the wake snapshot was introduced still count.
 		first := time.Now().UTC()
+		// A wake with no backlog item for the owner ends the streak like a delivery.
+		if err := store.writeRun(Run{Kind: RunKind, SchemaVersion: 1, Project: job.Project, Job: job.ID, ID: "idle", Status: Skipped, StartedAt: first, Error: fail("no_backlog_item", "nothing")}); err != nil {
+			t.Fatal(err)
+		}
 		for i, id := range []string{"first", "second"} {
-			at := first.Add(time.Duration(i) * 15 * time.Minute)
+			at := first.Add(time.Minute + time.Duration(i)*15*time.Minute)
 			if err := store.writeRun(Run{Kind: RunKind, SchemaVersion: 1, Project: job.Project, Job: job.ID, ID: id, Status: Skipped, StartedAt: at, Error: fail("owner_not_idle", "busy")}); err != nil {
 				t.Fatal(err)
 			}
 		}
+		first = first.Add(time.Minute)
 		details, err := store.Details(job.ID)
 		if err != nil {
 			t.Fatal(err)

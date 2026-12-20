@@ -17,6 +17,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -454,6 +455,34 @@ func TestLoopWorktreeEpicStaysPendingAfterAFailedDiscard(t *testing.T) {
 
 const wakeJobInput = `{"id":"wake","type":"wake","owner":"b-plan","title":"Wake up","text":"Check the backlog","enabled":true,"schedule":"0 * * * *"}`
 
+// wakeWorld is messageWorld where the owner b-plan has one open backlog item in Project b.
+func wakeWorld(t *testing.T) (string, *fakeMessageHerdr) {
+	t.Helper()
+	root, h := messageWorld(t)
+	addBacklogItem(t, "b-plan", backlog.StatusOpen)
+	return root, h
+}
+
+func addBacklogItem(t *testing.T, agent string, status backlog.Status) {
+	t.Helper()
+	project, err := resolveAssignmentProject(workspace.SystemDependencies(), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := backlog.Open(dir)
+	item, err := store.Add("Item for "+agent, "Work", agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.SetStatus(item.ID, status); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLoopJobOwner(t *testing.T) {
 	messageWorld(t)
 	check := func(input, want string, args ...string) string {
@@ -501,9 +530,22 @@ func TestLoopWakeRun(t *testing.T) {
 		{"taken", "ok", ""},
 		{"question", "ok", ""}, {"pending message", "skipped", "message_pending"},
 		{"input occupied", "failed", "input_has_text"},
+		{"no backlog item", "skipped", "no_backlog_item"},
+		{"item for another agent", "skipped", "no_backlog_item"},
+		{"done item", "skipped", "no_backlog_item"},
+		{"pending message without item", "skipped", "message_pending"},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			root, h := messageWorld(t)
+			switch tc.scenario {
+			case "item for another agent":
+				addBacklogItem(t, "a-plan", backlog.StatusOpen)
+			case "done item":
+				addBacklogItem(t, "b-plan", backlog.StatusDone)
+			case "no backlog item", "pending message without item":
+			default:
+				addBacklogItem(t, "b-plan", backlog.StatusOpen)
+			}
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			actor := "claude:" + messageRecipientID
 			reg := agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: h, now: time.Now}
@@ -531,7 +573,7 @@ func TestLoopWakeRun(t *testing.T) {
 				}
 			case "question":
 				askAgentQuestion(t, root, "b", "claude", messageRecipientID)
-			case "pending message":
+			case "pending message", "pending message without item":
 				if _, err := store.AddMessage("Previous", "Work", []string{"b-app"}, nil, "b-plan", "loop:wake", "loop:a/wake"); err != nil {
 					t.Fatal(err)
 				}
@@ -553,11 +595,15 @@ func TestLoopWakeRun(t *testing.T) {
 			}
 			if tc.status == "skipped" {
 				n := 0
-				if tc.scenario == "pending message" {
+				if strings.HasPrefix(tc.scenario, "pending message") {
 					n = 1
 				}
 				if run.Delivery != nil || len(h.sent) != 0 || len(list.Items) != n {
 					t.Fatalf("skipped run sent a message: %s, %+v", out, list.Items)
+				}
+				// A wake with nothing to take is not part of a skip streak.
+				if tc.code == "no_backlog_item" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil || run.Error.Description != "job owner has no open backlog item") {
+					t.Fatalf("wake = %s", out)
 				}
 				return
 			}
@@ -586,7 +632,7 @@ func TestLoopWakeRun(t *testing.T) {
 func TestLoopWakeIgnoresStatusPosts(t *testing.T) {
 	for _, state := range []string{"needs_answer", "waiting_background", "done"} {
 		t.Run(state, func(t *testing.T) {
-			root, h := messageWorld(t)
+			root, h := wakeWorld(t)
 			h.agents[0].Status = "done"
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			ws := workspace.SystemDependencies()
@@ -609,7 +655,7 @@ func TestLoopWakeIgnoresStatusPosts(t *testing.T) {
 }
 
 func TestLoopWakeKeepsSkippingWorkingOwnerAfterAnHour(t *testing.T) {
-	_, h := messageWorld(t)
+	_, h := wakeWorld(t)
 	h.agents[0].Status = "working"
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	ws := workspace.SystemDependencies()
@@ -662,7 +708,7 @@ func TestLoopWakeMessageContent(t *testing.T) {
 func TestLoopWakeDeliveryFlags(t *testing.T) {
 	for _, scenario := range []string{"delivered", "not delivered", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
-			root, h := messageWorld(t)
+			root, h := wakeWorld(t)
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			ws := workspace.SystemDependencies()
 			d := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep}
