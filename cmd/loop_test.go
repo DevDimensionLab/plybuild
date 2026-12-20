@@ -20,6 +20,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
+	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
@@ -574,7 +575,7 @@ func TestLoopWakeRun(t *testing.T) {
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			actor := "claude:" + messageRecipientID
 			reg := agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: h, now: time.Now}
-			msg := agentMessageDependencies{register: reg, herdr: h, now: time.Now, sleep: time.Sleep}
+			msg := agentMessageDependencies{register: reg, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
 			if _, err := executeLoopWith(t, msg, wakeJobInput, "job", "add", "--project", "a"); err != nil {
 				t.Fatal(err)
 			}
@@ -664,7 +665,7 @@ func TestLoopWakeIgnoresStatusPosts(t *testing.T) {
 			h.agents[0].Status = "done"
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			ws := workspace.SystemDependencies()
-			messages := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep}
+			messages := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
 			synctest.Test(t, func(t *testing.T) {
 				if _, err := executeLoopWith(t, messages, wakeJobInput, "job", "add", "--project", "a"); err != nil {
 					t.Fatal(err)
@@ -687,7 +688,7 @@ func TestLoopWakeKeepsSkippingWorkingOwnerAfterAnHour(t *testing.T) {
 	h.agents[0].Status = "working"
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	ws := workspace.SystemDependencies()
-	messages := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep}
+	messages := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
 	synctest.Test(t, func(t *testing.T) {
 		if _, err := executeLoopWith(t, messages, wakeJobInput, "job", "add", "--project", "a"); err != nil {
 			t.Fatal(err)
@@ -739,7 +740,7 @@ func TestLoopWakeDeliveryFlags(t *testing.T) {
 			root, h := wakeWorld(t)
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			ws := workspace.SystemDependencies()
-			d := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep}
+			d := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
 			project, err := resolveAssignmentProject(ws, "a")
 			if err != nil {
 				t.Fatal(err)
@@ -841,6 +842,118 @@ func TestLoopWakeDeliveryFlags(t *testing.T) {
 				list, err := mail.List()
 				if err != nil || len(list.Items) != wantMessages {
 					t.Fatalf("assignments = %+v, %v", list, err)
+				}
+			})
+		})
+	}
+}
+
+// machineAt is a machine status reader for wake tests.
+func machineAt(load float64, pressure string) func() (machine.Status, error) {
+	return func() (machine.Status, error) {
+		s := machine.Status{LoadPercent: machine.Windows{M1: load}}
+		if pressure != "" {
+			s.MemoryPressure = &pressure
+		}
+		return s, nil
+	}
+}
+
+func idleMachine() (machine.Status, error) { return machineAt(10, "normal")() }
+
+func TestLoopWakeWaitsWhileMachineIsBusy(t *testing.T) {
+	for _, tc := range []struct {
+		scenario string
+		machine  func() (machine.Status, error)
+		status   loop.Status
+		code     string
+	}{
+		{"load above 100", machineAt(100.1, "normal"), loop.Skipped, loop.MachineBusy},
+		{"load at 100", machineAt(100, "normal"), loop.OK, ""},
+		{"memory pressure warn", machineAt(10, "warn"), loop.Skipped, loop.MachineBusy},
+		{"memory pressure critical", machineAt(10, "critical"), loop.Skipped, loop.MachineBusy},
+		{"memory pressure unknown", machineAt(10, ""), loop.OK, ""},
+		{"read error", func() (machine.Status, error) { return machine.Status{}, machine.ErrUnsupportedOS }, loop.OK, ""},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			_, h := wakeWorld(t)
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			ws := workspace.SystemDependencies()
+			d := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: tc.machine}
+			if _, err := executeLoopWith(t, d, wakeJobInput, "job", "add", "--project", "a"); err != nil {
+				t.Fatal(err)
+			}
+			command := newLoopCommand(d, os.Executable)
+			var out, stderr bytes.Buffer
+			command.SetArgs([]string{"run", "wake", "--trigger", "schedule", "--project", "a", "--format", "json"})
+			command.SetOut(&out)
+			command.SetErr(&stderr)
+			command.SilenceUsage, command.SilenceErrors = true, true
+			err := command.Execute()
+			var run loop.Run
+			if (err == nil) != (tc.status == loop.OK) || json.Unmarshal(out.Bytes(), &run) != nil || run.Status != tc.status || tc.code != "" && (run.Error == nil || run.Error.Code != tc.code) {
+				t.Fatalf("run = %s, %v", out.String(), err)
+			}
+			if tc.status == loop.Skipped {
+				if run.Delivery != nil || len(h.sent) != 0 || run.Error.Description != "the machine is busy" {
+					t.Fatalf("busy run sent a message: %s", out.String())
+				}
+				// A busy machine is nothing the owner can fix, so it ends a skip streak.
+				if run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil || len(run.Wake.FlagReasons) != 0 {
+					t.Fatalf("wake = %s", out.String())
+				}
+				return
+			}
+			if len(h.sent) != 1 || run.Delivery == nil || run.Delivery.Outcome != "delivered" || slices.Contains(run.Wake.FlagReasons, loop.MachineBusyOverride) {
+				t.Fatalf("run = %s, sent %d", out.String(), len(h.sent))
+			}
+			if warned := strings.Contains(stderr.String(), "unsupported_os"); warned != (tc.scenario == "read error") {
+				t.Fatalf("stderr = %q", stderr.String())
+			}
+		})
+	}
+}
+
+func TestLoopWakeSendsAfterAnHourOfBusyMachine(t *testing.T) {
+	for _, scenario := range []string{"busy all the time", "owner worked in between"} {
+		t.Run(scenario, func(t *testing.T) {
+			_, h := wakeWorld(t)
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			ws := workspace.SystemDependencies()
+			d := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: machineAt(250, "warn")}
+			synctest.Test(t, func(t *testing.T) {
+				if _, err := executeLoopWith(t, d, wakeJobInput, "job", "add", "--project", "a"); err != nil {
+					t.Fatal(err)
+				}
+				run := func(status loop.Status, code string) loop.Run {
+					t.Helper()
+					out, err := executeLoopWith(t, d, "", "run", "wake", "--trigger", "schedule", "--project", "a")
+					var r loop.Run
+					if (err == nil) != (status == loop.OK) || json.Unmarshal([]byte(out), &r) != nil || r.Status != status || code != "" && (r.Error == nil || r.Error.Code != code) {
+						t.Fatalf("run = %s, %v, want %s %s", out, err, status, code)
+					}
+					return r
+				}
+				run(loop.Skipped, loop.MachineBusy)
+				if scenario == "owner worked in between" {
+					time.Sleep(30 * time.Minute)
+					h.agents[0].Status = "working"
+					run(loop.Skipped, "owner_not_idle")
+					h.agents[0].Status = "idle"
+					time.Sleep(30 * time.Minute)
+					run(loop.Skipped, loop.MachineBusy)
+					time.Sleep(59 * time.Minute)
+				} else {
+					time.Sleep(59 * time.Minute)
+				}
+				run(loop.Skipped, loop.MachineBusy)
+				if len(h.sent) != 0 {
+					t.Fatalf("sent %d before an hour of busy machine", len(h.sent))
+				}
+				time.Sleep(time.Minute)
+				sent := run(loop.OK, "")
+				if len(h.sent) != 1 || sent.Delivery == nil || sent.Wake == nil || !slices.Equal(sent.Wake.FlagReasons, []string{loop.MachineBusyOverride}) {
+					t.Fatalf("run = %+v, wake %+v, sent %d", sent, sent.Wake, len(h.sent))
 				}
 			})
 		})

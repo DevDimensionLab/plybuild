@@ -22,18 +22,33 @@ const NoBacklogItem = "no_backlog_item"
 // on an unanswered question. It ends a skip streak like NoBacklogItem.
 const BacklogWaitingOnOwner = "backlog_waiting_on_owner"
 
+// MachineBusy skips a wake while the machine is busy. It ends a skip streak
+// like NoBacklogItem.
+const MachineBusy = "machine_busy"
+
+// MachineBusyOverride flags a wake sent on a busy machine because every run
+// of the job for MachineBusyLimit was skipped as MachineBusy.
+const MachineBusyOverride = "machine_busy_override"
+
+// MachineBusyLimit is how long a busy machine holds a wake back.
+const MachineBusyLimit = time.Hour
+
 // streakSkip reports whether a run continues a wake job's skip streak.
 func streakSkip(status Status, failure *Error) bool {
-	return status == Skipped && (failure == nil || failure.Code != "pending_review" && failure.Code != NoBacklogItem && failure.Code != BacklogWaitingOnOwner)
+	return status == Skipped && (failure == nil || failure.Code != "pending_review" && failure.Code != NoBacklogItem && failure.Code != BacklogWaitingOnOwner && failure.Code != MachineBusy)
 }
 
-// Wake checks the owner and attempts at most one delivery.
-type Wake func(job Job, runID string) (WakeResult, error)
+// Wake checks the owner and attempts at most one delivery. busySince is the
+// start of the job's latest unbroken series of MachineBusy runs, or nil.
+type Wake func(job Job, runID string, busySince *time.Time) (WakeResult, error)
 
 type WakeResult struct {
 	Skip     string
 	Delivery *Delivery
 	Messages *WakeMessages
+	// MachineBusyOverride: the machine was busy, but busySince is at least
+	// MachineBusyLimit ago, so the wake was sent.
+	MachineBusyOverride bool
 }
 
 // WakeMessages is observed in the recipient's Project at run time.
@@ -93,6 +108,26 @@ func wakeState(job Job, history []Run) *WakeState {
 	return state
 }
 
+// machineBusySince is the start of the first MachineBusy run after the job's
+// latest completed run that was not MachineBusy.
+func machineBusySince(job Job, history []Run) *time.Time {
+	var since *time.Time
+	for i := range history {
+		run := &history[i]
+		if run.StartedAt.Before(job.CreatedAt) {
+			break
+		}
+		if run.Status == Running {
+			continue
+		}
+		if run.Status != Skipped || run.Error == nil || run.Error.Code != MachineBusy {
+			break
+		}
+		since = &run.StartedAt
+	}
+	return since
+}
+
 func failedOutcome(outcome string) bool { return outcome == "not_delivered" || outcome == "unknown" }
 
 func (s *WakeState) updateFlags(unclaimed, failed bool) {
@@ -107,14 +142,14 @@ func (s *WakeState) updateFlags(unclaimed, failed bool) {
 
 func (s Store) WithWake(w Wake) Store { s.wake = w; return s }
 
-func (s Store) runWake(run *Run, job Job) Status {
+func (s Store) runWake(run *Run, job Job, history []Run) Status {
 	state := run.Wake
 	var result WakeResult
 	var err error
 	if s.wake == nil {
 		err = errors.New("wake job needs the message adapter")
 	} else {
-		result, err = s.wake(job, run.ID)
+		result, err = s.wake(job, run.ID, machineBusySince(job, history))
 	}
 	run.Delivery = result.Delivery
 	status, failure := wakeOutcome(result, err)
@@ -131,6 +166,9 @@ func (s Store) runWake(run *Run, job Job) Status {
 		failed = failedOutcome(run.Delivery.Outcome)
 	}
 	state.record(streakSkip(status, run.Error), run.StartedAt, unclaimed, failed)
+	if result.MachineBusyOverride {
+		state.FlagReasons = append(state.FlagReasons, MachineBusyOverride)
+	}
 	return status
 }
 
@@ -142,6 +180,8 @@ func wakeOutcome(result WakeResult, err error) (Status, *Error) {
 		return Skipped, fail(result.Skip, "job owner has no open backlog item")
 	case result.Skip == BacklogWaitingOnOwner:
 		return Skipped, fail(result.Skip, "every open backlog item of the job owner waits on an unanswered question")
+	case result.Skip == MachineBusy:
+		return Skipped, fail(result.Skip, "the machine is busy")
 	case result.Skip != "":
 		return Skipped, fail(result.Skip, "job owner is unavailable")
 	case result.Delivery == nil:

@@ -103,7 +103,7 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 	status := OK
 	switch job.Type {
 	case WakeJob:
-		status = s.runWake(&run, job)
+		status = s.runWake(&run, job, history)
 	case PlyJob:
 		s.runPly(ctx, &run, job)
 		status = finalStatus(run.Error)

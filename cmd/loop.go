@@ -39,6 +39,11 @@ At each scheduled or manual run, Ply checks these conditions in order:
      (otherwise no_backlog_item).
   5. At least one of those items is not in backlog_items of a question in the
      Project that waits for an answer (otherwise backlog_waiting_on_owner).
+  6. The machine is not busy: load_percent 1m at most 100 and memory_pressure
+     not warn or critical, as ply machine status reads them (otherwise
+     machine_busy). When the job's runs have been only machine_busy for at
+     least one hour, Ply sends anyway and flags the run machine_busy_override.
+     When the status cannot be read, Ply sends and writes a warning on stderr.
 The first unmet condition gives a skipped run with the reason in error.code.
 After a delivery attempt, delivery records the outcome, reason and Assignment ID.
 Only delivered is ok.
@@ -46,9 +51,10 @@ Only delivered is ok.
 The schedule says when a job is due. A due job runs the next time the clock calls run.
 
 The wake object on the run and in job show/list reports consecutive_skips,
-first_skipped_at and flag_reasons. A no_backlog_item or backlog_waiting_on_owner run ends the skip streak. The reasons are message_not_taken (delivered
-at least one hour ago and never taken) and delivery_failed (the most recent
-delivery was not_delivered or unknown). An empty list means no flags.
+first_skipped_at and flag_reasons. A no_backlog_item, backlog_waiting_on_owner or machine_busy run ends the skip streak. The reasons are message_not_taken (delivered
+at least one hour ago and never taken), delivery_failed (the most recent
+delivery was not_delivered or unknown) and, on the run only,
+machine_busy_override. An empty list means no flags.
 Ply checks message state at run time.
 
 A model job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own

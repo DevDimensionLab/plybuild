@@ -18,7 +18,7 @@ import (
 )
 
 func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
-	return func(job loop.Job, runID string) (loop.WakeResult, error) {
+	return func(job loop.Job, runID string, busySince *time.Time) (loop.WakeResult, error) {
 		var result loop.WakeResult
 		store, err := d.register.store()
 		if err != nil {
@@ -56,6 +56,9 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 			if skip, err = d.wakeBacklog(owner); err != nil {
 				return result, err
 			}
+		}
+		if skip == "" {
+			skip, result.MachineBusyOverride = d.wakeMachine(stderr, busySince)
 		}
 		if skip != "" {
 			result.Skip = skip
@@ -186,6 +189,26 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 		}
 	}
 	return loop.BacklogWaitingOnOwner, nil
+}
+
+// wakeMachine gives machine_busy while the machine is busy, the same
+// condition as the ply-machine-load skill: load_percent 1m above 100 or memory
+// pressure warn or critical. After MachineBusyLimit of machine_busy runs it
+// sends anyway and reports the override. A failed read does not hold the wake back.
+func (d agentMessageDependencies) wakeMachine(stderr io.Writer, busySince *time.Time) (skip string, override bool) {
+	s, err := d.machine()
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: wake sent without machine status: %v\n", err)
+		return "", false
+	}
+	pressure := s.MemoryPressure != nil && (*s.MemoryPressure == "warn" || *s.MemoryPressure == "critical")
+	if s.LoadPercent.M1 <= 100 && !pressure {
+		return "", false
+	}
+	if busySince != nil && d.now().Sub(*busySince) >= loop.MachineBusyLimit {
+		return "", true
+	}
+	return loop.MachineBusy, false
 }
 
 type wakeMail struct {

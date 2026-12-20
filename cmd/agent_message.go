@@ -16,6 +16,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/loop"
+	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -30,11 +31,15 @@ type agentMessageDependencies struct {
 	herdr    agentmessage.Herdr
 	now      func() time.Time
 	sleep    func(time.Duration)
+	// machine reads the status ply machine status shows; a wake job checks it.
+	machine func() (machine.Status, error)
 }
 
 func systemAgentMessageDependencies() agentMessageDependencies {
 	register := systemAgentRegisterDependencies()
-	return agentMessageDependencies{register: register, herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now, sleep: time.Sleep}
+	system := machine.System()
+	return agentMessageDependencies{register: register, herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now, sleep: time.Sleep,
+		machine: func() (machine.Status, error) { return machine.Read(system, time.Now()) }}
 }
 
 // records are the posts of the agent register of this machine.
