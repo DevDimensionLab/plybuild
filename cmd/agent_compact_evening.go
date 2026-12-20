@@ -91,7 +91,7 @@ func newAgentCompactEveningCommand(d agentMessageDependencies) *cobra.Command {
 			"Count the latest preparation message sent today (Europe/Oslo) by the running loop job or loop:compact-evening. A stored message counts even if delivery did not succeed.\n" +
 			"When that message is done, try to compact the agent within the first four minutes of this command. An earlier attempt since the message allows a retry only if it logged not_compacted.\n" +
 			"Requires a running Ply loop job through PLY_LOOP_RUN_ID. --dry-run can also run outside a loop, using loop:compact-evening for history and making no changes.\n" +
-			"Text prints one outcome per agent and totals. JSON contains agents and counts. A skipped agent or a stored message awaiting delivery does not fail the run.",
+			"Agents without one registered repo are skipped as no_repo. Text prints one outcome per agent and totals. JSON contains agents and counts. A skipped agent or a stored message awaiting delivery does not fail the run.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return assignmentInvalidArguments("expected no positional arguments")
@@ -295,6 +295,10 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 		if row.Reason != "" {
 			return nil
 		}
+		if index := agentRecordIndex(records, agent.Actor); index >= 0 && records[index].Repo == "" {
+			row.Reason = "no_repo"
+			return nil
+		}
 		if *observed.ContextUsedPercent < rule.threshold {
 			minutes := int(still.Minutes())
 			row.StillMinutes = &minutes
@@ -369,4 +373,13 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 		row.Reason = attempt.Outcome + " " + attempt.Reason
 	}
 	return nil
+}
+
+func agentRecordIndex(records []agentregister.Record, actor string) int {
+	for i := range records {
+		if records[i].Actor == actor {
+			return i
+		}
+	}
+	return -1
 }

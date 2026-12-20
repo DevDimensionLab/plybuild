@@ -2,6 +2,11 @@ package cmd
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -138,6 +143,58 @@ func TestEveningPreparation(t *testing.T) {
 				if !strings.Contains(stored.Text, "ply-agent-self-learning") || !strings.Contains(stored.Text, "ply assignment done") {
 					t.Fatalf("message %q does not ask for learning and done", stored.Text)
 				}
+			}
+		})
+	}
+}
+
+func TestEveningSkipsAgentWithoutRepo(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, reason string
+		dryRun              bool
+	}{
+		{name: "idle", state: "idle", reason: "no_repo"},
+		{name: "dry run", state: "idle", reason: "no_repo", dryRun: true},
+		{name: "busy", state: "working", reason: "agent_not_idle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, herdr := compactWorld(t)
+			herdr.agents[0].Status = tc.state
+			herdr.after = strings.Replace(compactAfter, "ctx 0%", "ctx 40%", 1)
+			record := agentregister.Record{Actor: "claude:" + messageRecipientID, Name: "b-plan", Project: "b", Repo: "b-app"}
+			registerPost(t, record)
+			state, err := plyStateDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest := sha256.Sum256([]byte(record.Actor))
+			postPath := filepath.Join(state, "agents", hex.EncodeToString(digest[:16])+".json")
+			data, err := os.ReadFile(postPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var post map[string]any
+			if err := json.Unmarshal(data, &post); err != nil {
+				t.Fatal(err)
+			}
+			delete(post, "repo")
+			data, err = json.Marshal(post)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(postPath, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--format", "json"}
+			if tc.dryRun {
+				args = append(args, "--dry-run")
+			} else {
+				eveningLoop(t)
+			}
+			out, err := runEvening(t, herdr, func() time.Time { return registerNow }, args...)
+			requireEveningResult(t, out, err, "skipped", tc.reason)
+			if got := len(herdr.sent); got != 0 {
+				t.Fatalf("sent %d messages, want none", got)
 			}
 		})
 	}
