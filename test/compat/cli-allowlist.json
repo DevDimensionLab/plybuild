@@ -7391,6 +7391,76 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply workspace repo check --project ply --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for check"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Check the work tree of every registered repository of the Project and of every planning companion that is no registered repository. A repository has status ok when git check-ignore ignores .build/ there (.gitignore files, info/exclude and core.excludesFile), build_not_ignored when it does not, missing when its directory does not exist, unreadable when it cannot be resolved, and git_failed when Git fails. A finding does not stop the others, and nothing is changed. The command exits 1, with the full result on stdout, when the status is findings. Without --project the single Project whose wrapper contains the current directory is used.",
+        "path": "ply workspace repo check",
+        "runnable": true,
+        "short": "Report repositories where Git does not ignore .build/",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "check"
+      },
+      "kind": "command_added",
+      "path": "ply workspace repo check"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply workspace status --format json",
         "flags": [
           {
@@ -12604,6 +12674,50 @@
       },
       "kind": "command_added",
       "path": "ply workspace definition repo"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for repo"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply workspace repo",
+        "runnable": false,
+        "short": "Check the repositories of a Project",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "repo"
+      },
+      "kind": "command_added",
+      "path": "ply workspace repo"
     },
     {
       "after": {

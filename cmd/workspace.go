@@ -61,7 +61,7 @@ func newWorkspaceCommand(dependencies taskwork.Dependencies) *cobra.Command {
 	})
 	workspaceCommand.AddCommand(initCommand, newWorkspaceCommitCommand(dependencies.Dependencies), newWorkspaceProjectCommand(dependencies), newWorkspaceEpicCommand(dependencies), newWorkspaceTaskCommand(dependencies))
 	workspaceCommand.AddCommand(newWorkspaceStatusCommand(dependencies), newWorkspaceAttentionCommand(dependencies), newWorkspaceActivityCommand(dependencies), newWorkspaceWorktreesCommand(dependencies), newWorkspaceModulesCommand(dependencies))
-	workspaceCommand.AddCommand(newWorkspaceOverviewCommand(dependencies), newWorkspaceDefinitionCommand(dependencies.Dependencies), newWorkspaceGoCommand(dependencies))
+	workspaceCommand.AddCommand(newWorkspaceOverviewCommand(dependencies), newWorkspaceDefinitionCommand(dependencies.Dependencies), newWorkspaceGoCommand(dependencies), newWorkspaceRepoCommand(dependencies))
 	return workspaceCommand
 }
 
