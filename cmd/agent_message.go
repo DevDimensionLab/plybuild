@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -48,7 +49,7 @@ func (d agentMessageDependencies) records() ([]agentregister.Record, error) {
 
 // agentRequester is who sends a message or asks for a compaction, and the
 // loop run it comes from.
-type agentRequester struct{ name, actor, loopRunID string }
+type agentRequester struct{ name, actor, loopRunID, project string }
 
 // requester is the one rule for who asks. In a run of a ply loop job it is
 // loop:<job>: Ply finds the job from PLY_LOOP_RUN_ID, which it gives the job's
@@ -71,7 +72,7 @@ func (d agentMessageDependencies) requester(records []agentregister.Record) (age
 				return agentRequester{}, err
 			}
 			if found {
-				return agentRequester{name: "loop:" + run.Job, loopRunID: runID}, nil
+				return agentRequester{name: "loop:" + run.Job, loopRunID: runID, project: string(project.ID)}, nil
 			}
 		}
 		return agentRequester{}, assignmentInvalidArguments(loop.RunIDEnv + " names no running ply loop run in this workspace")
@@ -93,7 +94,7 @@ func requesterForSession(records []agentregister.Record, actor string) (agentReq
 			if r.Name == agentregister.OwnerName {
 				return agentRequester{}, assignmentInvalidArguments("owner is reserved")
 			}
-			return agentRequester{name: r.Name, actor: r.Actor}, nil
+			return agentRequester{name: r.Name, actor: r.Actor, project: r.Project}, nil
 		}
 	}
 	return agentRequester{}, assignmentInvalidArguments("this session is not in the agent register; run ply agent hello first")
@@ -213,6 +214,7 @@ func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentr
 			return sent, err
 		}
 		from = sender.name
+		warnUnprefixedRefs(stderr, sender.project, recipientProject, refs)
 	}
 	text, err := readMessageBody(body)
 	if err != nil {
@@ -227,6 +229,23 @@ func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentr
 		return sent, err
 	}
 	return d.deliverStoredMessage(stderr, resolved, records, added)
+}
+
+// unprefixedRef matches an Assignment or PLAN ID without a "project:" prefix.
+var unprefixedRef = regexp.MustCompile(`^(ASSIGNMENT|PLAN)-\d+`)
+
+// warnUnprefixedRefs warns for each ref that is read in the recipient's
+// Project, not the sender's. Storage and exit code are not changed.
+func warnUnprefixedRefs(stderr io.Writer, senderProject, recipientProject string, refs []string) {
+	if senderProject == "" || senderProject == recipientProject {
+		return
+	}
+	for _, ref := range refs {
+		ref = strings.TrimSpace(ref)
+		if unprefixedRef.MatchString(ref) {
+			fmt.Fprintf(stderr, "ply: warning: ref %s has no prefix and is read in project %s; use %s:%s\n", ref, recipientProject, senderProject, ref)
+		}
+	}
 }
 
 func (d agentMessageDependencies) deliverStoredMessage(stderr io.Writer, project workspace.ProjectRecord, records []agentregister.Record, message assignment.Assignment) (sentMessage, error) {

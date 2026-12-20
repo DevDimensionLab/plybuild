@@ -899,3 +899,45 @@ func TestAgentReplyUsesMessageDeliveryInOriginalProject(t *testing.T) {
 		})
 	}
 }
+
+// A ref without a prefix is read in the recipient's Project, so a send across
+// Projects warns once per such ref (backlog 20261209-2209ed5e).
+func TestAgentMessageSendWarnsOnAnUnprefixedRefToAnotherProject(t *testing.T) {
+	root, herdr := messageWorld(t)
+	out, stderr, err := runMessageWithStderr(t, herdr, root+"/a/app", "Svar.\n", "agent", "message", "send", "b-plan", "--title", "Svar", "--ref", "ASSIGNMENT-58", "--ref", "PLAN-3", "--ref", "a:ASSIGNMENT-7")
+	if err != nil || out != "ASSIGNMENT-1\ndelivered\n" {
+		t.Fatalf("send %q, %v", out, err)
+	}
+	want := "ply: warning: ref ASSIGNMENT-58 has no prefix and is read in project b; use a:ASSIGNMENT-58\n" +
+		"ply: warning: ref PLAN-3 has no prefix and is read in project b; use a:PLAN-3\n"
+	if got := refWarnings(stderr); got != want {
+		t.Fatalf("stderr %q", stderr)
+	}
+}
+
+func TestAgentMessageSendDoesNotWarnOnAPrefixedRef(t *testing.T) {
+	root, herdr := messageWorld(t)
+	_, stderr, err := runMessageWithStderr(t, herdr, root+"/a/app", "Svar.\n", "agent", "message", "send", "b-plan", "--title", "Svar", "--ref", "a:ASSIGNMENT-58")
+	if err != nil || refWarnings(stderr) != "" {
+		t.Fatalf("stderr %q, %v", stderr, err)
+	}
+}
+
+func TestAgentMessageSendDoesNotWarnWithinOneProject(t *testing.T) {
+	root, herdr := messageWorld(t)
+	registerPost(t, agentregister.Record{Actor: "codex:other-a", Name: "a-other", Project: "a", Repo: "a-app"})
+	_, stderr, _ := runMessageWithStderr(t, herdr, root+"/a/app", "Svar.\n", "agent", "message", "send", "a-other", "--title", "Svar", "--ref", "ASSIGNMENT-58")
+	if refWarnings(stderr) != "" {
+		t.Fatalf("stderr %q", stderr)
+	}
+}
+
+func refWarnings(stderr string) string {
+	var out string
+	for _, line := range strings.SplitAfter(stderr, "\n") {
+		if strings.HasPrefix(line, "ply: warning: ref ") {
+			out += line
+		}
+	}
+	return out
+}
