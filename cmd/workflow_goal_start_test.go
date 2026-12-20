@@ -307,7 +307,7 @@ func fakeHerdrBinary(t *testing.T) (agentstart.HerdrBinary, string) {
 echo "$*" >> ` + log + `
 state=` + dir + `
 case "$1 $2" in
-"tab create")
+"tab create"|"workspace create")
   p=; for a in "$@"; do
     [ "$p" = --cwd ] && echo "$a" > $state/cwd
     [ "$p" = --env ] && printf '%s\n' "$a" >> "$state/launch-env"
@@ -315,6 +315,7 @@ case "$1 $2" in
   done
   echo '{"result":{"root_pane":{"pane_id":"w1:p2","tab_id":"w1:t2","terminal_id":"term-2","workspace_id":"w1"}}}';;
 "pane list") echo '{"result":{"panes":[]}}';;
+"workspace list") cat $state/workspaces 2>/dev/null || echo '{"result":{"workspaces":[]}}';;
 "pane process-info") echo '{"result":{"process_info":{"pane_id":"w1:p2","shell_pid":40,"foreground_process_group_id":40,"foreground_processes":[{"pid":40}]}}}';;
 "agent start")
   if [ -L "$state/provider-config" ]; then cp "$state/provider-config" "$state/config-at-start" || exit 1; fi

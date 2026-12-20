@@ -26,10 +26,12 @@ const (
 	ReachedSessionBound    = "session_bound"
 	ReachedPromptSubmitted = "prompt_submitted"
 
-	StageTabCreate  = "tab_create"
-	StageAgentStart = "agent_start"
-	StageAwaitReady = "await_ready"
-	StagePrompt     = "prompt"
+	StageTabCreate       = "tab_create"
+	StageWorkspaceCreate = "workspace_create"
+	StageTabRename       = "tab_rename"
+	StageAgentStart      = "agent_start"
+	StageAwaitReady      = "await_ready"
+	StagePrompt          = "prompt"
 
 	ClassPrecondition   = "precondition"
 	ClassBinaryChanged  = "binary_changed"
@@ -84,6 +86,9 @@ type StartInput struct {
 	CodexProfile *string
 	Cwd          string
 	Workspace    string
+	// NewWorkspace starts the agent in the root pane of a new Herdr workspace
+	// labelled Label instead of a new tab in Workspace, which is then empty.
+	NewWorkspace bool
 	Label        string
 	Env          []string
 	Prompt       string
@@ -103,18 +108,22 @@ type Receipt struct {
 	StartedByAgent *string          `json:"started_by_agent,omitempty"`
 	QuotaOverride  *json.RawMessage `json:"quota_override,omitempty"`
 
-	Model       string        `json:"model,omitempty"`
-	Effort      string        `json:"effort,omitempty"`
-	Key         string        `json:"key"`
-	Provider    string        `json:"provider"`
-	InputSHA256 string        `json:"input_sha256"`
-	Reached     string        `json:"reached"`
-	Pending     string        `json:"pending,omitempty"`
-	Tab         string        `json:"tab,omitempty"`
-	Pane        string        `json:"pane,omitempty"`
-	Terminal    string        `json:"terminal,omitempty"`
-	Session     string        `json:"session,omitempty"`
-	Failure     *StartFailure `json:"failure,omitempty"`
+	Model       string `json:"model,omitempty"`
+	Effort      string `json:"effort,omitempty"`
+	Key         string `json:"key"`
+	Provider    string `json:"provider"`
+	InputSHA256 string `json:"input_sha256"`
+	Reached     string `json:"reached"`
+	Pending     string `json:"pending,omitempty"`
+	// NewWorkspace and Workspace record a start in a new Herdr workspace and
+	// the workspace Herdr created for it.
+	NewWorkspace bool          `json:"new_workspace,omitempty"`
+	Workspace    string        `json:"workspace,omitempty"`
+	Tab          string        `json:"tab,omitempty"`
+	Pane         string        `json:"pane,omitempty"`
+	Terminal     string        `json:"terminal,omitempty"`
+	Session      string        `json:"session,omitempty"`
+	Failure      *StartFailure `json:"failure,omitempty"`
 	// FolderTrustAccepted records that Ply answered Yes in Claude's folder
 	// trust dialog for the requested cwd.
 	FolderTrustAccepted bool `json:"folder_trust_accepted,omitempty"`
@@ -189,7 +198,9 @@ func validate(in StartInput) error {
 		return invalid("provider must be claude or codex")
 	case !filepath.IsAbs(in.ReceiptPath) || !filepath.IsAbs(in.Cwd) || !filepath.IsAbs(in.Herdr.Path):
 		return invalid("receipt path, cwd and herdr path must be absolute")
-	case !plain(in.Workspace) || !plain(in.Label):
+	case in.NewWorkspace && in.Workspace != "":
+		return invalid("a start in a new workspace takes no workspace")
+	case !in.NewWorkspace && !plain(in.Workspace) || !plain(in.Label):
 		return invalid("workspace and label must be plain non-empty strings")
 	case in.Prompt == "" || !utf8.ValidString(in.Prompt):
 		return invalid("prompt must be non-empty UTF-8")
@@ -224,7 +235,7 @@ func inputDigest(in StartInput) (string, error) {
 	for _, entry := range in.Env {
 		env = append(env, entry)
 	}
-	raw, err := canonicaljson.Marshal(canonicaljson.Object{
+	fields := canonicaljson.Object{
 		{Name: "provider", Value: in.Provider},
 		{Name: "model", Value: optional(in.Model)},
 		{Name: "effort", Value: optional(in.Effort)},
@@ -237,7 +248,12 @@ func inputDigest(in StartInput) (string, error) {
 		{Name: "prompt", Value: in.Prompt},
 		{Name: "herdr_path", Value: in.Herdr.Path},
 		{Name: "herdr_sha256", Value: in.Herdr.SHA256},
-	})
+	}
+	// Only a start in a new workspace names it, so earlier digests still hold.
+	if in.NewWorkspace {
+		fields = append(fields, canonicaljson.Member{Name: "new_workspace", Value: true})
+	}
+	raw, err := canonicaljson.Marshal(fields)
 	if err != nil {
 		return "", invalid("input is not canonical JSON: %v", err)
 	}
@@ -269,6 +285,7 @@ func start(ctx context.Context, in StartInput, o ops) (Receipt, error) {
 		return Receipt{}, &Error{Code: CodeReceiptUnavailable, Err: err}
 	}
 	s := &session{ctx: ctx, in: in, o: o, r: Receipt{StartedByAgent: in.StartedByAgent, QuotaOverride: in.QuotaOverride, Key: in.Key, Provider: in.Provider, InputSHA256: digest, Reached: ReachedReserved}}
+	s.r.NewWorkspace = in.NewWorkspace
 	if in.Model != nil {
 		s.r.Model = *in.Model
 	}
@@ -325,7 +342,12 @@ func continueStart(ctx context.Context, in StartInput, o ops) (_ Receipt, err er
 	s := &session{ctx: ctx, in: in, o: o, r: stored, observing: true}
 	s.r.Read = false
 	if s.r.Reached == ReachedTabCreated {
-		if s.r.Pending == "" && s.r.Failure.Stage == StageAgentStart && !s.r.Failure.EffectUnknown {
+		if s.r.Pending == "" && s.r.Failure.Stage == StageTabRename && !s.r.Failure.EffectUnknown {
+			// The stop came before the rename, so rename and start now.
+			if err = s.renameTab(); err == nil {
+				err = s.startAgent()
+			}
+		} else if s.r.Pending == "" && s.r.Failure.Stage == StageAgentStart && !s.r.Failure.EffectUnknown {
 			// The stop came before any agent start, so start it now.
 			err = s.startAgent()
 		} else {
@@ -455,8 +477,21 @@ func (s *session) effect(stage, class string, args []string) (json.RawMessage, e
 	return raw, nil
 }
 
+// workspace is the Herdr workspace the agent starts in: the requested one, or
+// the one created for it.
+func (s *session) workspace() string {
+	if s.in.NewWorkspace {
+		return s.r.Workspace
+	}
+	return s.in.Workspace
+}
+
 func (s *session) drive() error {
-	raw, err := s.effect(StageTabCreate, ClassTabResponse, tabArgs(s.in, s.r.StartedByAgent))
+	stage, args := StageTabCreate, tabArgs(s.in, s.r.StartedByAgent)
+	if s.in.NewWorkspace {
+		stage, args = StageWorkspaceCreate, workspaceArgs(s.in, s.r.StartedByAgent)
+	}
+	raw, err := s.effect(stage, ClassTabResponse, args)
 	if err != nil {
 		return err
 	}
@@ -465,12 +500,20 @@ func (s *session) drive() error {
 	}
 	err = json.Unmarshal(raw, &tab)
 	root := tab.RootPane
-	if err != nil || !plain(root.PaneID) || !plain(root.TabID) || !plain(root.TerminalID) || root.WorkspaceID != s.in.Workspace {
-		return s.fail(StageTabCreate, ClassTabResponse, true, errors.New("created tab identity is unknown"))
+	if err != nil || !plain(root.PaneID) || !plain(root.TabID) || !plain(root.TerminalID) || !plain(root.WorkspaceID) || !s.in.NewWorkspace && root.WorkspaceID != s.in.Workspace {
+		return s.fail(stage, ClassTabResponse, true, errors.New("created tab identity is unknown"))
+	}
+	if s.in.NewWorkspace {
+		s.r.Workspace = root.WorkspaceID
 	}
 	s.r.Tab, s.r.Pane, s.r.Terminal, s.r.Reached = root.TabID, root.PaneID, root.TerminalID, ReachedTabCreated
-	if err = s.commit(StageTabCreate); err != nil {
+	if err = s.commit(stage); err != nil {
 		return err
+	}
+	if s.in.NewWorkspace {
+		if err = s.renameTab(); err != nil {
+			return err
+		}
 	}
 	if err = s.startAgent(); err != nil {
 		return err
@@ -479,6 +522,15 @@ func (s *session) drive() error {
 		return err
 	}
 	return s.prompt()
+}
+
+// renameTab gives the root tab of a new workspace the label, as tab create
+// gives it to a new tab.
+func (s *session) renameTab() error {
+	if _, err := s.effect(StageTabRename, ClassTabResponse, []string{"tab", "rename", s.r.Tab, s.in.Label}); err != nil {
+		return err
+	}
+	return s.commit(StageTabRename)
 }
 
 // startAgent starts the agent in the created tab once its shell is alone in
@@ -612,7 +664,7 @@ func (s *session) identity(a agentView) error {
 		return errors.New("observed pane, name or agent differs from the reserved start")
 	case a.TerminalID != r.Terminal || a.TabID != r.Tab:
 		return errors.New("observed tab or terminal differs from the created tab")
-	case a.WorkspaceID != in.Workspace:
+	case a.WorkspaceID != s.workspace():
 		return errors.New("observed workspace differs from the requested workspace")
 	case (in.Provider == ProviderClaude || a.ForegroundCWD != "") && a.ForegroundCWD != in.Cwd:
 		return errors.New("observed foreground cwd differs from the requested cwd")

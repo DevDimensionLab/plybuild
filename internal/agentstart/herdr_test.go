@@ -124,3 +124,30 @@ func TestAgentStartHerdrClientAddsNoDetailAfterTimeout(t *testing.T) {
 		t.Fatal("call returned before timeout")
 	}
 }
+
+func TestFindWorkspaceReturnsTheOneWorkspaceWithTheLabel(t *testing.T) {
+	list := func(workspaces string) HerdrBinary {
+		return executable(t, "#!/bin/sh\n[ \"$1 $2\" = \"workspace list\" ] || exit 2\necho '{\"result\":{\"type\":\"workspace_list\",\"workspaces\":["+workspaces+"]}}'\n")
+	}
+	planner := `{"workspace_id":"w7","label":"planner"}`
+	other := `{"workspace_id":"w8","label":"planner-2"}`
+	for name, tc := range map[string]struct {
+		workspaces, want, err string
+	}{
+		"none":     {other, "", ""},
+		"one":      {other + "," + planner, "w7", ""},
+		"several":  {planner + "," + strings.Replace(planner, "w7", "w9", 1), "", "herdr_workspace_ambiguous: 2 Herdr workspaces are labelled planner"},
+		"no lists": {"", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := FindWorkspace(context.Background(), list(tc.workspaces), "planner")
+			if got != tc.want || (err == nil) != (tc.err == "") || err != nil && !strings.HasPrefix(err.Error(), tc.err) {
+				t.Fatalf("got %q %v", got, err)
+			}
+		})
+	}
+	_, err := FindWorkspace(context.Background(), executable(t, "#!/bin/sh\necho '{\"result\":{\"type\":\"ok\"}}'\n"), "planner")
+	if err == nil {
+		t.Fatal("a reply without workspaces read as no workspace")
+	}
+}

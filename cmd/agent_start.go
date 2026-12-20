@@ -46,14 +46,17 @@ func systemAgentStartDependencies(readers agentQuotaReaders) agentStartDependenc
 type agentStartPlan struct {
 	QuotaOverride *agentregister.QuotaOverride `json:"quota_override,omitempty"`
 
-	Name       string             `json:"name"`
-	Project    string             `json:"project"`
-	Cwd        string             `json:"cwd"`
-	State      string             `json:"state,omitempty"`
-	Workspace  string             `json:"herdr_workspace"`
-	Choice     quota.AgentChoice  `json:"choice"`
-	Guard      goalQuotaGuardView `json:"quota_guard"`
-	definition workspacedef.Agent
+	Name      string `json:"name"`
+	Project   string `json:"project"`
+	Cwd       string `json:"cwd"`
+	State     string `json:"state,omitempty"`
+	Workspace string `json:"herdr_workspace"`
+	// NewWorkspace starts the agent in a new Herdr workspace labelled with
+	// its name, or in a tab of the one workspace that already has the label.
+	NewWorkspace bool               `json:"new_herdr_workspace,omitempty"`
+	Choice       quota.AgentChoice  `json:"choice"`
+	Guard        goalQuotaGuardView `json:"quota_guard"`
+	definition   workspacedef.Agent
 	// root is the workspace root.
 	root                string
 	receipt             string
@@ -360,16 +363,16 @@ func readAgentStartReceipt(path string) (agentstart.Receipt, error) {
 
 func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 	var project, herdrWorkspace, override string
-	var check, printPrompt, here, resume bool
-	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed." + folderTrustHelp + folderTrustResumeHelp, Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	var check, printPrompt, here, resume, newWorkspace bool
+	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. With --new-herdr-workspace it starts in the first tab of a new Herdr workspace labelled with its name, or in a new tab of the one workspace that already has that label; --resume continues in the workspace the start created. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed." + folderTrustHelp + folderTrustResumeHelp, Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		fromFolder := len(args) == 0
 		if (check && printPrompt) || (here && (check || printPrompt || resume)) || (printPrompt && resume) {
 			return fmt.Errorf("--check, --print-prompt and --here are mutually exclusive")
 		}
 		name := ""
 		if fromFolder {
-			if resume || c.Flags().Changed("herdr-workspace") {
-				return fmt.Errorf("--resume and --herdr-workspace require an agent name")
+			if resume || c.Flags().Changed("herdr-workspace") || newWorkspace {
+				return fmt.Errorf("--resume, --herdr-workspace and --new-herdr-workspace require an agent name")
 			}
 			// The live check skips the own pane, so an agent would start itself again.
 			if !printPrompt && (os.Getenv("CLAUDE_CODE_SESSION_ID") != "" || os.Getenv("CODEX_THREAD_ID") != "") {
@@ -476,12 +479,19 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			ensureFolderTrust(c.Context(), c.ErrOrStderr(), string(p.Choice.Provider), p.Cwd, env)
 			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.prompt(), p.Name, env)
 		}
-		p.Workspace = herdrWorkspace
-		if p.Workspace == "" {
-			p.Workspace = os.Getenv("HERDR_WORKSPACE_ID")
+		// A resume continues in the workspace its start created.
+		p.NewWorkspace = newWorkspace || p.before != nil && p.before.NewWorkspace
+		if p.NewWorkspace && c.Flags().Changed("herdr-workspace") {
+			return fmt.Errorf("--new-herdr-workspace and --herdr-workspace are mutually exclusive")
 		}
-		if p.Workspace == "" {
-			return fmt.Errorf("--herdr-workspace or HERDR_WORKSPACE_ID is required")
+		if !p.NewWorkspace {
+			p.Workspace = herdrWorkspace
+			if p.Workspace == "" {
+				p.Workspace = os.Getenv("HERDR_WORKSPACE_ID")
+			}
+			if p.Workspace == "" {
+				return fmt.Errorf("--herdr-workspace, --new-herdr-workspace or HERDR_WORKSPACE_ID is required")
+			}
 		}
 		if _, err = d.checkRunning(p, resume, "", c.ErrOrStderr()); err != nil {
 			return err
@@ -501,6 +511,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 	}}
 	c.Flags().StringVar(&project, "project", "", "Project ID")
 	c.Flags().StringVar(&herdrWorkspace, "herdr-workspace", "", "Herdr workspace (default HERDR_WORKSPACE_ID)")
+	c.Flags().BoolVar(&newWorkspace, "new-herdr-workspace", false, "start in a new Herdr workspace labelled with the agent name")
 	c.Flags().StringVar(&override, "quota-override", "", "reason to start despite the quota guard")
 	c.Flags().BoolVar(&check, "check", false, "check the proposed start without changing anything")
 	c.Flags().BoolVar(&printPrompt, "print-prompt", false, "print the skill call without Herdr or quota reads (Claude form if the provider is unpinned)")
@@ -578,7 +589,15 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 	if err != nil {
 		return agentstart.Receipt{}, err
 	}
-	in := agentstart.StartInput{Key: agentStartKey(p.Name), ReceiptPath: p.receipt, Provider: string(p.Choice.Provider), Model: &p.Choice.Model, Effort: &p.Choice.Effort, Cwd: p.Cwd, Workspace: p.Workspace, Label: p.Name, Prompt: p.prompt(), Herdr: herdr}
+	in := agentstart.StartInput{Key: agentStartKey(p.Name), ReceiptPath: p.receipt, Provider: string(p.Choice.Provider), Model: &p.Choice.Model, Effort: &p.Choice.Effort, Cwd: p.Cwd, Workspace: p.Workspace, NewWorkspace: p.NewWorkspace, Label: p.Name, Prompt: p.prompt(), Herdr: herdr}
+	// A workspace already labelled with the name gets the new tab; only a
+	// resume of a start that created its workspace skips the lookup.
+	if p.NewWorkspace && (p.before == nil || !p.before.NewWorkspace) {
+		if in.Workspace, err = agentstart.FindWorkspace(ctx, herdr, p.Name); err != nil {
+			return agentstart.Receipt{}, err
+		}
+		in.NewWorkspace = in.Workspace == ""
+	}
 	in.Env, in.QuotaOverride = p.launchMetadataEnv(nil, p.Name)
 	run := d.start
 	if resume {

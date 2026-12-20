@@ -220,6 +220,50 @@ func agentName(key string) string {
 
 func tabArgs(in StartInput, starter *string) []string {
 	args := []string{"tab", "create", "--workspace", in.Workspace, "--cwd", in.Cwd, "--label", in.Label}
+	return append(args, envArgs(in, starter)...)
+}
+
+// FindWorkspace returns the ID of the one Herdr workspace labelled label, or
+// "" when none is. Several such workspaces are an error, since a label does
+// not tell them apart.
+func FindWorkspace(ctx context.Context, h HerdrBinary, label string) (string, error) {
+	raw, err := callHerdr(ctx, h, []string{"workspace", "list"})
+	if err != nil {
+		return "", err
+	}
+	var list struct {
+		Workspaces *[]struct {
+			ID    string `json:"workspace_id"`
+			Label string `json:"label"`
+		} `json:"workspaces"`
+	}
+	if json.Unmarshal(raw, &list) != nil || list.Workspaces == nil {
+		return "", errors.New("herdr workspace list: invalid response")
+	}
+	var found []string
+	for _, w := range *list.Workspaces {
+		if w.Label == label {
+			found = append(found, w.ID)
+		}
+	}
+	switch {
+	case len(found) > 1:
+		return "", fmt.Errorf("herdr_workspace_ambiguous: %d Herdr workspaces are labelled %s; close or rename all but one", len(found), label)
+	case len(found) == 1 && !plain(found[0]):
+		return "", errors.New("herdr workspace list: invalid workspace ID")
+	case len(found) == 1:
+		return found[0], nil
+	}
+	return "", nil
+}
+
+func workspaceArgs(in StartInput, starter *string) []string {
+	args := []string{"workspace", "create", "--cwd", in.Cwd, "--label", in.Label}
+	return append(args, envArgs(in, starter)...)
+}
+
+func envArgs(in StartInput, starter *string) []string {
+	var args []string
 	for _, env := range in.Env {
 		args = append(args, "--env", env)
 	}

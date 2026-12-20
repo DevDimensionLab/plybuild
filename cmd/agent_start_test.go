@@ -324,6 +324,63 @@ func TestAgentResumeKeepsReceiptAndDoesNotCreateAnotherTab(t *testing.T) {
 	}
 }
 
+func TestAgentStartsInNewHerdrWorkspaceAndResumesThere(t *testing.T) {
+	root, d, h := planAgentFixture(t)
+	t.Setenv("HERDR_WORKSPACE_ID", "")
+	d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
+	binary, log := fakeHerdrBinary(t)
+	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
+	marker := filepath.Join(filepath.Dir(binary.Path), "fail-start")
+	if err := os.WriteFile(marker, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runPlanAgent(t, d, "planner", "--project", "a", "--new-herdr-workspace")
+	if err == nil || !strings.Contains(out, `"workspace": "w1"`) || !strings.Contains(out, `"new_workspace": true`) {
+		t.Fatalf("start %s %v", out, err)
+	}
+	calls := planAgentCalls(t, log)
+	if !strings.Contains(calls, "workspace create --cwd "+filepath.Join(root, "a/app")+" --label planner --env PLY_ACTOR=planner") || !strings.Contains(calls, " --no-focus\n") || strings.Contains(calls, "tab create") {
+		t.Fatalf("calls %s", calls)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	h.agents = append(h.agents, herdrAgent("claude", "s1", "w1:p2", "w1:t2", ""))
+	out, err = runPlanAgent(t, d, "planner", "--project", "a", "--resume")
+	calls = planAgentCalls(t, log)
+	if err != nil || !strings.Contains(out, `"reached": "prompt_submitted"`) || strings.Count(calls, "workspace create") != 1 || strings.Count(calls, "workspace list") != 1 || strings.Contains(calls, "tab create") {
+		t.Fatalf("resume %s %v, calls %s", out, err, calls)
+	}
+}
+
+func TestAgentNewHerdrWorkspaceReusesTheWorkspaceLabelledWithTheName(t *testing.T) {
+	_, d, _ := planAgentFixture(t)
+	t.Setenv("HERDR_WORKSPACE_ID", "")
+	d.start = agentstart.StartAgent
+	binary, log := fakeHerdrBinary(t)
+	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
+	list := `{"result":{"workspaces":[{"workspace_id":"w0","label":"plybuild"},{"workspace_id":"w1","label":"planner"}]}}`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(binary.Path), "workspaces"), []byte(list), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runPlanAgent(t, d, "planner", "--project", "a", "--new-herdr-workspace")
+	calls := planAgentCalls(t, log)
+	if err != nil || !strings.Contains(out, `"reached": "prompt_submitted"`) || strings.Contains(out, "new_workspace") {
+		t.Fatalf("start %s %v", out, err)
+	}
+	if !strings.Contains(calls, "workspace list\ntab create --workspace w1 ") || strings.Contains(calls, "workspace create") {
+		t.Fatalf("calls %s", calls)
+	}
+}
+
+func TestAgentNewHerdrWorkspaceExcludesAGivenWorkspace(t *testing.T) {
+	_, d, _ := planAgentFixture(t)
+	_, err := runPlanAgent(t, d, "planner", "--project", "a", "--new-herdr-workspace", "--herdr-workspace", "w1")
+	if err == nil || !strings.Contains(err.Error(), "--new-herdr-workspace and --herdr-workspace are mutually exclusive") {
+		t.Fatalf("%v", err)
+	}
+}
+
 // An unknown tab_create leaves a receipt without pane. An agent that cannot
 // start is worse than a possible duplicate, so it only warns: on stderr and in
 // the prompt of the started agent (backlog 20261207-bb45a507).
@@ -1406,9 +1463,9 @@ func TestAgentCheckWithoutNameChecksStartHere(t *testing.T) {
 func TestAgentStartWithoutNameRefusesTabStartFlags(t *testing.T) {
 	root, d, _ := folderAgentFixture(t)
 	t.Chdir(filepath.Join(root, "a/app"))
-	for _, args := range [][]string{{"--resume"}, {"--herdr-workspace", "w1"}, {"--check", "--herdr-workspace", "w1"}} {
+	for _, args := range [][]string{{"--resume"}, {"--herdr-workspace", "w1"}, {"--check", "--herdr-workspace", "w1"}, {"--new-herdr-workspace"}} {
 		_, err := runPlanAgent(t, d, args...)
-		if err == nil || !strings.Contains(err.Error(), "--resume and --herdr-workspace require an agent name") {
+		if err == nil || !strings.Contains(err.Error(), "--resume, --herdr-workspace and --new-herdr-workspace require an agent name") {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
@@ -1505,7 +1562,7 @@ func TestAgentStartWithNameIsUnchangedByFolderAndAgentSession(t *testing.T) {
 	t.Setenv("HERDR_WORKSPACE_ID", "")
 	t.Chdir(filepath.Join(root, "b/app"))
 	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--check")
-	if err == nil || !strings.Contains(err.Error(), "--herdr-workspace or HERDR_WORKSPACE_ID is required") {
+	if err == nil || !strings.Contains(err.Error(), "--herdr-workspace, --new-herdr-workspace or HERDR_WORKSPACE_ID is required") {
 		t.Fatalf("named check without Herdr workspace: %v", err)
 	}
 	out, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--check", "--herdr-workspace", "w1")

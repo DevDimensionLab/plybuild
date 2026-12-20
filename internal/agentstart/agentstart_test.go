@@ -70,6 +70,10 @@ func stageOf(args []string) string {
 	switch {
 	case args[0] == "tab" && args[1] == "create":
 		return StageTabCreate
+	case args[0] == "workspace" && args[1] == "create":
+		return StageWorkspaceCreate
+	case args[0] == "tab" && args[1] == "rename":
+		return StageTabRename
 	case args[0] == "agent" && args[1] == "start":
 		return StageAgentStart
 	case args[0] == "agent" && args[1] == "prompt":
@@ -100,7 +104,7 @@ func (f *fakeHerdr) call(_ context.Context, _ HerdrBinary, args []string) (json.
 		return nil, errors.New("reply lost")
 	}
 	switch stage {
-	case StageTabCreate:
+	case StageTabCreate, StageWorkspaceCreate:
 		if f.tab != "" {
 			return json.RawMessage(f.tab), nil
 		}
@@ -229,7 +233,7 @@ func (f *fakeHerdr) text(_ context.Context, _ HerdrBinary, args []string) (strin
 
 func (f *fakeHerdr) cwd() string {
 	for _, c := range f.calls {
-		if c[0] == "tab" {
+		if c[0] == "tab" || c[0] == "workspace" {
 			for i := range c {
 				if c[i] == "--cwd" {
 					return c[i+1]
@@ -390,6 +394,148 @@ func TestAgentStartPassesExplicitEnvironmentToTab(t *testing.T) {
 	}
 }
 
+// newSpaceInput starts in a new Herdr workspace instead of a tab in w1.
+func newSpaceInput(t *testing.T) StartInput {
+	in := testInput(t)
+	in.Workspace, in.NewWorkspace = "", true
+	return in
+}
+
+func TestAgentStartInNewWorkspaceUsesItsRootPane(t *testing.T) {
+	in := newSpaceInput(t)
+	in.Env = []string{"A=1"}
+	f := newFake(t, in)
+	r, err := run(t, in, f, nil)
+	if err != nil || r.Reached != ReachedPromptSubmitted {
+		t.Fatalf("%+v %v", r, err)
+	}
+	want := []string{"workspace", "create", "--cwd", in.Cwd, "--label", "fixture", "--env", "A=1", "--env", "PLY_AGENT_STARTED_BY_AGENT=", "--no-focus"}
+	if fmt.Sprint(f.calls[0]) != fmt.Sprint(want) {
+		t.Fatalf("got %q\nwant %q", f.calls[0], want)
+	}
+	if f.count("tab", "create") != 0 {
+		t.Fatalf("a tab was created beside the new workspace: %q", f.calls)
+	}
+	if r.Workspace != "w1" || !r.NewWorkspace || r.Tab != "w1:t2" || r.Pane != "w1:p2" || r.Terminal != "term-2" || r.Session != "sess-1" {
+		t.Fatalf("new workspace not recorded: %+v", r)
+	}
+	stored, err := ReadReceipt(in.ReceiptPath)
+	if err != nil || stored.Workspace != "w1" || !stored.NewWorkspace {
+		t.Fatalf("stored receipt lacks the workspace: %+v %v", stored, err)
+	}
+}
+
+func TestAgentStartInExistingWorkspaceRecordsNoWorkspace(t *testing.T) {
+	in := testInput(t)
+	f := newFake(t, in)
+	r, err := run(t, in, f, nil)
+	if err != nil || r.Workspace != "" || r.NewWorkspace {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if f.count("tab", "rename") != 0 {
+		t.Fatalf("a tab in an existing workspace was renamed: %q", f.calls)
+	}
+}
+
+func TestAgentStartInNewWorkspaceGivesItsRootTabTheAgentName(t *testing.T) {
+	in := newSpaceInput(t)
+	var log []string
+	f := newFake(t, in)
+	f.log = &log
+	r, err := run(t, in, f, nil)
+	if err != nil || r.Reached != ReachedPromptSubmitted {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if got, want := strings.Join(log, " "), "workspace_create tab_rename pane process-info agent_start agent get prompt"; got != want {
+		t.Fatalf("order\n got %s\nwant %s", got, want)
+	}
+	if want := []string{"tab", "rename", "w1:t2", "fixture"}; fmt.Sprint(f.calls[1]) != fmt.Sprint(want) {
+		t.Fatalf("got %q\nwant %q", f.calls[1], want)
+	}
+}
+
+func TestAgentStartInNewWorkspaceStopsOnLostRenameReply(t *testing.T) {
+	in := newSpaceInput(t)
+	f := newFake(t, in)
+	f.drop[StageTabRename] = true
+	r, err := run(t, in, f, nil)
+	wantCode(t, err, ClassTabResponse)
+	if f.count("agent") != 0 || r.Reached != ReachedTabCreated || r.Pending != StageTabRename || r.Failure == nil || !r.Failure.EffectUnknown {
+		t.Fatalf("%+v calls=%q", r, f.calls)
+	}
+	before := f.total()
+	_, err = resume(t, in, f)
+	wantCode(t, err, CodeNotResumable)
+	if f.total() != before {
+		t.Fatalf("resume after an unknown rename sent: %q", f.calls[before:])
+	}
+}
+
+func TestAgentResumeRenamesAndStartsAfterPreconditionStopBeforeRename(t *testing.T) {
+	in := newSpaceInput(t)
+	n := 0
+	in.Precondition = func() error {
+		n++
+		if n == 2 {
+			return errors.New("task moved")
+		}
+		return nil
+	}
+	f := newFake(t, in)
+	r, err := run(t, in, f, nil)
+	e := wantCode(t, err, ClassPrecondition)
+	if e.Stage != StageTabRename || r.Reached != ReachedTabCreated || r.Pending != "" || f.count("tab", "rename") != 0 {
+		t.Fatalf("%+v calls=%q", r, f.calls)
+	}
+	r, err = resume(t, in, f)
+	if err != nil || r.Reached != ReachedPromptSubmitted || r.Pending != "" || r.Failure != nil {
+		t.Fatalf("not resumed: %+v %v", r, err)
+	}
+	if f.count("workspace", "create") != 1 || f.count("tab", "rename", "w1:t2", "fixture") != 1 || f.count("agent", "start") != 1 || f.count("agent", "prompt") != 1 {
+		t.Fatalf("calls=%q", f.calls)
+	}
+}
+
+func TestAgentStartRejectsIncompleteNewWorkspaceIdentity(t *testing.T) {
+	in := newSpaceInput(t)
+	f := newFake(t, in)
+	f.tab = `{"root_pane":{"pane_id":"w1:p2","tab_id":"w1:t2","terminal_id":"term-2"}}`
+	r, err := run(t, in, f, nil)
+	wantCode(t, err, ClassTabResponse)
+	if f.count("agent") != 0 || r.Pending != StageWorkspaceCreate || r.Failure == nil || !r.Failure.EffectUnknown || r.Workspace != "" {
+		t.Fatalf("%+v calls=%q", r, f.calls)
+	}
+}
+
+func TestAgentStartNewWorkspaceDigestDiffersFromExistingWorkspace(t *testing.T) {
+	a, b := testInput(t), newSpaceInput(t)
+	b.Cwd = a.Cwd
+	da, err := inputDigest(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := inputDigest(b)
+	if err != nil || da == db {
+		t.Fatalf("new workspace start shares the digest of a tab start: %v", err)
+	}
+}
+
+func TestAgentResumeContinuesStartInNewWorkspace(t *testing.T) {
+	in := newSpaceInput(t)
+	f := newFake(t, in)
+	f.working = true
+	r, err := run(t, in, f, nil)
+	wantCode(t, err, ClassNotReady)
+	if r.Reached != ReachedAgentStarted || r.Workspace != "w1" {
+		t.Fatalf("%+v", r)
+	}
+	f.working = false
+	r = wantResumed(t, in, f, f.total())
+	if r.Workspace != "w1" || !r.NewWorkspace || f.count("workspace", "create") != 1 || f.count("tab", "rename") != 1 || f.count("agent", "start") != 1 {
+		t.Fatalf("%+v calls=%q", r, f.calls)
+	}
+}
+
 func TestAgentStartRejectsInvalidInputBeforeAnyEffect(t *testing.T) {
 	cases := map[string]func(*StartInput){
 		"empty key":              func(in *StartInput) { in.Key = "" },
@@ -398,6 +544,7 @@ func TestAgentStartRejectsInvalidInputBeforeAnyEffect(t *testing.T) {
 		"relative receipt":       func(in *StartInput) { in.ReceiptPath = "start.json" },
 		"relative cwd":           func(in *StartInput) { in.Cwd = "worktree" },
 		"empty workspace":        func(in *StartInput) { in.Workspace = "" },
+		"workspace and new one":  func(in *StartInput) { in.NewWorkspace = true },
 		"empty prompt":           func(in *StartInput) { in.Prompt = "" },
 		"short herdr sha":        func(in *StartInput) { in.Herdr.SHA256 = "abc" },
 		"relative herdr path":    func(in *StartInput) { in.Herdr.Path = "herdr" },
