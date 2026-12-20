@@ -888,6 +888,299 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply delivery accept b2-delivery --repo ply --approval hiq_0123\n  ply delivery accept b2-delivery --repo ply --mandate --message 'Fix the backlog list order'",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "actor",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "who delivers, recorded in the Task journals and the Epic lifecycle (default: PLY_ACTOR)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_mutually_exclusive": [
+                "approval mandate"
+              ],
+              "cobra_annotation_one_required": [
+                "approval mandate"
+              ]
+            },
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "approval",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "question ID whose godta answer approves the Epic's current commit"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for accept"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "keep-worktree",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "keep the Epic worktree and branch after the delivery"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_mutually_exclusive": [
+                "approval mandate"
+              ],
+              "cobra_annotation_one_required": [
+                "approval mandate"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "mandate",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "deliver under the caller's standing mandate instead of an approval"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "message",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "commit message of the squash commit (default: the Epic title)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_bash_completion_one_required_flag": [
+                "true"
+              ]
+            },
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "repo",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "registered repository ID of the Epic binding (required)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "The target is the default branch of the repository's registered remote, which the repository's own checkout must have checked out. With --approval the question must have the answer godta and its review package the Epic's current commit; --mandate records basis mandate, which Ply does not check.\nThe target must be contained in the Epic commit; when it has moved on, accept stops with nothing changed: update the Epic and propose again.\nThen the Epic is squashed onto the target with --message (default: the Epic title), the recipe installs it in the repository's checkout, installed_commit must report the integrated commit, and the target branch is pushed to the registered remote; only then is the delivery recorded as installed. A failed install is recorded as install_failed and nothing is pushed; an install counts only when it exits 0 and installed_commit then reports the commit. accept again continues an interrupted or failed delivery; it checks the card it is given against the approved commit, and a new godta card after a stopped install is passed to the recipe as PLY_DELIVERY_REAPPROVED=1. After a delivery the Epic worktree and branch are retired as with epic retire, unless --keep-worktree is given.",
+        "path": "ply delivery accept",
+        "runnable": true,
+        "short": "Squash-integrate, install and push an approved Epic",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "accept <epic-id> --repo <repo-id> (--approval <question-id> | --mandate)"
+      },
+      "kind": "command_added",
+      "path": "ply delivery accept"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply delivery list --project ply --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "JSON is PlyDeliveryList@1 (schemas/ply-delivery-list-v1). status is integrated, installed, install_failed or reverted; installed_commit is what installed_commit reported, the commit that runs.",
+        "path": "ply delivery list",
+        "runnable": true,
+        "short": "List the Project's deliveries, oldest first",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list"
+      },
+      "kind": "command_added",
+      "path": "ply delivery list"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply delivery revert b2-delivery.ply",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for revert"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Add a revert commit of the delivered commit on the target branch in the repository's checkout (never a reset), install it with the recipe, require installed_commit to report the revert commit, and push the target branch over the remote tip observed before the revert; only then is the delivery recorded as reverted. The revert records its intent first; revert again continues with its own commit. A delivery that added ply-delivery.json after something was installed cannot be reverted by Ply, since the revert removes the install.",
+        "path": "ply delivery revert",
+        "runnable": true,
+        "short": "Revert a delivery with a revert commit, install and push",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "revert <delivery-id>"
+      },
+      "kind": "command_added",
+      "path": "ply delivery revert"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply gcp billing quota\n  ply gcp billing quota --format json",
         "flags": [
           {
@@ -5429,19 +5722,6 @@
             "usage": "perform the fast-forward (default: check only)"
           },
           {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "approval",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "question ID approving the review for this repository and exact Epic commit"
-          },
-          {
             "annotations": {
               "cobra_annotation_bash_completion_one_required_flag": [
                 "true"
@@ -5532,19 +5812,6 @@
             "usage": "commit message for --squash"
           },
           {
-            "annotations": {},
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "push",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "push the integrated commit to the registered remote (requires --apply)"
-          },
-          {
             "annotations": {
               "cobra_annotation_bash_completion_one_required_flag": [
                 "true"
@@ -5598,7 +5865,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Check, or with --apply perform, one local fast-forward of --target-ref to the exact Epic commit. With --squash and --message, Ply creates one commit with the Epic tree on top of the target and fast-forwards to that commit. Supply the target commit before integration and the exact Epic commit. The target must not have commits outside the Epic; Ply never merges or rebases. A target checked out in a worktree must be clean and moves with git merge --ff-only; otherwise only the ref moves. The reflog action is ply-workspace-epic-integrate:<epic-id>. With --approval, the recorded godta answer must match a review for this repository and Epic commit. Only --apply --push pushes the result to the registered remote, if the remote target still matches --expected-target-oid. A retry with --approval or --push recognizes the exact integrated result. After integration with --apply the Epic worktree and branch are retired and the Epic archived as with epic retire, unless --keep-worktree is given; when that cannot run, stderr gives the retire command.",
+        "long": "Check, or with --apply perform, one local fast-forward of --target-ref to the exact Epic commit. With --squash and --message, Ply creates one commit with the Epic tree on top of the target and fast-forwards to that commit. Supply the target commit before integration and the exact Epic commit. The target must not have commits outside the Epic; Ply never merges or rebases. A target checked out in a worktree must be clean and moves with git merge --ff-only; otherwise only the ref moves. The reflog action is ply-workspace-epic-integrate:<epic-id>. To deliver an approved Epic with test, install and push, use ply delivery accept. After integration with --apply the Epic worktree and branch are retired and the Epic archived as with epic retire, unless --keep-worktree is given; when that cannot run, stderr gives the retire command.",
         "path": "ply workspace epic integrate",
         "runnable": true,
         "short": "Integrate the Epic into a target branch such as main",
@@ -11442,6 +11709,50 @@
       },
       "kind": "command_added",
       "path": "ply workspace definition"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for delivery"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "A delivery carries one Epic repository binding to the branch checked out in the repository's own checkout, as one operation, and keeps one PlyDelivery@1 record per delivery in <project wrapper>/data/deliveries/.\nThe repository's ply-delivery.json (PlyDeliveryRecipe@1) gives test, install and installed_commit as argv lists run from the repository root, with PLY_DELIVERY_ID, PLY_DELIVERY_BASIS and, for install and installed_commit, PLY_DELIVERY_COMMIT in the environment. installed_commit prints the commit that actually runs. Without the file a delivery only integrates and pushes.",
+        "path": "ply delivery",
+        "runnable": false,
+        "short": "Deliver an approved Epic to its target branch, revert it and list deliveries",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "delivery"
+      },
+      "kind": "command_added",
+      "path": "ply delivery"
     },
     {
       "after": {

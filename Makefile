@@ -25,7 +25,7 @@ override PLY_QUALITY_MUTATIONS := cli-context config-cloud maven-sorting templat
 
 .DEFAULT_GOAL := all
 
-.PHONY: acceptance acceptance-docker acceptance-snapshot all build check-cli-compat check-roundtrip-root clean compat-api compat-cli compatibility docker-build docker-run docker-publish format install lint preflight quality release release-brew run snapshot test test-cli-surface test-compatibility test-distribution test-install test-lint test-preflight test-quality test-toolchain test-workspace-task-integration test-workspace-work-items upgrade
+.PHONY: acceptance acceptance-docker acceptance-snapshot all build check-cli-compat check-roundtrip-root clean compat-api compat-cli compatibility docker-build docker-run docker-publish format install lint preflight quality release release-brew run snapshot test test-cli-surface test-compatibility test-delivery-install test-distribution test-install test-lint test-preflight test-quality test-toolchain test-workspace-task-integration test-workspace-work-items upgrade
 
 # PLY_IDENTITY sets identity to the -ldflags of the build identity: the commit,
 # whether the checkout is changed, the UTC build time (PLY_BUILT_AT overrides
@@ -93,12 +93,15 @@ install:
 run:
 	$(GO) run ./cmd/ply
 
-test: check-roundtrip-root check-cli-compat test-distribution test-lint test-preflight test-quality test-toolchain
+test: check-roundtrip-root check-cli-compat test-delivery-install test-distribution test-lint test-preflight test-quality test-toolchain
 	$(GO) test -v -cover ./...
 	bash test/makefile_install_test.sh
 
 check-roundtrip-root:
 	$(BASH) "$(REPO_ROOT)/test/roundtrip_root_check.sh"
+
+test-delivery-install:
+	python3 test/delivery_install_test.py
 
 test-distribution:
 	$(BASH) test/makefile_distribution_test.sh

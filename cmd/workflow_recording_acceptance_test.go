@@ -696,3 +696,52 @@ func TestTaskWorktreeDiscardRerunMustNameTheRecordedCommit(t *testing.T) {
 		t.Fatalf("%d worktree_discard records", n)
 	}
 }
+
+// A delivery records epic_integrate once in the journal of each Task it
+// delivers.
+func TestDeliveryAcceptRecordsTheDeliveredTasks(t *testing.T) {
+	binary := os.Getenv("PLY_CANDIDATE_BINARY")
+	if binary == "" {
+		t.Skip("opt-in CLI fixture: set PLY_CANDIDATE_BINARY to the actual make-built candidate")
+	}
+	f := newPlanCLI(t, binary)
+	repo, epic, remote := filepath.Join(f.root, "repo"), filepath.Join(f.root, "epic"), filepath.Join(f.root, "remote.git")
+	f.git(t, f.root, "init", "--bare", "-b", "main", remote)
+	f.git(t, f.root, "init", "-b", "main", repo)
+	mustPlanWrite(t, filepath.Join(repo, "README.md"), "fixture\n", 0600)
+	f.git(t, repo, "add", "README.md")
+	f.git(t, repo, "commit", "-m", "fixture")
+	oid := f.git(t, repo, "rev-parse", "HEAD")
+	f.git(t, repo, "remote", "add", "origin", remote)
+	f.git(t, repo, "push", "origin", "main")
+	f.git(t, repo, "worktree", "add", "-b", "epic", epic)
+	f.success(t, f.root, "workspace", "init")
+	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo)
+	f.success(t, f.root, "workspace", "epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", epic, "--ref", "refs/heads/epic", "--expected-oid", oid)
+	snapshot := `{"title":"Recorded plan","goal":"g","scope":"s","owner":"planner-a","selection":"selected","status":"active","summary":"s","next_action":"n","steps":[` +
+		`{"id":"impl","title":"Implement","outcome":"o","owner":"dev","status":"active","next_action":"n"}]}`
+	if _, e := plan.Open(filepath.Join(f.root, "data", "plans")).Add([]byte(snapshot), "planner-a", "fixture"); e != nil {
+		t.Fatal(e)
+	}
+	env := map[string]string{"PLY_ACTOR": "planner-a"}
+	registerGoal(t, f, "shipped", "--plan", "PLAN-1", "--actor", "planner-a")
+	f.success(t, f.root, "workspace", "task", "worktree", "create", "shipped", "--branch", "shipped", "--path", filepath.Join(f.root, "shipped"), "--expected-parent-oid", oid)
+	integrateTask(t, f, "shipped", oid, env)
+	if _, stderr, exit := f.run(t, f.root, env, "delivery", "accept", "work", "--repo", "code", "--mandate", "--keep-worktree"); exit != 0 {
+		t.Fatalf("delivery accept: %d %s", exit, stderr)
+	}
+	after := f.git(t, repo, "rev-parse", "refs/heads/main")
+	if f.git(t, remote, "rev-parse", "refs/heads/main") != after {
+		t.Fatal("delivery not pushed")
+	}
+	found := 0
+	for _, ev := range plyActions(t, f, "shipped") {
+		var in taskjournal.EventInput
+		if e := json.Unmarshal(ev.Data, &in); e == nil && in.Ply != nil && in.Ply.Operation == "epic_integrate" && in.Ply.Refs["after_oid"] == after {
+			found++
+		}
+	}
+	if found != 1 {
+		t.Fatalf("epic_integrate recorded %d times", found)
+	}
+}

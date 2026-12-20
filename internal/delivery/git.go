@@ -1,0 +1,111 @@
+package delivery
+
+import (
+	"bytes"
+	"os/exec"
+	"strings"
+)
+
+func git(dir string, args ...string) (string, error) {
+	var out, errOut bytes.Buffer
+	c := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	c.Stdout, c.Stderr = &out, &errOut
+	if err := c.Run(); err != nil {
+		detail := strings.TrimSpace(errOut.String())
+		if detail == "" {
+			detail = err.Error()
+		}
+		return "", fail(ClassGit, "git %s in %s: %s", strings.Join(args, " "), dir, detail)
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// checkout is a clean worktree with a branch checked out.
+type checkout struct{ ref, oid string }
+
+func cleanCheckout(dir string) (checkout, error) {
+	ref, err := git(dir, "symbolic-ref", "-q", "HEAD")
+	if err != nil {
+		return checkout{}, fail(ClassState, "%s has no branch checked out", dir)
+	}
+	oid, err := git(dir, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return checkout{}, err
+	}
+	status, err := git(dir, "status", "--porcelain")
+	if err != nil {
+		return checkout{}, err
+	}
+	if status != "" {
+		return checkout{}, fail(ClassState, "%s has uncommitted or untracked files", dir)
+	}
+	return checkout{ref: ref, oid: oid}, nil
+}
+
+func isAncestor(dir, ancestor, of string) (bool, error) {
+	c := exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", ancestor, of)
+	err := c.Run()
+	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	if err != nil {
+		return false, fail(ClassGit, "git merge-base --is-ancestor %s %s in %s: %v", ancestor, of, dir, err)
+	}
+	return true, nil
+}
+
+func parent(dir, oid string) (string, error) {
+	return git(dir, "rev-parse", "--verify", oid+"^1")
+}
+
+// remoteHead is the branch the remote's HEAD names, such as refs/heads/master.
+func remoteHead(dir, remote string) (string, error) {
+	if remote == "" {
+		return "", fail(ClassState, "the repository at %s has no registered remote, so it has no target branch", dir)
+	}
+	out, err := git(dir, "ls-remote", "--symref", "--", remote, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		if ref, ok := strings.CutPrefix(line, "ref: "); ok {
+			if ref, ok = strings.CutSuffix(ref, "\tHEAD"); ok && strings.HasPrefix(ref, "refs/heads/") {
+				return ref, nil
+			}
+		}
+	}
+	return "", fail(ClassState, "the remote %s names no default branch", remote)
+}
+
+// mergeTree merges ours and theirs over base without a worktree: the tree,
+// or clean false on a conflict.
+func mergeTree(dir, base, ours, theirs string) (string, bool, error) {
+	var out bytes.Buffer
+	c := exec.Command("git", "-C", dir, "merge-tree", "--write-tree", "--no-messages", "--merge-base="+base, ours, theirs)
+	c.Stdout = &out
+	err := c.Run()
+	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fail(ClassGit, "git merge-tree %s %s %s in %s: %v", base, ours, theirs, dir, err)
+	}
+	return strings.TrimSpace(out.String()), true, nil
+}
+
+// remoteTip is the commit ref has on the remote.
+func remoteTip(dir, remote, ref string) (string, error) {
+	if remote == "" {
+		return "", fail(ClassState, "the repository at %s has no registered remote", dir)
+	}
+	out, err := git(dir, "ls-remote", "--refs", "--", remote, ref)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		if oid, name, _ := strings.Cut(line, "\t"); name == ref {
+			return oid, nil
+		}
+	}
+	return "", fail(ClassState, "the remote %s has no %s", remote, ref)
+}

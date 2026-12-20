@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Install the delivered commit as the global ply; the install step of ply-delivery.json.
+
+Usage: scripts/delivery-install                     package, accept, check consumers, install
+       scripts/delivery-install --installed-commit  print the source_commit of the global ply
+
+The global ply is ~/go/bin/ply; PATH plays no part. The checkout must be clean
+at PLY_DELIVERY_COMMIT. A package in <checkout>/../releases/ whose manifest
+names the full commit, and whose pin, binary and installer match it, is
+reused; otherwise one is built into releases/ply-<version>. A registered
+consumer with a changed schema it keeps a copy of stops the install until a
+new godta card continues an accept (PLY_DELIVERY_REAPPROVED=1, basis
+approval); a revert always stops there. Previous releases are left in place.
+PLY_GO must name the Go toolchain, as for scripts/with-go.
+"""
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+REPO = Path(__file__).resolve().parent.parent
+DESTINATION = Path.home() / "go" / "bin" / "ply"
+
+
+def run_json(args, env=None):
+    """The JSON a command prints on stdout."""
+    return json.loads(subprocess.run(args, cwd=REPO, env=env, check=True, stdout=subprocess.PIPE, text=True).stdout)
+
+
+def installed():
+    return run_json([str(DESTINATION), "version", "--format", "json"])
+
+
+def digest(path):
+    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verified(package, commit):
+    """The manifest pin of package when its manifest names commit and its pin,
+    binary and installer match; None otherwise."""
+    try:
+        pin = (package.parent / "manifest.sha256").read_text().strip()
+        manifest = json.loads((package / "manifest.json").read_bytes())
+        ok = (digest(package / "manifest.json") == pin and manifest.get("source_commit") == commit
+              and digest(package / "ply") == manifest.get("sha256") and digest(package / "ply-install") == manifest.get("installer_sha256"))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return pin if ok else None
+
+
+def package_for(releases, commit):
+    """Reuse the package of commit an earlier attempt built, or build one."""
+    found = [(p, pin) for p in sorted(releases.glob("ply-*/ply-*-darwin-arm64")) if not p.parent.is_symlink() and (pin := verified(p, commit))]
+    if len(found) > 1:
+        raise SystemExit(f"several packages of {commit}: {[str(p) for p, _ in found]}")
+    if found:
+        return str(found[0][0]), found[0][1]
+    version = datetime.now(timezone.utc).strftime("%Y.%m.%d") + "-" + commit[:7]
+    built = run_json([str(REPO / "scripts/with-go"), str(REPO / "scripts/package-cli"), str(releases / ("ply-" + version))])
+    package = Path(built["package"])
+    pin = verified(package, commit)
+    if pin is None or pin != built["manifest_sha256"]:
+        raise SystemExit(f"{package} does not match its manifest or is not from {commit}")
+    return str(package), pin
+
+
+def check_consumers(package):
+    path = dict(os.environ, PATH=f"{DESTINATION.parent}{os.pathsep}{os.environ.get('PATH', '')}")
+    impact = run_json([str(REPO / "scripts/consumer-impact"), package], env=path)
+    print(json.dumps(impact, indent=2), file=sys.stderr)
+    copies = [f"{c['repo']} {s['id']} (owner {c['owner']})" for c in impact["consumers"] for s in c["schema_changed"] if s.get("copy")]
+    if not copies:
+        return
+    if os.environ.get("PLY_DELIVERY_OPERATION") == "revert":
+        raise SystemExit("schema_changed with copy: " + "; ".join(copies) + ". A revert cannot continue past it; send the impact to each owner and revert by hand after their answer.")
+    if os.environ.get("PLY_DELIVERY_REAPPROVED") != "1" or os.environ.get("PLY_DELIVERY_BASIS") != "approval":
+        raise SystemExit("schema_changed with copy: " + "; ".join(copies) + ". Send the impact to each owner; after their answer, accept again with a new godta card.")
+
+
+def main():
+    if sys.argv[1:] == ["--installed-commit"]:
+        print(installed()["source_commit"])
+        return
+    if sys.argv[1:]:
+        raise SystemExit(__doc__)
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    if commit != os.environ.get("PLY_DELIVERY_COMMIT", commit):
+        raise SystemExit(f"checkout is at {commit}, not the delivered {os.environ['PLY_DELIVERY_COMMIT']}")
+    if not DESTINATION.is_file():
+        raise SystemExit(f"no global ply at {DESTINATION} to replace")
+    package, pin = package_for(REPO.parent / "releases", commit)
+    subprocess.run([str(REPO / "test/cb01a_acceptance.sh"), package, pin], cwd=REPO, check=True, stdout=sys.stderr)
+    check_consumers(package)
+    subprocess.run([os.path.join(package, "ply-install"), "--package", package, "--destination", str(DESTINATION), "--sha256", pin], check=True, stdout=sys.stderr)
+    if installed()["source_commit"] != commit:
+        raise SystemExit(f"{DESTINATION} does not report the delivered commit")
+
+
+if __name__ == "__main__":
+    main()

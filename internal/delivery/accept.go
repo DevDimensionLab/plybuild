@@ -1,0 +1,313 @@
+package delivery
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+)
+
+// Ports are the operations a delivery borrows from the workspace: reading a
+// question and its review package, the Epic squash integration, the Task
+// journals and the push of the target branch to the registered remote.
+type Ports struct {
+	Question        func(id string) (humaninput.Question, error)
+	ReviewHasChange func(publicationKey, repo, oid string) (bool, error)
+	// Integrate squash-integrates the Epic at epicOID onto targetOID and
+	// returns the new target commit; "" when the target did not move.
+	Integrate func(targetRef, targetOID, epicOID, message string) (string, error)
+	// Journal records the integration in the journals of the Tasks it
+	// delivers; a repeated call records nothing twice.
+	Journal func(targetRef, baseOID, epicOID, squashOID string) error
+	Push    func(ref, expected, result string) (string, error)
+	Now     func() time.Time
+	Log     io.Writer // output of the recipe commands
+}
+
+// Squash is one squash integration the Epic binding recorded before its
+// target moved: Git evidence of an integration that may have been cut off.
+type Squash struct{ EpicOID, SquashOID, TargetRef string }
+
+// AcceptInput names one Epic repository binding. EpicWorktree holds EpicRef;
+// Target is the repository's own checkout, which must have the default
+// branch of Remote checked out.
+type AcceptInput struct {
+	Dir          string // the Project's delivery directory
+	ProjectID    string
+	RepoID       string
+	EpicID       string
+	EpicWorktree string
+	EpicRef      string
+	Target       string
+	Remote       string
+	Squashes     []Squash
+	Approval     string
+	Mandate      bool
+	Message      string
+}
+
+// Accept delivers the Epic, or continues a delivery that stopped after its
+// integration. The approval must be a godta answer whose review package
+// holds the Epic commit. The target must be contained in that commit; when
+// it has moved on, the Epic has to be updated and proposed again. A record is
+// written only for a confirmed outcome: install_failed, or the pushed delivery.
+func Accept(in AcceptInput, p Ports) (Record, error) {
+	if (in.Approval == "") == !in.Mandate {
+		return Record{}, fail(ClassInvalidArguments, "give exactly one of --approval or --mandate")
+	}
+	id, err := RecordID(in.EpicID, in.RepoID)
+	if err != nil {
+		return Record{}, err
+	}
+	unlock, err := lock(in.Dir, in.RepoID)
+	if err != nil {
+		return Record{}, err
+	}
+	defer unlock()
+	rec, found, err := load(in.Dir, id)
+	if err != nil {
+		return Record{}, err
+	}
+	if found {
+		switch {
+		case rec.Status == StatusReverted || rec.RevertIntent != nil:
+			return rec, fail(ClassState, "delivery %s is reverted or being reverted; run ply delivery revert %s", id, id)
+		case rec.Status != StatusInstallFailed:
+			return rec, nil
+		}
+		reapproved, err := authorize(&rec, in, p)
+		if err != nil {
+			return rec, err
+		}
+		if err := remoteAt(in.Target, in.Remote, rec.TargetRef, rec.IntegratedOID+"^"); err != nil {
+			return rec, err
+		}
+		return complete(in.Dir, in.Target, &rec, rec.IntegratedOID+"^", StatusInstalled, reapproved, p)
+	}
+	if strings.TrimSpace(in.Message) == "" {
+		return Record{}, fail(ClassInvalidArguments, "the squash commit needs a message")
+	}
+	targetRef, err := remoteHead(in.Target, in.Remote)
+	if err != nil {
+		return Record{}, err
+	}
+	target, err := cleanCheckout(in.Target)
+	if err != nil {
+		return Record{}, err
+	}
+	if target.ref != targetRef {
+		return Record{}, fail(ClassState, "%s has %s checked out, not the remote's default branch %s", in.Target, target.ref, targetRef)
+	}
+	epic, err := cleanCheckout(in.EpicWorktree)
+	if err != nil {
+		return Record{}, err
+	}
+	if epic.ref != in.EpicRef {
+		return Record{}, fail(ClassState, "Epic worktree %s has %s checked out, not %s", in.EpicWorktree, epic.ref, in.EpicRef)
+	}
+	if target.ref == epic.ref {
+		return Record{}, fail(ClassState, "target %s is the Epic branch itself", target.ref)
+	}
+	rec = Record{ID: id, ProjectID: in.ProjectID, RepoID: in.RepoID, EpicID: in.EpicID, TargetRef: targetRef, BacklogItems: []string{}}
+	squash, resumed, err := integratedBefore(in, target, epic.oid)
+	if err != nil {
+		return Record{}, err
+	}
+	rec.ApprovedOID = epic.oid
+	base := target.oid
+	if resumed {
+		// An earlier run integrated the Epic and stopped before its record.
+		if base, err = parent(in.Target, squash); err != nil {
+			return Record{}, err
+		}
+	} else if contained, err := isAncestor(in.Target, target.oid, epic.oid); err != nil || !contained {
+		if err != nil {
+			return Record{}, err
+		}
+		return Record{}, fail(ClassTargetMoved, "target moved: %s at %s is not in the Epic at %s; update the Epic and propose again", target.ref, target.oid, epic.oid)
+	}
+	if _, err := authorize(&rec, in, p); err != nil {
+		return Record{}, err
+	}
+	if err := remoteAt(in.Target, in.Remote, targetRef, base); err != nil {
+		return Record{}, err
+	}
+	if !resumed {
+		if squash, err = p.Integrate(target.ref, target.oid, epic.oid, in.Message); squash == "" || err != nil {
+			return Record{}, err
+		}
+	}
+	rec.IntegratedOID, rec.IntegratedAt = squash, stamp(p.Now())
+	if err := p.Journal(targetRef, base, epic.oid, squash); err != nil {
+		return Record{}, err
+	}
+	return complete(in.Dir, in.Target, &rec, base, StatusInstalled, false, p)
+}
+
+// authorize checks the approval against the approved commit, or records the
+// mandate. A new card after an install that stopped is a reapproval.
+func authorize(rec *Record, in AcceptInput, p Ports) (bool, error) {
+	if in.Mandate {
+		rec.Basis, rec.QuestionID, rec.PublicationKey = BasisMandate, nil, nil
+		return false, nil
+	}
+	key, err := checkApproval(p, in.Approval, rec.ProjectID, rec.RepoID, rec.ApprovedOID)
+	if err != nil {
+		return false, err
+	}
+	reapproved := rec.Status == StatusInstallFailed && (rec.QuestionID == nil || *rec.QuestionID != in.Approval)
+	rec.Basis, rec.QuestionID, rec.PublicationKey = BasisApproval, ptr(in.Approval), ptr(key)
+	return reapproved, nil
+}
+
+// integratedBefore finds a squash of exactly this Epic commit that the target
+// already contains.
+func integratedBefore(in AcceptInput, target checkout, epicOID string) (string, bool, error) {
+	for _, s := range in.Squashes {
+		if s.TargetRef != target.ref || s.EpicOID != epicOID {
+			continue
+		}
+		contained, err := isAncestor(in.Target, s.SquashOID, target.oid)
+		if err != nil || contained {
+			return s.SquashOID, contained, err
+		}
+	}
+	return "", false, nil
+}
+
+// remoteAt stops unless the remote target is at base, the commit the
+// delivery starts from.
+func remoteAt(dir, remote, ref, base string) error {
+	tip, err := remoteTip(dir, remote, ref)
+	if err != nil {
+		return err
+	}
+	if base, err = git(dir, "rev-parse", "--verify", base); err != nil {
+		return err
+	}
+	if tip != base {
+		return fail(ClassTargetMoved, "target moved: the remote %s is at %s, not at %s; update the checkout and the Epic and propose again", ref, tip, base)
+	}
+	return nil
+}
+
+func checkApproval(p Ports, id, project, repo, oid string) (string, error) {
+	q, err := p.Question(id)
+	if err != nil {
+		return "", workspace.WorkError(workspace.ErrorApprovalMissing, fmt.Sprintf("cannot read approval %q: %v", id, err), err)
+	}
+	if q.Answer == nil {
+		return "", workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" has no recorded answer", nil)
+	}
+	if q.Answer.OptionID == nil || *q.Answer.OptionID != "godta" {
+		return "", workspace.WorkError(workspace.ErrorApprovalNotGodta, "the recorded answer to "+q.QuestionID+" is not godta", nil)
+	}
+	if q.Scope.ProjectID != project {
+		return "", workspace.WorkError(workspace.ErrorApprovalPackageMissing, "question "+q.QuestionID+" belongs to another Project", nil)
+	}
+	match, err := p.ReviewHasChange(q.PublicationKey, repo, oid)
+	if err != nil {
+		return "", workspace.WorkError(workspace.ErrorApprovalPackageMissing, err.Error(), err)
+	}
+	if !match {
+		return "", workspace.WorkError(workspace.ErrorApprovalChangeMismatch, fmt.Sprintf("review %s contains no change for %s at %s", q.PublicationKey, repo, oid), nil)
+	}
+	return q.PublicationKey, nil
+}
+
+// complete installs the delivered commit (the revert commit for a revert)
+// with the recipe in the target checkout, requires installed_commit to report
+// it and pushes the target branch over expected, the remote tip this
+// operation started from. Only then is the record saved with the done
+// status; a failed install is saved as install_failed, and nothing is saved
+// when the push fails.
+func complete(dir, targetDir string, rec *Record, expected string, done Status, reapproved bool, p Ports) (Record, error) {
+	commit := rec.IntegratedOID
+	if done == StatusReverted {
+		commit = *rec.RevertOID
+	}
+	installed, err := install(targetDir, rec, commit, done, reapproved, p)
+	if err != nil {
+		failure := err.Error()
+		rec.Status, rec.Failure = StatusInstallFailed, &failure
+		return *rec, joinSave(err, save(dir, rec, p.Now()))
+	}
+	if expected, err = git(targetDir, "rev-parse", "--verify", expected); err != nil {
+		return *rec, err
+	}
+	if _, err := p.Push(rec.TargetRef, expected, commit); err != nil {
+		return *rec, err
+	}
+	rec.PushedOID, rec.Failure = &commit, nil
+	switch {
+	case done == StatusReverted:
+		rec.Status, rec.RevertedAt = StatusReverted, ptr(stamp(p.Now()))
+	case installed:
+		rec.Status = StatusInstalled
+	default:
+		rec.Status = StatusIntegrated
+	}
+	return *rec, save(dir, rec, p.Now())
+}
+
+// install reports whether the recipe has an install. The installation is
+// done only when the install command exits 0 and installed_commit then
+// reports commit; it records what runs.
+func install(targetDir string, rec *Record, commit string, done Status, reapproved bool, p Ports) (bool, error) {
+	target, err := cleanCheckout(targetDir)
+	if err != nil {
+		return false, err
+	}
+	if target.ref != rec.TargetRef || target.oid != commit {
+		return false, fail(ClassState, "%s is at %s %s, not %s %s; install would not build the delivered commit", targetDir, target.ref, target.oid, rec.TargetRef, commit)
+	}
+	recipe, err := readRecipe(targetDir)
+	if err != nil {
+		return false, err
+	}
+	if len(recipe.Install) == 0 {
+		if rec.InstalledCommit != nil {
+			return false, fail(ClassRecipe, "%s at %s has no install, but %s was installed; Ply cannot install %s", RecipeFile, commit, *rec.InstalledCommit, commit)
+		}
+		return false, nil
+	}
+	operation := "accept"
+	if done == StatusReverted {
+		operation = "revert"
+	}
+	s := step{dir: targetDir, env: recipeEnv(*rec, operation, commit, reapproved), log: p.Log}
+	if err := s.run(recipe.Install); err != nil {
+		rec.InstalledCommit = nil // what runs is unknown now
+		return false, fail(ClassInstallFailed, "the recipe install failed for %s: %v", commit, err)
+	}
+	running, err := s.output(recipe.InstalledCommit)
+	if err != nil {
+		return false, fail(ClassInstallFailed, "the recipe installed_commit failed after installing %s: %v", commit, err)
+	}
+	rec.InstalledCommit = &running
+	if running != commit {
+		return false, fail(ClassInstallFailed, "installed_commit reports %q, not the delivered %s", running, commit)
+	}
+	rec.InstalledAt = ptr(stamp(p.Now()))
+	return true, nil
+}
+
+// recipeEnv is the delivery's part of a recipe command's environment. Every
+// name is always set, so it overrides the same name inherited from the caller.
+func recipeEnv(rec Record, operation, commit string, reapproved bool) []string {
+	reapproval := ""
+	if reapproved {
+		reapproval = "1"
+	}
+	return []string{"PLY_DELIVERY_ID=" + rec.ID, "PLY_DELIVERY_BASIS=" + string(rec.Basis), "PLY_DELIVERY_OPERATION=" + operation, "PLY_DELIVERY_COMMIT=" + commit, "PLY_DELIVERY_REAPPROVED=" + reapproval}
+}
+
+func joinSave(err, saveErr error) error {
+	if saveErr != nil {
+		return fmt.Errorf("%w; recording it failed: %v", err, saveErr)
+	}
+	return err
+}

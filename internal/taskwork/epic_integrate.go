@@ -19,8 +19,6 @@ type EpicIntegrateInput struct {
 	ExpectedEpicOID   string
 	Squash            bool
 	Message           *string
-	Approval          string
-	Push              bool
 	Apply             bool
 }
 
@@ -36,9 +34,6 @@ type EpicIntegrateResult struct {
 	TargetRef      string           `json:"target_ref"`
 	TargetOID      string           `json:"target_oid"`
 	TargetWorktree string           `json:"target_worktree"`
-	Approval       string           `json:"approval,omitempty"`
-	PushOutcome    string           `json:"push_outcome,omitempty"`
-	PushedOID      string           `json:"pushed_oid,omitempty"`
 	Applied        bool             `json:"applied"`
 	Effect         string           `json:"effect"`
 }
@@ -47,9 +42,6 @@ type EpicIntegrateResult struct {
 // commit with the same tree. A checked-out target must be a clean worktree and
 // moves with git merge --ff-only. The reflog entry names the Epic.
 func IntegrateEpic(d Dependencies, input EpicIntegrateInput) (EpicIntegrateResult, error) {
-	if input.Push && !input.Apply {
-		return EpicIntegrateResult{}, workspace.WorkInvalidArguments("--push requires --apply")
-	}
 	if input.Squash && (input.Message == nil || strings.TrimSpace(*input.Message) == "") {
 		return EpicIntegrateResult{}, workspace.WorkInvalidArguments("--squash requires a nonblank --message")
 	}
@@ -70,42 +62,24 @@ func IntegrateEpic(d Dependencies, input EpicIntegrateInput) (EpicIntegrateResul
 		return EpicIntegrateResult{}, err
 	}
 	result := EpicIntegrateResult{Workspace: root, EpicID: input.EpicID, RepoID: input.RepoID, TargetRef: input.TargetRef}
-	var repo workspace.RepoRecord
 	err = withEpicWork(d, root, input.EpicID, func(projects workspace.ProjectSnapshot, work workspace.ProjectWork, session WorkItemStoreSession) error {
 		registry, err := session.Snapshot()
 		if err != nil {
 			return err
 		}
-		var project workspace.ProjectRecord
-		project, repo, err = projectAndRepo(projects, work.Project, input.RepoID)
+		_, repo, err := projectAndRepo(projects, work.Project, input.RepoID)
 		if err != nil {
 			return err
 		}
-		if input.Approval != "" {
-			if d.CheckEpicApproval == nil {
-				return workspace.WorkError(workspace.ErrorApprovalMissing, "approval reader unavailable", nil)
-			}
-			if err := d.CheckEpicApproval(d, root, project, input); err != nil {
-				return err
-			}
-			result.Approval = input.Approval
-		}
-		return integrateEpicLocked(d, repo, work, session, registry, input, &result)
+		return integrateEpicLocked(d, repo, session, registry, input, &result)
 	})
 	if err != nil {
 		return EpicIntegrateResult{}, mapMutationError(err)
 	}
-	if input.Push {
-		result.PushOutcome, err = d.WorkGit.PushIntegratedRef(repo, input.TargetRef, input.ExpectedTargetOID, result.TargetOID)
-		if err != nil {
-			return result, err
-		}
-		result.PushedOID = result.TargetOID
-	}
 	return result, nil
 }
 
-func integrateEpicLocked(d Dependencies, repo workspace.RepoRecord, work workspace.ProjectWork, session WorkItemStoreSession, registry WorkItemRegistry, input EpicIntegrateInput, result *EpicIntegrateResult) error {
+func integrateEpicLocked(d Dependencies, repo workspace.RepoRecord, session WorkItemStoreSession, registry WorkItemRegistry, input EpicIntegrateInput, result *EpicIntegrateResult) error {
 	epic, _ := findEpic(registry, input.EpicID)
 	if epic == nil {
 		return workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Epic %s is not registered", input.EpicID), nil)
@@ -127,27 +101,8 @@ func integrateEpicLocked(d Dependencies, repo workspace.RepoRecord, work workspa
 		return err
 	}
 	result.TargetOID, result.TargetWorktree = target.OID, target.CheckedOutAt
-	// A retry uses the original target OID, including after automatic retirement.
-	// Accept only the exact Epic result here, never a later target commit.
-	guarded := input.Push || input.Approval != ""
-	recordedSquash := slices.Contains(binding.SquashIntegrations, workitem.EpicSquashIntegration{EpicOID: input.ExpectedEpicOID, SquashOID: target.OID, TargetRef: input.TargetRef})
-	exactRetry := guarded && target.Exists && (target.OID == input.ExpectedEpicOID || recordedSquash)
-	if exactRetry && !epicRef.Exists {
-		known, err := retiredEpicResult(d, repo, work, input, target.OID, recordedSquash || binding.Worktree.OID == input.ExpectedEpicOID)
-		if err != nil {
-			return err
-		}
-		if known {
-			result.EpicOID, result.Effect = input.ExpectedEpicOID, "already_integrated"
-			return nil
-		}
-	}
 	if !epicRef.Exists || epicRef.OID != input.ExpectedEpicOID {
 		return workspace.WorkError(workspace.ErrorWorkParentStale, fmt.Sprintf("Epic ref %s is at %s, not the expected %s", binding.Worktree.Ref, epicRef.OID, input.ExpectedEpicOID), nil)
-	}
-	if exactRetry {
-		result.Effect = "already_integrated"
-		return nil
 	}
 	if !target.Exists || target.OID != input.ExpectedTargetOID {
 		return workspace.WorkError(workspace.ErrorWorkParentStale, fmt.Sprintf("target ref %s is at %s, not the expected %s", input.TargetRef, target.OID, input.ExpectedTargetOID), nil)
@@ -164,9 +119,6 @@ func integrateEpicLocked(d Dependencies, repo workspace.RepoRecord, work workspa
 		contained, err := epicSquashContained(d.WorkGit, repo, *binding, epicRef, target)
 		if err != nil {
 			return err
-		}
-		if contained && guarded {
-			return workspace.WorkError(workspace.ErrorWorkParentStale, "target has advanced beyond the integrated Epic result", nil)
 		}
 		if contained {
 			result.Effect = "already_integrated"
@@ -218,23 +170,6 @@ func integrateEpicLocked(d Dependencies, repo workspace.RepoRecord, work workspa
 		result.Applied, result.Effect = true, "fast_forwarded"
 	}
 	return nil
-}
-
-// Once retired, the live Epic ref is gone. If the Epic advanced after
-// registration, its fast-forward reflog entry binds the target to that Epic.
-func retiredEpicResult(d Dependencies, repo workspace.RepoRecord, work workspace.ProjectWork, input EpicIntegrateInput, targetOID string, recorded bool) (bool, error) {
-	lifecycle, err := ReadProjectLifecycle(work)
-	if err != nil || lifecycle.Epic(input.EpicID) != LifecycleArchived {
-		return false, err
-	}
-	if recorded {
-		return true, nil
-	}
-	entries, err := d.IntegrationGit.ObserveParentReflog(repo.Locator, input.TargetRef, 1)
-	if err != nil {
-		return false, err
-	}
-	return len(entries) == 1 && entries[0].OID == targetOID && entries[0].Action == epicIntegrationAction(input.EpicID)+": Fast-forward", nil
 }
 
 func epicIntegrationAction(id EpicID) string { return "ply-workspace-epic-integrate:" + string(id) }

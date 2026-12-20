@@ -1,0 +1,542 @@
+package delivery
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
+	"github.com/devdimensionlab/plybuild/internal/testutil"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+)
+
+func TestMain(m *testing.M) { os.Exit(testutil.Isolate(m)) }
+
+// fixture: a repository whose own checkout has main, the default branch of
+// a bare remote, and an Epic worktree on branch epic with one commit. The
+// recipe's install appends the delivered commit to installs and writes it
+// (or "wrong" when broken exists) to installed, then fails when exit-fails
+// exists; it notes the operation and a reapproval.
+type fixture struct {
+	root, repo, epic, remote, dir, state string
+	base, head                           string
+	answers                              map[string]string // question ID to option; absent is unanswered
+	squashes                             []Squash
+	journals                             []string
+	integrations                         int
+	pushFailures                         int
+	onQuestion                           func()
+}
+
+func run(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func commitFile(t *testing.T, dir, name, text string) string {
+	t.Helper()
+	write(t, filepath.Join(dir, name), text)
+	run(t, dir, "add", name)
+	run(t, dir, "commit", "-m", "change "+name)
+	return run(t, dir, "rev-parse", "HEAD")
+}
+
+func (f *fixture) recipe() string {
+	installed := filepath.Join(f.state, "installed")
+	recipe, _ := json.Marshal(Recipe{
+		Kind:            RecipeKind,
+		Install:         []string{"sh", "-c", fmt.Sprintf(`cd %s; echo "$PLY_DELIVERY_COMMIT" >> installs; echo "${PLY_DELIVERY_REAPPROVED-unset}" > reapproved; echo "$PLY_DELIVERY_OPERATION" > operation; if test -f broken; then echo wrong; else echo "$PLY_DELIVERY_COMMIT"; fi > %s; test ! -f exit-fails`, f.state, installed)},
+		InstalledCommit: []string{"sh", "-c", "cat " + installed + " 2>/dev/null || true"},
+	})
+	return string(recipe)
+}
+
+func newFixture(t *testing.T, withRecipe bool) *fixture {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{root: root, repo: filepath.Join(root, "repo"), epic: filepath.Join(root, "epic"), remote: filepath.Join(root, "remote.git"), dir: filepath.Join(root, "deliveries"), state: filepath.Join(root, "state"), answers: map[string]string{"hiq_1": "godta"}}
+	if err := os.Mkdir(f.state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, root, "init", "--bare", "-b", "main", f.remote)
+	run(t, root, "init", "-b", "main", f.repo)
+	run(t, f.repo, "config", "user.name", "Fixture")
+	run(t, f.repo, "config", "user.email", "fixture@example.invalid")
+	if withRecipe {
+		write(t, filepath.Join(f.repo, RecipeFile), f.recipe())
+	}
+	write(t, filepath.Join(f.repo, "shared.txt"), "base\n")
+	run(t, f.repo, "add", ".")
+	run(t, f.repo, "commit", "-m", "base")
+	f.base = run(t, f.repo, "rev-parse", "HEAD")
+	run(t, f.repo, "push", f.remote, "main")
+	run(t, f.repo, "worktree", "add", "-b", "epic", f.epic)
+	f.head = commitFile(t, f.epic, "epic.txt", "epic\n")
+	return f
+}
+
+func (f *fixture) ports(t *testing.T) Ports {
+	repo := workspace.RepoRecord{ID: "repo", Locator: f.repo, Remote: f.remote}
+	git := taskwork.SystemDependencies().WorkGit
+	return Ports{
+		Question: func(id string) (humaninput.Question, error) {
+			if f.onQuestion != nil {
+				f.onQuestion()
+			}
+			q := humaninput.Question{QuestionID: id, PublicationKey: "review/" + id, Scope: humaninput.Scope{ProjectID: "project"}}
+			if option, ok := f.answers[id]; ok {
+				q.Answer = &humaninput.Answer{OptionID: &option}
+			}
+			return q, nil
+		},
+		ReviewHasChange: func(key, repoID, oid string) (bool, error) {
+			return strings.HasPrefix(key, "review/") && repoID == "repo" && oid == f.head, nil
+		},
+		Integrate: func(ref, targetOID, epicOID, message string) (string, error) {
+			f.integrations++
+			if got := run(t, f.repo, "rev-parse", ref); got != targetOID {
+				return "", fmt.Errorf("target %s moved to %s", targetOID, got)
+			}
+			if got := run(t, f.repo, "rev-parse", "refs/heads/epic"); got != epicOID {
+				return "", fmt.Errorf("Epic %s moved to %s", epicOID, got)
+			}
+			squash := run(t, f.repo, "commit-tree", epicOID+"^{tree}", "-p", targetOID, "-m", message)
+			f.squashes = append(f.squashes, Squash{EpicOID: epicOID, SquashOID: squash, TargetRef: ref})
+			run(t, f.repo, "merge", "--ff-only", squash)
+			return squash, nil
+		},
+		Journal: func(ref, base, epic, squash string) error {
+			f.journals = append(f.journals, base+" "+squash)
+			return nil
+		},
+		Push: func(ref, expected, result string) (string, error) {
+			if f.pushFailures > 0 {
+				f.pushFailures--
+				return "", errors.New("network down")
+			}
+			return git.PushIntegratedRef(repo, ref, expected, result)
+		},
+		Now: func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC) },
+		Log: io.Discard,
+	}
+}
+
+func (f *fixture) accept(t *testing.T, approval string) (Record, error) {
+	return Accept(AcceptInput{Dir: f.dir, ProjectID: "project", RepoID: "repo", EpicID: "epic", EpicWorktree: f.epic, EpicRef: "refs/heads/epic", Target: f.repo, Remote: f.remote, Squashes: f.squashes, Approval: approval, Mandate: approval == "", Message: "Deliver epic"}, f.ports(t))
+}
+
+func (f *fixture) revert(t *testing.T) (Record, error) {
+	return Revert(RevertInput{Dir: f.dir, ID: "epic.repo", Target: f.repo, Remote: f.remote}, f.ports(t))
+}
+
+func (f *fixture) read(t *testing.T, name string) string {
+	t.Helper()
+	data, _ := os.ReadFile(filepath.Join(f.state, name))
+	return strings.TrimSpace(string(data))
+}
+
+func requireClass(t *testing.T, err error, class string) {
+	t.Helper()
+	var de *Error
+	var we *workspace.WorkItemError
+	switch {
+	case errors.As(err, &de) && de.Class == class:
+	case errors.As(err, &we) && string(we.Class) == class:
+	default:
+		t.Fatalf("want %s, got %v", class, err)
+	}
+}
+
+func (f *fixture) requireUnchanged(t *testing.T, main string) {
+	t.Helper()
+	if got := run(t, f.repo, "rev-parse", "main"); got != main {
+		t.Fatalf("main moved to %s", got)
+	}
+	if got := run(t, f.remote, "rev-parse", "main"); got != f.base {
+		t.Fatalf("remote moved to %s", got)
+	}
+	if _, err := Load(f.dir, "epic.repo"); err == nil {
+		t.Fatal("a refused delivery was recorded")
+	}
+}
+
+func exists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+func TestAcceptIntegratesInstallsAndPushes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	rec, err := f.accept(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := run(t, f.repo, "rev-parse", "main")
+	if rec.Status != StatusInstalled || rec.Basis != BasisMandate || rec.QuestionID != nil || rec.ApprovedOID != f.head || rec.IntegratedOID != main || *rec.InstalledCommit != main || rec.InstalledAt == nil || *rec.PushedOID != main || rec.TargetRef != "refs/heads/main" || rec.UpdatedAt == "" {
+		t.Fatalf("record %+v", rec)
+	}
+	if run(t, f.remote, "rev-parse", "main") != main || run(t, f.repo, "rev-parse", "main^") != f.base || len(f.journals) != 1 {
+		t.Fatal("target not squashed onto base, journaled and pushed")
+	}
+	if exists(filepath.Join(f.state, "tested")) {
+		t.Fatal("test ran although the target had not moved")
+	}
+	list, err := List(f.dir)
+	if err != nil || len(list) != 1 || list[0].ID != "epic.repo" || list[0].BacklogItems == nil {
+		t.Fatalf("list %+v %v", list, err)
+	}
+	again, err := f.accept(t, "")
+	if err != nil || again.Status != StatusInstalled || f.integrations != 1 || f.read(t, "installs") != main {
+		t.Fatalf("repeat %+v %v", again, err)
+	}
+}
+
+func TestAcceptRefusesCheckoutOffTheRemoteDefaultBranch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	run(t, f.repo, "switch", "-c", "other")
+	_, err := f.accept(t, "")
+	requireClass(t, err, ClassState)
+	if f.integrations != 0 {
+		t.Fatal("integrated into another branch")
+	}
+}
+
+// A target with commits the Epic lacks stops the delivery with no Git effect.
+func TestAcceptStopsWhenTheTargetMoved(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	main := commitFile(t, f.repo, "other.txt", "other\n")
+	_, err := f.accept(t, "hiq_1")
+	requireClass(t, err, ClassTargetMoved)
+	f.requireUnchanged(t, main)
+	if run(t, f.epic, "rev-parse", "HEAD") != f.head || f.integrations != 0 {
+		t.Fatal("the Epic changed or was integrated")
+	}
+}
+
+// Only the checked commit is delivered, even when the Epic moves meanwhile.
+func TestAcceptDeliversOnlyTheApprovedCommit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	f.onQuestion = func() { commitFile(t, f.epic, "late.txt", "late\n") }
+	if _, err := f.accept(t, "hiq_1"); err == nil {
+		t.Fatal("delivered although the Epic moved after the check")
+	}
+	f.requireUnchanged(t, f.base)
+}
+
+func TestAcceptRecordsInstallFailedAndContinues(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	write(t, filepath.Join(f.state, "broken"), "")
+	_, err := f.accept(t, "")
+	requireClass(t, err, ClassInstallFailed)
+	rec, err := Load(f.dir, "epic.repo")
+	if err != nil || rec.Status != StatusInstallFailed || *rec.InstalledCommit != "wrong" || rec.Failure == nil || rec.PushedOID != nil {
+		t.Fatalf("record %+v %v", rec, err)
+	}
+	if run(t, f.remote, "rev-parse", "main") != f.base {
+		t.Fatal("pushed after a failed install")
+	}
+	if err := os.Remove(filepath.Join(f.state, "broken")); err != nil {
+		t.Fatal(err)
+	}
+	rec, err = f.accept(t, "")
+	if err != nil || rec.Status != StatusInstalled || *rec.InstalledCommit != rec.IntegratedOID || rec.Failure != nil || f.integrations != 1 {
+		t.Fatalf("continue %+v %v", rec, err)
+	}
+	if run(t, f.remote, "rev-parse", "main") != rec.IntegratedOID {
+		t.Fatal("continued delivery not pushed")
+	}
+}
+
+// A retry after a stopped install checks the card it is given; a new godta
+// card is a reapproval the recipe sees.
+func TestAcceptRetryChecksTheNewCard(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	write(t, filepath.Join(f.state, "broken"), "")
+	_, err := f.accept(t, "hiq_1")
+	requireClass(t, err, ClassInstallFailed)
+	if f.read(t, "reapproved") != "" {
+		t.Fatal("first attempt marked as reapproved")
+	}
+	f.answers["hiq_2"] = "avvis"
+	_, err = f.accept(t, "hiq_2")
+	requireClass(t, err, string(workspace.ErrorApprovalNotGodta))
+	f.answers["hiq_3"] = "godta"
+	rec, err := f.accept(t, "hiq_3")
+	requireClass(t, err, ClassInstallFailed)
+	if f.read(t, "reapproved") != "1" || *rec.QuestionID != "hiq_3" {
+		t.Fatalf("new card not used: %+v", rec)
+	}
+	if err := os.Remove(filepath.Join(f.state, "broken")); err != nil {
+		t.Fatal(err)
+	}
+	rec, err = f.accept(t, "")
+	if err != nil || rec.Basis != BasisMandate || rec.QuestionID != nil || rec.Status != StatusInstalled {
+		t.Fatalf("mandate retry %+v %v", rec, err)
+	}
+}
+
+// Nothing says installed before the push; a retry installs again but does
+// not integrate again.
+func TestAcceptRecordsOnlyAfterPush(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	f.pushFailures = 1
+	_, err := f.accept(t, "")
+	if err == nil {
+		t.Fatal("push failure not reported")
+	}
+	if _, err := Load(f.dir, "epic.repo"); err == nil {
+		t.Fatal("recorded before the push")
+	}
+	rec, err := f.accept(t, "")
+	if err != nil || rec.Status != StatusInstalled || f.integrations != 1 || len(strings.Fields(f.read(t, "installs"))) != 2 || len(f.journals) != 2 {
+		t.Fatalf("retry %+v %v, %d integrations, installs %q", rec, err, f.integrations, f.read(t, "installs"))
+	}
+	if run(t, f.remote, "rev-parse", "main") != rec.IntegratedOID {
+		t.Fatal("retry not pushed")
+	}
+}
+
+func TestRevertAddsRevertCommitInstallsAndPushes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	run(t, f.repo, "config", "revert.reference", "true")
+	delivered, err := f.accept(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.pushFailures = 1
+	if _, err := f.revert(t); err == nil {
+		t.Fatal("push failure not reported")
+	}
+	if rec, _ := Load(f.dir, "epic.repo"); rec.Status != StatusInstalled || rec.RevertOID != nil || rec.RevertIntent == nil || rec.RevertIntent.ParentOID != delivered.IntegratedOID || rec.RevertIntent.RemoteOID != delivered.IntegratedOID {
+		t.Fatalf("reverted before the push, or no intent: %+v", rec)
+	}
+	rec, err := f.revert(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := run(t, f.repo, "rev-parse", "main")
+	if rec.Status != StatusReverted || *rec.RevertOID != main || *rec.InstalledCommit != main || rec.RevertedAt == nil || *rec.PushedOID != main {
+		t.Fatalf("record %+v", rec)
+	}
+	if run(t, f.repo, "rev-parse", "main^") != delivered.IntegratedOID || run(t, f.repo, "rev-parse", "main^{tree}") != run(t, f.repo, "rev-parse", f.base+"^{tree}") {
+		t.Fatal("revert is not one commit on top restoring the base tree")
+	}
+	if run(t, f.remote, "rev-parse", "main") != main || f.read(t, "operation") != "revert" {
+		t.Fatal("revert not pushed or not installed as a revert")
+	}
+	_, err = f.revert(t)
+	requireClass(t, err, ClassState)
+	_, err = f.accept(t, "")
+	requireClass(t, err, ClassState)
+}
+
+// A delivery that brought the recipe cannot be reverted by Ply: the revert
+// would remove the install while the delivered version keeps running.
+func TestRevertRefusesToRemoveTheRecipe(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, false)
+	write(t, filepath.Join(f.epic, RecipeFile), f.recipe())
+	run(t, f.epic, "add", RecipeFile)
+	run(t, f.epic, "commit", "-m", "recipe")
+	f.head = run(t, f.epic, "rev-parse", "HEAD")
+	rec, err := f.accept(t, "")
+	if err != nil || rec.Status != StatusInstalled {
+		t.Fatalf("accept %+v %v", rec, err)
+	}
+	_, err = f.revert(t)
+	requireClass(t, err, ClassState)
+	if run(t, f.repo, "rev-parse", "main") != rec.IntegratedOID || f.read(t, "installed") != rec.IntegratedOID {
+		t.Fatal("refused revert changed the target or the installation")
+	}
+}
+
+// An integration cut off before its record continues from the squash the
+// Epic binding recorded.
+func TestAcceptContinuesFromRecordedSquash(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	p := f.ports(t)
+	p.Journal = func(string, string, string, string) error { return errors.New("journal unavailable") }
+	_, err := Accept(AcceptInput{Dir: f.dir, ProjectID: "project", RepoID: "repo", EpicID: "epic", EpicWorktree: f.epic, EpicRef: "refs/heads/epic", Target: f.repo, Remote: f.remote, Mandate: true, Message: "Deliver epic"}, p)
+	if err == nil || f.integrations != 1 {
+		t.Fatalf("interrupted run: %v", err)
+	}
+	rec, err := f.accept(t, "")
+	if err != nil || rec.Status != StatusInstalled || f.integrations != 1 || rec.IntegratedOID != f.squashes[0].SquashOID || rec.ApprovedOID != f.head || len(f.journals) != 1 {
+		t.Fatalf("continue %+v %v", rec, err)
+	}
+}
+
+func TestAcceptRefusesApprovalWithoutGodta(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		answer string
+		later  bool
+		class  workspace.WorkItemErrorClass
+	}{
+		"avvis":      {"avvis", false, workspace.ErrorApprovalNotGodta},
+		"unanswered": {"", false, workspace.ErrorApprovalMissing},
+		"other head": {"godta", true, workspace.ErrorApprovalChangeMismatch},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, true)
+			if tc.later {
+				commitFile(t, f.epic, "later.txt", "later\n")
+			}
+			delete(f.answers, "hiq_1")
+			if tc.answer != "" {
+				f.answers["hiq_1"] = tc.answer
+			}
+			_, err := f.accept(t, "hiq_1")
+			requireClass(t, err, string(tc.class))
+			f.requireUnchanged(t, f.base)
+		})
+	}
+}
+
+// A revert pushes over the remote tip it observed, also when later commits
+// were pushed after the delivery.
+func TestRevertPushesOverALaterCommit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	delivered, err := f.accept(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := commitFile(t, f.repo, "later.txt", "later\n")
+	run(t, f.repo, "push", f.remote, "main")
+	rec, err := f.revert(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run(t, f.repo, "rev-parse", "main^") != later || run(t, f.remote, "rev-parse", "main") != *rec.RevertOID || run(t, f.repo, "show", "main:later.txt") != "later" {
+		t.Fatalf("revert of %s not pushed on top of %s", delivered.IntegratedOID, later)
+	}
+	if _, err := os.Stat(filepath.Join(f.repo, "epic.txt")); err == nil {
+		t.Fatal("the delivered change is still there")
+	}
+}
+
+// An install that exits non-zero has not installed, even when
+// installed_commit already reports the commit; the next accept installs again.
+func TestAcceptInstallsAgainAfterAFailedInstallStep(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	write(t, filepath.Join(f.state, "exit-fails"), "")
+	_, err := f.accept(t, "")
+	requireClass(t, err, ClassInstallFailed)
+	if run(t, f.remote, "rev-parse", "main") != f.base {
+		t.Fatal("pushed after a failed install step")
+	}
+	if err := os.Remove(filepath.Join(f.state, "exit-fails")); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := f.accept(t, "")
+	if err != nil || rec.Status != StatusInstalled || len(strings.Fields(f.read(t, "installs"))) != 2 {
+		t.Fatalf("retry %+v %v, installs %q", rec, err, f.read(t, "installs"))
+	}
+}
+
+// The recipe sees the delivery's own operation and reapproval, never ones
+// inherited from the caller. Not parallel: it sets the process environment.
+func TestRecipeGetsOnlyTheDeliverysOwnVariables(t *testing.T) {
+	t.Setenv("PLY_DELIVERY_REAPPROVED", "1")
+	t.Setenv("PLY_DELIVERY_OPERATION", "inherited")
+	f := newFixture(t, true)
+	if _, err := f.accept(t, "hiq_1"); err != nil {
+		t.Fatal(err)
+	}
+	if f.read(t, "reapproved") != "" || f.read(t, "operation") != "accept" {
+		t.Fatalf("recipe saw reapproved %q, operation %q", f.read(t, "reapproved"), f.read(t, "operation"))
+	}
+}
+
+// A delivery whose install step failed may have replaced what runs without
+// confirmation; Ply does not revert it.
+func TestRevertStopsAfterAnUnconfirmedInstall(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	write(t, filepath.Join(f.state, "exit-fails"), "")
+	_, err := f.accept(t, "")
+	requireClass(t, err, ClassInstallFailed)
+	main := run(t, f.repo, "rev-parse", "main")
+	_, err = f.revert(t)
+	requireClass(t, err, ClassState)
+	if rec, _ := Load(f.dir, "epic.repo"); run(t, f.repo, "rev-parse", "main") != main || rec.RevertIntent != nil || len(strings.Fields(f.read(t, "installs"))) != 1 {
+		t.Fatal("the refused revert changed the target, the record or the installation")
+	}
+}
+
+// A revert never publishes a local commit the remote does not have, other
+// than the delivery's own squash.
+func TestRevertStopsOnAnUnpushedForeignCommit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	delivered, err := f.accept(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := commitFile(t, f.repo, "foreign.txt", "foreign\n")
+	_, err = f.revert(t)
+	requireClass(t, err, ClassState)
+	if run(t, f.repo, "rev-parse", "main") != foreign || run(t, f.remote, "rev-parse", "main") != delivered.IntegratedOID {
+		t.Fatal("the refused revert changed the target or the remote")
+	}
+}
+
+// The delivery's own unpushed squash after install_failed may be reverted.
+func TestRevertOfAnUnpushedDeliveryAfterAFailedCheck(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	write(t, filepath.Join(f.state, "broken"), "")
+	_, err := f.accept(t, "")
+	requireClass(t, err, ClassInstallFailed)
+	if err := os.Remove(filepath.Join(f.state, "broken")); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := f.revert(t)
+	if err != nil || rec.Status != StatusReverted || run(t, f.remote, "rev-parse", "main") != *rec.RevertOID {
+		t.Fatalf("revert %+v %v", rec, err)
+	}
+}
+
+// A remote target that moved before accept stops it before any local effect.
+func TestAcceptStopsWhenTheRemoteTargetMoved(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	other := run(t, f.repo, "commit-tree", f.base+"^{tree}", "-p", f.base, "-m", "elsewhere")
+	run(t, f.repo, "push", f.remote, other+":refs/heads/main")
+	_, err := f.accept(t, "")
+	requireClass(t, err, ClassTargetMoved)
+	if f.integrations != 0 || len(f.journals) != 0 || f.read(t, "installs") != "" || run(t, f.repo, "rev-parse", "main") != f.base {
+		t.Fatal("accept acted before seeing the moved remote")
+	}
+}

@@ -26,6 +26,7 @@ func TestOldDeliveryProcessCommandsAndFlagsDoNotExist(t *testing.T) {
 	for command, flags := range map[string][]string{
 		"workspace task goal register": {"delivery", "acceptance", "responsible-actor", "acceptance-timeout", "require-human-qa", "github-repository", "remote", "target-ref"},
 		"workspace task integrate":     {"result", "qa"},
+		"workspace epic integrate":     {"approval", "push"},
 	} {
 		found, _, err := RootCmd.Find(strings.Fields(command))
 		if err != nil {
@@ -45,6 +46,9 @@ func TestOldDeliveryProcessCommandsAndFlagsDoNotExist(t *testing.T) {
 		{"workflow", "status"},
 		{"workflow", "input"},
 		{"workflow", "notification", "send"},
+		{"delivery", "accept"},
+		{"delivery", "revert"},
+		{"delivery", "list"},
 	} {
 		if found, _, err := RootCmd.Find(path); err != nil || found.Name() != path[len(path)-1] {
 			t.Errorf("%s is missing", strings.Join(path, " "))

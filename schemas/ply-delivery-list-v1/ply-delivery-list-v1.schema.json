@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ply:ply-delivery-list-v1",
+  "title": "PlyDeliveryList@1",
+  "description": "ply delivery list --format json: the deliveries of one Project, oldest integration first.",
+  "type": "object",
+  "required": ["kind", "schema_version", "project_id", "deliveries"],
+  "properties": {
+    "kind": {"const": "PlyDeliveryList@1"},
+    "schema_version": {"const": 1},
+    "project_id": {"type": "string"},
+    "deliveries": {"type": "array", "items": {"$ref": "#/$defs/delivery"}}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "oid": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+    "time": {"type": "string", "format": "date-time"},
+    "delivery": {
+      "type": "object",
+      "required": [
+        "id", "project_id", "repo_id", "epic_id", "target_ref", "question_id", "publication_key", "basis",
+        "approved_oid", "integrated_oid", "installed_commit", "revert_intent", "revert_oid", "pushed_oid", "status", "failure", "backlog_items",
+        "integrated_at", "installed_at", "reverted_at", "updated_at"
+      ],
+      "properties": {
+        "id": {"type": "string", "description": "<epic_id>.<repo_id>"},
+        "project_id": {"type": "string"},
+        "repo_id": {"type": "string"},
+        "epic_id": {"type": "string"},
+        "target_ref": {"type": "string", "description": "Full ref of the target branch, such as refs/heads/master."},
+        "question_id": {"type": ["string", "null"], "description": "The approving question; null under basis mandate."},
+        "publication_key": {"type": ["string", "null"], "description": "Review package of the approving question; null under basis mandate."},
+        "basis": {"enum": ["approval", "mandate"]},
+        "approved_oid": {"$ref": "#/$defs/oid", "description": "Epic commit the approval or mandate covered."},
+        "integrated_oid": {"$ref": "#/$defs/oid", "description": "Squash commit on the target branch."},
+        "installed_commit": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "What the recipe's installed_commit last reported: the commit that runs. null when nothing was installed."},
+        "revert_intent": {"anyOf": [{"type": "null"}, {"type": "object", "required": ["parent_oid", "remote_oid"], "properties": {"parent_oid": {"$ref": "#/$defs/oid"}, "remote_oid": {"$ref": "#/$defs/oid"}}, "additionalProperties": false}], "description": "Set when a revert starts: the target commit it reverts on and the remote tip it pushes over."},
+        "revert_oid": {"anyOf": [{"$ref": "#/$defs/oid"}, {"type": "null"}]},
+        "pushed_oid": {"anyOf": [{"$ref": "#/$defs/oid"}, {"type": "null"}], "description": "The commit this delivery last pushed to the target branch; null before its first push."},
+        "status": {"enum": ["integrated", "installed", "install_failed", "reverted"], "description": "integrated, installed and reverted are written only after the push."},
+        "failure": {"type": ["string", "null"], "description": "Why the last install failed; null otherwise."},
+        "backlog_items": {"type": "array", "items": {"type": "string"}},
+        "integrated_at": {"$ref": "#/$defs/time"},
+        "installed_at": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]},
+        "reverted_at": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]},
+        "updated_at": {"$ref": "#/$defs/time"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,288 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/publication"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	deliverylist "github.com/devdimensionlab/plybuild/schemas/ply-delivery-list-v1"
+)
+
+type deliveryFixture struct {
+	d                              taskwork.Dependencies
+	root, repo, remote, base, head string
+	publications                   publication.Store
+}
+
+func newDeliveryFixture(t *testing.T) deliveryFixture {
+	t.Helper()
+	d, root := viewFixture(t)
+	f := deliveryFixture{d: d, root: root, repo: filepath.Join(root, "repo"), remote: filepath.Join(root, "remote.git")}
+	loopGit(t, root, "init", "--bare", "-b", "main", f.remote)
+	loopGit(t, root, "init", "-b", "main", f.repo)
+	loopGit(t, f.repo, "config", "user.name", "Fixture")
+	loopGit(t, f.repo, "config", "user.email", "fixture@example.invalid")
+	loopGit(t, f.repo, "commit", "--allow-empty", "-m", "base")
+	f.base = loopGit(t, f.repo, "rev-parse", "HEAD")
+	loopGit(t, f.repo, "remote", "add", "origin", f.remote)
+	loopGit(t, f.repo, "push", "origin", "refs/heads/main")
+	project, err := workspace.AddProject(d.Dependencies, workspace.ProjectAddInput{ProjectID: "project", Name: "Project", Wrapper: root, Repos: []workspace.RepoInput{{RepoID: "repo", Path: f.repo}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Project.Data().Publications()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.publications = publication.Open(dir)
+	loopGit(t, f.repo, "remote", "remove", "origin")
+	epic := filepath.Join(root, "epic")
+	loopGit(t, f.repo, "worktree", "add", "-b", "epic", epic)
+	if _, err := taskwork.AdoptEpic(d, taskwork.EpicAdoptInput{EpicID: "epic", Title: "Epic", ProjectID: "project", RepoID: "repo", Worktree: epic, Ref: "refs/heads/epic", ExpectedOID: f.base}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(epic, "work.txt"), []byte("work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loopGit(t, epic, "add", "work.txt")
+	loopGit(t, epic, "commit", "-m", "work")
+	f.head = loopGit(t, epic, "rev-parse", "HEAD")
+	return f
+}
+
+func (f deliveryFixture) delivery(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	c := newDeliveryCommand(f.d)
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&bytes.Buffer{})
+	c.SilenceErrors, c.SilenceUsage = true, true
+	c.SetArgs(args)
+	err := c.Execute()
+	return out.String(), err
+}
+
+func (f deliveryFixture) approval(t *testing.T, change, answer string) string {
+	t.Helper()
+	dir := t.TempDir()
+	manifest := fmt.Sprintf(`{"format_version":2,"title":"Review"%s}`, change)
+	if err := os.WriteFile(filepath.Join(dir, "review.json"), []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := f.publications.Publish(publication.Request{Project: "project", Repo: "repo", Agent: "reviewer", Category: "review", Title: "Review", Dir: dir, Entry: "review.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := humaninput.Dependencies{Workspace: f.d}
+	q, err := humaninput.AskDraft(d, f.root, humaninput.QuestionDraft{
+		Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, ProjectID: "project", PublicationKey: "review/" + strings.ToLower(v.Run),
+		ActivityID: "review/epic", ActivityTitle: "Epic review", Provider: "codex", OriginCWD: f.repo, Text: "Integrate the change?", Reason: "Review this delivery.",
+		AnswerKind: humaninput.AnswerChoice, Options: []humaninput.Option{{ID: "godta", Label: "Godta", Consequence: "Integrate."}, {ID: "avvis", Label: "Avvis", Consequence: "Keep the branch."}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer != "" {
+		p, err := humaninput.PreviewAnswer(d, f.root, q.QuestionID, "request-review", humaninput.AnswerValue{AnswerKind: humaninput.AnswerChoice, OptionID: &answer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, err := humaninput.Apply(d, f.root, p.Request); err != nil || status.State != humaninput.StatusRecorded {
+			t.Fatalf("answer: %+v, %v", status, err)
+		}
+	}
+	return q.QuestionID
+}
+
+// The real wiring: the godta answer and review package are read from the
+// workspace, the Epic is squashed onto main and main is pushed to the remote.
+func TestDeliveryAcceptChecksApprovalIntegratesAndPushes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, answer, failure string }{
+		{"godta", "godta", ""},
+		{"avvis", "avvis", "approval_not_godta"},
+		{"unanswered", "", "approval_missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newDeliveryFixture(t)
+			id := f.approval(t, fmt.Sprintf(`,"changes":[{"repo":"repo","head":"%s"}]`, f.head), tc.answer)
+			out, err := f.delivery(t, "accept", "epic", "--repo", "repo", "--approval", id, "--message", "Deliver", "--keep-worktree", "--format", "json")
+			if tc.failure != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.failure) {
+					t.Fatalf("want %s, got %v", tc.failure, err)
+				}
+				if loopGit(t, f.repo, "rev-parse", "HEAD") != f.base || loopGit(t, f.remote, "rev-parse", "refs/heads/main") != f.base {
+					t.Fatal("refused delivery moved the target")
+				}
+				return
+			}
+			var rec struct {
+				Status        string `json:"status"`
+				Basis         string `json:"basis"`
+				QuestionID    string `json:"question_id"`
+				IntegratedOID string `json:"integrated_oid"`
+			}
+			if err != nil || json.Unmarshal([]byte(out), &rec) != nil {
+				t.Fatalf("accept: %s %v", out, err)
+			}
+			head := loopGit(t, f.repo, "rev-parse", "HEAD")
+			if rec.Status != "integrated" || rec.Basis != "approval" || rec.QuestionID != id || rec.IntegratedOID != head || loopGit(t, f.repo, "rev-parse", "HEAD^") != f.base || loopGit(t, f.remote, "rev-parse", "refs/heads/main") != head {
+				t.Fatalf("record %+v", rec)
+			}
+		})
+	}
+}
+
+// A revert reaches the remote the delivery was pushed to.
+func TestDeliveryRevertPushesToTheRegisteredRemote(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	if _, err := f.delivery(t, "accept", "epic", "--repo", "repo", "--mandate", "--keep-worktree"); err != nil {
+		t.Fatal(err)
+	}
+	delivered := loopGit(t, f.repo, "rev-parse", "HEAD")
+	if loopGit(t, f.repo, "log", "-1", "--format=%s") != "Epic" {
+		t.Fatal("the squash commit does not default to the Epic title")
+	}
+	out, err := f.delivery(t, "revert", "epic.repo", "--project", "project", "--format", "json")
+	var rec struct {
+		Status    string `json:"status"`
+		RevertOID string `json:"revert_oid"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &rec) != nil {
+		t.Fatalf("revert: %s %v", out, err)
+	}
+	head := loopGit(t, f.repo, "rev-parse", "HEAD")
+	if rec.Status != "reverted" || rec.RevertOID != head || loopGit(t, f.repo, "rev-parse", "HEAD^") != delivered || loopGit(t, f.remote, "rev-parse", "refs/heads/main") != head {
+		t.Fatalf("record %+v, remote %s", rec, loopGit(t, f.remote, "rev-parse", "refs/heads/main"))
+	}
+}
+
+// The list output satisfies the schema's types, enums and patterns.
+func TestDeliveryListMatchesSchema(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	if _, err := f.delivery(t, "accept", "epic", "--repo", "repo", "--mandate", "--keep-worktree"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.delivery(t, "revert", "epic.repo", "--project", "project"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.delivery(t, "list", "--project", "project", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema, list any
+	if json.Unmarshal(deliverylist.Schema, &schema) != nil || json.Unmarshal([]byte(out), &list) != nil {
+		t.Fatalf("decode %s", out)
+	}
+	root := schema.(map[string]any)
+	if deliveries := list.(map[string]any)["deliveries"].([]any); len(deliveries) != 1 {
+		t.Fatalf("list %s", out)
+	}
+	for _, problem := range schemaProblems(root, root, list, "$") {
+		t.Error(problem)
+	}
+}
+
+// schemaProblems checks value against the subset of JSON Schema the delivery
+// list uses: $ref, anyOf, type, const, enum, pattern, format date-time,
+// required, properties, additionalProperties false and items.
+func schemaProblems(root, s map[string]any, value any, at string) []string {
+	if ref, ok := s["$ref"].(string); ok {
+		s = root["$defs"].(map[string]any)[strings.TrimPrefix(ref, "#/$defs/")].(map[string]any)
+	}
+	if anyOf, ok := s["anyOf"].([]any); ok {
+		for _, alt := range anyOf {
+			if len(schemaProblems(root, alt.(map[string]any), value, at)) == 0 {
+				return nil
+			}
+		}
+		return []string{at + ": matches no alternative"}
+	}
+	var problems []string
+	if types, ok := s["type"]; ok {
+		names := []any{types}
+		if list, ok := types.([]any); ok {
+			names = list
+		}
+		if !slices.ContainsFunc(names, func(name any) bool { return jsonType(value) == name }) {
+			return []string{fmt.Sprintf("%s: %s is not %v", at, jsonType(value), types)}
+		}
+	}
+	if c, ok := s["const"]; ok && c != value {
+		problems = append(problems, fmt.Sprintf("%s: %v is not %v", at, value, c))
+	}
+	if enum, ok := s["enum"].([]any); ok && !slices.Contains(enum, value) {
+		problems = append(problems, fmt.Sprintf("%s: %v is not in %v", at, value, enum))
+	}
+	if text, ok := value.(string); ok {
+		if pattern, ok := s["pattern"].(string); ok && !regexp.MustCompile(pattern).MatchString(text) {
+			problems = append(problems, fmt.Sprintf("%s: %q does not match %s", at, text, pattern))
+		}
+		if s["format"] == "date-time" {
+			if _, err := time.Parse(time.RFC3339, text); err != nil {
+				problems = append(problems, fmt.Sprintf("%s: %q is not a date-time", at, text))
+			}
+		}
+	}
+	if object, ok := value.(map[string]any); ok {
+		properties, _ := s["properties"].(map[string]any)
+		for _, name := range s["required"].([]any) {
+			if _, ok := object[name.(string)]; !ok {
+				problems = append(problems, at+": lacks "+name.(string))
+			}
+		}
+		for name, v := range object {
+			p, known := properties[name]
+			if !known {
+				if s["additionalProperties"] == false {
+					problems = append(problems, at+": unknown field "+name)
+				}
+				continue
+			}
+			problems = append(problems, schemaProblems(root, p.(map[string]any), v, at+"."+name)...)
+		}
+	}
+	if array, ok := value.([]any); ok {
+		if items, ok := s["items"].(map[string]any); ok {
+			for i, v := range array {
+				problems = append(problems, schemaProblems(root, items, v, fmt.Sprintf("%s[%d]", at, i))...)
+			}
+		}
+	}
+	return problems
+}
+
+func jsonType(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return "string"
+	case bool:
+		return "boolean"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	case float64:
+		if v == float64(int64(v)) {
+			return "integer"
+		}
+		return "number"
+	}
+	return "unknown"
+}

@@ -177,6 +177,12 @@ func recordEpicIntegration(d taskwork.Dependencies, input taskwork.EpicIntegrate
 	for _, journal := range journals {
 		task := journal.Task
 		records, _ := taskjournal.ReadContributions(w, journal.Work, task)
+		if slices.ContainsFunc(records, func(r taskjournal.Contribution) bool {
+			p := r.Event
+			return p != nil && p.Ply != nil && p.Ply.Operation == "epic_integrate" && p.Ply.Refs["epic"] == string(input.EpicID) && p.Ply.Refs["after_oid"] == result.TargetOID
+		}) {
+			continue // recorded by an earlier attempt of the same integration
+		}
 		for _, r := range records {
 			p := r.Event
 			if p == nil || p.Ply == nil || p.Ply.Operation != "integration" || p.Ply.Refs["epic"] != string(input.EpicID) {

@@ -1,0 +1,5 @@
+{
+  "kind": "PlyDeliveryRecipe@1",
+  "install": ["scripts/delivery-install"],
+  "installed_commit": ["scripts/delivery-install", "--installed-commit"]
+}

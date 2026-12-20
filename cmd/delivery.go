@@ -1,0 +1,234 @@
+package cmd
+
+import (
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/delivery"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/publication"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/spf13/cobra"
+)
+
+func newDeliveryCommand(d taskwork.Dependencies) *cobra.Command {
+	c := &cobra.Command{
+		Use:   "delivery",
+		Short: "Deliver an approved Epic to its target branch, revert it and list deliveries",
+		Long: "A delivery carries one Epic repository binding to the branch checked out in the repository's own checkout, as one operation, and keeps one PlyDelivery@1 record per delivery in <project wrapper>/data/deliveries/.\n" +
+			"The repository's " + delivery.RecipeFile + " (" + delivery.RecipeKind + ") gives test, install and installed_commit as argv lists run from the repository root, with PLY_DELIVERY_ID, PLY_DELIVERY_BASIS and, for install and installed_commit, PLY_DELIVERY_COMMIT in the environment. installed_commit prints the commit that actually runs. Without the file a delivery only integrates and pushes.",
+	}
+	c.AddCommand(newDeliveryAcceptCommand(d), newDeliveryRevertCommand(d), newDeliveryListCommand(d))
+	return c
+}
+
+func newDeliveryAcceptCommand(d taskwork.Dependencies) *cobra.Command {
+	var repo, approval, message, actor, format string
+	var mandate, keepWorktree bool
+	var c *cobra.Command
+	c = &cobra.Command{
+		Use:   "accept <epic-id> --repo <repo-id> (--approval <question-id> | --mandate)",
+		Short: "Squash-integrate, install and push an approved Epic",
+		Long: "The target is the default branch of the repository's registered remote, which the repository's own checkout must have checked out. With --approval the question must have the answer godta and its review package the Epic's current commit; --mandate records basis mandate, which Ply does not check.\n" +
+			"The target must be contained in the Epic commit; when it has moved on, accept stops with nothing changed: update the Epic and propose again.\n" +
+			"Then the Epic is squashed onto the target with --message (default: the Epic title), the recipe installs it in the repository's checkout, installed_commit must report the integrated commit, and the target branch is pushed to the registered remote; only then is the delivery recorded as installed. A failed install is recorded as install_failed and nothing is pushed; an install counts only when it exits 0 and installed_commit then reports the commit. accept again continues an interrupted or failed delivery; it checks the card it is given against the approved commit, and a new godta card after a stopped install is passed to the recipe as PLY_DELIVERY_REAPPROVED=1. After a delivery the Epic worktree and branch are retired as with epic retire, unless --keep-worktree is given.",
+		Example: "  ply delivery accept b2-delivery --repo ply --approval hiq_0123\n  ply delivery accept b2-delivery --repo ply --mandate --message 'Fix the backlog list order'",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateWorkFormat(format); err != nil {
+				return err
+			}
+			target, err := taskwork.LocateEpicDelivery(d, taskwork.EpicID(args[0]), workspace.RepoID(repo))
+			if err != nil {
+				return err
+			}
+			dir, err := target.Project.Data().Deliveries()
+			if err != nil {
+				return err
+			}
+			ports, err := deliveryPorts(d, target.Project, target.Repo, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			epic := taskwork.EpicID(args[0])
+			ports.Integrate = func(ref, targetOID, epicOID, message string) (string, error) {
+				in := taskwork.EpicIntegrateInput{EpicID: epic, RepoID: target.Repo.ID, TargetRef: ref, ExpectedTargetOID: targetOID, ExpectedEpicOID: epicOID, Squash: true, Message: &message, Apply: true}
+				result, err := taskwork.IntegrateEpic(d, in)
+				if err == nil && !result.Applied {
+					err = &delivery.Error{Class: delivery.ClassState, Detail: "the Epic was not integrated: " + result.Effect}
+				}
+				if err != nil {
+					return "", err
+				}
+				return result.TargetOID, nil
+			}
+			ports.Journal = func(ref, base, epicOID, squash string) error {
+				in := taskwork.EpicIntegrateInput{EpicID: epic, RepoID: target.Repo.ID, TargetRef: ref, ExpectedTargetOID: base}
+				result := taskwork.EpicIntegrateResult{EpicID: epic, RepoID: target.Repo.ID, EpicOID: epicOID, SquashOID: squash, TargetRef: ref, TargetOID: squash, Applied: true, Effect: "squashed"}
+				return recordEpicIntegration(d, in, result, namedActor(actor))
+			}
+			if !c.Flags().Changed("message") {
+				message = target.Title
+			}
+			squashes := []delivery.Squash{}
+			for _, s := range target.Binding.SquashIntegrations {
+				squashes = append(squashes, delivery.Squash{EpicOID: s.EpicOID, SquashOID: s.SquashOID, TargetRef: s.TargetRef})
+			}
+			rec, err := delivery.Accept(delivery.AcceptInput{Dir: dir, ProjectID: string(target.Project.ID), RepoID: string(target.Repo.ID), EpicID: args[0], EpicWorktree: target.Binding.Worktree.Locator, EpicRef: target.Binding.Worktree.Ref, Target: target.Repo.Locator, Remote: target.Repo.Remote, Squashes: squashes, Approval: approval, Mandate: mandate, Message: message}, ports)
+			if err != nil {
+				return err
+			}
+			if !keepWorktree {
+				retireEpicAfterIntegration(cmd.ErrOrStderr(), d, taskwork.EpicIntegrateInput{EpicID: epic, RepoID: target.Repo.ID, TargetRef: rec.TargetRef}, plyActor(actor))
+			}
+			return writeDelivery(cmd.OutOrStdout(), format, rec)
+		},
+	}
+	c.Flags().StringVar(&repo, "repo", "", "registered repository ID of the Epic binding (required)")
+	c.Flags().StringVar(&approval, "approval", "", "question ID whose godta answer approves the Epic's current commit")
+	c.Flags().BoolVar(&mandate, "mandate", false, "deliver under the caller's standing mandate instead of an approval")
+	c.Flags().StringVar(&message, "message", "", "commit message of the squash commit (default: the Epic title)")
+	c.Flags().StringVar(&actor, "actor", "", "who delivers, recorded in the Task journals and the Epic lifecycle (default: PLY_ACTOR)")
+	c.Flags().BoolVar(&keepWorktree, "keep-worktree", false, "keep the Epic worktree and branch after the delivery")
+	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	_ = c.MarkFlagRequired("repo")
+	c.MarkFlagsMutuallyExclusive("approval", "mandate")
+	c.MarkFlagsOneRequired("approval", "mandate")
+	setWorkFlagErrors(c)
+	return c
+}
+
+func newDeliveryRevertCommand(d taskwork.Dependencies) *cobra.Command {
+	var project, format string
+	c := &cobra.Command{
+		Use:     "revert <delivery-id>",
+		Short:   "Revert a delivery with a revert commit, install and push",
+		Long:    "Add a revert commit of the delivered commit on the target branch in the repository's checkout (never a reset), install it with the recipe, require installed_commit to report the revert commit, and push the target branch over the remote tip observed before the revert; only then is the delivery recorded as reverted. The revert records its intent first; revert again continues with its own commit. A delivery that added " + delivery.RecipeFile + " after something was installed cannot be reverted by Ply, since the revert removes the install.",
+		Example: "  ply delivery revert b2-delivery.ply",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateWorkFormat(format); err != nil {
+				return err
+			}
+			resolved, err := resolveAssignmentProject(d.Dependencies, project)
+			if err != nil {
+				return err
+			}
+			dir, err := resolved.Data().Deliveries()
+			if err != nil {
+				return err
+			}
+			rec, err := delivery.Load(dir, args[0])
+			if err != nil {
+				return err
+			}
+			repo, err := taskwork.LocateProjectRepo(d, resolved.ID, workspace.RepoID(rec.RepoID))
+			if err != nil {
+				return err
+			}
+			ports, err := deliveryPorts(d, resolved, repo, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			rec, err = delivery.Revert(delivery.RevertInput{Dir: dir, ID: args[0], Target: repo.Locator, Remote: repo.Remote}, ports)
+			if err != nil {
+				return err
+			}
+			return writeDelivery(cmd.OutOrStdout(), format, rec)
+		},
+	}
+	c.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
+	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	return c
+}
+
+func newDeliveryListCommand(d taskwork.Dependencies) *cobra.Command {
+	var project, format string
+	c := &cobra.Command{
+		Use:     "list",
+		Short:   "List the Project's deliveries, oldest first",
+		Long:    "JSON is " + delivery.ListKind + " (schemas/ply-delivery-list-v1). status is integrated, installed, install_failed or reverted; installed_commit is what installed_commit reported, the commit that runs.",
+		Example: "  ply delivery list --project ply --format json",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateWorkFormat(format); err != nil {
+				return err
+			}
+			resolved, err := resolveAssignmentProject(d.Dependencies, project)
+			if err != nil {
+				return err
+			}
+			dir, err := resolved.Data().Deliveries()
+			if err != nil {
+				return err
+			}
+			records, err := delivery.List(dir)
+			if err != nil {
+				return err
+			}
+			if format == "json" {
+				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
+					Kind          string            `json:"kind"`
+					SchemaVersion int               `json:"schema_version"`
+					ProjectID     string            `json:"project_id"`
+					Deliveries    []delivery.Record `json:"deliveries"`
+				}{delivery.ListKind, 1, string(resolved.ID), records})
+			}
+			for _, rec := range records {
+				if err := writeDelivery(cmd.OutOrStdout(), "text", rec); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+	c.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
+	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	return c
+}
+
+// deliveryPorts gives a delivery the question, review package and push of
+// the workspace; accept adds the Epic integration.
+func deliveryPorts(d taskwork.Dependencies, project workspace.ProjectRecord, repo workspace.RepoRecord, log io.Writer) (delivery.Ports, error) {
+	observed, err := workspace.ObserveContaining(d.Dependencies)
+	if err != nil {
+		return delivery.Ports{}, err
+	}
+	publications, err := project.Data().Publications()
+	if err != nil {
+		return delivery.Ports{}, err
+	}
+	return delivery.Ports{
+		Question: func(id string) (humaninput.Question, error) {
+			return humaninput.Show(humaninput.Dependencies{Workspace: d}, observed.Root, id)
+		},
+		ReviewHasChange: func(key, repoID, oid string) (bool, error) {
+			return publication.Open(publications).ReviewHasChange(string(project.ID), key, repoID, oid)
+		},
+		Push: func(ref, expected, result string) (string, error) {
+			return d.WorkGit.PushIntegratedRef(repo, ref, expected, result)
+		},
+		Now: time.Now,
+		Log: log,
+	}, nil
+}
+
+func writeDelivery(out io.Writer, format string, rec delivery.Record) error {
+	if format == "json" {
+		return writeAssignmentJSON(out, struct {
+			Kind          string `json:"kind"`
+			SchemaVersion int    `json:"schema_version"`
+			delivery.Record
+		}{delivery.RecordKind, 1, rec})
+	}
+	commit := rec.IntegratedOID
+	if rec.RevertOID != nil {
+		commit = *rec.RevertOID
+	}
+	_, err := fmt.Fprintf(out, "%s %s %s %s at %s\n", rec.ID, rec.Status, rec.Basis, rec.TargetRef, commit)
+	return err
+}
+
+func init() { RootCmd.AddCommand(newDeliveryCommand(taskwork.SystemDependencies())) }
