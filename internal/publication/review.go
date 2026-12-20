@@ -2,6 +2,7 @@ package publication
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -31,6 +32,7 @@ func validateReview(r Request, files []sourceFile) error {
 	var manifest *struct {
 		Title, Images, Video, Poster json.RawMessage
 		FormatVersion                json.RawMessage `json:"format_version"`
+		VideoSteps                   json.RawMessage `json:"video_steps"`
 	}
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &manifest) != nil || manifest == nil {
 		return invalid(reviewManifest + " must contain a valid JSON object")
@@ -73,6 +75,17 @@ func validateReview(r Request, files []sourceFile) error {
 			}
 		}
 	}
+	steps := 0
+	if manifest.VideoSteps != nil {
+		var n *int
+		if json.Unmarshal(manifest.VideoSteps, &n) != nil || n == nil || *n < 1 {
+			return invalid(reviewManifest + " video_steps must be a positive integer")
+		}
+		if manifest.Video == nil {
+			return invalid(reviewManifest + " video_steps requires video")
+		}
+		steps = *n
+	}
 	for _, media := range []struct {
 		field string
 		value json.RawMessage
@@ -86,6 +99,11 @@ func validateReview(r Request, files []sourceFile) error {
 		}
 		if err := checkAsset(media.field, *name); err != nil {
 			return err
+		}
+		if media.field == "video" {
+			if err := checkVideoLength(filepath.Join(r.Dir, *name), *name, steps); err != nil {
+				return err
+			}
 		}
 	}
 	if !strings.EqualFold(path.Ext(r.Entry), ".md") {
@@ -106,6 +124,24 @@ func validateReview(r Request, files []sourceFile) error {
 		return ast.GoToNext
 	})
 	return linkError
+}
+
+func checkVideoLength(file, name string, steps int) error {
+	seconds, err := mp4Seconds(file)
+	if err != nil {
+		if errors.Is(err, errNotMP4) {
+			return invalid(fmt.Sprintf("%s video %q is not a readable mp4 file", reviewManifest, name))
+		}
+		return ioError(fmt.Sprintf("read %q", name), err)
+	}
+	required, suffix := float64(reviewVideoSecondsPerStep), ""
+	if steps > 0 {
+		required, suffix = float64(reviewVideoSecondsPerStep*steps), fmt.Sprintf(" for %d steps", steps)
+	}
+	if seconds < required {
+		return invalid(fmt.Sprintf("%s video %q lasts %s s, which is less than the %s s required%s", reviewManifest, name, formatSeconds(seconds), formatSeconds(required), suffix))
+	}
+	return nil
 }
 
 // ReviewHasChange reads the published review named by a human-input key.

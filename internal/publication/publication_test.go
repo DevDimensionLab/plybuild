@@ -75,6 +75,7 @@ func TestPublishStoresReviewWithMedia(t *testing.T) {
 		"slides.md":   "# Review\n\n![Diagram](diagram.svg)\n\n![Shot](shot.PNG)\n\n```md\n![Example](unlisted.svg)\n```\n\n![Reference][ref]\n\n[ref]: unlisted.svg\n",
 		"review.json": `{"format_version":2,"title":"Review","images":["diagram.svg","shot.PNG"],"video":"clip.mp4","poster":"poster.png"}`,
 	}
+	files["clip.mp4"] = string(mp4Header(0, 1000, 6000))
 	for name, contents := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
 			t.Fatal(err)
