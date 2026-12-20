@@ -2,6 +2,7 @@ package taskwork
 
 import (
 	"errors"
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"os"
 	"path/filepath"
@@ -495,5 +496,49 @@ func TestEpicCreateFinishesAnInterruptedCreateStoredWithParentCheckout(t *testin
 	}
 	if _, e = ShowEpic(f.dependencies, in.EpicID); e != nil {
 		t.Fatalf("created Epic does not read back: %v", e)
+	}
+}
+
+// A retry that would run Git checks the backlog items again: an item archived
+// after the intent was stored is refused, and no Git is attempted.
+func TestEpicCreateRetryRefusesABacklogItemArchivedAfterTheIntent(t *testing.T) {
+	t.Parallel()
+	f, in := epicCreateFixture(t)
+	project, err := workspace.ShowProject(f.dependencies.Dependencies, in.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveDir, err := project.Project.Data().BacklogArchive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := backlog.Open(dir)
+	item, err := items.Add("Item", "Work", "plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.BacklogItems = []string{item.ID}
+	g := &epicCreateFaultGit{WorkItemGit: f.dependencies.WorkGit, mode: "none"}
+	f.dependencies.WorkGit = g
+	if _, err = CreateEpic(f.dependencies, in); err == nil {
+		t.Fatal("fault should remain pending")
+	}
+	if _, err = items.SetStatus(item.ID, backlog.StatusDone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = items.Archive(item.ID, backlog.OpenArchive(archiveDir, project.Project.Wrapper), "done", true); err != nil {
+		t.Fatal(err)
+	}
+	g.mode = "exact"
+	got, err := CreateEpic(f.dependencies, in)
+	if err == nil || !strings.Contains(err.Error(), "backlog item "+item.ID+" is not in the backlog of project ply") || got.Outcome == "created" || g.calls != 1 {
+		t.Fatalf("retry with an archived item = %+v, %v (Git calls %d)", got, err, g.calls)
+	}
+	if _, statErr := os.Stat(in.Path); !os.IsNotExist(statErr) {
+		t.Fatalf("refused retry made a worktree: %v", statErr)
 	}
 }

@@ -329,7 +329,7 @@ func addWorkspaceEpicReadCommands(epic *cobra.Command, d taskwork.Dependencies) 
 			}
 			rows := []string{}
 			for _, row := range r.Epics {
-				rows = append(rows, fmt.Sprintf("%s: %s (%s; %d Tasks)", row.EpicID, row.Title, row.Lifecycle, row.TaskCount))
+				rows = append(rows, fmt.Sprintf("%s: %s (%s; %d Tasks%s)", row.EpicID, row.Title, row.Lifecycle, row.TaskCount, epicBacklogItemsSuffix(row.BacklogItems)))
 			}
 			for _, op := range r.Creations {
 				if op.State != "completed" {

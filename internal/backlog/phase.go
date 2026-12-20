@@ -6,7 +6,7 @@ import (
 )
 
 // Phase is where an item stands on its way to done. It is computed from the
-// item and never stored. Besides the three phases below it is the outcome of
+// item and never stored. Besides the four phases below it is the outcome of
 // the item's latest assessment: ready, owner_choice, unknown_cause,
 // other_owner or close.
 type Phase string
@@ -14,30 +14,32 @@ type Phase string
 const (
 	PhaseDone           Phase = "done"
 	PhaseWaitingOnOwner Phase = "waiting_on_owner"
+	PhaseInWork         Phase = "in_work"
 	PhaseNew            Phase = "new"
 )
 
 // PhaseValues lists the phases this version computes, in the order they are decided.
-const PhaseValues = "done, waiting_on_owner, new, " + OutcomeValues
+const PhaseValues = "done, waiting_on_owner, in_work, new, " + OutcomeValues
 
 // ValidPhase reports whether phase is one this version computes.
 func ValidPhase(phase Phase) bool {
 	switch phase {
-	case PhaseDone, PhaseWaitingOnOwner, PhaseNew:
+	case PhaseDone, PhaseWaitingOnOwner, PhaseInWork, PhaseNew:
 		return true
 	}
 	return Outcome(phase).Validate() == nil
 }
 
 // Phase is the item's phase. waitingOnOwner says whether a question to the
-// owner that names the item waits for an answer. The first rule that holds
-// decides:
+// owner that names the item waits for an answer, inWork whether an active Epic
+// of the item's Project names it. The first rule that holds decides:
 //
 //  1. done: the item's status is done.
 //  2. waiting_on_owner: waitingOnOwner is set.
-//  3. new: the item has no assessment, or someone other than the author of
+//  3. in_work: inWork is set.
+//  4. new: the item has no assessment, or someone other than the author of
 //     the latest assessment wrote a note after it.
-//  4. the outcome of the latest assessment.
+//  5. the outcome of the latest assessment.
 //
 // The author of an assessment is its agent and, when it has a job, loop:<job>.
 // A note by a loop job (author loop:<job>) never counts: jobs such as the
@@ -46,25 +48,28 @@ func ValidPhase(phase Phase) bool {
 // after the assessment when its time is later; a note in the same second is
 // taken as seen by the assessment, and a note whose time cannot be read does
 // not count.
-func (i Item) Phase(waitingOnOwner bool) Phase {
-	return phase(i.Status, noteTimes(i.Notes), i.Assessments, waitingOnOwner)
+func (i Item) Phase(waitingOnOwner, inWork bool) Phase {
+	return phase(i.Status, noteTimes(i.Notes), i.Assessments, waitingOnOwner, inWork)
 }
 
-// SetWaitingOnOwner computes the phase of every item again, with waiting as
-// the IDs of the items that a question to the owner waits on.
-func (r ListResult) SetWaitingOnOwner(waiting map[string]bool) {
+// SetPhases computes the phase of every item again, with waiting as the IDs
+// of the items that a question to the owner waits on and inWork as the IDs of
+// the items an active Epic names.
+func (r ListResult) SetPhases(waiting, inWork map[string]bool) {
 	for i := range r.Items {
 		item := &r.Items[i]
-		item.Phase = phase(item.Status, item.NoteTimes, item.Assessments, waiting[item.ID])
+		item.Phase = phase(item.Status, item.NoteTimes, item.Assessments, waiting[item.ID], inWork[item.ID])
 	}
 }
 
-func phase(status Status, notes []NoteTime, assessments []Assessment, waitingOnOwner bool) Phase {
+func phase(status Status, notes []NoteTime, assessments []Assessment, waitingOnOwner, inWork bool) Phase {
 	switch {
 	case status == StatusDone:
 		return PhaseDone
 	case waitingOnOwner:
 		return PhaseWaitingOnOwner
+	case inWork:
+		return PhaseInWork
 	case len(assessments) == 0:
 		return PhaseNew
 	}

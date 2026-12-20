@@ -48,6 +48,7 @@ type EpicRow struct {
 	TaskCount       int                     `json:"task_count"`
 	ProgressCounts  ProgressCounts          `json:"progress_counts"`
 	LastActivityUTC *string                 `json:"last_activity_utc"`
+	BacklogItems    []string                `json:"backlog_items"`
 }
 
 type EpicList struct {
@@ -102,7 +103,7 @@ func epicsFromTasks(s *Snapshot, filters EpicFilters, tasks TaskList) EpicList {
 		if filters.ProjectID != nil && epic.ProjectID != *filters.ProjectID {
 			continue
 		}
-		row := EpicRow{EpicID: epic.ID, ProjectID: epic.ProjectID, Title: epic.Title, Lifecycle: s.Lifecycle.Epic(epic.ID), Base: []EpicBase{}, Worktrees: []EpicWorktree{}, LastActivityUTC: activityByEpic[epic.ID]}
+		row := EpicRow{EpicID: epic.ID, ProjectID: epic.ProjectID, Title: epic.Title, Lifecycle: s.Lifecycle.Epic(epic.ID), Base: []EpicBase{}, Worktrees: []EpicWorktree{}, LastActivityUTC: activityByEpic[epic.ID], BacklogItems: append([]string{}, epic.BacklogItems...)}
 		for _, base := range taskwork.RegisteredEpicBases(s.Registry, epic) {
 			row.Base = append(row.Base, EpicBase{base.RepoID, base.Revision, base.OID, base.Tree, s.Freshness, "registered"})
 			row.Worktrees = append(row.Worktrees, EpicWorktree{base.RepoID, base.WorktreeID, base.Locator, base.Ref, s.Freshness, "registered"})

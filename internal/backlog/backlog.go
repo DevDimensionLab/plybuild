@@ -186,7 +186,7 @@ func (s Store) List() (ListResult, error) {
 		if len(item.Notes) > 0 {
 			updated = item.Notes[len(item.Notes)-1].At
 		}
-		summary := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, StatusChanges: item.StatusChanges, Phase: item.Phase(false), NoteTimes: noteTimes(item.Notes),
+		summary := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, StatusChanges: item.StatusChanges, Phase: item.Phase(false, false), NoteTimes: noteTimes(item.Notes),
 			Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Assessments: item.Assessments}
 		if latest, ok := item.LatestAssessment(); ok {
 			summary.Automation, summary.AutomationWhy = latest.Automation(), latest.Why

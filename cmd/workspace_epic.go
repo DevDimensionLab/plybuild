@@ -23,6 +23,7 @@ func newWorkspaceEpicCommand(dependencies taskwork.Dependencies) *cobra.Command 
 		return taskwork.ShowEpic(dependencies, id)
 	}, list: func() (taskwork.EpicListResult, error) { return taskwork.ListEpics(dependencies) }})
 	command.AddCommand(newWorkspaceEpicCreateCommand(dependencies))
+	command.AddCommand(newWorkspaceEpicBacklogItemsCommand(dependencies))
 	command.AddCommand(newWorkspaceEpicIntegrateCommand(dependencies))
 	command.AddCommand(newWorkspaceEpicRetireCommand(dependencies))
 	command.AddCommand(newWorkspaceEpicDiscardCommand(dependencies))
@@ -126,7 +127,7 @@ func newWorkspaceEpicCommandWithServices(services workspaceEpicServices) *cobra.
 				repos[index] = string(binding.RepoID)
 			}
 			sort.Strings(repos)
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "  %s: %s (Project %s; repositories: %s)\n", epic.ID, epic.Title, epic.ProjectID, strings.Join(repos, ", ")); err != nil {
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "  %s: %s (Project %s; repositories: %s%s)\n", epic.ID, epic.Title, epic.ProjectID, strings.Join(repos, ", "), epicBacklogItemsSuffix(epic.BacklogItems)); err != nil {
 				return err
 			}
 		}
@@ -163,6 +164,9 @@ func renderEpicShow(command *cobra.Command, result taskwork.EpicReadbackResult) 
 		return err
 	}
 	if err := renderEpicBindingWithoutEffect(command, result.Epic); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(command.OutOrStdout(), "Backlog items: %s\n", epicBacklogItemsText(result.Epic.BacklogItems)); err != nil {
 		return err
 	}
 	summary := "clean; ref, commit, tree, common directory, and worktree inventory match the recorded binding"

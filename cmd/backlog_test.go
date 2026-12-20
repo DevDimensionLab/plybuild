@@ -24,6 +24,9 @@ type backlogFixture struct {
 	// questions, when set, stands in for the Project's question inventory:
 	// it gives the IDs of the backlog items that wait on the owner.
 	questions func() (map[string]bool, error)
+	// inWork, when set, stands in for the Project's Epics: it gives the IDs
+	// of the backlog items an active Epic names.
+	inWork func() (map[string]bool, error)
 }
 
 const backlogTestAgent = "ply-planner"
@@ -68,6 +71,9 @@ func (f backlogFixture) run(stdin string, args ...string) (string, error) {
 		paths, err := resolve(project)
 		if f.questions != nil {
 			paths.waitingOnOwner = f.questions
+		}
+		if f.inWork != nil {
+			paths.inWork = f.inWork
 		}
 		return paths, err
 	})

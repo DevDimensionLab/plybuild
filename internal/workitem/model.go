@@ -50,6 +50,9 @@ type EpicRecord struct {
 	Title        string            `yaml:"title" json:"title"`
 	ProjectID    ProjectID         `yaml:"project_id" json:"project_id"`
 	RepoBindings []EpicRepoBinding `yaml:"repo_bindings" json:"repo_bindings"`
+	// BacklogItems are IDs in the backlog of the Epic's Project that the Epic
+	// works on. An Epic stored without them names none.
+	BacklogItems []string `yaml:"backlog_items,omitempty" json:"backlog_items,omitempty"`
 }
 
 type TaskWorktreeBinding struct {

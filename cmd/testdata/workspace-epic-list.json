@@ -41,7 +41,8 @@
         "in_progress": 0,
         "nothing": 1
       },
-      "last_activity_utc": null
+      "last_activity_utc": null,
+      "backlog_items": []
     }
   ],
   "freshness": "fresh",

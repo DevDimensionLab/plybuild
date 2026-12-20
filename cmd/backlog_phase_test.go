@@ -14,7 +14,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
-const backlogPhases = "done, waiting_on_owner, new, ready, owner_choice, unknown_cause, other_owner, close"
+const backlogPhases = "done, waiting_on_owner, in_work, new, ready, owner_choice, unknown_cause, other_owner, close"
 
 func TestBacklogListAndShowGiveThePhaseAndListFiltersByIt(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
@@ -34,12 +34,16 @@ func TestBacklogListAndShowGiveThePhaseAndListFiltersByIt(t *testing.T) {
 		add(outcome, outcome)
 	}
 	asked, askedUnassessed, closed := add("asked", "ready"), add("asked unassessed", ""), add("closed", "ready")
+	atWork, askedAtWork := add("at work", "ready"), add("asked at work", "")
 	f.success(t, "", "status", "--project", "ply", "--value", "done", closed)
 	f.questions = func() (map[string]bool, error) {
-		return map[string]bool{asked: true, askedUnassessed: true, closed: true, "20261104-ffffffff": true}, nil
+		return map[string]bool{asked: true, askedUnassessed: true, closed: true, askedAtWork: true, "20261104-ffffffff": true}, nil
+	}
+	f.inWork = func() (map[string]bool, error) {
+		return map[string]bool{atWork: true, askedAtWork: true, closed: true, "20261104-ffffffff": true}, nil
 	}
 	want := map[string]string{"unassessed": "new", "ready": "ready", "owner_choice": "owner_choice", "unknown_cause": "unknown_cause", "other_owner": "other_owner", "close": "close",
-		"asked": "waiting_on_owner", "asked unassessed": "waiting_on_owner", "closed": "done"}
+		"asked": "waiting_on_owner", "asked unassessed": "waiting_on_owner", "closed": "done", "at work": "in_work", "asked at work": "waiting_on_owner"}
 
 	phases := func(args ...string) map[string]string {
 		t.Helper()

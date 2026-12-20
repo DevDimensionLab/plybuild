@@ -20,6 +20,8 @@ type EpicCreateInput struct {
 	ExpectedParentOID string              `yaml:"expected_parent_oid" json:"expected_parent_oid"`
 	Branch            string              `yaml:"branch" json:"branch"`
 	Path              string              `yaml:"path" json:"path"`
+	// BacklogItems are the backlog items the new Epic names; none when empty.
+	BacklogItems []string `yaml:"backlog_items,omitempty" json:"backlog_items,omitempty"`
 }
 
 type EpicCreateAttempt struct {
@@ -60,8 +62,10 @@ func validateEpicCreateInput(in EpicCreateInput) error {
 	if _, err := ParseEpicAdoptInput(string(in.EpicID), in.Title, string(in.ProjectID), string(in.RepoID), in.Path, in.ParentRef, in.ExpectedParentOID); err != nil {
 		return err
 	}
-	_, err := ParseTaskWorktreeCreateInput("epic-create", in.Branch, in.Path, in.ExpectedParentOID)
-	return err
+	if _, err := ParseTaskWorktreeCreateInput("epic-create", in.Branch, in.Path, in.ExpectedParentOID); err != nil {
+		return err
+	}
+	return validateEpicBacklogItemIDs(in.BacklogItems)
 }
 func epicCreateDigest(op EpicCreateOperation) string {
 	op.State = ""
@@ -92,6 +96,9 @@ func epicCreateReservation(r WorkItemRegistry, common, ref, path string, id Epic
 }
 func CreateEpic(d Dependencies, in EpicCreateInput) (EpicCreateResult, error) {
 	out := EpicCreateResult{Kind: "WorkspaceEpicCreate@1", Effects: EpicCreateEffects{Worktree: "not_attempted"}}
+	if len(in.BacklogItems) == 0 {
+		in.BacklogItems = nil
+	}
 	if e := validateEpicCreateInput(in); e != nil {
 		return out, e
 	}
@@ -289,9 +296,17 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 			return epicCreatePending(out, *op, "Preserved partial/unknown effect requires inspection; no supported automatic retry until producer reconciliation.")
 		}
 	}
-	_, repo, e := projectAndRepo(projects, in.ProjectID, in.RepoID)
+	project, repo, e := projectAndRepo(projects, in.ProjectID, in.RepoID)
 	if e != nil {
 		return e
+	}
+	// A new intent checks the items before it is stored; a retry that would
+	// run Git checks them again below.
+	replay := op != nil
+	if !replay {
+		if e = checkEpicBacklogItems(project, in.BacklogItems); e != nil {
+			return e
+		}
 	}
 	observedRepo, e := d.WorkGit.ObserveRepo(repo)
 	if e != nil {
@@ -401,6 +416,11 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 		return workspace.WorkError(workspace.ErrorWorkParentStale, out.NextAction, nil)
 	}
 	if class == "no_effect" || class == "branch_only" {
+		if replay {
+			if e = checkEpicBacklogItems(project, in.BacklogItems); e != nil {
+				return e
+			}
+		}
 		input := GitCreateInput{Repository: repo, Branch: in.Branch, SourceRef: "refs/heads/" + in.Branch, TargetLocator: target, ParentOID: in.ExpectedParentOID}
 		var outcome GitCommandOutcome
 		if class == "branch_only" {
@@ -420,7 +440,7 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 	r.EpicCreateOperations[index].Observations = append(r.EpicCreateOperations[index].Observations, obs)
 	switch class {
 	case "exact_effect":
-		epic := EpicRecord{ID: in.EpicID, Title: in.Title, ProjectID: in.ProjectID, RepoBindings: []EpicRepoBinding{{RepoID: in.RepoID, GitCommonDir: op.GitCommonDir, Worktree: EpicWorktreeBinding{ID: op.WorktreeID, OwnerKind: "epic", OwnerID: in.EpicID, Origin: "ply_created", Locator: target, Ref: "refs/heads/" + in.Branch, OID: in.ExpectedParentOID, Tree: op.ParentTree, GitCommonDir: op.GitCommonDir}}}}
+		epic := EpicRecord{ID: in.EpicID, Title: in.Title, ProjectID: in.ProjectID, BacklogItems: in.BacklogItems, RepoBindings: []EpicRepoBinding{{RepoID: in.RepoID, GitCommonDir: op.GitCommonDir, Worktree: EpicWorktreeBinding{ID: op.WorktreeID, OwnerKind: "epic", OwnerID: in.EpicID, Origin: "ply_created", Locator: target, Ref: "refs/heads/" + in.Branch, OID: in.ExpectedParentOID, Tree: op.ParentTree, GitCommonDir: op.GitCommonDir}}}}
 		r.Epics = append(r.Epics, epic)
 		r.EpicBaseVersions = append(r.EpicBaseVersions, adoptedEpicBase(epic, epic.RepoBindings[0]))
 		r.EpicCreateOperations[index].State = "completed"

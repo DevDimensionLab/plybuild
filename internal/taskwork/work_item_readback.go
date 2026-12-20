@@ -527,7 +527,7 @@ func epicCanonical(epic EpicRecord) canonicaljson.Value {
 	for _, binding := range epic.RepoBindings {
 		bindings = append(bindings, canonicaljson.Object{{Name: "repo_id", Value: string(binding.RepoID)}, {Name: "git_common_dir", Value: binding.GitCommonDir}, {Name: "worktree", Value: canonicaljson.Object{{Name: "id", Value: string(binding.Worktree.ID)}, {Name: "owner_kind", Value: binding.Worktree.OwnerKind}, {Name: "owner_id", Value: string(binding.Worktree.OwnerID)}, {Name: "origin", Value: binding.Worktree.Origin}, {Name: "locator", Value: binding.Worktree.Locator}, {Name: "ref", Value: binding.Worktree.Ref}, {Name: "oid", Value: binding.Worktree.OID}, {Name: "tree", Value: binding.Worktree.Tree}, {Name: "git_common_dir", Value: binding.Worktree.GitCommonDir}}}})
 	}
-	return canonicaljson.Object{{Name: "epic_id", Value: string(epic.ID)}, {Name: "title", Value: epic.Title}, {Name: "project_id", Value: string(epic.ProjectID)}, {Name: "repo_bindings", Value: bindings}}
+	return canonicaljson.Object{{Name: "epic_id", Value: string(epic.ID)}, {Name: "title", Value: epic.Title}, {Name: "project_id", Value: string(epic.ProjectID)}, {Name: "repo_bindings", Value: bindings}, {Name: "backlog_items", Value: stringValues(epic.BacklogItems)}}
 }
 func taskWorktreeCanonical(worktree *TaskWorktreeBinding) canonicaljson.Value {
 	if worktree == nil {

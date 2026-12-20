@@ -50,10 +50,37 @@ func TestPhaseFollowsStatusThenOwnerQuestionThenNewThenLatestOutcome(t *testing.
 		{"outcome unknown to this version", open(nil, assessed("future", "")), false, "future"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := test.item.Phase(test.waiting); got != test.want {
+			if got := test.item.Phase(test.waiting, false); got != test.want {
 				t.Fatalf("phase = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+func TestPhaseInWorkComesAfterTheOwnerQuestionAndBeforeNew(t *testing.T) {
+	assessed := []Assessment{{At: "2026-11-04T22:30:00Z", Outcome: OutcomeReady, Why: "w", Agent: fixtureAgent}}
+	noted := []Note{{At: "2026-11-04T22:30:01Z", Text: "n", Author: "other"}}
+	for _, test := range []struct {
+		name            string
+		item            Item
+		waiting, inWork bool
+		want            Phase
+	}{
+		{"done before in_work", Item{Status: StatusDone, Assessments: assessed}, true, true, PhaseDone},
+		{"waiting on owner before in_work", Item{Status: StatusOpen, Assessments: assessed}, true, true, PhaseWaitingOnOwner},
+		{"in_work before new without assessment", Item{Status: StatusOpen}, false, true, PhaseInWork},
+		{"in_work before new after a note", Item{Status: StatusOpen, Notes: noted, Assessments: assessed}, false, true, PhaseInWork},
+		{"in_work before the outcome", Item{Status: StatusOpen, Assessments: assessed}, false, true, PhaseInWork},
+		{"the outcome without in_work", Item{Status: StatusOpen, Assessments: assessed}, false, false, "ready"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.item.Phase(test.waiting, test.inWork); got != test.want {
+				t.Fatalf("phase = %q, want %q", got, test.want)
+			}
+		})
+	}
+	if !ValidPhase(PhaseInWork) || PhaseValues != "done, waiting_on_owner, in_work, new, "+OutcomeValues {
+		t.Fatalf("in_work is not a listed phase: %s", PhaseValues)
 	}
 }
 
@@ -101,11 +128,15 @@ func TestListGivesPhaseNoteTimesAndTheOwnerQuestionPhase(t *testing.T) {
 			t.Fatalf("note times of %s = %+v, want %+v", item.Title, item.NoteTimes, want)
 		}
 	}
-	result.SetWaitingOnOwner(map[string]bool{ids["ready"]: true, ids["noted"]: true, ids["closed"]: true, "20261104-ffffffff": true})
+	result.SetPhases(map[string]bool{ids["ready"]: true, ids["noted"]: true, ids["closed"]: true, "20261104-ffffffff": true}, nil)
 	if want := map[string]Phase{"ready": PhaseWaitingOnOwner, "noted": PhaseWaitingOnOwner, "closed": PhaseDone}; !reflect.DeepEqual(phases(result), want) {
 		t.Fatalf("phases with owner questions = %v, want %v", phases(result), want)
 	}
-	result.SetWaitingOnOwner(nil)
+	result.SetPhases(nil, map[string]bool{ids["noted"]: true, ids["closed"]: true})
+	if want := map[string]Phase{"ready": "ready", "noted": PhaseInWork, "closed": PhaseDone}; !reflect.DeepEqual(phases(result), want) {
+		t.Fatalf("phases with an Epic at work = %v, want %v", phases(result), want)
+	}
+	result.SetPhases(nil, nil)
 	if want := map[string]Phase{"ready": "ready", "noted": PhaseNew, "closed": PhaseDone}; !reflect.DeepEqual(phases(result), want) {
 		t.Fatalf("phases without owner questions = %v, want %v", phases(result), want)
 	}

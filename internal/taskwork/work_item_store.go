@@ -562,6 +562,9 @@ func validateYAMLNodeShape(node *yaml.Node, expected reflect.Type, context strin
 		if expected == reflect.TypeOf(EpicRepoBinding{}) && registryNodeField(node, "squash_integrations") == nil {
 			fields = slices.DeleteFunc(fields, func(field yamlShapeField) bool { return field.name == "squash_integrations" })
 		}
+		if (expected == reflect.TypeOf(EpicRecord{}) || expected == reflect.TypeOf(EpicCreateInput{})) && registryNodeField(node, "backlog_items") == nil {
+			fields = slices.DeleteFunc(fields, func(field yamlShapeField) bool { return field.name == "backlog_items" })
+		}
 		if expected == reflect.TypeOf(WorkspaceEpicBaseUpdatePlan{}) {
 			present := map[string]bool{}
 			for i := 0; i+1 < len(node.Content); i += 2 {
@@ -751,6 +754,9 @@ func (validation *workItemRegistryValidation) validateEpic(epic EpicRecord) erro
 	}
 	if !sort.SliceIsSorted(epic.RepoBindings, func(i, j int) bool { return epic.RepoBindings[i].RepoID < epic.RepoBindings[j].RepoID }) {
 		return fmt.Errorf("Epic %s repository bindings are not sorted", epic.ID)
+	}
+	if err := validateEpicBacklogItemIDs(epic.BacklogItems); err != nil {
+		return fmt.Errorf("Epic %s has invalid backlog items", epic.ID)
 	}
 	seenRepos := map[workspace.RepoID]bool{}
 	for _, binding := range epic.RepoBindings {
