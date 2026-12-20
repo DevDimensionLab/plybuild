@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C LANG=C
+impact_test_repo=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+. "$impact_test_repo/scripts/compat_root.sh"
+compat_run_root 'test-consumer-impact' ply-consumer-impact-controls
+python3 - "$impact_test_repo" "$run_root" <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+# A fake ply on PATH supplies the installed commit and the workspace Projects;
+# the real global ply and workspace are never read.
+source = Path(sys.argv[1])
+# Git and the script see only the fixture: no user or system Git configuration.
+for name in [n for n in os.environ if n.startswith("GIT_")]:
+    del os.environ[name]
+os.environ.update(HOME=str(Path(sys.argv[2]) / "home"), XDG_CONFIG_HOME=str(Path(sys.argv[2]) / "home/.config"),
+                  GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+with tempfile.TemporaryDirectory(prefix="fixture-", dir=sys.argv[2]) as td:
+    root = Path(td).resolve()
+
+    def git(repo, *args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    def commit(repo, message):
+        git(repo, "add", ".")
+        git(repo, "-c", "user.name=Impact fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
+        return git(repo, "rev-parse", "HEAD")
+
+    def schema(sid, field):
+        return json.dumps({"$id": sid, "type": "object", "properties": {field: {}}, "additionalProperties": False})
+
+    def long_schema(sid):
+        return json.dumps({"$id": sid, "type": "object", "properties": {f"field{i}": {"type": "string"} for i in range(40)}}, indent=2)
+
+    src = root / "src"
+    (src / "scripts").mkdir(parents=True)
+    (src / "schemas/a").mkdir(parents=True)
+    (src / "schemas/b").mkdir(parents=True)
+    git(root, "init", "-q", "-b", "main", str(src))
+    shutil.copy2(source / "scripts/consumer-impact", src / "scripts/consumer-impact")
+    (src / "schemas/a/a.schema.json").write_text(schema("urn:x:a", "one"))
+    (src / "schemas/b/b.schema.json").write_text(schema("urn:x:b", "one"))
+    (src / "schemas/c").mkdir()
+    (src / "schemas/c/c.schema.json").write_text(long_schema("urn:x:c"))
+    (src / "schemas/blob.bin").write_bytes(b"\xff\xfe\x00old")
+    old = commit(src, "old")
+    (src / "schemas/a/a.schema.json").write_text(schema("urn:x:a", "two"))
+    # A move with a new $id (Git sees a rename) to a name with a space and non-ASCII.
+    (src / "schemas/c/c.schema.json").unlink()
+    (src / "schemas/c/c moved é.schema.json").write_text(long_schema("urn:x:c2"))
+    (src / "schemas/blob.bin").write_bytes(b"\xff\xfe\x00new")
+    new = commit(src, "new")
+    assert "R" in git(src, "diff", "--name-status", "-M", f"{old}..{new}", "--", "schemas/c")
+    package = root / "package"
+    package.mkdir()
+    (package / "manifest.json").write_text(json.dumps({"kind": "PlyRelease@1", "source_commit": new}))
+
+    repos = {}
+    def consumer(name, files):
+        repo = root / "repos" / name
+        repo.mkdir(parents=True)
+        git(root, "init", "-q", "-b", "main", str(repo))
+        for path, text in files.items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(text)
+        (repo / "README").write_text(name)
+        commit(repo, "fixture")
+        repos[name] = repo
+
+    def registry(owner, schemas, **extra):
+        return json.dumps(dict(kind="PlyConsumer@1", owner=owner, schemas=schemas, **extra))
+
+    consumer("app", {
+        "ply-consumer.json": registry("app-agent", [{"id": "urn:x:a", "copy": "internal/a.schema.json"}, {"id": "urn:x:b"}], future={"x": 1}),
+        "internal/a.schema.json": schema("urn:x:a", "one"),
+    })
+    consumer("bonly", {"ply-consumer.json": registry("b-agent", [{"id": "urn:x:b", "copy": "b.json"}, {"id": "urn:x:gone"}]), "b.json": schema("urn:x:b", "one")})
+    consumer("broken", {"ply-consumer.json": "{not json"})
+    consumer("plain", {"notes.md": "nothing here"})
+    consumer("stray", {"vendor/é a.json": schema("urn:x:a", "one")})
+    consumer("mover", {"ply-consumer.json": registry("c-agent", [{"id": "urn:x:c", "copy": "c.json"}]), "c.json": long_schema("urn:x:c")})
+
+    fake = root / "bin/ply"
+    fake.parent.mkdir()
+    listing = {"projects": [{"project_id": "p1"}, {"project_id": "pfail"}, {"project_id": "pnull"}, {"project_id": "pnorepo"}, {"project_id": "p2"}]}
+    shows = {
+        "p1": {"repositories": [dict(repo_id=n, status="present", locator=str(repos[n])) for n in ("app", "bonly", "broken")]
+               + [dict(repo_id="src", status="present", locator=str(src)), dict(repo_id="gone", status="missing", locator=None)]},
+        "pnull": None,
+        "pnorepo": {"repositories": [dict(status="present", locator=str(root / "nowhere"))]},
+        "p2": {"repositories": [dict(repo_id=n, status="present", locator=str(repos[n])) for n in ("plain", "stray", "app", "mover")]},
+    }
+    fake.write_text("#!" + sys.executable + "\n" + f"""
+import json, os, sys
+listing, shows = {listing!r}, {shows!r}
+args = sys.argv[1:]
+if args[:1] == ["version"]:
+    if os.environ.get("FAKE_INSTALLED") == "fail":
+        print("broken", file=sys.stderr); sys.exit(3)
+    print(json.dumps({{"kind": "PlyExecutable@1", "source_commit": os.environ["FAKE_INSTALLED"]}}))
+elif args[:3] == ["workspace", "project", "list"]:
+    print(json.dumps(listing))
+elif args[:3] == ["workspace", "project", "show"]:
+    if args[3] not in shows:
+        print("project unreadable", file=sys.stderr); sys.exit(1)
+    print(json.dumps(shows[args[3]]))
+else:
+    sys.exit(2)
+""")
+    fake.chmod(0o755)
+
+    def impact(installed, package=package):
+        env = dict(os.environ, PATH=str(fake.parent) + os.pathsep + os.environ["PATH"], FAKE_INSTALLED=installed)
+        result = subprocess.run([str(src / "scripts/consumer-impact"), str(package)], cwd=root, env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return json.loads(result.stdout)
+
+    def by_repo(report):
+        return {c["repo"]: c for c in report["consumers"]}
+
+    # Changed schema: only the registered changed $id is reported, with copy and owner.
+    report = impact(old)
+    assert (report["baseline"], report["target"]) == (old, new), report
+    assert report["changed_schemas"] == [{"id": "urn:x:a", "path": "schemas/a/a.schema.json"},
+                                         {"id": "urn:x:c", "path": "schemas/c/c.schema.json"},
+                                         {"id": "urn:x:c2", "path": "schemas/c/c moved é.schema.json"}], report
+    # A moved schema whose $id changed reaches the consumer of the old $id.
+    assert by_repo(report)["mover"]["schema_changed"] == [{"id": "urn:x:c", "copy": "c.json"}], report
+    consumers = by_repo(report)
+    assert consumers["app"]["owner"] == "app-agent"
+    assert consumers["app"]["schema_changed"] == [{"id": "urn:x:a", "copy": "internal/a.schema.json"}], consumers["app"]
+    assert consumers["app"]["unregistered_copy"] == [], consumers["app"]  # registered copy and unknown field accepted
+    assert consumers["bonly"]["schema_changed"] == [], consumers["bonly"]
+    # A repo listed by two Projects is reported once.
+    assert [c["repo"] for c in report["consumers"]].count("app") == 1
+    # Missing file: not a consumer. The schema source itself is never searched.
+    assert "plain" not in consumers and "src" not in consumers, consumers
+    # Invalid file beside a valid one: a warning for that repo, the others shown.
+    assert "broken" not in consumers
+    assert [(w["scope"], w.get("repo")) for w in report["warnings"] if w["scope"] == "repo"] == [("repo", "broken")], report["warnings"]
+    # An unreadable Project gives a warning for that Project; the others are still reported.
+    assert [w.get("project") for w in report["warnings"] if w["scope"] == "project"] == ["pfail", "pnull", "pnorepo"], report["warnings"]
+    assert {"scope", "project", "message"} <= set(next(w for w in report["warnings"] if w["scope"] == "project"))
+    # Unregistered copy: shown for information with owner null.
+    assert consumers["stray"] == dict(project="p2", repo="stray", path=str(repos["stray"]), owner=None,
+                                      schema_changed=[], unregistered_copy=[{"id": "urn:x:a", "file": "vendor/é a.json"}]), consumers["stray"]
+
+    # No change: nothing to report for any registered consumer.
+    report = impact(new)
+    assert report["changed_schemas"] == [] and report["baseline"] == new, report
+    assert all(c["schema_changed"] == [] and c["unregistered_copy"] == [] for c in report["consumers"]), report
+    assert "stray" not in by_repo(report)
+
+    # Missing baseline: unreadable installed version or a commit the source lacks.
+    # An installed source_commit outside ply-install's commit format is no baseline, even one Git resolves.
+    for installed in ("fail", "0" * 40, "HEAD"):
+        report = impact(installed)
+        assert report["baseline"] == "unknown", report
+        assert any(w["scope"] == "baseline" for w in report["warnings"]), report["warnings"]
+        assert "urn:x:c2" in [c["id"] for c in report["changed_schemas"]], report["changed_schemas"]
+        consumers = by_repo(report)
+        assert consumers["app"]["schema_changed"] == [{"id": "urn:x:a", "copy": "internal/a.schema.json"}, {"id": "urn:x:b", "copy": None}], consumers["app"]
+        # Every registered $id is shown, also one the target no longer has.
+        assert consumers["bonly"]["schema_changed"] == [{"id": "urn:x:b", "copy": "b.json"}, {"id": "urn:x:gone", "copy": None}], consumers["bonly"]
+    # A package without a source commit gives a warning and a JSON report, not a crash.
+    nullpkg = root / "null-package"
+    nullpkg.mkdir()
+    for commit_value in (None, new + "\u0000", new.upper()):
+        (nullpkg / "manifest.json").write_text(json.dumps({"kind": "PlyRelease@1", "source_commit": commit_value}))
+        report = impact(old, nullpkg)
+        assert report["target"] is None and [w["scope"] for w in report["warnings"]] == ["package"], report
+print("test-consumer-impact: PASS (changed schema, no change, missing and invalid file, unknown field, missing baseline, unregistered copy, renamed schema, unreadable or malformed Project, invalid commit, binary file, NUL paths)")
+PY

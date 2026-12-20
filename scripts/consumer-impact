@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Report which registered consumers a package's schema changes reach, before ply-install.
+
+Usage: scripts/consumer-impact <package-directory>
+
+The old source commit comes from the installed `ply version --format json`, the
+new one from the package's manifest.json. Each repository of every Project in the
+workspace may hold a ply-consumer.json (kind PlyConsumer@1, see schemas/README.md).
+The report is informational: the script always exits 0.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+CONSUMER_FILE = "ply-consumer.json"
+CONSUMER_KIND = "PlyConsumer@1"
+COMMIT = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")  # as ply-install validates source_commit
+
+
+def is_commit(value):
+    return isinstance(value, str) and COMMIT.fullmatch(value) is not None
+
+
+def run(args, cwd=None):
+    """Return stdout as bytes; a non-zero exit raises RuntimeError."""
+    result = subprocess.run(args, cwd=cwd, capture_output=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).decode(errors="replace").strip()
+        raise RuntimeError(detail or f"{args[0]} exited {result.returncode}")
+    return result.stdout
+
+
+def git(repo, *args):
+    return run(["git", "-C", str(repo), *args]).decode(errors="surrogateescape")
+
+
+def git_paths(repo, *args):
+    """Paths from a Git command run with -z, unquoted and unsplit."""
+    return [os.fsdecode(name) for name in run(["git", "-C", str(repo), *args]).split(b"\0") if name]
+
+
+def schema_id(data):
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    sid = value.get("$id") if isinstance(value, dict) else None
+    return sid if isinstance(sid, str) and sid else None
+
+
+def ids_at(source, commit, paths):
+    ids = {}
+    for path in paths:
+        try:
+            sid = schema_id(run(["git", "-C", str(source), "show", f"{commit}:{path}"]))
+        except RuntimeError:
+            continue
+        if sid:
+            ids[sid] = path
+    return ids
+
+
+def changed_schemas(source, old, new):
+    """Return ({$id: path}, baseline, warnings). baseline is old, or "unknown"."""
+    warnings = []
+    listed = git_paths(source, "ls-tree", "-r", "-z", "--name-only", new, "--", "schemas/")
+    if old is None:
+        return ids_at(source, new, listed), "unknown", warnings
+    try:
+        git(source, "cat-file", "-e", old + "^{commit}")
+        paths = git_paths(source, "diff", "--no-renames", "--name-only", "-z", f"{old}..{new}", "--", "schemas/")
+    except RuntimeError as err:
+        warnings.append(dict(scope="baseline", message=f"old source commit {old} unavailable: {err}"))
+        return ids_at(source, new, listed), "unknown", warnings
+    ids = ids_at(source, old, paths)
+    ids.update(ids_at(source, new, paths))
+    return ids, old, warnings
+
+
+def installed_commit():
+    try:
+        commit = json.loads(run(["ply", "version", "--format", "json"])).get("source_commit")
+    except (RuntimeError, OSError, ValueError, AttributeError) as err:
+        return None, f"installed ply version unreadable: {err}"
+    if not is_commit(commit):
+        return None, "installed ply version has no valid source_commit"
+    return commit, None
+
+
+def project_repos():
+    """Return (repos, warnings); an unreadable Project gives a warning for that Project."""
+    repos, seen, warnings = [], set(), []
+    listing = json.loads(run(["ply", "workspace", "project", "list", "--format", "json"]))
+    for project in listing.get("projects", []):
+        pid = project["project_id"]
+        try:
+            shown = json.loads(run(["ply", "workspace", "project", "show", pid, "--format", "json"]))
+            found = []
+            for repo in shown["repositories"]:
+                if repo.get("status") == "present" and repo.get("locator"):
+                    found.append(dict(project=pid, repo=repo["repo_id"], locator=repo["locator"]))
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError) as err:
+            warnings.append(dict(scope="project", project=pid, message=f"project unreadable: {err!r}"))
+            continue
+        for repo in found:
+            if repo["locator"] not in seen:
+                seen.add(repo["locator"])
+                repos.append(repo)
+    return repos, warnings
+
+
+def read_consumer(path):
+    """Return (registration, error). Missing file gives (None, None)."""
+    if not path.is_file():
+        return None, None
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError) as err:
+        return None, f"unreadable {CONSUMER_FILE}: {err}"
+    if not isinstance(value, dict) or value.get("kind") != CONSUMER_KIND:
+        return None, f"{CONSUMER_FILE} kind is not {CONSUMER_KIND}"
+    owner, schemas = value.get("owner"), value.get("schemas")
+    if not isinstance(owner, str) or not owner:
+        return None, f"{CONSUMER_FILE} owner must be a non-empty string"
+    if not isinstance(schemas, list):
+        return None, f"{CONSUMER_FILE} schemas must be a list"
+    entries = []
+    for entry in schemas:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"]:
+            return None, f"{CONSUMER_FILE} every schema needs a non-empty string id"
+        copy = entry.get("copy")
+        if copy is not None and not isinstance(copy, str):
+            return None, f"{CONSUMER_FILE} copy must be a string path"
+        entries.append(dict(id=entry["id"], copy=copy))
+    return dict(owner=owner, schemas=entries), None
+
+
+def files_containing(locator, ids):
+    if not ids:
+        return {}
+    args = ["grep", "-l", "-z", "-F"]
+    for sid in sorted(ids):
+        args += ["-e", sid]
+    try:
+        files = git_paths(locator, *args)
+    except RuntimeError as err:
+        if "fatal" in str(err):
+            raise
+        return {}  # git grep exits 1 without matches
+    found = {}
+    for name in files:
+        text = (Path(locator) / name).read_text(errors="replace")
+        found[name] = sorted(sid for sid in ids if sid in text)
+    return found
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("Usage: scripts/consumer-impact <package-directory>", file=sys.stderr)
+        return
+    source = Path(__file__).resolve().parent.parent
+    report = dict(kind="PlyConsumerImpact@1", baseline="unknown", target=None, changed_schemas=[], consumers=[], warnings=[])
+    try:
+        new = json.loads((Path(sys.argv[1]) / "manifest.json").read_text())["source_commit"]
+        if not is_commit(new):
+            raise ValueError("source_commit is not a commit")
+        report["target"] = new
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        report["warnings"].append(dict(scope="package", message=f"package manifest unreadable: {err}"))
+        print(json.dumps(report, indent=2))
+        return
+    old, problem = installed_commit()
+    if problem:
+        report["warnings"].append(dict(scope="baseline", message=problem))
+    try:
+        changed, report["baseline"], warnings = changed_schemas(source, old, new)
+    except RuntimeError as err:
+        report["warnings"].append(dict(scope="package", message=f"new source commit {new} unavailable: {err}"))
+        print(json.dumps(report, indent=2))
+        return
+    report["warnings"] += warnings
+    report["changed_schemas"] = [dict(id=sid, path=path) for sid, path in sorted(changed.items())]
+    try:
+        repos, warnings = project_repos()
+        report["warnings"] += warnings
+    except (RuntimeError, OSError, ValueError, KeyError) as err:
+        report["warnings"].append(dict(scope="workspace", message=f"projects unreadable: {err}"))
+        repos = []
+    source_common = Path(git(source, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    unknown = report["baseline"] == "unknown"
+    for repo in repos:
+        locator = Path(repo["locator"])
+        registration, error = read_consumer(locator / CONSUMER_FILE)
+        if error:
+            report["warnings"].append(dict(scope="repo", project=repo["project"], repo=repo["repo"], message=error))
+        registered = registration["schemas"] if registration else []
+        hits = [dict(id=e["id"], copy=e["copy"]) for e in registered if unknown or e["id"] in changed]
+        unregistered = []
+        try:
+            common = Path(git(locator, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+            if common != source_common:
+                copies = {(e["id"], os.path.normpath(e["copy"])) for e in registered if e["copy"]}
+                for name, ids in sorted(files_containing(locator, changed).items()):
+                    if name == CONSUMER_FILE:
+                        continue
+                    for sid in ids:
+                        if (sid, name) not in copies:
+                            unregistered.append(dict(id=sid, file=name))
+        except (RuntimeError, OSError) as err:
+            report["warnings"].append(dict(scope="repo", project=repo["project"], repo=repo["repo"], message=f"copies not searched: {err}"))
+        if registration or unregistered:
+            report["consumers"].append(dict(project=repo["project"], repo=repo["repo"], path=str(locator),
+                                            owner=registration["owner"] if registration else None,
+                                            schema_changed=hits, unregistered_copy=unregistered))
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()
