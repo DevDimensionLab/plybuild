@@ -675,18 +675,57 @@ func buildIntegrationPlan(d Dependencies, root string, projects workspace.Projec
 	if err != nil {
 		return WorkspaceTaskIntegrationPlan{}, "", ctx, workspace.WorkError(workspace.ErrorWorkIO, "read workspace marker", err)
 	}
-	storeDigest := registry.RawSHA256
-	if storeDigest == "" {
-		encoded, e := encodeWorkItemRegistry(registry)
-		if e != nil {
-			return WorkspaceTaskIntegrationPlan{}, "", ctx, e
-		}
-		storeDigest = digestTaskBytes(encoded)
+	// The plan binds only the registry records integration depends on: the
+	// Task and its Epic, which carry their worktree bindings, and the Task's
+	// own integration records, so a new plan after a recorded outcome differs
+	// from the old one. Writes to other work items between check and apply
+	// leave the confirmation valid. The stored member keeps its name
+	// work_items_sha256 so recorded plans stay valid.
+	subjectRecords, err := yaml.Marshal(taskIntegrationSubject(registry, *task, *epic))
+	if err != nil {
+		return WorkspaceTaskIntegrationPlan{}, "", ctx, err
 	}
+	subjectDigest := digestTaskBytes(subjectRecords)
 	argv := []string{"git", "-c", "core.hooksPath=" + os.DevNull, "-c", "merge.autoStash=false", "-c", "gc.auto=0", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "submodule.recurse=false", "-C", parent.Worktree.Locator, "merge", "--ff-only", "--no-stat", "--no-autostash", ctx.ResultOID}
-	plan := WorkspaceTaskIntegrationPlan{Kind: kind, SchemaVersion: schema, Format: "json", FormatVersion: 1, Canonicalization: "RFC8785", Workspace: IntegrationPlanWorkspace{Root: root, MarkerSHA256: digestTaskBytes(markerBytes)}, Project: IntegrationPlanProject{ProjectID: task.ProjectID}, Repository: IntegrationPlanRepository{RepoID: task.RepoID, RegisteredLocator: repo.Locator, GitCommonDir: repo.GitCommonDir, GitVersion: repository.GitVersion, ObjectFormat: repository.ObjectFormat, RefFormat: repository.RefFormat, Shallow: repository.Shallow, PartialClone: repository.PartialClone, SparseCheckout: repository.SparseCheckout}, Epic: IntegrationPlanEpic{EpicID: epic.ID, ParentWorktreeID: parent.Worktree.ID, ParentLocator: parent.Worktree.Locator, ParentRef: parent.Worktree.Ref, ExpectedParentOID: ctx.ParentOID, ExpectedParentTree: ctx.ParentTree}, Task: IntegrationPlanTask{TaskID: task.ID, TaskWorktreeID: task.Worktree.ID, SourceLocator: task.Worktree.Locator, SourceRef: task.Worktree.Ref, ResultOID: ctx.ResultOID, ResultTree: ctx.ResultTree}, RetryAfterResultID: input.RetryAfterResultID, WorkItemsSHA256: storeDigest, StoreTransition: "none", ObservedSource: planObservation(source), ObservedParent: planObservation(parentObs), ObservedInventory: repository.Inventory, ObservedReflog: reflog, AncestryReady: ancestor, Readiness: readiness, Reasons: reasons, Effect: IntegrationPlanEffect{Kind: "local_ff_only", ParentRef: parent.Worktree.Ref, ExpectedParentOID: ctx.ParentOID, ResultOID: ctx.ResultOID, MaxOccurrences: 1, Argv: argv}}
+	plan := WorkspaceTaskIntegrationPlan{Kind: kind, SchemaVersion: schema, Format: "json", FormatVersion: 1, Canonicalization: "RFC8785", Workspace: IntegrationPlanWorkspace{Root: root, MarkerSHA256: digestTaskBytes(markerBytes)}, Project: IntegrationPlanProject{ProjectID: task.ProjectID}, Repository: IntegrationPlanRepository{RepoID: task.RepoID, RegisteredLocator: repo.Locator, GitCommonDir: repo.GitCommonDir, GitVersion: repository.GitVersion, ObjectFormat: repository.ObjectFormat, RefFormat: repository.RefFormat, Shallow: repository.Shallow, PartialClone: repository.PartialClone, SparseCheckout: repository.SparseCheckout}, Epic: IntegrationPlanEpic{EpicID: epic.ID, ParentWorktreeID: parent.Worktree.ID, ParentLocator: parent.Worktree.Locator, ParentRef: parent.Worktree.Ref, ExpectedParentOID: ctx.ParentOID, ExpectedParentTree: ctx.ParentTree}, Task: IntegrationPlanTask{TaskID: task.ID, TaskWorktreeID: task.Worktree.ID, SourceLocator: task.Worktree.Locator, SourceRef: task.Worktree.Ref, ResultOID: ctx.ResultOID, ResultTree: ctx.ResultTree}, RetryAfterResultID: input.RetryAfterResultID, WorkItemsSHA256: subjectDigest, StoreTransition: "none", ObservedSource: planObservation(source), ObservedParent: planObservation(parentObs), ObservedInventory: repository.Inventory, ObservedReflog: reflog, AncestryReady: ancestor, Readiness: readiness, Reasons: reasons, Effect: IntegrationPlanEffect{Kind: "local_ff_only", ParentRef: parent.Worktree.Ref, ExpectedParentOID: ctx.ParentOID, ResultOID: ctx.ResultOID, MaxOccurrences: 1, Argv: argv}}
 	digest := integrationPlanDigest(plan)
 	return plan, digest, ctx, nil
+}
+
+type integrationSubjectRecords struct {
+	Task        TaskRecord             `yaml:"task"`
+	Epic        EpicRecord             `yaml:"epic"`
+	Authorities []IntegrationAuthority `yaml:"integration_authorities"`
+	Intents     []IntegrationIntent    `yaml:"integration_intents"`
+	Attempts    []IntegrationAttempt   `yaml:"integration_attempts"`
+	Results     []IntegrationResult    `yaml:"integration_results"`
+}
+
+func taskIntegrationSubject(registry WorkItemRegistry, task TaskRecord, epic EpicRecord) integrationSubjectRecords {
+	subject := integrationSubjectRecords{Task: task, Epic: epic}
+	own := map[IntegrationAuthorityID]bool{}
+	for _, a := range registry.IntegrationAuthorities {
+		if a.TaskID == task.ID {
+			own[a.ID] = true
+			subject.Authorities = append(subject.Authorities, a)
+		}
+	}
+	for _, i := range registry.IntegrationIntents {
+		if own[i.AuthorityID] {
+			subject.Intents = append(subject.Intents, i)
+		}
+	}
+	for _, a := range registry.IntegrationAttempts {
+		if own[a.AuthorityID] {
+			subject.Attempts = append(subject.Attempts, a)
+		}
+	}
+	for _, r := range registry.IntegrationResults {
+		if own[r.AuthorityID] {
+			subject.Results = append(subject.Results, r)
+		}
+	}
+	return subject
 }
 
 func refreshParentReasons(d Dependencies, registry WorkItemRegistry, ctx *integrationContext, block, conflict func(string)) error {

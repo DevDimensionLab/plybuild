@@ -444,6 +444,67 @@ func TestTaskIntegrationConfirmationMismatchStartsNoAuthorityOrGit(t *testing.T)
 	}
 }
 
+// The confirmed plan binds only the registry records the integration depends
+// on: other agents writing other Tasks between check and apply change nothing.
+func TestTaskIntegrationApplyIgnoresWritesToOtherTasksAfterCheck(t *testing.T) {
+	t.Parallel()
+	fixture := newIntegrationJourneyFixture(t)
+	input := TaskIntegrationInput{TaskID: "task", ExpectedResultOID: fixture.resultOID, ExpectedParentOID: fixture.oid}
+	checked, err := CheckTaskIntegration(fixture.dependencies, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := ParseTaskCreateInput("other", "Other", "Description", "epic", "ply", "ply")
+	if err := fixtureCreateTaskWithProblem(fixture.dependencies, fixture.root, other); err != nil {
+		t.Fatal(err)
+	}
+	input.Apply, input.Confirmation = true, integrationDigest(t, checked.Readback)
+	applied, err := ApplyTaskIntegration(fixture.dependencies, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.Readback.Classification != "exact_effect" || runLocalGit(t, filepath.Join(fixture.wrapper, "epic"), "rev-parse", "HEAD") != fixture.resultOID {
+		t.Fatalf("apply = %#v", applied.Readback)
+	}
+}
+
+func TestTaskIntegrationApplyRejectsChangedTaskOrEpicAfterCheck(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*WorkItemRegistry){
+		"task": func(r *WorkItemRegistry) { task, _ := findTask(*r, "task"); task.Title = "Changed" },
+		"epic": func(r *WorkItemRegistry) { epic, _ := findEpic(*r, "epic"); epic.Title = "Changed" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fixture := newIntegrationJourneyFixture(t)
+			input := TaskIntegrationInput{TaskID: "task", ExpectedResultOID: fixture.resultOID, ExpectedParentOID: fixture.oid}
+			checked, err := CheckTaskIntegration(fixture.dependencies, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = fixture.dependencies.WorkItems.WithLock(testWork(t, fixture.root), func(s WorkItemStoreSession) error {
+				registry, err := s.Snapshot()
+				if err != nil {
+					return err
+				}
+				change(&registry)
+				return s.Publish(registry)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			input.Apply, input.Confirmation = true, integrationDigest(t, checked.Readback)
+			_, err = ApplyTaskIntegration(fixture.dependencies, input)
+			if !hasWorkErrorClass(err, workspace.ErrorTaskIntegrationConfirmationMismatch) {
+				t.Fatalf("error = %v", err)
+			}
+			if runLocalGit(t, filepath.Join(fixture.wrapper, "epic"), "rev-parse", "HEAD") != fixture.oid {
+				t.Fatal("mismatched confirmation changed Git")
+			}
+		})
+	}
+}
+
 func TestTaskIntegrationDurableAuthorityLookupRequiresExactRedundantBinding(t *testing.T) {
 	t.Parallel()
 	fixture := newIntegrationJourneyFixture(t)
