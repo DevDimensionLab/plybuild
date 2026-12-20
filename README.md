@@ -1330,16 +1330,17 @@ An agent Ply starts with `ply agent start` (also `--here`), `ply workflow goal-s
 --apply` or `ply agent assignment` writes below `.build/` where Git ignores `.build/`.
 Ply writes no ignore rule itself. Two parts are set independently:
 
-- In the working directory: `GOCACHE` is `<cwd>/.build/go-build` and
-  `CLAUDE_CODE_TMPDIR` is `<cwd>/.build/tmp`.
-- In the workspace root: `TMPDIR` and `GOTMPDIR` are `<workspace>/.build/tmp/<id>`, a
-  directory of the agent's own, short enough for a Unix socket below it. `<id>` is eight
+- In the working directory: `GOCACHE` is `<cwd>/.build/go-build`.
+- In the workspace root: `TMPDIR`, `GOTMPDIR` and `CLAUDE_CODE_TMPDIR` are
+  `<workspace>/.build/tmp/<id>`, a directory of the agent's own, short enough for a
+  Unix socket below it. A Claude session that writes after its worktree is removed
+  therefore leaves nothing where the worktree was. `<id>` is eight
   hex digits from the start: `ply agent start` and `--here` of one agent share it, a Goal
   revision has its own, and a resumed start gets the same directory. Each
   `ply agent assignment` gets a new one.
 
-`GIT_CEILING_DIRECTORIES` is `<workspace>/.build/tmp` and `<cwd>/.build/tmp`, so Git in
-a directory below them does not find the repository above. A part whose `.build/` is
+`GIT_CEILING_DIRECTORIES` is `<workspace>/.build/tmp`, so Git in a directory below it
+does not find the repository above. A part whose `.build/` is
 not ignored is left out after a warning; the line `.build/` in `.gitignore` enables it.
 
 Ply removes the temp directory when the agent is done. Inside Herdr, a start records

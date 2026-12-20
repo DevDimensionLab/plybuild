@@ -174,8 +174,8 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		}
 		own := strings.TrimPrefix(got[start][0], "TMPDIR=")
 		id := filepath.Base(own)
-		want := []string{"TMPDIR=" + own, "GOTMPDIR=" + own, "GOCACHE=" + filepath.Join(cwd, ".build", "go-build"), "CLAUDE_CODE_TMPDIR=" + filepath.Join(cwd, ".build", "tmp"),
-			"GIT_CEILING_DIRECTORIES=" + tmp + string(os.PathListSeparator) + filepath.Join(cwd, ".build", "tmp"), "PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}
+		want := []string{"TMPDIR=" + own, "GOTMPDIR=" + own, "CLAUDE_CODE_TMPDIR=" + own, "GOCACHE=" + filepath.Join(cwd, ".build", "go-build"),
+			"GIT_CEILING_DIRECTORIES=" + tmp, "PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}
 		if filepath.Dir(own) != tmp || len(id) != 8 || seen[id] || !slices.Equal(got[start], want) {
 			t.Fatalf("env %q; want %q", got[start], want)
 		}

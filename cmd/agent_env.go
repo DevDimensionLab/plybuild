@@ -27,11 +27,13 @@ import (
 // creates the directories and removes the temp dirs of agents that are done.
 //
 // Two parts are set independently, each only where Git ignores .build/:
-//   - in cwd: GOCACHE and CLAUDE_CODE_TMPDIR;
-//   - in the workspace root: TMPDIR and GOTMPDIR, a directory of the agent's
-//     own under <root>/.build/tmp. It is short, so that a Unix socket fits
-//     below it, and named from key, so that the same start gets the same one.
-//     An empty key gives a random name.
+//   - in cwd: GOCACHE;
+//   - in the workspace root: TMPDIR, GOTMPDIR and CLAUDE_CODE_TMPDIR, a
+//     directory of the agent's own under <root>/.build/tmp. It is short, so
+//     that a Unix socket fits below it, and named from key, so that the same
+//     start gets the same one. An empty key gives a random name. Claude Code's
+//     temp is not in cwd: a Claude session that writes after its worktree was
+//     removed would create the worktree dir again.
 //
 // A part that is left out gives one warning on stderr and never stops the
 // start. The order is fixed and no value depends on what exists on disk: the
@@ -49,7 +51,8 @@ func agentBuildEnvHere(cwd, workspaceRoot, key, agent string, stderr io.Writer) 
 }
 
 func agentWriteLocations(cwd, workspaceRoot, key, agent, herePane string, stderr io.Writer) ([]string, func(string)) {
-	var env, ceilings []string
+	var env []string
+	ceiling := ""
 	bind := func(string) {}
 	temp := &agentTemp{id: agentTempID(key), agent: agent, socket: os.Getenv("HERDR_SOCKET_PATH"), stderr: stderr}
 	if workspaceRoot == "" {
@@ -57,25 +60,23 @@ func agentWriteLocations(cwd, workspaceRoot, key, agent, herePane string, stderr
 	} else if terminal, err := temp.prepare(workspaceRoot, herePane); err != nil {
 		temp.warn("the agent's temp files are not moved to .build/tmp/ in the workspace root %s: %v", workspaceRoot, err)
 	} else {
-		env, ceilings, bind = append(env, "TMPDIR="+temp.dir(temp.id), "GOTMPDIR="+temp.dir(temp.id)), append(ceilings, temp.root), temp.bind
+		own := temp.dir(temp.id)
+		env, ceiling, bind = append(env, "TMPDIR="+own, "GOTMPDIR="+own, "CLAUDE_CODE_TMPDIR="+own), temp.root, temp.bind
 		bind(terminal)
 	}
-	if scratch, cache, err := agentCwdDirs(cwd); err != nil {
-		temp.warn("the agent's Go build cache and Claude Code temp files are not moved to .build/ in %s: %v", cwd, err)
+	if cache, err := agentCwdCache(cwd); err != nil {
+		temp.warn("the agent's Go build cache is not moved to .build/ in %s: %v", cwd, err)
 	} else {
-		env = append(env, "GOCACHE="+cache, "CLAUDE_CODE_TMPDIR="+scratch)
-		if len(ceilings) == 0 || ceilings[0] != scratch {
-			ceilings = append(ceilings, scratch)
-		}
+		env = append(env, "GOCACHE="+cache)
 	}
-	if env == nil {
-		return nil, bind
+	if ceiling == "" {
+		return env, bind
 	}
-	// The ceilings keep Git started in a temp dir from finding the repo above
+	// The ceiling keeps Git started in a temp dir from finding the repo above
 	// it; a ceiling on the agent's own dir would not. The caller's own value
 	// is not carried over: a new tab does not inherit the caller's
 	// environment, and the start input must not depend on who starts.
-	return append(env, "GIT_CEILING_DIRECTORIES="+strings.Join(ceilings, string(os.PathListSeparator))), bind
+	return append(env, "GIT_CEILING_DIRECTORIES="+ceiling), bind
 }
 
 // ignoredBuildDir returns the physical path of dir when Git ignores .build/
@@ -98,19 +99,17 @@ func ignoredBuildDir(dir string) (string, error) {
 	return physical, nil
 }
 
-// agentCwdDirs creates and returns <cwd>/.build/tmp and <cwd>/.build/go-build.
-func agentCwdDirs(cwd string) (scratch, cache string, err error) {
+// agentCwdCache creates and returns <cwd>/.build/go-build.
+func agentCwdCache(cwd string) (string, error) {
 	physical, err := ignoredBuildDir(cwd)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	scratch, cache = filepath.Join(physical, ".build", "tmp"), filepath.Join(physical, ".build", "go-build")
-	for _, dir := range []string{scratch, cache} {
-		if err = os.MkdirAll(dir, 0o700); err != nil {
-			return "", "", err
-		}
+	cache := filepath.Join(physical, ".build", "go-build")
+	if err = os.MkdirAll(cache, 0o700); err != nil {
+		return "", err
 	}
-	return scratch, cache, nil
+	return cache, nil
 }
 
 // agentTempID names the temp dir of a start: the same key gives the same

@@ -1222,10 +1222,8 @@ func TestGoalStartMovesTempAndGoCacheToTheBuildDirsOnlyOnApply(t *testing.T) {
 		t.Fatalf("calls: %s; want %s", calls, want)
 	}
 	own := filepath.Join(root, ".build", "tmp", agentTempIDOf(key))
-	for _, dir := range []string{own, filepath.Join(physical, ".build", "tmp")} {
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			t.Fatalf("temp dir: %v", err)
-		}
+	if info, err := os.Stat(own); err != nil || !info.IsDir() {
+		t.Fatalf("temp dir: %v", err)
 	}
 	if raw, err := os.ReadFile(own + ".json"); err != nil || string(raw) != agentTempMarkerJSON("term-2", testHerdrSocket, "moved") {
 		t.Fatalf("marker %s %v", raw, err)

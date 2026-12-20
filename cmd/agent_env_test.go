@@ -103,17 +103,14 @@ func wantAgentBuildEnv(root, cwd, key string) []string {
 	var env, ceiling []string
 	if root != "" {
 		tmp := filepath.Join(root, ".build", "tmp", agentTempIDOf(key))
-		env = append(env, "TMPDIR="+tmp, "GOTMPDIR="+tmp)
+		env = append(env, "TMPDIR="+tmp, "GOTMPDIR="+tmp, "CLAUDE_CODE_TMPDIR="+tmp)
 		ceiling = append(ceiling, filepath.Join(root, ".build", "tmp"))
 	}
 	if cwd != "" {
-		env = append(env, "GOCACHE="+filepath.Join(cwd, ".build", "go-build"), "CLAUDE_CODE_TMPDIR="+filepath.Join(cwd, ".build", "tmp"))
-		if cwd != root {
-			ceiling = append(ceiling, filepath.Join(cwd, ".build", "tmp"))
-		}
+		env = append(env, "GOCACHE="+filepath.Join(cwd, ".build", "go-build"))
 	}
-	if env == nil {
-		return nil
+	if ceiling == nil {
+		return env
 	}
 	return append(env, "GIT_CEILING_DIRECTORIES="+strings.Join(ceiling, string(os.PathListSeparator)))
 }
@@ -168,7 +165,10 @@ func exists(path string) bool {
 	return err == nil
 }
 
-func TestAgentBuildEnvPutsTempUnderTheWorkspaceRootAndTheRestInCwd(t *testing.T) {
+// Claude Code's temp goes with TMPDIR to the agent's own dir under the
+// workspace root: a Claude session that writes after its worktree was removed
+// (integrate) must not create the worktree dir again.
+func TestAgentBuildEnvPutsTempUnderTheWorkspaceRootAndTheBuildCacheInCwd(t *testing.T) {
 	root, cwd, tmp, _ := agentTempFixture(t)
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(root, link); err != nil {
@@ -180,31 +180,32 @@ func TestAgentBuildEnvPutsTempUnderTheWorkspaceRootAndTheRestInCwd(t *testing.T)
 	var stderr bytes.Buffer
 	got, _ := agentBuildEnv(filepath.Join(link, "a", "app"), link, "agent-start:planner", "", &stderr)
 	own := filepath.Join(tmp, agentTempIDOf("agent-start:planner"))
-	want := []string{"TMPDIR=" + own, "GOTMPDIR=" + own, "GOCACHE=" + filepath.Join(cwd, ".build", "go-build"), "CLAUDE_CODE_TMPDIR=" + filepath.Join(cwd, ".build", "tmp"),
-		"GIT_CEILING_DIRECTORIES=" + tmp + string(os.PathListSeparator) + filepath.Join(cwd, ".build", "tmp")}
+	want := []string{"TMPDIR=" + own, "GOTMPDIR=" + own, "CLAUDE_CODE_TMPDIR=" + own, "GOCACHE=" + filepath.Join(cwd, ".build", "go-build"),
+		"GIT_CEILING_DIRECTORIES=" + tmp}
 	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(want, wantAgentBuildEnv(root, cwd, "agent-start:planner")) || stderr.Len() != 0 {
 		t.Fatalf("env %q, stderr %q; want %q", got, stderr.String(), want)
 	}
-	for _, dir := range []string{own, filepath.Join(cwd, ".build", "tmp"), filepath.Join(cwd, ".build", "go-build")} {
+	for _, dir := range []string{own, filepath.Join(cwd, ".build", "go-build")} {
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			t.Fatalf("%s: %v", dir, err)
 		}
 	}
-	// Git started in either temp dir of the agent does not find the repo above.
-	for _, dir := range []string{own, filepath.Join(cwd, ".build", "tmp")} {
-		work := filepath.Join(dir, "work")
-		if err := os.Mkdir(work, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		toplevel := exec.Command("git", "-C", work, "rev-parse", "--show-toplevel")
-		if out, err := toplevel.Output(); err != nil || strings.TrimSpace(string(out)) != root {
-			t.Fatalf("without the environment: %q %v", out, err)
-		}
-		toplevel = exec.Command("git", "-C", work, "rev-parse", "--show-toplevel")
-		toplevel.Env = append(os.Environ(), got...)
-		if out, err := toplevel.Output(); err == nil {
-			t.Fatalf("git in %s found %q", work, out)
-		}
+	if exists(filepath.Join(cwd, ".build", "tmp")) {
+		t.Fatalf("temp dir created in the working directory %s", cwd)
+	}
+	// Git started in the temp dir of the agent does not find the repo above.
+	work := filepath.Join(own, "work")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	toplevel := exec.Command("git", "-C", work, "rev-parse", "--show-toplevel")
+	if out, err := toplevel.Output(); err != nil || strings.TrimSpace(string(out)) != root {
+		t.Fatalf("without the environment: %q %v", out, err)
+	}
+	toplevel = exec.Command("git", "-C", work, "rev-parse", "--show-toplevel")
+	toplevel.Env = append(os.Environ(), got...)
+	if out, err := toplevel.Output(); err == nil {
+		t.Fatalf("git in %s found %q", work, out)
 	}
 }
 

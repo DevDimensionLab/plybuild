@@ -1592,10 +1592,8 @@ func TestAgentHereGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	if bound[2] != agentTempMarkerJSON("term-1", testHerdrSocket, "planner") {
 		t.Fatalf("marker when the agent starts: %q", bound[2])
 	}
-	for _, dir := range []string{filepath.Join(cwd, ".build", "tmp"), filepath.Join(root, ".build", "tmp", agentTempIDOf(key))} {
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			t.Fatalf("temp dir: %v", err)
-		}
+	if info, err := os.Stat(filepath.Join(root, ".build", "tmp", agentTempIDOf(key))); err != nil || !info.IsDir() {
+		t.Fatalf("temp dir: %v", err)
 	}
 }
 
