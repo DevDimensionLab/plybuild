@@ -18,7 +18,7 @@ func TestBacklogAttachListAndShowAttachments(t *testing.T) {
 	for name, contents := range map[string]string{"a.txt": "a", "b.png": "bb", "c.md": "ccc", "d.md": "dddd"} {
 		mustPlanWrite(t, filepath.Join(downloads, name), contents, 0o600)
 	}
-	item := decodeBacklogItem(t, f.success(t, "text", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "T", "--format", "json"))
+	item := decodeBacklogItem(t, f.success(t, "text", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "T", "--format", "json"))
 	directory := filepath.Join(f.roots["ply"], "data", "backlog")
 	itemFile := filepath.Join(directory, item.ID+".json")
 	stored, _ := os.ReadFile(itemFile)
@@ -30,7 +30,7 @@ func TestBacklogAttachListAndShowAttachments(t *testing.T) {
 	if text != want {
 		t.Fatalf("attach text\n%q\nwant\n%q", text, want)
 	}
-	if shown := f.success(t, "", "show", "--project", "ply", item.ID); shown != want {
+	if shown := f.success(t, "", "show", "--project", "ply", item.ID); shown != strings.Replace(want, "\nAttachment: a.txt", "\nphase: new\nAttachment: a.txt", 1) {
 		t.Fatalf("show text %q", shown)
 	}
 
@@ -94,9 +94,9 @@ func TestBacklogAttachListAndShowAttachments(t *testing.T) {
 		t.Fatal("item file changed")
 	}
 
-	plain := decodeBacklogItem(t, f.success(t, "x", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "P", "--format", "json"))
+	plain := decodeBacklogItem(t, f.success(t, "x", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "P", "--format", "json"))
 	plainFile, _ := os.ReadFile(filepath.Join(directory, plain.ID+".json"))
-	if got := f.success(t, "", "show", "--project", "ply", "--format", "json", plain.ID); got != string(plainFile) {
+	if got := f.success(t, "", "show", "--project", "ply", "--format", "json", plain.ID); got != shownItemJSON(string(plainFile), "new") {
 		t.Fatalf("show json without attachments %q", got)
 	}
 	if got := f.success(t, "", "attachments", "--project", "ply", plain.ID); got != "No attachments on item "+plain.ID+".\n" {

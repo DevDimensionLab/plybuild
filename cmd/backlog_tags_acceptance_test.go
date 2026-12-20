@@ -45,7 +45,7 @@ func TestBacklogAuthorTagsAndFiltersAcceptance(t *testing.T) {
 		f.failure(t, f.root, nil, "backlog_invalid_arguments", append([]string{"backlog", "--workspace", ws}, append(args, "--project", "ply")...)...)
 	}
 
-	first := decodeBacklogItem(t, run("Tekst\n", "add", "--agent", backlogTestAgent, "--title", "Første", "--format", "json"))
+	first := decodeBacklogItem(t, run("Tekst\n", "add", "--no-repo", "--agent", backlogTestAgent, "--title", "Første", "--format", "json"))
 	tagged := decodeBacklogItem(t, run("", "tags", first.ID, "--repo", "web", "--repo", "code", "--topic", " Web app ", "--topic", "web APP", "--topic", "API", "--format", "json"))
 	if !reflect.DeepEqual(tagged.Repos, []string{"web", "code"}) || !reflect.DeepEqual(tagged.Topics, []string{"Web app", "API"}) || tagged.Text != "Tekst\n" {
 		t.Fatalf("tagged = %#v", tagged)
@@ -62,11 +62,11 @@ func TestBacklogAuthorTagsAndFiltersAcceptance(t *testing.T) {
 		t.Fatalf("noted = %#v", noted.Notes)
 	}
 	show := run("", "show", first.ID)
-	if !strings.Contains(show, "Status: open\nRepos: web, code\nTopics: Web app, API\nagent: "+backlogTestAgent+"\n\nTekst\n") || !strings.Contains(show, " by Per:\nNotat\n") {
+	if !strings.Contains(show, "Status: open\nRepos: web, code\nTopics: Web app, API\nagent: "+backlogTestAgent+"\nphase: new\n\nTekst\n") || !strings.Contains(show, " by Per:\nNotat\n") {
 		t.Fatalf("show = %q", show)
 	}
 
-	second := decodeBacklogItem(t, run("To\n", "add", "--agent", backlogTestAgent, "--title", "Andre", "--format", "json"))
+	second := decodeBacklogItem(t, run("To\n", "add", "--no-repo", "--agent", backlogTestAgent, "--title", "Andre", "--format", "json"))
 	run("", "tags", second.ID, "--repo", "code", "--topic", "api")
 	writeBacklogItem(t, backlogDir, "20261101-0000000a", `{"id":"20261101-0000000a","title":"Gammel","text":"t","created_at":"2026-11-01T10:00:00Z","status":"done","notes":[],"repos":["retired"]}`)
 	for _, test := range []struct {
@@ -88,7 +88,7 @@ func TestBacklogAuthorTagsAndFiltersAcceptance(t *testing.T) {
 			t.Fatalf("list %v = %v, want %v", test.filter, got, test.want)
 		}
 	}
-	if list := run("", "list", "--topic", "api"); !strings.Contains(list, "Andre  repos: code  topics: api  agent: "+backlogTestAgent+"\n") {
+	if list := run("", "list", "--topic", "api"); !strings.Contains(list, "Andre  repos: code  topics: api  agent: "+backlogTestAgent+"  phase: new\n") {
 		t.Fatalf("list text = %q", list)
 	}
 

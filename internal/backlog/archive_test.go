@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 )
@@ -135,8 +136,9 @@ func TestArchiveKeepsAllFieldsInOrderAndRepeatsWithoutWriting(t *testing.T) {
 	first := f.done(t, "")
 	archived := f.archiveOK(t, first.ID, "backlog-kjerne", true)
 	want := ArchivedItem{ID: first.ID, Title: "Tittel", Text: "Tekst <æ>\n", CreatedAt: first.CreatedAt,
-		Notes: []ArchivedNote{{At: first.Notes[0].At, Text: "med", Author: "ply-admin"}, {At: first.Notes[1].At, Text: "uten"}},
-		Repos: []string{"ply", "gone-repo"}, Topics: []string{"Backlog", "Web app"}, Agent: fixtureAgent, ArchivedAt: "2026-11-04T21:30:00Z"}
+		Notes:         []ArchivedNote{{At: first.Notes[0].At, Text: "med", Author: "ply-admin"}, {At: first.Notes[1].At, Text: "uten"}},
+		StatusChanges: []ArchivedStatusChange{{At: "2026-11-04T21:30:00Z", Value: StatusDone}},
+		Repos:         []string{"ply", "gone-repo"}, Topics: []string{"Backlog", "Web app"}, Agent: fixtureAgent, ArchivedAt: "2026-11-04T21:30:00Z"}
 	if !reflect.DeepEqual(archived, want) {
 		t.Fatalf("archived = %#v", archived)
 	}
@@ -161,6 +163,75 @@ func TestArchiveKeepsAllFieldsInOrderAndRepeatsWithoutWriting(t *testing.T) {
 	requireFileUnchanged(t, path, string(contents), modified)
 	if _, err := f.store.Read(first.ID); err == nil {
 		t.Fatal("archived item is still readable as active")
+	}
+}
+
+func TestArchiveKeepsStatusChangesAndAssessments(t *testing.T) {
+	f := newArchiveFixture(t)
+	now := fixedTime
+	f.store.now = func() time.Time { now = now.Add(time.Hour); return now }
+	item, err := f.store.Add("Tittel", "Tekst", fixtureAgent)
+	if err == nil {
+		_, err = f.store.Assess(item.ID, Assessment{Outcome: OutcomeOwnerChoice, Why: "Krever eierens valg", Agent: fixtureAgent, Job: "backlog-assess", Next: "Spør eieren."})
+	}
+	if err == nil {
+		_, err = f.store.Assess(item.ID, Assessment{Outcome: OutcomeReady, Why: "Eieren valgte A", Agent: "other", Checked: "ply@e799e03a"})
+	}
+	for _, status := range []Status{StatusDone, StatusOpen, StatusDone} {
+		if err == nil {
+			item, err = f.store.SetStatus(item.ID, status)
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := backlogTree(t, f.store)
+	archived := f.archiveOK(t, item.ID, "g", true)
+	wantChanges := []ArchivedStatusChange{{At: "2026-11-05T01:30:00Z", Value: StatusDone}, {At: "2026-11-05T02:30:00Z", Value: StatusOpen}, {At: "2026-11-05T03:30:00Z", Value: StatusDone}}
+	wantLog := []ArchivedAssessment{
+		{At: "2026-11-04T23:30:00Z", Outcome: OutcomeOwnerChoice, Why: "Krever eierens valg", Agent: fixtureAgent, Job: "backlog-assess", Next: "Spør eieren."},
+		{At: "2026-11-05T00:30:00Z", Outcome: OutcomeReady, Why: "Eieren valgte A", Agent: "other", Checked: "ply@e799e03a"},
+	}
+	if !reflect.DeepEqual(archived.StatusChanges, wantChanges) || !reflect.DeepEqual(archived.Assessments, wantLog) {
+		t.Fatalf("archived = %+v", archived)
+	}
+	found, group, err := f.archive.FindItem(item.ID)
+	if err != nil || group != "g" || !reflect.DeepEqual(found, archived) {
+		t.Fatalf("found = %+v, %s, %v", found, group, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(f.archive.dir, "g.json"))
+	wantStored := "      \"created_at\": \"2026-11-04T22:30:00Z\",\n      \"status_changes\": [\n        {\n          \"at\": \"2026-11-05T01:30:00Z\",\n          \"value\": \"done\"\n        },\n"
+	if err != nil || !strings.Contains(string(raw), wantStored) || !strings.Contains(string(raw), "          \"outcome\": \"owner_choice\",\n") {
+		t.Fatalf("group file = %s, %v", raw, err)
+	}
+	// An interrupted archiving is finished only while the active item has the same history and log.
+	for name, change := range map[string]func() error{
+		"another assessment": func() error {
+			_, err := f.store.Assess(item.ID, Assessment{Outcome: OutcomeClose, Why: "w", Agent: fixtureAgent})
+			return err
+		},
+		"reopened and closed": func() error {
+			_, err := f.store.SetStatus(item.ID, StatusOpen)
+			if err == nil {
+				_, err = f.store.SetStatus(item.ID, StatusDone)
+			}
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			restore(t, f.store.dir, active)
+			if err := change(); err != nil {
+				t.Fatal(err)
+			}
+			before := f.tree(t)
+			_, err := f.store.Archive(item.ID, f.archive, "g", false)
+			requireClass(t, err, ClassArchiveConflict)
+			f.requireUnchanged(t, before)
+		})
+	}
+	restore(t, f.store.dir, active)
+	if again := f.archiveOK(t, item.ID, "g", false); !reflect.DeepEqual(again, archived) {
+		t.Fatalf("again = %+v", again)
 	}
 }
 

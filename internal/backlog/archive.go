@@ -38,18 +38,37 @@ type ArchiveGroup struct {
 
 // ArchivedItem is an archived done item; it is never an Item so the active format can change freely.
 type ArchivedItem struct {
-	ID         string         `json:"id"`
-	Title      string         `json:"title"`
-	Text       string         `json:"text"`
-	CreatedAt  string         `json:"created_at"`
-	Notes      []ArchivedNote `json:"notes"`
-	Repos      []string       `json:"repos,omitempty"`
-	Topics     []string       `json:"topics,omitempty"`
-	Agent      string         `json:"agent,omitempty"`
-	Priority   Priority       `json:"priority,omitempty"`
-	Type       Type           `json:"type,omitempty"`
-	File       *ArchivedFile  `json:"file,omitempty"`
-	ArchivedAt string         `json:"archived_at"`
+	ID            string                 `json:"id"`
+	Title         string                 `json:"title"`
+	Text          string                 `json:"text"`
+	CreatedAt     string                 `json:"created_at"`
+	StatusChanges []ArchivedStatusChange `json:"status_changes,omitempty"`
+	Notes         []ArchivedNote         `json:"notes"`
+	Repos         []string               `json:"repos,omitempty"`
+	Topics        []string               `json:"topics,omitempty"`
+	Agent         string                 `json:"agent,omitempty"`
+	Priority      Priority               `json:"priority,omitempty"`
+	Type          Type                   `json:"type,omitempty"`
+	Assessments   []ArchivedAssessment   `json:"assessments,omitempty"`
+	File          *ArchivedFile          `json:"file,omitempty"`
+	ArchivedAt    string                 `json:"archived_at"`
+}
+
+// ArchivedStatusChange is one status change of an archived item.
+type ArchivedStatusChange struct {
+	At    string `json:"at"`
+	Value Status `json:"value"`
+}
+
+// ArchivedAssessment is one entry of an archived item's assessment log.
+type ArchivedAssessment struct {
+	At      string  `json:"at"`
+	Outcome Outcome `json:"outcome"`
+	Why     string  `json:"why"`
+	Agent   string  `json:"agent"`
+	Job     string  `json:"job,omitempty"`
+	Checked string  `json:"checked,omitempty"`
+	Next    string  `json:"next,omitempty"`
 }
 
 // ArchivedNote is one note of an archived item.
@@ -465,6 +484,12 @@ func toArchived(item Item, at string) ArchivedItem {
 		notes = append(notes, ArchivedNote(note))
 	}
 	archived := ArchivedItem{ID: item.ID, Title: item.Title, Text: item.Text, CreatedAt: item.CreatedAt, Notes: notes, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, ArchivedAt: at}
+	for _, change := range item.StatusChanges {
+		archived.StatusChanges = append(archived.StatusChanges, ArchivedStatusChange(change))
+	}
+	for _, assessment := range item.Assessments {
+		archived.Assessments = append(archived.Assessments, ArchivedAssessment(assessment))
+	}
 	if item.File != nil {
 		archived.File = &ArchivedFile{Name: item.File.Name, Size: item.File.Size}
 	}
@@ -475,6 +500,7 @@ func toArchived(item Item, at string) ArchivedItem {
 func sameArchived(a, b ArchivedItem) bool {
 	return a.ID == b.ID && a.Title == b.Title && a.Text == b.Text && a.CreatedAt == b.CreatedAt && a.Agent == b.Agent && a.Priority == b.Priority && a.Type == b.Type &&
 		slices.EqualFunc(a.Notes, b.Notes, sameArchivedNote) && slices.Equal(a.Repos, b.Repos) && slices.Equal(a.Topics, b.Topics) &&
+		slices.Equal(a.StatusChanges, b.StatusChanges) && slices.Equal(a.Assessments, b.Assessments) &&
 		(a.File == nil) == (b.File == nil) && (a.File == nil || *a.File == *b.File)
 }
 

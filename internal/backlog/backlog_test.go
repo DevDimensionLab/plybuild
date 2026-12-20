@@ -151,7 +151,8 @@ func TestNotesAppendInOrderAndKeepExistingFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSummary := Summary{ID: item.ID, Title: schedulerTitle, CreatedAt: "2026-11-04T21:30:00Z", UpdatedAt: "2026-11-04T23:30:00Z", NoteCount: 2, Status: StatusOpen, Agent: fixtureAgent}
+	wantSummary := Summary{ID: item.ID, Title: schedulerTitle, CreatedAt: "2026-11-04T21:30:00Z", UpdatedAt: "2026-11-04T23:30:00Z", NoteCount: 2, Status: StatusOpen, Phase: PhaseNew,
+		NoteTimes: []NoteTime{{At: "2026-11-04T22:30:00Z"}, {At: "2026-11-04T23:30:00Z"}}, Agent: fixtureAgent}
 	if len(result.Items) != 1 || !reflect.DeepEqual(result.Items[0], wantSummary) {
 		t.Fatalf("list = %+v", result)
 	}
@@ -499,25 +500,31 @@ func TestMissingNullOrUnknownStatusIsInvalidWithoutRewrite(t *testing.T) {
 	}
 }
 
-func TestSetStatusAllowsEveryTransitionAndChangesOnlyStatus(t *testing.T) {
+func TestSetStatusAllowsEveryTransitionAndRecordsEachChange(t *testing.T) {
 	store := testStore(t)
 	item, err := store.Add(schedulerTitle, "text\n", fixtureAgent)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || item.StatusChanges != nil {
+		t.Fatalf("add = %+v, %v", item, err)
 	}
 	store.now = func() time.Time { return fixedTime.Add(time.Hour) }
 	if _, err := store.AddNote(item.ID, "first\n"); err != nil {
 		t.Fatal(err)
 	}
-	store.now = func() time.Time { return fixedTime.Add(5 * time.Hour) }
+	now := fixedTime.Add(4 * time.Hour)
+	store.now = func() time.Time { now = now.Add(time.Hour); return now }
 	path := filepath.Join(store.dir, item.ID+".json")
-	encoded := func(status Status) string {
+	encoded := func(status Status, changes []StatusChange) string {
+		entries := []string{}
+		for _, change := range changes {
+			entries = append(entries, "    {\n      \"at\": \""+change.At+"\",\n      \"value\": \""+string(change.Value)+"\"\n    }")
+		}
 		return "{\n" +
 			"  \"id\": \"20261104-47530e79\",\n" +
 			"  \"title\": \"Scheduler: kjør nattlig opprydding\",\n" +
 			"  \"text\": \"text\\n\",\n" +
 			"  \"created_at\": \"2026-11-04T21:30:00Z\",\n" +
 			"  \"status\": \"" + string(status) + "\",\n" +
+			"  \"status_changes\": [\n" + strings.Join(entries, ",\n") + "\n  ],\n" +
 			"  \"notes\": [\n" +
 			"    {\n" +
 			"      \"at\": \"2026-11-04T22:30:00Z\",\n" +
@@ -528,20 +535,31 @@ func TestSetStatusAllowsEveryTransitionAndChangesOnlyStatus(t *testing.T) {
 			"}\n"
 	}
 	// open→done→open covers every transition, including reopening.
-	for _, status := range []Status{StatusDone, StatusOpen} {
+	wantChanges := []StatusChange{}
+	for i, status := range []Status{StatusDone, StatusOpen} {
 		set, err := store.SetStatus(item.ID, status)
-		if err != nil || set.Status != status || set.Text != "text\n" || len(set.Notes) != 1 {
+		wantChanges = append(wantChanges, StatusChange{At: []string{"2026-11-05T02:30:00Z", "2026-11-05T03:30:00Z"}[i], Value: status})
+		if err != nil || set.Status != status || set.Text != "text\n" || len(set.Notes) != 1 || !reflect.DeepEqual(set.StatusChanges, wantChanges) {
 			t.Fatalf("set status %s = %+v, %v", status, set, err)
 		}
 		contents, err := os.ReadFile(path)
-		if err != nil || string(contents) != encoded(status) {
-			t.Fatalf("file =\n%s\nwant\n%s", contents, encoded(status))
+		if err != nil || string(contents) != encoded(status, wantChanges) {
+			t.Fatalf("file =\n%s\nwant\n%s", contents, encoded(status, wantChanges))
 		}
 		result, err := store.List()
-		want := Summary{ID: item.ID, Title: schedulerTitle, CreatedAt: "2026-11-04T21:30:00Z", UpdatedAt: "2026-11-04T22:30:00Z", NoteCount: 1, Status: status, Agent: fixtureAgent}
+		want := Summary{ID: item.ID, Title: schedulerTitle, CreatedAt: "2026-11-04T21:30:00Z", UpdatedAt: "2026-11-04T22:30:00Z", NoteCount: 1, Status: status, StatusChanges: wantChanges,
+			Phase: []Phase{PhaseDone, PhaseNew}[i], NoteTimes: []NoteTime{{At: "2026-11-04T22:30:00Z"}}, Agent: fixtureAgent}
 		if err != nil || len(result.Items) != 1 || !reflect.DeepEqual(result.Items[0], want) {
 			t.Fatalf("list = %+v, %v", result, err)
 		}
+	}
+	// A repeated status is no change, and other writes keep the history.
+	if _, err := store.SetStatus(item.ID, StatusOpen); err != nil {
+		t.Fatal(err)
+	}
+	noted, err := store.AddNote(item.ID, "second")
+	if err != nil || !reflect.DeepEqual(noted.StatusChanges, wantChanges) {
+		t.Fatalf("status changes after a repeat and a note = %+v, %v", noted.StatusChanges, err)
 	}
 }
 
@@ -739,21 +757,182 @@ func TestSetStatusErrors(t *testing.T) {
 	}
 }
 
-func TestStoredAutomationMustBeAString(t *testing.T) {
-	for _, value := range []string{"null", "1"} {
-		t.Run(value, func(t *testing.T) {
-			store := testStore(t)
-			contents := statusItemFile("  \"status\": \"open\",\n  \"automation\": " + value + ",\n")
-			writeItemFile(t, store, statusItemID, contents)
-			_, err := store.Read(statusItemID)
+func TestAssessAppendsToLogAndLatestGivesAutomation(t *testing.T) {
+	store := testStore(t)
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list, err := store.List(); err != nil || list.Items[0].Automation != "" || list.Items[0].AutomationWhy != "" || list.Items[0].Assessments != nil {
+		t.Fatalf("list before assessment = %+v, %v", list, err)
+	}
+	now := fixedTime
+	store.now = func() time.Time { now = now.Add(time.Hour); return now }
+	first := Assessment{Outcome: OutcomeReady, Why: "  Liten, avgrenset feil  ", Agent: fixtureAgent, Job: " backlog-assess ", Checked: "ply@e799e03a"}
+	if _, err := store.Assess(item.ID, first); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := store.List(); err != nil || list.Items[0].Automation != AutomationYes || list.Items[0].AutomationWhy != "Liten, avgrenset feil" {
+		t.Fatalf("list after ready = %+v, %v", list, err)
+	}
+	second := Assessment{Outcome: OutcomeOwnerChoice, Why: "Krever eierens valg", Agent: "other-planner", Next: "\n Spør eieren om A eller B.\n"}
+	if _, err := store.Assess(item.ID, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddNote(item.ID, "note"); err != nil {
+		t.Fatal(err)
+	}
+	read, err := store.SetStatus(item.ID, StatusDone)
+	want := []Assessment{
+		{At: "2026-11-04T22:30:00Z", Outcome: OutcomeReady, Why: "Liten, avgrenset feil", Agent: fixtureAgent, Job: "backlog-assess", Checked: "ply@e799e03a"},
+		{At: "2026-11-04T23:30:00Z", Outcome: OutcomeOwnerChoice, Why: "Krever eierens valg", Agent: "other-planner", Next: "Spør eieren om A eller B."},
+	}
+	if err != nil || !reflect.DeepEqual(read.Assessments, want) {
+		t.Fatalf("assessments = %+v, %v\nwant %+v", read.Assessments, err, want)
+	}
+	if latest, ok := read.LatestAssessment(); !ok || latest != want[1] || latest.Automation() != AutomationNo {
+		t.Fatalf("latest = %+v, %v", latest, ok)
+	}
+	list, err := store.List()
+	if err != nil || list.Items[0].Automation != AutomationNo || list.Items[0].AutomationWhy != "Krever eierens valg" || !reflect.DeepEqual(list.Items[0].Assessments, want) {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	stored, err := os.ReadFile(store.path(item.ID))
+	wantLog := "  \"assessments\": [\n    {\n      \"at\": \"2026-11-04T22:30:00Z\",\n      \"outcome\": \"ready\",\n      \"why\": \"Liten, avgrenset feil\",\n      \"agent\": \"fixture-planner\",\n      \"job\": \"backlog-assess\",\n      \"checked\": \"ply@e799e03a\"\n    },\n" +
+		"    {\n      \"at\": \"2026-11-04T23:30:00Z\",\n      \"outcome\": \"owner_choice\",\n      \"why\": \"Krever eierens valg\",\n      \"agent\": \"other-planner\",\n      \"next\": \"Spør eieren om A eller B.\"\n    }\n  ]\n}\n"
+	if err != nil || !strings.HasSuffix(string(stored), wantLog) || strings.Contains(string(stored), "\"automation\"") || strings.Contains(string(stored), "\"phase\"") {
+		t.Fatalf("stored = %s, %v", stored, err)
+	}
+}
+
+func TestEveryOutcomeIsStoredAndOnlyReadyGivesAutomationYes(t *testing.T) {
+	store := testStore(t)
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for outcome, automation := range map[Outcome]Automation{OutcomeReady: AutomationYes, OutcomeOwnerChoice: AutomationNo, OutcomeUnknownCause: AutomationNo, OutcomeOtherOwner: AutomationNo, OutcomeClose: AutomationNo} {
+		next := "what a later assessment needs"
+		if outcome == OutcomeReady {
+			next = ""
+		}
+		assessed, err := store.Assess(item.ID, Assessment{Outcome: outcome, Why: "why", Agent: fixtureAgent, Next: next})
+		latest, ok := assessed.LatestAssessment()
+		if err != nil || !ok || latest.Outcome != outcome || latest.Next != next || latest.Automation() != automation {
+			t.Fatalf("assess %s = %+v, %v", outcome, latest, err)
+		}
+		if list, err := store.List(); err != nil || list.Items[0].Automation != automation {
+			t.Fatalf("list after %s = %+v, %v", outcome, list, err)
+		}
+	}
+}
+
+func TestAssessAcceptsTheLongestWhyAndNext(t *testing.T) {
+	store := testStore(t)
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why, next := strings.Repeat("å", 240), strings.Repeat("ø", 1000)
+	assessed, err := store.Assess(item.ID, Assessment{Outcome: OutcomeUnknownCause, Why: why, Agent: fixtureAgent, Next: next})
+	if err != nil || len(assessed.Assessments) != 1 || assessed.Assessments[0].Why != why || assessed.Assessments[0].Next != next {
+		t.Fatalf("assess = %+v, %v", assessed, err)
+	}
+}
+
+func TestAssessRejectsInvalidInputWithoutWriting(t *testing.T) {
+	store := testStore(t)
+	item, err := store.Add(schedulerTitle, "text", fixtureAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := Assessment{Outcome: OutcomeOwnerChoice, Why: "why", Agent: fixtureAgent}
+	if _, err := store.Assess(item.ID, valid); err != nil {
+		t.Fatal(err)
+	}
+	before := backlogFiles(t, store)
+	with := func(change func(*Assessment)) Assessment {
+		a := valid
+		change(&a)
+		return a
+	}
+	const outcomes = "outcome must be one of ready, owner_choice, unknown_cause, other_owner, close"
+	for name, test := range map[string]struct {
+		id     string
+		a      Assessment
+		detail string
+	}{
+		"no outcome":        {item.ID, with(func(a *Assessment) { a.Outcome = "" }), outcomes},
+		"unknown outcome":   {item.ID, with(func(a *Assessment) { a.Outcome = "maybe" }), outcomes},
+		"removed yes":       {item.ID, with(func(a *Assessment) { a.Outcome = "yes" }), outcomes},
+		"a phase":           {item.ID, with(func(a *Assessment) { a.Outcome = "new" }), outcomes},
+		"no why":            {item.ID, with(func(a *Assessment) { a.Why = " \t" }), "why must be one non-empty line of at most 240 characters"},
+		"two-line why":      {item.ID, with(func(a *Assessment) { a.Why = "a\nb" }), "why must be one non-empty line of at most 240 characters"},
+		"too long why":      {item.ID, with(func(a *Assessment) { a.Why = strings.Repeat("å", 241) }), "why must be one non-empty line of at most 240 characters"},
+		"invalid why":       {item.ID, with(func(a *Assessment) { a.Why = "\xff" }), "why must be one non-empty line of at most 240 characters"},
+		"no agent":          {item.ID, with(func(a *Assessment) { a.Agent = "" }), "agent name is required"},
+		"two-line agent":    {item.ID, with(func(a *Assessment) { a.Agent = "a\nb" }), "agent must be one line of at most 100 characters"},
+		"two-line job":      {item.ID, with(func(a *Assessment) { a.Job = "a\nb" }), "job must be one line of at most 100 characters"},
+		"checked no commit": {item.ID, with(func(a *Assessment) { a.Checked = "ply" }), "checked must be <repo>@<commit> with 7 to 64 hexadecimal digits"},
+		"checked no repo":   {item.ID, with(func(a *Assessment) { a.Checked = "@e799e03a" }), "checked must be <repo>@<commit> with 7 to 64 hexadecimal digits"},
+		"checked not hex":   {item.ID, with(func(a *Assessment) { a.Checked = "ply@master" }), "checked must be <repo>@<commit> with 7 to 64 hexadecimal digits"},
+		"checked short":     {item.ID, with(func(a *Assessment) { a.Checked = "ply@e799e0" }), "checked must be <repo>@<commit> with 7 to 64 hexadecimal digits"},
+		"next with ready":   {item.ID, with(func(a *Assessment) { a.Outcome, a.Next = OutcomeReady, "next" }), "next is not given with outcome ready"},
+		"too long next":     {item.ID, with(func(a *Assessment) { a.Next = strings.Repeat("ø", 1001) }), "next must be UTF-8 of at most 1000 characters"},
+		"invalid next":      {item.ID, with(func(a *Assessment) { a.Next = "\xff" }), "next must be UTF-8 of at most 1000 characters"},
+		"own timestamp":     {item.ID, with(func(a *Assessment) { a.At = "2026-01-01T00:00:00Z" }), "the assessment time is set by the store"},
+		"invalid id":        {"../x", valid, "invalid item id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := store.Assess(test.id, test.a)
 			requireClass(t, err, ClassInvalidArguments)
-			if err.Error() != ClassInvalidArguments+": automation must be a string" {
-				t.Fatalf("read = %v", err)
+			if got := detail(err); got != test.detail {
+				t.Fatalf("detail = %q, want %q", got, test.detail)
 			}
-			list, err := store.List()
-			want := []InvalidFile{{File: statusItemID + ".json", Error: "automation must be a string"}}
-			if err != nil || len(list.Items) != 0 || !reflect.DeepEqual(list.Invalid, want) {
-				t.Fatalf("list = %+v, %v", list, err)
+		})
+	}
+	_, err = store.Assess("20261104-00000000", valid)
+	requireClass(t, err, ClassItemNotFound)
+	if after := backlogFiles(t, store); !reflect.DeepEqual(after, before) {
+		t.Fatalf("rejected assessments changed the backlog:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+func TestStoredAutomationWithoutLogIsNoAssessment(t *testing.T) {
+	store := testStore(t)
+	writeItemFile(t, store, statusItemID, statusItemFile("  \"status\": \"open\",\n  \"automation\": \"yes\",\n"))
+	item, err := store.Read(statusItemID)
+	if _, ok := item.LatestAssessment(); err != nil || ok || item.Assessments != nil {
+		t.Fatalf("read = %+v, %v", item, err)
+	}
+	if list, err := store.List(); err != nil || len(list.Items) != 1 || list.Items[0].Automation != "" || len(list.Invalid) != 0 {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+}
+
+func TestStoredAssessmentWithUnknownOutcomeIsReadable(t *testing.T) {
+	store := testStore(t)
+	log := "  \"assessments\": [{\"at\": \"2026-11-04T21:30:00Z\", \"outcome\": \"future\", \"why\": \"w\", \"agent\": \"a\"}],\n"
+	writeItemFile(t, store, statusItemID, statusItemFile("  \"status\": \"open\",\n"+log))
+	list, err := store.List()
+	if err != nil || len(list.Items) != 1 || list.Items[0].Automation != AutomationNo || list.Items[0].AutomationWhy != "w" || list.Items[0].Phase != "future" {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+}
+
+// An assessment in the removed form (value yes or no) has no outcome.
+func TestStoredAssessmentWithoutOutcomeIsInvalid(t *testing.T) {
+	for name, outcome := range map[string]string{"removed value": "\"value\": \"yes\"", "null": "\"outcome\": null", "empty": "\"outcome\": \"\""} {
+		t.Run(name, func(t *testing.T) {
+			store := testStore(t)
+			log := "  \"assessments\": [{\"at\": \"2026-11-04T21:30:00Z\", " + outcome + ", \"why\": \"w\", \"agent\": \"a\"}],\n"
+			writeItemFile(t, store, statusItemID, statusItemFile("  \"status\": \"open\",\n"+log))
+			_, err := store.Read(statusItemID)
+			requireClass(t, err, ClassItemInvalid)
+			list, listErr := store.List()
+			want := []InvalidFile{{File: statusItemID + ".json", Error: "assessment without outcome"}}
+			if detail(err) != "assessment without outcome" || listErr != nil || len(list.Items) != 0 || !reflect.DeepEqual(list.Invalid, want) {
+				t.Fatalf("read = %v, list = %+v, %v", err, list, listErr)
 			}
 		})
 	}

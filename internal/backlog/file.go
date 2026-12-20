@@ -34,11 +34,11 @@ const (
 // file at the absolute path source. The source is opened read-only and never changed.
 // The item file is written last; a failed write removes the copy only when the item is proven absent.
 func (s Store) AddFile(title, source, agent string) (Item, error) {
-	return s.AddFileWithAgentAndPriority(title, source, agent, "", "")
+	return s.AddFileWithAgentAndPriority(title, source, agent, "", "", nil)
 }
 
-// AddFileWithAgentAndPriority creates an item with a file copy, an agent and optional priority and type.
-func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority Priority, itemType Type) (Item, error) {
+// AddFileWithAgentAndPriority creates an item with a file copy, an agent and optional priority, type and repo IDs.
+func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority Priority, itemType Type, repos []string) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
 	}
@@ -53,6 +53,10 @@ func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority
 		return Item{}, err
 	}
 	if err := itemType.Validate(); err != nil {
+		return Item{}, err
+	}
+	repos, _, err = checkTags(repos, nil)
+	if err != nil {
 		return Item{}, err
 	}
 	if !filepath.IsAbs(source) {
@@ -111,7 +115,7 @@ func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority
 			return Item{}, ioError("move file", err)
 		}
 		moved = true
-		item := Item{ID: id, Title: title, Text: "", CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, File: &File{Name: name, Size: size}, Agent: agent, Priority: priority, Type: itemType}
+		item := Item{ID: id, Title: title, Text: "", CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, File: &File{Name: name, Size: size}, Repos: repos, Agent: agent, Priority: priority, Type: itemType}
 		if err := s.publish(item, directory); err != nil {
 			// Replaced=false does not prove absence; only a missing item file does.
 			if _, statErr := os.Lstat(s.path(id)); errors.Is(statErr, fs.ErrNotExist) {

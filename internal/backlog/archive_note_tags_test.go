@@ -178,7 +178,7 @@ func TestSetPriorityAcceptsOnlyOneToTen(t *testing.T) {
 	for _, value := range []string{"0", "11", "07", "7.0", "+7", " 7", "p1", "p2", "p3"} {
 		_, err := f.store.SetPriority(item.ID, Priority(value))
 		requireClass(t, err, ClassInvalidArguments)
-		_, err = f.store.AddWithAgentAndPriority("t", "x", fixtureAgent, Priority(value), "")
+		_, err = f.store.AddWithAgentAndPriority("t", "x", fixtureAgent, Priority(value), "", nil)
 		requireClass(t, err, ClassInvalidArguments)
 	}
 	for _, value := range []string{"1", "10", ""} {

@@ -21,6 +21,9 @@ import (
 type backlogFixture struct {
 	roots     map[string]string
 	workspace string
+	// questions, when set, stands in for the Project's question inventory:
+	// it gives the IDs of the backlog items that wait on the owner.
+	questions func() (map[string]bool, error)
 }
 
 const backlogTestAgent = "ply-planner"
@@ -54,13 +57,20 @@ func newBacklogFixture(t *testing.T, projects ...string) backlogFixture {
 // show stands in for workspace.ShowProject so the real data path resolution runs.
 func (f backlogFixture) show(id workspace.ProjectID) (workspace.ProjectResult, error) {
 	if root, ok := f.roots[string(id)]; ok {
-		return workspace.ProjectResult{Workspace: f.workspace, Project: workspace.ProjectRecord{ID: id, Wrapper: root}}, nil
+		return workspace.ProjectResult{Workspace: f.workspace, Project: workspace.ProjectRecord{ID: id, Wrapper: root, RepoIDs: []workspace.RepoID{"code"}}}, nil
 	}
 	return workspace.ProjectResult{}, &workspace.ProjectError{Class: workspace.ErrorProjectNotFound, Detail: "project " + string(id) + " is not registered in Ply workspace /ws"}
 }
 
 func (f backlogFixture) run(stdin string, args ...string) (string, error) {
-	command := newBacklogCommandWithDirectory(backlogDirectory(f.show))
+	resolve := backlogDirectory(f.show)
+	command := newBacklogCommandWithDirectory(func(project string) (backlogPaths, error) {
+		paths, err := resolve(project)
+		if f.questions != nil {
+			paths.waitingOnOwner = f.questions
+		}
+		return paths, err
+	})
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -101,6 +111,12 @@ func snapshotTree(t *testing.T, roots map[string]string) map[string]string {
 		}
 	}
 	return out
+}
+
+// shownItemJSON is item JSON as a command printed or stored it, the way show
+// prints it: with the computed phase after the stored fields.
+func shownItemJSON(item, phase string) string {
+	return strings.TrimSuffix(item, "\n}\n") + ",\n  \"phase\": \"" + phase + "\"\n}\n"
 }
 
 func decodeBacklogItem(t *testing.T, raw string) backlog.Item {
@@ -145,7 +161,7 @@ func TestBacklogListWithoutDirectoryIsEmptyAndCreatesNothing(t *testing.T) {
 func TestBacklogAddShowNoteListUseSelectedProjectRoot(t *testing.T) {
 	f := newBacklogFixture(t, "ply", "other")
 	text := "  a\n\n## b\n---\n"
-	added := f.success(t, text, "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "  Scheduler: kjør nattlig opprydding ", "--format", "json")
+	added := f.success(t, text, "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "  Scheduler: kjør nattlig opprydding ", "--format", "json")
 	item := decodeBacklogItem(t, added)
 	if item.Title != "Scheduler: kjør nattlig opprydding" || item.Text != text || item.Status != backlog.StatusOpen || len(item.Notes) != 0 {
 		t.Fatalf("added item = %#v", item)
@@ -157,7 +173,7 @@ func TestBacklogAddShowNoteListUseSelectedProjectRoot(t *testing.T) {
 	if added != string(file) {
 		t.Fatalf("add stdout differs from item file:\n%s\n%s", added, file)
 	}
-	if shown := f.success(t, "", "show", "--project", "ply", item.ID, "--format", "json"); shown != string(file) {
+	if shown := f.success(t, "", "show", "--project", "ply", item.ID, "--format", "json"); shown != shownItemJSON(string(file), "new") {
 		t.Fatalf("show = %s, want %s", shown, file)
 	}
 	if _, err := os.Stat(filepath.Join(f.roots["other"], "data", "backlog")); !errors.Is(err, fs.ErrNotExist) {
@@ -178,7 +194,8 @@ func TestBacklogAddShowNoteListUseSelectedProjectRoot(t *testing.T) {
 		t.Fatalf("note stdout differs from item file:\n%s\n%s", second, file)
 	}
 	list := decodeBacklogList(t, f.success(t, "", "list", "--project", "ply", "--format", "json"))
-	want := []backlog.Summary{{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: noted.Notes[1].At, NoteCount: 2, Status: backlog.StatusOpen, Agent: backlogTestAgent}}
+	want := []backlog.Summary{{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: noted.Notes[1].At, NoteCount: 2, Status: backlog.StatusOpen, Phase: backlog.PhaseNew,
+		NoteTimes: []backlog.NoteTime{{At: noted.Notes[0].At}, {At: noted.Notes[1].At}}, Agent: backlogTestAgent}}
 	if list.Project != "ply" || !reflect.DeepEqual(list.Items, want) || len(list.Invalid) != 0 {
 		t.Fatalf("list = %#v", list)
 	}
@@ -189,22 +206,23 @@ func TestBacklogTextFormatIsDefault(t *testing.T) {
 	if out := f.success(t, "", "list", "--project", "ply"); out != "No backlog items in project ply.\n" {
 		t.Fatalf("empty list text = %q", out)
 	}
-	item := decodeBacklogItem(t, f.success(t, "Tekst\n", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Tittel", "--format", "json"))
+	item := decodeBacklogItem(t, f.success(t, "Tekst\n", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "Tittel", "--format", "json"))
 	f.success(t, "Note\n", "note", "--project", "ply", item.ID)
 	shown := f.success(t, "", "show", "--project", "ply", item.ID)
 	noted := decodeBacklogItem(t, f.success(t, "", "show", "--project", "ply", item.ID, "--format", "json"))
-	wantShow := item.ID + "  Tittel\nCreated: " + item.CreatedAt + "\nStatus: open\nagent: " + backlogTestAgent + "\n\nTekst\n\nNote 1 " + noted.Notes[0].At + ":\nNote\n"
+	wantShow := item.ID + "  Tittel\nCreated: " + item.CreatedAt + "\nStatus: open\nagent: " + backlogTestAgent + "\nphase: new\n\nTekst\n\nNote 1 " + noted.Notes[0].At + ":\nNote\n"
 	if shown != wantShow {
 		t.Fatalf("show text = %q, want %q", shown, wantShow)
 	}
-	if listed := f.success(t, "", "list", "--project", "ply"); listed != item.ID+"  "+noted.Notes[0].At+"  1 notes  open  Tittel  agent: "+backlogTestAgent+"\n" {
+	if listed := f.success(t, "", "list", "--project", "ply"); listed != item.ID+"  "+noted.Notes[0].At+"  1 notes  open  Tittel  agent: "+backlogTestAgent+"  phase: new\n" {
 		t.Fatalf("list text = %q", listed)
 	}
-	wantDone := strings.Replace(wantShow, "Status: open\n", "Status: done\n", 1)
+	// Only show and list compute the phase; a command that changes the item prints it without.
+	wantDone := strings.Replace(strings.Replace(wantShow, "Status: open\n", "Status: done\n", 1), "phase: new\n", "", 1)
 	if done := f.success(t, "", "status", "--project", "ply", "--value", "done", item.ID); done != wantDone {
 		t.Fatalf("status text = %q, want %q", done, wantDone)
 	}
-	if listed := f.success(t, "", "list", "--project", "ply"); listed != item.ID+"  "+noted.Notes[0].At+"  1 notes  done  Tittel  agent: "+backlogTestAgent+"\n" {
+	if listed := f.success(t, "", "list", "--project", "ply"); listed != item.ID+"  "+noted.Notes[0].At+"  1 notes  done  Tittel  agent: "+backlogTestAgent+"  phase: done\n" {
 		t.Fatalf("done list text = %q", listed)
 	}
 	if listed := f.success(t, "", "list", "--project", "ply", "--status", "open"); listed != "No open backlog items in project ply.\n" {
@@ -214,7 +232,7 @@ func TestBacklogTextFormatIsDefault(t *testing.T) {
 
 func TestBacklogJSONOutputContainsStatusAndNoReady(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
-	added := f.success(t, "Tekst\n", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Tittel", "--format", "json")
+	added := f.success(t, "Tekst\n", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "Tittel", "--format", "json")
 	item := decodeBacklogItem(t, added)
 	noted := f.success(t, "Note\n", "note", "--project", "ply", item.ID, "--format", "json")
 	shown := f.success(t, "", "show", "--project", "ply", item.ID, "--format", "json")
@@ -244,7 +262,7 @@ func TestBacklogJSONOutputContainsStatusAndNoReady(t *testing.T) {
 
 func TestBacklogStatusSetsEveryValueAndRepeatsWithoutWriting(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
-	item := decodeBacklogItem(t, f.success(t, "Tekst\n", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Tittel", "--format", "json"))
+	item := decodeBacklogItem(t, f.success(t, "Tekst\n", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "Tittel", "--format", "json"))
 	f.success(t, "Note\n", "note", "--project", "ply", item.ID)
 	path := filepath.Join(f.roots["ply"], "data", "backlog", item.ID+".json")
 	before := decodeBacklogItem(t, f.success(t, "", "show", "--project", "ply", item.ID, "--format", "json"))
@@ -265,10 +283,16 @@ func TestBacklogStatusSetsEveryValueAndRepeatsWithoutWriting(t *testing.T) {
 			t.Fatal(err)
 		}
 		out := f.success(t, "", "status", "--project", "ply", "--value", string(step.value), item.ID, "--format", "json")
-		if shown := f.success(t, "", "show", "--project", "ply", item.ID, "--format", "json"); out != shown {
+		if shown := f.success(t, "", "show", "--project", "ply", item.ID, "--format", "json"); !reflect.DeepEqual(decodeBacklogItem(t, out), decodeBacklogItem(t, shown)) {
 			t.Fatalf("status %s stdout = %s, want show %s", step.value, out, shown)
 		}
 		got := decodeBacklogItem(t, out)
+		if step.write {
+			if len(got.StatusChanges) != len(before.StatusChanges)+1 || got.StatusChanges[len(got.StatusChanges)-1].Value != step.value || got.StatusChanges[len(got.StatusChanges)-1].At == "" {
+				t.Fatalf("status %s did not record the change: %+v", step.value, got.StatusChanges)
+			}
+			before.StatusChanges = got.StatusChanges
+		}
 		want := before
 		want.Status = step.value
 		if !reflect.DeepEqual(got, want) {
@@ -287,7 +311,7 @@ func TestBacklogStatusSetsEveryValueAndRepeatsWithoutWriting(t *testing.T) {
 
 func TestBacklogNoteKeepsEveryStatus(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
-	item := decodeBacklogItem(t, f.success(t, "Tekst\n", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Tittel", "--format", "json"))
+	item := decodeBacklogItem(t, f.success(t, "Tekst\n", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "Tittel", "--format", "json"))
 	for _, status := range []backlog.Status{backlog.StatusDone, backlog.StatusOpen} {
 		f.success(t, "", "status", "--project", "ply", "--value", string(status), item.ID)
 		noted := decodeBacklogItem(t, f.success(t, "Note\n", "note", "--project", "ply", item.ID, "--format", "json"))
@@ -301,7 +325,7 @@ func TestBacklogListFiltersByStatusAndKeepsInvalidFiles(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
 	ids := map[backlog.Status]string{}
 	for _, status := range []backlog.Status{backlog.StatusOpen, backlog.StatusDone} {
-		item := decodeBacklogItem(t, f.success(t, "x", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", string(status), "--format", "json"))
+		item := decodeBacklogItem(t, f.success(t, "x", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", string(status), "--format", "json"))
 		f.success(t, "", "status", "--project", "ply", "--value", string(status), item.ID)
 		ids[status] = item.ID
 	}
@@ -364,7 +388,7 @@ func TestBacklogItemWithoutValidStatusIsInvalidAndNeverRewritten(t *testing.T) {
 
 func TestBacklogRemovedReadyCommandIsRejected(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
-	item := decodeBacklogItem(t, f.success(t, "x", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "T", "--format", "json"))
+	item := decodeBacklogItem(t, f.success(t, "x", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "T", "--format", "json"))
 	before := snapshotTree(t, f.roots)
 	// Nested as under RootCmd, where Cobra does not report unknown subcommands itself.
 	parent := &cobra.Command{Use: "ply"}
@@ -389,7 +413,7 @@ func TestBacklogRemovedReadyCommandIsRejected(t *testing.T) {
 
 func TestBacklogInvalidItemFileIsListedAndRejectedByShow(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
-	item := decodeBacklogItem(t, f.success(t, "gyldig\n", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Gyldig", "--format", "json"))
+	item := decodeBacklogItem(t, f.success(t, "gyldig\n", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "Gyldig", "--format", "json"))
 	if err := os.WriteFile(filepath.Join(f.roots["ply"], "data", "backlog", "20261103-0badf00d.json"), []byte("{"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +431,7 @@ func TestBacklogInvalidItemFileIsListedAndRejectedByShow(t *testing.T) {
 
 func TestBacklogRejectedInputWritesNothing(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
-	item := decodeBacklogItem(t, f.success(t, "eksisterende\n", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Eksisterende", "--format", "json"))
+	item := decodeBacklogItem(t, f.success(t, "eksisterende\n", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "Eksisterende", "--format", "json"))
 	before := snapshotTree(t, f.roots)
 	tests := []struct {
 		name  string
@@ -415,17 +439,17 @@ func TestBacklogRejectedInputWritesNothing(t *testing.T) {
 		args  []string
 		class string
 	}{
-		{"empty text", "", []string{"add", "--agent", backlogTestAgent, "--project", "ply", "--title", "T"}, backlog.ClassInvalidArguments},
-		{"blank text", " \n\t", []string{"add", "--agent", backlogTestAgent, "--project", "ply", "--title", "T"}, backlog.ClassInvalidArguments},
-		{"too large text", strings.Repeat("x", 64*1024+1), []string{"add", "--agent", backlogTestAgent, "--project", "ply", "--title", "T"}, backlog.ClassInvalidArguments},
-		{"invalid UTF-8", "\xff\n", []string{"add", "--agent", backlogTestAgent, "--project", "ply", "--title", "T"}, backlog.ClassInvalidArguments},
-		{"multiline title", "tekst", []string{"add", "--agent", backlogTestAgent, "--project", "ply", "--title", "a\nb"}, backlog.ClassInvalidArguments},
-		{"missing title", "tekst", []string{"add", "--agent", backlogTestAgent, "--project", "ply"}, backlog.ClassInvalidArguments},
+		{"empty text", "", []string{"add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "T"}, backlog.ClassInvalidArguments},
+		{"blank text", " \n\t", []string{"add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "T"}, backlog.ClassInvalidArguments},
+		{"too large text", strings.Repeat("x", 64*1024+1), []string{"add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "T"}, backlog.ClassInvalidArguments},
+		{"invalid UTF-8", "\xff\n", []string{"add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "T"}, backlog.ClassInvalidArguments},
+		{"multiline title", "tekst", []string{"add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "a\nb"}, backlog.ClassInvalidArguments},
+		{"missing title", "tekst", []string{"add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply"}, backlog.ClassInvalidArguments},
 		{"blank note", "  ", []string{"note", "--project", "ply", item.ID}, backlog.ClassInvalidArguments},
 		{"unknown item note", "tekst", []string{"note", "--project", "ply", "20261104-00000000"}, backlog.ClassItemNotFound},
 		{"unknown item show", "", []string{"show", "--project", "ply", "20261104-00000000"}, backlog.ClassItemNotFound},
 		{"invalid item id", "", []string{"show", "--project", "ply", "../x"}, backlog.ClassInvalidArguments},
-		{"unknown project add", "tekst", []string{"add", "--agent", backlogTestAgent, "--project", "ghost", "--title", "T"}, string(workspace.ErrorProjectNotFound)},
+		{"unknown project add", "tekst", []string{"add", "--no-repo", "--agent", backlogTestAgent, "--project", "ghost", "--title", "T"}, string(workspace.ErrorProjectNotFound)},
 		{"unknown project list", "", []string{"list", "--project", "ghost"}, string(workspace.ErrorProjectNotFound)},
 		{"missing project", "", []string{"list"}, backlog.ClassInvalidArguments},
 		{"bad format", "", []string{"list", "--project", "ply", "--format", "yaml"}, backlog.ClassInvalidArguments},
@@ -570,11 +594,12 @@ func TestBacklogCommandsUseConfiguredDataPath(t *testing.T) {
 			directory := filepath.Join(f.roots["ply"], filepath.FromSlash(effective))
 			path := writeBacklogItem(t, directory, existingID, existing)
 
-			if out := f.success(t, "", "show", "--project", "ply", existingID, "--format", "json"); out != existing {
+			if out := f.success(t, "", "show", "--project", "ply", existingID, "--format", "json"); out != shownItemJSON(existing, "new") {
 				t.Fatalf("show = %s", out)
 			}
 			list := decodeBacklogList(t, f.success(t, "", "list", "--project", "ply", "--format", "json"))
-			want := []backlog.Summary{{ID: existingID, Title: "Eksisterende", CreatedAt: "2026-11-01T10:00:00Z", UpdatedAt: "2026-11-02T10:00:00Z", NoteCount: 1, Status: backlog.StatusOpen}}
+			want := []backlog.Summary{{ID: existingID, Title: "Eksisterende", CreatedAt: "2026-11-01T10:00:00Z", UpdatedAt: "2026-11-02T10:00:00Z", NoteCount: 1, Status: backlog.StatusOpen, Phase: backlog.PhaseNew,
+				NoteTimes: []backlog.NoteTime{{At: "2026-11-02T10:00:00Z"}}}}
 			if !reflect.DeepEqual(list.Items, want) || len(list.Invalid) != 0 {
 				t.Fatalf("list = %#v", list)
 			}
@@ -601,7 +626,7 @@ func TestBacklogCommandsUseConfiguredDataPath(t *testing.T) {
 			if entries, err := os.ReadDir(emptyRoot); err != nil || len(entries) != 0 {
 				t.Fatalf("list created %v, %v", entries, err)
 			}
-			added := decodeBacklogItem(t, f.success(t, "x", "add", "--agent", backlogTestAgent, "--project", "empty", "--title", "Ny", "--format", "json"))
+			added := decodeBacklogItem(t, f.success(t, "x", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "empty", "--title", "Ny", "--format", "json"))
 			if _, err := os.Stat(filepath.Join(emptyRoot, filepath.FromSlash(effective), added.ID+".json")); err != nil {
 				t.Fatalf("add did not create the configured directory: %v", err)
 			}
@@ -646,7 +671,7 @@ func TestBacklogRejectsDataPathOutsideWrapperBeforeAccess(t *testing.T) {
 			}
 			for _, args := range [][]string{
 				{"list", "--project", "ply"},
-				{"add", "--agent", backlogTestAgent, "--project", "ply", "--title", "t"},
+				{"add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "t"},
 				{"note", "--project", "ply", "20261104-47530e79"},
 				{"status", "--project", "ply", "--value", "done", "20261104-47530e79"},
 			} {
@@ -677,7 +702,7 @@ func TestBacklogAddRequiresDefinedAgent(t *testing.T) {
 		{name: "file", flags: []string{"--file", source}},
 	} {
 		t.Run(input.name, func(t *testing.T) {
-			args := append([]string{"add", "--project", "ply", "--title", "Owner", "--format", "json"}, input.flags...)
+			args := append([]string{"add", "--no-repo", "--project", "ply", "--title", "Owner", "--format", "json"}, input.flags...)
 			before := snapshotTree(t, f.roots)
 			for _, rejected := range []struct {
 				flags []string
@@ -711,6 +736,55 @@ func TestBacklogAddRequiresDefinedAgent(t *testing.T) {
 	}
 }
 
+func TestBacklogAddRequiresRepoOrNoRepo(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	source := filepath.Join(t.TempDir(), "spec.md")
+	if err := os.WriteFile(source, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []struct {
+		name  string
+		stdin string
+		flags []string
+	}{
+		{name: "stdin", stdin: "details"},
+		{name: "file", flags: []string{"--file", source}},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			args := append([]string{"add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Scoped", "--format", "json"}, input.flags...)
+			before := snapshotTree(t, f.roots)
+			for _, rejected := range []struct {
+				flags []string
+				want  string
+			}{
+				{nil, "give --repo <id> (repeatable) with a repo ID of project ply, or --no-repo for an item without a repo"},
+				{[]string{"--repo", "code", "--no-repo"}, "give --repo or --no-repo, not both"},
+				{[]string{"--repo", "ghost"}, "--repo must be a repo ID of project ply"},
+				{[]string{"--repo", "code", "--repo", "ghost"}, "--repo must be a repo ID of project ply"},
+				{[]string{"--repo", ""}, "--repo must be a repo ID of project ply"},
+			} {
+				out, err := f.run(input.stdin, append(args, rejected.flags...)...)
+				if out != "" || err == nil || err.Error() != backlog.ClassInvalidArguments+": "+rejected.want {
+					t.Errorf("add %v = %q, %v; want %s", rejected.flags, out, err, rejected.want)
+				}
+			}
+			if after := snapshotTree(t, f.roots); !reflect.DeepEqual(after, before) {
+				t.Error("rejected adds changed the backlog")
+			}
+			scoped := decodeBacklogItem(t, f.success(t, input.stdin, append(args, "--repo", "code", "--repo", " code ")...))
+			if !reflect.DeepEqual(scoped.Repos, []string{"code"}) {
+				t.Errorf("add --repo stored repos %v", scoped.Repos)
+			}
+			if shown := decodeBacklogItem(t, f.success(t, "", "show", "--project", "ply", "--format", "json", scoped.ID)); !reflect.DeepEqual(shown.Repos, []string{"code"}) {
+				t.Errorf("show after add --repo = %v", shown.Repos)
+			}
+			if unscoped := decodeBacklogItem(t, f.success(t, input.stdin, append(args, "--no-repo")...)); unscoped.Repos != nil {
+				t.Errorf("add --no-repo stored repos %v", unscoped.Repos)
+			}
+		})
+	}
+}
+
 func TestBacklogAgentSetAndValidation(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
 	const id = "20261101-0a0b0c0d"
@@ -735,7 +809,7 @@ func TestBacklogAgentSetAndValidation(t *testing.T) {
 		!strings.Contains(failure.Detail, "ply-planner") || !strings.Contains(failure.Detail, "other") {
 		t.Errorf("set undefined agent = %v", err)
 	}
-	if shown := f.success(t, "", "show", id, "--project", "ply", "--format", "json"); shown != set {
+	if shown := f.success(t, "", "show", id, "--project", "ply", "--format", "json"); shown != shownItemJSON(set, "new") {
 		t.Fatalf("show after rejected changes = %s, want %s", shown, set)
 	}
 	for _, args := range [][]string{{"show", id}, {"list"}} {
@@ -761,7 +835,7 @@ func TestBacklogAddAgentAndListExactAgentWithOtherFilters(t *testing.T) {
 
 	add := func(stdin, agent string, extra ...string) string {
 		t.Helper()
-		args := []string{"add", "--project", "ply", "--title", "Owner", "--format", "json", "--agent", agent}
+		args := []string{"add", "--no-repo", "--project", "ply", "--title", "Owner", "--format", "json", "--agent", agent}
 		out := f.success(t, stdin, append(args, extra...)...)
 		if !strings.Contains(out, `"agent": "`+agent+`"`) {
 			t.Fatalf("add --agent = %s", out)
@@ -799,7 +873,7 @@ func TestBacklogAddAgentAndListExactAgentWithOtherFilters(t *testing.T) {
 
 	before := snapshotTree(t, f.roots)
 	for _, extra := range [][]string{nil, {"--file", source}} {
-		_, err := f.run("details", append([]string{"add", "--project", "ply", "--title", "Invalid", "--agent", "a\nb"}, extra...)...)
+		_, err := f.run("details", append([]string{"add", "--no-repo", "--project", "ply", "--title", "Invalid", "--agent", "a\nb"}, extra...)...)
 		var failure *backlog.Error
 		if !errors.As(err, &failure) || failure.Class != backlog.ClassInvalidArguments {
 			t.Errorf("invalid add --agent %v error = %v", extra, err)
@@ -813,7 +887,7 @@ func TestBacklogAddAgentAndListExactAgentWithOtherFilters(t *testing.T) {
 func TestBacklogPrioritySetClearAndValidation(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
 	flags := []string{"--project", "ply", "--format", "json"}
-	added := f.success(t, "details", append([]string{"add", "--agent", backlogTestAgent, "--title", "Prioritize"}, flags...)...)
+	added := f.success(t, "details", append([]string{"add", "--no-repo", "--agent", backlogTestAgent, "--title", "Prioritize"}, flags...)...)
 	id := decodeBacklogItem(t, added).ID
 	if strings.Contains(added, `"priority"`) {
 		t.Fatalf("new item without priority = %s", added)
@@ -842,7 +916,7 @@ func TestBacklogPrioritySetClearAndValidation(t *testing.T) {
 		{"priority", id}, {"priority", id, "7", "--clear"}, {"priority", id, ""},
 		{"priority", id, "0"}, {"priority", id, "11"}, {"priority", id, "07"}, {"priority", id, " 7"},
 		{"priority", id, "7.0"}, {"priority", id, "+7"}, {"priority", id, "p1"}, {"priority", id, "P1"},
-		{"add", "--agent", backlogTestAgent, "--title", "Invalid", "--priority", "p1"}, {"add", "--agent", backlogTestAgent, "--title", "Invalid", "--priority", "11"},
+		{"add", "--no-repo", "--agent", backlogTestAgent, "--title", "Invalid", "--priority", "p1"}, {"add", "--no-repo", "--agent", backlogTestAgent, "--title", "Invalid", "--priority", "11"},
 		{"list", "--priority", "0"}, {"list", "--priority", "07"}, {"list", "--priority", "p4"},
 	} {
 		_, err := f.run("details", append(args, flags...)...)
@@ -851,7 +925,7 @@ func TestBacklogPrioritySetClearAndValidation(t *testing.T) {
 			t.Errorf("%q error = %v, want invalid_arguments", args, err)
 		}
 	}
-	if shown := f.success(t, "", append([]string{"show", id}, flags...)...); shown != set {
+	if shown := f.success(t, "", append([]string{"show", id}, flags...)...); shown != shownItemJSON(set, "new") {
 		t.Fatalf("show after rejected changes = %s, want %s", shown, set)
 	}
 	for _, change := range [][]string{{"tags", id, "--topic", "backlog"}, {"agent", id, "other"}} {
@@ -865,7 +939,7 @@ func TestBacklogPrioritySetClearAndValidation(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"show", id}, {"list"}} {
-		if out := f.success(t, "", append(args, "--project", "ply")...); !strings.Contains(out, "priority: 7\n") {
+		if out := f.success(t, "", append(args, "--project", "ply")...); !strings.Contains(out, "priority: 7") {
 			t.Errorf("%v = %s", args, out)
 		}
 	}
@@ -885,7 +959,7 @@ func TestBacklogAddPriorityAndListWithAgentFilter(t *testing.T) {
 	}
 	add := func(agent, priority string, extra ...string) string {
 		t.Helper()
-		args := []string{"add", "--project", "ply", "--title", "Prioritize", "--format", "json",
+		args := []string{"add", "--no-repo", "--project", "ply", "--title", "Prioritize", "--format", "json",
 			"--agent", agent, "--priority", priority}
 		out := f.success(t, "details", append(args, extra...)...)
 		id := decodeBacklogItem(t, out).ID
@@ -914,7 +988,7 @@ func TestBacklogStoredLegacyPriorityIsShownUnchanged(t *testing.T) {
 	stored := "{\n  \"id\": \"" + id + "\",\n  \"title\": \"Old\",\n  \"text\": \"Old text\\n\",\n  \"created_at\": \"2026-11-01T10:00:00Z\",\n  \"status\": \"open\",\n  \"notes\": [],\n  \"priority\": \"p1\"\n}\n"
 	path := writeBacklogItem(t, filepath.Join(f.roots["ply"], "data", "backlog"), id, stored)
 	flags := []string{"--project", "ply"}
-	if out := f.success(t, "", append([]string{"show", id, "--format", "json"}, flags...)...); out != stored {
+	if out := f.success(t, "", append([]string{"show", id, "--format", "json"}, flags...)...); out != shownItemJSON(stored, "new") {
 		t.Fatalf("show json = %s, want %s", out, stored)
 	}
 	for _, args := range [][]string{{"show", id}, {"list"}, {"list", "--priority", "p1"}} {
@@ -946,7 +1020,7 @@ func TestBacklogShowJSONGivesFilePathAndState(t *testing.T) {
 		t.Fatal(err)
 	}
 	directory := filepath.Join(f.roots["ply"], "data", "backlog")
-	added := f.success(t, "", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Spec", "--file", source, "--format", "json")
+	added := f.success(t, "", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "Spec", "--file", source, "--format", "json")
 	item := decodeBacklogItem(t, added)
 	if stored, err := os.ReadFile(filepath.Join(directory, item.ID+".json")); err != nil || string(stored) != added {
 		t.Fatalf("add json = %s, stored %s: %v", added, stored, err)
@@ -981,7 +1055,7 @@ func TestBacklogShowJSONGivesFilePathAndState(t *testing.T) {
 func TestBacklogTypeSetChangeAndClear(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
 	flags := []string{"--project", "ply", "--format", "json"}
-	added := f.success(t, "details", append([]string{"add", "--agent", backlogTestAgent, "--title", "Classify"}, flags...)...)
+	added := f.success(t, "details", append([]string{"add", "--no-repo", "--agent", backlogTestAgent, "--title", "Classify"}, flags...)...)
 	id := decodeBacklogItem(t, added).ID
 	if strings.Contains(added, `"type"`) {
 		t.Fatalf("new item without type = %s", added)
@@ -1006,7 +1080,7 @@ func TestBacklogTypeSetChangeAndClear(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"type", id}, {"type", id, "feil", "--clear"}, {"type", id, ""},
-		{"type", id, "Feil"}, {"add", "--agent", backlogTestAgent, "--title", "Invalid", "--type", "future"},
+		{"type", id, "Feil"}, {"add", "--no-repo", "--agent", backlogTestAgent, "--title", "Invalid", "--type", "future"},
 	} {
 		_, err := f.run("details", append(args, flags...)...)
 		var failure *backlog.Error
@@ -1014,7 +1088,7 @@ func TestBacklogTypeSetChangeAndClear(t *testing.T) {
 			t.Errorf("%q error = %v, want invalid_arguments", args, err)
 		}
 	}
-	for _, args := range [][]string{{"type", id, "Feil"}, {"add", "--agent", backlogTestAgent, "--title", "Invalid", "--type", "future"}} {
+	for _, args := range [][]string{{"type", id, "Feil"}, {"add", "--no-repo", "--agent", backlogTestAgent, "--title", "Invalid", "--type", "future"}} {
 		_, err := f.run("details", append(args, flags...)...)
 		const want = backlog.ClassInvalidArguments + ": type must be one of feil-drift, feil, ustabil-test, funksjon, ide, prosess, samlesak, uklar"
 		if err == nil || err.Error() != want {
@@ -1040,7 +1114,7 @@ func TestBacklogAddAndFilterByType(t *testing.T) {
 	}
 	add := func(value string, extra ...string) string {
 		t.Helper()
-		args := []string{"add", "--agent", backlogTestAgent, "--title", "Classify", "--type", value, "--priority", "7"}
+		args := []string{"add", "--no-repo", "--agent", backlogTestAgent, "--title", "Classify", "--type", value, "--priority", "7"}
 		out := f.success(t, "details", append(append(args, extra...), flags...)...)
 		id := decodeBacklogItem(t, out).ID
 		shown := f.success(t, "", append([]string{"show", id}, flags...)...)
@@ -1064,7 +1138,7 @@ func TestBacklogAddAndFilterByType(t *testing.T) {
 	}
 	shown := f.success(t, "", "show", defect, "--project", "ply")
 	list := f.success(t, "", "list", "--project", "ply", "--type", "feil")
-	if !strings.Contains(shown, "priority: 7\ntype: feil\n") || !strings.Contains(list, "priority: 7  type: feil\n") {
+	if !strings.Contains(shown, "priority: 7\ntype: feil\nphase: new\n") || !strings.Contains(list, "priority: 7  type: feil  phase: new\n") {
 		t.Fatalf("show = %s, list = %s", shown, list)
 	}
 }
@@ -1077,7 +1151,7 @@ func TestBacklogStoredUnknownTypeCanBeReadReplacedAndCleared(t *testing.T) {
 	for _, args := range [][]string{{"show", id}, {"list"}, {"list", "--type", "future"}} {
 		textOutput := f.success(t, "", append(args, "--project", "ply")...)
 		jsonOutput := f.success(t, "", append(args, "--project", "ply", "--format", "json")...)
-		if !strings.Contains(textOutput, "type: future\n") || !strings.Contains(jsonOutput, `"type": "future"`) {
+		if !strings.Contains(textOutput, "type: future") || !strings.Contains(jsonOutput, `"type": "future"`) {
 			t.Errorf("%v = %s / %s", args, textOutput, jsonOutput)
 		}
 	}
@@ -1116,93 +1190,252 @@ func TestBacklogShowsArchivedUnknownType(t *testing.T) {
 	}
 }
 
-func TestBacklogAutomationSetChangeFilterAndClear(t *testing.T) {
+// backlogItemOutput is an item as the commands print it in JSON; only show gives the phase.
+type backlogItemOutput struct {
+	backlog.Item
+	Phase         string `json:"phase"`
+	Automation    string `json:"automation"`
+	AutomationWhy string `json:"automation_why"`
+}
+
+func decodeBacklogItemOutput(t *testing.T, raw string) backlogItemOutput {
+	t.Helper()
+	var item backlogItemOutput
+	if err := json.Unmarshal([]byte(raw), &item); err != nil {
+		t.Fatalf("invalid item JSON %q: %v", raw, err)
+	}
+	return item
+}
+
+func TestBacklogAssessAppendsLogAndDerivesAutomationFromTheLatestOutcome(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
 	flags := []string{"--project", "ply", "--format", "json"}
 	add := func(title string) backlog.Item {
 		t.Helper()
-		return decodeBacklogItem(t, f.success(t, "details", append([]string{"add", "--agent", backlogTestAgent, "--title", title}, flags...)...))
+		return decodeBacklogItem(t, f.success(t, "details", append([]string{"add", "--no-repo", "--agent", backlogTestAgent, "--title", title}, flags...)...))
 	}
-	target, unset := add("Scheduled"), add("Unscheduled")
+	target, unset := add("Assessed"), add("Unassessed")
 	id := target.ID
-	path := filepath.Join(f.roots["ply"], "data", "backlog", id+".json")
 	for _, args := range [][]string{{"show", unset.ID}, {"list", "--automation", ""}} {
 		textOutput := f.success(t, "", append(args, "--project", "ply")...)
 		jsonOutput := f.success(t, "", append(args, "--project", "ply", "--format", "json")...)
-		if strings.Contains(textOutput, "automation:") || strings.Contains(jsonOutput, `"automation"`) {
-			t.Errorf("empty automation was shown for %v: %s / %s", args, textOutput, jsonOutput)
+		if strings.Contains(textOutput, "automation") || strings.Contains(textOutput, "Assessment") || strings.Contains(jsonOutput, `"automation`) || strings.Contains(jsonOutput, `"assessments"`) {
+			t.Errorf("an item without assessments showed one for %v: %s / %s", args, textOutput, jsonOutput)
 		}
 	}
-	checkFilter := func(value, wantID string) {
+	listed := func(value string) []backlog.Summary {
 		t.Helper()
-		out := f.success(t, "", append([]string{"list", "--automation", value}, flags...)...)
-		items := decodeBacklogList(t, out).Items
-		if len(items) != 1 || items[0].ID != wantID {
-			t.Fatalf("list --automation %q = %s, want %s", value, out, wantID)
-		}
-		if value != "" && !strings.Contains(out, `"automation": "`+value+`"`) {
-			t.Fatalf("list --automation %q omitted automation: %s", value, out)
-		}
-	}
-	for _, value := range []string{"yes", "no"} {
-		out := f.success(t, "", append([]string{"automation", id, value}, flags...)...)
-		shown := f.success(t, "", append([]string{"show", id}, flags...)...)
-		stored, err := os.ReadFile(path)
-		if err != nil || !strings.Contains(out, `"automation": "`+value+`"`) || out != shown || out != string(stored) {
-			t.Fatalf("automation %s = %s, show = %s, stored = %s, err = %v", value, out, shown, stored, err)
-		}
-		checkFilter(value, id)
-		for _, args := range [][]string{{"show", id}, {"list", "--automation", value}} {
-			if out := f.success(t, "", append(args, "--project", "ply")...); !strings.Contains(out, "automation: "+value+"\n") {
-				t.Errorf("%v = %s", args, out)
-			}
-		}
-	}
-	checkFilter("", unset.ID)
-	if out := f.success(t, "", append([]string{"list", "--automation", "night"}, flags...)...); len(decodeBacklogList(t, out).Items) != 0 {
-		t.Fatalf("unexpected automation result: %s", out)
+		return decodeBacklogList(t, f.success(t, "", append([]string{"list", "--automation", value}, flags...)...)).Items
 	}
 
-	oldTime := time.Unix(123456789, 0)
-	if err := os.Chtimes(path, oldTime, oldTime); err != nil {
-		t.Fatal(err)
+	why := "Liten og avgrenset feil i én funksjon med test"
+	ready := decodeBacklogItemOutput(t, f.success(t, "ignored with ready", append([]string{"assess", id, "--outcome", "ready", "--why", why, "--agent", backlogTestAgent, "--job", "backlog-assess", "--checked", "code@e799e03a"}, flags...)...))
+	if len(ready.Assessments) != 1 || ready.Automation != "yes" || ready.AutomationWhy != why || ready.Phase != "" {
+		t.Fatalf("assess ready = %+v", ready)
 	}
-	f.success(t, "", append([]string{"automation", id, "no"}, flags...)...)
-	for _, value := range []string{"", "Yes", "yes,no"} {
-		_, err := f.run("", append([]string{"automation", id, value}, flags...)...)
-		if err == nil || err.Error() != backlog.ClassInvalidArguments+": automation must be yes or no" {
-			t.Errorf("automation %q error = %v", value, err)
+	first := ready.Assessments[0]
+	if first.At == "" || first.Outcome != backlog.OutcomeReady || first.Why != why || first.Agent != backlogTestAgent || first.Job != "backlog-assess" || first.Checked != "code@e799e03a" || first.Next != "" {
+		t.Fatalf("first assessment = %+v", first)
+	}
+	if items := listed("yes"); len(items) != 1 || items[0].ID != id || items[0].Automation != backlog.AutomationYes || items[0].AutomationWhy != why || !reflect.DeepEqual(items[0].Assessments, ready.Assessments) {
+		t.Fatalf("list --automation yes = %+v", items)
+	}
+	if out := f.success(t, "", "list", "--project", "ply", "--automation", "yes"); !strings.HasSuffix(out, "  agent: "+backlogTestAgent+"  phase: ready\n") || strings.Count(out, "\n") != 1 || strings.Contains(out, "automation") {
+		t.Fatalf("list text = %q", out)
+	}
+
+	choice := decodeBacklogItemOutput(t, f.success(t, "\nSpør eieren om A eller B.\n", append([]string{"assess", id, "--outcome", "owner_choice", "--why", "Krever eierens valg", "--agent", "other"}, flags...)...))
+	if len(choice.Assessments) != 2 || choice.Assessments[0] != first || choice.Automation != "no" || choice.AutomationWhy != "Krever eierens valg" {
+		t.Fatalf("assess owner_choice = %+v", choice)
+	}
+	if second := choice.Assessments[1]; second.Outcome != backlog.OutcomeOwnerChoice || second.Agent != "other" || second.Job != "" || second.Checked != "" || second.Next != "Spør eieren om A eller B." {
+		t.Fatalf("second assessment = %+v", second)
+	}
+	shown := f.success(t, "", append([]string{"show", id}, flags...)...)
+	want := choice
+	want.Phase = "owner_choice"
+	if got := decodeBacklogItemOutput(t, shown); !reflect.DeepEqual(got, want) {
+		t.Fatalf("show = %s", shown)
+	}
+	if strings.Contains(shown, `"value"`) || strings.Count(shown, `"automation"`) != 1 {
+		t.Fatalf("show gives a stored value or automation: %s", shown)
+	}
+	if len(listed("yes")) != 0 || len(listed("no")) != 1 || len(listed("night")) != 0 {
+		t.Fatalf("list did not filter by the latest outcome: %s", f.success(t, "", append([]string{"list"}, flags...)...))
+	}
+	if items := listed(""); len(items) != 1 || items[0].ID != unset.ID {
+		t.Fatalf(`list --automation "" = %+v`, items)
+	}
+	text := f.success(t, "", "show", id, "--project", "ply")
+	for _, want := range []string{
+		"\nphase: owner_choice\n",
+		"\nAssessment 1 " + first.At + " by " + backlogTestAgent + " (job backlog-assess): ready\nWhy: " + why + "\nChecked: code@e799e03a\n",
+		"\nAssessment 2 " + choice.Assessments[1].At + " by other: owner_choice\nWhy: Krever eierens valg\nNext: Spør eieren om A eller B.\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("show text lacks %q:\n%s", want, text)
 		}
 	}
-	if info, err := os.Stat(path); err != nil || !info.ModTime().Equal(oldTime) {
-		t.Fatalf("repeated or rejected automation rewrote the item: %v, %v", info, err)
+	if strings.Contains(text, "automation") {
+		t.Errorf("show text gives automation:\n%s", text)
 	}
-	done := f.success(t, "", append([]string{"status", id, "--value", "done"}, flags...)...)
-	if !strings.Contains(done, `"automation": "no"`) {
-		t.Fatalf("status done lost automation: %s", done)
+
+	// Every outcome but ready takes what a later assessment needs from stdin, and it may be empty.
+	for i, outcome := range []string{"unknown_cause", "other_owner", "close"} {
+		next := []string{"Trenger en logg fra feilen.", " \n", "Rettet i code@e799e03a."}[i]
+		assessed := decodeBacklogItemOutput(t, f.success(t, next, append([]string{"assess", id, "--outcome", outcome, "--why", "w", "--agent", backlogTestAgent}, flags...)...))
+		latest := assessed.Assessments[len(assessed.Assessments)-1]
+		if len(assessed.Assessments) != 3+i || string(latest.Outcome) != outcome || latest.Next != strings.TrimSpace(next) || assessed.Automation != "no" {
+			t.Fatalf("assess %s = %+v", outcome, assessed)
+		}
 	}
-	cleared := f.success(t, "", append([]string{"automation", id, "--clear"}, flags...)...)
-	stored, err := os.ReadFile(path)
-	if err != nil || strings.Contains(cleared, `"automation"`) || cleared != string(stored) {
-		t.Fatalf("automation --clear = %s, stored = %s, err = %v", cleared, stored, err)
+	done := decodeBacklogItemOutput(t, f.success(t, "", append([]string{"status", id, "--value", "done"}, flags...)...))
+	if len(done.Assessments) != 5 || done.Automation != "no" {
+		t.Fatalf("status done lost the assessments: %+v", done)
 	}
 }
 
-func TestBacklogStoredUnknownAutomationIsVisibleAndFilterable(t *testing.T) {
+func TestBacklogAssessRejectsInvalidInputWithoutWriting(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	item := decodeBacklogItem(t, f.success(t, "details", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "T", "--format", "json"))
+	f.success(t, "", "assess", item.ID, "--project", "ply", "--outcome", "ready", "--why", "w", "--agent", backlogTestAgent)
+	before := snapshotTree(t, f.roots)
+	valid := map[string]string{"--outcome": "owner_choice", "--why": "w", "--agent": backlogTestAgent}
+	const outcomes = "--outcome must be one of ready, owner_choice, unknown_cause, other_owner, close"
+	const removed = "--value is removed. Use --outcome with one of ready, owner_choice, unknown_cause, other_owner, close"
+	for _, test := range []struct {
+		name  string
+		stdin string
+		set   map[string]string
+		extra []string
+		want  string
+	}{
+		{name: "no outcome", set: map[string]string{"--outcome": ""}, want: outcomes},
+		{name: "unknown outcome", set: map[string]string{"--outcome": "Ready"}, want: outcomes},
+		{name: "removed yes as outcome", set: map[string]string{"--outcome": "yes"}, want: outcomes},
+		{name: "a phase as outcome", set: map[string]string{"--outcome": "waiting_on_owner"}, want: outcomes},
+		{name: "removed value flag", extra: []string{"--value", "yes"}, want: removed},
+		{name: "no why", set: map[string]string{"--why": ""}, want: "--why <reason> is required"},
+		{name: "long why", set: map[string]string{"--why": strings.Repeat("å", 241)}, want: "why must be one non-empty line of at most 240 characters"},
+		{name: "no agent", set: map[string]string{"--agent": ""}, want: "--agent <name> is required"},
+		{name: "bad checked", extra: []string{"--checked", "code"}, want: "checked must be <repo>@<commit> with 7 to 64 hexadecimal digits"},
+		{name: "long next", stdin: strings.Repeat("ø", 1001), want: "next must be UTF-8 of at most 1000 characters"},
+		{name: "clear", extra: []string{"--clear"}, want: "invalid flag"},
+	} {
+		args := []string{"assess", item.ID, "--project", "ply"}
+		for _, flag := range []string{"--outcome", "--why", "--agent"} {
+			value := valid[flag]
+			if changed, ok := test.set[flag]; ok {
+				value = changed
+			}
+			args = append(args, flag, value)
+		}
+		out, err := f.run(test.stdin, append(args, test.extra...)...)
+		if out != "" || err == nil || err.Error() != backlog.ClassInvalidArguments+": "+test.want {
+			t.Errorf("%s: %q, %v; want %s", test.name, out, err, test.want)
+		}
+	}
+	// The removed form alone gets the same pointer to --outcome.
+	if out, err := f.run("", "assess", item.ID, "--project", "ply", "--value", "no", "--why", "w", "--agent", backlogTestAgent); out != "" || err == nil || err.Error() != backlog.ClassInvalidArguments+": "+removed {
+		t.Errorf("assess --value no: %q, %v", out, err)
+	}
+	for _, args := range [][]string{
+		{"assess", "--project", "ply", "--outcome", "close", "--why", "w", "--agent", backlogTestAgent},
+		{"assess", item.ID, "--project", "ply", "--why", "w", "--agent", backlogTestAgent},
+	} {
+		if out, err := f.run("", args...); out != "" || err == nil || !strings.HasPrefix(err.Error(), backlog.ClassInvalidArguments+": ") {
+			t.Errorf("%v: %q, %v", args, out, err)
+		}
+	}
+	if _, err := f.run("", "assess", "20261104-00000000", "--project", "ply", "--outcome", "close", "--why", "w", "--agent", backlogTestAgent); err == nil || !strings.HasPrefix(err.Error(), backlog.ClassItemNotFound+": ") {
+		t.Errorf("unknown item: %v", err)
+	}
+	if after := snapshotTree(t, f.roots); !reflect.DeepEqual(after, before) {
+		t.Fatal("rejected assessments changed the backlog")
+	}
+}
+
+func TestBacklogRemovedAutomationCommandPointsToAssess(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	item := decodeBacklogItem(t, f.success(t, "x", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "T", "--format", "json"))
+	before := snapshotTree(t, f.roots)
+	want := backlog.ClassInvalidArguments + ": ply backlog automation is removed. Use ply backlog assess <item-id> --outcome <outcome> --why <reason> --agent <name>"
+	for _, args := range [][]string{
+		{"automation", item.ID, "yes", "--project", "ply"},
+		{"automation", "--project", "ply", "--format", "json", item.ID, "no"},
+		{"automation", item.ID, "--clear", "--project", "ply"},
+		{"automation"},
+		{"automation", "--help"},
+	} {
+		if out, err := f.run("", args...); out != "" || err == nil || err.Error() != want {
+			t.Errorf("%v = %q, %v", args, out, err)
+		}
+	}
+	if after := snapshotTree(t, f.roots); !reflect.DeepEqual(after, before) {
+		t.Fatal("the removed automation command changed the backlog")
+	}
+	if help := f.success(t, "", "--help"); strings.Contains(help, "\n  automation") || !strings.Contains(help, "\n  assess ") {
+		t.Fatalf("help lists the removed command or lacks assess:\n%s", help)
+	}
+}
+
+func TestBacklogStoredAutomationWithoutLogIsNotShown(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
 	const id = "20261101-0000000b"
-	const stored = `{"id":"` + id + `","title":"Old","text":"details","created_at":"2026-11-01T10:00:00Z","status":"done","notes":[],"automation":"future"}`
+	const stored = `{"id":"` + id + `","title":"Old","text":"details","created_at":"2026-11-01T10:00:00Z","status":"done","notes":[],"automation":"yes"}`
 	writeBacklogItem(t, filepath.Join(f.roots["ply"], "data", "backlog"), id, stored)
-	for _, args := range [][]string{{"show", id}, {"list"}, {"list", "--automation", "future"}} {
+	for _, args := range [][]string{{"show", id}, {"list"}, {"list", "--automation", ""}} {
 		textOutput := f.success(t, "", append(args, "--project", "ply")...)
 		jsonOutput := f.success(t, "", append(args, "--project", "ply", "--format", "json")...)
-		if !strings.Contains(textOutput, "automation: future\n") || !strings.Contains(jsonOutput, `"automation": "future"`) {
+		if strings.Contains(textOutput, "automation") || strings.Contains(jsonOutput, `"automation`) || !strings.Contains(jsonOutput, id) {
 			t.Errorf("%v = %s / %s", args, textOutput, jsonOutput)
 		}
 	}
+}
+
+func TestBacklogStoredAssessmentWithUnknownOutcomeIsVisibleAndKeptByArchive(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	const id = "20261101-0000000b"
+	const stored = `{"id":"` + id + `","title":"Old","text":"details","created_at":"2026-11-01T10:00:00Z","status":"open","notes":[],"assessments":[{"at":"2026-11-01T11:00:00Z","outcome":"future","why":"w","agent":"a"}]}`
+	writeBacklogItem(t, filepath.Join(f.roots["ply"], "data", "backlog"), id, stored)
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"show", id}, "\nphase: future\n"},
+		{[]string{"list"}, "  phase: future\n"},
+		{[]string{"list", "--automation", "no"}, "  phase: future\n"},
+	} {
+		textOutput := f.success(t, "", append(test.args, "--project", "ply")...)
+		jsonOutput := f.success(t, "", append(test.args, "--project", "ply", "--format", "json")...)
+		if !strings.Contains(textOutput, test.want) || !strings.Contains(jsonOutput, `"automation": "no"`) || !strings.Contains(jsonOutput, `"automation_why": "w"`) || !strings.Contains(jsonOutput, `"phase": "future"`) {
+			t.Errorf("%v = %s / %s", test.args, textOutput, jsonOutput)
+		}
+	}
+	f.success(t, "", "status", "--project", "ply", "--value", "done", id)
 	f.success(t, "", "archive", "--project", "ply", "--group", "test", "--new-group", id)
-	if out := f.success(t, "", "group", "--project", "ply", "--format", "json", "test"); strings.Contains(out, `"automation"`) {
-		t.Fatalf("archived item retained automation: %s", out)
+	for _, args := range [][]string{{"group", "test"}, {"show", id}} {
+		out := f.success(t, "", append(args, "--project", "ply", "--format", "json")...)
+		if strings.Contains(out, `"automation`) || !strings.Contains(out, `"outcome": "future"`) || !strings.Contains(out, `"status_changes"`) {
+			t.Errorf("archived item in %v lacks its assessments or status changes, or gives automation: %s", args, out)
+		}
+	}
+	if text := f.success(t, "", "show", "--project", "ply", id); !strings.Contains(text, "\nAssessment 1 2026-11-01T11:00:00Z by a: future\nWhy: w\n") {
+		t.Errorf("archived show text lacks the assessment log:\n%s", text)
+	}
+}
+
+// An assessment in the removed form (value yes or no) is not read as an outcome.
+func TestBacklogStoredAssessmentWithoutOutcomeIsInvalid(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	const id = "20261101-0000000b"
+	const stored = `{"id":"` + id + `","title":"Old","text":"details","created_at":"2026-11-01T10:00:00Z","status":"open","notes":[],"assessments":[{"at":"2026-11-01T11:00:00Z","value":"yes","why":"w","agent":"a"}]}`
+	writeBacklogItem(t, filepath.Join(f.roots["ply"], "data", "backlog"), id, stored)
+	if _, err := f.run("", "show", "--project", "ply", id); err == nil || err.Error() != backlog.ClassItemInvalid+": assessment without outcome" {
+		t.Fatalf("show = %v", err)
+	}
+	if out := f.success(t, "", "list", "--project", "ply"); out != "invalid: "+id+".json: assessment without outcome\n" {
+		t.Fatalf("list = %q", out)
 	}
 }
 
@@ -1223,7 +1456,7 @@ func TestBacklogLegacyWhenCommandAndFlagAreRejected(t *testing.T) {
 
 func TestBacklogRemovedReadyStatusIsRejected(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
-	item := decodeBacklogItem(t, f.success(t, "x", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "T", "--format", "json"))
+	item := decodeBacklogItem(t, f.success(t, "x", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "T", "--format", "json"))
 	before := snapshotTree(t, f.roots)
 	for _, test := range []struct {
 		args []string

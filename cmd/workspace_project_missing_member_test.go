@@ -273,7 +273,7 @@ func TestBacklogAndInboxWriteWithUnavailableMember(t *testing.T) {
 	for _, broken := range []memberBreak{missingBreak, unreadableBreaks[0]} {
 		t.Run(broken.name, func(t *testing.T) {
 			d, _ := brokenMemberFixture(t, broken)
-			if out, err := runBacklogInput(t, d, "Tekst\n", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Sak", "--format", "json"); err != nil || !strings.Contains(out, `"title": "Sak"`) {
+			if out, err := runBacklogInput(t, d, "Tekst\n", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "Sak", "--format", "json"); err != nil || !strings.Contains(out, `"title": "Sak"`) {
 				t.Fatalf("backlog add = %s %v", out, err)
 			}
 			if out, err := runInboxInput(t, d, messageV2Request(1, 1, "agent", "2026-12-10T14:00:00Z", "Svar"), "message", "put", "--project", "ply", "--owner", "owner-1", "--file", "-", "--format", "json"); err != nil || !strings.Contains(out, `"effect"`) {

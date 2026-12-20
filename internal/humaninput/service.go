@@ -281,7 +281,9 @@ func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) 
 }
 
 // WaitingBacklogItems reads the resolved Project's question inventory once and
-// returns the backlog items of its questions that wait for an answer.
+// returns the backlog items of its questions that wait for an answer. Only a
+// question that names backlog items gets its state read, so the cost of the
+// others is one read each: ply backlog list and show call this every time.
 func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
 	st := store{work}
 	ids, err := questionIDs(st)
@@ -290,6 +292,13 @@ func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
 	}
 	items := make(map[string]bool)
 	for _, id := range ids {
+		record, err := readQuestionRecord(st, id)
+		if err != nil {
+			return nil, err
+		}
+		if len(record.BacklogItems) == 0 {
+			continue
+		}
 		q, err := view(st, id)
 		if err != nil {
 			return nil, err

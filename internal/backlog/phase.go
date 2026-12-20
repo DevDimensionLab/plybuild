@@ -1,0 +1,91 @@
+package backlog
+
+import (
+	"strings"
+	"time"
+)
+
+// Phase is where an item stands on its way to done. It is computed from the
+// item and never stored. Besides the three phases below it is the outcome of
+// the item's latest assessment: ready, owner_choice, unknown_cause,
+// other_owner or close.
+type Phase string
+
+const (
+	PhaseDone           Phase = "done"
+	PhaseWaitingOnOwner Phase = "waiting_on_owner"
+	PhaseNew            Phase = "new"
+)
+
+// PhaseValues lists the phases this version computes, in the order they are decided.
+const PhaseValues = "done, waiting_on_owner, new, " + OutcomeValues
+
+// ValidPhase reports whether phase is one this version computes.
+func ValidPhase(phase Phase) bool {
+	switch phase {
+	case PhaseDone, PhaseWaitingOnOwner, PhaseNew:
+		return true
+	}
+	return Outcome(phase).Validate() == nil
+}
+
+// Phase is the item's phase. waitingOnOwner says whether a question to the
+// owner that names the item waits for an answer. The first rule that holds
+// decides:
+//
+//  1. done: the item's status is done.
+//  2. waiting_on_owner: waitingOnOwner is set.
+//  3. new: the item has no assessment, or someone other than the author of
+//     the latest assessment wrote a note after it.
+//  4. the outcome of the latest assessment.
+//
+// The author of an assessment is its agent and, when it has a job, loop:<job>.
+// A note by a loop job (author loop:<job>) never counts: jobs such as the
+// backlog sort add no new fact about the item. A note by any other author,
+// also one without an author, counts. A note is
+// after the assessment when its time is later; a note in the same second is
+// taken as seen by the assessment, and a note whose time cannot be read does
+// not count.
+func (i Item) Phase(waitingOnOwner bool) Phase {
+	return phase(i.Status, noteTimes(i.Notes), i.Assessments, waitingOnOwner)
+}
+
+// SetWaitingOnOwner computes the phase of every item again, with waiting as
+// the IDs of the items that a question to the owner waits on.
+func (r ListResult) SetWaitingOnOwner(waiting map[string]bool) {
+	for i := range r.Items {
+		item := &r.Items[i]
+		item.Phase = phase(item.Status, item.NoteTimes, item.Assessments, waiting[item.ID])
+	}
+}
+
+func phase(status Status, notes []NoteTime, assessments []Assessment, waitingOnOwner bool) Phase {
+	switch {
+	case status == StatusDone:
+		return PhaseDone
+	case waitingOnOwner:
+		return PhaseWaitingOnOwner
+	case len(assessments) == 0:
+		return PhaseNew
+	}
+	latest := assessments[len(assessments)-1]
+	if assessed, err := time.Parse(timestampStyle, latest.At); err == nil {
+		for _, note := range notes {
+			if note.Author == latest.Agent || strings.HasPrefix(note.Author, "loop:") {
+				continue
+			}
+			if noted, err := time.Parse(timestampStyle, note.At); err == nil && noted.After(assessed) {
+				return PhaseNew
+			}
+		}
+	}
+	return Phase(latest.Outcome)
+}
+
+func noteTimes(notes []Note) []NoteTime {
+	var times []NoteTime
+	for _, note := range notes {
+		times = append(times, NoteTime{At: note.At, Author: note.Author})
+	}
+	return times
+}

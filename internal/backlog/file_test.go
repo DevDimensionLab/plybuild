@@ -72,7 +72,7 @@ func TestItemWithoutFileKeepsBytesThroughNoteAndStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "{\n  \"id\": \"" + statusItemID + "\",\n  \"title\": \"t\",\n  \"text\": \"x\",\n  \"created_at\": \"2026-11-04T21:30:00Z\",\n" +
-		"  \"status\": \"done\",\n  \"notes\": [\n    {\n      \"at\": \"2026-11-04T21:30:00Z\",\n      \"text\": \"n\"\n    }\n  ]\n}\n"
+		"  \"status\": \"done\",\n  \"status_changes\": [\n    {\n      \"at\": \"2026-11-04T21:30:00Z\",\n      \"value\": \"done\"\n    }\n  ],\n  \"notes\": [\n    {\n      \"at\": \"2026-11-04T21:30:00Z\",\n      \"text\": \"n\"\n    }\n  ]\n}\n"
 	if after, err := os.ReadFile(path); err != nil || string(after) != want {
 		t.Fatalf("file =\n%s\nwant\n%s", after, want)
 	}

@@ -1,6 +1,6 @@
 // Package backlog stores a backlog as one JSON file per item in a directory
 // chosen by the caller. Item text and notes are kept byte for byte; notes only
-// grow. Add, AddFile, AddNote, SetStatus, SetTags, SetNoteTags, Attach and Archive hold an exclusive lock on <directory>/.lock; reads take none.
+// grow, and so do the assessment log and the status changes. Add, AddFile, AddNote, Assess, SetStatus, SetTags, SetNoteTags, Attach and Archive hold an exclusive lock on <directory>/.lock; reads take none.
 // Attach writes only <directory>/attachments/<id>.json and new copies, never the item file.
 // Errors are *Error with a fixed Class and a detail that never contains
 // absolute paths or the submitted text.
@@ -63,37 +63,59 @@ const (
 
 func (s Status) valid() bool { return s == StatusOpen || s == StatusDone }
 
-// Item is the exact content of one item file.
-type Item struct {
-	ID         string     `json:"id"`
-	Title      string     `json:"title"`
-	Text       string     `json:"text"`
-	CreatedAt  string     `json:"created_at"`
-	Status     Status     `json:"status"`
-	Notes      []Note     `json:"notes"`
-	File       *File      `json:"file,omitempty"`
-	Repos      []string   `json:"repos,omitempty"`
-	Topics     []string   `json:"topics,omitempty"`
-	Agent      string     `json:"agent,omitempty"`
-	Priority   Priority   `json:"priority,omitempty"`
-	Type       Type       `json:"type,omitempty"`
-	Automation Automation `json:"automation,omitempty"`
+// StatusChange is one change of an item's status. An item starts open at
+// CreatedAt, which is not a change.
+type StatusChange struct {
+	At    string `json:"at"`
+	Value Status `json:"value"`
 }
 
-// Summary is one item as shown by List.
+// Item is the exact content of one item file.
+type Item struct {
+	ID            string         `json:"id"`
+	Title         string         `json:"title"`
+	Text          string         `json:"text"`
+	CreatedAt     string         `json:"created_at"`
+	Status        Status         `json:"status"`
+	StatusChanges []StatusChange `json:"status_changes,omitempty"`
+	Notes         []Note         `json:"notes"`
+	File          *File          `json:"file,omitempty"`
+	Repos         []string       `json:"repos,omitempty"`
+	Topics        []string       `json:"topics,omitempty"`
+	Agent         string         `json:"agent,omitempty"`
+	Priority      Priority       `json:"priority,omitempty"`
+	Type          Type           `json:"type,omitempty"`
+	Assessments   []Assessment   `json:"assessments,omitempty"`
+}
+
+// NoteTime is when a note was written and by whom, without its text.
+type NoteTime struct {
+	At     string `json:"at"`
+	Author string `json:"author,omitempty"`
+}
+
+// Summary is one item as shown by List. Phase is computed, see Item.Phase.
+// Automation and AutomationWhy are derived from the item's latest assessment
+// and empty without one. StatusChanges, NoteTimes and Assessments give the
+// times a reader needs to compute the phase at an earlier time.
 type Summary struct {
-	ID         string     `json:"id"`
-	Title      string     `json:"title"`
-	CreatedAt  string     `json:"created_at"`
-	UpdatedAt  string     `json:"updated_at"`
-	NoteCount  int        `json:"note_count"`
-	Status     Status     `json:"status"`
-	Repos      []string   `json:"repos,omitempty"`
-	Topics     []string   `json:"topics,omitempty"`
-	Agent      string     `json:"agent,omitempty"`
-	Priority   Priority   `json:"priority,omitempty"`
-	Type       Type       `json:"type,omitempty"`
-	Automation Automation `json:"automation,omitempty"`
+	ID            string         `json:"id"`
+	Title         string         `json:"title"`
+	CreatedAt     string         `json:"created_at"`
+	UpdatedAt     string         `json:"updated_at"`
+	NoteCount     int            `json:"note_count"`
+	Status        Status         `json:"status"`
+	StatusChanges []StatusChange `json:"status_changes,omitempty"`
+	Phase         Phase          `json:"phase"`
+	NoteTimes     []NoteTime     `json:"note_times,omitempty"`
+	Repos         []string       `json:"repos,omitempty"`
+	Topics        []string       `json:"topics,omitempty"`
+	Agent         string         `json:"agent,omitempty"`
+	Priority      Priority       `json:"priority,omitempty"`
+	Type          Type           `json:"type,omitempty"`
+	Automation    Automation     `json:"automation,omitempty"`
+	AutomationWhy string         `json:"automation_why,omitempty"`
+	Assessments   []Assessment   `json:"assessments,omitempty"`
 }
 
 // InvalidFile is a *.json file in the backlog directory that cannot be read as an item.
@@ -164,7 +186,12 @@ func (s Store) List() (ListResult, error) {
 		if len(item.Notes) > 0 {
 			updated = item.Notes[len(item.Notes)-1].At
 		}
-		result.Items = append(result.Items, Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Automation: item.Automation})
+		summary := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, StatusChanges: item.StatusChanges, Phase: item.Phase(false), NoteTimes: noteTimes(item.Notes),
+			Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Assessments: item.Assessments}
+		if latest, ok := item.LatestAssessment(); ok {
+			summary.Automation, summary.AutomationWhy = latest.Automation(), latest.Why
+		}
+		result.Items = append(result.Items, summary)
 	}
 	sort.Slice(result.Items, func(i, j int) bool {
 		a, b := result.Items[i], result.Items[j]
@@ -189,11 +216,11 @@ func (s Store) Read(id string) (Item, error) {
 
 // Add creates a new item with a trimmed one-line title and verbatim text.
 func (s Store) Add(title, text, agent string) (Item, error) {
-	return s.AddWithAgentAndPriority(title, text, agent, "", "")
+	return s.AddWithAgentAndPriority(title, text, agent, "", "", nil)
 }
 
-// AddWithAgentAndPriority creates an item with an agent and optional priority and type.
-func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Priority, itemType Type) (Item, error) {
+// AddWithAgentAndPriority creates an item with an agent and optional priority, type and repo IDs.
+func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Priority, itemType Type, repos []string) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
 	}
@@ -213,6 +240,10 @@ func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Prior
 	if err := itemType.Validate(); err != nil {
 		return Item{}, err
 	}
+	repos, _, err = checkTags(repos, nil)
+	if err != nil {
+		return Item{}, err
+	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return Item{}, ioError("create backlog directory", err)
 	}
@@ -230,7 +261,7 @@ func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Prior
 		if taken {
 			continue
 		}
-		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, Agent: agent, Priority: priority, Type: itemType}
+		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, Repos: repos, Agent: agent, Priority: priority, Type: itemType}
 		return item, s.write(item)
 	}
 	return Item{}, errNoUniqueID
@@ -261,7 +292,8 @@ func (s Store) AddNoteAs(id, text, author string) (Item, error) {
 	return s.AddNoteTagged(id, text, author, nil, nil)
 }
 
-// SetStatus sets the item's status and returns the whole item.
+// SetStatus sets the item's status, appends the change with the current time
+// to the item's status changes and returns the whole item.
 // When the item already has that status, no item file is written.
 func (s Store) SetStatus(id string, status Status) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
@@ -286,6 +318,7 @@ func (s Store) SetStatus(id string, status Status) (Item, error) {
 		return item, err
 	}
 	item.Status = status
+	item.StatusChanges = append(item.StatusChanges, StatusChange{At: s.now().UTC().Format(timestampStyle), Value: status})
 	return item, s.write(item)
 }
 
@@ -352,6 +385,11 @@ func (s Store) read(id string) (Item, error) {
 			return Item{}, itemInvalid("invalid note repos")
 		case !validTags(note.Topics, validLabel):
 			return Item{}, itemInvalid("invalid note topics")
+		}
+	}
+	for _, assessment := range item.Assessments {
+		if assessment.Outcome == "" {
+			return Item{}, itemInvalid("assessment without outcome")
 		}
 	}
 	if item.Notes == nil {

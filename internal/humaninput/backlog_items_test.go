@@ -152,3 +152,36 @@ func TestWaitingBacklogItemsCountsOnlyUnansweredQuestions(t *testing.T) {
 		t.Fatalf("waiting items: %v %v", items, err)
 	}
 }
+
+// The backlog asks on every list, so a question that names no item costs one
+// read: its answer and other facts are not read, and a broken one cannot hide
+// which items wait.
+func TestWaitingBacklogItemsReadsNoStateOfQuestionsWithoutItems(t *testing.T) {
+	f := newFixture(t)
+	waiting := f.backlogItem("ply")
+	linked := f.choice("linked/waiting")
+	linked.BacklogItems = []string{waiting}
+	f.ask(linked)
+	f.answer(f.ask(f.choice("unlinked/answered")).QuestionID, "request-unlinked-1", "short")
+	unlinked := f.ask(f.choice("unlinked/broken"))
+	work := workspace.ProjectWork{Workspace: f.root, Project: "ply", Dir: f.workDir("ply")}
+	if err := os.WriteFile(answerPath(store{work}, unlinked.QuestionID), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Show(f.d, f.root, unlinked.QuestionID); err == nil {
+		t.Fatal("the broken answer was not noticed by show")
+	}
+	items, err := WaitingBacklogItems(work)
+	if err != nil || len(items) != 1 || !items[waiting] {
+		t.Fatalf("waiting items: %v %v", items, err)
+	}
+	// A question that does name an item still gets its whole state read.
+	broken := f.choice("linked/broken")
+	broken.BacklogItems = []string{f.backlogItem("ply")}
+	if err := os.WriteFile(answerPath(store{work}, f.ask(broken).QuestionID), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := WaitingBacklogItems(work); err == nil {
+		t.Fatalf("a broken answer of a question with items gave %v", items)
+	}
+}

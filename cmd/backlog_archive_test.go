@@ -28,7 +28,7 @@ func TestBacklogArchiveGroupsAndGroupCommands(t *testing.T) {
 	if err := os.WriteFile(source, []byte("innhold"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fileItem := decodeBacklogItem(t, f.success(t, "", "add", "--agent", backlogTestAgent, "--project", "ply", "--title", "Spec", "--file", source, "--format", "json"))
+	fileItem := decodeBacklogItem(t, f.success(t, "", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "Spec", "--file", source, "--format", "json"))
 
 	for _, test := range []struct {
 		args []string
@@ -116,9 +116,10 @@ func TestBacklogArchiveGroupsAndGroupCommands(t *testing.T) {
 			}
 			wantJSON, err := json.MarshalIndent(struct {
 				backlog.ArchivedItem
+				Phase string `json:"phase"`
 				File  *file  `json:"file,omitempty"`
 				Group string `json:"group"`
-			}{item, wantFile, "g"}, "", "  ")
+			}{item, "done", wantFile, "g"}, "", "  ")
 			if err != nil || got != string(wantJSON)+"\n" {
 				t.Fatalf("show json = %s\nwant %s\nerror: %v", got, wantJSON, err)
 			}

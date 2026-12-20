@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -38,9 +39,12 @@ func newBacklogCommand(dependencies workspace.Dependencies) *cobra.Command {
 }
 
 // backlogPaths are the directories and repo IDs of one project's backlog.
+// waitingOnOwner reads the IDs of the backlog items named by a question of the
+// project that waits for an answer.
 type backlogPaths struct {
 	directory, archive, wrapper, workspace string
 	members                                []workspace.RepoID
+	waitingOnOwner                         func() (map[string]bool, error)
 }
 
 // newBacklogCommandWithDirectory builds `ply backlog`; resolve maps a project ID
@@ -49,8 +53,8 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	backlogCommand := &cobra.Command{
 		Use:     "backlog",
 		Short:   "Read, append to and set status in a project backlog",
-		Long:    "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. automation sets or clears whether a backlog item should be automated (yes or no), and list --automation filters by exact value.\n--workspace selects a workspace by its physical root instead of the current directory.",
-		Example: "  ply backlog list --project ply\n  echo 'Text' | ply backlog add --project ply --agent plybuild-plan --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog automation --project ply 20261104-47530e79 yes\n  ply backlog list --project ply --automation yes\n  ply backlog --workspace ~/ws add --project ply --agent plybuild-plan --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value done 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
+		Long:    "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (" + backlog.OutcomeValues + ") and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nlist and show compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); new when the item has no assessment, or someone other than the author of the latest assessment wrote a note after it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\n--workspace selects a workspace by its physical root instead of the current directory.",
+		Example: "  ply backlog list --project ply\n  echo 'Text' | ply backlog add --project ply --agent plybuild-plan --repo ply --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog assess --project ply 20261104-47530e79 --outcome ready --why 'Small fix in one function' --agent plybuild-plan\n  ply backlog list --project ply --phase ready\n  ply backlog list --project ply --automation yes\n  ply backlog --workspace ~/ws add --project ply --agent plybuild-plan --no-repo --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value done 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			return nil
 		},
@@ -71,9 +75,9 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 
 	var project, format, title, value, filter, file, author, repoFilter, topicFilter string
 	var agent, agentFilter, priority, priorityFilter, itemType, typeFilter string
-	var automationFilter string
+	var automationFilter, phaseFilter, outcome, removedValue, why, job, checked string
 	var repos, topics []string
-	var clearTags, clearPriority, clearType, clearAutomation bool
+	var clearTags, clearPriority, clearType, noRepo bool
 	var noteNumber int
 	addFlags := func(command *cobra.Command) *cobra.Command {
 		command.Flags().StringVar(&project, "project", "", "project ID")
@@ -144,15 +148,26 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 		}
 		return string(text), nil
 	}
+	// waitingOnOwner reads the project's question inventory; only list and show
+	// need it, so a command that changes an item never depends on it.
+	waitingOnOwner := func() (map[string]bool, error) {
+		if paths.waitingOnOwner != nil {
+			if waiting, err := paths.waitingOnOwner(); err == nil {
+				return waiting, nil
+			}
+		}
+		return nil, &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the questions of project " + project}
+	}
 	renderItem := func(cmd *cobra.Command, store backlog.Store, item backlog.Item) error {
 		if format == "json" {
-			return writeBacklogJSON(cmd.OutOrStdout(), item)
+			return writeBacklogJSON(cmd.OutOrStdout(), newBacklogItemView(item, ""))
 		}
-		return writeBacklogItemText(cmd.OutOrStdout(), store, item, nil)
+		return writeBacklogItemText(cmd.OutOrStdout(), store, item, "", nil)
 	}
-	renderAttached := func(cmd *cobra.Command, store backlog.Store, item backlog.Item, attachments []backlog.Attachment) error {
+	// renderAttached prints the item with its attachments; show passes the phase, attach none.
+	renderAttached := func(cmd *cobra.Command, store backlog.Store, item backlog.Item, phase backlog.Phase, attachments []backlog.Attachment) error {
 		if format != "json" {
-			return writeBacklogItemText(cmd.OutOrStdout(), store, item, attachments)
+			return writeBacklogItemText(cmd.OutOrStdout(), store, item, phase, attachments)
 		}
 		views, err := backlogAttachmentViews(store, item.ID, attachments)
 		if err != nil {
@@ -167,15 +182,15 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			file = &backlogFileView{item.File.Name, item.File.Size, path, state}
 		}
 		return writeBacklogJSON(cmd.OutOrStdout(), struct {
-			backlog.Item
+			backlogItemView
 			File        *backlogFileView        `json:"file,omitempty"`
 			Attachments []backlogAttachmentView `json:"attachments,omitempty"`
-		}{item, file, views})
+		}{newBacklogItemView(item, phase), file, views})
 	}
 
 	listCommand := addFlags(&cobra.Command{
 		Use:   "list",
-		Short: "List backlog items, optionally filtering by status, repo, topic, agent, priority, type or automation",
+		Short: "List backlog items, optionally filtering by status, repo, topic, agent, priority, type, phase or automation",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
 				return err
@@ -185,6 +200,9 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			}
 			if err := backlog.ValidateAgent(agentFilter); err != nil {
 				return err
+			}
+			if cmd.Flags().Changed("phase") && !backlog.ValidPhase(backlog.Phase(phaseFilter)) {
+				return backlogInvalidArguments("--phase must be one of " + backlog.PhaseValues)
 			}
 			return backlog.Priority(priorityFilter).ValidateStored()
 		},
@@ -197,6 +215,11 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err != nil {
 				return err
 			}
+			waiting, err := waitingOnOwner()
+			if err != nil {
+				return err
+			}
+			result.SetWaitingOnOwner(waiting)
 			var matchAgent *string
 			if cmd.Flags().Changed("agent") {
 				matchAgent = &agentFilter
@@ -217,6 +240,9 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 				matchAutomation = &value
 			}
 			result.Items = filterBacklogItems(result.Items, backlog.Status(filter), repoFilter, topicFilter, matchAgent, matchPriority, matchType, matchAutomation)
+			if cmd.Flags().Changed("phase") {
+				result.Items = slices.DeleteFunc(result.Items, func(item backlog.Summary) bool { return item.Phase != backlog.Phase(phaseFilter) })
+			}
 			if format == "json" {
 				return writeBacklogJSON(cmd.OutOrStdout(), struct {
 					Project string `json:"project"`
@@ -232,7 +258,8 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	listCommand.Flags().StringVar(&agentFilter, "agent", "", "only items with this exact agent name")
 	listCommand.Flags().StringVar(&priorityFilter, "priority", "", "only items with this exact priority (1 to 10)")
 	listCommand.Flags().StringVar(&typeFilter, "type", "", `only items with this exact type (use --type "" for items without a type)`)
-	listCommand.Flags().StringVar(&automationFilter, "automation", "", `only items with this exact automation value (use --automation "" for items without a value)`)
+	listCommand.Flags().StringVar(&phaseFilter, "phase", "", "only items in this phase ("+backlog.PhaseValues+")")
+	listCommand.Flags().StringVar(&automationFilter, "automation", "", `only items whose latest assessment gives this automation value: yes for the outcome ready, no for every other outcome (use --automation "" for items without an assessment)`)
 	showCommand := addFlags(&cobra.Command{
 		Use:   "show <item-id>",
 		Short: "Show one active or archived backlog item",
@@ -263,9 +290,10 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 					}
 					return writeBacklogJSON(cmd.OutOrStdout(), struct {
 						backlog.ArchivedItem
+						Phase backlog.Phase    `json:"phase"`
 						File  *backlogFileView `json:"file,omitempty"`
 						Group string           `json:"group"`
-					}{archived, file, group})
+					}{archived, backlog.PhaseDone, file, group})
 				}
 				return writeBacklogArchivedItemsText(cmd.OutOrStdout(), archive, []backlog.ArchivedItem{archived}, group)
 			}
@@ -273,7 +301,11 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err != nil {
 				return err
 			}
-			return renderAttached(cmd, store, item, attachments)
+			waiting, err := waitingOnOwner()
+			if err != nil {
+				return err
+			}
+			return renderAttached(cmd, store, item, item.Phase(waiting[item.ID]), attachments)
 		},
 	})
 	attachCommand := addFlags(&cobra.Command{
@@ -312,7 +344,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err != nil {
 				return err
 			}
-			return renderAttached(cmd, store, item, attachments)
+			return renderAttached(cmd, store, item, "", attachments)
 		},
 	})
 	attachmentsCommand := addFlags(&cobra.Command{
@@ -335,7 +367,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 		},
 	})
 	addCommand := addFlags(&cobra.Command{
-		Use:   "add --agent <name>",
+		Use:   "add --agent <name> (--repo <id>... | --no-repo)",
 		Short: "Add a backlog item with text from stdin or a copy of --file",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
@@ -350,7 +382,16 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err := backlog.Priority(priority).Validate(); err != nil {
 				return err
 			}
-			return backlog.Type(itemType).Validate()
+			if err := backlog.Type(itemType).Validate(); err != nil {
+				return err
+			}
+			if noRepo && len(repos) > 0 {
+				return backlogInvalidArguments("give --repo or --no-repo, not both")
+			}
+			if !noRepo && len(repos) == 0 {
+				return backlogInvalidArguments("give --repo <id> (repeatable) with a repo ID of project " + project + ", or --no-repo for an item without a repo")
+			}
+			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("file") && file == "" {
@@ -363,12 +404,15 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err := checkProjectAgent(agent); err != nil {
 				return err
 			}
+			if err := checkMembers(); err != nil {
+				return err
+			}
 			if file != "" {
 				source, err := filepath.Abs(file)
 				if err != nil {
 					return backlogInvalidArguments("could not resolve --file")
 				}
-				item, err := store.AddFileWithAgentAndPriority(title, source, agent, backlog.Priority(priority), backlog.Type(itemType))
+				item, err := store.AddFileWithAgentAndPriority(title, source, agent, backlog.Priority(priority), backlog.Type(itemType), repos)
 				if err != nil {
 					return err
 				}
@@ -378,7 +422,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			if err != nil {
 				return err
 			}
-			item, err := store.AddWithAgentAndPriority(title, text, agent, backlog.Priority(priority), backlog.Type(itemType))
+			item, err := store.AddWithAgentAndPriority(title, text, agent, backlog.Priority(priority), backlog.Type(itemType), repos)
 			if err != nil {
 				return err
 			}
@@ -390,6 +434,8 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	addCommand.Flags().StringVar(&agent, "agent", "", "required name from ply agent definition list --project <project>")
 	addCommand.Flags().StringVar(&priority, "priority", "", "item priority (1 to 10, 10 the most important)")
 	addCommand.Flags().StringVar(&itemType, "type", "", "item type ("+backlog.TypeValues+")")
+	addCommand.Flags().StringArrayVar(&repos, "repo", nil, "repo ID of the project the item concerns (repeatable; required unless --no-repo)")
+	addCommand.Flags().BoolVar(&noRepo, "no-repo", false, "the item concerns no repo of the project")
 	noteCommand := addFlags(&cobra.Command{
 		Use:   "note <item-id>",
 		Short: "Append a note from stdin to a backlog item",
@@ -547,38 +593,68 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 		},
 	})
 	typeCommand.Flags().BoolVar(&clearType, "clear", false, "remove the type")
-	automationCommand := addFlags(&cobra.Command{
-		Use:   "automation <item-id> <yes|no|--clear>",
-		Short: "Set or clear whether to automate a backlog item",
+	assessCommand := addFlags(&cobra.Command{
+		Use:     "assess <item-id> --outcome <outcome> --why <reason> --agent <name>",
+		Short:   "Append an assessment of a backlog item, with its outcome, to the item's assessment log",
+		Long:    "Append one assessment to the item's assessment log: what it concluded (--outcome), the reason in one line of at most 240 characters (--why) and who assessed it (--agent). --job names the job that ran the assessment and --checked the code it was checked against, as <repo>@<commit>.\nOutcomes: ready (the item can be done without the owner), owner_choice (the owner must choose first), unknown_cause (the cause is not found), other_owner (the item belongs to another agent or project) and close (the item is already fixed or obsolete). With every outcome but ready, stdin holds what a later assessment needs, at most 1000 characters; it may be empty. With ready stdin is not read.\nThe log only grows: an assessment is never changed or removed. show gives the whole log as assessments, and list gives it too. The latest assessment decides the item's phase unless the item is done, waits on the owner or is new again (see ply backlog --help), and its automation value: yes for ready, no for every other outcome, as automation with automation_why in list and show.",
+		Example: "  ply backlog assess --project ply 20261104-47530e79 --outcome ready --why 'Small fix in one function' --agent plybuild-plan --checked ply@e799e03a\n  echo 'Ask the owner to choose A or B' | ply backlog assess --project ply 20261104-47530e79 --outcome owner_choice --why 'Needs the owner' --agent plybuild-plan --job backlog-assess",
 		Args: func(cmd *cobra.Command, args []string) error {
-			if clearAutomation {
-				return validate(1)(cmd, args)
-			}
-			if err := validate(2)(cmd, args); err != nil {
+			if err := validate(1)(cmd, args); err != nil {
 				return err
 			}
-			return backlog.Automation(args[1]).Validate()
+			if cmd.Flags().Changed("value") {
+				return backlogInvalidArguments("--value is removed. Use --outcome with one of " + backlog.OutcomeValues)
+			}
+			if backlog.Outcome(outcome).Validate() != nil {
+				return backlogInvalidArguments("--outcome must be one of " + backlog.OutcomeValues)
+			}
+			if strings.TrimSpace(why) == "" {
+				return backlogInvalidArguments("--why <reason> is required")
+			}
+			if agent == "" {
+				return backlogInvalidArguments("--agent <name> is required")
+			}
+			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := open()
 			if err != nil {
 				return err
 			}
-			var value backlog.Automation
-			if !clearAutomation {
-				value = backlog.Automation(args[1])
+			assessment := backlog.Assessment{Outcome: backlog.Outcome(outcome), Why: why, Agent: agent, Job: job, Checked: checked}
+			if assessment.Outcome != backlog.OutcomeReady {
+				if assessment.Next, err = readText(cmd); err != nil {
+					return err
+				}
 			}
-			item, err := store.SetAutomation(args[0], value)
+			item, err := store.Assess(args[0], assessment)
 			if err != nil {
 				return err
 			}
 			return renderItem(cmd, store, item)
 		},
 	})
-	automationCommand.Flags().BoolVar(&clearAutomation, "clear", false, "remove the automation value")
+	assessCommand.Flags().StringVar(&outcome, "outcome", "", "what the assessment concluded ("+backlog.OutcomeValues+")")
+	assessCommand.Flags().StringVar(&why, "why", "", "the reason, one line of at most 240 characters")
+	assessCommand.Flags().StringVar(&agent, "agent", "", "name of the agent that assessed the item")
+	assessCommand.Flags().StringVar(&job, "job", "", "job that ran the assessment")
+	assessCommand.Flags().StringVar(&checked, "checked", "", "code the assessment was checked against, as <repo>@<commit>")
+	// The removed flag keeps only its name, so an old call gets the pointer to --outcome.
+	assessCommand.Flags().StringVar(&removedValue, "value", "", "removed; use --outcome")
+	_ = assessCommand.Flags().MarkHidden("value")
+	// The removed command keeps only its name, so every old call gets the pointer to assess.
+	automationCommand := &cobra.Command{
+		Use:                "automation",
+		Hidden:             true,
+		DisableFlagParsing: true,
+		Args: func(cmd *cobra.Command, args []string) error {
+			return backlogInvalidArguments("ply backlog automation is removed. Use ply backlog assess <item-id> --outcome <outcome> --why <reason> --agent <name>")
+		},
+		RunE: func(cmd *cobra.Command, args []string) error { return nil },
+	}
 	statusCommand := addFlags(&cobra.Command{
 		Use:     "status <item-id>",
-		Short:   "Set the status of a backlog item to open or done",
+		Short:   "Set the status of a backlog item to open or done, recording the change with its time",
 		Example: "  ply backlog status --project ply --value done 20261104-47530e79",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(1)(cmd, args); err != nil {
@@ -680,7 +756,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			return writeBacklogArchivedItemsText(cmd.OutOrStdout(), archive, read.Items, "")
 		},
 	})
-	backlogCommand.AddCommand(listCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, automationCommand, archiveCommand, groupsCommand, groupCommand)
+	backlogCommand.AddCommand(listCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand)
 	return backlogCommand
 }
 
@@ -698,6 +774,13 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 			paths := backlogPaths{wrapper: result.Project.Wrapper, members: result.Project.RepoIDs, workspace: result.Workspace}
 			if paths.directory, err = result.Project.Data().Backlog(); err != nil {
 				return backlogPaths{}, err
+			}
+			paths.waitingOnOwner = func() (map[string]bool, error) {
+				work, err := result.Project.Data().Work()
+				if err != nil {
+					return nil, err
+				}
+				return humaninput.WaitingBacklogItems(workspace.ProjectWork{Workspace: result.Workspace, Project: id, Dir: work})
 			}
 			paths.archive, err = result.Project.Data().BacklogArchive()
 			return paths, err
@@ -772,16 +855,31 @@ func writeBacklogListText(out io.Writer, project, filter string, result backlog.
 		if item.Type != "" {
 			fmt.Fprintf(&b, "  type: %s", item.Type)
 		}
-		if item.Automation != "" {
-			fmt.Fprintf(&b, "  automation: %s", item.Automation)
-		}
-		b.WriteByte('\n')
+		fmt.Fprintf(&b, "  phase: %s\n", item.Phase)
 	}
 	for _, invalid := range result.Invalid {
 		fmt.Fprintf(&b, "invalid: %s: %s\n", invalid.File, invalid.Error)
 	}
 	_, err := io.WriteString(out, b.String())
 	return err
+}
+
+// backlogItemView is an item as the commands print it in JSON: the stored
+// item with the automation value and reason derived from its latest
+// assessment. Phase is given by show only, which computes it.
+type backlogItemView struct {
+	backlog.Item
+	Phase         backlog.Phase      `json:"phase,omitempty"`
+	Automation    backlog.Automation `json:"automation,omitempty"`
+	AutomationWhy string             `json:"automation_why,omitempty"`
+}
+
+func newBacklogItemView(item backlog.Item, phase backlog.Phase) backlogItemView {
+	view := backlogItemView{Item: item, Phase: phase}
+	if latest, ok := item.LatestAssessment(); ok {
+		view.Automation, view.AutomationWhy = latest.Automation(), latest.Why
+	}
+	return view
 }
 
 type backlogAttachments struct {
@@ -841,7 +939,8 @@ func writeBacklogAttachmentsText(out io.Writer, store backlog.Store, id string, 
 	return err
 }
 
-func writeBacklogItemText(out io.Writer, store backlog.Store, item backlog.Item, attachments []backlog.Attachment) error {
+// writeBacklogItemText prints the item; an empty phase is not printed.
+func writeBacklogItemText(out io.Writer, store backlog.Store, item backlog.Item, phase backlog.Phase, attachments []backlog.Attachment) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s  %s\nCreated: %s\nStatus: %s\n%s", item.ID, item.Title, item.CreatedAt, item.Status, backlogTagsText("Repos: ", "Topics: ", "\n", item.Repos, item.Topics))
 	if item.Agent != "" {
@@ -853,8 +952,8 @@ func writeBacklogItemText(out io.Writer, store backlog.Store, item backlog.Item,
 	if item.Type != "" {
 		fmt.Fprintf(&b, "type: %s\n", item.Type)
 	}
-	if item.Automation != "" {
-		fmt.Fprintf(&b, "automation: %s\n", item.Automation)
+	if phase != "" {
+		fmt.Fprintf(&b, "phase: %s\n", phase)
 	}
 	if item.File != nil {
 		path, state, err := store.FileState(item)
@@ -878,8 +977,26 @@ func writeBacklogItemText(out io.Writer, store backlog.Store, item backlog.Item,
 		}
 		fmt.Fprintf(&b, "\nNote %d %s%s:\n%s%s", i+1, note.At, by, backlogTagsText("Repos: ", "Topics: ", "\n", note.Repos, note.Topics), withNewline(note.Text))
 	}
+	for i, assessment := range item.Assessments {
+		writeBacklogAssessmentText(&b, i, assessment)
+	}
 	_, err := io.WriteString(out, b.String())
 	return err
+}
+
+// writeBacklogAssessmentText prints entry i of an assessment log, active or archived.
+func writeBacklogAssessmentText(b *strings.Builder, i int, assessment backlog.Assessment) {
+	job := ""
+	if assessment.Job != "" {
+		job = " (job " + assessment.Job + ")"
+	}
+	fmt.Fprintf(b, "\nAssessment %d %s by %s%s: %s\nWhy: %s\n", i+1, assessment.At, assessment.Agent, job, assessment.Outcome, assessment.Why)
+	if assessment.Checked != "" {
+		fmt.Fprintf(b, "Checked: %s\n", assessment.Checked)
+	}
+	if assessment.Next != "" {
+		fmt.Fprintf(b, "Next: %s\n", assessment.Next)
+	}
 }
 
 func writeBacklogGroupsText(out io.Writer, project string, result backlog.GroupListResult) error {
@@ -931,6 +1048,9 @@ func writeBacklogArchivedItemsText(out io.Writer, archive backlog.Archive, items
 				by = " by " + note.Author
 			}
 			fmt.Fprintf(&b, "\nNote %d %s%s:\n%s%s", j+1, note.At, by, backlogTagsText("Repos: ", "Topics: ", "\n", note.Repos, note.Topics), withNewline(note.Text))
+		}
+		for j, assessment := range item.Assessments {
+			writeBacklogAssessmentText(&b, j, backlog.Assessment(assessment))
 		}
 	}
 	_, err := io.WriteString(out, b.String())
