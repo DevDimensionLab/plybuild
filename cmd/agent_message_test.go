@@ -20,6 +20,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
 )
 
@@ -382,6 +383,16 @@ func TestAgentMessageSendNamesThePaneOfAnUnboundSession(t *testing.T) {
 	}
 }
 
+func TestAgentMessageDeliveryTextOmitsEmptyPane(t *testing.T) {
+	attempt := agentmessage.Attempt{Outcome: agentmessage.OutcomeNotDelivered, Reason: agentmessage.ReasonSessionNotBound}
+	if got := deliveryText(attempt); got != "not_delivered session_not_bound" {
+		t.Fatalf("deliveryText %q", got)
+	}
+	if got := pendingText(agentmessage.Pending{Attempted: true, Outcome: attempt.Outcome, Reason: attempt.Reason, Retry: true}); got != "not_delivered session_not_bound retry" {
+		t.Fatalf("pendingText %q", got)
+	}
+}
+
 // A send that is not delivered for a reason that passes succeeds and says
 // that Ply tries again; the message stays stored.
 func TestAgentMessageSendThatWaitsSucceedsWithTheReasonAndKeepsTheMessage(t *testing.T) {
@@ -529,6 +540,7 @@ func TestAssignmentAddHasNoRecipientFlag(t *testing.T) {
 
 func TestAgentMessageSendTakesTheRepoFromTheFlagWhenThePostHasNone(t *testing.T) {
 	root, herdr := messageWorld(t)
+	defineMessageTestAgent(t, root, "b", "b-app", "c-plan")
 	registerPost(t, agentregister.Record{Actor: "codex:norepo", Name: "c-plan", Project: "b"})
 	out, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "c-plan", "--title", "T", "--repo", "b-app")
 	// c-plan has no live session: stored, delivered when it runs again.
@@ -985,6 +997,7 @@ type pendingAnswer struct {
 // messages still wait.
 func TestAgentMessageDeliverPendingTriesTheWaitingMessagesOfEveryProject(t *testing.T) {
 	root, herdr := messageWorld(t)
+	defineMessageTestAgent(t, root, "a", "a-app", "a-reviewer")
 	registerPost(t, agentregister.Record{Actor: "codex:stopped", Name: "a-reviewer", Project: "a", Repo: "a-app"})
 	herdr.screen = messageFieldTyped
 	for _, to := range []string{"b-plan", "b-plan", "a-reviewer"} {
@@ -1407,4 +1420,54 @@ func TestAgentMessageDeliverPendingDoesNotTryAnUnregisteredRecipientAgain(t *tes
 	if err != nil || out != "" || len(herdr.sent) != 0 {
 		t.Fatalf("pending after the name registered %q, %v, sent %q", out, err, herdr.sent)
 	}
+}
+
+func TestAgentMessageDeliverPendingStopsRetryingAnAbsentRecipientWithoutADefinition(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason        string
+		defined, tab, retry bool
+	}{
+		{name: "delegate has left", reason: "recipient_gone"},
+		{name: "agent can be restarted", defined: true, reason: "recipient_not_running", retry: true},
+		{name: "tab still exists", tab: true, reason: "session_not_bound", retry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, herdr := messageWorld(t)
+			if tc.defined {
+				defineMessageTestAgent(t, root, "b", "b-app", "b-plan")
+			}
+			herdr.screen = messageFieldTyped
+			if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil {
+				t.Fatal(err)
+			}
+			herdr.agents = nil
+			if tc.tab {
+				herdr.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "b-plan"}}
+			}
+			out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "b", "--format", "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var answer pendingAnswer
+			decodeAssignmentJSON(t, out, &answer)
+			if len(answer.Projects) != 1 || len(answer.Projects[0].Messages) != 1 {
+				t.Fatalf("pending %s", out)
+			}
+			got := answer.Projects[0].Messages[0]
+			if !got.Attempted || got.Outcome != agentmessage.OutcomeNotDelivered || got.Reason != tc.reason || got.Retry != tc.retry || len(herdr.sent) != 0 {
+				t.Fatalf("pending %+v, sent %q", got, herdr.sent)
+			}
+		})
+	}
+}
+
+func defineMessageTestAgent(t *testing.T, root, project, repo, name string) {
+	t.Helper()
+	editFolderAgentDefinitions(t, root, func(defs *workspacedef.Definitions) {
+		for i := range defs.Projects {
+			if p := &defs.Projects[i]; p.ID == project {
+				p.Agents = append(p.Agents, folderAgent(name, repo))
+			}
+		}
+	})
 }

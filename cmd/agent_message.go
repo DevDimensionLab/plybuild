@@ -176,7 +176,23 @@ func (d agentMessageDependencies) deliver(stderr io.Writer, project workspace.Pr
 }
 
 func (d agentMessageDependencies) delivery(directory string, project workspace.ProjectRecord, records []agentregister.Record) agentmessage.Delivery {
-	return agentmessage.Delivery{Dir: directory, Project: string(project.ID), Records: records, Herdr: d.herdr, Now: d.now, Sleep: d.sleep}
+	return agentmessage.Delivery{Dir: directory, Project: string(project.ID), Records: records, Herdr: d.herdr, Now: d.now, Sleep: d.sleep,
+		Defined: func(name string) (bool, error) {
+			_, defs, err := agentDefinitions(d.register.workspace)
+			if err != nil {
+				return false, err
+			}
+			p, err := selectAgentProject(defs, string(project.ID))
+			if err != nil {
+				return false, err
+			}
+			for _, agent := range p.Agents {
+				if agent.Name == name {
+					return true, nil
+				}
+			}
+			return false, nil
+		}}
 }
 
 // delivered sets the working status of the recipient a message was delivered
@@ -431,6 +447,9 @@ func deliveryText(a agentmessage.Attempt) string {
 	case a.Reason == "":
 		return a.Outcome
 	case a.Reason == agentmessage.ReasonSessionNotBound:
+		if a.Pane == "" {
+			return a.Outcome + " " + a.Reason
+		}
 		return a.Outcome + " " + a.Reason + " " + a.Pane
 	}
 	return a.Outcome + " " + a.Reason
@@ -498,13 +517,13 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			"The posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\n" +
 			"Each --ref is one free-text reference to what the message is about or answers, such as ASSIGNMENT-7 or plyapp:ASSIGNMENT-12, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters. Ply stores them and never resolves them; ply assignment list --ref finds the message. The line typed into the recipient's terminal does not change.\n" +
 			"The message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types «<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>».\n" +
-			"For a working Codex, Ply waits for the line to appear in the input field, presses Tab once, and checks that the line is in the queue and the field is empty.\n" +
+			"For a working Codex, Ply waits for the line to appear in the input field, presses Tab once, and checks that the field is empty and the line is queued or submitted.\n" +
 			"--approval makes the message an order that rests on the owner's answer to a question: the question ID and the option that is the yes, such as hiq_…=godta. Ply reads the question and refuses with " + classApprovalNotAccepted + ", storing nothing, unless it is answered with that option. ply assignment show reads the question back.\n" +
 			"When deliver --pending got to the new message first, send makes no attempt of its own unless that one ended with a reason that passes, and prints the outcome of the attempt that was made.\n" +
 			"Output is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>, followed by retry when Ply tries again by itself; send then exits 0 and the sender does nothing. Otherwise a message that is not delivered makes send exit with " + classNotDelivered + " and stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\n" +
 			"Once the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\n" +
-			"Reasons for not_delivered that Ply tries again after: recipient_not_running, session_not_bound <panes> (no live session has the name, but Herdr has agent panes with the name or in a tab with it as label: the agent may run without the session it registered), recipient_ambiguous (several live sessions with the name), herdr_unavailable, recipient_blocked, recipient_state_unknown, input_has_text, input_unreadable, delivery_in_progress. Reasons it does not try again after: recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in) and recipient_not_registered (no post and no pane has the name).\n" +
-			"After unknown the line may have been typed. Reasons include already_on_screen (the message was visible before sending), input_message_not_observed (the Codex field never showed the line), tab_failed (Herdr could not confirm sending Tab), not_in_queue (the queue did not show the line), and input_still_has_message (the line remained in the input field). For input_still_has_message or input_unreadable after submitting to Claude and observing working, and for input_unreadable when Claude's field stayed unreadable for 2 s before sending, Ply saves the last ANSI screen it could read, if any. Run ply assignment show ASSIGNMENT-n --format json to read it. Readers must accept reasons they do not know.\n" +
+			"Reasons for not_delivered that Ply tries again after: recipient_not_running (the agent has a definition and can start again), session_not_bound [<panes>] (no live session has the name, but Herdr has an agent pane or a tab with that name), recipient_ambiguous (several live sessions with the name), herdr_unavailable, recipient_blocked, recipient_state_unknown, input_has_text, input_unreadable, delivery_in_progress. Reasons it does not try again after: recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), recipient_not_registered (no post, agent definition, or live pane or tab with the name), and recipient_gone (a post exists but the recipient has no agent definition or live session, pane or tab).\n" +
+			"After unknown the line may have been typed. Reasons include already_on_screen (the message was visible before submitting), input_message_not_observed (the Codex field never showed the line), tab_failed (Herdr could not confirm sending Tab), not_in_queue (the message was not observed as queued or submitted), and input_still_has_message (the line remained in the input field). For input_still_has_message or input_unreadable after submitting to Claude and observing working, and for input_unreadable when Claude's field stayed unreadable for 2 s before sending, Ply saves the last ANSI screen it could read, if any. Run ply assignment show ASSIGNMENT-n --format json to read it. Readers must accept reasons they do not know.\n" +
 			"delivered means Herdr accepted the line and Ply saw a sign of it; that the recipient has read it shows only when it takes the Assignment.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(cmd, args); err != nil {

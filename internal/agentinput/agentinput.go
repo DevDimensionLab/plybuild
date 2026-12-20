@@ -133,6 +133,39 @@ func Codex(screen string) Reading {
 	}, true)
 }
 
+// CodexSubmitted reports whether a dim transcript prompt starts with mark.
+// The active composer has a bright prompt mark.
+func CodexSubmitted(screen, mark string) bool {
+	lines, ok := cells(screen)
+	mark = strings.TrimSpace(mark)
+	if !ok || mark == "" {
+		return false
+	}
+	for i, line := range lines {
+		if !marked(line, '›') || !line[0].dim || !filled(line) {
+			continue
+		}
+		want := mark
+		for j, row := range lines[i:] {
+			if j == 0 {
+				row = row[1:]
+			} else if !filled(row) || marked(row, '›') || blank(row) {
+				break
+			}
+			part := strings.TrimSpace(text(row))
+			if strings.HasPrefix(part, want) {
+				return true
+			}
+			rest, matches := strings.CutPrefix(want, part)
+			if !matches {
+				break
+			}
+			want = strings.TrimPrefix(rest, " ")
+		}
+	}
+	return false
+}
+
 var (
 	claudeContext = regexp.MustCompile(`(?:^|\s)ctx (\d{1,3})%(?:\s|$)`)
 	codexContext  = regexp.MustCompile(`(?:^|\s)Context (\d{1,3})% left(?:\s|$)`)

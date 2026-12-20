@@ -7,13 +7,17 @@ import (
 )
 
 // queueCodex types once and presses Tab only after the message is visible in
-// the composer. The queue and the empty composer must be visible together.
-func (d Delivery) queueCodex(pane, line string) (string, string) {
+// the composer. Tab can queue or submit the message as Codex finishes a turn.
+func (d Delivery) queueCodex(pane, mark, line string) (string, string) {
 	if err := d.Herdr.SendText(pane, line); err != nil {
 		return OutcomeUnknown, ReasonPromptFailed
 	}
 	if reason := d.waitForCodexScreen(pane, func(screen string, field agentinput.Reading) string {
-		if field == agentinput.Typed && codexFieldContains(screen, line) {
+		plain := style.ReplaceAllString(screen, "")
+		if agentinput.CodexSubmitted(screen, mark) || codexQueueContains(plain, line) {
+			return ReasonAlreadyOnScreen
+		}
+		if field == agentinput.Typed && codexFieldContains(plain, line) {
 			return ""
 		}
 		return ReasonInputMessageNotObserved
@@ -24,13 +28,14 @@ func (d Delivery) queueCodex(pane, line string) (string, string) {
 		return OutcomeUnknown, ReasonTabFailed
 	}
 	if reason := d.waitForCodexScreen(pane, func(screen string, field agentinput.Reading) string {
+		plain := style.ReplaceAllString(screen, "")
 		if field == agentinput.Typed {
-			if codexFieldContains(screen, line) {
+			if codexFieldContains(plain, line) {
 				return ReasonInputStillHasMessage
 			}
 			return ReasonInputHasText
 		}
-		if codexQueueContains(screen, line) {
+		if codexQueueContains(plain, line) || agentinput.CodexSubmitted(screen, mark) {
 			return ""
 		}
 		return ReasonNotInQueue
@@ -49,10 +54,10 @@ func (d Delivery) waitForCodexScreen(pane string, check func(string, agentinput.
 		if screen, err := d.Herdr.PaneText(pane, fieldLines, true); err == nil {
 			switch field := agentinput.Codex(screen); field {
 			case agentinput.Empty, agentinput.Suggestion, agentinput.Typed:
-				reason = check(style.ReplaceAllString(screen, ""), field)
+				reason = check(screen, field)
 			}
 		}
-		if reason == "" || !d.Now().Before(deadline) {
+		if reason == "" || reason == ReasonAlreadyOnScreen || !d.Now().Before(deadline) {
 			return reason
 		}
 		d.Sleep(fieldPoll)

@@ -210,6 +210,8 @@ func TestDeliverToAWorkingCodexQueuesOnlyAfterTheMessageAppearsInTheField(t *tes
 	codexTyped := pad + "\r\n\x1b[1m\x1b[48;2;65;69;76m› " + messageLine + "\x1b[0m\r\n" + pad
 	queued := "\x1b[2m• \x1b[0mQueued follow-up inputs\r\n  ↳ \x1b[2;3m" + messageLine + "\x1b[0m\r\n"
 	wrapped := strings.Replace(queued, "Spørsmål om plan", "Spørsmål om\r\n    plan", 1)
+	submitted := pad + "\r\n\x1b[2m\x1b[48;2;74;77;84m› \x1b[22m" + messageLine + "\x1b[0m\r\n" + pad + "\r\n\r\n"
+	submittedWrapped := strings.Replace(submitted, "message ASSIGNMENT-1:", "message ASSIGNMENT-\r\n  1:", 1)
 	for name, tc := range map[string]struct {
 		screen          string
 		afterSend       []string
@@ -218,6 +220,9 @@ func TestDeliverToAWorkingCodexQueuesOnlyAfterTheMessageAppearsInTheField(t *tes
 		actions         int
 	}{
 		"queued after the field and queue draw":       {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{codexTyped, wrapped + codexEmpty}, OutcomeDelivered, "", 2},
+		"submitted when Codex finishes before Tab":    {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{submittedWrapped + codexEmpty}, OutcomeDelivered, "", 2},
+		"line already submitted before typing":        {submitted + codexEmpty, nil, nil, OutcomeUnknown, ReasonAlreadyOnScreen, 0},
+		"earlier submission scrolls into view":        {codexEmpty, []string{codexEmpty, codexEmpty, submitted + codexTyped}, nil, OutcomeUnknown, ReasonAlreadyOnScreen, 1},
 		"line never appears in the field":             {codexEmpty, []string{codexEmpty}, nil, OutcomeUnknown, ReasonInputMessageNotObserved, 1},
 		"line appears outside the field":              {codexEmpty, []string{messageLine + "\r\n" + codexEmpty}, nil, OutcomeUnknown, ReasonInputMessageNotObserved, 1},
 		"line already in the queue":                   {queued + codexEmpty, nil, nil, OutcomeUnknown, ReasonAlreadyOnScreen, 0},
@@ -479,6 +484,16 @@ func TestDeliverNamesAPaneWithTheNameWhenTheSessionIsNotBound(t *testing.T) {
 			tc.logged.At, tc.logged.Outcome, tc.logged.Reason = "2026-12-07T19:30:00Z", OutcomeNotDelivered, tc.reason
 			requireLog(t, d, tc.logged)
 		})
+	}
+}
+
+func TestDeliverRetriesWhenTheRegisteredPaneHasAnotherSession(t *testing.T) {
+	d, herdr, _ := fixture(t, "idle")
+	d.Records[0].RegisteredPane = "w1:p1"
+	herdr.agents[0].Session = "s2"
+	got := deliver(t, d)
+	if got.Reason != ReasonSessionNotBound || !got.Retry || got.Pane != "w1:p1" || len(herdr.sent) != 0 {
+		t.Fatalf("result %+v, sent %q", got, herdr.sent)
 	}
 }
 

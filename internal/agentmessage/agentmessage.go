@@ -67,11 +67,12 @@ const (
 	// The line still stood in the field after Herdr saw the agent working.
 	ReasonInputStillHasMessage = "input_still_has_message"
 
-	// Nothing was sent: no live session has the name, but Herdr has agent
-	// panes with it as name or tab label; they are the attempt's pane.
+	// Nothing was sent: no live session has the name, but Herdr has an
+	// agent pane or tab with that name.
 	ReasonSessionNotBound = "session_not_bound"
-	// Nothing was sent: the message's recipient has no post in the register
-	// and no pane with the name.
+	// Nothing was sent: no definition or live session, pane or tab matches
+	// the recipient. Gone means there is still a register post.
+	ReasonRecipientGone          = "recipient_gone"
 	ReasonRecipientNotRegistered = "recipient_not_registered"
 )
 
@@ -121,9 +122,12 @@ type Delivery struct {
 	Project  string
 	Records  []agentregister.Record
 	Register func() ([]agentregister.Record, error)
-	Herdr    Herdr
-	Now      func() time.Time
-	Sleep    func(time.Duration)
+	// Defined checks whether the recipient has an agent definition in this
+	// Project. Without a check, the ability to restart it is unknown.
+	Defined func(name string) (bool, error)
+	Herdr   Herdr
+	Now     func() time.Time
+	Sleep   func(time.Duration)
 }
 
 const (
@@ -311,8 +315,21 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 	} else if reason == ReasonAlreadyOnScreen {
 		attempt.Outcome, attempt.Reason = OutcomeUnknown, reason
 	} else {
-		if reason == ReasonRecipientNotRunning && !slices.ContainsFunc(d.Records, func(r agentregister.Record) bool { return r.Name == message.To }) {
-			reason = ReasonRecipientNotRegistered
+		if reason == ReasonRecipientNotRunning {
+			defined := false
+			if d.Defined != nil {
+				defined, err = d.Defined(message.To)
+				if err != nil {
+					return Result{}, err
+				}
+			}
+			registered := slices.ContainsFunc(d.Records, func(r agentregister.Record) bool { return r.Name == message.To })
+			switch {
+			case !defined && !registered:
+				reason = ReasonRecipientNotRegistered
+			case !defined && d.Defined != nil:
+				reason = ReasonRecipientGone
+			}
 		}
 		attempt.Outcome, attempt.Reason = OutcomeNotDelivered, reason
 	}
@@ -405,7 +422,8 @@ func (d Delivery) prepare(attempt *Attempt, to, messageMark string) (agentwork.I
 		}
 		if seen.Status == "working" && seen.Provider == agentregister.Providers[1] {
 			plain := style.ReplaceAllString(screen, "")
-			if strings.Contains(strings.Join(strings.Fields(plain), " "), strings.TrimSpace(messageMark)) {
+			if strings.Contains(strings.Join(strings.Fields(plain), " "), strings.TrimSpace(messageMark)) ||
+				agentinput.CodexSubmitted(screen, messageMark) {
 				return target, "", ReasonAlreadyOnScreen
 			}
 		}
@@ -427,25 +445,38 @@ func (d Delivery) prepare(attempt *Attempt, to, messageMark string) (agentwork.I
 }
 
 // unbound is the reason when no live session has the name: session_not_bound
-// with the panes in the attempt when Herdr has agent panes named or in a tab
-// labelled like the recipient behind Ply's status prefix, so the agent may run without the session the
-// register knows; otherwise recipient_not_running.
+// when Herdr has agent panes or a tab named like the recipient behind Ply's
+// status prefix. Otherwise the recipient is not running.
 func (d Delivery) unbound(attempt *Attempt, to string, agents []agentwork.Observation) string {
 	tabs, err := d.Herdr.Tabs()
 	if err != nil {
 		return ReasonHerdrUnavailable
 	}
 	labels := map[string]string{}
+	namedTab := false
 	for _, t := range tabs {
 		_, labels[t.ID] = agenttab.Split(t.Label)
+		namedTab = namedTab || labels[t.ID] == to
 	}
 	var panes []string
+	for _, r := range d.Records {
+		if r.Name != to || r.RegisteredPane == "" {
+			continue
+		}
+		for _, a := range agents {
+			if a.Pane == r.RegisteredPane {
+				if !slices.Contains(panes, a.Pane) {
+					panes = append(panes, a.Pane)
+				}
+			}
+		}
+	}
 	for _, a := range agents {
 		if a.Name == to || labels[a.Tab] == to {
 			panes = append(panes, a.Pane)
 		}
 	}
-	if len(panes) == 0 {
+	if len(panes) == 0 && !namedTab {
 		return ReasonRecipientNotRunning
 	}
 	attempt.Pane = strings.Join(panes, ",")
@@ -474,7 +505,7 @@ func (d Delivery) send(target agentwork.Identity, attempt *Attempt, screen, mark
 		return OutcomeUnknown, ReasonWorkingNotObserved
 	}
 	if target.Provider == agentregister.Providers[1] {
-		return d.queueCodex(target.Pane, line)
+		return d.queueCodex(target.Pane, mark, line)
 	}
 	// A working Claude queues the line. It is delivered when it then stands
 	// on the screen; a line from an earlier attempt would prove nothing.
