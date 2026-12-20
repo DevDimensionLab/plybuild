@@ -93,6 +93,7 @@ type questionRecord struct {
 	Reason         string   `json:"reason"`
 	AnswerKind     string   `json:"answer_kind"`
 	Options        []Option `json:"options"`
+	BacklogItems   []string `json:"backlog_items,omitempty"`
 	CreatedAtUTC   string   `json:"created_at_utc"`
 }
 
@@ -121,8 +122,10 @@ func questionIDFor(root, project, key string) string {
 	return "hiq_" + hex.EncodeToString(x[:16])
 }
 
-// question_sha256 binds scope, title, text, reason, kind and options; agent
-// source facts and later status observations are deliberately outside it.
+// question_sha256 binds scope, title, text, reason, kind, options and backlog
+// items; agent source facts and later status observations are deliberately
+// outside it. Without backlog items the digest is that of a question from
+// before the field existed.
 func questionDigest(r questionRecord) string {
 	return digestOf(struct {
 		Purpose        string   `json:"purpose"`
@@ -134,7 +137,8 @@ func questionDigest(r questionRecord) string {
 		Reason         string   `json:"reason"`
 		AnswerKind     string   `json:"answer_kind"`
 		Options        []Option `json:"options"`
-	}{"human_input_question_v1", r.Workspace, r.QuestionID, r.PublicationKey, r.Scope, r.Text, r.Reason, r.AnswerKind, r.Options})
+		BacklogItems   []string `json:"backlog_items,omitempty"`
+	}{"human_input_question_v1", r.Workspace, r.QuestionID, r.PublicationKey, r.Scope, r.Text, r.Reason, r.AnswerKind, r.Options, r.BacklogItems})
 }
 
 func bindingOf(r AnswerRequest) string {
@@ -190,7 +194,7 @@ func readQuestionRecord(s store, id string) (questionRecord, error) {
 	if !found {
 		return r, fail(CodeNotFound, "no question "+id+" exists in this workspace")
 	}
-	draft := QuestionDraft{Kind: DraftKind, SchemaVersion: SchemaVersion, PublicationKey: r.PublicationKey, ProjectID: r.Scope.ProjectID, RepoID: r.Scope.RepoID, TaskID: r.Scope.TaskID, ActivityID: r.Scope.ActivityID, ActivityTitle: r.Scope.ActivityTitle, Provider: r.Source.Provider, SessionID: r.Source.SessionID, OriginCWD: r.Source.OriginCWD, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options}
+	draft := QuestionDraft{Kind: DraftKind, SchemaVersion: SchemaVersion, PublicationKey: r.PublicationKey, ProjectID: r.Scope.ProjectID, RepoID: r.Scope.RepoID, TaskID: r.Scope.TaskID, ActivityID: r.Scope.ActivityID, ActivityTitle: r.Scope.ActivityTitle, Provider: r.Source.Provider, SessionID: r.Source.SessionID, OriginCWD: r.Source.OriginCWD, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options, BacklogItems: r.BacklogItems}
 	if r.Workspace != root || r.QuestionID != id || r.Scope.ProjectID != string(s.work.Project) || questionIDFor(root, r.Scope.ProjectID, r.PublicationKey) != id || r.QuestionSHA256 != questionDigest(r) || r.Source.Provenance != ProvenanceAgent || validateDraft(draft) != nil {
 		return r, invalidState("question " + id + " does not match its immutable identity or digest")
 	}
@@ -205,7 +209,10 @@ func view(s store, id string) (Question, error) {
 	if e != nil {
 		return Question{}, e
 	}
-	q := Question{Kind: QuestionKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, QuestionID: id, QuestionSHA256: r.QuestionSHA256, PublicationKey: r.PublicationKey, Scope: r.Scope, Source: r.Source, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options, CreatedAtUTC: r.CreatedAtUTC, State: StateWaiting}
+	q := Question{Kind: QuestionKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, QuestionID: id, QuestionSHA256: r.QuestionSHA256, PublicationKey: r.PublicationKey, Scope: r.Scope, Source: r.Source, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options, BacklogItems: r.BacklogItems, CreatedAtUTC: r.CreatedAtUTC, State: StateWaiting}
+	if q.BacklogItems == nil {
+		q.BacklogItems = []string{}
+	}
 	var a answerRecord
 	if found, e := readFact(answerPath(s, id), &a); e != nil {
 		return q, e

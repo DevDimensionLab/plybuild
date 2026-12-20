@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/privatestore"
 )
 
@@ -144,6 +145,15 @@ func validateDraft(q QuestionDraft) error {
 		return bad("reason must be non-blank UTF-8 of at most 1000 codepoints without control characters other than tab and newline")
 	case q.Options == nil:
 		return bad("options must be an array")
+	case len(q.BacklogItems) > MaxBacklogItems:
+		return bad("backlog_items has at most 32 IDs")
+	}
+	seen := map[string]bool{}
+	for _, id := range q.BacklogItems {
+		if !backlog.ValidID(id) || seen[id] {
+			return bad("backlog_items must be unique backlog item IDs such as 20261218-9f916047")
+		}
+		seen[id] = true
 	}
 	switch q.AnswerKind {
 	case AnswerText:

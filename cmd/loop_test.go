@@ -18,6 +18,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -463,7 +464,7 @@ func wakeWorld(t *testing.T) (string, *fakeMessageHerdr) {
 	return root, h
 }
 
-func addBacklogItem(t *testing.T, agent string, status backlog.Status) {
+func addBacklogItem(t *testing.T, agent string, status backlog.Status) string {
 	t.Helper()
 	project, err := resolveAssignmentProject(workspace.SystemDependencies(), "b")
 	if err != nil {
@@ -481,6 +482,7 @@ func addBacklogItem(t *testing.T, agent string, status backlog.Status) {
 	if _, err = store.SetStatus(item.ID, status); err != nil {
 		t.Fatal(err)
 	}
+	return item.ID
 }
 
 func TestLoopJobOwner(t *testing.T) {
@@ -534,6 +536,10 @@ func TestLoopWakeRun(t *testing.T) {
 		{"item for another agent", "skipped", "no_backlog_item"},
 		{"done item", "skipped", "no_backlog_item"},
 		{"pending message without item", "skipped", "message_pending"},
+		{"items wait on owner", "skipped", "backlog_waiting_on_owner"},
+		{"one item waits", "ok", ""},
+		{"answered question", "ok", ""},
+		{"withdrawn question", "ok", ""},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			root, h := messageWorld(t)
@@ -543,6 +549,25 @@ func TestLoopWakeRun(t *testing.T) {
 			case "done item":
 				addBacklogItem(t, "b-plan", backlog.StatusDone)
 			case "no backlog item", "pending message without item":
+			case "items wait on owner":
+				askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen), addBacklogItem(t, "b-plan", backlog.StatusOpen))
+			case "one item waits":
+				addBacklogItem(t, "b-plan", backlog.StatusOpen)
+				askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
+			case "answered question":
+				q := askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				p, err := humaninput.PreviewAnswer(humaninput.SystemDependencies(), root, q.QuestionID, "request-wake-1", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: ptrTo("CSV")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = humaninput.Apply(humaninput.SystemDependencies(), root, p.Request); err != nil {
+					t.Fatal(err)
+				}
+			case "withdrawn question":
+				q := askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				if _, err := humaninput.Withdraw(humaninput.SystemDependencies(), root, q.QuestionID, "Not needed."); err != nil {
+					t.Fatal(err)
+				}
 			default:
 				addBacklogItem(t, "b-plan", backlog.StatusOpen)
 			}
@@ -603,6 +628,9 @@ func TestLoopWakeRun(t *testing.T) {
 				}
 				// A wake with nothing to take is not part of a skip streak.
 				if tc.code == "no_backlog_item" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil || run.Error.Description != "job owner has no open backlog item") {
+					t.Fatalf("wake = %s", out)
+				}
+				if tc.code == "backlog_waiting_on_owner" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil || run.Error.Description != "every open backlog item of the job owner waits on an unanswered question") {
 					t.Fatalf("wake = %s", out)
 				}
 				return

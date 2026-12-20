@@ -18,9 +18,13 @@ const (
 // pending_review it waits on nothing the wake can fix, so it ends a skip streak.
 const NoBacklogItem = "no_backlog_item"
 
+// BacklogWaitingOnOwner skips a wake whose owner's open backlog items all wait
+// on an unanswered question. It ends a skip streak like NoBacklogItem.
+const BacklogWaitingOnOwner = "backlog_waiting_on_owner"
+
 // streakSkip reports whether a run continues a wake job's skip streak.
 func streakSkip(status Status, failure *Error) bool {
-	return status == Skipped && (failure == nil || failure.Code != "pending_review" && failure.Code != NoBacklogItem)
+	return status == Skipped && (failure == nil || failure.Code != "pending_review" && failure.Code != NoBacklogItem && failure.Code != BacklogWaitingOnOwner)
 }
 
 // Wake checks the owner and attempts at most one delivery.
@@ -136,6 +140,8 @@ func wakeOutcome(result WakeResult, err error) (Status, *Error) {
 		return Failed, fail("wake_failed", err.Error())
 	case result.Skip == NoBacklogItem:
 		return Skipped, fail(result.Skip, "job owner has no open backlog item")
+	case result.Skip == BacklogWaitingOnOwner:
+		return Skipped, fail(result.Skip, "every open backlog item of the job owner waits on an unanswered question")
 	case result.Skip != "":
 		return Skipped, fail(result.Skip, "job owner is unavailable")
 	case result.Delivery == nil:

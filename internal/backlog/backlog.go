@@ -134,6 +134,9 @@ const (
 
 var itemID = regexp.MustCompile(`^[0-9]{8}-[0-9a-f]{8}$`)
 
+// ValidID reports whether id has the form of a backlog item ID.
+func ValidID(id string) bool { return itemID.MatchString(id) }
+
 // List returns all readable items, newest first, and every unreadable *.json file.
 func (s Store) List() (ListResult, error) {
 	result := ListResult{Items: []Summary{}, Invalid: []InvalidFile{}}

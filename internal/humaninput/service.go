@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/privatestore"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -176,7 +177,10 @@ func AskDraft(d Dependencies, root string, draft QuestionDraft) (Question, error
 	if problem != "" {
 		return Question{}, fail(CodeScopeInvalid, problem)
 	}
-	record := questionRecord{Workspace: root, QuestionID: questionIDFor(root, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Source: Source{draft.Provider, draft.SessionID, draft.OriginCWD, ProvenanceAgent}, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: draft.Options}
+	if e = checkBacklogItems(*project, draft.BacklogItems); e != nil {
+		return Question{}, e
+	}
+	record := questionRecord{Workspace: root, QuestionID: questionIDFor(root, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Source: Source{draft.Provider, draft.SessionID, draft.OriginCWD, ProvenanceAgent}, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: draft.Options, BacklogItems: draft.BacklogItems}
 	record.QuestionSHA256 = questionDigest(record)
 	st, found, e := projectStore(root, draft.ProjectID)
 	if e != nil {
@@ -221,6 +225,30 @@ func AskDraft(d Dependencies, root string, draft QuestionDraft) (Question, error
 	return out, e
 }
 
+// checkBacklogItems requires every ID to name an item in project's backlog.
+func checkBacklogItems(project workspace.ProjectRecord, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	dir, e := project.Data().Backlog()
+	if e != nil {
+		return invalidState("the backlog of project " + string(project.ID) + " cannot be resolved")
+	}
+	items := backlog.Open(dir)
+	for _, id := range ids {
+		_, e := items.Read(id)
+		var be *backlog.Error
+		switch {
+		case e == nil:
+		case errors.As(e, &be) && be.Class == backlog.ClassItemNotFound:
+			return fail(CodeScopeInvalid, "backlog item "+id+" is not in the backlog of project "+string(project.ID))
+		default:
+			return invalidState("backlog item " + id + " cannot be read")
+		}
+	}
+	return nil
+}
+
 func errorCode(e error) string {
 	var x *Error
 	if errors.As(e, &x) {
@@ -250,6 +278,29 @@ func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) 
 		}
 	}
 	return actors, nil
+}
+
+// WaitingBacklogItems reads the resolved Project's question inventory once and
+// returns the backlog items of its questions that wait for an answer.
+func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
+	st := store{work}
+	ids, err := questionIDs(st)
+	if err != nil {
+		return nil, err
+	}
+	items := make(map[string]bool)
+	for _, id := range ids {
+		q, err := view(st, id)
+		if err != nil {
+			return nil, err
+		}
+		if q.State == StateWaiting {
+			for _, item := range q.BacklogItems {
+				items[item] = true
+			}
+		}
+	}
+	return items, nil
 }
 
 // List returns one page of a project's questions in immutable ID order. A

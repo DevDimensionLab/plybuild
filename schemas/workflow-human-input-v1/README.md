@@ -66,8 +66,8 @@ Receipt and continuation remain separate observations; no receipt is fabricated.
   (workspace, `project_id`, `publication_key`) and is stable across restarts
   and resumed agents.
 - `question_sha256` binds the workspace, ID, key, `scope`
-  (project/repo/Task/activity ID and title), `text`, `reason`, `answer_kind` and
-  `options`. Source facts (`provider`, `session_id`, `origin_cwd`) and status
+  (project/repo/Task/activity ID and title), `text`, `reason`, `answer_kind`,
+  `options` and, when not empty, `backlog_items`. Source facts (`provider`, `session_id`, `origin_cwd`) and status
   observations are outside it and never change it.
 - `ask` with the same key and the same content returns the original question,
   including its original source and `created_at_utc`. Other content under the
@@ -96,6 +96,13 @@ Limits are in Unicode codepoints:
 
 Choice questions have 2-6 options with unique IDs and labels. Text questions
 have an empty `options` array.
+
+A draft may name up to 32 unique `backlog_items`, IDs of items in the backlog
+of its `project_id` that wait on the answer. `ask` refuses an ID that is not
+in that backlog (`human_input_scope_invalid`). A question always carries
+`backlog_items`, an empty array when the draft named none. While a question is
+`waiting_for_answer`, a `ply loop` wake job does not count its items as work
+for their agent.
 
 - Blank means empty or only Unicode whitespace, and is rejected. Invalid UTF-8,
   lone surrogate escapes, duplicate or unknown JSON members, and NUL are also

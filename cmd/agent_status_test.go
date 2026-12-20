@@ -44,7 +44,7 @@ func runAgentStatusWithStderr(t *testing.T, herdr *fakeAgentHerdr, cwd string, a
 	return stdout.String(), stderr.String(), err
 }
 
-func askAgentQuestion(t *testing.T, root, project, provider, session string) humaninput.Question {
+func askAgentQuestion(t *testing.T, root, project, provider, session string, backlogItems ...string) humaninput.Question {
 	t.Helper()
 	for _, repo := range []string{"a/app", "a/lib", "b/app"} {
 		gitInit(t, filepath.Join(root, repo))
@@ -54,7 +54,7 @@ func askAgentQuestion(t *testing.T, root, project, provider, session string) hum
 		PublicationKey: "export-format", ActivityID: "export", ActivityTitle: "Export format",
 		ProjectID: project, Provider: provider, SessionID: &session, OriginCWD: filepath.Join(root, project),
 		Text: "What format should the export use?", Reason: "The format affects readers.",
-		AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{},
+		AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{}, BacklogItems: backlogItems,
 	})
 	if err != nil {
 		t.Fatal(err)

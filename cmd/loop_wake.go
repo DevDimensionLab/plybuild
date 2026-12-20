@@ -12,7 +12,9 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
@@ -138,7 +140,9 @@ func wakeOwner(agents []agentregister.Agent, name string) (agentregister.Record,
 	return owner.Record, ""
 }
 
-// wakeBacklog gives no_backlog_item unless the owner has an open item in its Project's backlog.
+// wakeBacklog gives no_backlog_item unless the owner has an open item in its
+// Project's backlog, and backlog_waiting_on_owner when every such item is
+// named by a question of the Project that waits for an answer.
 func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (string, error) {
 	project, err := resolveAssignmentProject(d.register.workspace, owner.Project)
 	if err != nil {
@@ -155,12 +159,33 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 	if len(list.Invalid) != 0 {
 		return "", fmt.Errorf("read backlog in %s: %s: %s", project.ID, list.Invalid[0].File, list.Invalid[0].Error)
 	}
+	var open []string
 	for _, item := range list.Items {
 		if item.Status == backlog.StatusOpen && item.Agent == owner.Name {
+			open = append(open, item.ID)
+		}
+	}
+	if len(open) == 0 {
+		return loop.NoBacklogItem, nil
+	}
+	ws, err := workspace.ObserveContaining(d.register.workspace)
+	if err != nil {
+		return "", fmt.Errorf("workspace: %s", agentWorkspaceError(err))
+	}
+	work, err := project.Data().Work()
+	if err != nil {
+		return "", err
+	}
+	waiting, err := humaninput.WaitingBacklogItems(workspace.ProjectWork{Workspace: ws.Root, Project: project.ID, Dir: work})
+	if err != nil {
+		return "", fmt.Errorf("read questions in %s: %w", project.ID, err)
+	}
+	for _, id := range open {
+		if !waiting[id] {
 			return "", nil
 		}
 	}
-	return loop.NoBacklogItem, nil
+	return loop.BacklogWaitingOnOwner, nil
 }
 
 type wakeMail struct {

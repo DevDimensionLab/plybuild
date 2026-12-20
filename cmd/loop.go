@@ -37,6 +37,8 @@ At each scheduled or manual run, Ply checks these conditions in order:
   3. No unfinished message from this job to the owner remains in the owner's Project.
   4. The owner's Project backlog has an open item with agent set to the owner's name
      (otherwise no_backlog_item).
+  5. At least one of those items is not in backlog_items of a question in the
+     Project that waits for an answer (otherwise backlog_waiting_on_owner).
 The first unmet condition gives a skipped run with the reason in error.code.
 After a delivery attempt, delivery records the outcome, reason and Assignment ID.
 Only delivered is ok.
@@ -44,7 +46,7 @@ Only delivered is ok.
 The schedule says when a job is due. A due job runs the next time the clock calls run.
 
 The wake object on the run and in job show/list reports consecutive_skips,
-first_skipped_at and flag_reasons. A no_backlog_item run ends the skip streak. The reasons are message_not_taken (delivered
+first_skipped_at and flag_reasons. A no_backlog_item or backlog_waiting_on_owner run ends the skip streak. The reasons are message_not_taken (delivered
 at least one hour ago and never taken) and delivery_failed (the most recent
 delivery was not_delivered or unknown). An empty list means no flags.
 Ply checks message state at run time.

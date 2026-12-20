@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:ply:workflow-human-input-v1",
   "title": "Ply workflow human input, mode cooperative_agent_v1, schema 1",
-  "description": "Closed public contract of ply workflow input. Every named field is required; nullable fields are explicit null; unknown fields are rejected. Text limits are Unicode codepoints (JSON Schema maxLength counts codepoints); a text answer is at most 4000 codepoints here and also at most 16000 UTF-8 bytes, which only native validates.",
+  "description": "Closed public contract of ply workflow input. Every named field is required, except the optional backlog_items of a question draft; nullable fields are explicit null; unknown fields are rejected. Text limits are Unicode codepoints (JSON Schema maxLength counts codepoints); a text answer is at most 4000 codepoints here and also at most 16000 UTF-8 bytes, which only native validates.",
   "oneOf": [
     {
       "$ref": "#/$defs/question_draft"
@@ -59,6 +59,10 @@
       "minLength": 1,
       "maxLength": 64,
       "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "backlog_item_id": {
+      "type": "string",
+      "pattern": "^[0-9]{8}-[0-9a-f]{8}$"
     },
     "repo_or_task_id": {
       "type": "string",
@@ -541,6 +545,14 @@
           "items": {
             "$ref": "#/$defs/option"
           }
+        },
+        "backlog_items": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/backlog_item_id"
+          }
         }
       },
       "additionalProperties": false,
@@ -584,6 +596,7 @@
       "required": [
         "answer",
         "answer_kind",
+        "backlog_items",
         "continuation",
         "created_at_utc",
         "kind",
@@ -649,6 +662,14 @@
           "maxItems": 6,
           "items": {
             "$ref": "#/$defs/option"
+          }
+        },
+        "backlog_items": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/backlog_item_id"
           }
         },
         "created_at_utc": {

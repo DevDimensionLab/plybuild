@@ -68,6 +68,7 @@
       "value": {
         "answer": null,
         "answer_kind": "choice",
+        "backlog_items": [],
         "continuation": null,
         "created_at_utc": "2026-10-18T18:00:01Z",
         "kind": "ply.workflow.human-input-question",
@@ -121,6 +122,7 @@
       "value": {
         "answer": null,
         "answer_kind": "choice",
+        "backlog_items": [],
         "continuation": null,
         "created_at_utc": "2026-10-18T18:00:01Z",
         "kind": "ply.workflow.human-input-question",
@@ -174,6 +176,7 @@
       "value": {
         "answer": null,
         "answer_kind": "text",
+        "backlog_items": [],
         "continuation": null,
         "created_at_utc": "2026-10-18T18:00:02Z",
         "kind": "ply.workflow.human-input-question",
@@ -222,6 +225,7 @@
         "question": {
           "answer": null,
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -290,6 +294,7 @@
           {
             "answer": null,
             "answer_kind": "text",
+            "backlog_items": [],
             "continuation": null,
             "created_at_utc": "2026-10-18T18:00:02Z",
             "kind": "ply.workflow.human-input-question",
@@ -348,6 +353,7 @@
           {
             "answer": null,
             "answer_kind": "choice",
+            "backlog_items": [],
             "continuation": null,
             "created_at_utc": "2026-10-18T18:00:01Z",
             "kind": "ply.workflow.human-input-question",
@@ -411,6 +417,7 @@
         "question": {
           "answer": null,
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -473,6 +480,7 @@
         "question": {
           "answer": null,
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -541,6 +549,7 @@
         "question": {
           "answer": null,
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -602,6 +611,7 @@
         "question": {
           "answer": null,
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -715,6 +725,7 @@
         "question": {
           "answer": null,
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -806,6 +817,7 @@
             "text": null
           },
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -882,6 +894,7 @@
             "text": null
           },
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -958,6 +971,7 @@
             "text": null
           },
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -1064,6 +1078,7 @@
             "text": null
           },
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -1145,6 +1160,7 @@
             "text": null
           },
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -1221,6 +1237,7 @@
             "text": null
           },
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -1299,6 +1316,7 @@
             "text": null
           },
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -1368,6 +1386,7 @@
             "text": null
           },
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -1433,6 +1452,7 @@
           "text": null
         },
         "answer_kind": "choice",
+        "backlog_items": [],
         "continuation": null,
         "created_at_utc": "2026-10-18T18:00:01Z",
         "kind": "ply.workflow.human-input-question",
@@ -1498,6 +1518,7 @@
           "text": null
         },
         "answer_kind": "choice",
+        "backlog_items": [],
         "continuation": {
           "provenance": "reported_by_agent",
           "reported_at_utc": "2026-10-18T18:00:21Z",
@@ -1566,6 +1587,7 @@
         "question": {
           "answer": null,
           "answer_kind": "text",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:02Z",
           "kind": "ply.workflow.human-input-question",
@@ -1668,6 +1690,7 @@
         "question": {
           "answer": null,
           "answer_kind": "text",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:02Z",
           "kind": "ply.workflow.human-input-question",
@@ -1765,6 +1788,7 @@
             "text": "Export format\r\n  (v1) \n"
           },
           "answer_kind": "text",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:02Z",
           "kind": "ply.workflow.human-input-question",
@@ -1826,6 +1850,7 @@
           "text": "Export format\r\n  (v1) \n"
         },
         "answer_kind": "text",
+        "backlog_items": [],
         "continuation": null,
         "created_at_utc": "2026-10-18T18:00:02Z",
         "kind": "ply.workflow.human-input-question",
@@ -1875,6 +1900,7 @@
           "text": "Export format\r\n  (v1) \n"
         },
         "answer_kind": "text",
+        "backlog_items": [],
         "continuation": {
           "provenance": "reported_by_agent",
           "reported_at_utc": "2026-10-18T18:00:27Z",
@@ -1923,6 +1949,7 @@
       "value": {
         "answer": null,
         "answer_kind": "choice",
+        "backlog_items": [],
         "continuation": null,
         "created_at_utc": "2026-10-18T18:00:28Z",
         "kind": "ply.workflow.human-input-question",
@@ -1980,6 +2007,7 @@
         "question": {
           "answer": null,
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:28Z",
           "kind": "ply.workflow.human-input-question",
@@ -2060,6 +2088,7 @@
       "value": {
         "answer": null,
         "answer_kind": "choice",
+        "backlog_items": [],
         "continuation": null,
         "created_at_utc": "2026-10-18T18:00:28Z",
         "kind": "ply.workflow.human-input-question",
@@ -2121,6 +2150,7 @@
         "question": {
           "answer": null,
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:28Z",
           "kind": "ply.workflow.human-input-question",
@@ -2197,6 +2227,7 @@
         "question": {
           "answer": null,
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:28Z",
           "kind": "ply.workflow.human-input-question",
@@ -2277,6 +2308,7 @@
               "text": "Export format\r\n  (v1) \n"
             },
             "answer_kind": "text",
+            "backlog_items": [],
             "continuation": {
               "provenance": "reported_by_agent",
               "reported_at_utc": "2026-10-18T18:00:27Z",
@@ -2319,6 +2351,7 @@
           {
             "answer": null,
             "answer_kind": "choice",
+            "backlog_items": [],
             "continuation": null,
             "created_at_utc": "2026-10-18T18:00:28Z",
             "kind": "ply.workflow.human-input-question",
@@ -2377,6 +2410,7 @@
               "text": null
             },
             "answer_kind": "choice",
+            "backlog_items": [],
             "continuation": {
               "provenance": "reported_by_agent",
               "reported_at_utc": "2026-10-18T18:00:21Z",
@@ -2561,6 +2595,7 @@
       "value": {
         "answer": null,
         "answer_kind": "choice",
+        "backlog_items": [],
         "continuation": null,
         "created_at_utc": "2026-10-18T18:00:01Z",
         "kind": "ply.workflow.human-input-question",
@@ -2614,6 +2649,7 @@
       "exit": null,
       "value": {
         "answer_kind": "choice",
+        "backlog_items": [],
         "continuation": null,
         "created_at_utc": "2026-10-18T18:00:01Z",
         "kind": "ply.workflow.human-input-question",
@@ -2667,6 +2703,7 @@
       "value": {
         "answer": null,
         "answer_kind": "choice",
+        "backlog_items": [],
         "continuation": null,
         "created_at_utc": "2026-10-18T18:00:01Z",
         "kind": "ply.workflow.human-input-question",
@@ -2731,6 +2768,7 @@
             "text": null
           },
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",
@@ -3014,6 +3052,7 @@
               "text": "Export format\r\n  (v1) \n"
             },
             "answer_kind": "text",
+            "backlog_items": [],
             "continuation": {
               "provenance": "reported_by_agent",
               "reported_at_utc": "2026-10-18T18:00:27Z",
@@ -3056,6 +3095,7 @@
           {
             "answer": null,
             "answer_kind": "choice",
+            "backlog_items": [],
             "continuation": null,
             "created_at_utc": "2026-10-18T18:00:28Z",
             "kind": "ply.workflow.human-input-question",
@@ -3114,6 +3154,7 @@
               "text": null
             },
             "answer_kind": "choice",
+            "backlog_items": [],
             "continuation": {
               "provenance": "reported_by_agent",
               "reported_at_utc": "2026-10-18T18:00:21Z",
@@ -3195,6 +3236,7 @@
             "text": null
           },
           "answer_kind": "choice",
+          "backlog_items": [],
           "continuation": null,
           "created_at_utc": "2026-10-18T18:00:01Z",
           "kind": "ply.workflow.human-input-question",

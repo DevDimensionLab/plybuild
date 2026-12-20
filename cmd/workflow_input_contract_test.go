@@ -376,9 +376,9 @@ print(len(items),'checked')
 // of the same definitions.
 func TestHI07ContractBundleIsLockedAndMatchesActualOutput(t *testing.T) {
 	locked := map[string]string{
-		"README.md":                           "ae59d25852523872341f8fe413d7bef0428748b83a9a9c84e18a58b675189143",
-		"workflow-human-input-v1.schema.json": "8ad910ce50b253f201751b90dc8cf09fdb025a0bd07a19c7febee0d08294b5cf",
-		"examples.json":                       "8f21910ae0d5ff7f8311f0e0f79f8f2c53cec55759e90ddb3a8c88835f6944cd",
+		"README.md":                           "09fe3aa81609de2ad597ac17f5d7e4166580ff789685f0479b845e2eec0dcafa",
+		"workflow-human-input-v1.schema.json": "3944ee5308d62a7cb3c97704109ff64afef51acec0c8ab6de2633ce233369b95",
+		"examples.json":                       "03518fcf3ea160aae1659176c59ec6ccedd43611cae7a5575984a36d5cb86611",
 	}
 	for name, want := range locked {
 		b, err := os.ReadFile(filepath.Join(hiBundle, name))
