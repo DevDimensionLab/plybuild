@@ -132,60 +132,26 @@ func TestFollowSetReplacesABrokenListAndKeepsTheRevisionGrowing(t *testing.T) {
 	}
 }
 
-// A follow.json written before name set has label and labeled_at_utc in each
-// entry. They are read past, and the next write of the list leaves them out.
-// Only one of the two, or a value the old rule refused, is still invalid.
-func TestFollowReadsPastTheLabelOfEntriesFromBeforeNameSet(t *testing.T) {
+func TestFollowRejectsExtraEntryFields(t *testing.T) {
 	root := storeRoot(t)
 	c := newTestConversations(t, root, "owner-1")
 	path := filepath.Join(root, "owner-1", "v2", "follow.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	write := func(entries ...string) {
-		t.Helper()
-		contents := `{"kind":"InboxFollow@2","schema_version":2,"project_id":"ply","owner":"owner-1","revision":7,"conversations":[` + strings.Join(entries, ",") + `]}`
+	for _, extraFields := range []string{
+		`,"label":"a name","labeled_at_utc":"2026-12-10T23:34:52.503146000Z"`,
+		`,"label":null,"labeled_at_utc":null`,
+		`,"other":1`,
+	} {
+		contents := `{"kind":"InboxFollow@2","schema_version":2,"project_id":"ply","owner":"owner-1","revision":7,"conversations":[{"conversation_id":"` + conversationID(1) + `"` + extraFields + `}]}`
 		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	entry := func(i int, rest string) string { return `{"conversation_id":"` + conversationID(i) + `"` + rest + `}` }
-	const at = `"2026-12-10T23:34:52.503146000Z"`
-
-	write(entry(1, `,"label":"ply-setup-plan","labeled_at_utc":`+at), entry(2, `,"label":null,"labeled_at_utc":null`), entry(3, ""))
-	list, err := c.FollowList()
-	want := []FollowEntry{{conversationID(1)}, {conversationID(2)}, {conversationID(3)}}
-	if err != nil || !list.Initialized || list.Revision != 7 || !reflect.DeepEqual(list.Conversations, want) {
-		t.Fatalf("list of the old form %+v %v", list, err)
-	}
-	added := mustFollow(t)(c.FollowAdd(conversationID(4)))
-	if added.Effect != EffectChanged || added.Follow.Revision != 8 || len(added.Follow.Conversations) != 4 {
-		t.Fatalf("add to the old form %+v", added)
-	}
-	if stored := string(readFile(t, path)); strings.Contains(stored, "label") || !strings.Contains(stored, conversationID(1)) {
-		t.Fatalf("follow.json after the write:\n%s", stored)
-	}
-
-	for _, rest := range []string{
-		`,"label":"x"`,
-		`,"labeled_at_utc":` + at,
-		`,"label":"x","labeled_at_utc":null`,
-		`,"label":null,"labeled_at_utc":` + at,
-		`,"label":"","labeled_at_utc":` + at,
-		`,"label":"to\nlinjer","labeled_at_utc":` + at,
-		`,"label":"` + strings.Repeat("æ", 65) + `","labeled_at_utc":` + at,
-		`,"label":"x","labeled_at_utc":"2026-12-10T23:34:52Z"`,
-		`,"label":7,"labeled_at_utc":` + at,
-		`,"label":"x","labeled_at_utc":` + at + `,"other":1`,
-		`,"other":1`,
-	} {
-		write(entry(1, rest))
 		_, err := c.FollowList()
-		if err == nil {
-			t.Fatalf("entry with %s is read", rest)
+		expectClass(t, err, ClassItemInvalid)
+		if !strings.Contains(err.Error(), "entry must have exactly conversation_id") {
+			t.Fatalf("entry with %s: %v", extraFields, err)
 		}
-		expectClass(t, err, ClassItemInvalid)
-		_, err = c.FollowAdd(conversationID(2))
-		expectClass(t, err, ClassItemInvalid)
 	}
 }

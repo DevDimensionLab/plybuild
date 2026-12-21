@@ -113,9 +113,8 @@ decode each one back with the production types:
   answer: the event may be stored before its log line is.
 - `follow list` is `initialized: false`, revision 0 and an empty list until
   the first follow write. An entry is only `conversation_id`: follow is the
-  order, names are kept by `name set`. An entry of a `follow.json` written
-  before `name set` can also have `label` and `labeled_at_utc`; they are read
-  past and are gone after the next write of the list. `add` and `remove` are idempotent and
+  order, names are kept by `name set`.
+  `add` and `remove` are idempotent and
   `set` replaces the order. The revision grows only when the list changes. A malformed `follow.json` fails every follow command with
   `inbox_item_invalid` except `set`, which replaces it; its revision is then
   one above the highest follow revision in the log, so it never goes back.

@@ -77,17 +77,12 @@ func (c *Conversations) decodeFollow(contents []byte) (Follow, error) {
 	return follow, nil
 }
 
-// followEntry reads one entry. An entry written before name set also has
-// label and labeled_at_utc, both null or a name and its time; they are read
-// past, so the next write of the list leaves them out.
 func followEntry(object canonicaljson.Object) (FollowEntry, error) {
 	values := map[string]canonicaljson.Value{}
 	for _, member := range object {
 		values[member.Name] = member.Value
 	}
-	_, labeled := values["label"]
-	_, timed := values["labeled_at_utc"]
-	if len(values) != len(followEntryKeys) && (len(values) != len(followEntryKeys)+2 || !labeled || !timed) {
+	if len(values) != len(followEntryKeys) {
 		return FollowEntry{}, errString("entry must have exactly conversation_id")
 	}
 	f := fields{values: values}
@@ -97,17 +92,6 @@ func followEntry(object canonicaljson.Object) (FollowEntry, error) {
 	}
 	if !conversationPattern.MatchString(entry.ConversationID) {
 		return FollowEntry{}, errString("invalid conversation_id")
-	}
-	if labeled {
-		var label, at *string
-		switch {
-		case !f.nullableStr("label", &label) || !f.nullableStr("labeled_at_utc", &at):
-			return FollowEntry{}, errString(f.problem)
-		case (label == nil) != (at == nil):
-			return FollowEntry{}, errString("label and labeled_at_utc are both set or both null")
-		case label != nil && (checkName(*label) != nil || !validCanonicalTime(*at)):
-			return FollowEntry{}, errString("invalid label")
-		}
 	}
 	return entry, nil
 }
