@@ -153,6 +153,7 @@ type Question struct {
 	Options        []Option      `json:"options"`
 	BacklogItems   []string      `json:"backlog_items"`
 	CreatedAtUTC   string        `json:"created_at_utc"`
+	ChangedAtUTC   string        `json:"changed_at_utc"`
 	State          string        `json:"state"`
 	Answer         *Answer       `json:"answer"`
 	Receipt        *Receipt      `json:"receipt"`
@@ -168,6 +169,7 @@ type ListResult struct {
 	Workspace     string     `json:"workspace"`
 	ProjectID     string     `json:"project_id"`
 	State         *string    `json:"state"`
+	ChangedSince  *string    `json:"changed_since"`
 	Limit         int        `json:"limit"`
 	Cursor        *string    `json:"cursor"`
 	Questions     []Question `json:"questions"`
@@ -178,10 +180,11 @@ type ListResult struct {
 }
 
 type ListQuery struct {
-	ProjectID string
-	State     *string
-	Limit     int // zero selects DefaultListLimit
-	Cursor    *string
+	ProjectID    string
+	State        *string
+	ChangedSince *string
+	Limit        int // zero selects DefaultListLimit
+	Cursor       *string
 }
 
 // AnswerValue carries an option ID with optional text for a choice, or text alone.

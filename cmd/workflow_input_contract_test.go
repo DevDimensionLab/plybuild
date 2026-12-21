@@ -168,9 +168,10 @@ func hiJourney(t *testing.T, d humaninput.Dependencies, root, repo string) []hiE
 	changed := choiceDraft
 	changed.Text = "Which README section should this task write now?"
 	run("error-publication-conflict", "error", append([]string{"ask", "--file", file("changed.json", changed)}, ws...)...)
-	run("list-first-page", "list", append([]string{"list", "--project", "ply", "--limit", "1"}, ws...)...)
+	since := hiField(t, choice, "created_at_utc")
+	run("list-first-page", "list", append([]string{"list", "--project", "ply", "--changed-since", since, "--limit", "1"}, ws...)...)
 	page := out[len(out)-1].Value
-	run("list-last-page", "list", append([]string{"list", "--project", "ply", "--limit", "1", "--cursor", hiField(t, page, "next_cursor")}, ws...)...)
+	run("list-last-page", "list", append([]string{"list", "--project", "ply", "--changed-since", since, "--limit", "1", "--cursor", hiField(t, page, "next_cursor")}, ws...)...)
 	run("wait-timeout-still-waiting", "wait", append([]string{"wait", cid, "--timeout-seconds", "1"}, ws...)...)
 	run("status-not-recorded", "status", append([]string{"answer", "status", "app-choice-0001", "--question-id", cid}, ws...)...)
 	run("error-invalid-answer-option", "error", append([]string{"answer", "preview", cid, "--request-id", "app-choice-0001", "--option-id", "medium"}, ws...)...)
@@ -376,9 +377,9 @@ print(len(items),'checked')
 // of the same definitions.
 func TestHI07ContractBundleIsLockedAndMatchesActualOutput(t *testing.T) {
 	locked := map[string]string{
-		"README.md":                           "09fe3aa81609de2ad597ac17f5d7e4166580ff789685f0479b845e2eec0dcafa",
-		"workflow-human-input-v1.schema.json": "3944ee5308d62a7cb3c97704109ff64afef51acec0c8ab6de2633ce233369b95",
-		"examples.json":                       "03518fcf3ea160aae1659176c59ec6ccedd43611cae7a5575984a36d5cb86611",
+		"README.md":                           "03e4697d947cbe755ad8fee031eff40d712b618936d7ea789d54b7e4e3b1ac41",
+		"workflow-human-input-v1.schema.json": "d0ba4231d8d2af2f33a41e550947018fcce6da0af4ce99e589548bfc8d53f1ec",
+		"examples.json":                       "b3ece8923ffc17b6b31d014a7a93560b4864c15b1dfb1bab67daccf01cb45425",
 	}
 	for name, want := range locked {
 		b, err := os.ReadFile(filepath.Join(hiBundle, name))
@@ -560,6 +561,9 @@ func TestHI07ArgumentErrorsPrintNoResult(t *testing.T) {
 		{"show", id, "--workspace", "relative"},
 		{"list", "--workspace", root},
 		{"list", "--workspace", root, "--project", "ply", "--limit", "0"},
+		{"list", "--workspace", root, "--project", "ply", "--changed-since", "yesterday"},
+		{"list", "--workspace", root, "--project", "ply", "--changed-since", "2026-10-18T18:00:00+24:00"},
+		{"list", "--workspace", root, "--project", "ply", "--changed-since="},
 		{"wait", id, "--workspace", root, "--timeout-seconds", "601"},
 		{"wait", id, "--workspace", root},
 		{"answer", "preview", id, "--workspace", root, "--request-id", "app-0000001"},
@@ -580,6 +584,64 @@ func TestHI07ArgumentErrorsPrintNoResult(t *testing.T) {
 			t.Fatal("argument errors created human-input state")
 		}
 	}
+}
+
+func TestWorkflowInputListChangedSince(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, repo := hiWorkspace(t, root)
+	cutoff := time.Date(2026, 10, 18, 18, 0, 0, 0, time.UTC)
+	clock := cutoff
+	d.Now = func() time.Time { return clock }
+	draft := humaninput.QuestionDraft{
+		Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, ProjectID: "ply",
+		ActivityID: "docs-export", ActivityTitle: "Document the export format", Provider: "codex",
+		OriginCWD: repo, Text: "What heading should we use?", Reason: "The heading is open.",
+		AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{},
+	}
+	asks := func(key string, at time.Time) string {
+		t.Helper()
+		clock, draft.PublicationKey = at, key
+		q, err := humaninput.AskDraft(d, root, draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q.QuestionID
+	}
+	asks("before", cutoff.Add(-time.Nanosecond))
+	equal := asks("equal", cutoff)
+	after := asks("after", cutoff.Add(time.Nanosecond))
+	withdrawn := asks("withdrawn", clock)
+	if _, err := humaninput.Withdraw(d, root, withdrawn, "Resolved."); err != nil {
+		t.Fatal(err)
+	}
+	if equal > after {
+		equal, after = after, equal
+	}
+	since := "2026-10-18T20:00:00+02:00"
+	args := []string{"list", "--workspace", root, "--project", "ply", "--state", humaninput.StateWaiting, "--limit", "1", "--changed-since", since}
+	checkPage := func(args []string, id string, hasMore bool) humaninput.ListResult {
+		t.Helper()
+		raw, err := hiRun(t, d, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page humaninput.ListResult
+		if err := json.Unmarshal(raw, &page); err != nil {
+			t.Fatal(err)
+		}
+		if hiField(t, raw, "changed_since") != since || len(page.Questions) != 1 || page.Questions[0].QuestionID != id || page.HasMore != hasMore || page.Complete == hasMore {
+			t.Fatalf("unexpected page: %s", raw)
+		}
+		return page
+	}
+	page := checkPage(args, equal, true)
+	if page.NextCursor == nil || *page.NextCursor != equal {
+		t.Fatalf("unexpected cursor: %+v", page)
+	}
+	checkPage(append(args, "--cursor", *page.NextCursor), after, false)
 }
 
 func TestWorkflowInputChoiceCommentRoundTrip(t *testing.T) {

@@ -120,12 +120,12 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 	input.AddCommand(ask)
 
 	var listFlags inputFlags
-	var project, state, cursor string
+	var project, state, changedSince, cursor string
 	var limit int
 	list := &cobra.Command{
 		Use:     "list",
 		Short:   "List a project's questions in every state, one page at a time",
-		Long:    "Read-only discovery in immutable question-ID order. Every state is included: waiting_for_answer, answered, agent_received, agent_reported_continued and withdrawn; nothing is aged out. --limit is 1-20 (default 20). Pass next_cursor as --cursor until complete is true. complete means the page scan finished successfully, not a transactional snapshot; a new poll starts from the beginning. A failed scan returns an error and no page, never a partial list.",
+		Long:    "Read-only discovery in immutable question-ID order. Every state is included by default: waiting_for_answer, answered, agent_received, agent_reported_continued and withdrawn. Filter by --state and/or --changed-since (inclusive). --limit is 1-20 (default 20). Pass next_cursor as --cursor with the same filters until complete is true. complete means the page scan finished successfully, not a transactional snapshot; a new poll starts from the beginning. A failed scan returns an error and no page, never a partial list.",
 		Example: "  ply workflow input list --workspace /physical/workspace --project ply --format json\n  ply workflow input list --workspace /physical/workspace --project ply --state waiting_for_answer --limit 20 --cursor NEXT_CURSOR",
 		Args:    exactArgs(0, "list takes no positional arguments"),
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -142,6 +142,9 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 			if state != "" {
 				q.State = &state
 			}
+			if c.Flags().Changed("changed-since") {
+				q.ChangedSince = &changedSince
+			}
 			if cursor != "" {
 				q.Cursor = &cursor
 			}
@@ -152,6 +155,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 	configureInput(list, &listFlags, true)
 	list.Flags().StringVar(&project, "project", "", "registered project ID (required)")
 	list.Flags().StringVar(&state, "state", "", "optional state filter")
+	list.Flags().StringVar(&changedSince, "changed-since", "", "include questions changed at or after this RFC 3339 timestamp")
 	list.Flags().IntVar(&limit, "limit", humaninput.DefaultListLimit, "rows per page, 1-20")
 	list.Flags().StringVar(&cursor, "cursor", "", "next_cursor from the previous page")
 	input.AddCommand(list)

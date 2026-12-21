@@ -32,7 +32,7 @@ JSON).
 | Command | Effect | Result |
 | --- | --- | --- |
 | `ask --workspace WS --file ABS_DRAFT` | `human_input_question_publication` | `question` |
-| `list --workspace WS --project ID [--state S] [--limit 1-20] [--cursor C]` | `read` | `list` |
+| `list --workspace WS --project ID [--state S] [--changed-since TIMESTAMP] [--limit 1-20] [--cursor C]` | `read` | `list` |
 | `show QUESTION_ID --workspace WS` | `read` | `question` |
 | `answer preview QUESTION_ID --workspace WS --request-id ID (--option-id ID [--text-file ABS] \| --text-file ABS)` | `read` | `preview` (contains `request`) |
 | `answer apply --workspace WS --file ABS_REQUEST` | `human_input_answer_record` | `status` |
@@ -170,11 +170,17 @@ Nothing is repaired silently.
 
 ## Discovery
 
-`list --project ID` covers every state in immutable `question_id` order. It does
-not age questions out.
+`list --project ID` covers every state in immutable `question_id` order by default.
+Each question's `changed_at_utc` is the latest of `created_at_utc`,
+`answer.recorded_at_utc`, `receipt.reported_at_utc`,
+`continuation.reported_at_utc` and `withdrawal.withdrawn_at_utc`.
 
+- `--changed-since` takes an RFC 3339 timestamp and includes questions whose
+  `changed_at_utc` is at or after that instant. The result echoes the supplied
+  value in `changed_since`, or returns `null` when the flag is absent. The
+  filter can be combined with `--state`.
 - `--limit` is 1-20 (default 20). Pass `next_cursor` (opaque) as `--cursor`
-  until `complete` is true.
+  with the same filters until `complete` is true.
 - `complete` means the page scan finished successfully. It is not a
   transactional snapshot. A new poll starts from the beginning and also finds
   questions published meanwhile.

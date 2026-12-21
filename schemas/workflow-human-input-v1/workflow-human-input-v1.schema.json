@@ -597,6 +597,7 @@
         "answer",
         "answer_kind",
         "backlog_items",
+        "changed_at_utc",
         "continuation",
         "created_at_utc",
         "kind",
@@ -673,6 +674,9 @@
           }
         },
         "created_at_utc": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "changed_at_utc": {
           "$ref": "#/$defs/timestamp"
         },
         "state": {
@@ -836,6 +840,7 @@
     "list": {
       "type": "object",
       "required": [
+        "changed_since",
         "complete",
         "cursor",
         "has_more",
@@ -875,6 +880,10 @@
               "$ref": "#/$defs/state"
             }
           ]
+        },
+        "changed_since": {
+          "type": ["string", "null"],
+          "format": "date-time"
         },
         "limit": {
           "type": "integer",

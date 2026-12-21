@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/privatestore"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -213,6 +214,7 @@ func view(s store, id string) (Question, error) {
 	if q.BacklogItems == nil {
 		q.BacklogItems = []string{}
 	}
+	timestamps := []string{r.CreatedAtUTC}
 	var a answerRecord
 	if found, e := readFact(answerPath(s, id), &a); e != nil {
 		return q, e
@@ -223,6 +225,7 @@ func view(s store, id string) (Question, error) {
 		}
 		q.Answer = &Answer{RequestID: req.RequestID, RequestSHA256: a.RequestSHA256, AnswerKind: req.Answer.AnswerKind, OptionID: req.Answer.OptionID, Text: req.Answer.Text, RecordedAtUTC: a.RecordedAtUTC}
 		q.State = StateAnswered
+		timestamps = append(timestamps, a.RecordedAtUTC)
 	}
 	var receipt Receipt
 	if found, e := readFact(receiptPath(s, id), &receipt); e != nil {
@@ -232,6 +235,7 @@ func view(s store, id string) (Question, error) {
 			return q, invalidState("the receipt of " + id + " does not match its recorded answer")
 		}
 		q.Receipt, q.State = &receipt, StateReceived
+		timestamps = append(timestamps, receipt.ReportedAtUTC)
 	}
 	var cont Continuation
 	if found, e := readFact(continuationPath(s, id), &cont); e != nil {
@@ -241,6 +245,7 @@ func view(s store, id string) (Question, error) {
 			return q, invalidState("the continuation report of " + id + " does not match its recorded answer")
 		}
 		q.Continuation, q.State = &cont, StateContinued
+		timestamps = append(timestamps, cont.ReportedAtUTC)
 	}
 	var w Withdrawal
 	if found, e := readFact(withdrawalPath(s, id), &w); e != nil {
@@ -250,7 +255,19 @@ func view(s store, id string) (Question, error) {
 			return q, invalidState("question " + id + " is both answered and withdrawn or has an invalid withdrawal")
 		}
 		q.Withdrawal, q.State = &w, StateWithdrawn
+		timestamps = append(timestamps, w.WithdrawnAtUTC)
 	}
+	var latest time.Time
+	for i, stamp := range timestamps {
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			return q, invalidState("question " + id + " has an invalid timestamp")
+		}
+		if i == 0 || at.After(latest) {
+			latest = at
+		}
+	}
+	q.ChangedAtUTC = latest.UTC().Format(time.RFC3339Nano)
 	q.NextAction = nextAction(q)
 	return q, nil
 }

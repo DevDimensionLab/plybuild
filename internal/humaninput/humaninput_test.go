@@ -2,6 +2,7 @@ package humaninput
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,55 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
+
+func TestQuestionChangedAtUsesLatestFact(t *testing.T) {
+	f := newFixture(t)
+	clock := f.now
+	f.d.Now = func() time.Time { return clock }
+	check := func(q Question, state string, want time.Time, err error) {
+		t.Helper()
+		if err != nil || q.State != state {
+			t.Fatalf("want state %s, got %s: %v", state, q.State, err)
+		}
+		var row struct {
+			ChangedAtUTC string `json:"changed_at_utc"`
+		}
+		if err := json.Unmarshal(mustJSON(t, q), &row); err != nil {
+			t.Fatal(err)
+		}
+		if row.ChangedAtUTC != want.Format(time.RFC3339Nano) {
+			t.Errorf("%s changed_at_utc = %q, want %s", state, row.ChangedAtUTC, want.Format(time.RFC3339Nano))
+		}
+	}
+	q := f.ask(f.choice("change-time/answered"))
+	check(q, StateWaiting, clock, nil)
+	clock = clock.Add(100 * time.Millisecond)
+	r := f.answer(q.QuestionID, "test-request-1", "short")
+	answered, err := Show(f.d, f.root, q.QuestionID)
+	check(answered, StateAnswered, clock, err)
+	clock = clock.Add(100 * time.Millisecond)
+	sha := RequestSHA256(r)
+	received, err := Acknowledge(f.d, f.root, q.QuestionID, r.RequestID, sha)
+	check(received, StateReceived, clock, err)
+	clock = clock.Add(-time.Second)
+	continued, err := Continue(f.d, f.root, q.QuestionID, r.RequestID, sha, "Used the answer.")
+	check(continued, StateContinued, clock.Add(time.Second), err)
+
+	q = f.ask(f.choice("change-time/continued"))
+	r = f.answer(q.QuestionID, "test-request-2", "short")
+	clock = clock.Add(2 * time.Second)
+	continued, err = Continue(f.d, f.root, q.QuestionID, r.RequestID, RequestSHA256(r), "Used the answer.")
+	check(continued, StateContinued, clock, err)
+	page, err := List(f.d, f.root, ListQuery{ProjectID: "ply", ChangedSince: ptr(clock.Format(time.RFC3339Nano))})
+	if err != nil || len(page.Questions) != 1 || page.Questions[0].QuestionID != q.QuestionID {
+		t.Fatalf("list should include the newly continued question: %+v %v", page, err)
+	}
+
+	q = f.ask(f.choice("change-time/withdrawn"))
+	clock = clock.Add(time.Second)
+	withdrawn, err := Withdraw(f.d, f.root, q.QuestionID, "The question is resolved.")
+	check(withdrawn, StateWithdrawn, clock, err)
+}
 
 // HI01: an ordinary named activity, without a new Task, publishes, lists and
 // shows one valid question; an existing Task scope is checked against the registry.

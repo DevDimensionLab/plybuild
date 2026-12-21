@@ -155,7 +155,7 @@ func coreCapabilities(build capabilityBuild) capabilityCatalog {
 		kinds        []string
 	}{
 		{"ask", "human_input_question_publication", []string{"--workspace", "--file"}, []string{humaninput.QuestionKind, humaninput.ErrorKind}},
-		{"list", "read", []string{"--workspace", "--project", "--state", "--limit", "--cursor"}, []string{humaninput.ListKind, humaninput.ErrorKind}},
+		{"list", "read", []string{"--workspace", "--project", "--state", "--changed-since", "--limit", "--cursor"}, []string{humaninput.ListKind, humaninput.ErrorKind}},
 		{"show", "read", []string{"--workspace"}, []string{humaninput.QuestionKind, humaninput.ErrorKind}},
 		{"answer preview", "read", []string{"--workspace", "--request-id", "--option-id", "--text-file"}, []string{humaninput.PreviewKind, humaninput.RequestKind, humaninput.ErrorKind}},
 		{"answer apply", "human_input_answer_record", []string{"--workspace", "--file"}, []string{humaninput.StatusKind, humaninput.ErrorKind}},

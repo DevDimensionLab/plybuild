@@ -3,6 +3,7 @@ package humaninput
 import (
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -312,10 +313,29 @@ func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
 	return items, nil
 }
 
+// time.Parse accepts some extensions to RFC 3339, including comma fractions
+// and offsets of +24:00. Check the wire syntax before parsing the date.
+var changedSincePattern = regexp.MustCompile(`^\d{4}-\d\d-\d\d[Tt]\d\d:\d\d:\d\d(?:\.(\d+))?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$`)
+
+func parseChangedSince(value string) (time.Time, error) {
+	match := changedSincePattern.FindStringSubmatch(value)
+	if match != nil {
+		if at, err := time.Parse(time.RFC3339Nano, strings.ToUpper(value)); err == nil {
+			// Stored facts have nanosecond precision. Round the cutoff up so
+			// truncation cannot include a fact earlier than the supplied time.
+			if fraction := match[1]; len(fraction) > 9 && strings.TrimRight(fraction[9:], "0") != "" {
+				at = at.Add(time.Nanosecond)
+			}
+			return at, nil
+		}
+	}
+	return time.Time{}, fail(CodeInvalidArguments, "--changed-since must be an RFC 3339 timestamp")
+}
+
 // List returns one page of a project's questions in immutable ID order. A
 // failed scan returns no page; it never implies a missing question is gone.
 func List(d Dependencies, root string, in ListQuery) (ListResult, error) {
-	out := ListResult{Kind: ListKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, ProjectID: in.ProjectID, State: in.State, Limit: in.Limit, Cursor: in.Cursor, Questions: []Question{}}
+	out := ListResult{Kind: ListKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, ProjectID: in.ProjectID, State: in.State, ChangedSince: in.ChangedSince, Limit: in.Limit, Cursor: in.Cursor, Questions: []Question{}}
 	if out.Limit == 0 {
 		out.Limit = DefaultListLimit
 	}
@@ -328,6 +348,14 @@ func List(d Dependencies, root string, in ListQuery) (ListResult, error) {
 		return out, fail(CodeInvalidArguments, "--state must be waiting_for_answer, answered, agent_received, agent_reported_continued or withdrawn")
 	case in.Cursor != nil && !questionIDPattern.MatchString(*in.Cursor):
 		return out, fail(CodeInvalidArguments, "--cursor must be a next_cursor value returned by list")
+	}
+	var since time.Time
+	if in.ChangedSince != nil {
+		var err error
+		since, err = parseChangedSince(*in.ChangedSince)
+		if err != nil {
+			return out, err
+		}
 	}
 	if e := observe(d, root); e != nil {
 		return out, e
@@ -352,6 +380,12 @@ func List(d Dependencies, root string, in ListQuery) (ListResult, error) {
 		}
 		if q.Scope.ProjectID != in.ProjectID || (in.State != nil && q.State != *in.State) {
 			continue
+		}
+		if in.ChangedSince != nil {
+			changedAt, _ := time.Parse(time.RFC3339Nano, q.ChangedAtUTC) // formatted by view
+			if changedAt.Before(since) {
+				continue
+			}
 		}
 		if len(out.Questions) == out.Limit {
 			out.HasMore = true
