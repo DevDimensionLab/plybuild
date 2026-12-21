@@ -113,12 +113,12 @@ func runMessage(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin string, args .
 
 func runMessageWithStderr(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin string, args ...string) (string, string, error) {
 	t.Helper()
-	t.Chdir(cwd)
 	// The message commands and the Assignment commands that show a message.
 	command := &cobra.Command{Use: "ply"}
 	agent := &cobra.Command{Use: "agent"}
-	agent.AddCommand(newAgentMessageCommand(messageDependencies(herdr)))
-	command.AddCommand(agent, newAssignmentCommand(workspace.SystemDependencies()))
+	d := workspace.SystemDependenciesAt(cwd)
+	agent.AddCommand(newAgentMessageCommand(messageDependencies(herdr, d)))
+	command.AddCommand(agent, newAssignmentCommand(d))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)
@@ -131,8 +131,8 @@ func runMessageWithStderr(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin stri
 
 // messageDependencies is what the message commands read and write in a test:
 // the system workspace, herdr and a clock that only sleep moves.
-func messageDependencies(herdr *fakeMessageHerdr) agentMessageDependencies {
-	register := agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: herdr, now: func() time.Time { return registerNow }}
+func messageDependencies(herdr *fakeMessageHerdr, d workspace.Dependencies) agentMessageDependencies {
+	register := agentRegisterDependencies{workspace: d, herdr: herdr, now: func() time.Time { return registerNow }}
 	now := registerNow
 	return agentMessageDependencies{
 		register: register, herdr: herdr,
@@ -1200,7 +1200,7 @@ func TestAgentMessageSendDoesNotRepeatAnUnknownDeliveryThatGotThereFirst(t *test
 	if err := os.WriteFile(directory+"/.delivery/"+message.ID+".json", []byte(log), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	d := messageDependencies(herdr)
+	d := messageDependencies(herdr, workspace.SystemDependenciesAt(root))
 	records, err := d.records()
 	if err != nil {
 		t.Fatal(err)
@@ -1292,7 +1292,7 @@ func TestAgentMessageSendAnswersUnknownWhenTheRecipientsLockIsHeld(t *testing.T)
 		t.Fatal(err)
 	}
 	defer func() { _ = lock.Release() }()
-	d := messageDependencies(herdr)
+	d := messageDependencies(herdr, workspace.SystemDependenciesAt(root))
 	records, err := d.records()
 	if err != nil {
 		t.Fatal(err)

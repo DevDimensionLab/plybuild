@@ -18,8 +18,7 @@ import (
 
 func runPublication(t *testing.T, cwd string, args ...string) (string, error) {
 	t.Helper()
-	t.Chdir(cwd)
-	command := newPublicationCommand(workspace.SystemDependencies())
+	command := newPublicationCommand(workspace.SystemDependenciesAt(cwd))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -90,7 +89,8 @@ func addTestPlan(t *testing.T, root string) {
 }
 
 func TestPublicationPublishListShowRoundTrip(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	addTestPlan(t, root)
 	files := map[string]string{"index.html": "<html>kart</html>", "data/map.json": `{"a":1}`}
 	dir := producerDir(t, root, "map", files)
@@ -127,7 +127,7 @@ func TestPublicationPublishListShowRoundTrip(t *testing.T) {
 }
 
 func TestPublicationStoresThePublishersConversation(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	root := createAssignmentWorkspace(t)
 	directory := registerSession(t, "", "publishing")
 	cwd := filepath.Join(root, "a", "app")
 	store := agentregister.Open(directory, func() time.Time { return registerNow })
@@ -214,7 +214,8 @@ printf '%s\n' '{"result":{"agents":[{"agent":"codex","agent_session":{"agent":"c
 }
 
 func TestPublicationKeepsProjectRepoAndAgentPathsApart(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "flow", map[string]string{"index.html": "flow"})
 	repo := publishJSON(t, root, "--repo", "a-app", "--category", "workflow", "--dir", dir, "--entry", "index.html", "--title", "Repo")
 	project := publishJSON(t, root, "--category", "workflow", "--dir", dir, "--entry", "index.html", "--title", "Prosjekt")
@@ -238,7 +239,8 @@ func TestPublicationKeepsProjectRepoAndAgentPathsApart(t *testing.T) {
 }
 
 func TestPublicationListShowsLatestAndAllRuns(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "map", map[string]string{"index.html": "x"})
 	first := publishJSON(t, root, "--repo", "a-app", "--category", "code-map", "--dir", dir, "--entry", "index.html", "--title", "1")
 	second := publishJSON(t, root, "--repo", "a-app", "--category", "code-map", "--dir", dir, "--entry", "index.html", "--title", "2")
@@ -254,7 +256,8 @@ func TestPublicationListShowsLatestAndAllRuns(t *testing.T) {
 }
 
 func TestPublicationRetentionKeepsPlanRuns(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	addTestPlan(t, root)
 	dir := producerDir(t, root, "flow", map[string]string{"index.html": "x"})
 	args := []string{"--category", "workflow", "--agent", "ply-epic", "--dir", dir, "--entry", "index.html", "--title", "t"}
@@ -280,7 +283,8 @@ func TestPublicationRetentionKeepsPlanRuns(t *testing.T) {
 
 // A publication has no size limit; the earlier 20 MiB refusal is removed.
 func TestPublicationStoresMoreThan20MiB(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	large := producerDir(t, root, "large", map[string]string{"index.html": "x"})
 	const size = 20<<20 + 1
 	if err := os.Truncate(filepath.Join(large, "index.html"), size); err != nil {
@@ -294,7 +298,8 @@ func TestPublicationStoresMoreThan20MiB(t *testing.T) {
 }
 
 func TestPublicationReviewRequiresManifest(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "review", map[string]string{"slides.md": "# Review"})
 	out, err := runPublication(t, root, "publish", "--project", "a", "--category", "review",
 		"--dir", dir, "--entry", "slides.md", "--title", "Review")
@@ -304,7 +309,8 @@ func TestPublicationReviewRequiresManifest(t *testing.T) {
 }
 
 func TestPublicationRefusesWithoutStoring(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "map", map[string]string{"index.html": "x"})
 	linked := producerDir(t, root, "linked", map[string]string{"index.html": "x"})
 	if err := os.Symlink(filepath.Join(dir, "index.html"), filepath.Join(linked, "other.html")); err != nil {
@@ -338,7 +344,8 @@ func TestPublicationRefusesWithoutStoring(t *testing.T) {
 }
 
 func TestPublicationHidesUnfinishedRunsAndOtherProjects(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "map", map[string]string{"index.html": "x"})
 	v := publishJSON(t, root, "--repo", "a-app", "--category", "code-map", "--dir", dir, "--entry", "index.html", "--title", "t")
 	unfinished := filepath.Join(filepath.Dir(v.Path), ".20991231T000000000Z-00000000.tmp")
@@ -369,7 +376,8 @@ func withdrawJSON(t *testing.T, root string, args ...string) publication.Withdra
 }
 
 func TestPublicationWithdrawHidesThePathUntilANewRun(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "box", map[string]string{"index.html": "x"})
 	args := []string{"--repo", "a-app", "--category", "code-health", "--dir", dir, "--entry", "index.html", "--title", "t"}
 	first := publishJSON(t, root, args...)
@@ -421,7 +429,8 @@ func TestPublicationWithdrawHidesThePathUntilANewRun(t *testing.T) {
 }
 
 func TestPublicationWithdrawRefusesWithoutRuns(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	_, err := runPublication(t, root, "withdraw", "--project", "a", "--repo", "a-app", "--category", "code-health")
 	requirePublicationClass(t, err, publication.ClassNotFound)
 	_, err = runPublication(t, root, "withdraw", "--project", "a", "--repo", "b-app", "--category", "code-health")
@@ -431,7 +440,8 @@ func TestPublicationWithdrawRefusesWithoutRuns(t *testing.T) {
 }
 
 func TestPublicationListReportsAnUnreadableWithdrawal(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "box", map[string]string{"index.html": "x"})
 	v := publishJSON(t, root, "--repo", "a-app", "--category", "code-health", "--dir", dir, "--entry", "index.html", "--title", "t")
 	if err := os.WriteFile(filepath.Join(filepath.Dir(v.Path), "withdrawn.json"), []byte("{"), 0o644); err != nil {
@@ -450,7 +460,8 @@ func TestPublicationListReportsAnUnreadableWithdrawal(t *testing.T) {
 }
 
 func TestPublicationListSurvivesAWithdrawalThatCannotBeRead(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "box", map[string]string{"index.html": "x"})
 	v := publishJSON(t, root, "--repo", "a-app", "--category", "code-health", "--dir", dir, "--entry", "index.html", "--title", "t")
 	if err := os.Mkdir(filepath.Join(filepath.Dir(v.Path), "withdrawn.json"), 0o755); err != nil {

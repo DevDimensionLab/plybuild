@@ -20,7 +20,7 @@ import (
 
 func TestAssignmentMarkOwnerMessage(t *testing.T) {
 	registerSession(t, "", "")
-	root := newAssignmentWorkspace(t)
+	root := createAssignmentWorkspace(t)
 	a := filepath.Join(root, "a")
 	dir := filepath.Join(a, "data", "assignments")
 	message, err := assignment.Open(dir).AddMessage("Title", "Body", []string{"a-app"}, nil, "owner", "a-plan")
@@ -144,7 +144,7 @@ var takenLine = regexp.MustCompile(`^ASSIGNMENT-2 taken claim (c_[0-9a-f]{32}) r
 // lifecycleWorkspace has ASSIGNMENT-1..3 in Project a and returns the a wrapper.
 func lifecycleWorkspace(t *testing.T) (string, string) {
 	t.Helper()
-	root := newAssignmentWorkspace(t)
+	root := createAssignmentWorkspace(t)
 	a := filepath.Join(root, "a")
 	for i := 1; i <= 3; i++ {
 		if _, err := runAssignment(t, a, "x", "add", "--title", fmt.Sprintf("Title %d", i), "--repo", "a-app"); err != nil {
@@ -212,6 +212,7 @@ func changedFiles(before, after map[string]string) []string {
 }
 
 func TestAssignmentLifecycleJourneyInText(t *testing.T) {
+	t.Parallel()
 	root, a := lifecycleWorkspace(t)
 	out := mustRun(t, a, "list")
 	if lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); len(lines) != 3 || !strings.HasSuffix(lines[1], " a-app Title 2") {
@@ -271,6 +272,7 @@ func TestAssignmentLifecycleJourneyInText(t *testing.T) {
 }
 
 func TestAssignmentReleaseAndRevokeInText(t *testing.T) {
+	t.Parallel()
 	_, a := lifecycleWorkspace(t)
 	claim := takenLine.FindStringSubmatch(mustRun(t, a, "take", "ASSIGNMENT-2", "--revision", "0", "--as", "a"))[1]
 	if out := mustRun(t, a, "release", "ASSIGNMENT-2", "--claim", claim); out != "ASSIGNMENT-2 released revision 2\n" {
@@ -295,6 +297,7 @@ func TestAssignmentReleaseAndRevokeInText(t *testing.T) {
 }
 
 func TestAssignmentHasNoArchiveOperation(t *testing.T) {
+	t.Parallel()
 	root, a := lifecycleWorkspace(t)
 	before := treeState(t, root)
 	for _, args := range [][]string{{"archive", "ASSIGNMENT-1"}, {"archive"}} {
@@ -310,7 +313,8 @@ func TestAssignmentHasNoArchiveOperation(t *testing.T) {
 }
 
 func TestAssignmentLifecycleJSONShape(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	a := filepath.Join(root, "a")
 	dir := filepath.Join(a, "data", "assignments")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -439,6 +443,7 @@ func TestAssignmentLifecycleArgumentErrors(t *testing.T) {
 }
 
 func TestAssignmentInvalidLifecycleIsReportedAndBlocks(t *testing.T) {
+	t.Parallel()
 	_, a := lifecycleWorkspace(t)
 	dir := filepath.Join(a, "data", "assignments", ".lifecycle")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -472,8 +477,7 @@ func TestHelperAssignmentCLI(t *testing.T) {
 	if args == "" {
 		t.Skip("helper process only")
 	}
-	t.Chdir(os.Getenv("PLY_ASSIGNMENT_CLI_DIR"))
-	command := newAssignmentCommand(workspace.SystemDependencies())
+	command := newAssignmentCommand(workspace.SystemDependenciesAt(os.Getenv("PLY_ASSIGNMENT_CLI_DIR")))
 	command.SilenceUsage, command.SilenceErrors = true, true
 	var argv []string
 	if err := json.Unmarshal([]byte(args), &argv); err != nil {
@@ -488,6 +492,7 @@ func TestHelperAssignmentCLI(t *testing.T) {
 }
 
 func TestAssignmentConcurrentTakeProcesses(t *testing.T) {
+	t.Parallel()
 	_, a := lifecycleWorkspace(t)
 	const processes = 8
 	commands := make([]*exec.Cmd, processes)

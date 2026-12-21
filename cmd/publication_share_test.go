@@ -33,9 +33,8 @@ func (f *fakeLaunch) start(_ context.Context, in agentlaunch.Request) (agentlaun
 
 func runShare(t *testing.T, cwd string, launch *fakeLaunch, args ...string) (publication.Share, error) {
 	t.Helper()
-	t.Chdir(cwd)
 	t.Setenv("HERDR_ENV", "1")
-	command := newPublicationCommandWith(workspace.SystemDependencies(), launch.start)
+	command := newPublicationCommandWith(workspace.SystemDependenciesAt(cwd), launch.start)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -52,7 +51,7 @@ func runShare(t *testing.T, cwd string, launch *fakeLaunch, args ...string) (pub
 }
 
 func TestPublicationShareStartsOneClaudeInTheRunDirectory(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "graf", map[string]string{"index.html": "graf"})
 	v := publishJSON(t, root, "--repo", "a-app", "--category", "code-health-history", "--dir", dir, "--entry", "index.html", "--title", "graf")
 	exe, err := os.Executable()
@@ -96,7 +95,7 @@ func TestPublicationShareStartsOneClaudeInTheRunDirectory(t *testing.T) {
 }
 
 func TestPublicationShareRecordsTheLaunchOutcome(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "graf", map[string]string{"index.html": "graf"})
 	publishJSON(t, root, "--category", "code-health-history", "--dir", dir, "--entry", "index.html", "--title", "graf")
 	exe, err := os.Executable()
@@ -122,7 +121,7 @@ func TestPublicationShareRecordsTheLaunchOutcome(t *testing.T) {
 }
 
 func TestPublicationShareChecksBeforeAnyEffect(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	root := createAssignmentWorkspace(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -136,8 +135,7 @@ func TestPublicationShareChecksBeforeAnyEffect(t *testing.T) {
 	requirePublicationClass(t, err, publication.ClassInvalidArguments) // neither --url nor --error
 	dir := producerDir(t, root, "graf", map[string]string{"index.html": "graf"})
 	publishJSON(t, root, "--category", "x", "--dir", dir, "--entry", "index.html", "--title", "graf")
-	t.Chdir(root)
-	command := newPublicationCommandWith(workspace.SystemDependencies(), launch.start)
+	command := newPublicationCommandWith(workspace.SystemDependenciesAt(root), launch.start)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	command.SetOut(&bytes.Buffer{})
 	command.SetArgs([]string{"share", "--project", "a", "--category", "x", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})
@@ -154,7 +152,7 @@ func TestPublicationShareChecksBeforeAnyEffect(t *testing.T) {
 // A stored run is data, not a working directory: the share agent gets no
 // write locations in it, also where Git ignores .build/ in the run directory.
 func TestPublicationShareCreatesNoBuildDirInTheRunDirectory(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	root := createAssignmentWorkspace(t)
 	ignoreBuildDir(t, root)
 	dir := producerDir(t, root, "graf", map[string]string{"index.html": "graf"})
 	v := publishJSON(t, root, "--repo", "a-app", "--category", "code-health-history", "--dir", dir, "--entry", "index.html", "--title", "graf")

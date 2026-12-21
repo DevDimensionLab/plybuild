@@ -27,14 +27,21 @@ const assignmentDefinitions = `{"format_version": 1, "projects": [
 
 // newAssignmentWorkspace is a workspace in its live form: .ply/ and
 // ply-workspace.json, without the legacy project registry.
+// newAssignmentWorkspace also enters the directory for commands that still use the process cwd.
 func newAssignmentWorkspace(t *testing.T) string {
+	t.Helper()
+	root := createAssignmentWorkspace(t)
+	t.Chdir(root)
+	return root
+}
+
+func createAssignmentWorkspace(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(root)
-	if _, err := workspace.Init(workspace.SystemDependencies()); err != nil {
+	if _, err := workspace.Init(workspace.SystemDependenciesAt(root)); err != nil {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{"a/app", "a/lib", "b/app"} {
@@ -50,8 +57,7 @@ func newAssignmentWorkspace(t *testing.T) string {
 
 func runAssignment(t *testing.T, cwd, stdin string, args ...string) (string, error) {
 	t.Helper()
-	t.Chdir(cwd)
-	command := newAssignmentCommand(workspace.SystemDependencies())
+	command := newAssignmentCommand(workspace.SystemDependenciesAt(cwd))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -92,7 +98,8 @@ type assignmentListEnvelope struct {
 }
 
 func TestAssignmentAddShowListJourneyInJSON(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	app := filepath.Join(root, "a", "app")
 	text := "Vis repo-tags.\n<b>&</b>  \r\nBakgrunn: Task x.\n\n"
 	out, err := runAssignment(t, app, text, "add", "--title", "Vis repo-tags", "--repo", "a-app", "--repo", " a-lib ", "--topic", "backlog", "--topic", "Web app", "--format", "json")
@@ -129,7 +136,8 @@ func TestAssignmentAddShowListJourneyInJSON(t *testing.T) {
 }
 
 func TestAssignmentTextOutput(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	a := filepath.Join(root, "a")
 	text := "Linje én.\n\nLinje to."
 	if out, err := runAssignment(t, a, text, "add", "--title", "Tittel", "--repo", "a-app", "--topic", "backlog"); err != nil || out != "ASSIGNMENT-1\n" {
@@ -146,7 +154,8 @@ func TestAssignmentTextOutput(t *testing.T) {
 }
 
 func TestAssignmentAddRequiresProjectRepos(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	a := filepath.Join(root, "a")
 	_, err := runAssignment(t, a, "x", "add", "--title", "T", "--repo", "a-app", "--repo", "b-app")
 	requireAssignmentError(t, err, "assignment_invalid_arguments: --repo must be a repo ID of project a")
@@ -160,7 +169,8 @@ func TestAssignmentAddRequiresProjectRepos(t *testing.T) {
 }
 
 func TestAssignmentProjectsHaveSeparateNumbering(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	for _, project := range []string{"a", "b"} {
 		out, err := runAssignment(t, root, "x", "add", "--project", project, "--title", "Title "+project, "--repo", project+"-app")
 		if err != nil || out != "ASSIGNMENT-1\n" {
@@ -180,7 +190,8 @@ func TestAssignmentProjectsHaveSeparateNumbering(t *testing.T) {
 }
 
 func TestAssignmentErrorForms(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	a := filepath.Join(root, "a")
 	for name, tc := range map[string]struct {
 		cwd  string
@@ -209,7 +220,8 @@ func TestAssignmentErrorForms(t *testing.T) {
 }
 
 func TestAssignmentListReportsInvalidFilesWithExitZero(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	a := filepath.Join(root, "a")
 	if _, err := runAssignment(t, a, "x", "add", "--title", "T", "--repo", "a-app"); err != nil {
 		t.Fatal(err)
@@ -246,7 +258,8 @@ func TestAssignmentCommandIsRegistered(t *testing.T) {
 // An agent started with --cwd outside the workspace reads its Assignment
 // through --workspace (backlog 20261112-2529c1e7).
 func TestAssignmentWorkspaceFlagReadsFromOutsideTheWorkspace(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	if _, err := runAssignment(t, root, "Tekst\n", "add", "--project", "a", "--title", "Utenfor", "--repo", "a-app"); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +282,7 @@ func TestAssignmentWorkspaceFlagReadsFromOutsideTheWorkspace(t *testing.T) {
 // (no refs), ASSIGNMENT-2 and 3 added with refs, and returns the a wrapper.
 func refsWorkspace(t *testing.T) (string, string) {
 	t.Helper()
-	root := newAssignmentWorkspace(t)
+	root := createAssignmentWorkspace(t)
 	a := filepath.Join(root, "a")
 	dir := filepath.Join(a, "data", "assignments")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -304,6 +317,7 @@ const assignmentBeforeRefs = `{
 `
 
 func TestAssignmentWithoutRefsReadsAndListsWithoutRewriting(t *testing.T) {
+	t.Parallel()
 	_, a := refsWorkspace(t)
 	want := "{\n  \"project\": \"a\",\n  \"assignment\": " + strings.ReplaceAll(strings.TrimSuffix(assignmentBeforeRefs, "\n"), "\n", "\n  ") + `,
   "lifecycle": {
@@ -339,6 +353,7 @@ func TestAssignmentWithoutRefsReadsAndListsWithoutRewriting(t *testing.T) {
 }
 
 func TestAssignmentAddWithRefsShowsThemInShowAndList(t *testing.T) {
+	t.Parallel()
 	root, a := refsWorkspace(t)
 	refs := []string{"ASSIGNMENT-1", "PLAN-352 c3"}
 	out, err := runAssignment(t, a, "x", "add", "--title", "T", "--repo", "a-app", "--ref", "publication:review/20261208t202348855z-4549655d", "--ref", "backlog:20261208-ddb72c6e", "--format", "json")
@@ -373,6 +388,7 @@ func TestAssignmentAddWithRefsShowsThemInShowAndList(t *testing.T) {
 }
 
 func TestAssignmentListFiltersByRef(t *testing.T) {
+	t.Parallel()
 	_, a := refsWorkspace(t)
 	for _, tc := range []struct {
 		args []string
@@ -411,6 +427,7 @@ func TestAssignmentListFiltersByRef(t *testing.T) {
 }
 
 func TestAssignmentRefArgumentErrors(t *testing.T) {
+	t.Parallel()
 	_, a := refsWorkspace(t)
 	const detail = "assignment_invalid_arguments: refs must be at most 32 distinct one-line references of at most 200 characters without control characters"
 	before := treeState(t, a)
@@ -432,6 +449,7 @@ func TestAssignmentRefArgumentErrors(t *testing.T) {
 }
 
 func TestAssignmentHelpStatesTheRefLimits(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"add", "list"} {
 		out := mustRun(t, t.TempDir(), command, "--help")
 		if !strings.Contains(out, "--ref") || !strings.Contains(out, "200 characters") {
@@ -483,7 +501,8 @@ type shownOrder struct {
 // An order is stored only when its question is answered with the option it
 // names, and show reads the question back with the owner's comment.
 func TestAssignmentAddWithApprovalStoresAnAcceptedOrderAndShowsTheCard(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	card := ownerCard(t, root, "accepted", "godta", "Men vent til mandag.")
 	out, err := runAssignment(t, root, "Bygg det.\n", "add", "--title", "Bygg", "--repo", "a-app", "--project", "a", "--approval", card+"=godta", "--format", "json")
 	if err != nil {
@@ -528,7 +547,8 @@ func TestAssignmentAddWithApprovalStoresAnAcceptedOrderAndShowsTheCard(t *testin
 }
 
 func TestAssignmentAddWithApprovalRefusesWithoutTheOwnersYes(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	rejected, waiting := ownerCard(t, root, "rejected", "avvis", ""), ownerCard(t, root, "waiting", "", "")
 	missing := "hiq_" + strings.Repeat("0", 32)
 	for name, tc := range map[string]struct{ approval, want string }{
@@ -552,7 +572,8 @@ func TestAssignmentAddWithApprovalRefusesWithoutTheOwnersYes(t *testing.T) {
 // show reads the card when it is asked: an order stored on a yes shows what
 // the card says now.
 func TestAssignmentShowReadsTheCardOfAnOrderBackEachTime(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := filepath.Join(root, "a", "data", "assignments")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

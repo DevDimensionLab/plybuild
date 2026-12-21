@@ -94,7 +94,15 @@ func InvalidArguments(detail string) error {
 }
 
 func SystemDependencies() Dependencies {
-	files := systemFileSystem{}
+	return systemDependencies(systemFileSystem{})
+}
+
+// SystemDependenciesAt uses the supplied absolute working directory for workspace lookup.
+func SystemDependenciesAt(cwd string) Dependencies {
+	return systemDependencies(rootedFiles{systemFileSystem{}, cwd})
+}
+
+func systemDependencies(files FileSystem) Dependencies {
 	projects := newSystemProjectStore()
 	return Dependencies{
 		ProjectDataRoot: config.ProjectDataRoot,

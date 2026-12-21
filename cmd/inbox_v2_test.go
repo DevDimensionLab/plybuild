@@ -20,8 +20,7 @@ const inboxV2FixtureDirectory = "../schemas/ply-inbox-v2"
 // runInboxV2 runs ply inbox from cwd against the real workspace lookup.
 func runInboxV2(t *testing.T, cwd, stdin string, args ...string) (string, error) {
 	t.Helper()
-	t.Chdir(cwd)
-	command := newInboxCommand(workspace.SystemDependencies())
+	command := newInboxCommand(workspace.SystemDependenciesAt(cwd))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -64,7 +63,8 @@ func messageV2Request(conversation, message int, direction, sent, text string) s
 }
 
 func TestInboxV2CommandsWriteAndReadOneConversation(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	conversation, owner, agent := fmt.Sprintf("conv_%032x", 1), fmt.Sprintf("msg_%032x", 1), fmt.Sprintf("msg_%032x", 2)
 
 	var put inbox.MessagePutResult
@@ -147,7 +147,8 @@ func TestInboxV2CommandsWriteAndReadOneConversation(t *testing.T) {
 }
 
 func TestInboxV2FollowCommands(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	one, two := fmt.Sprintf("conv_%032x", 1), fmt.Sprintf("conv_%032x", 2)
 	var list inbox.FollowList
 	inboxV2JSON(t, root, "", &list, "follow", "list")
@@ -183,7 +184,8 @@ func TestInboxV2FollowCommands(t *testing.T) {
 // The last set name of a conversation needs no follow, is changed only by a
 // new name, survives as a file and is a name change in changes.
 func TestInboxV2NameCommands(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	one, two := fmt.Sprintf("conv_%032x", 1), fmt.Sprintf("conv_%032x", 2)
 	var names inbox.NameList
 	inboxV2JSON(t, root, "", &names, "name", "list")
@@ -234,7 +236,8 @@ func TestInboxV2NameCommands(t *testing.T) {
 // Import: plyapp writes old owner messages and final states with write_kind
 // import and their own historical time.
 func TestInboxV2ImportsMessagesAndEventsWithHistoricalTime(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	request := strings.Replace(messageV2Request(1, 1, "owner", "2025-02-03T04:05:06Z", "Gammel"), `"write_kind":"live"`, `"write_kind":"import"`, 1)
 	var put inbox.MessagePutResult
 	inboxV2JSON(t, root, request, &put, "message", "put", "--file", "-")
@@ -250,7 +253,8 @@ func TestInboxV2ImportsMessagesAndEventsWithHistoricalTime(t *testing.T) {
 }
 
 func TestInboxV2ResolvesTheDefinedProjectAndTheWorkspaceFlag(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	inboxV2Error(t, root, "", string(workspace.ErrorProjectNotFound), "follow", "list", "--project", "nobody", "--owner", "owner-1")
 	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, "follow", "list", "--owner", "owner-1")
 	out, err := runInboxV2(t, root, "", "follow", "list", "--format", "json", "--bogus")
@@ -274,11 +278,11 @@ func TestInboxV2ResolvesTheDefinedProjectAndTheWorkspaceFlag(t *testing.T) {
 
 // The v2 data lies in the inbox directory, so ply data usage counts it under inbox.
 func TestInboxV2DataIsCountedUnderInbox(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	var put inbox.MessagePutResult
 	inboxV2JSON(t, root, messageV2Request(1, 1, "owner", "2026-12-10T14:00:00Z", "Hei"), &put, "message", "put", "--file", "-")
-	t.Chdir(root)
-	report, err := dataUsage(context.Background(), workspace.SystemDependencies(), "a")
+	report, err := dataUsage(context.Background(), workspace.SystemDependenciesAt(root), "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +301,8 @@ func TestInboxV2DataIsCountedUnderInbox(t *testing.T) {
 // The archive lies in the inbox directory too: ply data usage counts its
 // bytes and files under inbox.
 func TestInboxV2ArchiveIsCountedUnderInbox(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	var put inbox.MessagePutResult
 	inboxV2JSON(t, root, messageV2Request(1, 1, "owner", "2026-12-10T14:00:00Z", "Hei"), &put, "message", "put", "--file", "-")
 	var result inbox.ArchiveResult
@@ -306,8 +311,7 @@ func TestInboxV2ArchiveIsCountedUnderInbox(t *testing.T) {
 	if err != nil || result.Archived != 1 {
 		t.Fatalf("archive file %v after %+v", err, result)
 	}
-	t.Chdir(root)
-	report, err := dataUsage(context.Background(), workspace.SystemDependencies(), "a")
+	report, err := dataUsage(context.Background(), workspace.SystemDependenciesAt(root), "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +323,8 @@ func TestInboxV2ArchiveIsCountedUnderInbox(t *testing.T) {
 // archive moves the messages sent before the time: they are then in archive
 // list and nowhere else, and a cursor of changes from before is invalid.
 func TestInboxV2ArchiveCommands(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	conversation, old, later := fmt.Sprintf("conv_%032x", 1), fmt.Sprintf("msg_%032x", 1), fmt.Sprintf("msg_%032x", 2)
 	scope := []string{"--project", "a", "--owner", "owner-1"}
 	var put inbox.MessagePutResult
@@ -439,7 +444,8 @@ func TestInboxV2CapabilitiesArePinnedByTheFixture(t *testing.T) {
 // Start up as plyapp does: the cursor from the end, then every conversation's
 // messages, then changes from that cursor.
 func TestInboxV2StartsFromTheEndAndListsEveryConversation(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	var changes inbox.Changes
 	inboxV2JSON(t, root, "", &changes, "changes", "--from-end")
 	if changes.NextCursor != "" || changes.More || len(changes.Changes) != 0 {

@@ -42,6 +42,7 @@ type sharedExperienceOutput struct {
 }
 
 func TestPlanShowGivesSharedExperience(t *testing.T) {
+	t.Parallel()
 	root := sharedExperienceWorkspace(t, knowledgePointer)
 	for _, args := range [][]string{{"--format", "json"}, {}} {
 		out, err := runPlan(t, root, planSnapshot("Skjermbilde i 320 px", "Headless Chrome tar skjermbildet"), append([]string{"add", "--project", "a", "--actor", "test", "--reason", "test"}, args...)...)
@@ -77,6 +78,7 @@ func TestPlanShowGivesSharedExperience(t *testing.T) {
 }
 
 func TestPlanShowWithoutSharedExperienceIsUnchanged(t *testing.T) {
+	t.Parallel()
 	for name, pointer := range map[string]string{"no hits": knowledgePointer, "no source": "", "missing directory": `, "knowledge": {"repo": "a-lib", "path": "absent"}`} {
 		t.Run(name, func(t *testing.T) {
 			root := sharedExperienceWorkspace(t, pointer)
@@ -99,6 +101,7 @@ func TestPlanShowWithoutSharedExperienceIsUnchanged(t *testing.T) {
 }
 
 func TestAssignmentShowGivesSharedExperience(t *testing.T) {
+	t.Parallel()
 	root := sharedExperienceWorkspace(t, knowledgePointer)
 	for stdin, title := range map[string]string{"Headless Chrome tar skjermbildet.": "Skjermbilde i 320 px", "Mindre rot.": "Rydd byggkataloger"} {
 		if _, err := runAssignment(t, root, stdin, "add", "--project", "a", "--title", title, "--repo", "a-app"); err != nil {

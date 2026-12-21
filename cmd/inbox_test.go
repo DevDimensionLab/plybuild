@@ -59,7 +59,8 @@ func treeSnapshot(t *testing.T, root string) map[string]string {
 
 // ply inbox has only the v2 commands; the v1 verbs fail and write nothing.
 func TestInboxHasOnlyTheV2Commands(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	var names []string
 	for _, child := range newInboxCommand(workspace.SystemDependencies()).Commands() {
 		names = append(names, child.Name())
@@ -128,7 +129,8 @@ func TestCapabilitiesHaveNoInboxV1(t *testing.T) {
 
 // v1 files beside v2 (valid or not) are neither read nor changed by v2.
 func TestInboxV2WorksBesideV1FilesAndLeavesThemAlone(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	owner := filepath.Join(root, "a", "data", "inbox", "owner-1")
 	v1 := map[string]string{
 		filepath.Join(owner, "messages", "20261111T140100.000000000Z_"+fmt.Sprintf("conv_%032x_msg_%032x", 1, 1)+".json"): `{"kind":"InboxMessage@1"}`,
@@ -170,7 +172,8 @@ func TestInboxV2WorksBesideV1FilesAndLeavesThemAlone(t *testing.T) {
 
 // json errors are InboxError@2 on stdout; details carry no input or paths.
 func TestInboxErrorsAreTypedAndLeakNothing(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	var put inbox.MessagePutResult
 	inboxV2JSON(t, root, messageV2Request(1, 1, "agent", "2026-12-10T14:00:00Z", "Original"), &put, "message", "put", "--file", "-")
 	scope := []string{"--project", "a", "--owner", "owner-1"}
@@ -227,7 +230,8 @@ func TestInboxErrorsAreTypedAndLeakNothing(t *testing.T) {
 
 // A data path outside the wrapper is a typed InboxError@2 without paths.
 func TestInboxDataPathOutsideWrapperIsTypedError(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	outside := t.TempDir()
 	if err := os.Symlink(outside, filepath.Join(root, "a", "data")); err != nil {
 		t.Fatal(err)
@@ -243,7 +247,8 @@ func TestInboxDataPathOutsideWrapperIsTypedError(t *testing.T) {
 
 // message put reads stdin and rejects a request over 512 KiB without creating the store.
 func TestInboxMessagePutRequestLimit(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	oversize := messageV2Request(1, 1, "agent", "2026-12-10T14:00:00Z", strings.Repeat("x", 512*1024))
 	out, err := runInboxV2(t, root, oversize, "message", "put", "--file", "-", "--project", "a", "--owner", "owner-1", "--format", "json")
 	if result := inboxErrorOf(t, out); err == nil || result.Class != inbox.ClassInvalidArguments || result.Detail != "request exceeds 512 KiB" {

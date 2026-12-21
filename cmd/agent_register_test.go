@@ -121,10 +121,9 @@ func runAgentRegister(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...s
 
 func runAgentRegisterWithStderr(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...string) (string, string, error) {
 	t.Helper()
-	t.Chdir(cwd)
 	parent := &cobra.Command{Use: "agent"}
 	parent.AddCommand(newAgentRegisterCommands(agentRegisterDependencies{
-		workspace: workspace.SystemDependencies(), herdr: herdr, now: func() time.Time { return registerNow },
+		workspace: workspace.SystemDependenciesAt(cwd), herdr: herdr, now: func() time.Time { return registerNow },
 	})...)
 	parent.SilenceUsage, parent.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout, stderr bytes.Buffer

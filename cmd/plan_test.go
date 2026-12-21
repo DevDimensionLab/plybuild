@@ -33,8 +33,7 @@ const planV1Snapshot = `{
 
 func runPlan(t *testing.T, cwd, stdin string, args ...string) (string, error) {
 	t.Helper()
-	t.Chdir(cwd)
-	command := newPlanCommand(workspace.SystemDependencies())
+	command := newPlanCommand(workspace.SystemDependenciesAt(cwd))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -72,7 +71,8 @@ func requirePlanClass(t *testing.T, err error, class string) {
 }
 
 func TestPlanAddShowUpdateListHistoryInJSON(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	added, err := runPlan(t, root, planV1Snapshot, "add", "--project", "a", "--actor", "ply-epic", "--reason", "Brukeren valgte oppdraget", "--format", "json")
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +152,8 @@ func TestPlanAddShowUpdateListHistoryInJSON(t *testing.T) {
 }
 
 func TestPlanStepSetChangesOneStepAndPrintsTheReadback(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	if _, err := runPlan(t, root, planV1Snapshot, "add", "--project", "a", "--actor", "ply-epic", "--reason", "r"); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +216,8 @@ func TestPlanStepSetChangesOneStepAndPrintsTheReadback(t *testing.T) {
 }
 
 func TestPlanShortTextShowsEveryNeededHumanAction(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	// The plan is active and has no attention of its own; only a step asks.
 	if _, err := runPlan(t, root, planV1Snapshot, "add", "--project", "a", "--actor", "ply-epic", "--reason", "r"); err != nil {
 		t.Fatal(err)
@@ -275,7 +277,8 @@ func TestPlanShortTextShowsEveryNeededHumanAction(t *testing.T) {
 }
 
 func TestPlanListAndShowFromOutsideWorkspace(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	if _, err := runPlan(t, root, planV1Snapshot, "add", "--project", "a", "--actor", "tester", "--reason", "fixture"); err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +292,8 @@ func TestPlanListAndShowFromOutsideWorkspace(t *testing.T) {
 }
 
 func TestPlanListFiltersByRef(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	addPlan := func(refs, stepRefs []string, status string) {
 		t.Helper()
 		var snapshot map[string]any
@@ -365,7 +369,8 @@ func TestPlanListFiltersByRef(t *testing.T) {
 }
 
 func TestPlanReadsCreateNothing(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	for _, args := range [][]string{
 		{"list", "--project", "a"}, {"list", "--project", "a", "--format", "json"},
 		{"show", "PLAN-1", "--project", "a"}, {"history", "PLAN-1", "--project", "a"},
@@ -382,7 +387,8 @@ func TestPlanReadsCreateNothing(t *testing.T) {
 }
 
 func TestPlanRejectsInvalidArguments(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	for name, args := range map[string][]string{
 		"add without actor":       {"add", "--project", "a", "--reason", "r"},
 		"add without reason":      {"add", "--project", "a", "--actor", "a"},
@@ -436,10 +442,11 @@ func (failingPlanWriter) Write([]byte) (int, error) {
 // readback after a successful store says what was stored and what to do,
 // without the writer's own error.
 func TestPlanWriteReadbackFailureReportsTheStoredRevision(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	run := func(args ...string) error {
 		t.Helper()
-		command := newPlanCommand(workspace.SystemDependencies())
+		command := newPlanCommand(workspace.SystemDependenciesAt(root))
 		command.SilenceUsage, command.SilenceErrors = true, true
 		command.SetOut(failingPlanWriter{})
 		command.SetErr(&bytes.Buffer{})

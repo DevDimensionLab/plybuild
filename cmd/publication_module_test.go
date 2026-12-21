@@ -22,7 +22,8 @@ func moduleRuns(items []publication.View) map[string]string {
 // A module publication stands beside the repo's own in the same category; only
 // --module and --modules read it, so the default list is unchanged.
 func TestPublicationModuleStandsBesideTheRepo(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "map", map[string]string{"index.html": "x"})
 	args := []string{"--repo", "a-app", "--category", "code-health", "--dir", dir, "--entry", "index.html", "--title", "t"}
 	rootRun := publishJSON(t, root, args...)
@@ -79,7 +80,8 @@ func TestPublicationModuleStandsBesideTheRepo(t *testing.T) {
 }
 
 func TestPublicationWithdrawModuleHidesOnlyTheModule(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "map", map[string]string{"index.html": "x"})
 	args := []string{"--repo", "a-app", "--category", "code-health", "--dir", dir, "--entry", "index.html", "--title", "t"}
 	rootRun := publishJSON(t, root, args...)
@@ -97,7 +99,8 @@ func TestPublicationWithdrawModuleHidesOnlyTheModule(t *testing.T) {
 }
 
 func TestPublicationRetentionCountsPerModule(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "map", map[string]string{"index.html": "x"})
 	args := []string{"--repo", "a-app", "--category", "code-health", "--dir", dir, "--entry", "index.html", "--title", "t"}
 	for i := 0; i < 3; i++ {
@@ -118,7 +121,8 @@ func TestPublicationRetentionCountsPerModule(t *testing.T) {
 
 // Ply checks the form of a module path, not that the module is in the tree.
 func TestPublicationModuleForm(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "map", map[string]string{"index.html": "x"})
 	publish := func(module string, extra ...string) error {
 		args := append([]string{"publish", "--project", "a", "--repo", "a-app", "--module", module, "--category", "c", "--dir", dir, "--entry", "index.html", "--title", "t"}, extra...)
@@ -158,7 +162,8 @@ func TestPublicationModuleForm(t *testing.T) {
 // A directory under _modules that is not canonically encoded, or whose
 // publication.json names another module, is listed as invalid.
 func TestPublicationListReportsMismatchedModuleDirectories(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "map", map[string]string{"index.html": "x"})
 	v := publishJSON(t, root, "--repo", "a-app", "--module", "dom/app", "--category", "c", "--dir", dir, "--entry", "index.html", "--title", "t")
 	modules := filepath.Join(root, "a", "data", "publications", "a-app", "_modules")

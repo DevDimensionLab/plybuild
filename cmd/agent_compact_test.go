@@ -72,10 +72,9 @@ func compactWorld(t *testing.T) (string, *fakeCompactHerdr) {
 
 func runCompact(t *testing.T, herdr *fakeCompactHerdr, cwd string, args ...string) (string, error) {
 	t.Helper()
-	t.Chdir(cwd)
 	clock := registerNow
 	agent := &cobra.Command{Use: "agent"}
-	agent.AddCommand(newAgentCompactCommand(agentMessageDependencies{register: agentRegisterDependencies{workspace: workspace.SystemDependencies()}, herdr: herdr,
+	agent.AddCommand(newAgentCompactCommand(agentMessageDependencies{register: agentRegisterDependencies{workspace: workspace.SystemDependenciesAt(cwd)}, herdr: herdr,
 		now: func() time.Time { return clock }, sleep: func(d time.Duration) { clock = clock.Add(d) }}))
 	agent.SilenceUsage, agent.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer

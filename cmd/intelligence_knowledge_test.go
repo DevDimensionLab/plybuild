@@ -16,7 +16,7 @@ import (
 // pointer and whose repository a-lib holds a small archive under knowledge/.
 func knowledgeWorkspace(t *testing.T, pointer string) string {
 	t.Helper()
-	root := newAssignmentWorkspace(t)
+	root := createAssignmentWorkspace(t)
 	definitions := strings.Replace(assignmentDefinitions, `{"id": "a-lib", "path": "a/lib"}]}`, `{"id": "a-lib", "path": "a/lib"}]`+pointer+`}`, 1)
 	if err := os.WriteFile(filepath.Join(root, workspacedef.File), []byte(definitions), 0o644); err != nil {
 		t.Fatal(err)
@@ -81,6 +81,7 @@ func knowledgeIDs(items []knowledge.Item) []string {
 }
 
 func TestKnowledgeFindsPostsInTheProjectsArchive(t *testing.T) {
+	t.Parallel()
 	root := knowledgeWorkspace(t, knowledgePointer)
 	out := runKnowledgeJSON(t, root, "chrome", "tmpdir")
 	if out.Kind != "PlyIntelligenceKnowledge@1" || out.SchemaVersion != 1 || out.Project != "a" {
@@ -127,6 +128,7 @@ func TestKnowledgeFindsPostsInTheProjectsArchive(t *testing.T) {
 }
 
 func TestKnowledgeText(t *testing.T) {
+	t.Parallel()
 	root := knowledgeWorkspace(t, knowledgePointer)
 	out, err := runIntelligence(t, root, "", "knowledge", "--project", "a", "chrome")
 	if err != nil {
@@ -151,6 +153,7 @@ func TestKnowledgeText(t *testing.T) {
 // A missing or bad pointer gives an empty answer with a diagnostic and exit 0,
 // and never stops other reads of the workspace.
 func TestKnowledgeWithoutAUsableSourceAnswersEmpty(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, pointer, status, diagnostic string
 	}{
@@ -182,6 +185,7 @@ func TestKnowledgeWithoutAUsableSourceAnswersEmpty(t *testing.T) {
 }
 
 func TestKnowledgeReportsAnUnreadableDirectory(t *testing.T) {
+	t.Parallel()
 	root := knowledgeWorkspace(t, knowledgePointer)
 	dir := filepath.Join(root, "a", "lib", "knowledge")
 	if err := os.Chmod(dir, 0); err != nil {
@@ -195,6 +199,7 @@ func TestKnowledgeReportsAnUnreadableDirectory(t *testing.T) {
 }
 
 func TestKnowledgeRejectsInvalidArguments(t *testing.T) {
+	t.Parallel()
 	root := knowledgeWorkspace(t, knowledgePointer)
 	for _, args := range [][]string{
 		{"--limit", "0"},
@@ -214,6 +219,7 @@ func TestKnowledgeRejectsInvalidArguments(t *testing.T) {
 // reached through, a symbolic link out of the repository is invalid, and one
 // that is, or is reached through, a link that stays inside is read.
 func TestKnowledgePointerIsCheckedThroughSymbolicLinks(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, path, status, diagnostic string
 		items                          []string

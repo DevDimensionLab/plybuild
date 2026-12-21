@@ -42,8 +42,7 @@ type usageReport struct {
 
 func runDataUsage(t *testing.T, cwd string, args ...string) (string, error) {
 	t.Helper()
-	t.Chdir(cwd)
-	return runDataUsageWith(context.Background(), workspace.SystemDependencies(), args...)
+	return runDataUsageWith(context.Background(), workspace.SystemDependenciesAt(cwd), args...)
 }
 
 // runDataUsageWith runs in the current directory and may run in a goroutine.

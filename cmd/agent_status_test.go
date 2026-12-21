@@ -33,8 +33,7 @@ func runAgentStatusIn(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...s
 
 func runAgentStatusWithStderr(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...string) (string, string, error) {
 	t.Helper()
-	t.Chdir(cwd)
-	command := newAgentStatusCommand(agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: herdr, now: func() time.Time { return registerNow }})
+	command := newAgentStatusCommand(agentRegisterDependencies{workspace: workspace.SystemDependenciesAt(cwd), herdr: herdr, now: func() time.Time { return registerNow }})
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)
@@ -77,6 +76,7 @@ func breakAgentQuestionInventory(t *testing.T, root, project string) {
 }
 
 func TestAgentStatusChecksWaitingQuestions(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name, format, project, provider, session, state, warning string
 		answered, unreadable                                     bool
@@ -92,7 +92,7 @@ func TestAgentStatusChecksWaitingQuestions(t *testing.T) {
 		{name: "working", unreadable: true, state: "working"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			root := newAssignmentWorkspace(t)
+			root := createAssignmentWorkspace(t)
 			if tt.project != "" {
 				q := askAgentQuestion(t, root, tt.project, tt.provider, tt.session)
 				if tt.answered {
@@ -152,7 +152,8 @@ func TestAgentStatusChecksWaitingQuestions(t *testing.T) {
 }
 
 func TestAgentStatusSetListClearPerProject(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	set, err := runAgentStatus(t, root, "set", "--project", "a", "--actor", "claude:aa24", "--pane", "w7:pCY",
 		"--state", "waiting_background", "--ref", "PLAN-36/arch", "--for", "30m", "--format", "json")
 	if err != nil {
@@ -204,7 +205,8 @@ func TestAgentStatusSetListClearPerProject(t *testing.T) {
 }
 
 func TestAgentStatusRefusesInvalidInput(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	for _, args := range [][]string{
 		{"set", "--project", "a", "--actor", "claude:a", "--pane", "w1:p1", "--state", "working"},
 		{"set", "--project", "a", "--actor", "claude:a", "--pane", "w1:p1", "--state", "working", "--for", "soon"},

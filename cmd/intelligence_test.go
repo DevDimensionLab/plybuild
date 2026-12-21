@@ -15,8 +15,7 @@ import (
 
 func runIntelligence(t *testing.T, cwd, stdin string, args ...string) (string, error) {
 	t.Helper()
-	t.Chdir(cwd)
-	command := newIntelligenceCommand(workspace.SystemDependencies())
+	command := newIntelligenceCommand(workspace.SystemDependenciesAt(cwd))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -30,7 +29,8 @@ func runIntelligence(t *testing.T, cwd, stdin string, args ...string) (string, e
 // An agent drafts, fills and records an observation through ply, and reads it
 // back with its hash; the post lives under <wrapper>/data/intelligence.
 func TestIntelligenceDraftObserveListShow(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	draft, err := runIntelligence(t, root, "", "draft", "--project", "a", "--kind", "observation",
 		"--repo", "a-app", "--activity", "PLAN-1/s1", "--role", "author", "--provider", "claude")
 	if err != nil {
@@ -102,7 +102,7 @@ func TestIntelligenceDraftObserveListShow(t *testing.T) {
 // --session is missing; an explicit --session wins, and without one it is null.
 // Backlog 20261203-632f3fd3.
 func TestIntelligenceDraftSessionFromProviderEnvironment(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	root := createAssignmentWorkspace(t)
 	session := func(t *testing.T, claude, codex string, args ...string) any {
 		t.Helper()
 		t.Setenv("CLAUDE_CODE_SESSION_ID", claude)
