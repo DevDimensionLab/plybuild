@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
@@ -151,40 +150,31 @@ func agentPlanExists(d workspace.Dependencies, p agentregister.Plan) error {
 	return err
 }
 
-// assignmentPlan is the first ref of Assignment id in project that names a
-// plan, PLAN-<n> of project or <project>:PLAN-<n>, when that plan exists.
-// found is false when no ref names a plan.
-func assignmentPlan(d workspace.Dependencies, project, id string) (p agentregister.Plan, found bool, err error) {
+// assignmentLaunchDetails reads the Assignment's single repo and resolves its
+// first ref that names a plan. The repo is returned even if the plan is invalid.
+func assignmentLaunchDetails(d workspace.Dependencies, project, id string) (repo string, plan *agentregister.Plan, err error) {
 	resolved, err := resolveAssignmentProject(d, project)
 	if err != nil {
-		return p, false, err
+		return "", nil, err
 	}
 	directory, err := resolved.Data().Assignments()
 	if err != nil {
-		return p, false, err
+		return "", nil, err
 	}
 	a, err := assignment.Open(directory).Read(id)
 	if err != nil {
-		return p, false, err
+		return "", nil, err
+	}
+	if len(a.Repos) == 1 {
+		repo = a.Repos[0]
 	}
 	for _, ref := range a.Refs {
 		if p, ok := agentregister.ParsePlan(ref, project); ok {
-			return p, true, agentPlanExists(d, p)
+			if err := agentPlanExists(d, p); err != nil {
+				return repo, nil, err
+			}
+			return repo, &p, nil
 		}
 	}
-	return p, false, nil
-}
-
-// assignmentPlanEnv gives the agent of Assignment id its plan, or nothing
-// with one warning when the Assignment or its plan cannot be read.
-func assignmentPlanEnv(stderr io.Writer, d workspace.Dependencies, project, id string) []string {
-	p, found, err := assignmentPlan(d, project, id)
-	if err != nil {
-		fmt.Fprintf(stderr, "Warning: %s gives the agent no plan: %v\n", id, err)
-		return nil
-	}
-	if !found {
-		return nil
-	}
-	return []string{agentPlanEnv + "=" + p.String()}
+	return repo, nil, nil
 }

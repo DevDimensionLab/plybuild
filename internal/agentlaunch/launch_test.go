@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -288,6 +289,72 @@ func TestExpectedProviderAgentObserved(t *testing.T) {
 	if err == nil || r.State == "agent_observed" || r.Agent != "" {
 		t.Fatalf("other provider accepted: %+v %v", r, err)
 	}
+}
+
+func TestObservedAgentWaitsForItsSessionID(t *testing.T) {
+	for _, provider := range []string{"claude", "codex"} {
+		t.Run(provider, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				observed := observedAgentRunner(provider)
+				polls := 0
+				run := func(ctx context.Context, args []string) (json.RawMessage, error) {
+					raw, err := observed(ctx, args)
+					if err != nil || !strings.Contains(string(raw), `"agent":`) {
+						return raw, err
+					}
+					polls++
+					sessionAgent, kind := provider, "id"
+					switch polls {
+					case 1:
+						return raw, nil
+					case 2:
+						kind = "path"
+					case 3:
+						sessionAgent = "other"
+					}
+					return json.RawMessage(fmt.Sprintf(`%s,"agent_session":{"agent":%q,"kind":%q,"value":"s1"}}}`, raw[:len(raw)-2], sessionAgent, kind)), nil
+				}
+				in := Request{Agent: provider, Executable: "/bin/" + provider, Cwd: "/work", Workspace: "w", InitialPrompt: "hello", Timeout: time.Second, WaitForSession: true}
+				r, err := launch(context.Background(), in, run, time.Millisecond)
+				if err != nil || r.State != "agent_observed" || r.Session != "s1" || r.EffectUnknown || polls != 4 {
+					t.Fatalf("%+v %v, %d observations", r, err, polls)
+				}
+			})
+		})
+	}
+}
+
+func TestObservedAgentWithoutSessionSucceedsWhenLaunchBudgetExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		in := Request{Agent: "codex", Executable: "/bin/codex", Cwd: "/work", Workspace: "w", InitialPrompt: "hello", Timeout: time.Second, WaitForSession: true}
+		started := time.Now()
+		r, err := launch(context.Background(), in, observedAgentRunner("codex"), 200*time.Millisecond)
+		if elapsed := time.Since(started); err != nil || r.State != "agent_observed" || r.Session != "" || r.EffectUnknown || elapsed != in.Timeout {
+			t.Fatalf("%+v %v after %v", r, err, elapsed)
+		}
+	})
+}
+
+func TestObservedAgentWithoutSessionSucceedsWhenHerdrReadFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		observed := observedAgentRunner("codex")
+		polls := 0
+		run := func(ctx context.Context, args []string) (json.RawMessage, error) {
+			raw, err := observed(ctx, args)
+			if strings.Contains(string(raw), `"agent":"codex"`) {
+				polls++
+				if polls == 2 {
+					return nil, errors.New("Herdr read failed")
+				}
+			}
+			return raw, err
+		}
+		in := Request{Agent: "codex", Executable: "/bin/codex", Cwd: "/work", Workspace: "w", InitialPrompt: "hello", Timeout: time.Second, WaitForSession: true}
+		r, err := launch(context.Background(), in, run, time.Millisecond)
+		if err != nil || r.State != "agent_observed" || r.Session != "" || r.EffectUnknown || polls != 2 {
+			t.Fatalf("%+v %v, %d observations", r, err, polls)
+		}
+	})
 }
 
 func TestMissingAgentRejectedBeforeEffect(t *testing.T) {

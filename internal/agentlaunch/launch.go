@@ -19,6 +19,8 @@ type Request struct {
 	Args    []string
 	Env     []string
 	Timeout time.Duration
+	// WaitForSession spends the remaining launch budget waiting for a session ID.
+	WaitForSession bool
 }
 type Result struct {
 	State         string `json:"state"`
@@ -33,6 +35,7 @@ type Result struct {
 type runner func(context.Context, []string) (json.RawMessage, error)
 
 const fishShell = "fish"
+const StateAgentObserved = "agent_observed"
 
 type pane struct {
 	Pane      string `json:"pane_id"`
@@ -43,6 +46,8 @@ type pane struct {
 	Status    string `json:"agent_status"`
 	Cwd       string `json:"foreground_cwd"`
 	Session   *struct {
+		Agent string `json:"agent"`
+		Kind  string `json:"kind"`
 		Value string `json:"value"`
 	} `json:"agent_session"`
 }
@@ -115,23 +120,29 @@ func launch(ctx context.Context, in Request, run runner, interval time.Duration)
 	r.State = "command_submitted"
 	for {
 		observed, e := readPane(ctx, p, run)
-		if e != nil {
-			return r, e
-		}
-		if observed.Agent != "" {
+		if e == nil && observed.Agent != "" {
 			if observed.Agent != in.Agent || observed.Cwd != in.Cwd {
-				return r, errors.New("unexpected agent or foreground directory")
+				e = errors.New("unexpected agent or foreground directory")
+			} else {
+				r.Agent = observed.Agent
+				r.AgentStatus = observed.Status
+				if s := observed.Session; s != nil && (!in.WaitForSession || (s.Agent == in.Agent && s.Kind == "id")) {
+					r.Session = s.Value
+				}
+				r.State = StateAgentObserved
+				r.EffectUnknown = false
+				if !in.WaitForSession || r.Session != "" {
+					return r, nil
+				}
 			}
-			r.Agent = observed.Agent
-			r.AgentStatus = observed.Status
-			if observed.Session != nil {
-				r.Session = observed.Session.Value
-			}
-			r.State = "agent_observed"
-			r.EffectUnknown = false
-			return r, nil
 		}
-		if e = pause(ctx, interval); e != nil {
+		if e == nil {
+			e = pause(ctx, interval)
+		}
+		if e != nil {
+			if r.State == StateAgentObserved {
+				return r, nil
+			}
 			return r, e
 		}
 	}

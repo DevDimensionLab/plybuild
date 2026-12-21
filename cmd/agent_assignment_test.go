@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -33,14 +34,82 @@ func TestAgentAssignmentBuildsPullPrompt(t *testing.T) {
 		}
 		return agentlaunch.Result{State: "agent_observed", AgentStatus: "working"}, nil
 	}, time.Now, herdrWith())
-	var out bytes.Buffer
+	var out, stderr bytes.Buffer
 	command.SetOut(&out)
+	command.SetErr(&stderr)
 	command.SetArgs([]string{"ASSIGNMENT-7", "--project", "ply", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})
 	if err = command.Execute(); err != nil {
 		t.Fatal(err)
 	}
 	if !called || !bytes.Contains(out.Bytes(), []byte("agent_observed")) {
 		t.Fatal(out.String())
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"registered":false`)) || !strings.Contains(stderr.String(), "ply agent hello") {
+		t.Fatalf("expected successful launch pending hello, got %s %s", out.String(), stderr.String())
+	}
+}
+
+func startAssignmentWithSession(t *testing.T) (agentregister.Record, string, *fakeAgentHerdr) {
+	t.Helper()
+	root := newAssignmentWorkspace(t)
+	state := registerSession(t, "", "starter")
+	addAgentPlan(t, root, "a")
+	if _, err := runAssignment(t, root, "x", "add", "--project", "a", "--title", "T", "--repo", "a-app", "--ref", "PLAN-1"); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd := filepath.Join(root, "a/app")
+	child := herdrAgent("codex", "child", "w1:p2", "w1:t2", cwd)
+	herdr := &fakeAgentHerdr{}
+	command := newAgentAssignmentCommand(func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+		if !in.WaitForSession {
+			t.Fatal("assignment launched without waiting for the session ID")
+		}
+		herdr.agents = []agentwork.Observation{child}
+		return agentlaunch.Result{State: "agent_observed", Agent: "codex", Pane: child.Pane, Session: child.Session}, nil
+	}, func() time.Time { return registerNow }, func(string) agentHerdr { return herdr })
+	var out bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&bytes.Buffer{})
+	command.SetArgs([]string{"ASSIGNMENT-1", "--project", "a", "--cwd", cwd, "--herdr-workspace", "w1",
+		"--label", "My-Delegate", "--provider", "codex", "--model", "gpt-6.2-sol", "--effort", "medium", "--codex-bin", exe, "--herdr-bin", exe})
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := agentPost(agentregister.Open(state, time.Now), "codex:child")
+	if err != nil {
+		t.Fatalf("read delegate immediately after assignment start: %v", err)
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"registered":true`)) {
+		t.Fatalf("expected registered launch, got %s", out.String())
+	}
+	return stored, cwd, herdr
+}
+
+func TestAgentAssignmentRegistersTheObservedDelegate(t *testing.T) {
+	stored, cwd, _ := startAssignmentWithSession(t)
+	if stored.Name != "my-delegate" || stored.Role != "delegate" || stored.Project != "a" || stored.Repo != "a-app" ||
+		stored.Cwd != cwd || stored.Provider != "codex" || stored.Model != "gpt-6.2-sol" || stored.Effort != "medium" ||
+		stored.StartedBy != agentregister.StartedByPly || stored.RegisteredPane != "w1:p2" ||
+		stored.Plan == nil || stored.Plan.String() != "a:PLAN-1" {
+		t.Fatalf("delegate post: %+v", stored)
+	}
+}
+
+func TestAgentAssignmentHelloKeepsTheSameDelegatePost(t *testing.T) {
+	stored, cwd, herdr := startAssignmentWithSession(t)
+	t.Setenv("CODEX_THREAD_ID", "child")
+	t.Setenv("HERDR_PANE_ID", "w1:p2")
+	answer := agentHelloJSON(t, herdr, cwd, "--name", "my-delegate", "--role", "delegate", "--project", "a", "--repo", "a-app").Agent
+	if !reflect.DeepEqual(answer.Record, stored) || len(answer.Deviations) != 0 {
+		t.Fatalf("hello post: %+v", answer)
+	}
+	records, invalid, err := agentregister.Open(filepath.Join(os.Getenv("XDG_STATE_HOME"), "ply", "agents"), time.Now).List()
+	if err != nil || len(invalid) != 0 || len(records) != 1 {
+		t.Fatalf("expected one delegate post, got %+v, invalid %v, error %v", records, invalid, err)
 	}
 }
 func TestAgentAssignmentRefusesACallerOutsideAWorkspace(t *testing.T) {
@@ -58,6 +127,37 @@ func TestAgentAssignmentRefusesACallerOutsideAWorkspace(t *testing.T) {
 	command.SetArgs([]string{"ASSIGNMENT-7", "--project", "ply", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})
 	if err := command.Execute(); err == nil || !strings.Contains(err.Error(), "workspace") {
 		t.Fatalf("caller outside a workspace: %v", err)
+	}
+}
+
+func TestAgentAssignmentSucceedsWhenItCannotWriteTheRegister(t *testing.T) {
+	newAssignmentWorkspace(t)
+	state := registerSession(t, "", "")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := newAgentAssignmentCommand(func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+		// Make the register unwritable after the command has checked the name.
+		if err := os.MkdirAll(filepath.Dir(state), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(state, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return agentlaunch.Result{State: "agent_observed", Agent: "codex", Pane: "w7:p2", Session: "child"}, nil
+	}, func() time.Time { return registerNow }, herdrWith())
+	var out, stderr bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&stderr)
+	command.SetArgs([]string{"ASSIGNMENT-7", "--project", "a", "--herdr-workspace", "w7", "--provider", "codex", "--codex-bin", exe, "--herdr-bin", exe})
+	if err := command.Execute(); err != nil {
+		t.Fatalf("observed launch failed: %v", err)
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"state":"agent_observed"`)) ||
+		!bytes.Contains(out.Bytes(), []byte(`"registered":false`)) ||
+		!strings.Contains(stderr.String(), "Warning: could not register delegate assignment-7") {
+		t.Fatalf("expected successful launch with register warning, got %s %s", out.String(), stderr.String())
 	}
 }
 
@@ -154,7 +254,7 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		}
 		return stderr.String()
 	}
-	if stderr := run(); len(got) != 1 || !slices.Equal(got[0], []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}) || strings.Count(stderr, "Warning: ") != 3 || !strings.Contains(stderr, cwd) {
+	if stderr := run(); len(got) != 1 || !slices.Equal(got[0], []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}) || strings.Count(stderr, "Warning: ") != 4 || !strings.Contains(stderr, cwd) {
 		t.Fatalf("no build dir ignored: env %q, stderr %q", got, stderr)
 	}
 	ignoreBuildDir(t, root)
@@ -169,6 +269,7 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		if start == 1 {
 			wantStatus = "Warning: ASSIGNMENT-7 gives the agent no plan: assignment_not_found: ASSIGNMENT-7\nfolder trust: written " + root + " (" + filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json") + ")\n"
 		}
+		wantStatus += "Warning: assignment-7 has no session ID from Herdr; the delegate is not registered until it runs ply agent hello.\n"
 		if len(got) != start+1 || len(got[start]) != 8 || stderr != wantStatus {
 			t.Fatalf("build dir ignored: env %q, stderr %q", got, stderr)
 		}
