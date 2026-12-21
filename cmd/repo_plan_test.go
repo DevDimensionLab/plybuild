@@ -1,12 +1,14 @@
 package cmd
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/devdimensionlab/plybuild/internal/adapter/process"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
@@ -14,7 +16,7 @@ import (
 // planWorkspace has the repository struct-diagram in wrapper a/struct_diagram,
 // whose directory name differs from the repository ID, two repositories
 // sharing wrapper a/shared, and a planning template in a temporary home.
-func planWorkspace(t *testing.T) string {
+func planWorkspace(t *testing.T) (string, func() (string, error)) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -24,7 +26,6 @@ func planWorkspace(t *testing.T) string {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
 	template := filepath.Join(home, ".agents", "ply", "templates", "plan-repo")
 	if err := os.MkdirAll(template, 0o755); err != nil {
 		t.Fatal(err)
@@ -47,13 +48,14 @@ func planWorkspace(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(root, workspacedef.File), []byte(definitions), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return root
+	return root, func() (string, error) { return home, nil }
 }
 
 func TestRepoPlanCreatesPlanningRepositoryNamedByRepositoryID(t *testing.T) {
-	root := planWorkspace(t)
+	t.Parallel()
+	root, home := planWorkspace(t)
 	wrapper := filepath.Join(root, "a", "struct_diagram")
-	stdout, _, err := runRepoAt(t, wrapper, "plan")
+	stdout, _, err := runRepoPlanAt(wrapper, home)
 	plan := filepath.Join(wrapper, "struct-diagram-plan")
 	if err != nil || stdout != "Planning repository "+plan+": created\n" {
 		t.Fatalf("stdout %q, error %v", stdout, err)
@@ -64,7 +66,7 @@ func TestRepoPlanCreatesPlanningRepositoryNamedByRepositoryID(t *testing.T) {
 	if out, err := exec.Command("git", "-C", plan, "rev-list", "--count", "HEAD").Output(); err != nil || string(out) != "1\n" {
 		t.Fatalf("commits %q, error %v", out, err)
 	}
-	stdout, _, err = runRepoAt(t, wrapper, "plan")
+	stdout, _, err = runRepoPlanAt(wrapper, home)
 	if err != nil || stdout != "Planning repository "+plan+": unchanged\n" {
 		t.Fatalf("rerun %q, error %v", stdout, err)
 	}
@@ -73,9 +75,10 @@ func TestRepoPlanCreatesPlanningRepositoryNamedByRepositoryID(t *testing.T) {
 // ply repo create registers the planning repository in the repository's
 // wrapper; it does not count as a second repository of that wrapper.
 func TestRepoPlanIgnoresTheRegisteredPlanningRepositoryOfTheWrapper(t *testing.T) {
-	root := planWorkspace(t)
+	t.Parallel()
+	root, home := planWorkspace(t)
 	wrapper := filepath.Join(root, "a", "struct_diagram")
-	if _, _, err := runRepoAt(t, wrapper, "plan"); err != nil {
+	if _, _, err := runRepoPlanAt(wrapper, home); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, workspacedef.File)
@@ -92,19 +95,20 @@ func TestRepoPlanIgnoresTheRegisteredPlanningRepositoryOfTheWrapper(t *testing.T
 	if err := os.WriteFile(path, []byte(registered), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr, err := runRepoAt(t, wrapper, "plan")
+	stdout, stderr, err := runRepoPlanAt(wrapper, home)
 	if want := "Planning repository " + filepath.Join(wrapper, "struct-diagram-plan") + ": unchanged\n"; err != nil || stdout != want {
 		t.Fatalf("stdout %q, stderr %q, error %v", stdout, stderr, err)
 	}
 }
 
 func TestRepoPlanRefusesWrapperWithoutExactlyOneRepository(t *testing.T) {
-	root := planWorkspace(t)
+	t.Parallel()
+	root, home := planWorkspace(t)
 	for dir, want := range map[string]string{
 		filepath.Join(root, "a", "shared"): "2 repositories (one, two) have wrapper",
 		filepath.Join(root, "a"):           "0 repositories () have wrapper",
 	} {
-		_, stderr, err := runRepoAt(t, dir, "plan")
+		_, stderr, err := runRepoPlanAt(dir, home)
 		if err == nil || !strings.Contains(stderr, want) {
 			t.Fatalf("%s: stderr %q, error %v", dir, stderr, err)
 		}
@@ -115,4 +119,15 @@ func TestRepoPlanRefusesWrapperWithoutExactlyOneRepository(t *testing.T) {
 			}
 		}
 	}
+}
+
+func runRepoPlanAt(cwd string, home func() (string, error)) (string, string, error) {
+	cmd := newRepoPlanCommand(process.SystemRunner().Runner, workspace.SystemDependenciesAt(cwd), home)
+	cmd.SilenceUsage = true
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{})
+	err := cmd.Execute()
+	return stdout.String(), stderr.String(), err
 }

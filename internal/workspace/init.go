@@ -79,10 +79,12 @@ func (err *Error) Error() string {
 func (err *Error) Unwrap() error { return err.Err }
 
 // Dependencies are the effects of the register. RepoUses comes from the
-// work-item store; SystemDependencies leaves it unset.
+// work-item store; SystemDependencies leaves it unset. Ceiling supplies the
+// discovery limit at lookup time; nil leaves discovery unrestricted.
 type Dependencies struct {
 	ProjectDataRoot func(string) (string, error)
 	Files           FileSystem
+	Ceiling         func() string
 	Repos           RepoObserver
 	Projects        ProjectStore
 	ProjectLocks    ProjectSnapshotLocker
@@ -107,6 +109,7 @@ func systemDependencies(files FileSystem) Dependencies {
 	return Dependencies{
 		ProjectDataRoot: config.ProjectDataRoot,
 		Files:           files,
+		Ceiling:         systemWorkspaceCeiling,
 		Repos:           newSystemRepoObserver(files),
 		Projects:        projects,
 		ProjectLocks:    projects,

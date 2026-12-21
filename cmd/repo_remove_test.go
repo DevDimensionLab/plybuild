@@ -30,8 +30,8 @@ func executeRemove(t *testing.T, cwd string, fake *fakeRemove, args ...string) (
 	original, _, _ := RootCmd.Find([]string{"repo"})
 	replacement := &cobra.Command{Use: "repo"}
 	replacement.AddCommand(newRepoRemoveCommand(repoRemoveEnv{
-		files: cwdFiles{workspace.SystemDependencies().Files, cwd},
-		run:   fake.run,
+		workspace: workspace.SystemDependenciesAt(cwd),
+		run:       fake.run,
 	}))
 	RootCmd.RemoveCommand(original)
 	RootCmd.AddCommand(replacement)

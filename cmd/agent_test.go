@@ -39,6 +39,7 @@ func claudeOK() *quota.Snapshot {
 }
 
 type agentFakes struct {
+	policy      quota.PolicyStore
 	codex       func(context.Context) (*quota.Snapshot, error)
 	claude      func() (*quota.Snapshot, error)
 	codexCalls  int
@@ -58,7 +59,12 @@ func measuredFable(remaining float64) func(context.Context) ([]quota.Report, err
 	}
 }
 
-func (f *agentFakes) readers() agentQuotaReaders {
+func (f *agentFakes) readers(t *testing.T) agentQuotaReaders {
+	t.Helper()
+	policy := f.policy
+	if policy == "" {
+		policy = quota.PolicyStore(t.TempDir())
+	}
 	var claudeModels func(context.Context, quota.State, quota.Policy, time.Time, quota.ClaudeMeasure, time.Duration, func(string, quotahistory.Point)) ([]quota.Report, error)
 	if f.claudeModels != nil {
 		claudeModels = func(ctx context.Context, _ quota.State, _ quota.Policy, _ time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, _ func(string, quotahistory.Point)) ([]quota.Report, error) {
@@ -67,6 +73,7 @@ func (f *agentFakes) readers() agentQuotaReaders {
 		}
 	}
 	return agentQuotaReaders{state: quota.SystemState,
+		policy:             func() quota.PolicyStore { return policy },
 		claudeModels:       claudeModels,
 		claudeModelsMaxAge: quota.ClaudeModelLimitsMaxAge,
 		codex: func(ctx context.Context) (*quota.Snapshot, error) {
@@ -99,7 +106,7 @@ func agentTestRoot(t *testing.T, agent *cobra.Command) (*cobra.Command, *bytes.B
 
 func runAgent(t *testing.T, fakes *agentFakes, args ...string) (string, string, error) {
 	t.Helper()
-	root, out, stderr := agentTestRoot(t, newAgentCommand(fakes.readers()))
+	root, out, stderr := agentTestRoot(t, newAgentCommand(fakes.readers(t)))
 	root.SetArgs(args)
 	err := root.Execute()
 	return out.String(), stderr.String(), err
@@ -240,7 +247,7 @@ func TestAgentPassesCommandContextAndLogsToStderr(t *testing.T) {
 		},
 		claude: func() (*quota.Snapshot, error) { return claudeOK(), nil },
 	}
-	root, out, stderr := agentTestRoot(t, newAgentCommand(fakes.readers()))
+	root, out, stderr := agentTestRoot(t, newAgentCommand(fakes.readers(t)))
 	root.SetArgs([]string{"--debug", "agent", "--json"})
 	err := root.ExecuteContext(ctx)
 	if ExitCode(err) != 1 || logrus.StandardLogger().Out != &legacyLog || legacyLog.Len() != 0 || !strings.Contains(stderr.String(), "agent diagnostic") {
@@ -259,7 +266,7 @@ func TestAgentSkipsProfileInitializationWithEmptyHome(t *testing.T) {
 	root.PersistentFlags().Bool("json", false, "")
 	root.PersistentFlags().Bool("debug", false, "")
 	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrCLINotFound }, claude: func() (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured }}
-	root.AddCommand(newAgentCommand(fakes.readers()))
+	root.AddCommand(newAgentCommand(fakes.readers(t)))
 	root.SetOut(&bytes.Buffer{})
 	root.SetArgs([]string{"agent"})
 	if err := root.Execute(); err != nil {
@@ -393,13 +400,15 @@ func TestAgentWarnsAboutUnreadablePreferenceWithoutApplyingIt(t *testing.T) {
 
 func TestAgentUsesDefaultPolicyWithWarningWhenFileIsBroken(t *testing.T) {
 	quotaReportState(t)
-	path := corruptAgentPolicy(t)
+	store, path := corruptAgentPolicy(t)
+	fakes := goalQuota(30, 30)
+	fakes.policy = store
 	remaining := 1.0
 	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"agent"}, {"agent", "--json"}} {
-		out, stderr, err := runAgent(t, goalQuota(30, 30), args...)
+		out, stderr, err := runAgent(t, fakes, args...)
 		if err != nil || out == "" {
 			t.Fatalf("quota view: %s %v", out, err)
 		}
@@ -417,7 +426,7 @@ func TestAgentUsesDefaultPolicyWithWarningWhenFileIsBroken(t *testing.T) {
 		}
 	}
 	// Selection still fails with the filename instead of silently replacing policy.
-	out, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "--level", "standard", "--reason", "r")
+	out, _, err := runAgent(t, fakes, "agent", "choose", "--level", "standard", "--reason", "r")
 	if err == nil || !strings.Contains(err.Error(), path) || out != "" {
 		t.Fatalf("choose ignored invalid policy: %s %v", out, err)
 	}
@@ -425,7 +434,6 @@ func TestAgentUsesDefaultPolicyWithWarningWhenFileIsBroken(t *testing.T) {
 
 func TestAgentShowsReserveInventoryAndExhaustedModelStock(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	var ids []string
 	for i, kind := range []string{quota.ReserveModel, quota.ReserveModel, quota.ReserveWeekly} {
 		model := ""
@@ -460,7 +468,6 @@ func TestAgentShowsReserveInventoryAndExhaustedModelStock(t *testing.T) {
 
 func TestAgentInventoryDistinguishesCountedAndSavedReserves(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	var ids []string
 	for _, days := range []int{2, 3} {
 		r, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(time.Duration(days) * 24 * time.Hour)}, agentNow)

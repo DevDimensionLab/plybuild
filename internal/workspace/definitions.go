@@ -44,7 +44,7 @@ func AddDefinitionRepo(d Dependencies, project, repo, path, remote string) (Defi
 	if err != nil {
 		return DefinitionRepoResult{}, err
 	}
-	root, err := LocateContainingWorkspace(d.Files, cwd)
+	root, err := d.LocateContainingWorkspace(cwd)
 	if err != nil {
 		return DefinitionRepoResult{}, err
 	}

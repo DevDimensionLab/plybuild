@@ -19,17 +19,23 @@ import (
 // quotaHistoryPeriod is the period ply quota history reads without --since.
 const quotaHistoryPeriod = 8 * 24 * time.Hour
 
-// quotaEnv is the clock of ply quota and the quota readers and state source of ply quota report.
+// quotaEnv supplies the stores, clock and quota readers for ply quota.
 type quotaEnv struct {
-	state  func() quota.State
-	now    func() time.Time
-	codex  func(context.Context) (*quota.Snapshot, error)
-	claude func() (*quota.Snapshot, error)
+	state      func() quota.State
+	policy     func() quota.PolicyStore
+	historyDir func() (string, error)
+	now        func() time.Time
+	codex      func(context.Context) (*quota.Snapshot, error)
+	claude     func() (*quota.Snapshot, error)
+}
+
+func systemQuotaHistoryDirectory() (string, error) {
+	return quotahistory.DefaultDir(os.Getenv, os.UserHomeDir)
 }
 
 // recordQuotaHistory appends p to series in this machine's quota history.
 func recordQuotaHistory(series string, p quotahistory.Point) error {
-	dir, err := quotahistory.DefaultDir(os.Getenv, os.UserHomeDir)
+	dir, err := systemQuotaHistoryDirectory()
 	if err == nil {
 		_, err = quotahistory.Open(dir).Record(series, p)
 	}
@@ -110,7 +116,7 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			dir, err := quotahistory.DefaultDir(os.Getenv, os.UserHomeDir)
+			dir, err := env.historyDir()
 			if err != nil {
 				return err
 			}
@@ -212,7 +218,7 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 			if err := state.WriteReport(r, now); err != nil {
 				return err
 			}
-			policy := readAgentPolicyOrDefault(cmd.ErrOrStderr())
+			policy := readAgentPolicyOrDefault(env.policy(), cmd.ErrOrStderr())
 			doc.Exhausted, doc.ReportedAt, doc.ResetsAt, doc.Reporter = r.Exhausted(policy.MinRemainingPercent), agentTime(r.ReportedAt), agentTime(r.ResetsAt), &r.Reporter
 			return writeQuotaReport(cmd.OutOrStdout(), format, doc)
 		},
@@ -381,5 +387,5 @@ func writeQuotaHistoryText(w io.Writer, h quotahistory.History) error {
 
 func init() {
 	readers := systemAgentQuotaReaders()
-	RootCmd.AddCommand(newQuotaCommand(quotaEnv{state: readers.state, now: time.Now, codex: readers.codex, claude: readers.claude}))
+	RootCmd.AddCommand(newQuotaCommand(quotaEnv{state: readers.state, policy: readers.policy, historyDir: systemQuotaHistoryDirectory, now: time.Now, codex: readers.codex, claude: readers.claude}))
 }

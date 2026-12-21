@@ -37,7 +37,7 @@ type goalQuotaProviderView struct {
 // assessGoalQuota reads quota as ply agent does and returns the guard's
 // decision for the Goal's executor and the assessment it used.
 func assessGoalQuota(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, provider, model string, review bool) (quota.Guard, quota.Assessment, error) {
-	policy := readAgentPolicyOrDefault(stderr)
+	policy := readAgentPolicyOrDefault(readers.policy(), stderr)
 	a, err := readAgentAssessment(ctx, stderr, readers, policy, true)
 	if err != nil {
 		return quota.Guard{}, a, err

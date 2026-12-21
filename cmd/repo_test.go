@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,7 @@ func (f *fakeGit) Run(c process.Command) error {
 func executeRepo(t *testing.T, runner process.Runner, args ...string) (string, string, error) {
 	t.Helper()
 	original, _, _ := RootCmd.Find([]string{"repo"})
-	replacement := newRepoCommand(runner, workspace.SystemDependenciesAt(t.TempDir()))
+	replacement := newRepoCommand(runner, workspace.SystemDependenciesAt(t.TempDir()), os.UserHomeDir)
 	RootCmd.RemoveCommand(original)
 	RootCmd.AddCommand(replacement)
 	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
@@ -69,7 +70,7 @@ func executeRepo(t *testing.T, runner process.Runner, args ...string) (string, s
 // runRepoAt executes a fresh repo command with the caller's directory.
 func runRepoAt(t *testing.T, cwd string, args ...string) (string, string, error) {
 	t.Helper()
-	c := newRepoCommand(process.SystemRunner().Runner, workspace.SystemDependenciesAt(cwd))
+	c := newRepoCommand(process.SystemRunner().Runner, workspace.SystemDependenciesAt(cwd), os.UserHomeDir)
 	c.SilenceUsage = true
 	var stdout, stderr bytes.Buffer
 	c.SetOut(&stdout)

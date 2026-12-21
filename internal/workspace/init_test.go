@@ -420,7 +420,7 @@ func TestInitInsideAnotherWorkspaceCreatesTheNearest(t *testing.T) {
 	if err := os.Mkdir(nested, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if root, err := LocateContainingWorkspace(SystemDependencies().Files, nested); err != nil || root != child {
+	if root, err := SystemDependencies().LocateContainingWorkspace(nested); err != nil || root != child {
 		t.Fatalf("nearest workspace = %q, %v", root, err)
 	}
 }

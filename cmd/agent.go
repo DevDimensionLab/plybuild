@@ -31,6 +31,7 @@ var errAgentQuotaFailed = errors.New("one or more quota sources failed")
 
 type agentQuotaReaders struct {
 	state  func() quota.State
+	policy func() quota.PolicyStore
 	codex  func(context.Context) (*quota.Snapshot, error)
 	claude func() (*quota.Snapshot, error)
 	// claudeModels measures Claude's model limits; a stored read younger
@@ -48,6 +49,7 @@ type agentQuotaReaders struct {
 func systemAgentQuotaReaders() agentQuotaReaders {
 	return agentQuotaReaders{
 		state:  quota.SystemState,
+		policy: systemPolicyStore,
 		codex:  func(ctx context.Context) (*quota.Snapshot, error) { return quota.ReadCodex(ctx, quota.CodexOptions{}) },
 		claude: func() (*quota.Snapshot, error) { return quota.ReadClaude(quota.ClaudeOptions{}) },
 		claudeModels: func(ctx context.Context, state quota.State, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(string, quotahistory.Point)) ([]quota.Report, error) {
@@ -254,7 +256,7 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 			now := readers.now()
 			recordAgentHistory(readers.record, codex, codexErr)
 			recordAgentHistory(readers.record, claude, claudeErr)
-			policy := readAgentPolicyOrDefault(cmd.ErrOrStderr())
+			policy := readAgentPolicyOrDefault(readers.policy(), cmd.ErrOrStderr())
 			report := agentReport{Reserves: readQuotaReserves(readers.state(), cmd.ErrOrStderr(), now), Preference: readQuotaPreference(readers.state(), cmd.ErrOrStderr(), now), SchemaVersion: 1, Providers: []agentProvider{
 				agentProviderResult(quota.SourceCodex, codex, codexErr, now),
 				agentProviderResult(quota.SourceClaude, claude, claudeErr, now),
@@ -295,7 +297,7 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 			return nil
 		},
 	}
-	command.AddCommand(newAgentAssignmentCommand(workspace.SystemDependencies(), systemAbsoluteStateDirectory, agentlaunch.Start, readers.now, func(executable string) agentHerdr { return agentwork.HerdrRuntime{Executable: executable} }), newAgentChooseCommand(readers, workspace.SystemDependencies()), newAgentPolicyCommand())
+	command.AddCommand(newAgentAssignmentCommand(workspace.SystemDependencies(), systemAbsoluteStateDirectory, systemFolderTrustConfig, agentlaunch.Start, readers.now, func(executable string) agentHerdr { return agentwork.HerdrRuntime{Executable: executable} }), newAgentChooseCommand(readers, workspace.SystemDependencies()), newAgentPolicyCommand(readers.policy))
 	registerDependencies := systemAgentRegisterDependencies()
 	registerDependencies.quota = &readers
 	command.AddCommand(newAgentRegisterCommands(registerDependencies)...)

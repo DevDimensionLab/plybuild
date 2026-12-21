@@ -59,7 +59,7 @@ func newAgentChoosePreviewCommand(readers agentQuotaReaders) *cobra.Command {
 			if format != "text" && format != "json" {
 				return fmt.Errorf("--format must be text or json")
 			}
-			policy, _, err := quota.ReadPolicy()
+			policy, _, err := readers.policy().Read()
 			if err != nil {
 				return err
 			}

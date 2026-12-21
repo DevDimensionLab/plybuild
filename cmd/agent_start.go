@@ -31,6 +31,7 @@ var agentStartSkillMention = map[quota.Source]string{
 }
 
 type agentStartDependencies struct {
+	trustConfig  folderTrustConfig
 	resolveHerdr func() (agentstart.HerdrBinary, error)
 	start        func(context.Context, agentstart.StartInput) (agentstart.Receipt, error)
 	resume       func(context.Context, agentstart.StartInput) (agentstart.Receipt, error)
@@ -41,7 +42,7 @@ type agentStartDependencies struct {
 
 func systemAgentStartDependencies(readers agentQuotaReaders) agentStartDependencies {
 	register := systemAgentRegisterDependencies()
-	return agentStartDependencies{register: register, quota: readers, here: register.execAgentHere, resolveHerdr: agentstart.ResolveHerdr, start: agentstart.StartAgent, resume: agentstart.ResumeAgent}
+	return agentStartDependencies{trustConfig: systemFolderTrustConfig, register: register, quota: readers, here: register.execAgentHere, resolveHerdr: agentstart.ResolveHerdr, start: agentstart.StartAgent, resume: agentstart.ResumeAgent}
 }
 
 type agentStartPlan struct {
@@ -426,7 +427,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			p.Choice = quota.AgentChoice{Provider: quota.Source(receipt.Provider), Model: receipt.Model, Effort: receipt.Effort, Reason: "continue the existing agent", Level: p.definition.Work}
 		} else {
 			// As goal-start: an agent that cannot start is worse than a warning.
-			policy := readAgentPolicyOrDefault(c.ErrOrStderr())
+			policy := readAgentPolicyOrDefault(d.quota.policy(), c.ErrOrStderr())
 			assessment, err := readAgentAssessment(c.Context(), c.ErrOrStderr(), d.quota, policy, true)
 			if err != nil {
 				return err
@@ -477,7 +478,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			env = append(env, agentstart.StarterEnv(starter))
 			// The agent replaces this process, so the start is logged first.
 			d.logStart(p, c.ErrOrStderr())
-			ensureFolderTrust(c.Context(), c.ErrOrStderr(), d.register.state, string(p.Choice.Provider), p.Cwd, env)
+			ensureFolderTrust(c.Context(), c.ErrOrStderr(), d.register.state, d.trustConfig, string(p.Choice.Provider), p.Cwd, env)
 			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.prompt(), p.Name, env)
 		}
 		// A resume continues in the workspace its start created.
@@ -614,7 +615,7 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 	}
 	env, bindTemp := agentBuildEnv(p.Cwd, p.root, in.Key, p.Name, stderr)
 	in.Env = append(in.Env, env...)
-	in.BeforeAgentStart = func() { ensureFolderTrust(ctx, stderr, d.register.state, in.Provider, in.Cwd, in.Env) }
+	in.BeforeAgentStart = func() { ensureFolderTrust(ctx, stderr, d.register.state, d.trustConfig, in.Provider, in.Cwd, in.Env) }
 	receipt, startErr := run(ctx, in)
 	bindTemp(receipt.Terminal)
 	if agentStartRegistrationMatches(receipt, startErr) {

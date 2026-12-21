@@ -35,7 +35,7 @@ func TestWorkflowOffersExplicitGoalStart(t *testing.T) {
 }
 
 func TestGoalStartHelpPointsToOptionalCoordinatorReturn(t *testing.T) {
-	c := newWorkflowGoalStartCommand(taskwork.Dependencies{}, goalQuotaUnknown(), systemAbsoluteStateDirectory)
+	c := newWorkflowGoalStartCommand(taskwork.Dependencies{}, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
 	var out bytes.Buffer
 	c.SetOut(&out)
 	if err := c.Help(); err != nil {
@@ -115,7 +115,7 @@ func TestGoalStartRejectsRegisteredGoalsWithoutCompleteExecutor(t *testing.T) {
 			root := filepath.Dir(worktree)
 			before := mr05Snapshot(t, root)
 			for _, mode := range [][]string{nil, {"--apply"}, {"--apply", "--resume"}} {
-				c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(), systemAbsoluteStateDirectory)
+				c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
 				c.SetOut(&bytes.Buffer{})
 				c.SetErr(&bytes.Buffer{})
 				c.SilenceErrors, c.SilenceUsage = true, true
@@ -178,7 +178,7 @@ func TestGoalStartResumePreservesAlreadyStartedHistoricalGoal(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := taskwork.GoalStartReceiptPath(work, "moved", "moved-v1", 2)
-	started, err := startGoal(context.Background(), fixedStateDirectory(t.TempDir()), plan, path, herdr, nil, io.Discard, false)
+	started, err := startGoal(context.Background(), fixedStateDirectory(t.TempDir()), systemFolderTrustConfig, plan, path, herdr, nil, io.Discard, false)
 	if err != nil || started.Reached != agentstart.ReachedPromptSubmitted {
 		t.Fatalf("historical start: %+v %v", started, err)
 	}
@@ -338,14 +338,16 @@ esac
 }
 
 func TestGoalStartStartsEitherProviderOnceThroughSharedOwner(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []string{"claude", "codex"} {
 		t.Run(provider, func(t *testing.T) {
+			t.Parallel()
 			herdr, log := fakeHerdrBinary(t)
 			wt := t.TempDir()
 			receipt := filepath.Join(t.TempDir(), "goal-start", "task-1.json")
 			plan := goalAgentPlan{Task: "task-1", Worktree: wt, Workspace: "w1", Provider: provider, Goal: json.RawMessage(`{"executor":{"provider":"` + provider + `"}}`)}
-			checkTrust := checkLaunchTrust(t, provider, filepath.Dir(herdr.Path))
-			r, err := startGoal(context.Background(), fixedStateDirectory(t.TempDir()), plan, receipt, herdr, func() error { return nil }, io.Discard, false)
+			resolve, checkTrust := checkLaunchTrust(t, provider, filepath.Dir(herdr.Path))
+			r, err := startGoal(context.Background(), fixedStateDirectory(t.TempDir()), resolve, plan, receipt, herdr, func() error { return nil }, io.Discard, false)
 			if err != nil || r.Reached != agentstart.ReachedPromptSubmitted || r.Provider != provider {
 				t.Fatalf("%+v %v", r, err)
 			}
@@ -363,7 +365,7 @@ func TestGoalStartStartsEitherProviderOnceThroughSharedOwner(t *testing.T) {
 			if len(lines) <= promptAt || !strings.HasPrefix(lines[0], "tab create") || lines[1] != "pane process-info --pane w1:p2" || !strings.HasSuffix(lines[2], "--kind "+provider+" --pane w1:p2 --timeout 30000"+nativeFlags) || lines[3] != "agent get w1:p2" || !strings.HasPrefix(lines[promptAt], "agent prompt w1:p2 ") || strings.Count(string(raw), "agent prompt") != 1 {
 				t.Fatalf("argv: %q", lines)
 			}
-			if _, err = startGoal(context.Background(), fixedStateDirectory(t.TempDir()), plan, receipt, herdr, func() error { return nil }, io.Discard, false); err != nil {
+			if _, err = startGoal(context.Background(), fixedStateDirectory(t.TempDir()), resolve, plan, receipt, herdr, func() error { return nil }, io.Discard, false); err != nil {
 				t.Fatal(err)
 			}
 			again, _ := os.ReadFile(log)
@@ -371,7 +373,7 @@ func TestGoalStartStartsEitherProviderOnceThroughSharedOwner(t *testing.T) {
 				t.Fatal("same Goal start repeated an effect")
 			}
 			plan.Goal = json.RawMessage(`{"executor":{"provider":"` + provider + `"},"changed":true}`)
-			_, err = startGoal(context.Background(), fixedStateDirectory(t.TempDir()), plan, receipt, herdr, func() error { return nil }, io.Discard, false)
+			_, err = startGoal(context.Background(), fixedStateDirectory(t.TempDir()), resolve, plan, receipt, herdr, func() error { return nil }, io.Discard, false)
 			var e *agentstart.Error
 			if !errors.As(err, &e) || e.Code != agentstart.CodeInputMismatch {
 				t.Fatalf("changed Goal not refused: %v", err)
@@ -399,7 +401,7 @@ func TestGoalStartRefusesReceiptFromEarlierPromptWithoutEffect(t *testing.T) {
 			}
 			calls, _ := os.ReadFile(log)
 			stored, _ := os.ReadFile(receipt)
-			_, err := startGoal(context.Background(), fixedStateDirectory(t.TempDir()), plan, receipt, herdr, func() error { return nil }, io.Discard, false)
+			_, err := startGoal(context.Background(), fixedStateDirectory(t.TempDir()), systemFolderTrustConfig, plan, receipt, herdr, func() error { return nil }, io.Discard, false)
 			var e *agentstart.Error
 			if !errors.As(err, &e) || e.Code != agentstart.CodeInputMismatch {
 				t.Fatalf("earlier prompt not refused: %v", err)
@@ -434,7 +436,7 @@ func TestGoalStartResumeContinuesStoppedStartWithOnePrompt(t *testing.T) {
 	}
 	receipt := filepath.Join(t.TempDir(), "goal-start", "task-1.json")
 	plan := goalAgentPlan{Task: "task-1", Worktree: t.TempDir(), Workspace: "w1", Provider: "claude", Goal: json.RawMessage(`{"executor":{"provider":"claude"}}`)}
-	r, err := startGoal(context.Background(), fixedStateDirectory(t.TempDir()), plan, receipt, herdr, func() error { return nil }, io.Discard, false)
+	r, err := startGoal(context.Background(), fixedStateDirectory(t.TempDir()), systemFolderTrustConfig, plan, receipt, herdr, func() error { return nil }, io.Discard, false)
 	var e *agentstart.Error
 	if !errors.As(err, &e) || e.Code != agentstart.ClassAgentResponse || r.Pending != agentstart.StageAgentStart {
 		t.Fatalf("start did not stop at agent start: %+v %v", r, err)
@@ -443,7 +445,7 @@ func TestGoalStartResumeContinuesStoppedStartWithOnePrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped, _ := os.ReadFile(log)
-	r, err = startGoal(context.Background(), fixedStateDirectory(t.TempDir()), plan, receipt, herdr, func() error { return nil }, io.Discard, true)
+	r, err = startGoal(context.Background(), fixedStateDirectory(t.TempDir()), systemFolderTrustConfig, plan, receipt, herdr, func() error { return nil }, io.Discard, true)
 	if err != nil || r.Reached != agentstart.ReachedPromptSubmitted || r.Failure != nil {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -453,7 +455,7 @@ func TestGoalStartResumeContinuesStoppedStartWithOnePrompt(t *testing.T) {
 		t.Fatalf("resume calls: %q", added)
 	}
 	stored, _ := os.ReadFile(receipt)
-	again, err := startGoal(context.Background(), fixedStateDirectory(t.TempDir()), plan, receipt, herdr, func() error { return nil }, io.Discard, true)
+	again, err := startGoal(context.Background(), fixedStateDirectory(t.TempDir()), systemFolderTrustConfig, plan, receipt, herdr, func() error { return nil }, io.Discard, true)
 	// A repeated resume only reads the receipt.
 	want := r
 	want.Read = true
@@ -468,7 +470,7 @@ func TestGoalStartResumeContinuesStoppedStartWithOnePrompt(t *testing.T) {
 }
 
 func TestGoalStartResumeRequiresApplyBeforeReading(t *testing.T) {
-	c := newWorkflowGoalStartCommand(taskwork.Dependencies{}, goalQuotaUnknown(), systemAbsoluteStateDirectory)
+	c := newWorkflowGoalStartCommand(taskwork.Dependencies{}, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
 	c.SetArgs([]string{"task-1", "--resume"})
 	c.SetOut(new(strings.Builder))
 	c.SetErr(new(strings.Builder))
@@ -661,7 +663,7 @@ func copyGoalStartWorkspace(t *testing.T, from, to string) {
 
 func previewGoalStart(t *testing.T, d taskwork.Dependencies) (goalAgentPlan, error) {
 	t.Helper()
-	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(), systemAbsoluteStateDirectory)
+	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
 	var out bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&bytes.Buffer{})
@@ -858,7 +860,7 @@ func applyGoalStart(t *testing.T, d taskwork.Dependencies, revision string) (age
 
 func applyGoalStartIn(t *testing.T, d taskwork.Dependencies, revision, herdrWorkspace string, extra ...string) (agentstart.Receipt, error) {
 	t.Helper()
-	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(), systemAbsoluteStateDirectory)
+	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
 	var out bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&bytes.Buffer{})
@@ -1235,7 +1237,7 @@ func TestGoalStartRegisterFailureWarnsWithoutFailingStart(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(state, "agents"), []byte("occupied"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(), systemAbsoluteStateDirectory)
+	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
 	var out, stderr bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&stderr)
@@ -1266,7 +1268,7 @@ func TestGoalStartResumePreservesHelloModel(t *testing.T) {
 	if _, _, err := store.Hello(r, map[string]bool{"model": true, "effort": true}); err != nil {
 		t.Fatal(err)
 	}
-	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(), systemAbsoluteStateDirectory)
+	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
 	c.SetOut(&bytes.Buffer{})
 	c.SetErr(&bytes.Buffer{})
 	c.SilenceErrors = true
@@ -1361,7 +1363,7 @@ func TestGoalStartGivesThePostThePlanOfTheTaskUnlessItHasOne(t *testing.T) {
 	if _, err := store.SetPlan(records[0].Actor, &own, ""); err != nil {
 		t.Fatal(err)
 	}
-	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(), systemAbsoluteStateDirectory)
+	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
 	c.SetOut(&bytes.Buffer{})
 	c.SetErr(&bytes.Buffer{})
 	c.SilenceErrors = true

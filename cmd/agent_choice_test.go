@@ -17,7 +17,6 @@ import (
 
 func TestAgentChooseUsesPreferenceReportsAndPolicy(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if err := quota.SystemState().WritePreference(quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceCodex, Until: agentNow.Add(time.Hour), SetAt: agentNow, Reason: "use reserve"}); err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +36,6 @@ func TestAgentChooseUsesPreferenceReportsAndPolicy(t *testing.T) {
 
 func TestAgentChooseFailureIncludesAssessmentAndValidatesReview(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	for _, args := range [][]string{{"--level", "standard", "--reason", "r", "--author-provider", "codex"}, {"--level", "standard", "--reason", "r", "--format", "bad"}, {"--level", "develop", "--reason", "r"}, {"--level", "standard"}, {"--level", "standard", "--reason", " "}, {"--level", "standard", "--reason", "two\nlines"}, {"--work", "develop", "--reason", "r"}, {}} {
 		if _, _, err := runAgent(t, goalQuotaUnknownFakes(), append([]string{"agent", "choose"}, args...)...); err == nil {
 			t.Fatalf("accepted %v", args)
@@ -58,9 +56,9 @@ func TestAgentChooseFailureIncludesAssessmentAndValidatesReview(t *testing.T) {
 }
 
 func TestAgentPolicyCommandsShowSetResetAndRejectInvalidFile(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
-	fakes := &agentFakes{}
+	fakes := &agentFakes{policy: quota.PolicyStore(root)}
 	out, _, err := runAgent(t, fakes, "agent", "policy", "show", "--format", "json")
 	if err != nil || !strings.Contains(out, `"source": "default"`) || !strings.Contains(out, `"conserve_below_percent": 25`) {
 		t.Fatalf("default %s %v", out, err)
@@ -97,10 +95,9 @@ func TestAgentPolicyCommandsShowSetResetAndRejectInvalidFile(t *testing.T) {
 }
 
 // corruptAgentPolicy isolates a malformed policy and returns its path.
-func corruptAgentPolicy(t *testing.T) string {
+func corruptAgentPolicy(t *testing.T) (quota.PolicyStore, string) {
 	t.Helper()
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
 	path := filepath.Join(root, "ply", "agent-policy.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
@@ -108,7 +105,7 @@ func corruptAgentPolicy(t *testing.T) string {
 	if err := os.WriteFile(path, []byte("{broken policy"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	return quota.PolicyStore(root), path
 }
 
 func TestAgentChooseRejectsUnknownAuthorProviderBeforeReadingQuota(t *testing.T) {
@@ -128,7 +125,6 @@ func TestAgentChooseRejectsUnknownAuthorProviderBeforeReadingQuota(t *testing.T)
 
 func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	reserve, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(2 * 24 * time.Hour)}, agentNow)
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +140,7 @@ func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
 		t.Fatalf("assessment %+v", p)
 	}
 	var stderr strings.Builder
-	g, _, err := assessGoalQuota(context.Background(), &stderr, fakes.readers(), string(choice.Provider), choice.Model, false)
+	g, _, err := assessGoalQuota(context.Background(), &stderr, fakes.readers(t), string(choice.Provider), choice.Model, false)
 	if err != nil || g.Status != quota.GuardOK || g.Providers[0].CapacityPerDay != 105 {
 		t.Fatalf("guard %+v %s", g, stderr.String())
 	}
@@ -168,7 +164,6 @@ func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
 
 func TestAgentChooseAnswersWithTheLevelAndReviewsByAnotherProvider(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	for _, c := range []struct {
 		level, author, model string
 		provider             quota.Source
@@ -196,11 +191,14 @@ func TestAgentChooseAnswersWithTheLevelAndReviewsByAnotherProvider(t *testing.T)
 }
 
 func TestAgentChooseRefusesAStoredVersionOnePolicyWithTheWayOut(t *testing.T) {
-	path := corruptAgentPolicy(t)
+	t.Parallel()
+	store, path := corruptAgentPolicy(t)
 	if err := os.WriteFile(path, []byte(`{"kind":"PlyAgentPolicy@1","schema_version":1,"min_remaining_percent":1,"providers":{"codex":{"develop":[{"model":"gpt-6-astra","effort":"medium"}]}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := runAgent(t, goalQuotaUnknownFakes(), "agent", "choose", "--level", "standard", "--reason", "r")
+	fakes := goalQuotaUnknownFakes()
+	fakes.policy = store
+	_, _, err := runAgent(t, fakes, "agent", "choose", "--level", "standard", "--reason", "r")
 	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "ply agent policy reset") {
 		t.Fatalf("version 1 policy: %v", err)
 	}
@@ -215,7 +213,6 @@ func TestAgentChooseHelpSaysTheModelOrderIsNoStrictFallback(t *testing.T) {
 
 func TestAgentChooseSkipsAFableMeasuredUsedUp(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakes := goalQuota(40, 60)
 	fakes.claudeModels = measuredFable(0)
 	out, _, err := runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r", "--format", "json")
@@ -242,7 +239,6 @@ func writeExhausted(t *testing.T, model string) {
 
 func TestAgentChooseMeasuredFableReplacesOnlyTheManualFableReport(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	writeExhausted(t, "claude-fable-5-2")
 	writeExhausted(t, "claude-opus-5-5")
 	fakes := goalQuota(40, 60)
@@ -260,7 +256,6 @@ func TestAgentChooseMeasuredFableReplacesOnlyTheManualFableReport(t *testing.T) 
 
 func TestAgentChooseUsesTheManualReportWhenMeasuringFails(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	writeExhausted(t, "claude-fable-5-2")
 	fakes := goalQuota(40, 60)
 	// Reports that come with a read error are not used.
@@ -280,7 +275,6 @@ func TestAgentChooseUsesTheManualReportWhenMeasuringFails(t *testing.T) {
 
 func TestAgentChooseUsesAMeasurementThatCouldNotBeStored(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	writeExhausted(t, "claude-fable-5-2")
 	fakes := goalQuota(40, 60)
 	fakes.claudeModels = func(ctx context.Context) ([]quota.Report, error) {
@@ -302,7 +296,6 @@ func TestAgentChooseUsesAMeasurementThatCouldNotBeStored(t *testing.T) {
 // delivers it there, so the test needs no real signal and no timing.
 func TestAgentChooseStopsOnASignalDeliveredJustBeforeTheSignalsStop(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	notify, stop := notifyQuotaSignals, stopQuotaSignals
 	t.Cleanup(func() { notifyQuotaSignals, stopQuotaSignals = notify, stop })
 	notifyQuotaSignals = func(chan<- os.Signal) {}

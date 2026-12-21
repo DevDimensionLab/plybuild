@@ -46,7 +46,6 @@ func fakeClaudeScript(t *testing.T, dir, body string) string {
 func newClaudeModelFixture(t *testing.T, body string, timeout time.Duration) *claudeModelFixture {
 	t.Helper()
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	f := &claudeModelFixture{now: agentNow, dir: t.TempDir()}
 	if body == "" {
 		answer := filepath.Join(f.dir, "answer.json")
@@ -54,7 +53,7 @@ func newClaudeModelFixture(t *testing.T, body string, timeout time.Duration) *cl
 			`printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$(cat '` + answer + `')"`
 	}
 	executable := fakeClaudeScript(t, f.dir, body)
-	f.readers = goalQuota(40, 60).readers()
+	f.readers = goalQuota(40, 60).readers(t)
 	f.readers.now, f.readers.record = func() time.Time { return f.now }, recordQuotaHistory
 	f.readers.claudeModels = func(ctx context.Context, state quota.State, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(string, quotahistory.Point)) ([]quota.Report, error) {
 		return state.ClaudeModelReports(ctx, quota.ClaudeUsageOptions{Executable: executable, Timeout: timeout}, policy, now, measure, maxAge, record)

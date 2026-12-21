@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
@@ -14,7 +15,7 @@ import (
 
 const repoInitTimeout = 30 * time.Second
 
-func newRepoCommand(runner process.Runner, deps workspace.Dependencies) *cobra.Command {
+func newRepoCommand(runner process.Runner, deps workspace.Dependencies, homeDir func() (string, error)) *cobra.Command {
 	repoCommand := &cobra.Command{
 		Use:   "repo",
 		Short: "Manage local Git repositories",
@@ -84,13 +85,13 @@ func newRepoCommand(runner process.Runner, deps workspace.Dependencies) *cobra.C
 		},
 	})
 	repoCommand.AddCommand(remoteCommand)
-	repoCommand.AddCommand(newRepoCreateCommand(systemRepoCreateEnv(runner, deps.Files)))
-	repoCommand.AddCommand(newRepoRemoveCommand(systemRepoRemoveEnv(runner, deps.Files)))
+	repoCommand.AddCommand(newRepoCreateCommand(systemRepoCreateEnv(runner, deps, homeDir)))
+	repoCommand.AddCommand(newRepoRemoveCommand(systemRepoRemoveEnv(runner, deps)))
 	repoCommand.AddCommand(newRepoCloneCommand(runner, deps))
-	repoCommand.AddCommand(newRepoPlanCommand(runner, deps))
+	repoCommand.AddCommand(newRepoPlanCommand(runner, deps, homeDir))
 	return repoCommand
 }
 
 func init() {
-	RootCmd.AddCommand(newRepoCommand(process.SystemRunner().Runner, workspace.SystemDependencies()))
+	RootCmd.AddCommand(newRepoCommand(process.SystemRunner().Runner, workspace.SystemDependencies(), os.UserHomeDir))
 }

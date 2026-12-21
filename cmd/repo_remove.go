@@ -18,12 +18,12 @@ import (
 // repoRemoveEnv is the caller context of ply repo remove: working directory
 // and the operation.
 type repoRemoveEnv struct {
-	files workspace.FileSystem
-	run   func(context.Context, reporemove.Request) (reporemove.Result, error)
+	workspace workspace.Dependencies
+	run       func(context.Context, reporemove.Request) (reporemove.Result, error)
 }
 
-func systemRepoRemoveEnv(runner process.Runner, files workspace.FileSystem) repoRemoveEnv {
-	return repoRemoveEnv{files: files,
+func systemRepoRemoveEnv(runner process.Runner, deps workspace.Dependencies) repoRemoveEnv {
+	return repoRemoveEnv{workspace: deps,
 		run: func(ctx context.Context, req reporemove.Request) (reporemove.Result, error) {
 			return reporemove.Run(ctx, req, removesystem.New(runner))
 		}}
@@ -51,7 +51,7 @@ func newRepoRemoveCommand(env repoRemoveEnv) *cobra.Command {
 				return fmt.Errorf("%w: --apply and --expect <plan digest> must be given together", reporemove.ErrInvalid)
 			}
 			if req.Workspace == "" {
-				observed, err := workspace.ObserveContaining(workspace.Dependencies{Files: env.files})
+				observed, err := workspace.ObserveContaining(env.workspace)
 				if err != nil {
 					return err
 				}
@@ -60,9 +60,9 @@ func newRepoRemoveCommand(env repoRemoveEnv) *cobra.Command {
 				return fmt.Errorf("%w: --workspace must be an absolute path", reporemove.ErrInvalid)
 			}
 			if req.Project == "" {
-				cwd, err := env.files.Getwd()
+				cwd, err := env.workspace.Files.Getwd()
 				if err == nil {
-					cwd, err = env.files.EvalSymlinks(cwd)
+					cwd, err = env.workspace.Files.EvalSymlinks(cwd)
 				}
 				if err != nil {
 					return fmt.Errorf("%w: working directory: %v", reporemove.ErrInvalid, err)

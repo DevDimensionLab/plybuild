@@ -59,7 +59,6 @@ func previewQuota(t *testing.T) *agentFakes {
 func TestAgentChoosePreviewGivesTheChoiceOfChooseAtEachLevel(t *testing.T) {
 	for _, preference := range []*quota.Preference{nil, {Kind: quota.PreferenceKind, Provider: quota.SourceCodex, Until: agentNow.Add(time.Hour), SetAt: agentNow, Reason: "use the reset"}} {
 		quotaReportState(t)
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 		if preference != nil {
 			if err := quota.SystemState().WritePreference(*preference); err != nil {
 				t.Fatal(err)
@@ -91,7 +90,6 @@ func TestAgentChoosePreviewGivesTheChoiceOfChooseAtEachLevel(t *testing.T) {
 
 func TestAgentChoosePreviewTakesNoChooseFlags(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	for _, args := range [][]string{{"--level", "light"}, {"--reason", "r"}, {"--author-provider", "codex"}, {"--author-model", "gpt-6.2-astra"}, {"--project", "a"}, {"--format", "yaml"}, {"extra"}} {
 		if out, _, err := runAgent(t, goalQuota(40, 60), append([]string{"agent", "choose", "preview"}, args...)...); err == nil {
 			t.Fatalf("accepted %v: %s", args, out)
@@ -107,7 +105,6 @@ func TestAgentChoosePreviewTakesNoChooseFlags(t *testing.T) {
 // plyapp reads rate_per_day as the capacity without a reserve.
 func TestAgentChoosePreviewRateIsTheCapacityWithoutAReserve(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) {
 		return &quota.Snapshot{Source: quota.SourceCodex, ObservedAt: agentNow, Windows: []quota.Window{{ID: quota.FiveHour, UsedPercent: 30, ResetsAt: agentAt(3*time.Hour + 17*time.Minute)}, {ID: quota.Weekly, UsedPercent: 61, ResetsAt: agentAt(101*time.Hour + 7*time.Minute)}}}, nil
 	}, claude: func() (*quota.Snapshot, error) {
@@ -124,9 +121,8 @@ func TestAgentChoosePreviewRateIsTheCapacityWithoutAReserve(t *testing.T) {
 // its age, until the limit's reset, and gives its read time.
 func TestAgentChoosePreviewUsesAnOldModelMeasurementAndGivesItsReadTime(t *testing.T) {
 	report := quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakes := goalQuota(40, 60)
-	readers := fakes.readers()
+	readers := fakes.readers(t)
 	readers.claudeModels = systemAgentQuotaReaders().claudeModels
 	run := func() choicePreview {
 		t.Helper()

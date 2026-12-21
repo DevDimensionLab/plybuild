@@ -108,13 +108,13 @@ func TestLocateContainingWorkspaceFromRootChildAndSymlink(t *testing.T) {
 	if err := os.Symlink(root, alias); err != nil {
 		t.Fatal(err)
 	}
-	files := SystemDependencies().Files
+	deps := SystemDependencies()
 	for _, cwd := range []string{root, child, filepath.Join(alias, "one", "two")} {
-		physical, err := CanonicalDirectory(files, "", cwd, "working directory")
+		physical, err := CanonicalDirectory(deps.Files, "", cwd, "working directory")
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := LocateContainingWorkspace(files, physical)
+		got, err := deps.LocateContainingWorkspace(physical)
 		if err != nil || got != root {
 			t.Fatalf("locate(%s) = %q, %v; want %q", cwd, got, err, root)
 		}
@@ -128,7 +128,7 @@ func TestLocateContainingWorkspaceStopsAtFirstInvalidCandidate(t *testing.T) {
 	if err := os.Mkdir(child, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	files := SystemDependencies().Files
+	deps := SystemDependencies()
 
 	t.Run("ordinary marker directory without marker is skipped", func(t *testing.T) {
 		cwd := filepath.Join(child, "missing-marker", "leaf")
@@ -138,7 +138,7 @@ func TestLocateContainingWorkspaceStopsAtFirstInvalidCandidate(t *testing.T) {
 		if err := os.Mkdir(cwd, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		got, err := LocateContainingWorkspace(files, cwd)
+		got, err := deps.LocateContainingWorkspace(cwd)
 		if err != nil || got != outer {
 			t.Fatalf("root = %q, error = %v", got, err)
 		}
@@ -172,13 +172,13 @@ func TestLocateContainingWorkspaceStopsAtFirstInvalidCandidate(t *testing.T) {
 				t.Fatal(err)
 			}
 			test.setup(cwd)
-			_, err := LocateContainingWorkspace(files, cwd)
+			_, err := deps.LocateContainingWorkspace(cwd)
 			assertProjectErrorClass(t, err, ErrorProjectWorkspace)
 		})
 	}
 
 	missing := t.TempDir()
-	_, err := LocateContainingWorkspace(files, missing)
+	_, err := deps.LocateContainingWorkspace(missing)
 	assertProjectErrorClass(t, err, ErrorWorkspaceNotFound)
 	if !strings.Contains(err.Error(), "no Ply workspace contains "+missing) {
 		t.Fatalf("missing error = %v", err)
@@ -553,15 +553,16 @@ func TestLocateContainingWorkspaceStaysInsideTheCeiling(t *testing.T) {
 	if err := os.MkdirAll(leaf, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	files := SystemDependencies().Files
+	t.Parallel()
+	deps := SystemDependencies()
+	deps.Ceiling = func() string { return ceiling }
 	notFound := func(cwd string) {
 		t.Helper()
 		var project *ProjectError
-		if _, err := LocateContainingWorkspace(files, cwd); !errors.As(err, &project) || project.Class != ErrorWorkspaceNotFound {
+		if _, err := deps.LocateContainingWorkspace(cwd); !errors.As(err, &project) || project.Class != ErrorWorkspaceNotFound {
 			t.Fatalf("from %s: error %v, want %s", cwd, err, ErrorWorkspaceNotFound)
 		}
 	}
-	t.Setenv(WorkspaceCeilingVariable, ceiling)
 	notFound(leaf)
 	notFound(outer)
 
@@ -571,13 +572,13 @@ func TestLocateContainingWorkspaceStaysInsideTheCeiling(t *testing.T) {
 	}
 	mustWriteFile(t, filepath.Join(inner, MarkerDirectory, MarkerFile), fmt.Sprintf("format_version: 1\nroot: %s\n", inner))
 	mustWriteFile(t, filepath.Join(inner, DefinitionsFile), "{\"format_version\": 1, \"projects\": []}\n")
-	if got, err := LocateContainingWorkspace(files, inner); err != nil || got != inner {
+	if got, err := deps.LocateContainingWorkspace(inner); err != nil || got != inner {
 		t.Fatalf("root = %q, error = %v", got, err)
 	}
 
-	t.Setenv(WorkspaceCeilingVariable, "relative")
+	deps.Ceiling = func() string { return "relative" }
 	var project *ProjectError
-	if _, err := LocateContainingWorkspace(files, leaf); !errors.As(err, &project) || project.Class != ErrorProjectPath {
+	if _, err := deps.LocateContainingWorkspace(leaf); !errors.As(err, &project) || project.Class != ErrorProjectPath {
 		t.Fatalf("relative ceiling: error %v", err)
 	}
 }

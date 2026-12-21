@@ -29,7 +29,7 @@ func containingWorkspaceRoot(dependencies Dependencies) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return LocateContainingWorkspace(dependencies.Files, cwd)
+	return dependencies.LocateContainingWorkspace(cwd)
 }
 
 func ObserveRoot(dependencies Dependencies, root string) (WorkspaceObservation, error) {

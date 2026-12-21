@@ -4,11 +4,9 @@ package foldertrust
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -26,8 +24,8 @@ const (
 	Failed  = "failed"
 )
 
-func Ensure(ctx context.Context, provider, cwd string, env []string, state string) (Result, error) {
-	r, err := ensure(ctx, provider, cwd, env, state, nil)
+func Ensure(ctx context.Context, provider, cwd, config, state string) (Result, error) {
+	r, err := ensure(ctx, provider, cwd, config, state, nil)
 	if err != nil {
 		r.Status = Failed
 	}
@@ -57,41 +55,10 @@ func trustPath(ctx context.Context, cwd string) (string, error) {
 	return filepath.EvalSymlinks(root)
 }
 
-func configFile(provider, cwd string, env []string) (string, error) {
-	key, file, fallback := "CLAUDE_CONFIG_DIR", ".claude.json", ""
-	switch provider {
-	case "codex":
-		key, file, fallback = "CODEX_HOME", "config.toml", ".codex"
-	case "claude":
-	default:
-		return "", fmt.Errorf("unknown provider %q", provider)
-	}
-	dir := os.Getenv(key)
-	for _, entry := range env {
-		if value, ok := strings.CutPrefix(entry, key+"="); ok {
-			dir = value
-		}
-	}
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		dir = filepath.Join(home, fallback)
-	}
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(cwd, dir)
-	}
-	return filepath.Join(dir, file), nil
-}
-
 var errChanged = errors.New("configuration changed before replacement")
 
-func ensure(ctx context.Context, provider, cwd string, env []string, state string, beforeRename func()) (r Result, err error) {
-	r.File, err = configFile(provider, cwd, env)
-	if err != nil {
-		return r, err
-	}
+func ensure(ctx context.Context, provider, cwd, config, state string, beforeRename func()) (r Result, err error) {
+	r.File = config
 	target, err := filepath.EvalSymlinks(r.File)
 	if err != nil {
 		return r, err

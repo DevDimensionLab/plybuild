@@ -18,7 +18,6 @@ import (
 // process groups, and choose then fails instead of choosing.
 func TestAgentChooseStopsOnAnInterruptWhileMeasuring(t *testing.T) {
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakes := goalQuota(40, 60)
 	canceled := false
 	fakes.claudeModels = func(ctx context.Context) ([]quota.Report, error) {
@@ -40,7 +39,6 @@ func TestAgentChooseStopsOnAnInterruptWhileMeasuring(t *testing.T) {
 // canceled and then lets the read end: choose must still fail.
 func TestAgentChooseStopsOnAnInterruptAfterMeasuring(t *testing.T) {
 	reports := quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fifo := filepath.Join(filepath.Dir(reports), "quota-preference.json")
 	if err := os.MkdirAll(filepath.Dir(fifo), 0o700); err != nil {
 		t.Fatal(err)

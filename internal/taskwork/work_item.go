@@ -348,7 +348,7 @@ func containingRegistrationWorkspace(dependencies Dependencies) (string, error) 
 	if err != nil {
 		return "", mapProjectWorkError(err)
 	}
-	root, err := workspace.LocateContainingWorkspace(dependencies.Files, cwd)
+	root, err := dependencies.LocateContainingWorkspace(cwd)
 	if err != nil {
 		return "", mapProjectWorkError(err)
 	}

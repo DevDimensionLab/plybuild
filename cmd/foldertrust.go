@@ -13,11 +13,15 @@ const folderTrustHelp = "\n\nBefore launch, Ply registers folder trust in ~/.cla
 
 const folderTrustResumeHelp = " If Ply reports trust_prompt during Codex startup, answer the folder trust question in the tab, then rerun the command with --resume."
 
-func ensureFolderTrust(ctx context.Context, stderr io.Writer, stateRoot stateDirectory, provider, cwd string, env []string) {
+func ensureFolderTrust(ctx context.Context, stderr io.Writer, stateRoot stateDirectory, config folderTrustConfig, provider, cwd string, env []string) {
 	state, err := stateRoot.plyDir()
 	var r foldertrust.Result
 	if err == nil {
-		r, err = foldertrust.Ensure(ctx, provider, cwd, env, state)
+		var path string
+		path, err = config(provider, cwd, env)
+		if err == nil {
+			r, err = foldertrust.Ensure(ctx, provider, cwd, path, state)
+		}
 	}
 	var line string
 	switch {

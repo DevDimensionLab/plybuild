@@ -31,8 +31,8 @@ func readQuotaPreference(state quota.State, stderr io.Writer, now time.Time) *qu
 // readAgentPolicyOrDefault keeps quota display, explicit Goal starts and
 // agent starts usable when a local policy file is broken. choose still reads
 // the policy strictly.
-func readAgentPolicyOrDefault(stderr io.Writer) quota.Policy {
-	policy, _, err := quota.ReadPolicy()
+func readAgentPolicyOrDefault(store quota.PolicyStore, stderr io.Writer) quota.Policy {
+	policy, _, err := store.Read()
 	if err != nil {
 		fmt.Fprintf(stderr, "warning: agent policy could not be read; using default policy: %v\n", err)
 		return quota.DefaultPolicy()
@@ -155,7 +155,7 @@ func newAgentChooseCommand(readers agentQuotaReaders, ws workspace.Dependencies)
 			if review && strings.TrimSpace(model) == "" {
 				return fmt.Errorf("--author-model must name the author's model")
 			}
-			policy, _, err := quota.ReadPolicy()
+			policy, _, err := readers.policy().Read()
 			if err != nil {
 				return err
 			}
@@ -203,14 +203,14 @@ func newAgentChooseCommand(readers agentQuotaReaders, ws workspace.Dependencies)
 	return c
 }
 
-func newAgentPolicyCommand() *cobra.Command {
+func newAgentPolicyCommand(store func() quota.PolicyStore) *cobra.Command {
 	c := &cobra.Command{Use: "policy", Short: "Show or replace the agent selection policy", Args: cobra.NoArgs}
 	var format, file string
 	show := &cobra.Command{Use: "show", Short: "Show the effective policy and whether it replaces the default", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
 		if format != "text" && format != "json" {
 			return fmt.Errorf("--format must be text or json")
 		}
-		p, source, err := quota.ReadPolicy()
+		p, source, err := store().Read()
 		if err != nil {
 			return err
 		}
@@ -237,7 +237,7 @@ func newAgentPolicyCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if err := quota.WritePolicy(data); err != nil {
+		if err := store().Write(data); err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
 		fmt.Fprintln(c.OutOrStdout(), "Agent policy saved; replaces the entire default policy")
@@ -245,7 +245,7 @@ func newAgentPolicyCommand() *cobra.Command {
 	}}
 	set.Flags().StringVar(&file, "file", "", "complete "+quota.PolicyKind+" JSON file")
 	reset := &cobra.Command{Use: "reset", Short: "Remove the policy file and use the bundled default", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		if err := quota.ResetPolicy(); err != nil {
+		if err := store().Reset(); err != nil {
 			return err
 		}
 		fmt.Fprintln(c.OutOrStdout(), "Agent policy reset to default")

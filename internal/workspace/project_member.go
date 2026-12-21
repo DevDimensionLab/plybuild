@@ -39,7 +39,7 @@ func AddProjectMember(dependencies Dependencies, id ProjectID, repository RepoIn
 	if err != nil {
 		return ProjectResult{}, err
 	}
-	root, err := LocateContainingWorkspace(dependencies.Files, cwd)
+	root, err := dependencies.LocateContainingWorkspace(cwd)
 	if err != nil {
 		return ProjectResult{}, err
 	}
@@ -84,7 +84,7 @@ func MoveProjectMember(dependencies Dependencies, id ProjectID, repo RepoID, to 
 	if err != nil {
 		return ProjectResult{}, err
 	}
-	root, err := LocateContainingWorkspace(dependencies.Files, cwd)
+	root, err := dependencies.LocateContainingWorkspace(cwd)
 	if err != nil {
 		return ProjectResult{}, err
 	}
@@ -174,7 +174,7 @@ func RemoveProjectMember(dependencies Dependencies, id ProjectID, repo RepoID) (
 	if err != nil {
 		return DefinitionRepoResult{}, err
 	}
-	root, err := LocateContainingWorkspace(dependencies.Files, cwd)
+	root, err := dependencies.LocateContainingWorkspace(cwd)
 	if err != nil {
 		return DefinitionRepoResult{}, err
 	}

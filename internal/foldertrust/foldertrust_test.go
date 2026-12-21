@@ -27,10 +27,14 @@ func setup(t *testing.T) fixture {
 	if err := os.Mkdir(f.cwd, 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("CLAUDE_CONFIG_DIR", f.dir)
-	t.Setenv("CODEX_HOME", f.dir)
 	return f
+}
+
+func (f fixture) config(provider string) string {
+	if provider == "claude" {
+		return filepath.Join(f.dir, ".claude.json")
+	}
+	return filepath.Join(f.dir, "config.toml")
 }
 
 func write(t *testing.T, path, data string) {
@@ -66,7 +70,7 @@ func TestEnsurePreservesConfiguration(t *testing.T) {
 			for _, want := range []string{"written", "present"} {
 				before, _ := os.Stat(target)
 				previous := read(t, target)
-				r, err := Ensure(t.Context(), provider, f.cwd, nil, f.state)
+				r, err := Ensure(t.Context(), provider, f.cwd, f.config(provider), f.state)
 				if err != nil || r.Status != want || r.Path != f.cwd || r.File != target {
 					t.Fatalf("%+v %v", r, err)
 				}
@@ -125,7 +129,7 @@ func TestEnsureRejectsInvalidOrConflictingConfigurations(t *testing.T) {
 			if original != "missing" {
 				write(t, path, original)
 			}
-			r, err := Ensure(t.Context(), tc.provider, f.cwd, nil, f.state)
+			r, err := Ensure(t.Context(), tc.provider, f.cwd, f.config(tc.provider), f.state)
 			if err == nil || r.Status != "failed" {
 				t.Fatalf("wanted failed, got %+v %v", r, err)
 			}
@@ -135,37 +139,6 @@ func TestEnsureRejectsInvalidOrConflictingConfigurations(t *testing.T) {
 				}
 			} else if got := read(t, path); got != original {
 				t.Fatalf("file changed: %s", got)
-			}
-		})
-	}
-}
-
-func TestEnsureUsesAgentEnvironmentAndHome(t *testing.T) {
-	for _, tc := range []struct{ provider, key, file, defaultFile string }{{"claude", "CLAUDE_CONFIG_DIR", ".claude.json", ".claude.json"}, {"codex", "CODEX_HOME", "config.toml", ".codex/config.toml"}} {
-		t.Run(tc.provider, func(t *testing.T) {
-			f := setup(t)
-			for _, override := range []bool{true, false} {
-				var env []string
-				path := filepath.Join(os.Getenv("HOME"), tc.defaultFile)
-				if override {
-					dir := t.TempDir()
-					env = []string{tc.key + "=" + dir}
-					path = filepath.Join(dir, tc.file)
-				} else {
-					t.Setenv(tc.key, "")
-				}
-				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-					t.Fatal(err)
-				}
-				data := ""
-				if tc.provider == "claude" {
-					data = "{}"
-				}
-				write(t, path, data)
-				r, err := Ensure(t.Context(), tc.provider, f.cwd, env, f.state)
-				if err != nil || r.Status != "written" || r.File != path {
-					t.Fatalf("%+v %v", r, err)
-				}
 			}
 		})
 	}
@@ -186,7 +159,7 @@ func TestConcurrentStartsKeepBothProjects(t *testing.T) {
 			var wg sync.WaitGroup
 			for _, cwd := range dirs {
 				wg.Go(func() {
-					if _, err := Ensure(t.Context(), provider, cwd, nil, f.state); err != nil {
+					if _, err := Ensure(t.Context(), provider, cwd, f.config(provider), f.state); err != nil {
 						t.Error(err)
 					}
 				})
@@ -210,7 +183,7 @@ func TestConcurrentEditIsRereadBeforeReplacement(t *testing.T) {
 			write(t, path, "{}")
 			edits := 0
 			latest := ""
-			r, err := ensure(t.Context(), "claude", f.cwd, nil, f.state, func() {
+			r, err := ensure(t.Context(), "claude", f.cwd, f.config("claude"), f.state, func() {
 				if always || edits == 0 {
 					edits++
 					latest = `{"external":"` + strings.Repeat("x", edits) + `"}`
@@ -247,7 +220,7 @@ func TestEnsureWaitsForBusyLockAndReturnsFailed(t *testing.T) {
 	}()
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		r, err := Ensure(t.Context(), "claude", f.cwd, nil, f.state)
+		r, err := Ensure(t.Context(), "claude", f.cwd, f.config("claude"), f.state)
 		if !errors.Is(err, filelock.ErrBusy) || r.Status != Failed || r.File != path {
 			t.Fatalf("held lock: %+v, %v", r, err)
 		}

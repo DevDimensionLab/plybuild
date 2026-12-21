@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,7 +15,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies) *cobra.Command {
+func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies, homeDir func() (string, error)) *cobra.Command {
 	return &cobra.Command{
 		Use:   "plan",
 		Short: "Create the planning repository of the repository whose wrapper is the current directory",
@@ -48,7 +47,7 @@ func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies) *cob
 			if err != nil {
 				return err
 			}
-			home, err := os.UserHomeDir()
+			home, err := homeDir()
 			if err != nil {
 				return fmt.Errorf("%w: home directory for the planning template: %v", repoestablish.ErrInvalid, err)
 			}

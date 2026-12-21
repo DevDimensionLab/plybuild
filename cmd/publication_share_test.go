@@ -17,6 +17,7 @@ import (
 )
 
 type fakeLaunch struct {
+	config   folderTrustConfig
 	checkCwd func(string)
 	calls    []agentlaunch.Request
 	result   agentlaunch.Result
@@ -34,7 +35,11 @@ func (f *fakeLaunch) start(_ context.Context, in agentlaunch.Request) (agentlaun
 func runShare(t *testing.T, cwd string, launch *fakeLaunch, args ...string) (publication.Share, error) {
 	t.Helper()
 	t.Setenv("HERDR_ENV", "1")
-	command := newPublicationCommandWith(workspace.SystemDependenciesAt(cwd), systemAbsoluteStateDirectory, launch.start)
+	config := launch.config
+	if config == nil {
+		config = systemFolderTrustConfig
+	}
+	command := newPublicationCommandWith(workspace.SystemDependenciesAt(cwd), systemAbsoluteStateDirectory, config, launch.start)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -60,7 +65,7 @@ func TestPublicationShareStartsOneClaudeInTheRunDirectory(t *testing.T) {
 	}
 	launch := &fakeLaunch{result: agentlaunch.Result{State: "agent_observed", Pane: "p1", Tab: "t1", Agent: "claude", Session: "s1"}}
 	args := []string{"share", "--project", "a", "--repo", "a-app", "--category", "code-health-history", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe, "--actor", "plyapp-server"}
-	launch.checkCwd = checkLaunchTrust(t, "claude")
+	launch.config, launch.checkCwd = checkLaunchTrust(t, "claude")
 	share, err := runShare(t, root, launch, args...)
 	if err != nil || share.Kind != publication.ShareKind || share.State != publication.ShareStatePending || share.Run != v.Run ||
 		share.Session == nil || share.Session.Pane != "p1" || share.Session.ID != "s1" || share.Actor != "plyapp-server" {
@@ -135,7 +140,7 @@ func TestPublicationShareChecksBeforeAnyEffect(t *testing.T) {
 	requirePublicationClass(t, err, publication.ClassInvalidArguments) // neither --url nor --error
 	dir := producerDir(t, root, "graf", map[string]string{"index.html": "graf"})
 	publishJSON(t, root, "--category", "x", "--dir", dir, "--entry", "index.html", "--title", "graf")
-	command := newPublicationCommandWith(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, launch.start)
+	command := newPublicationCommandWith(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, systemFolderTrustConfig, launch.start)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	command.SetOut(&bytes.Buffer{})
 	command.SetArgs([]string{"share", "--project", "a", "--category", "x", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})

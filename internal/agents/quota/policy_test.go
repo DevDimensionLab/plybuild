@@ -10,16 +10,17 @@ import (
 )
 
 func TestPolicyReplacesDefaultsAndPreservesProviderOrder(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	p, source, err := ReadPolicy()
+	t.Parallel()
+	store := PolicyStore(t.TempDir())
+	p, source, err := store.Read()
 	if err != nil || source != "default" || p.Providers[SourceClaude][LevelExpert][0].Model != "claude-fable-5-2" {
 		t.Fatalf("default: %+v %s %v", p, source, err)
 	}
 	data := []byte(`{"kind":"PlyAgentPolicy@2","schema_version":2,"min_remaining_percent":3,"providers":{"future":{"new-level":[{"model":"future-model","effort":"future-effort"}]},"codex":{"standard":[{"model":"new-model","effort":"high"}]}}}`)
-	if err := WritePolicy(data); err != nil {
+	if err := store.Write(data); err != nil {
 		t.Fatal(err)
 	}
-	p, source, err = ReadPolicy()
+	p, source, err = store.Read()
 	if err != nil || source != "file" || len(p.Providers) != 2 || p.ProviderOrder[0] != "future" {
 		t.Fatalf("file: %+v %s %v", p, source, err)
 	}
@@ -32,41 +33,42 @@ func TestPolicyReplacesDefaultsAndPreservesProviderOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WritePolicy(roundtrip); err != nil {
+	if err := store.Write(roundtrip); err != nil {
 		t.Fatal(err)
 	}
-	p, _, _ = ReadPolicy()
+	p, _, _ = store.Read()
 	if p.ProviderOrder[0] != "future" {
 		t.Fatal("roundtrip changed provider order")
 	}
-	if err := ResetPolicy(); err != nil {
+	if err := store.Reset(); err != nil {
 		t.Fatal(err)
 	}
-	_, source, err = ReadPolicy()
+	_, source, err = store.Read()
 	if err != nil || source != "default" {
 		t.Fatalf("reset %s %v", source, err)
 	}
 }
 
 func TestInvalidPolicyNeverFallsBackOrReplacesValidFile(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	store := PolicyStore(root)
 	good, _ := json.Marshal(DefaultPolicy())
 	for _, bad := range []string{`{`, `{}`, `{"kind":"PlyAgentPolicy@1","schema_version":1}`, strings.Replace(string(good), `"min_remaining_percent":1`, `"min_remaining_percent":101`, 1), strings.Replace(string(good), `"model":"gpt-6.2-astra"`, `"model":""`, 1)} {
-		if err := WritePolicy(good); err != nil {
+		if err := store.Write(good); err != nil {
 			t.Fatal(err)
 		}
-		if err := WritePolicy([]byte(bad)); err == nil {
+		if err := store.Write([]byte(bad)); err == nil {
 			t.Fatalf("accepted %s", bad)
 		}
-		if _, _, err := ReadPolicy(); err != nil {
+		if _, _, err := store.Read(); err != nil {
 			t.Fatalf("invalid set destroyed policy: %v", err)
 		}
 		path := filepath.Join(root, "ply", "agent-policy.json")
 		if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := ReadPolicy(); err == nil || !strings.Contains(err.Error(), path) {
+		if _, _, err := store.Read(); err == nil || !strings.Contains(err.Error(), path) {
 			t.Fatalf("invalid stored policy: %v", err)
 		}
 	}
@@ -95,8 +97,9 @@ func TestDefaultPolicyHasTheOwnersLevelTable(t *testing.T) {
 }
 
 func TestAStoredVersionOnePolicyNamesTheFileAndTheReset(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	store := PolicyStore(root)
 	path := filepath.Join(root, "ply", "agent-policy.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
@@ -105,11 +108,11 @@ func TestAStoredVersionOnePolicyNamesTheFileAndTheReset(t *testing.T) {
 	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := ReadPolicy()
+	_, _, err := store.Read()
 	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "ply agent policy reset") {
 		t.Fatalf("version 1 policy: %v", err)
 	}
-	if err := WritePolicy([]byte(old)); err == nil {
+	if err := store.Write([]byte(old)); err == nil {
 		t.Fatal("set accepted a version 1 policy")
 	}
 }

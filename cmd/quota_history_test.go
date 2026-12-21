@@ -31,7 +31,7 @@ func TestAgentRecordsTheSharedWindowsInTheHistory(t *testing.T) {
 		},
 		claude: func() (*quota.Snapshot, error) { return claudeOK(), nil },
 	}
-	readers := fakes.readers()
+	readers := fakes.readers(t)
 	readers.record = func(series string, p quotahistory.Point) error {
 		got = append(got, recorded{series, p})
 		return nil
@@ -63,7 +63,7 @@ func TestAgentRecordsTheSharedWindowsInTheHistory(t *testing.T) {
 func TestAgentOutputIgnoresAFailedHistoryWrite(t *testing.T) {
 	run := func(record func(string, quotahistory.Point) error) (string, error) {
 		fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return codexOK(), nil }, claude: func() (*quota.Snapshot, error) { return claudeOK(), nil }}
-		readers := fakes.readers()
+		readers := fakes.readers(t)
 		readers.record = record
 		root, out, _ := agentTestRoot(t, newAgentCommand(readers))
 		root.SetArgs([]string{"agent", "--json"})
@@ -112,7 +112,7 @@ func githubActionsTestEnvRecording(home string, err error, got *[]recorded) gith
 
 func runQuota(t *testing.T, now time.Time, args ...string) (string, error) {
 	t.Helper()
-	command := newQuotaCommand(quotaEnv{state: quota.SystemState, now: func() time.Time { return now }})
+	command := newQuotaCommand(quotaEnv{state: quota.SystemState, historyDir: systemQuotaHistoryDirectory, now: func() time.Time { return now }})
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
 	command.SetErr(&bytes.Buffer{})
@@ -201,7 +201,6 @@ var earlyResets = map[quota.Source][2][3]any{
 func newEarlyResetFixture(t *testing.T, source quota.Source) *earlyResetFixture {
 	t.Helper()
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	f := &earlyResetFixture{source: source}
 	f.see(t, earlyResets[source][0][0].(string), earlyResets[source][0][1].(float64), earlyResets[source][0][2].(string))
 	f.now = f.weekly.ObservedAt.Add(5 * time.Second)
@@ -214,7 +213,7 @@ func newEarlyResetFixture(t *testing.T, source quota.Source) *earlyResetFixture 
 		other := weeklySnapshot(t, quota.SourceClaude, "2026-12-12T03:50:00Z", 30, "2026-12-13T16:00:00Z")
 		claude = func() (*quota.Snapshot, error) { return other, nil }
 	}
-	f.readers = (&agentFakes{codex: codex, claude: claude}).readers()
+	f.readers = (&agentFakes{codex: codex, claude: claude}).readers(t)
 	f.readers.record, f.readers.now = recordQuotaHistory, func() time.Time { return f.now }
 	return f
 }

@@ -26,7 +26,6 @@ import (
 func planAgentFixture(t *testing.T) (string, agentStartDependencies, *fakeAgentHerdr) {
 	t.Helper()
 	root := newAssignmentWorkspace(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("HERDR_WORKSPACE_ID", "w1")
 	t.Setenv("HERDR_PANE_ID", "")
@@ -39,7 +38,8 @@ func planAgentFixture(t *testing.T) (string, agentStartDependencies, *fakeAgentH
 		t.Fatal(err)
 	}
 	h := &fakeAgentHerdr{}
-	d := agentStartDependencies{quota: agentQuotaReaders{state: quota.SystemState,
+	policy := quota.PolicyStore(t.TempDir())
+	d := agentStartDependencies{trustConfig: systemFolderTrustConfig, quota: agentQuotaReaders{state: quota.SystemState, policy: func() quota.PolicyStore { return policy },
 		codex:  func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured },
 		claude: func() (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured }, now: func() time.Time { return registerNow },
 	},
@@ -260,7 +260,8 @@ func TestAgentTabStartsBothProvidersAndRestartsAfterTheyLeave(t *testing.T) {
 			d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
 			binary, log := fakeHerdrBinary(t)
 			d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
-			checkTrust := checkLaunchTrust(t, provider, filepath.Dir(binary.Path))
+			resolve, checkTrust := checkLaunchTrust(t, provider, filepath.Dir(binary.Path))
+			d.trustConfig = resolve
 			out, err := runPlanAgent(t, d, "planner", "--project", "a")
 			if err != nil || !strings.Contains(out, `"reached": "prompt_submitted"`) {
 				t.Fatalf("start %s %v", out, err)
@@ -589,7 +590,7 @@ func TestAgentCheckShowsPinnedChoiceEvenWhenGuardRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.quota = goalQuota(0, 90).readers()
+	d.quota = goalQuota(0, 90).readers(t)
 	out, err := runPlanAgent(t, d, "planner", "--project", "a", "--check")
 	if err != nil || !strings.Contains(out, `"status": "refused"`) || !strings.Contains(out, `"provider": "codex"`) {
 		t.Fatalf("pinned check %s %v", out, err)
@@ -609,7 +610,7 @@ func TestAgentCheckRanksModelsOfPinnedProviderByCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.quota = goalQuota(90, 50).readers()
+	d.quota = goalQuota(90, 50).readers(t)
 	remaining := 10.0
 	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: *agentAt(24 * time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
@@ -624,7 +625,7 @@ func TestAgentCheckRanksModelsOfPinnedProviderByCapacity(t *testing.T) {
 	if c := plan.Choice; c.Provider != quota.SourceClaude || c.Model != "claude-opus-5-5" || c.Effort != "high" || c.Reason != "pinned provider; claude-fable-5-2 has less quota per day (10.0) than claude-opus-5-5 (50.0)" {
 		t.Fatalf("pinned choice %+v", c)
 	}
-	d.quota = goalQuotaUnknownFakes().readers()
+	d.quota = goalQuotaUnknownFakes().readers(t)
 	out, err = runPlanAgent(t, d, "planner", "--project", "a", "--check")
 	if err != nil || json.Unmarshal([]byte(out), &plan) != nil {
 		t.Fatalf("check %s %v", out, err)
@@ -650,7 +651,7 @@ func TestAgentResumeKeepsOriginalChoiceAfterQuotaChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.agents = []agentwork.Observation{herdrAgent("claude", "s1", "w1:p2", "w1:t2", "")}
-	d.quota = goalQuota(90, 0).readers()
+	d.quota = goalQuota(90, 0).readers(t)
 	out, err := runPlanAgent(t, d, "planner", "--project", "a", "--resume")
 	if err != nil || !strings.Contains(out, `"provider": "claude"`) || strings.Count(planAgentCalls(t, log), "tab create") != 1 {
 		t.Fatalf("resume with changed quota %s %v", out, err)
@@ -697,7 +698,7 @@ func TestAgentStartIgnoresLiveAgentInTabLabeledWithTheName(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			root, d, h := planAgentFixture(t)
 			ignoreBuildDir(t, root)
-			checkLaunchTrust(t, "claude")
+			d.trustConfig, _ = checkLaunchTrust(t, "claude")
 			h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 			h.agents = []agentwork.Observation{herdrAgent("codex", "", "w1:p2", "w1:t2", "")}
 			called := false
@@ -855,7 +856,7 @@ func TestAgentQuotaOverrideReturnedAndRegistered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.quota = goalQuota(0, 90).readers()
+	d.quota = goalQuota(0, 90).readers(t)
 	d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
 	binary, _ := fakeHerdrBinary(t)
 	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
@@ -967,7 +968,7 @@ func TestAgentStartWarnsAboutUnboundAgentInWorkingDirectory(t *testing.T) {
 						t.Fatal(err)
 					}
 					ignoreBuildDir(t, root)
-					checkLaunchTrust(t, "claude")
+					d.trustConfig, _ = checkLaunchTrust(t, "claude")
 					h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "old-launcher"}}
 					h.agents = []agentwork.Observation{herdrAgent(provider, "", "w1:p2", "w1:t2", filepath.Join(p.Cwd, subdir))}
 					called := false
@@ -1095,7 +1096,7 @@ func TestAgentStartAllowsNamedTabWithoutLiveAgent(t *testing.T) {
 func TestAgentHereLeavesTheLabelOfItsOwnTab(t *testing.T) {
 	root, d, h := planAgentFixture(t)
 	ignoreBuildDir(t, root)
-	checkLaunchTrust(t, "claude")
+	d.trustConfig, _ = checkLaunchTrust(t, "claude")
 	t.Setenv("HERDR_PANE_ID", "w1:p2")
 	h.tabs = []agentwork.Tab{{ID: "w1:t1", Label: "other"}, {ID: "w1:t2", Label: "shell"}}
 	called := false
@@ -1129,7 +1130,8 @@ func TestAgentHereStartsInOwnNamedTabWithOnlyItsShell(t *testing.T) {
 	t.Setenv("HERDR_PANE_ID", "w1:p2")
 	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "planner"}}
 	pinPlanAgentProvider(t, root, "claude")
-	checkTrust := checkLaunchTrust(t, "claude")
+	resolve, checkTrust := checkLaunchTrust(t, "claude")
+	d.trustConfig = resolve
 	called := false
 	d.here = func(string, string, string, string, string, string, []string) error {
 		checkTrust(filepath.Join(root, "a/app"))
@@ -1144,7 +1146,7 @@ func TestAgentHereStartsInOwnNamedTabWithOnlyItsShell(t *testing.T) {
 func TestAgentHereStartsWithWarningWhenTrustLockIsBusy(t *testing.T) {
 	root, d, _ := planAgentFixture(t)
 	pinPlanAgentProvider(t, root, "claude")
-	checkLaunchTrust(t, "claude")
+	d.trustConfig, _ = checkLaunchTrust(t, "claude")
 	state, err := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 	if err != nil {
 		t.Fatal(err)
@@ -1163,8 +1165,12 @@ func TestAgentHereStartsWithWarningWhenTrustLockIsBusy(t *testing.T) {
 	}()
 	called := false
 	d.here = func(string, string, string, string, string, string, []string) error { called = true; return nil }
+	config, err := d.trustConfig("claude", root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--here")
-	want := "Warning: folder trust: " + filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json")
+	want := "Warning: folder trust: " + config
 	if err != nil || !called || !strings.Contains(stderr, want) || !strings.Contains(stderr, filelock.ErrBusy.Error()) {
 		t.Fatalf("started=%t, stderr %q, err %v", called, stderr, err)
 	}
@@ -1614,7 +1620,7 @@ func TestAgentHereGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	const key = "agent-start:planner"
 	root, d, _ := planAgentFixture(t)
 	cwd := filepath.Join(root, "a/app")
-	checkLaunchTrust(t, "claude")
+	d.trustConfig, _ = checkLaunchTrust(t, "claude")
 	marker := filepath.Join(root, ".build", "tmp", agentTempIDOf(key)+".json")
 	var got [][]string
 	var bound []string
@@ -1658,7 +1664,7 @@ func TestAgentTabGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	const key = "agent-start:planner"
 	root, d, _ := planAgentFixture(t)
 	cwd := filepath.Join(root, "a/app")
-	checkLaunchTrust(t, "claude")
+	d.trustConfig, _ = checkLaunchTrust(t, "claude")
 	d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
 	binary, log := fakeHerdrBinary(t)
 	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
@@ -1709,7 +1715,8 @@ func TestAgentStartOfAnOldWorkValueStopsOnlyThatAgent(t *testing.T) {
 
 func TestAgentStartWithAStoredVersionOnePolicyUsesTheDefaultAndWarns(t *testing.T) {
 	_, d, _ := planAgentFixture(t)
-	path := corruptAgentPolicy(t)
+	store, path := corruptAgentPolicy(t)
+	d.quota.policy = func() quota.PolicyStore { return store }
 	if err := os.WriteFile(path, []byte(`{"kind":"PlyAgentPolicy@1","schema_version":1,"min_remaining_percent":1,"providers":{"claude":{"expert":[{"model":"claude-fable-5-2","effort":"high"}]}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1743,7 +1750,7 @@ func TestAgentStartLetsAReviewerUseASkewedProvider(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d.quota = goalQuota(tc.codexLeft, 90).readers()
+			d.quota = goalQuota(tc.codexLeft, 90).readers(t)
 			out, err := runPlanAgent(t, d, "planner", "--project", "a", "--check")
 			if err != nil || !strings.Contains(out, tc.want) {
 				t.Fatalf("check %s %v", out, err)
@@ -1756,7 +1763,7 @@ func TestAgentCheckMeasuresClaudeModelsWithRefresh(t *testing.T) {
 	_, d, _ := planAgentFixture(t)
 	fakes := goalQuota(90, 50)
 	fakes.claudeModels = measuredFable(40)
-	d.quota = fakes.readers()
+	d.quota = fakes.readers(t)
 	if out, err := runPlanAgent(t, d, "planner", "--project", "a", "--check"); err != nil {
 		t.Fatalf("check %s %v", out, err)
 	}

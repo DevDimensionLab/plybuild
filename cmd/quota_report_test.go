@@ -45,8 +45,8 @@ func runQuotaReport(t *testing.T, state quota.State, fakes *agentFakes, args ...
 
 func runQuotaReportWithStderr(t *testing.T, state quota.State, fakes *agentFakes, args ...string) (string, string, error) {
 	t.Helper()
-	readers := fakes.readers()
-	command := newQuotaCommand(quotaEnv{state: func() quota.State { return state }, now: func() time.Time { return reportNow }, codex: readers.codex, claude: readers.claude})
+	readers := fakes.readers(t)
+	command := newQuotaCommand(quotaEnv{state: func() quota.State { return state }, policy: readers.policy, now: func() time.Time { return reportNow }, codex: readers.codex, claude: readers.claude})
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)
 	command.SetErr(&stderr)
@@ -303,21 +303,23 @@ func TestQuotaReportRemainingRejectsInvalidOrConflictingValues(t *testing.T) {
 }
 
 func TestQuotaReportExhaustedMatchesGuardThreshold(t *testing.T) {
+	t.Parallel()
 	for _, threshold := range []float64{1, 20} {
 		for _, remaining := range []float64{0, 1, 2, 20, 21, 40} {
 			t.Run(fmt.Sprintf("floor=%g/remaining=%g", threshold, remaining), func(t *testing.T) {
+				t.Parallel()
 				state := quota.State(t.TempDir())
-				t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+				store := quota.PolicyStore(t.TempDir())
 				policy := quota.DefaultPolicy()
 				policy.MinRemainingPercent = threshold
 				data, err := json.Marshal(policy)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := quota.WritePolicy(data); err != nil {
+				if err := store.Write(data); err != nil {
 					t.Fatal(err)
 				}
-				doc := reportJSON(t, state, &agentFakes{}, "--provider", "claude", "--model", "claude-fable-5-2", "--remaining", fmt.Sprint(remaining), "--resets-at", "2026-12-07T14:02:00Z")
+				doc := reportJSON(t, state, &agentFakes{policy: store}, "--provider", "claude", "--model", "claude-fable-5-2", "--remaining", fmt.Sprint(remaining), "--resets-at", "2026-12-07T14:02:00Z")
 				g := quota.CheckStart(quota.Assess(nil, storedReports(t, state, reportNow), nil, nil, policy, reportNow), quota.SourceClaude, "claude-fable-5-2", false)
 				if doc.Exhausted != (remaining <= threshold) || doc.Exhausted != (g.Code == quota.CodeModelExhausted) {
 					t.Fatalf("remaining %g: response exhausted=%v, guard=%+v", remaining, doc.Exhausted, g)

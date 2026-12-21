@@ -19,8 +19,8 @@ import (
 
 // goalQuotaUnknown are quota readers for goal-start tests that are not about
 // quota: neither provider can be read, so the guard never refuses.
-func goalQuotaUnknown() agentQuotaReaders {
-	return goalQuotaUnknownFakes().readers()
+func goalQuotaUnknown(t *testing.T) agentQuotaReaders {
+	return goalQuotaUnknownFakes().readers(t)
 }
 
 func goalQuotaUnknownFakes() *agentFakes {
@@ -48,7 +48,7 @@ func goalQuota(codexLeft, claudeLeft float64) *agentFakes {
 // gpt-6-astra) with the given quota readers.
 func runGoalStartQuota(t *testing.T, d taskwork.Dependencies, fakes *agentFakes, extra ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	c := newWorkflowGoalStartCommand(d, fakes.readers(), systemAbsoluteStateDirectory)
+	c := newWorkflowGoalStartCommand(d, fakes.readers(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
 	var out, errOut bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&errOut)
@@ -331,7 +331,7 @@ func TestGoalStartResumeDoesNotReadQuota(t *testing.T) {
 }
 
 func TestGoalStartHelpDescribesTheQuotaGuard(t *testing.T) {
-	long := newWorkflowGoalStartCommand(taskwork.Dependencies{}, goalQuotaUnknown(), systemAbsoluteStateDirectory).Long
+	long := newWorkflowGoalStartCommand(taskwork.Dependencies{}, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig).Long
 	for _, want := range []string{"quota_model_exhausted", "quota_skewed", "--quota-override", "ply quota report"} {
 		if !strings.Contains(long, want) {
 			t.Errorf("goal-start help lacks %q", want)
@@ -343,7 +343,6 @@ func TestGoalStartPreferenceBypassesSkewWithoutOverride(t *testing.T) {
 	d, _, _, _, _ := goalStartFixture(t)
 	log := fakeHerdrOnPath(t)
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if _, _, err := runGoalStartQuota(t, d, goalQuota(5, 90), "--apply"); err == nil || !strings.HasPrefix(err.Error(), quota.CodeSkewed+":") {
 		t.Fatalf("same start without preference was not refused: %v", err)
 	}
@@ -368,13 +367,14 @@ func TestGoalStartUsesDefaultPolicyWithWarningWhenFileIsBroken(t *testing.T) {
 			d, _, _, _, _ := goalStartFixture(t)
 			fakeHerdrOnPath(t)
 			quotaReportState(t)
-			path := corruptAgentPolicy(t)
+			store, path := corruptAgentPolicy(t)
 			fakes := goalQuota(30, 30)
 			args := []string{"--apply"}
 			if override {
 				fakes = goalQuota(0, 30)
 				args = append(args, "--quota-override", "owner permits start")
 			}
+			fakes.policy = store
 			out, stderr, err := runGoalStartQuota(t, d, fakes, args...)
 			var receipt agentstart.Receipt
 			if err != nil || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Reached != agentstart.ReachedPromptSubmitted {

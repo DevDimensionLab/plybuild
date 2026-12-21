@@ -192,9 +192,9 @@ func goalStartInput(plan goalAgentPlan, receipt string, herdr agentstart.HerdrBi
 	}
 }
 
-func startGoal(ctx context.Context, state stateDirectory, plan goalAgentPlan, receipt string, herdr agentstart.HerdrBinary, precondition func() error, stderr io.Writer, resume bool) (agentstart.Receipt, error) {
+func startGoal(ctx context.Context, state stateDirectory, config folderTrustConfig, plan goalAgentPlan, receipt string, herdr agentstart.HerdrBinary, precondition func() error, stderr io.Writer, resume bool) (agentstart.Receipt, error) {
 	in := goalStartInput(plan, receipt, herdr, precondition)
-	in.BeforeAgentStart = func() { ensureFolderTrust(ctx, stderr, state, in.Provider, in.Cwd, in.Env) }
+	in.BeforeAgentStart = func() { ensureFolderTrust(ctx, stderr, state, config, in.Provider, in.Cwd, in.Env) }
 	if resume {
 		return agentstart.ResumeAgent(ctx, in)
 	}
@@ -230,7 +230,7 @@ func checkGoalGit(wt *taskwork.TaskWorktreeBinding) error {
 	return nil
 }
 
-func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaReaders, state stateDirectory) *cobra.Command {
+func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaReaders, state stateDirectory, config folderTrustConfig) *cobra.Command {
 	var spec, herdrWorkspace, actor, quotaOverride, choice string
 	var revision int
 	var apply, resume bool
@@ -391,7 +391,7 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 		if stored, readErr := agentstart.ReadReceipt(receipt); readErr == nil {
 			before = &stored
 		}
-		out, e := startGoal(c.Context(), state, plan, receipt, herdr, func() error { return checkGoalGit(wt) }, c.ErrOrStderr(), resume)
+		out, e := startGoal(c.Context(), state, config, plan, receipt, herdr, func() error { return checkGoalGit(wt) }, c.ErrOrStderr(), resume)
 		// A repeated start of a finished receipt starts nothing and is not logged.
 		if agentstart.StartedNow(before, out) {
 			logAgentChoice(d.Dependencies, string(task.Task.ProjectID), d.WorkClock.Now(), c.ErrOrStderr(), entry)

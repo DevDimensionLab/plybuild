@@ -19,7 +19,6 @@ import (
 func chooseInA(t *testing.T, root string) string {
 	t.Helper()
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("PLY_ACTOR", "a-plan")
 	t.Chdir(filepath.Join(root, "a", "app"))
 	out, _, err := runAgent(t, goalQuota(40, 60), "agent", "choose", "--level", "light", "--reason", "rename a test", "--format", "json")
@@ -125,7 +124,7 @@ func TestAgentAssignmentLinksItsChoiceAndWarnsOfAnUnknownOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := func(choice string) (string, string) {
-		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(filepath.Join(root, "a", "app")), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(filepath.Join(root, "a", "app")), systemAbsoluteStateDirectory, systemFolderTrustConfig, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 			return agentlaunch.Result{State: "agent_observed"}, nil
 		}, func() time.Time { return registerNow }, herdrWith())
 		var out, stderr bytes.Buffer

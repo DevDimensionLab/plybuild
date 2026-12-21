@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/process"
@@ -17,14 +16,14 @@ import (
 // repoCreateEnv is the caller context of ply repo create: working directory
 // and the operation.
 type repoCreateEnv struct {
-	files workspace.FileSystem
-	run   func(context.Context, repoestablish.Request) (repoestablish.Result, error)
+	workspace workspace.Dependencies
+	run       func(context.Context, repoestablish.Request) (repoestablish.Result, error)
 }
 
-func systemRepoCreateEnv(runner process.Runner, files workspace.FileSystem) repoCreateEnv {
-	return repoCreateEnv{files: files,
+func systemRepoCreateEnv(runner process.Runner, deps workspace.Dependencies, homeDir func() (string, error)) repoCreateEnv {
+	return repoCreateEnv{workspace: deps,
 		run: func(ctx context.Context, req repoestablish.Request) (repoestablish.Result, error) {
-			home, err := os.UserHomeDir()
+			home, err := homeDir()
 			if err != nil {
 				return repoestablish.Result{}, fmt.Errorf("%w: home directory for the planning template: %v", repoestablish.ErrInvalid, err)
 			}
@@ -56,7 +55,7 @@ func newRepoCreateCommand(env repoCreateEnv) *cobra.Command {
 				return fmt.Errorf("%w: JSON output is not supported", repoestablish.ErrInvalid)
 			}
 			if req.Workspace == "" {
-				observed, err := workspace.ObserveContaining(workspace.Dependencies{Files: env.files})
+				observed, err := workspace.ObserveContaining(env.workspace)
 				if err != nil {
 					return err
 				}
@@ -65,9 +64,9 @@ func newRepoCreateCommand(env repoCreateEnv) *cobra.Command {
 				return fmt.Errorf("%w: --workspace must be an absolute path", repoestablish.ErrInvalid)
 			}
 			if req.Project == "" {
-				cwd, err := env.files.Getwd()
+				cwd, err := env.workspace.Files.Getwd()
 				if err == nil {
-					cwd, err = env.files.EvalSymlinks(cwd)
+					cwd, err = env.workspace.Files.EvalSymlinks(cwd)
 				}
 				if err != nil {
 					return fmt.Errorf("%w: working directory: %v", repoestablish.ErrInvalid, err)

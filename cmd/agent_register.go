@@ -313,7 +313,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 				}
 			}
 			if advice && d.quota != nil && agentsNeedAdvice(agents) {
-				policy := readAgentPolicyOrDefault(cmd.ErrOrStderr())
+				policy := readAgentPolicyOrDefault(d.quota.policy(), cmd.ErrOrStderr())
 				// Without refresh the read is not interrupted and gives no error.
 				assessment, _ := readAgentAssessment(cmd.Context(), cmd.ErrOrStderr(), *d.quota, policy, false)
 				addAgentAdvice(agents, assessment)

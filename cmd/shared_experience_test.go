@@ -196,7 +196,7 @@ func TestGoalStartPreviewGivesSharedExperienceOutsideThePrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	goalStartArchive(t, worktree)
-	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(), systemAbsoluteStateDirectory)
+	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
 	var out strings.Builder
 	c.SetOut(&out)
 	c.SetErr(&strings.Builder{})

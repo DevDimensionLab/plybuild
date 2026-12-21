@@ -29,7 +29,7 @@ type choiceLog struct {
 
 func readChoiceLog(t *testing.T, cwd string, args ...string) choiceLog {
 	t.Helper()
-	c := newAgentChooseCommand((&agentFakes{}).readers(), workspace.SystemDependenciesAt(cwd))
+	c := newAgentChooseCommand((&agentFakes{}).readers(t), workspace.SystemDependenciesAt(cwd))
 	var out bytes.Buffer
 	c.SetOut(&out)
 	c.SetArgs(append([]string{"log", "--format", "json"}, args...))
@@ -44,7 +44,6 @@ func readChoiceLog(t *testing.T, cwd string, args ...string) choiceLog {
 func TestAgentChooseIsLoggedInTheProjectOfTheWorkingDirectory(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("PLY_ACTOR", "a-plan")
 	t.Chdir(filepath.Join(root, "a", "app"))
 	if _, _, err := runAgent(t, goalQuota(40, 60), "agent", "choose", "--level", "light", "--reason", "rename a test"); err != nil {
@@ -75,7 +74,6 @@ func TestAgentChooseIsLoggedInTheProjectOfTheWorkingDirectory(t *testing.T) {
 func TestAgentChooseLogsTheCountedReservePerProvider(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Chdir(filepath.Join(root, "a", "app"))
 	reserve, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(48 * time.Hour)}, agentNow)
 	if err != nil {
@@ -97,7 +95,6 @@ func TestAgentChooseLogsTheCountedReservePerProvider(t *testing.T) {
 func TestAgentChooseLogFailureNeverStopsTheChoice(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	// A file where the log directory should be.
 	if err := os.MkdirAll(filepath.Join(root, "a", "data"), 0o755); err != nil {
 		t.Fatal(err)
@@ -120,7 +117,7 @@ func TestAgentChooseLogFailureNeverStopsTheChoice(t *testing.T) {
 func TestAgentStartLogsTheChoiceAndARepeatedResumeNothing(t *testing.T) {
 	root, d, h := planAgentFixture(t)
 	t.Setenv("PLY_ACTOR", "owner")
-	d.quota = goalQuota(40, 60).readers()
+	d.quota = goalQuota(40, 60).readers(t)
 	d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
 	binary, _ := fakeHerdrBinary(t)
 	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
@@ -264,7 +261,7 @@ func TestAgentAssignmentLogsTheStartInItsProject(t *testing.T) {
 	}
 	logged := -1
 	fail := true
-	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, systemFolderTrustConfig, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 		logged = len(readChoiceLog(t, root, "--project", "a").Entries)
 		if fail {
 			return agentlaunch.Result{State: "launch_failed"}, errors.New("no agent")
@@ -290,7 +287,6 @@ func TestAgentAssignmentLogsTheStartInItsProject(t *testing.T) {
 func TestAgentChooseLogsInTheProjectGiven(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if _, stderr, err := runAgent(t, goalQuota(40, 60), "agent", "choose", "--level", "standard", "--reason", "r", "--project", "b"); err != nil || stderr != "" {
 		t.Fatalf("choice %s %v", stderr, err)
 	}
@@ -309,7 +305,6 @@ func TestAgentChooseLogsInTheProjectGiven(t *testing.T) {
 func TestAgentChooseWithoutAModelIsLoggedWithItsCode(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	quotaReportState(t)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Chdir(filepath.Join(root, "a", "app"))
 	for _, args := range [][]string{{}, {"--author-provider", "codex", "--author-model", "gpt-6.2-astra"}} {
 		if _, _, err := runAgent(t, goalQuota(0, 0), append([]string{"agent", "choose", "--level", "expert", "--reason", "big change"}, args...)...); err == nil {

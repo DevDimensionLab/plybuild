@@ -160,16 +160,15 @@ func validPercent(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= 100
 }
 
-func policyPath() string {
-	root := os.Getenv("XDG_CONFIG_HOME")
-	if root == "" {
-		root = filepath.Join(homeDir(), ".config")
-	}
-	return filepath.Join(root, "ply", "agent-policy.json")
+// PolicyStore keeps the selection policy below the supplied config root.
+type PolicyStore string
+
+func (store PolicyStore) path() string {
+	return filepath.Join(string(store), "ply", "agent-policy.json")
 }
 
-func ReadPolicy() (Policy, string, error) {
-	path := policyPath()
+func (store PolicyStore) Read() (Policy, string, error) {
+	path := store.path()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return DefaultPolicy(), "default", nil
@@ -184,19 +183,19 @@ func ReadPolicy() (Policy, string, error) {
 	return p, "file", nil
 }
 
-func WritePolicy(data []byte) error {
+func (store PolicyStore) Write(data []byte) error {
 	if _, err := parsePolicy(data); err != nil {
 		return err
 	}
-	path := policyPath()
+	path := store.path()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
 	return atomicfile.Replace(path, data, 0600)
 }
 
-func ResetPolicy() error {
-	err := os.Remove(policyPath())
+func (store PolicyStore) Reset() error {
+	err := os.Remove(store.path())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

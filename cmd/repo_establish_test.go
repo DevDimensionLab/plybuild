@@ -66,8 +66,8 @@ func executeCreate(t *testing.T, cwd string, fake *fakeEstablish, args ...string
 	original, _, _ := RootCmd.Find([]string{"repo"})
 	replacement := &cobra.Command{Use: "repo"}
 	replacement.AddCommand(newRepoCreateCommand(repoCreateEnv{
-		files: cwdFiles{workspace.SystemDependencies().Files, cwd},
-		run:   fake.run,
+		workspace: workspace.SystemDependenciesAt(cwd),
+		run:       fake.run,
 	}))
 	RootCmd.RemoveCommand(original)
 	RootCmd.AddCommand(replacement)
@@ -225,7 +225,7 @@ func TestRepoCreateHelpSaysItCreatesAPrivateGitHubRepository(t *testing.T) {
 	if !strings.Contains(command.Long, "creates the two private GitHub repositories through gh") || command.Use != "create <repo-name>" {
 		t.Fatalf("help %q", command.Long)
 	}
-	if found, _, err := newRepoCommand(nil, workspace.SystemDependenciesAt(t.TempDir())).Find([]string{"create"}); err != nil || found.Name() != "create" {
+	if found, _, err := newRepoCommand(nil, workspace.SystemDependenciesAt(t.TempDir()), os.UserHomeDir).Find([]string{"create"}); err != nil || found.Name() != "create" {
 		t.Fatalf("create is not registered under repo: %v", err)
 	}
 }
@@ -240,7 +240,7 @@ func TestRepoCreateReturnsOutputErrorAndKeepsOperationError(t *testing.T) {
 	stopped := &repoestablish.Error{Step: repoestablish.StepGitHub, Err: repoestablish.ErrConflict}
 	for _, operationErr := range []error{nil, stopped} {
 		fake := &fakeEstablish{result: repoestablish.Result{Steps: []repoestablish.StepResult{{Step: repoestablish.StepWrapper, Changed: true}}}, err: operationErr}
-		command := newRepoCreateCommand(repoCreateEnv{files: cwdFiles{workspace.SystemDependencies().Files, filepath.Join(root, "ply")}, run: fake.run})
+		command := newRepoCreateCommand(repoCreateEnv{workspace: workspace.SystemDependenciesAt(filepath.Join(root, "ply")), run: fake.run})
 		command.SetOut(failingWriter{writeErr})
 		command.SetErr(&bytes.Buffer{})
 		command.SetArgs([]string{"code-map"})

@@ -852,7 +852,7 @@ func TestAgentForgetRemovesThePostOfTheSession(t *testing.T) {
 
 func TestAgentWithoutSubcommandIsStillTheQuotaView(t *testing.T) {
 	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return codexOK(), nil }, claude: func() (*quota.Snapshot, error) { return claudeOK(), nil }}
-	command := newAgentCommand(fakes.readers())
+	command := newAgentCommand(fakes.readers(t))
 	var names []string
 	for _, sub := range command.Commands() {
 		names = append(names, sub.Name())
@@ -985,7 +985,6 @@ func TestAgentListAdviceUsesAssessmentAndOnlyKnownLiveModels(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := newAssignmentWorkspace(t)
 			directory := registerSession(t, "", "s-live")
-			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			r := agentRecordForTest(root)
 			r.Actor = "codex:s-live"
 			r.Provider = "codex"
@@ -1007,7 +1006,7 @@ func TestAgentListAdviceUsesAssessmentAndOnlyKnownLiveModels(t *testing.T) {
 			}
 			fakes := goalQuota(tc.codex, tc.claude)
 			fakes.claudeModels = measuredFable(40)
-			readers := fakes.readers()
+			readers := fakes.readers(t)
 			d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: h, now: func() time.Time { return agentNow }, quota: &readers}
 			c := &cobra.Command{Use: "agent"}
 			c.AddCommand(newAgentRegisterCommands(d)...)

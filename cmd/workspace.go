@@ -75,7 +75,7 @@ func newWorkspaceCommitCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			root, err := workspace.LocateContainingWorkspace(d.Files, cwd)
+			root, err := d.LocateContainingWorkspace(cwd)
 			if err != nil {
 				return err
 			}

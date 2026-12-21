@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/devdimensionlab/plybuild/internal/procenv"
 	"github.com/devdimensionlab/plybuild/internal/projectdata"
 	"github.com/devdimensionlab/plybuild/internal/workitem"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
@@ -232,7 +232,7 @@ func AddProject(dependencies Dependencies, input ProjectAddInput) (ProjectResult
 	if err != nil {
 		return ProjectResult{}, err
 	}
-	workspaceRoot, err := LocateContainingWorkspace(dependencies.Files, cwd)
+	workspaceRoot, err := dependencies.LocateContainingWorkspace(cwd)
 	if err != nil {
 		return ProjectResult{}, err
 	}
@@ -356,7 +356,7 @@ func projectWorkspaceRoot(dependencies Dependencies) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return LocateContainingWorkspace(dependencies.Files, cwd)
+	return dependencies.LocateContainingWorkspace(cwd)
 }
 
 func ProjectPhysicalWorkingDirectory(files FileSystem) (string, error) {
@@ -396,12 +396,16 @@ func CanonicalDirectory(files FileSystem, base, input, kind string) (string, err
 	return physical, nil
 }
 
-// WorkspaceCeilingVariable names a directory that bounds workspace discovery:
-// only that directory and the directories below it can contain the workspace.
-const WorkspaceCeilingVariable = "PLY_WORKSPACE_CEILING"
+func (d Dependencies) LocateContainingWorkspace(cwd string) (string, error) {
+	var ceiling string
+	if d.Ceiling != nil {
+		ceiling = d.Ceiling()
+	}
+	return locateContainingWorkspace(d.Files, cwd, ceiling)
+}
 
-func LocateContainingWorkspace(files FileSystem, cwd string) (string, error) {
-	ceiling, err := workspaceCeiling(files)
+func locateContainingWorkspace(files FileSystem, cwd, limit string) (string, error) {
+	ceiling, err := workspaceCeiling(files, limit)
 	if err != nil {
 		return "", err
 	}
@@ -443,17 +447,16 @@ func LocateContainingWorkspace(files FileSystem, cwd string) (string, error) {
 }
 
 // workspaceCeiling is the physical directory named by WorkspaceCeilingVariable, or "" when it is unset.
-func workspaceCeiling(files FileSystem) (string, error) {
-	ceiling := os.Getenv(WorkspaceCeilingVariable)
+func workspaceCeiling(files FileSystem, ceiling string) (string, error) {
 	if ceiling == "" {
 		return "", nil
 	}
 	if !filepath.IsAbs(ceiling) {
-		return "", projectError(ErrorProjectPath, WorkspaceCeilingVariable+" must be an absolute directory", nil)
+		return "", projectError(ErrorProjectPath, procenv.WorkspaceCeilingVariable+" must be an absolute directory", nil)
 	}
 	physical, err := files.EvalSymlinks(filepath.Clean(ceiling))
 	if err != nil {
-		return "", projectError(ErrorProjectPath, fmt.Sprintf("resolve %s %s: %v", WorkspaceCeilingVariable, ceiling, err), err)
+		return "", projectError(ErrorProjectPath, fmt.Sprintf("resolve %s %s: %v", procenv.WorkspaceCeilingVariable, ceiling, err), err)
 	}
 	return physical, nil
 }
