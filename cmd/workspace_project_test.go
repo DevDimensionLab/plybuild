@@ -264,7 +264,7 @@ func TestWorkspaceProjectMemberDispatchAndValidation(t *testing.T) {
 			t.Fatalf("out = %q err = %v", out, err)
 		}
 	}
-	for _, args := range [][]string{{"add-member"}, {"add-member", "shared", "--repo", "extra="}, {"add-member", "shared", "--repo", "extra"}, {"add-member", "BAD", "--repo", "extra=path"}, {"add-member", "shared", "--repo", "BAD=path"}, {"add-member", "shared", "--repo", "extra=path", "unexpected"}} {
+	for _, args := range [][]string{{"add-member"}, {"add-member", "shared", "--repo", "extra="}, {"add-member", "shared", "--repo", "extra"}, {"add-member", "BAD", "--repo", "extra=path"}, {"add-member", "shared", "--repo", "BAD=path"}, {"add-member", "shared", "--repo", "extra=path", "unexpected"}, {"add-member", "shared", "--repo", "extra=path", "--repo", "other=path"}} {
 		if _, _, err := executeProjectCommand(t, services, args...); err == nil {
 			t.Fatalf("accepted %v", args)
 		}

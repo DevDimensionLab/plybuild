@@ -174,21 +174,27 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	listCommand.Flags().StringVar(&listFormat, "format", "text", "output format (text or json)")
 	setProjectFlagErrors(listCommand)
 
-	var memberValue string
+	var memberValues []string
+	parseMember := func(args []string) (workspace.ProjectID, workspace.RepoInput, error) {
+		if len(args) != 1 {
+			return "", workspace.RepoInput{}, workspace.ProjectInvalidArguments("expected exactly one project ID")
+		}
+		if len(memberValues) != 1 {
+			return "", workspace.RepoInput{}, workspace.ProjectInvalidArguments("expected exactly one --repo")
+		}
+		return workspace.ParseProjectMemberInput(args[0], memberValues[0])
+	}
 	memberCommand := &cobra.Command{
 		Use:     "add-member <project-id>",
 		Short:   "Add one explicit repository member to an existing project",
 		Long:    "Add one repository member as metadata. Dirty worktrees and repositories outside the wrapper are accepted. Identical Git identity retries preserve the stored locator. This requires no Epic and changes no Task, Run, history, Git refs or source.",
 		Example: "  ply workspace project add-member plyapp --repo plyapp-pwa=../plyapp-pwa/main",
 		Args: func(cmd *cobra.Command, args []string) error {
-			if len(args) != 1 {
-				return workspace.ProjectInvalidArguments("expected exactly one project ID")
-			}
-			_, _, err := workspace.ParseProjectMemberInput(args[0], memberValue)
+			_, _, err := parseMember(args)
 			return err
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, repo, err := workspace.ParseProjectMemberInput(args[0], memberValue)
+			id, repo, err := parseMember(args)
 			if err != nil {
 				return err
 			}
@@ -206,7 +212,7 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 			return renderProject(cmd, result, false)
 		},
 	}
-	memberCommand.Flags().StringVarP(&memberValue, "repo", "r", "", "repository member as <repo-id>=<path>")
+	memberCommand.Flags().StringArrayVarP(&memberValues, "repo", "r", nil, "repository member as <repo-id>=<path>")
 	_ = memberCommand.MarkFlagRequired("repo")
 	setProjectFlagErrors(memberCommand)
 	var moveFrom, moveTo string

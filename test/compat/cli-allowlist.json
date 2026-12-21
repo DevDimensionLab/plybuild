@@ -7113,7 +7113,7 @@
                 "true"
               ]
             },
-            "default": "",
+            "default": "[]",
             "deprecated": "",
             "hidden": false,
             "name": "repo",
@@ -7121,7 +7121,7 @@
             "scope": "local",
             "shorthand": "r",
             "shorthand_deprecated": "",
-            "type": "string",
+            "type": "stringArray",
             "usage": "repository member as <repo-id>=<path>"
           }
         ],
