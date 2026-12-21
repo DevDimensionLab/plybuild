@@ -26,6 +26,7 @@ const (
 		"etterpå når du er ledig.\n"
 	// Leave up to ten minutes for a compaction in the fourteen-minute job.
 	eveningStartWindow = 4 * time.Minute
+	eveningPoll        = 5 * time.Second
 )
 
 type eveningAgentResult struct {
@@ -197,9 +198,53 @@ func (d agentMessageDependencies) compactEvening(stdout, stderr io.Writer, rule 
 			}
 		}
 		report.Agents = append(report.Agents, row)
+	}
+	if !dryRun {
+		failures = append(failures, d.waitEveningPreparations(records, by, started, history, report.Agents)...)
+	}
+	for _, row := range report.Agents {
 		report.Counts[row.Outcome]++
 	}
 	return errors.Join(report.write(stdout, format), errors.Join(failures...))
+}
+
+func (d agentMessageDependencies) waitEveningPreparations(records []agentregister.Record, by agentRequester, started time.Time, history map[string]eveningHistory, rows []eveningAgentResult) []error {
+	deadline := started.Add(eveningStartWindow)
+	var failures []error
+	for {
+		pending := false
+		for i := range rows {
+			row := &rows[i]
+			if row.Outcome != "sent" && row.Outcome != "stored" {
+				continue
+			}
+			project := history[row.Project]
+			state, err := project.store.Lifecycle(row.Message)
+			switch {
+			case err == nil && state.State == assignment.StateDone:
+				row.Outcome, row.Reason = "skipped", ""
+				var message assignment.Assignment
+				message, err = project.store.Read(row.Message)
+				if err == nil {
+					err = d.compactPreparedEveningAgent(project.project, records, by, started, false, message.CreatedAt, row)
+				}
+			case err == nil && d.now().Before(deadline):
+				pending = true
+			case err == nil:
+				row.Outcome, row.Reason = "skipped", "preparation_pending"
+			}
+			if err != nil {
+				row.Outcome, row.Reason = "error", err.Error()
+				failures = append(failures, fmt.Errorf("%s: %w", row.Name, err))
+			}
+		}
+		if !pending {
+			return failures
+		}
+		if remaining := deadline.Sub(d.now()); remaining > 0 {
+			d.sleep(min(eveningPoll, remaining))
+		}
+	}
 }
 
 // readEveningStatuses reads the status posts as ply agent list does.
@@ -238,6 +283,7 @@ func stillFor(agent agentregister.Agent, now time.Time) (*time.Duration, error) 
 
 type eveningHistory struct {
 	project  workspace.ProjectRecord
+	store    assignment.Store
 	messages map[string]assignment.ViewItem
 	err      error
 }
@@ -251,7 +297,8 @@ func (d agentMessageDependencies) readEveningHistory(projectID, sender string, t
 	if err != nil {
 		return eveningHistory{err: err}
 	}
-	list, err := assignment.Open(dir).ListView(assignment.ViewAll, eveningRef)
+	store := assignment.Open(dir)
+	list, err := store.ListView(assignment.ViewAll, eveningRef)
 	if err != nil {
 		return eveningHistory{err: err}
 	}
@@ -271,7 +318,7 @@ func (d agentMessageDependencies) readEveningHistory(projectID, sender string, t
 			messages[item.To] = item // For identical timestamps, ListView orders by Assignment number.
 		}
 	}
-	return eveningHistory{project: project, messages: messages}
+	return eveningHistory{project: project, store: store, messages: messages}
 }
 
 func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records []agentregister.Record, by agentRequester, started time.Time, rule eveningRule, dryRun bool, history eveningHistory, agent agentregister.Agent, row *eveningAgentResult) error {
@@ -330,7 +377,11 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 		row.Reason = "preparation_pending"
 		return nil
 	}
-	logs, err := history.project.Data().AgentCompact()
+	return d.compactPreparedEveningAgent(history.project, records, by, started, dryRun, message.CreatedAt, row)
+}
+
+func (d agentMessageDependencies) compactPreparedEveningAgent(project workspace.ProjectRecord, records []agentregister.Record, by agentRequester, started time.Time, dryRun bool, preparedAt string, row *eveningAgentResult) error {
+	logs, err := project.Data().AgentCompact()
 	if err != nil {
 		return err
 	}
@@ -341,7 +392,7 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 	if len(invalid) > 0 {
 		return fmt.Errorf("read compaction log %s: %s", invalid[0].File, invalid[0].Error)
 	}
-	since, _ := time.Parse(time.RFC3339, message.CreatedAt)
+	since, _ := time.Parse(time.RFC3339, preparedAt)
 	for _, attempt := range attempts {
 		if (attempt.RequestedBy != by.name && attempt.RequestedBy != eveningSender) || attempt.Outcome == agentmessage.OutcomeNotCompacted {
 			continue
@@ -363,7 +414,7 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 		row.Outcome = "would_compact"
 		return nil
 	}
-	attempt, err := d.compact(history.project, records, by, row.Name)
+	attempt, err := d.compact(project, records, by, row.Name)
 	if err != nil {
 		return err
 	}

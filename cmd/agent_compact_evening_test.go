@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
@@ -22,9 +23,17 @@ const preparationRef = "ply:PLAN-358/evening-compaction"
 
 func runEvening(t *testing.T, herdr *fakeCompactHerdr, now func() time.Time, args ...string) (string, error) {
 	t.Helper()
+	var elapsed time.Duration
+	return runEveningWithClock(t, herdr, func() time.Time { return now().Add(elapsed) }, func(delay time.Duration) {
+		elapsed += delay
+	}, args...)
+}
+
+func runEveningWithClock(t *testing.T, herdr *fakeCompactHerdr, now func() time.Time, sleep func(time.Duration), args ...string) (string, error) {
+	t.Helper()
 	command := newAgentCompactCommand(agentMessageDependencies{
 		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: herdr},
-		herdr:    herdr, now: now, sleep: func(time.Duration) {},
+		herdr:    herdr, now: now, sleep: sleep,
 	})
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -75,19 +84,19 @@ func TestEveningPreparation(t *testing.T) {
 		still                                   time.Duration // time since the status post; 0 is no post
 		wantStillMinutes                        int
 	}{
-		{name: "low threshold and still", state: "idle", threshold: "40", context: "25", still: 30 * time.Minute, outcome: "sent", send: true, wantStillMinutes: 30},
+		{name: "low threshold and still", state: "idle", threshold: "40", context: "25", still: 30 * time.Minute, outcome: "skipped", reason: "preparation_pending", send: true, wantStillMinutes: 30},
 		{name: "low threshold and still, dry run", state: "done", threshold: "40", context: "20", still: 45 * time.Minute, outcome: "would_send", dry: true, wantStillMinutes: 45},
 		{name: "low threshold, not still long enough", state: "idle", threshold: "40", context: "25", still: 29*time.Minute + 59*time.Second, outcome: "skipped", reason: "below_threshold"},
 		{name: "low threshold without status", state: "idle", threshold: "40", context: "39", outcome: "skipped", reason: "below_threshold"},
 		{name: "below low threshold and still", state: "idle", threshold: "40", context: "19", still: time.Hour, outcome: "skipped", reason: "below_threshold"},
-		{name: "high threshold without status", state: "idle", threshold: "40", context: "40", outcome: "sent", send: true},
-		{name: "at threshold", state: "idle", threshold: "40", outcome: "sent", send: true},
-		{name: "done", state: "done", threshold: "40", outcome: "sent", send: true},
+		{name: "high threshold without status", state: "idle", threshold: "40", context: "40", outcome: "skipped", reason: "preparation_pending", send: true},
+		{name: "at threshold", state: "idle", threshold: "40", outcome: "skipped", reason: "preparation_pending", send: true},
+		{name: "done", state: "done", threshold: "40", outcome: "skipped", reason: "preparation_pending", send: true},
 		{name: "below threshold", state: "idle", threshold: "41", outcome: "skipped", reason: "below_threshold"},
 		{name: "working", state: "working", threshold: "40", outcome: "skipped", reason: "agent_not_idle"},
 		{name: "ambiguous", state: "idle", threshold: "40", outcome: "skipped", reason: "several_live_sessions", duplicate: true},
 		{name: "dry run", state: "idle", threshold: "40", outcome: "would_send", dry: true},
-		{name: "stored but not delivered", state: "idle", threshold: "40", outcome: "stored", reason: "not_delivered input_has_text", storedOnly: true},
+		{name: "stored but not delivered", state: "idle", threshold: "40", outcome: "skipped", reason: "preparation_pending", storedOnly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, herdr := compactWorld(t)
@@ -312,6 +321,69 @@ func TestEveningUsesPreparationHistory(t *testing.T) {
 			if err != nil || len(items.Items) != 1 {
 				t.Fatalf("messages %+v, %v", items, err)
 			}
+		})
+	}
+}
+
+func TestEveningWaitsForNewPreparation(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome, reason string
+		ready, stored         bool
+	}{
+		{name: "done in this run", outcome: "compacted", ready: true},
+		{name: "stored preparation done in this run", outcome: "compacted", ready: true, stored: true},
+		{name: "pending at the deadline", outcome: "skipped", reason: "preparation_pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, herdr := compactWorld(t)
+			herdr.agents[0].Status = "idle"
+			herdr.after = strings.Replace(compactAfter, "ctx 0%", "ctx 40%", 1)
+			preparationPrompts := 1
+			if tc.stored {
+				herdr.screen = messageFieldTyped
+				preparationPrompts = 0
+			}
+			eveningLoop(t)
+			store := eveningStore(t)
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				var preparedID string
+				sleep := func(delay time.Duration) {
+					if tc.ready && preparedID == "" {
+						items, err := store.ListView(assignment.ViewAll, preparationRef)
+						if err != nil || len(items.Items) != 1 || len(herdr.sent) != preparationPrompts {
+							t.Fatalf("preparation at first wait: messages %+v, prompts %q, error %v", items, herdr.sent, err)
+						}
+						preparedID = items.Items[0].ID
+						taken, err := store.Take(preparedID, 0, "test")
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err := store.Done(preparedID, taken.Holder.Claim); err != nil {
+							t.Fatal(err)
+						}
+						herdr.screen = compactBefore
+						herdr.after = compactAfter
+						if !tc.stored {
+							// The fake starts returning scripted states after any prompt.
+							// The agent is done at both checks before /compact is typed.
+							herdr.states = append([]string{"done", "done"}, herdr.states...)
+						}
+					}
+					time.Sleep(delay)
+				}
+				out, err := runEveningWithClock(t, herdr, time.Now, sleep, "--format", "json")
+				requireEveningResult(t, out, err, tc.outcome, tc.reason)
+				if tc.ready {
+					var report eveningReport
+					decodeAssignmentJSON(t, out, &report)
+					if len(herdr.sent) != preparationPrompts+1 || herdr.sent[preparationPrompts] != "/compact" || report.Agents[0].Message != preparedID {
+						t.Fatalf("prompts %q, report %s for preparation %q", herdr.sent, out, preparedID)
+					}
+				} else if elapsed := time.Since(start); elapsed != eveningStartWindow || len(herdr.sent) != 1 {
+					t.Fatalf("returned after %s with prompts %q, want the full start window and one preparation", elapsed, herdr.sent)
+				}
+			})
 		})
 	}
 }
