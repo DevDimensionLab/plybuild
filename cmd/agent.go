@@ -30,13 +30,14 @@ const (
 var errAgentQuotaFailed = errors.New("one or more quota sources failed")
 
 type agentQuotaReaders struct {
+	state  func() quota.State
 	codex  func(context.Context) (*quota.Snapshot, error)
 	claude func() (*quota.Snapshot, error)
 	// claudeModels measures Claude's model limits; a stored read younger
 	// than maxAge is used, and measure says when it may start Claude Code
 	// without one. It gives each limit of a new read to record. nil measures
 	// nothing.
-	claudeModels func(ctx context.Context, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(series string, p quotahistory.Point)) ([]quota.Report, error)
+	claudeModels func(ctx context.Context, state quota.State, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(series string, p quotahistory.Point)) ([]quota.Report, error)
 	// claudeModelsMaxAge is the maxAge readQuotaReports gives claudeModels.
 	claudeModelsMaxAge time.Duration
 	now                func() time.Time
@@ -46,10 +47,11 @@ type agentQuotaReaders struct {
 
 func systemAgentQuotaReaders() agentQuotaReaders {
 	return agentQuotaReaders{
+		state:  quota.SystemState,
 		codex:  func(ctx context.Context) (*quota.Snapshot, error) { return quota.ReadCodex(ctx, quota.CodexOptions{}) },
 		claude: func() (*quota.Snapshot, error) { return quota.ReadClaude(quota.ClaudeOptions{}) },
-		claudeModels: func(ctx context.Context, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(string, quotahistory.Point)) ([]quota.Report, error) {
-			return quota.ClaudeModelReports(ctx, quota.ClaudeUsageOptions{}, policy, now, measure, maxAge, record)
+		claudeModels: func(ctx context.Context, state quota.State, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(string, quotahistory.Point)) ([]quota.Report, error) {
+			return state.ClaudeModelReports(ctx, quota.ClaudeUsageOptions{}, policy, now, measure, maxAge, record)
 		},
 		claudeModelsMaxAge: quota.ClaudeModelLimitsMaxAge,
 		now:                time.Now,
@@ -116,7 +118,8 @@ func agentModelReports(source quota.Source, reports []quota.Report, minRemaining
 // model limits to the history with readers.record, and no reserve is used
 // for what they show.
 func readQuotaReports(ctx context.Context, stderr io.Writer, readers agentQuotaReaders, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure) []quota.Report {
-	reports, err := quota.ReadReports(now)
+	state := readers.state()
+	reports, err := state.ReadReports(now)
 	if err != nil {
 		fmt.Fprintln(stderr, "warning: quota reports could not be read; none are shown or counted")
 		logrus.Debugf("quota reports: %v", err)
@@ -130,7 +133,7 @@ func readQuotaReports(ctx context.Context, stderr io.Writer, readers agentQuotaR
 			logHistoryError(readers.record(series, p))
 		}
 	}
-	measured, err := readers.claudeModels(ctx, policy, now, measure, readers.claudeModelsMaxAge, record)
+	measured, err := readers.claudeModels(ctx, state, policy, now, measure, readers.claudeModelsMaxAge, record)
 	switch {
 	case errors.Is(err, quota.ErrClaudeModelLimitsNotStored):
 		fmt.Fprintln(stderr, "warning: Claude's model limits were measured but could not be stored; the measurement is used")
@@ -252,7 +255,7 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 			recordAgentHistory(readers.record, codex, codexErr)
 			recordAgentHistory(readers.record, claude, claudeErr)
 			policy := readAgentPolicyOrDefault(cmd.ErrOrStderr())
-			report := agentReport{Reserves: readQuotaReserves(cmd.ErrOrStderr(), now), Preference: readQuotaPreference(cmd.ErrOrStderr(), now), SchemaVersion: 1, Providers: []agentProvider{
+			report := agentReport{Reserves: readQuotaReserves(readers.state(), cmd.ErrOrStderr(), now), Preference: readQuotaPreference(readers.state(), cmd.ErrOrStderr(), now), SchemaVersion: 1, Providers: []agentProvider{
 				agentProviderResult(quota.SourceCodex, codex, codexErr, now),
 				agentProviderResult(quota.SourceClaude, claude, claudeErr, now),
 			}}
@@ -292,7 +295,7 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 			return nil
 		},
 	}
-	command.AddCommand(newAgentAssignmentCommand(workspace.SystemDependencies(), agentlaunch.Start, readers.now, func(executable string) agentHerdr { return agentwork.HerdrRuntime{Executable: executable} }), newAgentChooseCommand(readers, workspace.SystemDependencies()), newAgentPolicyCommand())
+	command.AddCommand(newAgentAssignmentCommand(workspace.SystemDependencies(), systemAbsoluteStateDirectory, agentlaunch.Start, readers.now, func(executable string) agentHerdr { return agentwork.HerdrRuntime{Executable: executable} }), newAgentChooseCommand(readers, workspace.SystemDependencies()), newAgentPolicyCommand())
 	registerDependencies := systemAgentRegisterDependencies()
 	registerDependencies.quota = &readers
 	command.AddCommand(newAgentRegisterCommands(registerDependencies)...)

@@ -14,6 +14,7 @@ import (
 	"net/textproto"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -40,13 +41,24 @@ var ErrNotPermitted = errors.New("not permitted")
 // Codes are the error codes above, in the order a caller reports them.
 var Codes = []error{ErrMissing, ErrAuth, ErrScope, ErrTimeout, ErrRateLimited, ErrFailed}
 
+// Client runs GitHub reads using a caller's state directory.
+type Client struct {
+	runner    process.Runner
+	statePath string
+	stateErr  error
+}
+
+func New(runner process.Runner, stateRoot string, stateErr error) Client {
+	return Client{runner: runner, statePath: filepath.Join(stateRoot, "ply", "github-rate-limit.json"), stateErr: stateErr}
+}
+
 // Run runs gh with args and returns its response body. GraphQL can return
 // usable data with FORBIDDEN errors even when gh exits with status 1.
-func Run(ctx context.Context, runner process.Runner, args []string) ([]byte, error) {
-	path, err := rateLimitPath()
-	if err != nil {
-		return nil, err
+func (c Client) Run(ctx context.Context, args []string) ([]byte, error) {
+	if c.stateErr != nil {
+		return nil, ErrRateLimitState
 	}
+	path := c.statePath
 	state, err := readRateLimit(path)
 	if err != nil {
 		return nil, err
@@ -59,7 +71,7 @@ func Run(ctx context.Context, runner process.Runner, args []string) ([]byte, err
 	defer cancel()
 	var stdout bytes.Buffer
 	args = append(append([]string{}, args...), "--include")
-	runErr := runner.Run(process.Command{Name: "gh", Args: args, Context: ctx,
+	runErr := c.runner.Run(process.Command{Name: "gh", Args: args, Context: ctx,
 		Env: githubrepo.Env(os.Environ()), Stdout: &stdout, Stderr: io.Discard})
 	status, headers, body, responseErr := splitResponse(stdout.Bytes())
 	if reason := rateLimitReason(status, headers, body); reason != "" {
@@ -140,12 +152,12 @@ func splitResponse(stdout []byte) (int, textproto.MIMEHeader, []byte, error) {
 }
 
 // Get runs one `gh api --method GET path` with fields and decodes its stdout into out.
-func Get(ctx context.Context, runner process.Runner, path string, fields []string, out interface{}) error {
+func (c Client) Get(ctx context.Context, path string, fields []string, out interface{}) error {
 	args := []string{"api", "--method", "GET", path}
 	for _, f := range fields {
 		args = append(args, "-f", f)
 	}
-	stdout, err := Run(ctx, runner, args)
+	stdout, err := c.Run(ctx, args)
 	if err != nil {
 		return err
 	}

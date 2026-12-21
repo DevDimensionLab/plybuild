@@ -16,7 +16,7 @@ func TestIssuesListActiveProfile(t *testing.T) {
 	t.Setenv("HOME", dir)
 	homedir.Reset()
 	t.Cleanup(homedir.Reset)
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	state := fixedStateDirectory(t.TempDir())
 	profiles := filepath.Join(dir, ".co-pilot", "profiles")
 	profile := filepath.Join(profiles, "demo")
 	if err := os.MkdirAll(profile, 0o700); err != nil {
@@ -67,7 +67,7 @@ echo '{"kind":"PlyIssueSource@1","schema_version":1,"status":"ok","truncated":fa
 			if tc.config != "" {
 				writeIssuesFixture(t, filepath.Join(profile, "local-config.yaml"), tc.config, 0o600)
 			}
-			out, stderr, err := executeIssuesFixture(t, "--format", "json")
+			out, stderr, err := executeIssuesFixture(t, state, "--format", "json")
 			if ExitCode(err) != tc.exit || strings.Contains(stderr, "fixture stderr") {
 				t.Fatalf("exit=%d err=%v stderr=%q stdout=%q", ExitCode(err), err, stderr, out)
 			}
@@ -91,14 +91,14 @@ echo '{"kind":"PlyIssueSource@1","schema_version":1,"status":"ok","truncated":fa
 			}
 		})
 	}
-	out, _, err := executeIssuesFixture(t, "--format", "text")
+	out, _, err := executeIssuesFixture(t, state, "--format", "text")
 	if err != nil || out != "demo ok\ndemo DEMO-1 Open Check CLI\n" {
 		t.Fatalf("text=%q err=%v", out, err)
 	}
 }
 
 func TestIssuesListHelpContract(t *testing.T) {
-	out, _, err := executeIssuesFixture(t, "--help")
+	out, _, err := executeIssuesFixture(t, fixedStateDirectory(t.TempDir()), "--help")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,25 +127,14 @@ func writeIssuesFixture(t *testing.T, path, content string, perm os.FileMode) {
 	}
 }
 
-func executeIssuesFixture(t *testing.T, args ...string) (string, string, error) {
+func executeIssuesFixture(t *testing.T, state stateDirectory, args ...string) (string, string, error) {
 	t.Helper()
 	var out, stderr bytes.Buffer
-	RootCmd.SetOut(&out)
-	RootCmd.SetErr(&stderr)
-	full := append([]string{"issues", "list"}, args...)
-	RootCmd.SetArgs(full)
-	defer func() {
-		// Cobra keeps --help set on the shared command; clear it so the next run executes.
-		if c, _, err := RootCmd.Find(full); err == nil {
-			if f := c.Flags().Lookup("help"); f != nil {
-				_ = f.Value.Set("false")
-				f.Changed = false
-			}
-		}
-		RootCmd.SetOut(nil)
-		RootCmd.SetErr(nil)
-		RootCmd.SetArgs(nil)
-	}()
-	err := ExecuteE()
+	command := newIssuesCommand(state)
+	command.SilenceErrors, command.SilenceUsage = true, true
+	command.SetOut(&out)
+	command.SetErr(&stderr)
+	command.SetArgs(append([]string{"list"}, args...))
+	err := command.Execute()
 	return out.String(), stderr.String(), err
 }

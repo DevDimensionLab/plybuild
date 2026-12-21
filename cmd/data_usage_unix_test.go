@@ -32,7 +32,7 @@ func awaitDataUsage(t *testing.T, done <-chan [2]string) (string, string) {
 // and a server that has not answered when the budget ends is unknown.
 func TestDataUsageAsksEveryHerdrWithinOneBudget(t *testing.T) {
 	root := newAssignmentWorkspace(t)
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	state := fixedStateDirectory(t.TempDir())
 	tmp := filepath.Join(root, ".build", "tmp")
 	dir := t.TempDir()
 	hold := filepath.Join(dir, "hold")
@@ -59,7 +59,7 @@ func TestDataUsageAsksEveryHerdrWithinOneBudget(t *testing.T) {
 	defer cancel()
 	done := make(chan [2]string, 1)
 	go func() {
-		out, err := runDataUsageWith(ctx, workspace.SystemDependencies(), "usage", "--format", "json")
+		out, err := runDataUsageWith(ctx, workspace.SystemDependencies(), state, "usage", "--format", "json")
 		done <- [2]string{out, fmt.Sprint(err)}
 	}()
 	// Every server is asked while the first one still waits.
@@ -114,7 +114,7 @@ func TestDataUsageAsksEveryHerdrWithinOneBudget(t *testing.T) {
 // A marker that is no regular file is never opened: the row is unknown.
 func TestDataUsageDoesNotOpenAMarkerThatIsNoRegularFile(t *testing.T) {
 	root := newAssignmentWorkspace(t)
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	state := fixedStateDirectory(t.TempDir())
 	tmp := filepath.Join(root, ".build", "tmp")
 	dataUsageHerdr(t, map[string][]string{testHerdrSocket: {"term-1"}})
 	writeSized(t, filepath.Join(tmp, "0000aaaa", "f"), 3)
@@ -130,7 +130,7 @@ func TestDataUsageDoesNotOpenAMarkerThatIsNoRegularFile(t *testing.T) {
 	}
 	done := make(chan [2]string, 1)
 	go func() {
-		out, err := runDataUsageWith(context.Background(), workspace.SystemDependencies(), "usage", "--format", "json")
+		out, err := runDataUsageWith(context.Background(), workspace.SystemDependencies(), state, "usage", "--format", "json")
 		done <- [2]string{out, fmt.Sprint(err)}
 	}()
 	out, errText := awaitDataUsage(t, done)

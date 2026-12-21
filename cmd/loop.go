@@ -104,11 +104,11 @@ process ID (pid, null when unknown), or null. Only the scheduler (plyloop)
 passes --heartbeat; Ply stores one heartbeat per machine and does not judge
 whether the scheduler is alive. A list without --heartbeat writes nothing.`
 
-func newLoopJobListCommand(d workspace.Dependencies) *cobra.Command {
+func newLoopJobListCommand(d workspace.Dependencies, state stateDirectory) *cobra.Command {
 	var heartbeat bool
 	var owner string
 	command := loopLeaf("list", "List jobs across workspace projects", 0, false, func(_ *cobra.Command, _ []string, id string) (any, error) {
-		return listLoopJobs(d, id, owner, heartbeat)
+		return listLoopJobs(d, state, id, owner, heartbeat)
 	})
 	command.Long = loopJobListHelp
 	command.Flags().StringVar(&owner, "owner", "", "only jobs owned by this agent name")
@@ -128,7 +128,7 @@ type loopJobRemoval struct {
 
 type loopAction func(*cobra.Command, []string, string) (any, error)
 
-func newLoopCommand(messages agentMessageDependencies, executable func() (string, error)) *cobra.Command {
+func newLoopCommand(messages agentMessageDependencies, state stateDirectory, executable func() (string, error)) *cobra.Command {
 	d := messages.register.workspace
 	parent := &cobra.Command{
 		Use: "loop", Short: "Manage project jobs and run agents on demand",
@@ -230,7 +230,7 @@ owner on update and remove.`
 		loopLeaf("request-run <id>", "Record a request to run a job", 1, true, withStore(func(_ *cobra.Command, args []string, store loop.Store) (any, error) {
 			return store.RequestRun(args[0])
 		})),
-		newLoopJobListCommand(d),
+		newLoopJobListCommand(d, state),
 	)
 	var trigger string
 	run := loopLeaf("run <id>", "Run one job and wait for its result", 1, true, withStore(func(cmd *cobra.Command, args []string, store loop.Store) (any, error) {
@@ -297,13 +297,16 @@ func loopLeaf(use, short string, positional int, projectRequired bool, action lo
 	return command
 }
 
-func listLoopJobs(d workspace.Dependencies, only, owner string, heartbeat bool) (loopJobList, error) {
+func listLoopJobs(d workspace.Dependencies, state stateDirectory, only, owner string, heartbeat bool) (loopJobList, error) {
 	result := loopJobList{Kind: loop.JobListKind, SchemaVersion: 1, Jobs: []loop.JobView{}}
-	var err error
+	root, err := state()
+	if err != nil {
+		return result, err
+	}
 	if heartbeat {
-		result.Heartbeat, err = loop.WriteHeartbeat(time.Now(), os.Getppid())
+		result.Heartbeat, err = loop.WriteHeartbeat(root, time.Now(), os.Getppid())
 	} else {
-		result.Heartbeat, err = loop.ReadHeartbeat()
+		result.Heartbeat, err = loop.ReadHeartbeat(root)
 	}
 	if err != nil {
 		return result, err
@@ -392,5 +395,5 @@ func writeLoopText(out io.Writer, value any) error {
 }
 
 func init() {
-	RootCmd.AddCommand(newLoopCommand(systemAgentMessageDependencies(), os.Executable))
+	RootCmd.AddCommand(newLoopCommand(systemAgentMessageDependencies(), systemStateDirectory, os.Executable))
 }

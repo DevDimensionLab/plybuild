@@ -59,14 +59,14 @@ func measuredFable(remaining float64) func(context.Context) ([]quota.Report, err
 }
 
 func (f *agentFakes) readers() agentQuotaReaders {
-	var claudeModels func(context.Context, quota.Policy, time.Time, quota.ClaudeMeasure, time.Duration, func(string, quotahistory.Point)) ([]quota.Report, error)
+	var claudeModels func(context.Context, quota.State, quota.Policy, time.Time, quota.ClaudeMeasure, time.Duration, func(string, quotahistory.Point)) ([]quota.Report, error)
 	if f.claudeModels != nil {
-		claudeModels = func(ctx context.Context, _ quota.Policy, _ time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, _ func(string, quotahistory.Point)) ([]quota.Report, error) {
+		claudeModels = func(ctx context.Context, _ quota.State, _ quota.Policy, _ time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, _ func(string, quotahistory.Point)) ([]quota.Report, error) {
 			f.measures, f.maxAges = append(f.measures, measure), append(f.maxAges, maxAge)
 			return f.claudeModels(ctx)
 		}
 	}
-	return agentQuotaReaders{
+	return agentQuotaReaders{state: quota.SystemState,
 		claudeModels:       claudeModels,
 		claudeModelsMaxAge: quota.ClaudeModelLimitsMaxAge,
 		codex: func(ctx context.Context) (*quota.Snapshot, error) {
@@ -289,7 +289,7 @@ func agentReports(t *testing.T) {
 		{Provider: quota.SourceClaude, Model: "claude-opus-5-5", ReportedAt: agentNow.Add(-2 * time.Minute), ResetsAt: agentNow.Add(3 * time.Hour), Reporter: "claude:task-1"},
 		{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: agentNow.Add(-time.Minute), ResetsAt: agentNow.Add(time.Hour)},
 	} {
-		if err := quota.WriteReport(r, agentNow.Add(-5*time.Hour)); err != nil {
+		if err := quota.SystemState().WriteReport(r, agentNow.Add(-5*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -359,11 +359,11 @@ func TestAgentHelpDescribesTheReports(t *testing.T) {
 func TestAgentShowsPreferenceAndRemainingReportsBeforeReadWindows(t *testing.T) {
 	quotaReportState(t)
 	p := quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceCodex, Until: agentNow.Add(time.Hour), Reason: "use reserve", SetAt: agentNow}
-	if err := quota.WritePreference(p); err != nil {
+	if err := quota.SystemState().WritePreference(p); err != nil {
 		t.Fatal(err)
 	}
 	remaining := 40.0
-	if err := quota.WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	out, _, err := runAgent(t, goalQuota(30, 30), "agent")
@@ -395,7 +395,7 @@ func TestAgentUsesDefaultPolicyWithWarningWhenFileIsBroken(t *testing.T) {
 	quotaReportState(t)
 	path := corruptAgentPolicy(t)
 	remaining := 1.0
-	if err := quota.WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"agent"}, {"agent", "--json"}} {
@@ -432,13 +432,13 @@ func TestAgentShowsReserveInventoryAndExhaustedModelStock(t *testing.T) {
 		if kind == quota.ReserveModel {
 			model = "claude-fable-5-2"
 		}
-		r, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceClaude, Kind: kind, Model: model, ExpiresAt: agentNow.Add(time.Duration(i+1) * 24 * time.Hour)}, agentNow)
+		r, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceClaude, Kind: kind, Model: model, ExpiresAt: agentNow.Add(time.Duration(i+1) * 24 * time.Hour)}, agentNow)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, r.ID)
 	}
-	if err := quota.WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	fakes := goalQuota(50, 50)
@@ -463,7 +463,7 @@ func TestAgentInventoryDistinguishesCountedAndSavedReserves(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	var ids []string
 	for _, days := range []int{2, 3} {
-		r, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(time.Duration(days) * 24 * time.Hour)}, agentNow)
+		r, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(time.Duration(days) * 24 * time.Hour)}, agentNow)
 		if err != nil {
 			t.Fatal(err)
 		}

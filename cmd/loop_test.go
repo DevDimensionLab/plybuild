@@ -34,7 +34,7 @@ func executeLoop(t *testing.T, stdin string, args ...string) (string, error) {
 
 func executeLoopWith(t *testing.T, messages agentMessageDependencies, stdin string, args ...string) (string, error) {
 	t.Helper()
-	command := newLoopCommand(messages, os.Executable)
+	command := newLoopCommand(messages, systemStateDirectory, os.Executable)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	var out bytes.Buffer
 	command.SetArgs(append(args, "--format", "json"))
@@ -69,7 +69,7 @@ func TestLoopCommandsAndProjectDataUsage(t *testing.T) {
 	if err != nil || !strings.Contains(out, "PlyLoopJobList@1") || !strings.Contains(out, `"project":"a"`) {
 		t.Fatalf("list: %v, %s", err, out)
 	}
-	out, err = runDataUsage(t, root, "usage", "--project", "a", "--format", "json")
+	out, err = runDataUsage(t, root, t.TempDir(), "usage", "--project", "a", "--format", "json")
 	var usage usageReport
 	if err != nil || json.Unmarshal([]byte(out), &usage) != nil ||
 		len(usage.Items) != 1 || usage.Items[0].Category != "loop" {
@@ -79,18 +79,27 @@ func TestLoopCommandsAndProjectDataUsage(t *testing.T) {
 
 // Only plyloop passes --heartbeat; a plain list reads the last one and writes nothing.
 func TestLoopJobListRecordsHeartbeatOnlyWhenAsked(t *testing.T) {
-	newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	state := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", state)
 	file := filepath.Join(state, "ply", "loop-heartbeat.json")
 
+	run := func(args ...string) (string, error) {
+		command := newLoopJobListCommand(workspace.SystemDependenciesAt(root), fixedStateDirectory(state))
+		command.SilenceUsage, command.SilenceErrors = true, true
+		var out bytes.Buffer
+		command.SetArgs(append(args, "--format", "json"))
+		command.SetOut(&out)
+		err := command.Execute()
+		return out.String(), err
+	}
 	var list struct {
 		Heartbeat *struct {
 			At  time.Time `json:"at"`
 			PID *int      `json:"pid"`
 		} `json:"heartbeat"`
 	}
-	out, err := executeLoop(t, "", "job", "list")
+	out, err := run()
 	if err != nil || json.Unmarshal([]byte(out), &list) != nil || list.Heartbeat != nil || !strings.Contains(out, `"heartbeat":null`) {
 		t.Fatalf("plain list before any heartbeat: %v, %s", err, out)
 	}
@@ -99,7 +108,7 @@ func TestLoopJobListRecordsHeartbeatOnlyWhenAsked(t *testing.T) {
 	}
 
 	before := time.Now().UTC().Truncate(time.Second)
-	out, err = executeLoop(t, "", "job", "list", "--heartbeat")
+	out, err = run("--heartbeat")
 	if err != nil || json.Unmarshal([]byte(out), &list) != nil || list.Heartbeat == nil {
 		t.Fatalf("heartbeat list: %v, %s", err, out)
 	}
@@ -108,7 +117,7 @@ func TestLoopJobListRecordsHeartbeatOnlyWhenAsked(t *testing.T) {
 	}
 	recorded := *list.Heartbeat
 
-	out, err = executeLoop(t, "", "job", "list")
+	out, err = run()
 	if err != nil || json.Unmarshal([]byte(out), &list) != nil || list.Heartbeat == nil ||
 		!list.Heartbeat.At.Equal(recorded.At) || *list.Heartbeat.PID != *recorded.PID {
 		t.Fatalf("plain list after heartbeat: %v, %s", err, out)
@@ -590,7 +599,7 @@ func TestLoopWakeRun(t *testing.T) {
 			}
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			actor := "claude:" + messageRecipientID
-			reg := agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: h, now: time.Now}
+			reg := agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: h, now: time.Now}
 			msg := agentMessageDependencies{register: reg, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
 			if _, err := executeLoopWith(t, msg, wakeJobInput, "job", "add", "--project", "a"); err != nil {
 				t.Fatal(err)
@@ -684,7 +693,7 @@ func TestLoopWakeIgnoresStatusPosts(t *testing.T) {
 			h.agents[0].Status = "done"
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			ws := workspace.SystemDependencies()
-			messages := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
+			messages := agentMessageDependencies{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
 			synctest.Test(t, func(t *testing.T) {
 				if _, err := executeLoopWith(t, messages, wakeJobInput, "job", "add", "--project", "a"); err != nil {
 					t.Fatal(err)
@@ -707,7 +716,7 @@ func TestLoopWakeKeepsSkippingWorkingOwnerAfterAnHour(t *testing.T) {
 	h.agents[0].Status = "working"
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	ws := workspace.SystemDependencies()
-	messages := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
+	messages := agentMessageDependencies{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
 	synctest.Test(t, func(t *testing.T) {
 		if _, err := executeLoopWith(t, messages, wakeJobInput, "job", "add", "--project", "a"); err != nil {
 			t.Fatal(err)
@@ -759,7 +768,7 @@ func TestLoopWakeDeliveryFlags(t *testing.T) {
 			root, h := wakeWorld(t)
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			ws := workspace.SystemDependencies()
-			d := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
+			d := agentMessageDependencies{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
 			project, err := resolveAssignmentProject(ws, "a")
 			if err != nil {
 				t.Fatal(err)
@@ -898,11 +907,11 @@ func TestLoopWakeWaitsWhileMachineIsBusy(t *testing.T) {
 			_, h := wakeWorld(t)
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			ws := workspace.SystemDependencies()
-			d := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: tc.machine}
+			d := agentMessageDependencies{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: tc.machine}
 			if _, err := executeLoopWith(t, d, wakeJobInput, "job", "add", "--project", "a"); err != nil {
 				t.Fatal(err)
 			}
-			command := newLoopCommand(d, os.Executable)
+			command := newLoopCommand(d, systemStateDirectory, os.Executable)
 			var out, stderr bytes.Buffer
 			command.SetArgs([]string{"run", "wake", "--trigger", "schedule", "--project", "a", "--format", "json"})
 			command.SetOut(&out)
@@ -939,7 +948,7 @@ func TestLoopWakeSendsAfterAnHourOfBusyMachine(t *testing.T) {
 			_, h := wakeWorld(t)
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			ws := workspace.SystemDependencies()
-			d := agentMessageDependencies{register: agentRegisterDependencies{workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: machineAt(250, "warn")}
+			d := agentMessageDependencies{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: machineAt(250, "warn")}
 			synctest.Test(t, func(t *testing.T) {
 				if _, err := executeLoopWith(t, d, wakeJobInput, "job", "add", "--project", "a"); err != nil {
 					t.Fatal(err)
@@ -1006,7 +1015,7 @@ func TestWakeJobUpdateFromShowKeepsObservedStateInHistory(t *testing.T) {
 func TestFailedModelRunNotifiesOwnerOnce(t *testing.T) {
 	root, h := messageWorld(t)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	reg := agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: h, now: time.Now}
+	reg := agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: h, now: time.Now}
 	msg := agentMessageDependencies{register: reg, herdr: h, now: time.Now, sleep: time.Sleep}
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 7\n"), 0700); err != nil {
@@ -1061,7 +1070,7 @@ func TestLoopPlyCommandRunsInWorkspaceRoot(t *testing.T) {
 	if err := os.WriteFile(probe, []byte("#!/bin/sh\npwd -P > \"$TEST_LOOP_CWD_FILE\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	c := newLoopCommand(systemAgentMessageDependencies(), func() (string, error) { return probe, nil })
+	c := newLoopCommand(systemAgentMessageDependencies(), systemStateDirectory, func() (string, error) { return probe, nil })
 	c.SetArgs([]string{"run", "cwd", "--project", "a", "--trigger", "manual"})
 	c.SetOut(io.Discard)
 	if err := c.Execute(); err != nil {
@@ -1091,7 +1100,7 @@ func TestLoopPlyJobRunsDeliverPending(t *testing.T) {
 	if err := os.WriteFile(probe, []byte("#!/bin/sh\n{ pwd -P; printf '%s\\n' \"$@\"; } > \"$TEST_LOOP_ARGS_FILE\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	c := newLoopCommand(systemAgentMessageDependencies(), func() (string, error) { return probe, nil })
+	c := newLoopCommand(systemAgentMessageDependencies(), systemStateDirectory, func() (string, error) { return probe, nil })
 	c.SetArgs([]string{"run", "deliver-pending", "--project", "a", "--trigger", "schedule", "--format", "json"})
 	var out bytes.Buffer
 	c.SetOut(&out)

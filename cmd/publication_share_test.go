@@ -34,7 +34,7 @@ func (f *fakeLaunch) start(_ context.Context, in agentlaunch.Request) (agentlaun
 func runShare(t *testing.T, cwd string, launch *fakeLaunch, args ...string) (publication.Share, error) {
 	t.Helper()
 	t.Setenv("HERDR_ENV", "1")
-	command := newPublicationCommandWith(workspace.SystemDependenciesAt(cwd), launch.start)
+	command := newPublicationCommandWith(workspace.SystemDependenciesAt(cwd), systemAbsoluteStateDirectory, launch.start)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -135,7 +135,7 @@ func TestPublicationShareChecksBeforeAnyEffect(t *testing.T) {
 	requirePublicationClass(t, err, publication.ClassInvalidArguments) // neither --url nor --error
 	dir := producerDir(t, root, "graf", map[string]string{"index.html": "graf"})
 	publishJSON(t, root, "--category", "x", "--dir", dir, "--entry", "index.html", "--title", "graf")
-	command := newPublicationCommandWith(workspace.SystemDependenciesAt(root), launch.start)
+	command := newPublicationCommandWith(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, launch.start)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	command.SetOut(&bytes.Buffer{})
 	command.SetArgs([]string{"share", "--project", "a", "--category", "x", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})

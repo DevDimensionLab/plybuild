@@ -39,7 +39,7 @@ func planAgentFixture(t *testing.T) (string, agentStartDependencies, *fakeAgentH
 		t.Fatal(err)
 	}
 	h := &fakeAgentHerdr{}
-	d := agentStartDependencies{quota: agentQuotaReaders{
+	d := agentStartDependencies{quota: agentQuotaReaders{state: quota.SystemState,
 		codex:  func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured },
 		claude: func() (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured }, now: func() time.Time { return registerNow },
 	},
@@ -60,7 +60,7 @@ func planAgentFixture(t *testing.T) (string, agentStartDependencies, *fakeAgentH
 			return nil
 		},
 	}
-	d.register = agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: h, now: func() time.Time { return registerNow }}
+	d.register = agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: h, now: func() time.Time { return registerNow }}
 	return root, d, h
 }
 
@@ -157,7 +157,7 @@ func TestAgentCheckChoosesWithoutWritingAndRefusesLiveAgent(t *testing.T) {
 	if err != nil || !strings.Contains(out, `"model": "claude-fable-5-2"`) || !strings.Contains(out, filepath.Join(root, "a/app")) {
 		t.Fatalf("check %s %v", out, err)
 	}
-	state, _ := plyStateDir()
+	state, _ := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Fatalf("check wrote state: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestAgentHereWarnsAndExecutesWhenHerdrIsOffline(t *testing.T) {
 	if err != nil || !called || h.reads == 0 {
 		t.Fatalf("here called %t, reads %d, error %v", called, h.reads, err)
 	}
-	state, _ := plyStateDir()
+	state, _ := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Fatalf("here wrote receipt: %v", err)
 	}
@@ -611,7 +611,7 @@ func TestAgentCheckRanksModelsOfPinnedProviderByCapacity(t *testing.T) {
 	}
 	d.quota = goalQuota(90, 50).readers()
 	remaining := 10.0
-	if err := quota.WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: *agentAt(24 * time.Hour)}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: *agentAt(24 * time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runPlanAgent(t, d, "planner", "--project", "a", "--check")
@@ -746,7 +746,7 @@ func TestAgentHereRefusesLiveSessionAndReceiptPane(t *testing.T) {
 
 func writePlanReceipt(t *testing.T, raw string) string {
 	t.Helper()
-	state, _ := plyStateDir()
+	state, _ := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 	path := filepath.Join(state, "agent-starts", "planner.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
@@ -765,7 +765,7 @@ func TestAgentStartUnreadableStateGivesRecoveryAdvice(t *testing.T) {
 			if kind == "receipt" {
 				want = writePlanReceipt(t, "")
 			} else {
-				state, _ := plyStateDir()
+				state, _ := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 				dir := filepath.Join(state, "agents")
 				if err := os.MkdirAll(dir, 0700); err != nil {
 					t.Fatal(err)
@@ -1007,7 +1007,7 @@ func TestAgentStartFollowsThePostThatTookAPaneWhereHerdrShowsAnOlderSession(t *t
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, d, h := planAgentFixture(t)
-			state, err := plyStateDir()
+			state, err := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1145,7 +1145,7 @@ func TestAgentHereStartsWithWarningWhenTrustLockIsBusy(t *testing.T) {
 	root, d, _ := planAgentFixture(t)
 	pinPlanAgentProvider(t, root, "claude")
 	checkLaunchTrust(t, "claude")
-	state, err := plyStateDir()
+	state, err := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1261,7 +1261,7 @@ func TestAgentStartWithoutNameStartsTheAgentOfTheFolderHere(t *testing.T) {
 			if out != "" {
 				t.Fatalf("stdout %q", out)
 			}
-			state, _ := plyStateDir()
+			state, _ := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 			if _, err := os.Stat(state); !os.IsNotExist(err) {
 				t.Fatalf("start here wrote a receipt: %v", err)
 			}
@@ -1432,7 +1432,7 @@ func TestAgentCheckAndPrintPromptWithoutNameShowTheAgentOfTheFolder(t *testing.T
 	if err != nil || !strings.Contains(out, `"name": "planner"`) || !strings.Contains(out, `"project": "a"`) || !strings.Contains(out, filepath.Join(root, "a/app")) || !strings.Contains(stderr, "Agent planner, Project a") {
 		t.Fatalf("check %s %s %v", out, stderr, err)
 	}
-	state, _ := plyStateDir()
+	state, _ := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 	if _, err := os.Stat(state); !os.IsNotExist(err) {
 		t.Fatalf("check wrote state: %v", err)
 	}

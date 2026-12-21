@@ -13,8 +13,9 @@ import (
 )
 
 func TestReservesReadPerElementAndRefuseToOverwriteUnreadableFile(t *testing.T) {
-	reportState(t)
-	path := filepath.Join(filepath.Dir(reportsPath()), "quota-reserves.json")
+	t.Parallel()
+	state := State(t.TempDir())
+	path := filepath.Join(filepath.Dir(state.reportsPath()), "quota-reserves.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -29,14 +30,14 @@ func TestReservesReadPerElementAndRefuseToOverwriteUnreadableFile(t *testing.T) 
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadReserves(reportNow)
+	got, err := state.ReadReserves(reportNow)
 	if err != nil || len(got) != 1 || got[0].ID != "good" {
 		t.Fatalf("read %+v %v", got, err)
 	}
 	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AddReserve(Reserve{Provider: SourceClaude, Kind: ReserveWeekly, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err == nil {
+	if _, err := state.AddReserve(Reserve{Provider: SourceClaude, Kind: ReserveWeekly, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err == nil {
 		t.Fatal("overwrote unreadable file")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "{" {
@@ -45,30 +46,31 @@ func TestReservesReadPerElementAndRefuseToOverwriteUnreadableFile(t *testing.T) 
 }
 
 func TestReserveUseSelectsExactModelAndID(t *testing.T) {
-	reportState(t)
+	t.Parallel()
+	state := State(t.TempDir())
 	add := func(model string) Reserve {
 		t.Helper()
-		r, err := AddReserve(Reserve{Provider: SourceClaude, Kind: ReserveModel, Model: model, ExpiresAt: reportNow.Add(time.Hour)}, reportNow)
+		r, err := state.AddReserve(Reserve{Provider: SourceClaude, Kind: ReserveModel, Model: model, ExpiresAt: reportNow.Add(time.Hour)}, reportNow)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r
 	}
 	first, second := add("fable"), add("opus")
-	if _, err := UseReserve(SourceClaude, ReserveModel, "fable", second.ID, reportNow); err == nil {
+	if _, err := state.UseReserve(SourceClaude, ReserveModel, "fable", second.ID, reportNow); err == nil {
 		t.Fatal("used another model")
 	}
-	used, err := UseReserve(SourceClaude, ReserveModel, "fable", "", reportNow)
+	used, err := state.UseReserve(SourceClaude, ReserveModel, "fable", "", reportNow)
 	if err != nil || used.ID != first.ID {
 		t.Fatalf("use %+v %v", used, err)
 	}
-	if _, err := UseReserve(SourceClaude, ReserveModel, "fable", "", reportNow); err == nil {
+	if _, err := state.UseReserve(SourceClaude, ReserveModel, "fable", "", reportNow); err == nil {
 		t.Fatal("used absent reserve")
 	}
-	if got, err := ReadReserves(reportNow); err != nil || len(got) != 1 || got[0].ID != second.ID {
+	if got, err := state.ReadReserves(reportNow); err != nil || len(got) != 1 || got[0].ID != second.ID {
 		t.Fatalf("remaining %+v %v", got, err)
 	}
-	if info, err := os.Stat(reservesPath()); err != nil || info.Mode().Perm() != 0600 {
+	if info, err := os.Stat(state.reservesPath()); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("permissions %v %v", info, err)
 	}
 }
@@ -87,24 +89,25 @@ func TestReserveUseClearsTheReportsItResets(t *testing.T) {
 		{SourceCodex, ReserveFull, "", []string{"claude/claude-fable-5-2", "claude/claude-opus-5-5"}},
 	} {
 		t.Run(tc.kind+tc.model, func(t *testing.T) {
-			reportState(t)
+			t.Parallel()
+			state := State(t.TempDir())
 			for _, r := range []Report{
 				{Provider: SourceClaude, Model: "claude-fable-5-2"},
 				{Provider: SourceClaude, Model: "claude-opus-5-5", RemainingPercent: remaining(20)},
 				{Provider: SourceCodex, Model: "gpt-6-astra", RemainingPercent: remaining(5)},
 			} {
 				r.ReportedAt, r.ResetsAt, r.Reporter = reportNow, reportNow.Add(72*time.Hour), "test"
-				if err := WriteReport(r, reportNow); err != nil {
+				if err := state.WriteReport(r, reportNow); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if _, err := AddReserve(Reserve{Provider: tc.provider, Kind: tc.kind, Model: tc.model, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err != nil {
+			if _, err := state.AddReserve(Reserve{Provider: tc.provider, Kind: tc.kind, Model: tc.model, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := UseReserve(tc.provider, tc.kind, tc.model, "", reportNow); err != nil {
+			if _, err := state.UseReserve(tc.provider, tc.kind, tc.model, "", reportNow); err != nil {
 				t.Fatal(err)
 			}
-			got, err := ReadReports(reportNow)
+			got, err := state.ReadReports(reportNow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,14 +129,15 @@ func TestReserveUseClearsTheReportsItResets(t *testing.T) {
 
 // A reserve that does not match removes no report.
 func TestReserveUseWithoutAMatchKeepsTheReports(t *testing.T) {
-	reportState(t)
-	if err := WriteReport(Report{Provider: SourceClaude, Model: "claude-fable-5-2", ReportedAt: reportNow, ResetsAt: reportNow.Add(time.Hour), Reporter: "test"}, reportNow); err != nil {
+	t.Parallel()
+	state := State(t.TempDir())
+	if err := state.WriteReport(Report{Provider: SourceClaude, Model: "claude-fable-5-2", ReportedAt: reportNow, ResetsAt: reportNow.Add(time.Hour), Reporter: "test"}, reportNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := UseReserve(SourceClaude, ReserveWeekly, "", "", reportNow); err == nil {
+	if _, err := state.UseReserve(SourceClaude, ReserveWeekly, "", "", reportNow); err == nil {
 		t.Fatal("used absent reserve")
 	}
-	if got, err := ReadReports(reportNow); err != nil || len(got) != 1 {
+	if got, err := state.ReadReports(reportNow); err != nil || len(got) != 1 {
 		t.Fatalf("reports %+v %v", got, err)
 	}
 }
@@ -141,11 +145,12 @@ func TestReserveUseWithoutAMatchKeepsTheReports(t *testing.T) {
 func TestReserveAddRejectsExpiredWithoutWriting(t *testing.T) {
 	for _, expires := range []time.Time{reportNow.Add(-time.Second), reportNow, {}} {
 		t.Run(expires.String(), func(t *testing.T) {
-			reportState(t)
-			if r, err := AddReserve(Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: expires}, reportNow); err == nil || r.ID != "" {
+			t.Parallel()
+			state := State(t.TempDir())
+			if r, err := state.AddReserve(Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: expires}, reportNow); err == nil || r.ID != "" {
 				t.Fatalf("accepted expired reserve %+v: %v", r, err)
 			}
-			if _, err := os.Stat(reservesPath()); !os.IsNotExist(err) {
+			if _, err := os.Stat(state.reservesPath()); !os.IsNotExist(err) {
 				t.Fatalf("expired add touched store: %v", err)
 			}
 		})
@@ -155,8 +160,9 @@ func TestReserveAddRejectsExpiredWithoutWriting(t *testing.T) {
 func TestReserveMutationsPreserveUnknownEntriesAndFields(t *testing.T) {
 	for _, action := range []string{"add", "use earliest", "use ID"} {
 		t.Run(action, func(t *testing.T) {
-			reportState(t)
-			path := reservesPath()
+			t.Parallel()
+			state := State(t.TempDir())
+			path := state.reservesPath()
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -171,7 +177,7 @@ func TestReserveMutationsPreserveUnknownEntriesAndFields(t *testing.T) {
 			}
 			var addedID, removedID string
 			if action == "add" {
-				r, err := AddReserve(Reserve{Provider: SourceClaude, Kind: ReserveWeekly, ExpiresAt: reportNow.Add(time.Hour)}, reportNow)
+				r, err := state.AddReserve(Reserve{Provider: SourceClaude, Kind: ReserveWeekly, ExpiresAt: reportNow.Add(time.Hour)}, reportNow)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -183,7 +189,7 @@ func TestReserveMutationsPreserveUnknownEntriesAndFields(t *testing.T) {
 					id = "later"
 					removedID = id
 				}
-				r, err := UseReserve(SourceCodex, ReserveFull, "", id, reportNow)
+				r, err := state.UseReserve(SourceCodex, ReserveFull, "", id, reportNow)
 				if err != nil || r.ID != removedID {
 					t.Fatalf("use %+v %v", r, err)
 				}
@@ -244,8 +250,9 @@ func TestReserveMutationsPreserveUnknownEntriesAndFields(t *testing.T) {
 }
 
 func TestReserveMutationsRequireTheStoredFileKind(t *testing.T) {
-	reportState(t)
-	path := reservesPath()
+	t.Parallel()
+	state := State(t.TempDir())
+	path := state.reservesPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +260,7 @@ func TestReserveMutationsRequireTheStoredFileKind(t *testing.T) {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := AddReserve(Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err == nil {
+		if _, err := state.AddReserve(Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err == nil {
 			t.Errorf("accepted file %s", data)
 		}
 		got, err := os.ReadFile(path)
@@ -281,16 +288,16 @@ func historyPoint(t *testing.T, at string, used float64, resets string) quotahis
 }
 
 // reserveIDs lists the stored and the used reserves by ID.
-func reserveIDs(t *testing.T, now time.Time) (stored, used []string) {
+func reserveIDs(t *testing.T, state State, now time.Time) (stored, used []string) {
 	t.Helper()
-	reserves, err := ReadReserves(now)
+	reserves, err := state.ReadReserves(now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range reserves {
 		stored = append(stored, r.ID)
 	}
-	log, err := ReadUsedReserves()
+	log, err := state.ReadUsedReserves()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,9 +307,9 @@ func reserveIDs(t *testing.T, now time.Time) (stored, used []string) {
 	return stored, used
 }
 
-func addReserve(t *testing.T, r Reserve, now time.Time) Reserve {
+func addReserve(t *testing.T, state State, r Reserve, now time.Time) Reserve {
 	t.Helper()
-	added, err := AddReserve(r, now)
+	added, err := state.AddReserve(r, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,8 +372,9 @@ func TestClassifyJumpNamesResetsAndEarlyResets(t *testing.T) {
 }
 
 func TestReserveUseIsLoggedAsManualWithTheStoredEntry(t *testing.T) {
-	reportState(t)
-	path := reservesPath()
+	t.Parallel()
+	state := State(t.TempDir())
+	path := state.reservesPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +385,7 @@ func TestReserveUseIsLoggedAsManualWithTheStoredEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"first", "second"} {
-		if used, err := UseReserve(SourceCodex, ReserveFull, "", "", reportNow); err != nil || used.ID != id {
+		if used, err := state.UseReserve(SourceCodex, ReserveFull, "", "", reportNow); err != nil || used.ID != id {
 			t.Fatalf("use %+v %v, want %s", used, err, id)
 		}
 	}
@@ -396,15 +404,16 @@ func TestReserveUseIsLoggedAsManualWithTheStoredEntry(t *testing.T) {
 	if string(file.Used[0]) != want {
 		t.Fatalf("used entry %s, want %s", file.Used[0], want)
 	}
-	log, err := ReadUsedReserves()
+	log, err := state.ReadUsedReserves()
 	if err != nil || len(log) != 2 || log[1].ID != "second" || log[1].Reason != UsedManual || !log[1].UsedAt.Equal(reportNow) || log[1].Series != "" || log[1].ObservedAt != nil {
 		t.Fatalf("used %+v %v", log, err)
 	}
 }
 
 func TestReserveRemoveTakesOnlyTheEntryWithTheID(t *testing.T) {
-	reportState(t)
-	path := reservesPath()
+	t.Parallel()
+	state := State(t.TempDir())
+	path := state.reservesPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -417,15 +426,15 @@ func TestReserveRemoveTakesOnlyTheEntryWithTheID(t *testing.T) {
 	if err := os.WriteFile(path, []byte(stored), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteReport(Report{Provider: SourceCodex, Model: "gpt-6-astra", ReportedAt: reportNow, ResetsAt: reportNow.Add(72 * time.Hour), Reporter: "test"}, reportNow); err != nil {
+	if err := state.WriteReport(Report{Provider: SourceCodex, Model: "gpt-6-astra", ReportedAt: reportNow, ResetsAt: reportNow.Add(72 * time.Hour), Reporter: "test"}, reportNow); err != nil {
 		t.Fatal(err)
 	}
-	reports, err := os.ReadFile(reportsPath())
+	reports, err := os.ReadFile(state.reportsPath())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"live", "expired", "new-kind"} {
-		removed, err := RemoveReserve(id, reportNow)
+		removed, err := state.RemoveReserve(id, reportNow)
 		var entry struct {
 			ID string `json:"id"`
 		}
@@ -438,7 +447,7 @@ func TestReserveRemoveTakesOnlyTheEntryWithTheID(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"live", "absent", ""} {
-		if removed, err := RemoveReserve(id, reportNow); err == nil {
+		if removed, err := state.RemoveReserve(id, reportNow); err == nil {
 			t.Fatalf("removed %q: %s", id, removed)
 		}
 	}
@@ -453,35 +462,36 @@ func TestReserveRemoveTakesOnlyTheEntryWithTheID(t *testing.T) {
 		`"reserves":[{"id":"kept","provider":"codex","kind":"full","expires_at":"2026-12-12T22:36:00Z"},7,null,"future entry"]}` + "\n"; string(after) != want {
 		t.Fatalf("store %s, want %s", after, want)
 	}
-	if got, err := os.ReadFile(reportsPath()); err != nil || string(got) != string(reports) {
+	if got, err := os.ReadFile(state.reportsPath()); err != nil || string(got) != string(reports) {
 		t.Fatalf("reports changed: %s %v", got, err)
 	}
 }
 
 func TestReserveRemoveKeepsTheUsedListAndListsTheRemovedEntry(t *testing.T) {
-	reportState(t)
+	t.Parallel()
+	state := State(t.TempDir())
 	week := 7 * 24 * time.Hour
-	used := addReserve(t, Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: reportNow.Add(week)}, reportNow)
-	removed := addReserve(t, Reserve{Provider: SourceClaude, Kind: ReserveModel, Model: "claude-fable-5-2", ExpiresAt: reportNow.Add(week)}, reportNow)
-	if _, err := UseReserve(SourceCodex, ReserveFull, "", used.ID, reportNow); err != nil {
+	used := addReserve(t, state, Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: reportNow.Add(week)}, reportNow)
+	removed := addReserve(t, state, Reserve{Provider: SourceClaude, Kind: ReserveModel, Model: "claude-fable-5-2", ExpiresAt: reportNow.Add(week)}, reportNow)
+	if _, err := state.UseReserve(SourceCodex, ReserveFull, "", used.ID, reportNow); err != nil {
 		t.Fatal(err)
 	}
-	before, err := ReadUsedReserves()
+	before, err := state.ReadUsedReserves()
 	if err != nil {
 		t.Fatal(err)
 	}
 	at := reportNow.Add(90*time.Minute + 500*time.Millisecond)
-	if _, err := RemoveReserve(removed.ID, at); err != nil {
+	if _, err := state.RemoveReserve(removed.ID, at); err != nil {
 		t.Fatal(err)
 	}
-	if after, err := ReadUsedReserves(); err != nil || !reflect.DeepEqual(after, before) {
+	if after, err := state.ReadUsedReserves(); err != nil || !reflect.DeepEqual(after, before) {
 		t.Fatalf("used %+v %v, want %+v", after, err, before)
 	}
 	want := []RemovedReserve{{Reserve: removed, RemovedAt: at.Truncate(time.Second)}}
-	if got, err := ReadRemovedReserves(); err != nil || !reflect.DeepEqual(got, want) {
+	if got, err := state.ReadRemovedReserves(); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("removed %+v %v, want %+v", got, err, want)
 	}
-	if stored, _ := reserveIDs(t, reportNow); len(stored) != 0 {
+	if stored, _ := reserveIDs(t, state, reportNow); len(stored) != 0 {
 		t.Fatalf("stored %v", stored)
 	}
 }

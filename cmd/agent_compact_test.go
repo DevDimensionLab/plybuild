@@ -74,7 +74,7 @@ func runCompact(t *testing.T, herdr *fakeCompactHerdr, cwd string, args ...strin
 	t.Helper()
 	clock := registerNow
 	agent := &cobra.Command{Use: "agent"}
-	agent.AddCommand(newAgentCompactCommand(agentMessageDependencies{register: agentRegisterDependencies{workspace: workspace.SystemDependenciesAt(cwd)}, herdr: herdr,
+	agent.AddCommand(newAgentCompactCommand(agentMessageDependencies{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependenciesAt(cwd)}, herdr: herdr,
 		now: func() time.Time { return clock }, sleep: func(d time.Duration) { clock = clock.Add(d) }}))
 	agent.SilenceUsage, agent.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer

@@ -166,10 +166,11 @@ func (r *githubRateLimitedRunner) Run(c process.Command) error {
 }
 
 func TestGitHubCommandsReportAndShareTheRateLimit(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Parallel()
+	state := fixedStateDirectory(t.TempDir())
 	synctest.Test(t, func(t *testing.T) {
 		r := &githubRateLimitedRunner{}
-		env := systemGitHubActionsEnv(r)
+		env := systemGitHubActionsEnv(r, state)
 		for _, args := range [][]string{
 			{"prs", "details", "--id", "PR_1"},
 			{"prs", "list"},
@@ -199,7 +200,7 @@ func TestGitHubCommandsReportAndShareTheRateLimit(t *testing.T) {
 
 func TestGitHubDetailsReportsUnreadableRateLimitState(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", root)
+	t.Parallel()
 	dir := filepath.Join(root, "ply")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -208,7 +209,7 @@ func TestGitHubDetailsReportsUnreadableRateLimitState(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &githubRateLimitedRunner{}
-	stdout, err := executeGitHub(t, systemGitHubActionsEnv(r), "prs", "details", "--id", "PR_1", "--format", "json")
+	stdout, err := executeGitHub(t, systemGitHubActionsEnv(r, fixedStateDirectory(root)), "prs", "details", "--id", "PR_1", "--format", "json")
 	if err == nil || !strings.Contains(stdout, `"code":"gh_failed"`) || strings.Contains(stdout, root) || r.calls != 0 {
 		t.Fatalf("got %v, %q after %d calls", err, stdout, r.calls)
 	}

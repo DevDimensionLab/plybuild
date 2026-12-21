@@ -14,7 +14,7 @@ import (
 func executeGitHubRepo(t *testing.T, runner process.Runner, args ...string) (string, string, error) {
 	t.Helper()
 	original, _, _ := RootCmd.Find([]string{"github"})
-	replacement := newGitHubCommand(systemGitHubActionsEnv(runner))
+	replacement := newGitHubCommand(systemGitHubActionsEnv(runner, fixedStateDirectory(t.TempDir())))
 	RootCmd.RemoveCommand(original)
 	RootCmd.AddCommand(replacement)
 	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}

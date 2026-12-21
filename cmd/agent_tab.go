@@ -295,7 +295,7 @@ func (d agentRegisterDependencies) lockTabs() (*filelock.Lock, error) {
 	if d.beforeTabLock != nil {
 		d.beforeTabLock()
 	}
-	state, err := plyStateDir()
+	state, err := d.state.plyDir()
 	if err != nil {
 		return nil, err
 	}

@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/devdimensionlab/plybuild/internal/adapter/process"
 	"github.com/devdimensionlab/plybuild/internal/ghapi"
 )
 
@@ -33,11 +32,11 @@ var login = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 // Read returns the billing usage of the logged-in gh user in year and month.
 // Errors carry one of the sentinels above and never gh's output.
-func Read(ctx context.Context, runner process.Runner, year int, month time.Month) (Usage, error) {
+func Read(ctx context.Context, client ghapi.Client, year int, month time.Month) (Usage, error) {
 	var user struct {
 		Login string `json:"login"`
 	}
-	if err := ghapi.Get(ctx, runner, "/user", nil, &user); err != nil {
+	if err := client.Get(ctx, "/user", nil, &user); err != nil {
 		if errors.Is(err, ghapi.ErrNotPermitted) {
 			return Usage{}, fmt.Errorf("%w: gh could not read the logged-in user", ghapi.ErrAuth)
 		}
@@ -56,7 +55,7 @@ func Read(ctx context.Context, runner process.Runner, year int, month time.Month
 		} `json:"usageItems"`
 	}
 	path := fmt.Sprintf("/users/%s/settings/billing/usage?year=%d&month=%d", user.Login, year, int(month))
-	if err := ghapi.Get(ctx, runner, path, nil, &body); err != nil {
+	if err := client.Get(ctx, path, nil, &body); err != nil {
 		if errors.Is(err, ghapi.ErrNotPermitted) {
 			return Usage{}, fmt.Errorf("%w: billing usage needs the gh scope user", ghapi.ErrScope)
 		}

@@ -11,8 +11,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func readQuotaReserves(stderr io.Writer, now time.Time) []quota.Reserve {
-	reserves, err := quota.ReadReserves(now)
+func readQuotaReserves(state quota.State, stderr io.Writer, now time.Time) []quota.Reserve {
+	reserves, err := state.ReadReserves(now)
 	if err != nil {
 		fmt.Fprintln(stderr, "warning: quota reserves could not be read; none are shown or counted")
 		logrus.Debugf("quota reserves: %v", err)
@@ -53,7 +53,7 @@ func newQuotaReserveRemoveCommand(env quotaEnv) *cobra.Command {
 			if id == "" {
 				return quotaInvalid("--id is required")
 			}
-			removed, err := quota.RemoveReserve(id, env.now())
+			removed, err := env.state().RemoveReserve(id, env.now())
 			if err != nil {
 				return err
 			}
@@ -76,15 +76,16 @@ func newQuotaReserveAction(env quotaEnv, action string) *cobra.Command {
 		}
 		now := env.now()
 		if action == "list" {
-			reserves, err := quota.ReadReserves(now)
+			state := env.state()
+			reserves, err := state.ReadReserves(now)
 			if err != nil {
 				return err
 			}
-			used, err := quota.ReadUsedReserves()
+			used, err := state.ReadUsedReserves()
 			if err != nil {
 				return err
 			}
-			removed, err := quota.ReadRemovedReserves()
+			removed, err := state.ReadRemovedReserves()
 			if err != nil {
 				return err
 			}
@@ -115,9 +116,9 @@ func newQuotaReserveAction(env quotaEnv, action string) *cobra.Command {
 			if parseErr != nil {
 				return quotaInvalid("--expires must be an RFC 3339 time")
 			}
-			r, err = quota.AddReserve(quota.Reserve{Provider: source, Kind: kind, Model: model, ExpiresAt: at}, now)
+			r, err = env.state().AddReserve(quota.Reserve{Provider: source, Kind: kind, Model: model, ExpiresAt: at}, now)
 		} else {
-			r, err = quota.UseReserve(source, kind, model, id, now)
+			r, err = env.state().UseReserve(source, kind, model, id, now)
 		}
 		if errors.Is(err, quota.ErrReserveExpired) {
 			return quotaInvalid(err.Error())

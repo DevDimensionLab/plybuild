@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/devdimensionlab/plybuild/internal/adapter/process"
 	"github.com/devdimensionlab/plybuild/internal/ghapi"
 )
 
@@ -14,7 +13,7 @@ const searchQueryPrefix = "is:pr is:open archived:false "
 
 // searchHits keeps the visible GraphQL hits and supplements this alias if
 // GitHub returned null nodes, for example when gh lacks SAML authorization.
-func searchHits(ctx context.Context, runner process.Runner, qualifier string, result searchResult) ([]searchHit, []string, error) {
+func searchHits(ctx context.Context, client ghapi.Client, qualifier string, result searchResult) ([]searchHit, []string, error) {
 	var hits []searchHit
 	var incomplete []string
 	if result.IssueCount > len(result.Nodes) {
@@ -35,7 +34,7 @@ func searchHits(ctx context.Context, runner process.Runner, qualifier string, re
 		return hits, incomplete, nil
 	}
 
-	rest, err := searchREST(ctx, runner, qualifier)
+	rest, err := searchREST(ctx, client, qualifier)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -72,9 +71,9 @@ type restSearchItem struct {
 	User          struct{ Login, Type string }
 }
 
-func searchREST(ctx context.Context, runner process.Runner, qualifier string) (restSearchResult, error) {
+func searchREST(ctx context.Context, client ghapi.Client, qualifier string) (restSearchResult, error) {
 	var response restSearchResult
-	err := ghapi.Get(ctx, runner, "search/issues", []string{"q=" + searchQueryPrefix + qualifier, "per_page=100"}, &response)
+	err := client.Get(ctx, "search/issues", []string{"q=" + searchQueryPrefix + qualifier, "per_page=100"}, &response)
 	if errors.Is(err, ghapi.ErrNotPermitted) {
 		return response, fmt.Errorf("%w: GitHub refused the search %s", ghapi.ErrFailed, qualifier)
 	}

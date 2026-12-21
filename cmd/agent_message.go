@@ -45,7 +45,7 @@ func systemAgentMessageDependencies() agentMessageDependencies {
 
 // records are the posts of the agent register of this machine.
 func (d agentMessageDependencies) records() ([]agentregister.Record, error) {
-	state, err := plyStateDir()
+	state, err := d.register.state.plyDir()
 	if err != nil {
 		return nil, &agentregister.Error{Class: agentregister.ClassIOError, Detail: "could not resolve the state directory"}
 	}
@@ -141,7 +141,7 @@ func (d agentMessageDependencies) messageSender(records []agentregister.Record) 
 // a post cannot be read: an incomplete register cannot say whether a
 // recipient exists or is the only one with its name.
 func (d agentMessageDependencies) completeRecords() ([]agentregister.Record, error) {
-	state, err := plyStateDir()
+	state, err := d.register.state.plyDir()
 	if err != nil {
 		return nil, &agentregister.Error{Class: agentregister.ClassIOError, Detail: "could not resolve the state directory"}
 	}

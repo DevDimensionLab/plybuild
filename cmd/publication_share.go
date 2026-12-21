@@ -23,7 +23,7 @@ const shareSkillMention = "/ply-publication-share"
 const shareActor = "claude:publication-share"
 
 func addShareCommands(command *cobra.Command, addFlags func(*cobra.Command) *cobra.Command, open func() (publication.Store, error),
-	resolved func() workspace.ProjectRecord, d workspace.Dependencies, start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error), format *string) {
+	resolved func() workspace.ProjectRecord, d workspace.Dependencies, state stateDirectory, start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error), format *string) {
 	var path publication.Path
 	var run, actor, herdrWorkspace, claude, herdr string
 	var timeout time.Duration
@@ -69,7 +69,7 @@ func addShareCommands(command *cobra.Command, addFlags func(*cobra.Command) *cob
 			if !started {
 				return readback(cmd, share)
 			}
-			ensureFolderTrust(cmd.Context(), cmd.ErrOrStderr(), request.Agent, request.Cwd, request.Env)
+			ensureFolderTrust(cmd.Context(), cmd.ErrOrStderr(), state, request.Agent, request.Cwd, request.Env)
 			result, launchErr := start(cmd.Context(), request)
 			state, detail, session := launchOutcome(result, launchErr)
 			if share, err = s.FinishShareLaunch(path, v.Run, session, state, detail); err != nil {

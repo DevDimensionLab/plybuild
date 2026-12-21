@@ -282,7 +282,7 @@ func TestInboxV2DataIsCountedUnderInbox(t *testing.T) {
 	root := createAssignmentWorkspace(t)
 	var put inbox.MessagePutResult
 	inboxV2JSON(t, root, messageV2Request(1, 1, "owner", "2026-12-10T14:00:00Z", "Hei"), &put, "message", "put", "--file", "-")
-	report, err := dataUsage(context.Background(), workspace.SystemDependenciesAt(root), "a")
+	report, err := dataUsage(context.Background(), workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func TestInboxV2ArchiveIsCountedUnderInbox(t *testing.T) {
 	if err != nil || result.Archived != 1 {
 		t.Fatalf("archive file %v after %+v", err, result)
 	}
-	report, err := dataUsage(context.Background(), workspace.SystemDependenciesAt(root), "a")
+	report, err := dataUsage(context.Background(), workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, "a")
 	if err != nil {
 		t.Fatal(err)
 	}

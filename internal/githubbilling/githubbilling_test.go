@@ -63,7 +63,7 @@ const usageBody = `{"usageItems": [
 
 func TestReadReturnsTheLoginAndTheMonthsRows(t *testing.T) {
 	gh := &fakeGH{replies: []reply{{stdout: `{"login": "octo"}`}, {stdout: usageBody}}}
-	usage, err := Read(context.Background(), gh, 2026, time.November)
+	usage, err := Read(context.Background(), ghapi.New(gh, t.TempDir(), nil), 2026, time.November)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestReadClassifiesFailuresWithoutGhOutput(t *testing.T) {
 		"unsafe login":      {[]reply{{stdout: `{"login": "a/b"}`}}, ghapi.ErrFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Read(context.Background(), &fakeGH{replies: test.replies}, 2026, time.November)
+			_, err := Read(context.Background(), ghapi.New(&fakeGH{replies: test.replies}, t.TempDir(), nil), 2026, time.November)
 			if !errors.Is(err, test.want) {
 				t.Fatalf("error %v, want %v", err, test.want)
 			}
@@ -123,7 +123,7 @@ func TestReadClassifiesFailuresWithoutGhOutput(t *testing.T) {
 func TestReadCanceledByTheCallerIsNotATimeout(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := Read(ctx, &fakeGH{replies: []reply{{err: context.Canceled}}}, 2026, time.November)
+	_, err := Read(ctx, ghapi.New(&fakeGH{replies: []reply{{err: context.Canceled}}}, t.TempDir(), nil), 2026, time.November)
 	if !errors.Is(err, ghapi.ErrFailed) {
 		t.Fatalf("error %v, want %v", err, ghapi.ErrFailed)
 	}

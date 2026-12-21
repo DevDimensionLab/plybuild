@@ -172,20 +172,7 @@ func herdrTerminals(ctx context.Context, sockets map[string]bool) map[string]map
 	return live
 }
 
-// plyStateDir is $XDG_STATE_HOME/ply, by default ~/.local/state/ply.
-func plyStateDir() (string, error) {
-	state := os.Getenv("XDG_STATE_HOME")
-	if !filepath.IsAbs(state) {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		state = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(state, "ply"), nil
-}
-
-func dataUsage(ctx context.Context, d workspace.Dependencies, only string) (dataUsageReport, error) {
+func dataUsage(ctx context.Context, d workspace.Dependencies, stateRoot stateDirectory, only string) (dataUsageReport, error) {
 	report := dataUsageReport{Kind: "PlyDataUsage@1", SchemaVersion: 1, Items: []dataUsageItem{}}
 	listed, err := dataUsageWorkspace(d, only)
 	if err != nil {
@@ -215,7 +202,7 @@ func dataUsage(ctx context.Context, d workspace.Dependencies, only string) (data
 		add(&id, counts)
 	}
 	if only == "" {
-		state, err := plyStateDir()
+		state, err := stateRoot.plyDir()
 		if err != nil {
 			return report, err
 		}
@@ -263,7 +250,7 @@ func dataUsageBefore(a, b dataUsageItem) bool {
 	return a.Category < b.Category
 }
 
-func newDataCommand(d workspace.Dependencies) *cobra.Command {
+func newDataCommand(d workspace.Dependencies, state stateDirectory) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "data",
 		Short: "Read how much data Ply and its agents have stored",
@@ -292,7 +279,7 @@ func newDataCommand(d workspace.Dependencies) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			report, err := dataUsage(cmd.Context(), d, project)
+			report, err := dataUsage(cmd.Context(), d, state, project)
 			if err != nil {
 				return err
 			}
@@ -331,5 +318,5 @@ func writeDataUsageText(w io.Writer, report dataUsageReport) error {
 }
 
 func init() {
-	RootCmd.AddCommand(newDataCommand(workspace.SystemDependencies()))
+	RootCmd.AddCommand(newDataCommand(workspace.SystemDependencies(), systemAbsoluteStateDirectory))
 }

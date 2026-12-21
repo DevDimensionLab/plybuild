@@ -94,6 +94,7 @@ type agentHerdr interface {
 }
 
 type agentRegisterDependencies struct {
+	state     stateDirectory
 	quota     *agentQuotaReaders
 	workspace workspace.Dependencies
 	herdr     agentHerdr
@@ -106,7 +107,7 @@ type agentRegisterDependencies struct {
 
 func systemAgentRegisterDependencies() agentRegisterDependencies {
 	readers := systemAgentQuotaReaders()
-	return agentRegisterDependencies{quota: &readers, workspace: workspace.SystemDependencies(), herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now,
+	return agentRegisterDependencies{state: systemAbsoluteStateDirectory, quota: &readers, workspace: workspace.SystemDependencies(), herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now,
 		syncHerdr: agentwork.HerdrRuntime{Executable: "herdr", Timeout: agentTabHerdrTimeout}}
 }
 
@@ -411,7 +412,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 
 // store is the register of this machine, $XDG_STATE_HOME/ply/agents.
 func (d agentRegisterDependencies) store() (agentregister.Store, error) {
-	state, err := plyStateDir()
+	state, err := d.state.plyDir()
 	if err != nil {
 		return agentregister.Store{}, &agentregister.Error{Class: agentregister.ClassIOError, Detail: "could not resolve the state directory"}
 	}

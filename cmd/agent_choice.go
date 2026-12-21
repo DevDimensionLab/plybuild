@@ -20,8 +20,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func readQuotaPreference(stderr io.Writer, now time.Time) *quota.Preference {
-	p, err := quota.ReadPreference(now)
+func readQuotaPreference(state quota.State, stderr io.Writer, now time.Time) *quota.Preference {
+	p, err := state.ReadPreference(now)
 	if err != nil {
 		fmt.Fprintf(stderr, "warning: quota preference could not be read; none is applied: %v\n", err)
 	}
@@ -103,7 +103,7 @@ func readAgentAssessment(ctx context.Context, stderr io.Writer, readers agentQuo
 	recordAgentHistory(readers.record, codex, codexErr)
 	recordAgentHistory(readers.record, claude, claudeErr)
 	reports := readQuotaReports(ctx, stderr, readers, policy, now, measure)
-	preference, reserves := readQuotaPreference(stderr, now), readQuotaReserves(stderr, now)
+	preference, reserves := readQuotaPreference(readers.state(), stderr, now), readQuotaReserves(readers.state(), stderr, now)
 	if interrupted() {
 		return quota.Assessment{}, errQuotaReadInterrupted
 	}

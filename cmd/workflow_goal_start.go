@@ -192,9 +192,9 @@ func goalStartInput(plan goalAgentPlan, receipt string, herdr agentstart.HerdrBi
 	}
 }
 
-func startGoal(ctx context.Context, plan goalAgentPlan, receipt string, herdr agentstart.HerdrBinary, precondition func() error, stderr io.Writer, resume bool) (agentstart.Receipt, error) {
+func startGoal(ctx context.Context, state stateDirectory, plan goalAgentPlan, receipt string, herdr agentstart.HerdrBinary, precondition func() error, stderr io.Writer, resume bool) (agentstart.Receipt, error) {
 	in := goalStartInput(plan, receipt, herdr, precondition)
-	in.BeforeAgentStart = func() { ensureFolderTrust(ctx, stderr, in.Provider, in.Cwd, in.Env) }
+	in.BeforeAgentStart = func() { ensureFolderTrust(ctx, stderr, state, in.Provider, in.Cwd, in.Env) }
 	if resume {
 		return agentstart.ResumeAgent(ctx, in)
 	}
@@ -230,7 +230,7 @@ func checkGoalGit(wt *taskwork.TaskWorktreeBinding) error {
 	return nil
 }
 
-func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaReaders) *cobra.Command {
+func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaReaders, state stateDirectory) *cobra.Command {
 	var spec, herdrWorkspace, actor, quotaOverride, choice string
 	var revision int
 	var apply, resume bool
@@ -368,7 +368,7 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 			return e
 		}
 		if !resume {
-			starter, starterErr := (agentRegisterDependencies{now: d.WorkClock.Now}).launchStarter()
+			starter, starterErr := (agentRegisterDependencies{state: state, now: d.WorkClock.Now}).launchStarter()
 			if starterErr != nil {
 				fmt.Fprintf(c.ErrOrStderr(), "Warning: could not read the agent register to identify the starter: %v\n", starterErr)
 			}
@@ -391,14 +391,14 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 		if stored, readErr := agentstart.ReadReceipt(receipt); readErr == nil {
 			before = &stored
 		}
-		out, e := startGoal(c.Context(), plan, receipt, herdr, func() error { return checkGoalGit(wt) }, c.ErrOrStderr(), resume)
+		out, e := startGoal(c.Context(), state, plan, receipt, herdr, func() error { return checkGoalGit(wt) }, c.ErrOrStderr(), resume)
 		// A repeated start of a finished receipt starts nothing and is not logged.
 		if agentstart.StartedNow(before, out) {
 			logAgentChoice(d.Dependencies, string(task.Task.ProjectID), d.WorkClock.Now(), c.ErrOrStderr(), entry)
 		}
 		bindTemp(out.Terminal)
 		if agentStartRegistrationMatches(out, e) {
-			if registerErr := registerGoalAgent(d, plan, out, resume); registerErr != nil {
+			if registerErr := registerGoalAgent(d, state, plan, out, resume); registerErr != nil {
 				fmt.Fprintf(c.ErrOrStderr(), "Warning: could not register started agent: %v; run ply agent hello in the agent session\n", registerErr)
 			}
 		}
@@ -502,8 +502,8 @@ func validateGoalTask(d taskwork.Dependencies, task taskwork.TaskReadbackResult)
 // that only read a receipt (receipt.Read), with or without --resume and also
 // when it lost the reservation to a concurrent start, only writes a post that
 // is missing.
-func registerGoalAgent(d taskwork.Dependencies, plan goalAgentPlan, receipt agentstart.Receipt, resume bool) error {
-	state, err := plyStateDir()
+func registerGoalAgent(d taskwork.Dependencies, stateRoot stateDirectory, plan goalAgentPlan, receipt agentstart.Receipt, resume bool) error {
+	state, err := stateRoot.plyDir()
 	if err != nil {
 		return err
 	}

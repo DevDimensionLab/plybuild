@@ -181,7 +181,7 @@ func TestReadMergesTheSearchesAndTheDetails(t *testing.T) {
 		"PR_direct": node("PR_direct", "REVIEW_REQUIRED", "MERGEABLE", "BLOCKED", "SUCCESS", 0, 0),
 		"PR_own":    node("PR_own", "CHANGES_REQUESTED", "CONFLICTING", "DIRTY", "FAILURE", 2, 1),
 	}}
-	got, err := Read(context.Background(), gh)
+	got, err := Read(context.Background(), ghapi.New(gh, t.TempDir(), nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestNeedsYouOfOwnPullRequests(t *testing.T) {
 		"graphql": {stdout: `{"data":{"viewer":{"login":"me"},"nodes":[` +
 			node("PR_a", "", "MERGEABLE", "CLEAN", "", 0, 3) + `,` + node("PR_b", "APPROVED", "MERGEABLE", "UNSTABLE", "ERROR", 0, 0) + `]}}`},
 	}}
-	got, err := Read(context.Background(), gh)
+	got, err := Read(context.Background(), ghapi.New(gh, t.TempDir(), nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestIncompleteSearchesAreReported(t *testing.T) {
 		"review-requested:@me": search(150, item("PR_x", "o/r", 1, "a")), "user-review-requested:@me": search(0), "assignee:@me": search(0), "author:@me": search(0),
 		"graphql": {stdout: `{"data":{"viewer":{"login":"me"},"nodes":[` + node("PR_x", "", "UNKNOWN", "UNKNOWN", "", 0, 0) + `]}}`},
 	}}
-	got, err := Read(context.Background(), gh)
+	got, err := Read(context.Background(), ghapi.New(gh, t.TempDir(), nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestNothingOnTheUser(t *testing.T) {
 		"review-requested:@me": search(0), "user-review-requested:@me": search(0), "assignee:@me": search(0), "author:@me": search(0),
 		"graphql": {stdout: `{"data":{"viewer":{"login":"me"},"nodes":[]}}`},
 	}}
-	got, err := Read(context.Background(), gh)
+	got, err := Read(context.Background(), ghapi.New(gh, t.TempDir(), nil))
 	if err != nil || got.Viewer != "me" || got.PullRequests == nil || len(got.PullRequests) != 0 || got.IncompleteReasons == nil {
 		t.Fatalf("%+v %v", got, err)
 	}
@@ -285,7 +285,7 @@ func TestFailuresFailTheRead(t *testing.T) {
 			replies[k] = v
 		}
 		replies[c.key] = c.reply
-		if _, err := Read(context.Background(), &fakeGH{replies: replies}); !errors.Is(err, c.want) {
+		if _, err := Read(context.Background(), ghapi.New(&fakeGH{replies: replies}, t.TempDir(), nil)); !errors.Is(err, c.want) {
 			t.Fatalf("%s: %v, want %v", name, err, c.want)
 		}
 	}
@@ -299,7 +299,7 @@ func TestReadHasOneDeadline(t *testing.T) {
 		"review-requested:@me": search(0), "user-review-requested:@me": search(0), "assignee:@me": search(0), "author:@me": search(0),
 		"graphql": {stdout: `{"data":{"viewer":{"login":"me"},"nodes":[]}}`},
 	}}
-	if _, err := Read(ctx, gh); err != nil {
+	if _, err := Read(ctx, ghapi.New(gh, t.TempDir(), nil)); err != nil {
 		t.Fatal(err)
 	}
 	if Deadline != 40*time.Second || len(gh.deadlines) != 1 {
@@ -308,7 +308,7 @@ func TestReadHasOneDeadline(t *testing.T) {
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	gh.deadlines = nil
-	if _, err := Read(ctx, gh); err != nil {
+	if _, err := Read(ctx, ghapi.New(gh, t.TempDir(), nil)); err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range gh.deadlines {
@@ -334,7 +334,7 @@ func TestDetailsComeInBatches(t *testing.T) {
 		"review-requested:@me": search(45, team...), "user-review-requested:@me": search(0), "assignee:@me": search(0),
 		"author:@me": search(2, own...),
 	}, nodes: nodes}
-	got, err := Read(context.Background(), gh)
+	got, err := Read(context.Background(), ghapi.New(gh, t.TempDir(), nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestAFailedBatchFailsTheRead(t *testing.T) {
 		"review-requested:@me": search(25, team...), "user-review-requested:@me": search(0), "assignee:@me": search(0), "author:@me": search(0),
 		"graphql": {code: 1, stdout: `{"message":"Bad Gateway","status":"502"}`},
 	}}
-	if _, err := Read(context.Background(), gh); !errors.Is(err, ghapi.ErrFailed) || len(gh.deadlines) != 2 || len(gh.graphqls) != 1 {
+	if _, err := Read(context.Background(), ghapi.New(gh, t.TempDir(), nil)); !errors.Is(err, ghapi.ErrFailed) || len(gh.deadlines) != 2 || len(gh.graphqls) != 1 {
 		t.Fatalf("%v after %d calls", err, len(gh.deadlines))
 	}
 }
@@ -399,7 +399,7 @@ func TestListIsTheSearchesOnly(t *testing.T) {
 	replies["assignee:@me"] = search(1, user)
 	replies["author:@me"] = search(1, user)
 	gh := &fakeGH{replies: replies, nodes: nodes}
-	got, err := List(context.Background(), gh)
+	got, err := List(context.Background(), ghapi.New(gh, t.TempDir(), nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +428,7 @@ func TestListIsTheSearchesOnly(t *testing.T) {
 	if !reflect.DeepEqual(got.PullRequests, want) || got.IncompleteReasons == nil {
 		t.Fatalf("got  %+v\nwant %+v", got, want)
 	}
-	if _, err := List(context.Background(), &fakeGH{replies: map[string]reply{"review-requested:@me": {code: 4}}}); !errors.Is(err, ghapi.ErrAuth) {
+	if _, err := List(context.Background(), ghapi.New(&fakeGH{replies: map[string]reply{"review-requested:@me": {code: 4}}}, t.TempDir(), nil)); !errors.Is(err, ghapi.ErrAuth) {
 		t.Fatalf("auth: %v", err)
 	}
 }
@@ -471,7 +471,7 @@ func TestDetailsReportsEachPullRequest(t *testing.T) {
 	ids, nodes := detailFixtures(45, 2)
 	delete(nodes, "PR_t45")
 	gh := &fakeGH{nodes: nodes, calls: map[int]reply{2: {code: 1, stdout: `{"message":"Bad Gateway","status":"502"}`}}}
-	got, err := Details(context.Background(), gh, ids)
+	got, err := Details(context.Background(), ghapi.New(gh, t.TempDir(), nil), ids)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +512,7 @@ func TestDetailsReportsEachPullRequest(t *testing.T) {
 func TestDetailsWhenEveryBatchFails(t *testing.T) {
 	ids, nodes := detailFixtures(25, 0)
 	bad := reply{code: 1, stdout: `{"message":"Bad Gateway","status":"502"}`}
-	got, err := Details(context.Background(), &fakeGH{nodes: nodes, calls: map[int]reply{1: bad, 2: bad}}, ids)
+	got, err := Details(context.Background(), ghapi.New(&fakeGH{nodes: nodes, calls: map[int]reply{1: bad, 2: bad}}, t.TempDir(), nil), ids)
 	if c := reasonsOf(got); err != nil || c["unavailable/gh_failed"] != 25 {
 		t.Fatalf("%v %v", c, err)
 	}
@@ -521,7 +521,7 @@ func TestDetailsWhenEveryBatchFails(t *testing.T) {
 // gh not logged in stops the whole read, whichever batch it comes in.
 func TestDetailsStopsWhenGhIsNotLoggedIn(t *testing.T) {
 	ids, nodes := detailFixtures(25, 0)
-	if _, err := Details(context.Background(), &fakeGH{nodes: nodes, calls: map[int]reply{2: {code: 4}}}, ids); !errors.Is(err, ghapi.ErrAuth) {
+	if _, err := Details(context.Background(), ghapi.New(&fakeGH{nodes: nodes, calls: map[int]reply{2: {code: 4}}}, t.TempDir(), nil), ids); !errors.Is(err, ghapi.ErrAuth) {
 		t.Fatalf("got %v", err)
 	}
 
@@ -537,7 +537,7 @@ func TestDetailsTimeoutLeavesTheRest(t *testing.T) {
 			cancel()
 		}
 	}}
-	got, err := Details(ctx, gh, ids)
+	got, err := Details(ctx, ghapi.New(gh, t.TempDir(), nil), ids)
 	if c := reasonsOf(got); err != nil || len(gh.graphqls) != 1 || c["available"] != 20 || c["unavailable/timeout"] != 25 {
 		t.Fatalf("%v %v after %d calls", c, err, len(gh.graphqls))
 	}
@@ -546,7 +546,7 @@ func TestDetailsTimeoutLeavesTheRest(t *testing.T) {
 const samlSearchError = `{"type":"FORBIDDEN","path":["s0","nodes",1],"extensions":{"saml_failure":true}}`
 
 func TestListUsesRESTOnlyForSearchesWithHiddenPullRequests(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fallback := "q=is:pr is:open archived:false review-requested:@me"
 		body := searchResponse(map[string]reply{
@@ -562,7 +562,7 @@ func TestListUsesRESTOnlyForSearchesWithHiddenPullRequests(t *testing.T) {
 				{"node_id":"PR_user","number":4,"user":{"login":"octocat[bot]","type":"User"}},
 				{"node_id":"PR_direct","number":2}]}`},
 		}}
-		got, err := List(context.Background(), gh)
+		got, err := List(context.Background(), ghapi.New(gh, t.TempDir(), nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -603,7 +603,7 @@ func TestListUsesRESTOnlyForSearchesWithHiddenPullRequests(t *testing.T) {
 }
 
 func TestListRejectsGraphQLErrorsOtherThanForbiddenWithoutUsingREST(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Parallel()
 	data := searchResponse(map[string]reply{"review-requested:@me": search(1, "null")}).stdout
 	for _, r := range []reply{
 		{code: 1, stdout: strings.TrimSuffix(data, "}") + `,"errors":[` + samlSearchError + `,{"type":"INTERNAL"}]}`},
@@ -611,29 +611,29 @@ func TestListRejectsGraphQLErrorsOtherThanForbiddenWithoutUsingREST(t *testing.T
 		{code: 2, stdout: strings.TrimSuffix(data, "}") + `,"errors":[` + samlSearchError + `]}`},
 	} {
 		gh := &fakeGH{replies: map[string]reply{"search": r}}
-		if _, err := List(context.Background(), gh); !errors.Is(err, ghapi.ErrFailed) || len(gh.deadlines) != 1 {
+		if _, err := List(context.Background(), ghapi.New(gh, t.TempDir(), nil)); !errors.Is(err, ghapi.ErrFailed) || len(gh.deadlines) != 1 {
 			t.Fatalf("got %v after %d calls", err, len(gh.deadlines))
 		}
 	}
 }
 
 func TestDetailsKeepsVisibleNodesWhenSAMLRefusesOne(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Parallel()
 	ids, nodes := detailFixtures(1, 1)
 	delete(nodes, ids[1])
 	gh := &fakeGH{nodes: nodes}
-	got, err := Details(context.Background(), gh, ids)
+	got, err := Details(context.Background(), ghapi.New(gh, t.TempDir(), nil), ids)
 	if err != nil || len(got) != 2 || got[0].Detail != "available" || !reflect.DeepEqual(got[1].DetailReason, str(DetailRefused)) || len(gh.deadlines) != 1 {
 		t.Fatalf("got %+v, %v after %d calls", got, err, len(gh.deadlines))
 	}
 }
 
 func TestDetailsDoesNotUsePartialDataFromAnInternalGraphQLError(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Parallel()
 	ids, nodes := detailFixtures(0, 1)
 	body := `{"data":{"viewer":{"login":"me"},"nodes":[` + nodes[ids[0]] + `]},"errors":[{"type":"INTERNAL"}]}`
 	gh := &fakeGH{calls: map[int]reply{1: {code: 1, stdout: body}}}
-	got, err := Details(context.Background(), gh, ids)
+	got, err := Details(context.Background(), ghapi.New(gh, t.TempDir(), nil), ids)
 	if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0].DetailReason, str(DetailFailed)) || len(gh.deadlines) != 1 {
 		t.Fatalf("got %+v, %v after %d calls", got, err, len(gh.deadlines))
 	}

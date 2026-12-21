@@ -48,7 +48,7 @@ func goalQuota(codexLeft, claudeLeft float64) *agentFakes {
 // gpt-6-astra) with the given quota readers.
 func runGoalStartQuota(t *testing.T, d taskwork.Dependencies, fakes *agentFakes, extra ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	c := newWorkflowGoalStartCommand(d, fakes.readers())
+	c := newWorkflowGoalStartCommand(d, fakes.readers(), systemAbsoluteStateDirectory)
 	var out, errOut bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&errOut)
@@ -122,7 +122,7 @@ func TestGoalStartRefusesAModelReportedUsedUpAlsoWhenQuotaCannotBeRead(t *testin
 	log := fakeHerdrOnPath(t)
 	quotaReportState(t)
 	report := quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: agentNow.Add(-time.Minute), ResetsAt: agentNow.Add(time.Hour), Reporter: "codex:other"}
-	if err := quota.WriteReport(report, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(report, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	unread := &agentFakes{
@@ -149,10 +149,10 @@ func TestGoalStartRefusesAModelReportedUsedUpAlsoWhenQuotaCannotBeRead(t *testin
 	// the same start goes through once the report is cleared.
 	other := report
 	other.Model = "gpt-6-astra-mini"
-	if err := quota.WriteReport(other, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(other, agentNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := quota.ClearReport(quota.SourceCodex, "gpt-6-astra", agentNow); err != nil {
+	if _, err := quota.SystemState().ClearReport(quota.SourceCodex, "gpt-6-astra", agentNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := runGoalStartQuota(t, d, unread, "--apply"); err != nil {
@@ -282,7 +282,7 @@ func TestGoalStartQuotaOverrideOfAReportedModelRecordsUnknownRates(t *testing.T)
 	d, _, _, _, _ := goalStartFixture(t)
 	fakeHerdrOnPath(t)
 	quotaReportState(t)
-	if err := quota.WriteReport(quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := runGoalStartQuota(t, d, goalQuotaUnknownFakes(), "--apply", "--quota-override", "the report is wrong"); err != nil {
@@ -311,7 +311,7 @@ func TestGoalStartResumeDoesNotReadQuota(t *testing.T) {
 	if err := os.Remove(failStart); err != nil {
 		t.Fatal(err)
 	}
-	if err := quota.WriteReport(quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	fakes := goalQuota(2, 90)
@@ -331,7 +331,7 @@ func TestGoalStartResumeDoesNotReadQuota(t *testing.T) {
 }
 
 func TestGoalStartHelpDescribesTheQuotaGuard(t *testing.T) {
-	long := newWorkflowGoalStartCommand(taskwork.Dependencies{}, goalQuotaUnknown()).Long
+	long := newWorkflowGoalStartCommand(taskwork.Dependencies{}, goalQuotaUnknown(), systemAbsoluteStateDirectory).Long
 	for _, want := range []string{"quota_model_exhausted", "quota_skewed", "--quota-override", "ply quota report"} {
 		if !strings.Contains(long, want) {
 			t.Errorf("goal-start help lacks %q", want)
@@ -351,7 +351,7 @@ func TestGoalStartPreferenceBypassesSkewWithoutOverride(t *testing.T) {
 	if refs := goalStartReserved(t, d); len(refs) != 0 {
 		t.Fatalf("refused start reserved: %+v", refs)
 	}
-	if err := quota.WritePreference(quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceCodex, Until: agentNow.Add(time.Hour), SetAt: agentNow, Reason: "use reserve"}); err != nil {
+	if err := quota.SystemState().WritePreference(quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceCodex, Until: agentNow.Add(time.Hour), SetAt: agentNow, Reason: "use reserve"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := runGoalStartQuota(t, d, goalQuota(5, 90), "--apply"); err != nil {

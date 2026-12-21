@@ -19,8 +19,9 @@ import (
 // quotaHistoryPeriod is the period ply quota history reads without --since.
 const quotaHistoryPeriod = 8 * 24 * time.Hour
 
-// quotaEnv is the clock of ply quota and the quota readers of ply quota report; the directories come from the environment.
+// quotaEnv is the clock of ply quota and the quota readers and state source of ply quota report.
 type quotaEnv struct {
+	state  func() quota.State
 	now    func() time.Time
 	codex  func(context.Context) (*quota.Snapshot, error)
 	claude func() (*quota.Snapshot, error)
@@ -128,7 +129,7 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 					Until         string                 `json:"until"`
 					Series        []quotaHistorySeries   `json:"series"`
 					Invalid       []quotahistory.Invalid `json:"invalid"`
-				}{quotahistory.Kind, 1, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), quotaHistoryJumps(cmd.ErrOrStderr(), h.Series), h.Invalid})
+				}{quotahistory.Kind, 1, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), quotaHistoryJumps(env.state(), cmd.ErrOrStderr(), h.Series), h.Invalid})
 			}
 			return writeQuotaHistoryText(cmd.OutOrStdout(), h)
 		},
@@ -187,10 +188,11 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			now := env.now().UTC().Truncate(time.Second)
 			source := quota.Source(provider)
+			state := env.state()
 			doc := quotaReportDoc{Kind: quotaReportKind, SchemaVersion: 1, Provider: provider, Model: model}
 			if clear {
-				warnUnreadableQuotaReports(cmd.ErrOrStderr(), now, "so nothing was cleared")
-				removed, err := quota.ClearReport(source, model, now)
+				warnUnreadableQuotaReports(state, cmd.ErrOrStderr(), now, "so nothing was cleared")
+				removed, err := state.ClearReport(source, model, now)
 				if err != nil {
 					return err
 				}
@@ -206,8 +208,8 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 				r.RemainingPercent = &remaining
 				doc.RemainingPercent = &remaining
 			}
-			warnUnreadableQuotaReports(cmd.ErrOrStderr(), now, "and are replaced by this report")
-			if err := quota.WriteReport(r, now); err != nil {
+			warnUnreadableQuotaReports(state, cmd.ErrOrStderr(), now, "and are replaced by this report")
+			if err := state.WriteReport(r, now); err != nil {
 				return err
 			}
 			policy := readAgentPolicyOrDefault(cmd.ErrOrStderr())
@@ -227,8 +229,8 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 
 // warnUnreadableQuotaReports writes a warning on stderr when the report file
 // cannot be read; effect says what that means for the command.
-func warnUnreadableQuotaReports(stderr io.Writer, now time.Time, effect string) {
-	if _, err := quota.ReadReports(now); err != nil {
+func warnUnreadableQuotaReports(state quota.State, stderr io.Writer, now time.Time, effect string) {
+	if _, err := state.ReadReports(now); err != nil {
 		fmt.Fprintf(stderr, "warning: quota reports could not be read, %s: %v\n", effect, err)
 	}
 }
@@ -331,8 +333,8 @@ type quotaHistorySeries struct {
 // quotaHistoryJumps classifies the jumps of each series. An early reset gets
 // the reserve whose observed_reset use, by an older Ply, names its series and
 // the second of its point; a used list that cannot be read gives a warning and no IDs.
-func quotaHistoryJumps(stderr io.Writer, series []quotahistory.SeriesView) []quotaHistorySeries {
-	used, err := quota.ReadUsedReserves()
+func quotaHistoryJumps(state quota.State, stderr io.Writer, series []quotahistory.SeriesView) []quotaHistorySeries {
+	used, err := state.ReadUsedReserves()
 	if err != nil {
 		fmt.Fprintln(stderr, "warning: the used quota reserves could not be read; early resets have no reserve_id")
 		logrus.Debugf("quota reserves: %v", err)
@@ -379,5 +381,5 @@ func writeQuotaHistoryText(w io.Writer, h quotahistory.History) error {
 
 func init() {
 	readers := systemAgentQuotaReaders()
-	RootCmd.AddCommand(newQuotaCommand(quotaEnv{now: time.Now, codex: readers.codex, claude: readers.claude}))
+	RootCmd.AddCommand(newQuotaCommand(quotaEnv{state: readers.state, now: time.Now, codex: readers.codex, claude: readers.claude}))
 }

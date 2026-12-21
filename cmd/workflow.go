@@ -17,7 +17,7 @@ func newWorkflowCommand() *cobra.Command {
 		Example:           "  ply workflow status\n  ply workflow status --all --json\n  ply workflow trace task-id --format json",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error { return nil },
 	}
-	command.AddCommand(newWorkflowGoalStartCommand(taskwork.SystemDependencies(), systemAgentQuotaReaders()))
+	command.AddCommand(newWorkflowGoalStartCommand(taskwork.SystemDependencies(), systemAgentQuotaReaders(), systemAbsoluteStateDirectory))
 	command.AddCommand(newWorkflowStatusCommand(taskwork.SystemDependencies()))
 	command.AddCommand(newWorkflowTraceCommand(taskwork.SystemDependencies()))
 	notifications := workflownotification.SystemDependencies()

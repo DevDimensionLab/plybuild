@@ -25,14 +25,6 @@ var (
 	fableReset = time.Date(2026, 12, 13, 15, 59, 59, 783903000, time.UTC)
 )
 
-// claudeUsageState isolates the store and returns the directory that holds it.
-func claudeUsageState(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", dir)
-	return filepath.Join(dir, "ply")
-}
-
 // fakeClaude writes an isolated sh claude that logs its arguments, every
 // stdin line until EOF and its working directory, then runs body.
 func fakeClaude(t *testing.T, body string) (executable, log string) {
@@ -93,9 +85,9 @@ func measuredFable(remaining float64, readAt time.Time) Report {
 }
 
 func TestClaudeModelReportsMeasureFableFromGetUsage(t *testing.T) {
-	claudeUsageState(t)
+	state := State(t.TempDir())
 	exe, _ := fakeClaude(t, realUsage())
-	got, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
+	got, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,9 +97,10 @@ func TestClaudeModelReportsMeasureFableFromGetUsage(t *testing.T) {
 }
 
 func TestClaudeUsageSendsOneGetUsageControlRequestFromTheStoreDirectory(t *testing.T) {
-	store := claudeUsageState(t)
+	state := State(t.TempDir())
+	store := filepath.Dir(state.claudeModelLimitsPath())
 	exe, log := fakeClaude(t, realUsage())
-	if _, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil); err != nil {
+	if _, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(log)
@@ -135,14 +128,14 @@ func TestClaudeUsageSendsOneGetUsageControlRequestFromTheStoreDirectory(t *testi
 }
 
 func TestClaudeModelReportsReuseOneReadForTenMinutes(t *testing.T) {
-	claudeUsageState(t)
+	state := State(t.TempDir())
 	exe, log := fakeClaude(t, realUsage())
 	for i, c := range []struct {
 		at   time.Duration
 		runs int
 		read time.Time
 	}{{0, 1, usageNow}, {9 * time.Minute, 1, usageNow}, {11 * time.Minute, 2, usageNow.Add(11 * time.Minute)}} {
-		got, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow.Add(c.at), ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
+		got, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow.Add(c.at), ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
 		if err != nil || !reflect.DeepEqual(got, []Report{measuredFable(40, c.read)}) {
 			t.Fatalf("call %d: %+v %v", i, got, err)
 		}
@@ -153,10 +146,11 @@ func TestClaudeModelReportsReuseOneReadForTenMinutes(t *testing.T) {
 }
 
 func TestClaudeModelReportsWithoutRefreshNeverStartClaude(t *testing.T) {
-	store := claudeUsageState(t)
+	state := State(t.TempDir())
+	store := filepath.Dir(state.claudeModelLimitsPath())
 	exe, log := fakeClaude(t, realUsage())
 	options := ClaudeUsageOptions{Executable: exe}
-	if got, err := ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow, ClaudeMeasureNever, ClaudeModelLimitsMaxAge, nil); err != nil || got != nil {
+	if got, err := state.ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow, ClaudeMeasureNever, ClaudeModelLimitsMaxAge, nil); err != nil || got != nil {
 		t.Fatalf("without a stored read: %+v %v", got, err)
 	}
 	if err := os.MkdirAll(store, 0o700); err != nil {
@@ -165,19 +159,19 @@ func TestClaudeModelReportsWithoutRefreshNeverStartClaude(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(store, "claude-model-limits.json"), []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow, ClaudeMeasureNever, ClaudeModelLimitsMaxAge, nil); err != nil || got != nil {
+	if got, err := state.ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow, ClaudeMeasureNever, ClaudeModelLimitsMaxAge, nil); err != nil || got != nil {
 		t.Fatalf("with an unreadable stored read: %+v %v", got, err)
 	}
 	if runs := runsIn(t, log); runs != 0 {
 		t.Fatalf("%d runs without refresh", runs)
 	}
-	if _, err := ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil); err != nil {
+	if _, err := state.ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow.Add(5*time.Minute), ClaudeMeasureNever, ClaudeModelLimitsMaxAge, nil); err != nil || !reflect.DeepEqual(got, []Report{measuredFable(40, usageNow)}) {
+	if got, err := state.ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow.Add(5*time.Minute), ClaudeMeasureNever, ClaudeModelLimitsMaxAge, nil); err != nil || !reflect.DeepEqual(got, []Report{measuredFable(40, usageNow)}) {
 		t.Fatalf("fresh stored read: %+v %v", got, err)
 	}
-	if got, err := ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow.Add(11*time.Minute), ClaudeMeasureNever, ClaudeModelLimitsMaxAge, nil); err != nil || got != nil {
+	if got, err := state.ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow.Add(11*time.Minute), ClaudeMeasureNever, ClaudeModelLimitsMaxAge, nil); err != nil || got != nil {
 		t.Fatalf("old stored read: %+v %v", got, err)
 	}
 	if runs := runsIn(t, log); runs != 1 {
@@ -188,16 +182,16 @@ func TestClaudeModelReportsWithoutRefreshNeverStartClaude(t *testing.T) {
 // ply agent choose preview uses the stored read whatever its age, until
 // each limit's reset, and never starts Claude Code (PLAN-394).
 func TestClaudeModelReportsOfAnyAgeUseTheStoredReadUntilItsReset(t *testing.T) {
-	claudeUsageState(t)
+	state := State(t.TempDir())
 	exe, log := fakeClaude(t, realUsage())
 	options := ClaudeUsageOptions{Executable: exe}
-	if _, err := ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil); err != nil {
+	if _, err := state.ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ClaudeModelReports(context.Background(), options, DefaultPolicy(), fableReset.Add(-time.Second), ClaudeMeasureNever, ClaudeModelLimitsAnyAge, nil); err != nil || !reflect.DeepEqual(got, []Report{measuredFable(40, usageNow)}) {
+	if got, err := state.ClaudeModelReports(context.Background(), options, DefaultPolicy(), fableReset.Add(-time.Second), ClaudeMeasureNever, ClaudeModelLimitsAnyAge, nil); err != nil || !reflect.DeepEqual(got, []Report{measuredFable(40, usageNow)}) {
 		t.Fatalf("a day-old stored read: %+v %v", got, err)
 	}
-	if got, err := ClaudeModelReports(context.Background(), options, DefaultPolicy(), fableReset, ClaudeMeasureNever, ClaudeModelLimitsAnyAge, nil); err != nil || got != nil {
+	if got, err := state.ClaudeModelReports(context.Background(), options, DefaultPolicy(), fableReset, ClaudeMeasureNever, ClaudeModelLimitsAnyAge, nil); err != nil || got != nil {
 		t.Fatalf("at the limit's reset: %+v %v", got, err)
 	}
 	if runs := runsIn(t, log); runs != 1 {
@@ -225,9 +219,10 @@ func TestClaudeModelReportsTolerateWhatTheyCannotUse(t *testing.T) {
 		"utilization over 100":    {`{"rate_limits_available":true,"rate_limits":{"model_scoped":[{"display_name":"Fable","utilization":130,` + reset + `}]}}`, map[string]float64{"claude-fable-5-2": 0}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			store := claudeUsageState(t)
+			state := State(t.TempDir())
+			store := filepath.Dir(state.claudeModelLimitsPath())
 			exe, _ := fakeClaude(t, usageAnswer(c.response))
-			got, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
+			got, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -254,9 +249,10 @@ func TestClaudeModelReportsFailWithoutAUsableAnswer(t *testing.T) {
 		"null response":     usageAnswer(`null`),
 	} {
 		t.Run(name, func(t *testing.T) {
-			store := claudeUsageState(t)
+			state := State(t.TempDir())
+			store := filepath.Dir(state.claudeModelLimitsPath())
 			exe, _ := fakeClaude(t, body)
-			got, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
+			got, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
 			if err == nil || got != nil {
 				t.Fatalf("got %+v, %v", got, err)
 			}
@@ -268,9 +264,10 @@ func TestClaudeModelReportsFailWithoutAUsableAnswer(t *testing.T) {
 }
 
 func TestClaudeUsageTimesOut(t *testing.T) {
-	store := claudeUsageState(t)
+	state := State(t.TempDir())
+	store := filepath.Dir(state.claudeModelLimitsPath())
 	exe, _ := fakeClaude(t, "exec sleep 3600")
-	got, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe, Timeout: 300 * time.Millisecond}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
+	got, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe, Timeout: 300 * time.Millisecond}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
 	if !errors.Is(err, ErrTimeout) || got != nil {
 		t.Fatalf("got %+v, %v", got, err)
 	}
@@ -286,7 +283,8 @@ func TestClaudeUsageTimesOut(t *testing.T) {
 // and frees the FIFO reader.
 func TestClaudeUsageCanceledDuringTheReadReapsItsChildren(t *testing.T) {
 	const bound = time.Minute
-	store := claudeUsageState(t)
+	state := State(t.TempDir())
+	store := filepath.Dir(state.claudeModelLimitsPath())
 	dir := t.TempDir()
 	fifo, pidfile := filepath.Join(dir, "child"), filepath.Join(dir, "grandchild.pid")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
@@ -324,7 +322,7 @@ func TestClaudeUsageCanceledDuringTheReadReapsItsChildren(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		reports, err := ClaudeModelReports(ctx, ClaudeUsageOptions{Executable: exe, Timeout: time.Hour}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
+		reports, err := state.ClaudeModelReports(ctx, ClaudeUsageOptions{Executable: exe, Timeout: time.Hour}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
 		done <- result{reports, err}
 	}()
 	select {
@@ -360,12 +358,13 @@ func TestClaudeUsageCanceledDuringTheReadReapsItsChildren(t *testing.T) {
 }
 
 func TestClaudeModelReportsThatCannotBeStoredAreGivenWithAStoreError(t *testing.T) {
-	store := claudeUsageState(t)
+	state := State(t.TempDir())
+	store := filepath.Dir(state.claudeModelLimitsPath())
 	if err := os.MkdirAll(filepath.Join(store, "claude-model-limits.json", "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	exe, _ := fakeClaude(t, realUsage())
-	got, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
+	got, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
 	if !errors.Is(err, ErrClaudeModelLimitsNotStored) || !reflect.DeepEqual(got, []Report{measuredFable(40, usageNow)}) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
@@ -374,20 +373,22 @@ func TestClaudeModelReportsThatCannotBeStoredAreGivenWithAStoreError(t *testing.
 // ply agent measures only when the attempt can be remembered: without the
 // mark a failing measurement would start Claude Code at every call.
 func TestClaudeModelReportsPacedDoNotMeasureWhenTheAttemptCannotBeStored(t *testing.T) {
-	store := claudeUsageState(t)
+	state := State(t.TempDir())
+	store := filepath.Dir(state.claudeModelLimitsPath())
 	if err := os.MkdirAll(filepath.Join(store, "claude-model-limits.json", "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	exe, log := fakeClaude(t, realUsage())
-	got, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasurePaced, ClaudeModelLimitsMaxAge, nil)
+	got, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasurePaced, ClaudeModelLimitsMaxAge, nil)
 	if err == nil || errors.Is(err, ErrClaudeModelLimitsNotStored) || got != nil || runsIn(t, log) != 0 {
 		t.Fatalf("got %+v, %v after %d runs", got, err, runsIn(t, log))
 	}
 }
 
 func TestClaudeModelReportsWithoutClaudeAreNone(t *testing.T) {
-	store := claudeUsageState(t)
-	got, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: filepath.Join(t.TempDir(), "claude")}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
+	state := State(t.TempDir())
+	store := filepath.Dir(state.claudeModelLimitsPath())
+	got, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: filepath.Join(t.TempDir(), "claude")}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
 	if err != nil || got != nil {
 		t.Fatalf("got %+v, %v", got, err)
 	}
@@ -397,11 +398,11 @@ func TestClaudeModelReportsWithoutClaudeAreNone(t *testing.T) {
 }
 
 func TestClaudeModelReportsFollowThePolicysModelIDs(t *testing.T) {
-	claudeUsageState(t)
+	state := State(t.TempDir())
 	exe, _ := fakeClaude(t, realUsage())
 	policy := DefaultPolicy()
 	policy.Providers[SourceClaude] = map[string][]ModelChoice{LevelExpert: {{Model: "claude-fable-6-0", Effort: "high"}}, LevelStandard: {{Model: "claude-opus-5-5", Effort: "medium"}}}
-	got, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, policy, usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
+	got, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, policy, usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
 	if err != nil || len(got) != 1 || got[0].Model != "claude-fable-6-0" || *got[0].RemainingPercent != 40 {
 		t.Fatalf("got %+v, %v", got, err)
 	}
@@ -418,14 +419,14 @@ func recorder(points *[]recordedPoint) func(string, quotahistory.Point) {
 }
 
 func TestClaudeModelReportsRecordAPointPerModelLimitOfEachNewRead(t *testing.T) {
-	claudeUsageState(t)
+	state := State(t.TempDir())
 	exe, _ := fakeClaude(t, realUsage())
 	var points []recordedPoint
 	for i, c := range []struct {
 		at     time.Duration
 		points int
 	}{{0, 1}, {5 * time.Minute, 1}, {11 * time.Minute, 2}} {
-		if _, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow.Add(c.at), ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, recorder(&points)); err != nil {
+		if _, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow.Add(c.at), ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, recorder(&points)); err != nil {
 			t.Fatal(err)
 		}
 		if len(points) != c.points {
@@ -443,12 +444,12 @@ func TestClaudeModelReportsRecordAPointPerModelLimitOfEachNewRead(t *testing.T) 
 // gives no point and no error.
 func TestClaudeModelReportsRecordNoPointForALabelThatNamesNoSeries(t *testing.T) {
 	const reset = `"resets_at":"2026-12-13T15:59:59.783903+00:00"`
-	claudeUsageState(t)
+	state := State(t.TempDir())
 	exe, _ := fakeClaude(t, usageAnswer(`{"rate_limits_available":true,"rate_limits":{"model_scoped":[`+
 		`{"display_name":"Fable 5","utilization":60,`+reset+`},{"display_name":"../x","utilization":50,`+reset+`},{"display_name":"","utilization":40,`+reset+`},`+
 		`{"display_name":"Nimbus-2","utilization":10,`+reset+`}]}}`))
 	var points []recordedPoint
-	if _, err := ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, recorder(&points)); err != nil {
+	if _, err := state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, recorder(&points)); err != nil {
 		t.Fatal(err)
 	}
 	if len(points) != 1 || points[0].series != "claude.model.nimbus-2" || points[0].point.Used != 10 {
@@ -460,12 +461,13 @@ func TestClaudeModelReportsRecordNoPointForALabelThatNamesNoSeries(t *testing.T)
 // an attempt is younger; choose and start (unpaced) measure whatever the
 // attempt. A failed attempt keeps the last read for ply agent choose preview.
 func TestClaudeModelReportsPacedWaitTenMinutesAfterAnAttempt(t *testing.T) {
-	store := claudeUsageState(t)
+	state := State(t.TempDir())
+	store := filepath.Dir(state.claudeModelLimitsPath())
 	working, workingLog := fakeClaude(t, realUsage())
 	failing, failingLog := fakeClaude(t, "printf '%s\n' garbage")
 	var points []recordedPoint
 	call := func(exe string, after time.Duration, measure ClaudeMeasure, maxAge time.Duration) ([]Report, error) {
-		return ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow.Add(after), measure, maxAge, recorder(&points))
+		return state.ClaudeModelReports(context.Background(), ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow.Add(after), measure, maxAge, recorder(&points))
 	}
 	runs := func(step string, wantWorking, wantFailing int) {
 		t.Helper()
@@ -516,10 +518,11 @@ func TestClaudeModelReportsPacedWaitTenMinutesAfterAnAttempt(t *testing.T) {
 
 // A file with only an attempt is valid: it holds ply agent back and gives no reports.
 func TestClaudeModelReportsPacedWaitAfterAFirstAttemptThatFailed(t *testing.T) {
-	store := claudeUsageState(t)
+	state := State(t.TempDir())
+	store := filepath.Dir(state.claudeModelLimitsPath())
 	exe, log := fakeClaude(t, "printf '%s\n' garbage")
 	options := ClaudeUsageOptions{Executable: exe}
-	if got, err := ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow, ClaudeMeasurePaced, ClaudeModelLimitsMaxAge, nil); err == nil || got != nil {
+	if got, err := state.ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow, ClaudeMeasurePaced, ClaudeModelLimitsMaxAge, nil); err == nil || got != nil {
 		t.Fatalf("failed measurement: %+v %v", got, err)
 	}
 	if stored := storedLimits(t, store); !stored.AttemptedAt.Equal(usageNow) || !stored.ReadAt.IsZero() {
@@ -529,7 +532,7 @@ func TestClaudeModelReportsPacedWaitAfterAFirstAttemptThatFailed(t *testing.T) {
 		measure ClaudeMeasure
 		maxAge  time.Duration
 	}{{ClaudeMeasurePaced, ClaudeModelLimitsMaxAge}, {ClaudeMeasureNever, ClaudeModelLimitsAnyAge}} {
-		if got, err := ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow.Add(5*time.Minute), c.measure, c.maxAge, nil); err != nil || got != nil {
+		if got, err := state.ClaudeModelReports(context.Background(), options, DefaultPolicy(), usageNow.Add(5*time.Minute), c.measure, c.maxAge, nil); err != nil || got != nil {
 			t.Fatalf("measure %v: %+v %v", c.measure, got, err)
 		}
 	}
@@ -564,7 +567,8 @@ func TestClaudeModelReportsWaitingForTheLockUseWhatWasStoredMeanwhile(t *testing
 		"canceled while waiting never starts": {ClaudeMeasurePaced, "", nil, 0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			store := claudeUsageState(t)
+			state := State(t.TempDir())
+			store := filepath.Dir(state.claudeModelLimitsPath())
 			exe, log := fakeClaude(t, realUsage())
 			if err := os.MkdirAll(store, 0o700); err != nil {
 				t.Fatal(err)
@@ -591,7 +595,7 @@ func TestClaudeModelReportsWaitingForTheLockUseWhatWasStoredMeanwhile(t *testing
 			defer cancel()
 			done := make(chan result, 1)
 			go func() {
-				reports, err := ClaudeModelReports(ctx, ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, c.measure, ClaudeModelLimitsMaxAge, nil)
+				reports, err := state.ClaudeModelReports(ctx, ClaudeUsageOptions{Executable: exe}, DefaultPolicy(), usageNow, c.measure, ClaudeModelLimitsMaxAge, nil)
 				done <- result{reports, err}
 			}()
 			select {

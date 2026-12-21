@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/devdimensionlab/plybuild/internal/adapter/process"
 	"github.com/devdimensionlab/plybuild/internal/ghapi"
 )
 
@@ -173,11 +172,11 @@ func searchQuery() string {
 }
 
 // searchAll runs one query and merges the four lists of hits with their reasons.
-func searchAll(ctx context.Context, runner process.Runner) (found, error) {
+func searchAll(ctx context.Context, client ghapi.Client) (found, error) {
 	var body struct {
 		Data map[string]json.RawMessage
 	}
-	stdout, err := runGraphQL(ctx, runner, searchQuery())
+	stdout, err := runGraphQL(ctx, client, searchQuery())
 	if errors.Is(err, ghapi.ErrNotPermitted) {
 		return found{}, fmt.Errorf("%w: GitHub refused the search", ghapi.ErrFailed)
 	}
@@ -197,7 +196,7 @@ func searchAll(ctx context.Context, runner process.Runner) (found, error) {
 	}
 	hits := make([][]searchHit, len(searches))
 	for i, result := range results {
-		rows, incomplete, err := searchHits(ctx, runner, searches[i].qualifier, result)
+		rows, incomplete, err := searchHits(ctx, client, searches[i].qualifier, result)
 		if err != nil {
 			return found{}, err
 		}
@@ -243,14 +242,14 @@ func (f *found) merge(hits [][]searchHit) {
 // Read runs the searches and the details calls within Deadline, for
 // PlyGitHubPullRequests@1: a batch without details fails the whole read.
 // Errors carry one of the ghapi codes.
-func Read(ctx context.Context, runner process.Runner) (Result, error) {
+func Read(ctx context.Context, client ghapi.Client) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, Deadline)
 	defer cancel()
-	f, err := searchAll(ctx, runner)
+	f, err := searchAll(ctx, client)
 	if err != nil {
 		return Result{}, err
 	}
-	if _, err := details(ctx, runner, f.ids, f.prs, true); err != nil {
+	if _, err := details(ctx, client, f.ids, f.prs, true); err != nil {
 		return Result{}, err
 	}
 	for i := range f.prs {
@@ -260,10 +259,10 @@ func Read(ctx context.Context, runner process.Runner) (Result, error) {
 }
 
 // List reads the overview within ListDeadline.
-func List(ctx context.Context, runner process.Runner) (ListResult, error) {
+func List(ctx context.Context, client ghapi.Client) (ListResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, ListDeadline)
 	defer cancel()
-	f, err := searchAll(ctx, runner)
+	f, err := searchAll(ctx, client)
 	if err != nil {
 		return ListResult{}, err
 	}
@@ -290,7 +289,7 @@ func ValidateDetailIDs(ids []string) error {
 
 // Details reads the given IDs in order within Deadline. A batch without
 // details leaves its pull requests unavailable with a reason.
-func Details(ctx context.Context, runner process.Runner, ids []string) ([]Detailed, error) {
+func Details(ctx context.Context, client ghapi.Client, ids []string) ([]Detailed, error) {
 	if err := ValidateDetailIDs(ids); err != nil {
 		return nil, err
 	}
@@ -300,7 +299,7 @@ func Details(ctx context.Context, runner process.Runner, ids []string) ([]Detail
 	for i := range prs {
 		prs[i].Detail = "unavailable"
 	}
-	reasons, err := details(ctx, runner, ids, prs, false)
+	reasons, err := details(ctx, client, ids, prs, false)
 	if err != nil {
 		return nil, err
 	}
@@ -337,12 +336,12 @@ const detailsQuery = `query{viewer{login} nodes(ids:[%s]){... on PullRequest{id 
 
 // details fills the detail fields in batches of at most 20. An unavailable
 // batch fails Read, while Details marks each ID with a detail_reason.
-func details(ctx context.Context, runner process.Runner, ids []string, prs []PullRequest, strict bool) ([]string, error) {
+func details(ctx context.Context, client ghapi.Client, ids []string, prs []PullRequest, strict bool) ([]string, error) {
 	reasons := make([]string, len(ids))
 	offset := 0
 	for batch := range slices.Chunk(ids, batchSize) {
 		end := offset + len(batch)
-		err := readBatch(ctx, runner, batch, prs[offset:end], strict)
+		err := readBatch(ctx, client, batch, prs[offset:end], strict)
 		switch {
 		case err == nil:
 			for i, pr := range prs[offset:end] {
@@ -367,7 +366,7 @@ func details(ctx context.Context, runner process.Runner, ids []string, prs []Pul
 }
 
 // readBatch reads one batch and fills the pull requests GitHub returned.
-func readBatch(ctx context.Context, runner process.Runner, ids []string, prs []PullRequest, fromSearch bool) error {
+func readBatch(ctx context.Context, client ghapi.Client, ids []string, prs []PullRequest, fromSearch bool) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("%w: the details did not come within %s", ghapi.ErrTimeout, Deadline)
 	}
@@ -375,7 +374,7 @@ func readBatch(ctx context.Context, runner process.Runner, ids []string, prs []P
 	for i, id := range ids {
 		quoted[i] = `"` + id + `"`
 	}
-	stdout, err := runGraphQL(ctx, runner, fmt.Sprintf(detailsQuery, strings.Join(quoted, ",")))
+	stdout, err := runGraphQL(ctx, client, fmt.Sprintf(detailsQuery, strings.Join(quoted, ",")))
 	if errors.Is(err, ghapi.ErrNotPermitted) {
 		return fmt.Errorf("%w: GitHub refused the details", ghapi.ErrFailed)
 	}
@@ -406,8 +405,8 @@ func readBatch(ctx context.Context, runner process.Runner, ids []string, prs []P
 	return nil
 }
 
-func runGraphQL(ctx context.Context, runner process.Runner, query string) ([]byte, error) {
-	return ghapi.Run(ctx, runner, []string{"api", "graphql", "-f", "query=" + query})
+func runGraphQL(ctx context.Context, client ghapi.Client, query string) ([]byte, error) {
+	return client.Run(ctx, []string{"api", "graphql", "-f", "query=" + query})
 }
 
 // detailNode is one pull request in the GraphQL answer; null when GitHub refused it.

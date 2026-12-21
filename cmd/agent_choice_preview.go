@@ -68,7 +68,7 @@ func newAgentChoosePreviewCommand(readers agentQuotaReaders) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			preview := agentChoicePreview{Kind: agentChoicePreviewKind, SchemaVersion: 1, Reserves: readQuotaReserves(io.Discard, readers.now()), ClaudeModelLimitsReadAt: claudeModelLimitsReadAt(a.Providers), Assessment: a}
+			preview := agentChoicePreview{Kind: agentChoicePreviewKind, SchemaVersion: 1, Reserves: readQuotaReserves(readers.state(), io.Discard, readers.now()), ClaudeModelLimitsReadAt: claudeModelLimitsReadAt(a.Providers), Assessment: a}
 			levels := map[string]*agentChoicePreviewLevel{quota.LevelLight: &preview.Light, quota.LevelStandard: &preview.Standard, quota.LevelExpert: &preview.Expert}
 			var text strings.Builder
 			for _, level := range quota.Levels {

@@ -67,10 +67,11 @@ func TestFolderTrustReportsOneLinePerStart(t *testing.T) {
 	}
 	shown := strings.ReplaceAll(cwd, "\n", `\n`)
 	checkLaunchTrust(t, "claude")
+	state := fixedStateDirectory(t.TempDir())
 	config := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json")
 	var stderr strings.Builder
 	for _, want := range []string{"folder trust: written " + shown + " (" + config + ")\n", "folder trust: present " + shown + "\n"} {
-		ensureFolderTrust(t.Context(), &stderr, "claude", cwd, nil)
+		ensureFolderTrust(t.Context(), &stderr, state, "claude", cwd, nil)
 		if stderr.String() != want {
 			t.Fatalf("stderr %q, want %q", stderr.String(), want)
 		}
@@ -79,29 +80,25 @@ func TestFolderTrustReportsOneLinePerStart(t *testing.T) {
 	if err := os.Remove(config); err != nil {
 		t.Fatal(err)
 	}
-	ensureFolderTrust(t.Context(), &stderr, "claude", cwd, nil)
+	ensureFolderTrust(t.Context(), &stderr, state, "claude", cwd, nil)
 	if got := stderr.String(); !strings.HasPrefix(got, "Warning: folder trust: ") || !strings.Contains(got, config) || strings.Count(got, "\n") != 1 {
 		t.Fatalf("warning: %q", got)
 	}
 }
 
 func TestFolderTrustWarningWithoutConfigPath(t *testing.T) {
+	t.Parallel()
 	for _, source := range []string{"state", "provider"} {
 		t.Run(source, func(t *testing.T) {
-			var want error
+			t.Parallel()
+			state := fixedStateDirectory(t.TempDir())
+			want := errors.New("unknown provider \"other\"")
 			if source == "state" {
-				t.Setenv("XDG_STATE_HOME", "")
-				t.Setenv("HOME", "")
-				t.Setenv("USERPROFILE", "")
-				_, want = plyStateDir()
-				if want == nil {
-					t.Fatal("expected state directory lookup to fail")
-				}
-			} else {
-				want = errors.New("unknown provider \"other\"")
+				want = errors.New("home unavailable")
+				state = func() (string, error) { return "", want }
 			}
 			var stderr strings.Builder
-			ensureFolderTrust(t.Context(), &stderr, "other", t.TempDir(), nil)
+			ensureFolderTrust(t.Context(), &stderr, state, "other", t.TempDir(), nil)
 			if got := stderr.String(); got != "Warning: folder trust: "+want.Error()+"\n" {
 				t.Fatalf("warning %q", got)
 			}

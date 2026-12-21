@@ -404,7 +404,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 				return err
 			}
 		}
-		state, err := plyStateDir()
+		state, err := d.register.state.plyDir()
 		if err != nil {
 			return err
 		}
@@ -477,7 +477,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			env = append(env, agentstart.StarterEnv(starter))
 			// The agent replaces this process, so the start is logged first.
 			d.logStart(p, c.ErrOrStderr())
-			ensureFolderTrust(c.Context(), c.ErrOrStderr(), string(p.Choice.Provider), p.Cwd, env)
+			ensureFolderTrust(c.Context(), c.ErrOrStderr(), d.register.state, string(p.Choice.Provider), p.Cwd, env)
 			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.prompt(), p.Name, env)
 		}
 		// A resume continues in the workspace its start created.
@@ -614,7 +614,7 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 	}
 	env, bindTemp := agentBuildEnv(p.Cwd, p.root, in.Key, p.Name, stderr)
 	in.Env = append(in.Env, env...)
-	in.BeforeAgentStart = func() { ensureFolderTrust(ctx, stderr, in.Provider, in.Cwd, in.Env) }
+	in.BeforeAgentStart = func() { ensureFolderTrust(ctx, stderr, d.register.state, in.Provider, in.Cwd, in.Env) }
 	receipt, startErr := run(ctx, in)
 	bindTemp(receipt.Terminal)
 	if agentStartRegistrationMatches(receipt, startErr) {

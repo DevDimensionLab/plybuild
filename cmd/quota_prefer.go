@@ -17,7 +17,7 @@ func newQuotaPreferCommand(env quotaEnv) *cobra.Command {
 			if len(args) != 0 || c.Flags().Changed("until") || c.Flags().Changed("reason") {
 				return quotaInvalid("--clear takes no provider, --until or --reason")
 			}
-			if err := quota.ClearPreference(); err != nil {
+			if err := env.state().ClearPreference(); err != nil {
 				return err
 			}
 			fmt.Fprintln(c.OutOrStdout(), "Quota preference cleared")
@@ -41,7 +41,7 @@ func newQuotaPreferCommand(env quotaEnv) *cobra.Command {
 			return quotaInvalid("--until must be in the future")
 		}
 		p := quota.Preference{Kind: quota.PreferenceKind, Provider: quota.Source(args[0]), Until: expires.UTC(), Reason: reason, SetAt: now}
-		if err := quota.WritePreference(p); err != nil {
+		if err := env.state().WritePreference(p); err != nil {
 			return err
 		}
 		fmt.Fprintf(c.OutOrStdout(), "%s preferred until %s: %s\n", p.Provider, agentTime(p.Until), p.Reason)

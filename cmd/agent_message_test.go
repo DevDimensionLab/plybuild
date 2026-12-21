@@ -91,7 +91,7 @@ func messageWorld(t *testing.T) (string, *fakeMessageHerdr) {
 
 func registerPost(t *testing.T, r agentregister.Record) {
 	t.Helper()
-	state, err := plyStateDir()
+	state, err := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func runMessageWithStderr(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin stri
 // messageDependencies is what the message commands read and write in a test:
 // the system workspace, herdr and a clock that only sleep moves.
 func messageDependencies(herdr *fakeMessageHerdr, d workspace.Dependencies) agentMessageDependencies {
-	register := agentRegisterDependencies{workspace: d, herdr: herdr, now: func() time.Time { return registerNow }}
+	register := agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: d, herdr: herdr, now: func() time.Time { return registerNow }}
 	now := registerNow
 	return agentMessageDependencies{
 		register: register, herdr: herdr,
@@ -156,7 +156,7 @@ func TestAgentMessageDeliveryUpdatesTheRecipientStatus(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			root, herdr := messageWorld(t)
 			actor := "claude:" + messageRecipientID
-			state, err := plyStateDir()
+			state, err := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -682,7 +682,7 @@ func TestAgentMessageDeliveryWithUnreadableQuestionInventoryWarnsAndKeepsDeliver
 func TestAgentMessageHelpNamesAnAgentThatExists(t *testing.T) {
 	_, herdr := messageWorld(t)
 	ws := workspace.SystemDependencies()
-	register := agentRegisterDependencies{workspace: ws, herdr: herdr, now: time.Now}
+	register := agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: ws, herdr: herdr, now: time.Now}
 	command := newAgentMessageCommand(agentMessageDependencies{register: register, herdr: herdr, now: time.Now})
 	if strings.Contains(command.Example, "ply-planner") || !strings.Contains(command.Example, "send plybuild-plan ") {
 		t.Fatalf("example %q", command.Example)
@@ -1334,7 +1334,7 @@ func TestAgentMessageDeliverPendingFailsWhenARegisterPostCannotBeRead(t *testing
 		t.Fatal(err)
 	}
 	herdr.screen = messageFieldEmpty
-	state, err := plyStateDir()
+	state, err := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1398,7 +1398,7 @@ func TestAgentMessageDeliverPendingDoesNotTryAnUnregisteredRecipientAgain(t *tes
 		t.Fatal(err)
 	}
 	herdr.screen = messageFieldEmpty
-	state, err := plyStateDir()
+	state, err := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 	if err != nil {
 		t.Fatal(err)
 	}

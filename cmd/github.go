@@ -49,15 +49,19 @@ type githubActionsEnv struct {
 	ensure func(ctx context.Context, owner, name string) (githubrepo.Repo, bool, error)
 }
 
-func systemGitHubActionsEnv(runner process.Runner) githubActionsEnv {
+func systemGitHubActionsEnv(runner process.Runner, state stateDirectory) githubActionsEnv {
+	client := func() ghapi.Client {
+		root, err := state()
+		return ghapi.New(runner, root, err)
+	}
 	return githubActionsEnv{
 		read: func(ctx context.Context, year int, month time.Month) (githubbilling.Usage, error) {
-			return githubbilling.Read(ctx, runner, year, month)
+			return githubbilling.Read(ctx, client(), year, month)
 		},
-		prs:  func(ctx context.Context) (githubprs.Result, error) { return githubprs.Read(ctx, runner) },
-		list: func(ctx context.Context) (githubprs.ListResult, error) { return githubprs.List(ctx, runner) },
+		prs:  func(ctx context.Context) (githubprs.Result, error) { return githubprs.Read(ctx, client()) },
+		list: func(ctx context.Context) (githubprs.ListResult, error) { return githubprs.List(ctx, client()) },
 		details: func(ctx context.Context, ids []string) ([]githubprs.Detailed, error) {
-			return githubprs.Details(ctx, runner, ids)
+			return githubprs.Details(ctx, client(), ids)
 		},
 		now:    time.Now,
 		home:   os.UserHomeDir,
@@ -430,5 +434,5 @@ func newGitHubRepoCommand(env githubActionsEnv) *cobra.Command {
 }
 
 func init() {
-	RootCmd.AddCommand(newGitHubCommand(systemGitHubActionsEnv(process.SystemRunner().Runner)))
+	RootCmd.AddCommand(newGitHubCommand(systemGitHubActionsEnv(process.SystemRunner().Runner, systemStateDirectory)))
 }

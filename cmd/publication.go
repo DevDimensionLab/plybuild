@@ -48,10 +48,10 @@ func publisherConversation() string {
 }
 
 func newPublicationCommand(d workspace.Dependencies) *cobra.Command {
-	return newPublicationCommandWith(d, agentlaunch.Start)
+	return newPublicationCommandWith(d, systemAbsoluteStateDirectory, agentlaunch.Start)
 }
 
-func newPublicationCommandWith(d workspace.Dependencies, start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error)) *cobra.Command {
+func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error)) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "publication",
 		Short: "Publish, list, show and withdraw runs that other applications deliver through Ply",
@@ -264,7 +264,7 @@ func newPublicationCommandWith(d workspace.Dependencies, start func(context.Cont
 	withdrawCommand.Flags().StringVar(&withdrawCategory, "category", "", "category (required)")
 	withdrawCommand.Flags().StringVar(&withdrawAgent, "agent", "", "agent")
 	withdrawCommand.Flags().StringVar(&withdrawActor, "actor", "", "who withdraws (default: PLY_ACTOR)")
-	addShareCommands(command, addFlags, open, func() workspace.ProjectRecord { return resolved }, d, start, &format)
+	addShareCommands(command, addFlags, open, func() workspace.ProjectRecord { return resolved }, d, state, start, &format)
 	return command
 }
 

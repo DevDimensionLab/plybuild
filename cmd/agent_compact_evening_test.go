@@ -23,7 +23,7 @@ const preparationRef = "ply:PLAN-358/evening-compaction"
 func runEvening(t *testing.T, herdr *fakeCompactHerdr, now func() time.Time, args ...string) (string, error) {
 	t.Helper()
 	command := newAgentCompactCommand(agentMessageDependencies{
-		register: agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: herdr},
+		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: herdr},
 		herdr:    herdr, now: now, sleep: func(time.Duration) {},
 	})
 	var stdout bytes.Buffer
@@ -163,7 +163,7 @@ func TestEveningSkipsAgentWithoutRepo(t *testing.T) {
 			herdr.after = strings.Replace(compactAfter, "ctx 0%", "ctx 40%", 1)
 			record := agentregister.Record{Actor: "claude:" + messageRecipientID, Name: "b-plan", Project: "b", Repo: "b-app"}
 			registerPost(t, record)
-			state, err := plyStateDir()
+			state, err := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -319,7 +319,7 @@ func TestEveningUsesPreparationHistory(t *testing.T) {
 func recordPriorEveningAttempt(t *testing.T, herdr *fakeCompactHerdr, now time.Time, outcome string) {
 	t.Helper()
 	d := agentMessageDependencies{
-		register: agentRegisterDependencies{workspace: workspace.SystemDependencies()},
+		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies()},
 		herdr:    herdr, now: func() time.Time { return now }, sleep: func(time.Duration) {},
 	}
 	records, err := d.records()

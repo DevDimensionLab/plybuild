@@ -45,18 +45,6 @@ type rateLimitState struct {
 	Consecutive int       `json:"consecutive"`
 }
 
-func rateLimitPath() (string, error) {
-	root := os.Getenv("XDG_STATE_HOME")
-	if root == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", ErrRateLimitState
-		}
-		root = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(root, "ply", "github-rate-limit.json"), nil
-}
-
 func readRateLimit(path string) (rateLimitState, error) {
 	var state rateLimitState
 	info, err := os.Lstat(path)

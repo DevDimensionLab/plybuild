@@ -102,7 +102,9 @@ func (r Reserve) valid(now time.Time) bool {
 	return strings.TrimSpace(r.ID) != "" && r.ExpiresAt.After(now) && ValidateReserveType(r.Provider, r.Kind, r.Model) == nil
 }
 
-func reservesPath() string { return filepath.Join(filepath.Dir(reportsPath()), "quota-reserves.json") }
+func (state State) reservesPath() string {
+	return state.path("quota-reserves.json")
+}
 
 // reserveFile retains the original JSON entries and extension fields. Only
 // an explicitly consumed or removed entry is taken out; reads project the
@@ -115,9 +117,9 @@ type reserveFile struct {
 	removed []json.RawMessage
 }
 
-func readReserveFile() (reserveFile, error) {
+func (state State) readReserveFile() (reserveFile, error) {
 	file := reserveFile{fields: map[string]json.RawMessage{"kind": json.RawMessage(`"` + ReservesKind + `"`)}, entries: []json.RawMessage{}}
-	data, err := os.ReadFile(reservesPath())
+	data, err := os.ReadFile(state.reservesPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return file, nil
 	}
@@ -152,8 +154,8 @@ func readReserveFile() (reserveFile, error) {
 
 // ReadReserves reads each entry independently, skipping unknown or invalid
 // entries and expired reserves. The earliest expiry is returned first.
-func ReadReserves(now time.Time) ([]Reserve, error) {
-	file, err := readReserveFile()
+func (state State) ReadReserves(now time.Time) ([]Reserve, error) {
+	file, err := state.readReserveFile()
 	if err != nil {
 		return nil, err
 	}
@@ -170,8 +172,8 @@ func ReadReserves(now time.Time) ([]Reserve, error) {
 
 // ReadUsedReserves returns the used list in the order the reserves were
 // used, skipping entries that cannot be read.
-func ReadUsedReserves() ([]UsedReserve, error) {
-	file, err := readReserveFile()
+func (state State) ReadUsedReserves() ([]UsedReserve, error) {
+	file, err := state.readReserveFile()
 	if err != nil {
 		return nil, err
 	}
@@ -187,8 +189,8 @@ func ReadUsedReserves() ([]UsedReserve, error) {
 
 // ReadRemovedReserves returns the removed list in the order the reserves
 // were removed, skipping entries that cannot be read.
-func ReadRemovedReserves() ([]RemovedReserve, error) {
-	file, err := readReserveFile()
+func (state State) ReadRemovedReserves() ([]RemovedReserve, error) {
+	file, err := state.readReserveFile()
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +204,7 @@ func ReadRemovedReserves() ([]RemovedReserve, error) {
 	return removed, nil
 }
 
-func AddReserve(r Reserve, now time.Time) (Reserve, error) {
+func (state State) AddReserve(r Reserve, now time.Time) (Reserve, error) {
 	if err := ValidateReserveType(r.Provider, r.Kind, r.Model); err != nil {
 		return Reserve{}, err
 	}
@@ -215,7 +217,7 @@ func AddReserve(r Reserve, now time.Time) (Reserve, error) {
 	if err != nil {
 		return Reserve{}, err
 	}
-	err = changeReserves(func(file *reserveFile) error {
+	err = state.changeReserves(func(file *reserveFile) error {
 		file.entries = append(file.entries, raw)
 		return nil
 	})
@@ -224,11 +226,11 @@ func AddReserve(r Reserve, now time.Time) (Reserve, error) {
 
 // UseReserve consumes the earliest matching reserve, or the requested ID, as
 // useReserve does.
-func UseReserve(provider Source, kind, model, id string, now time.Time) (Reserve, error) {
+func (state State) UseReserve(provider Source, kind, model, id string, now time.Time) (Reserve, error) {
 	if err := ValidateReserveType(provider, kind, model); err != nil {
 		return Reserve{}, err
 	}
-	used, err := useReserve(provider, kind, model, id, ReserveUse{UsedAt: now.UTC().Truncate(time.Second), Reason: UsedManual}, now)
+	used, err := state.useReserve(provider, kind, model, id, ReserveUse{UsedAt: now.UTC().Truncate(time.Second), Reason: UsedManual}, now)
 	return used.Reserve, err
 }
 
@@ -263,9 +265,9 @@ func ClassifyJump(previous, next quotahistory.Point) string {
 // useReserve moves the earliest matching reserve, or the requested ID, to
 // the used list with its use, and removes the model reports the reset makes
 // void (backlog 20261210-041dfdef).
-func useReserve(provider Source, kind, model, id string, use ReserveUse, now time.Time) (UsedReserve, error) {
+func (state State) useReserve(provider Source, kind, model, id string, use ReserveUse, now time.Time) (UsedReserve, error) {
 	used := UsedReserve{ReserveUse: use}
-	err := changeReserves(func(file *reserveFile) error {
+	err := state.changeReserves(func(file *reserveFile) error {
 		selected := -1
 		for i, raw := range file.entries {
 			var r Reserve
@@ -292,7 +294,7 @@ func useReserve(provider Source, kind, model, id string, use ReserveUse, now tim
 	if err != nil {
 		return UsedReserve{}, err
 	}
-	if err := clearResetReports(provider, kind, model, now); err != nil {
+	if err := state.clearResetReports(provider, kind, model, now); err != nil {
 		return used, fmt.Errorf("reserve %s used, but its model reports were not cleared: %w", used.ID, err)
 	}
 	return used, nil
@@ -319,9 +321,9 @@ func entryWith(raw json.RawMessage, fields any) (json.RawMessage, error) {
 // of an unknown type, from the reserves to the removed list with removed_at
 // now, and returns the stored entry. It is no use: the entry is not added to
 // the used list and no model report is removed.
-func RemoveReserve(id string, now time.Time) (json.RawMessage, error) {
+func (state State) RemoveReserve(id string, now time.Time) (json.RawMessage, error) {
 	var removed json.RawMessage
-	err := changeReserves(func(file *reserveFile) error {
+	err := state.changeReserves(func(file *reserveFile) error {
 		for i, raw := range file.entries {
 			var entry struct {
 				ID string `json:"id"`
@@ -344,8 +346,8 @@ func RemoveReserve(id string, now time.Time) (json.RawMessage, error) {
 	return removed, err
 }
 
-func changeReserves(change func(*reserveFile) error) error {
-	path := reservesPath()
+func (state State) changeReserves(change func(*reserveFile) error) error {
+	path := state.reservesPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
@@ -354,7 +356,7 @@ func changeReserves(change func(*reserveFile) error) error {
 		return err
 	}
 	defer lock.Release()
-	file, err := readReserveFile()
+	file, err := state.readReserveFile()
 	if err != nil {
 		return err
 	}

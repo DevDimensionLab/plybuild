@@ -9,29 +9,24 @@ import (
 
 var reportNow = time.Date(2026, 12, 6, 14, 2, 0, 0, time.UTC)
 
-func reportState(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", dir)
-	return filepath.Join(dir, "ply", "quota-reports.json")
-}
-
 func fable(resets time.Duration) Report {
 	return Report{Provider: SourceClaude, Model: "claude-fable-5-2", ReportedAt: reportNow, ResetsAt: reportNow.Add(resets), Reporter: "claude:task"}
 }
 
 func TestReportsAreStoredPerProviderAndModelAndReplaced(t *testing.T) {
-	path := reportState(t)
-	if got, err := ReadReports(reportNow); err != nil || len(got) != 0 {
+	t.Parallel()
+	state := State(t.TempDir())
+	path := state.reportsPath()
+	if got, err := state.ReadReports(reportNow); err != nil || len(got) != 0 {
 		t.Fatalf("without a file: %+v %v", got, err)
 	}
 	other := Report{Provider: SourceCodex, Model: "gpt-6-astra", ReportedAt: reportNow, ResetsAt: reportNow.Add(time.Hour)}
 	for _, r := range []Report{fable(time.Hour), other, fable(3 * time.Hour)} {
-		if err := WriteReport(r, reportNow); err != nil {
+		if err := state.WriteReport(r, reportNow); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := ReadReports(reportNow)
+	got, err := state.ReadReports(reportNow)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("reports %+v %v", got, err)
 	}
@@ -46,48 +41,53 @@ func TestReportsAreStoredPerProviderAndModelAndReplaced(t *testing.T) {
 }
 
 func TestExpiredReportsAreNotReturnedAndLeaveAtTheNextWrite(t *testing.T) {
-	path := reportState(t)
-	if err := WriteReport(fable(time.Hour), reportNow); err != nil {
+	t.Parallel()
+	state := State(t.TempDir())
+	path := state.reportsPath()
+	if err := state.WriteReport(fable(time.Hour), reportNow); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := ReadReports(reportNow.Add(time.Hour - time.Second)); len(got) != 1 {
+	if got, _ := state.ReadReports(reportNow.Add(time.Hour - time.Second)); len(got) != 1 {
 		t.Fatalf("report gone before its reset: %+v", got)
 	}
 	later := reportNow.Add(time.Hour)
-	if got, err := ReadReports(later); err != nil || len(got) != 0 {
+	if got, err := state.ReadReports(later); err != nil || len(got) != 0 {
 		t.Fatalf("report at its reset: %+v %v", got, err)
 	}
 	next := Report{Provider: SourceCodex, Model: "gpt-6-astra", ReportedAt: later, ResetsAt: later.Add(time.Hour)}
-	if err := WriteReport(next, later); err != nil {
+	if err := state.WriteReport(next, later); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := ReadReports(reportNow); len(got) != 1 || got[0] != next {
+	if got, _ := state.ReadReports(reportNow); len(got) != 1 || got[0] != next {
 		t.Fatalf("expired report kept in %s: %+v", path, got)
 	}
 }
 
 func TestClearReportRemovesOnlyThatModel(t *testing.T) {
-	reportState(t)
+	t.Parallel()
+	state := State(t.TempDir())
 	other := fable(time.Hour)
 	other.Model = "claude-opus-5-5"
 	for _, r := range []Report{fable(time.Hour), other} {
-		if err := WriteReport(r, reportNow); err != nil {
+		if err := state.WriteReport(r, reportNow); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if removed, err := ClearReport(SourceClaude, "claude-fable-5-2", reportNow); err != nil || !removed {
+	if removed, err := state.ClearReport(SourceClaude, "claude-fable-5-2", reportNow); err != nil || !removed {
 		t.Fatalf("clear: %v %v", removed, err)
 	}
-	if removed, err := ClearReport(SourceClaude, "claude-fable-5-2", reportNow); err != nil || removed {
+	if removed, err := state.ClearReport(SourceClaude, "claude-fable-5-2", reportNow); err != nil || removed {
 		t.Fatalf("second clear: %v %v", removed, err)
 	}
-	if got, _ := ReadReports(reportNow); len(got) != 1 || got[0] != other {
+	if got, _ := state.ReadReports(reportNow); len(got) != 1 || got[0] != other {
 		t.Fatalf("reports after clear: %+v", got)
 	}
 }
 
 func TestReportFileIsReadTolerantly(t *testing.T) {
-	path := reportState(t)
+	t.Parallel()
+	state := State(t.TempDir())
+	path := state.reportsPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -101,21 +101,21 @@ func TestReportFileIsReadTolerantly(t *testing.T) {
 	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadReports(reportNow)
+	got, err := state.ReadReports(reportNow)
 	if err != nil || len(got) != 1 || got[0].Model != "claude-fable-5-2" || got[0].Reporter != "a" || !got[0].ResetsAt.Equal(time.Date(2026, 12, 6, 17, 0, 0, 0, time.UTC)) {
 		t.Fatalf("tolerant read: %+v %v", got, err)
 	}
 	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ReadReports(reportNow); err == nil || len(got) != 0 {
+	if got, err := state.ReadReports(reportNow); err == nil || len(got) != 0 {
 		t.Fatalf("unreadable file: %+v %v", got, err)
 	}
 	// A report can still be written over an unreadable file.
-	if err := WriteReport(fable(time.Hour), reportNow); err != nil {
+	if err := state.WriteReport(fable(time.Hour), reportNow); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ReadReports(reportNow); err != nil || len(got) != 1 {
+	if got, err := state.ReadReports(reportNow); err != nil || len(got) != 1 {
 		t.Fatalf("after writing over an unreadable file: %+v %v", got, err)
 	}
 }
@@ -140,14 +140,16 @@ func TestDefaultResetIsTheFutureSharedWeeklyReset(t *testing.T) {
 }
 
 func TestReportRemainingRoundTripsIncludingZeroAndSkipsInvalidValues(t *testing.T) {
-	path := reportState(t)
+	t.Parallel()
+	state := State(t.TempDir())
+	path := state.reportsPath()
 	for _, value := range []float64{0, 40, 100} {
 		r := fable(time.Hour)
 		r.RemainingPercent = &value
-		if err := WriteReport(r, reportNow); err != nil {
+		if err := state.WriteReport(r, reportNow); err != nil {
 			t.Fatal(err)
 		}
-		got, err := ReadReports(reportNow)
+		got, err := state.ReadReports(reportNow)
 		if err != nil || len(got) != 1 || got[0].RemainingPercent == nil || *got[0].RemainingPercent != value {
 			t.Fatalf("roundtrip %g: %+v %v", value, got, err)
 		}
@@ -156,7 +158,7 @@ func TestReportRemainingRoundTripsIncludingZeroAndSkipsInvalidValues(t *testing.
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadReports(reportNow)
+	got, err := state.ReadReports(reportNow)
 	if err != nil || len(got) != 1 || got[0].Model != "legacy" || got[0].RemainingPercent != nil {
 		t.Fatalf("legacy/invalid: %+v %v", got, err)
 	}

@@ -122,7 +122,7 @@ func runAgentRegister(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...s
 func runAgentRegisterWithStderr(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...string) (string, string, error) {
 	t.Helper()
 	parent := &cobra.Command{Use: "agent"}
-	parent.AddCommand(newAgentRegisterCommands(agentRegisterDependencies{
+	parent.AddCommand(newAgentRegisterCommands(agentRegisterDependencies{state: systemAbsoluteStateDirectory,
 		workspace: workspace.SystemDependenciesAt(cwd), herdr: herdr, now: func() time.Time { return registerNow },
 	})...)
 	parent.SilenceUsage, parent.SilenceErrors = true, true // as RootCmd under ExecuteE
@@ -1001,14 +1001,14 @@ func TestAgentListAdviceUsesAssessmentAndOnlyKnownLiveModels(t *testing.T) {
 				h.agents = []agentwork.Observation{herdrAgent("codex", "s-live", "w1:p1", "w1:t1", r.Cwd)}
 			}
 			if tc.preference {
-				if err := quota.WritePreference(quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceClaude, Until: agentNow.Add(time.Hour), SetAt: agentNow, Reason: "owner choice"}); err != nil {
+				if err := quota.SystemState().WritePreference(quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceClaude, Until: agentNow.Add(time.Hour), SetAt: agentNow, Reason: "owner choice"}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			fakes := goalQuota(tc.codex, tc.claude)
 			fakes.claudeModels = measuredFable(40)
 			readers := fakes.readers()
-			d := agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: h, now: func() time.Time { return agentNow }, quota: &readers}
+			d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: h, now: func() time.Time { return agentNow }, quota: &readers}
 			c := &cobra.Command{Use: "agent"}
 			c.AddCommand(newAgentRegisterCommands(d)...)
 			var out bytes.Buffer
@@ -1045,7 +1045,7 @@ func TestAgentListDoesNotReadQuotaWithoutAdvice(t *testing.T) {
 	}
 	h.agents = []agentwork.Observation{herdrAgent("claude", "s-live", "w1:p1", "w1:t1", r.Cwd)}
 	reads := 0
-	readers := agentQuotaReaders{codex: func(context.Context) (*quota.Snapshot, error) { reads++; return nil, quota.ErrNotConfigured }, claude: func() (*quota.Snapshot, error) { reads++; return nil, quota.ErrNotConfigured }, now: func() time.Time { return registerNow }}
+	readers := agentQuotaReaders{state: quota.SystemState, codex: func(context.Context) (*quota.Snapshot, error) { reads++; return nil, quota.ErrNotConfigured }, claude: func() (*quota.Snapshot, error) { reads++; return nil, quota.ErrNotConfigured }, now: func() time.Time { return registerNow }}
 	d.register.quota = &readers
 	c := &cobra.Command{Use: "agent"}
 	c.AddCommand(newAgentRegisterCommands(d.register)...)

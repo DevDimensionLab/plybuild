@@ -22,7 +22,7 @@ import (
 // assignmentSkillMention is how each supported provider invokes a skill from its initial prompt.
 var assignmentSkillMention = map[string]string{"claude": "/ply-assignment", "codex": "$ply-assignment"}
 
-func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error), now func() time.Time, herdrAt func(executable string) agentHerdr) *cobra.Command {
+func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, state stateDirectory, start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error), now func() time.Time, herdrAt func(executable string) agentHerdr) *cobra.Command {
 	var provider, project, cwd, herdrWorkspace, label, claude, codex, herdr, model, effort, choice string
 	var timeout time.Duration
 	command := &cobra.Command{
@@ -93,7 +93,7 @@ func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, start func(
 			if err != nil {
 				return err
 			}
-			register := agentRegisterDependencies{herdr: herdrAt(runtime), now: now}
+			register := agentRegisterDependencies{state: state, herdr: herdrAt(runtime), now: now}
 			pane, err := register.namedLivePane(name)
 			if err != nil {
 				return fmt.Errorf("cannot establish whether an agent named %s is running: %w", name, err)
@@ -115,7 +115,7 @@ func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, start func(
 			if plan != nil {
 				env = append(env, agentPlanEnv+"="+plan.String())
 			}
-			ensureFolderTrust(cmd.Context(), cmd.ErrOrStderr(), provider, physical, env)
+			ensureFolderTrust(cmd.Context(), cmd.ErrOrStderr(), state, provider, physical, env)
 			result, startErr := start(cmd.Context(), agentlaunch.Request{Agent: provider, Herdr: runtime, Executable: executable, Args: launchArgs, Cwd: physical, Workspace: herdrWorkspace, Label: label, Env: env, InitialPrompt: mention + " " + args[0] + " --project " + project + " --workspace " + observed.Root + " --name " + name, Timeout: timeout, WaitForSession: true})
 			bindTemp(result.Terminal)
 			registered := false

@@ -125,7 +125,7 @@ func TestAgentAssignmentLinksItsChoiceAndWarnsOfAnUnknownOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := func(choice string) (string, string) {
-		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(filepath.Join(root, "a", "app")), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(filepath.Join(root, "a", "app")), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 			return agentlaunch.Result{State: "agent_observed"}, nil
 		}, func() time.Time { return registerNow }, herdrWith())
 		var out, stderr bytes.Buffer

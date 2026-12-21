@@ -40,14 +40,14 @@ type usageReport struct {
 	} `json:"items"`
 }
 
-func runDataUsage(t *testing.T, cwd string, args ...string) (string, error) {
+func runDataUsage(t *testing.T, cwd, state string, args ...string) (string, error) {
 	t.Helper()
-	return runDataUsageWith(context.Background(), workspace.SystemDependenciesAt(cwd), args...)
+	return runDataUsageWith(context.Background(), workspace.SystemDependenciesAt(cwd), fixedStateDirectory(state), args...)
 }
 
 // runDataUsageWith runs in the current directory and may run in a goroutine.
-func runDataUsageWith(ctx context.Context, d workspace.Dependencies, args ...string) (string, error) {
-	command := newDataCommand(d)
+func runDataUsageWith(ctx context.Context, d workspace.Dependencies, state stateDirectory, args ...string) (string, error) {
+	command := newDataCommand(d, state)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -58,9 +58,9 @@ func runDataUsageWith(ctx context.Context, d workspace.Dependencies, args ...str
 }
 
 func TestDataUsageCountsEveryFileOnceByCategory(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
 	state := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", state)
 	a := filepath.Join(root, "a", "data")
 	writeSized(t, filepath.Join(a, "plans", "PLAN-1.json"), 10)
 	writeSized(t, filepath.Join(a, "backlog", "items", "x.md"), 20)
@@ -77,7 +77,7 @@ func TestDataUsageCountsEveryFileOnceByCategory(t *testing.T) {
 	writeSized(t, filepath.Join(state, "ply", "gcp-billing.json.lock"), 0)
 	writeSized(t, filepath.Join(state, "ply", "gcp-billing.json"), 11)
 	writeSized(t, filepath.Join(state, "other-tool", "x"), 99) // not Ply's
-	out, err := runDataUsage(t, root, "usage", "--format", "json")
+	out, err := runDataUsage(t, root, state, "usage", "--format", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,14 +120,14 @@ func TestDataUsageCountsEveryFileOnceByCategory(t *testing.T) {
 		t.Fatalf("order %s", out)
 	}
 
-	out, err = runDataUsage(t, root, "usage", "--project", "b", "--format", "json")
+	out, err = runDataUsage(t, root, state, "usage", "--project", "b", "--format", "json")
 	if err := json.Unmarshal([]byte(out), &r); err != nil || len(r.Items) != 1 || r.Items[0].Category != "inbox" || r.Total.Bytes != 8 {
 		t.Fatalf("project b %s %v", out, err)
 	}
-	if _, err := runDataUsage(t, root, "usage", "--project", "zz"); err == nil {
+	if _, err := runDataUsage(t, root, state, "usage", "--project", "zz"); err == nil {
 		t.Fatal("unknown project")
 	}
-	if text, err := runDataUsage(t, root, "usage"); err != nil || !strings.Contains(text, "publications/code-map") || !strings.Contains(text, "total") {
+	if text, err := runDataUsage(t, root, state, "usage"); err != nil || !strings.Contains(text, "publications/code-map") || !strings.Contains(text, "total") {
 		t.Fatalf("text %q %v", text, err)
 	}
 }
@@ -159,7 +159,7 @@ func dataUsageHerdr(t *testing.T, sockets map[string][]string) string {
 
 func TestDataUsageShowsTheTempDirOfEachAgent(t *testing.T) {
 	root := newAssignmentWorkspace(t)
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	state := t.TempDir()
 	tmp := filepath.Join(root, ".build", "tmp")
 	// The marker's socket is asked, not this process' own.
 	t.Setenv("HERDR_SOCKET_PATH", "/herdr/process.sock")
@@ -192,7 +192,7 @@ func TestDataUsageShowsTheTempDirOfEachAgent(t *testing.T) {
 		otherBytes += int64(len(raw))
 	}
 
-	out, err := runDataUsage(t, root, "usage", "--format", "json")
+	out, err := runDataUsage(t, root, state, "usage", "--format", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,12 +250,12 @@ func TestDataUsageShowsTheTempDirOfEachAgent(t *testing.T) {
 		t.Fatalf("paths in %s", out)
 	}
 
-	text, err := runDataUsage(t, root, "usage")
+	text, err := runDataUsage(t, root, state, "usage")
 	if err != nil || !regexp.MustCompile(`\(machine\) +agent-tmp/0000dddd +4 bytes +1 files +planner +gone\n`).MatchString(text) {
 		t.Fatalf("text %q %v", text, err)
 	}
 
-	out, err = runDataUsage(t, root, "usage", "--project", "a", "--format", "json")
+	out, err = runDataUsage(t, root, state, "usage", "--project", "a", "--format", "json")
 	if err != nil || strings.Contains(out, "agent-tmp") || !strings.Contains(out, `"bytes": 10,`) {
 		t.Fatalf("--project %s %v", out, err)
 	}
@@ -295,13 +295,14 @@ func (f failingGetwd) Getwd() (string, error) {
 }
 
 func TestDataUsageReadsTheProjectRegisterOnce(t *testing.T) {
-	root := newAssignmentWorkspace(t)
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	state := t.TempDir()
 	writeSized(t, filepath.Join(root, ".build", "tmp", "0000aaaa", "f"), 3)
-	d := workspace.SystemDependencies()
+	d := workspace.SystemDependenciesAt(root)
 	calls := 0
 	d.Files = failingGetwd{FileSystem: d.Files, calls: &calls}
-	out, err := runDataUsageWith(context.Background(), d, "usage", "--format", "json")
+	out, err := runDataUsageWith(context.Background(), d, fixedStateDirectory(state), "usage", "--format", "json")
 	if err != nil || agentTempRows(t, out)["agent-tmp/0000aaaa"] != "unknown" {
 		t.Fatalf("%s %v", out, err)
 	}

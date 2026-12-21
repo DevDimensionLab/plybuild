@@ -77,7 +77,7 @@ func TestAgentChooseLogsTheCountedReservePerProvider(t *testing.T) {
 	quotaReportState(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Chdir(filepath.Join(root, "a", "app"))
-	reserve, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(48 * time.Hour)}, agentNow)
+	reserve, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(48 * time.Hour)}, agentNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestATabStartIsLoggedWhenTheAgentStartedThoughRegistrationFailed(t *testing
 	root, d, _ := planAgentFixture(t)
 	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
 	d.start = func(context.Context, agentstart.StartInput) (agentstart.Receipt, error) {
-		state, err := plyStateDir()
+		state, err := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,7 +264,7 @@ func TestAgentAssignmentLogsTheStartInItsProject(t *testing.T) {
 	}
 	logged := -1
 	fail := true
-	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 		logged = len(readChoiceLog(t, root, "--project", "a").Entries)
 		if fail {
 			return agentlaunch.Result{State: "launch_failed"}, errors.New("no agent")

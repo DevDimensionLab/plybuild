@@ -32,8 +32,8 @@ func (r *responseRunner) Run(c process.Command) error {
 	return r.err
 }
 
-func runResponse(r *responseRunner) ([]byte, error) {
-	return Run(context.Background(), r, []string{"api", "graphql"})
+func runResponse(root string, r *responseRunner) ([]byte, error) {
+	return New(r, root, nil).Run(context.Background(), []string{"api", "graphql"})
 }
 
 func requireRateLimit(t *testing.T, err error, until time.Time) {
@@ -44,6 +44,7 @@ func requireRateLimit(t *testing.T, err error, until time.Time) {
 }
 
 func TestRateLimitsUseRetryAfterThenResetThenBackoff(t *testing.T) {
+	t.Parallel()
 	fail := errors.New("exit status 1")
 	for _, status := range []string{"403 Forbidden", "429 Too Many Requests"} {
 		for _, tc := range []struct {
@@ -55,10 +56,10 @@ func TestRateLimitsUseRetryAfterThenResetThenBackoff(t *testing.T) {
 			{"primary reset", "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 946685100\r\n", `{}`, 5 * time.Minute},
 		} {
 			t.Run(status+"/"+tc.name, func(t *testing.T) {
-				t.Setenv("XDG_STATE_HOME", t.TempDir())
+				root := t.TempDir()
 				synctest.Test(t, func(t *testing.T) {
 					r := &responseRunner{status: status, headers: tc.headers, body: tc.body, err: fail}
-					_, err := runResponse(r)
+					_, err := runResponse(root, r)
 					requireRateLimit(t, err, time.Now().Add(tc.delay))
 					if r.calls != 1 || !strings.Contains(strings.Join(r.args, " "), "--include") {
 						t.Fatalf("calls %d with %q", r.calls, r.args)
@@ -70,10 +71,11 @@ func TestRateLimitsUseRetryAfterThenResetThenBackoff(t *testing.T) {
 }
 
 func TestGraphQLRateLimitIsRememberedAcrossProcesses(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Parallel()
+	root := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		r := &responseRunner{status: "200 OK", body: `{"data":{"viewer":{"login":"me"}},"errors":[{"type":"RATE_LIMITED"}]}`, err: errors.New("exit status 1")}
-		_, err := runResponse(r)
+		_, err := runResponse(root, r)
 		requireRateLimit(t, err, time.Now().Add(time.Minute))
 	})
 	exe, err := os.Executable()
@@ -81,19 +83,20 @@ func TestGraphQLRateLimitIsRememberedAcrossProcesses(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(exe, "-test.run=^TestRememberedRateLimitInChild$")
-	cmd.Env = append(os.Environ(), "PLY_RATE_LIMIT_CHILD=1")
+	cmd.Env = append(os.Environ(), "PLY_RATE_LIMIT_CHILD=1", "PLY_RATE_LIMIT_STATE="+root)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("child: %v\n%s", err, output)
 	}
 }
 
 func TestRememberedRateLimitInChild(t *testing.T) {
+	root := os.Getenv("PLY_RATE_LIMIT_STATE")
 	if os.Getenv("PLY_RATE_LIMIT_CHILD") != "1" {
 		return
 	}
 	synctest.Test(t, func(t *testing.T) {
 		r := &responseRunner{}
-		_, err := runResponse(r)
+		_, err := runResponse(root, r)
 		requireRateLimit(t, err, time.Now().Add(time.Minute))
 		if r.calls != 0 {
 			t.Fatalf("the child called gh %d times", r.calls)
@@ -102,25 +105,25 @@ func TestRememberedRateLimitInChild(t *testing.T) {
 }
 
 func TestRateLimitExpiryDoublesConsecutiveBackoffAndSuccessClearsIt(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", root)
 	synctest.Test(t, func(t *testing.T) {
 		r := &responseRunner{status: "403 Forbidden", body: `{"message":"rate limit"}`, err: errors.New("exit status 1")}
 		delays := []int{1, 2, 4, 8, 16, 32, 60, 60}
 		for _, minutes := range delays {
 			delay := time.Duration(minutes) * time.Minute
-			_, err := runResponse(r)
+			_, err := runResponse(root, r)
 			requireRateLimit(t, err, time.Now().Add(delay))
 			time.Sleep(delay)
 		}
 		ok := &responseRunner{status: "200 OK", body: `{"data":{"viewer":{"login":"me"}}}`}
-		if body, err := runResponse(ok); err != nil || string(body) != ok.body || ok.calls != 1 {
+		if body, err := runResponse(root, ok); err != nil || string(body) != ok.body || ok.calls != 1 {
 			t.Fatalf("successful response %q, %v after %d calls", body, err, ok.calls)
 		}
 		if _, err := os.Stat(filepath.Join(root, "ply", "github-rate-limit.json")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("state after success: %v", err)
 		}
-		_, err := runResponse(r)
+		_, err := runResponse(root, r)
 		requireRateLimit(t, err, time.Now().Add(time.Minute))
 		if r.calls != len(delays)+1 {
 			t.Fatalf("gh called %d times", r.calls)
@@ -129,10 +132,11 @@ func TestRateLimitExpiryDoublesConsecutiveBackoffAndSuccessClearsIt(t *testing.T
 }
 
 func TestOrdinaryForbiddenDoesNotTripRateLimit(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Parallel()
+	root := t.TempDir()
 	r := &responseRunner{status: "403 Forbidden", body: `{"message":"Resource not accessible"}`, err: errors.New("exit status 1")}
 	for range 2 {
-		if _, err := runResponse(r); !errors.Is(err, ErrNotPermitted) {
+		if _, err := runResponse(root, r); !errors.Is(err, ErrNotPermitted) {
 			t.Fatalf("got %v, want ErrNotPermitted", err)
 		}
 	}
@@ -142,8 +146,8 @@ func TestOrdinaryForbiddenDoesNotTripRateLimit(t *testing.T) {
 }
 
 func TestUnreadableRateLimitStateFailsWithoutCallingGh(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", root)
 	dir := filepath.Join(root, "ply")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -153,7 +157,7 @@ func TestUnreadableRateLimitStateFailsWithoutCallingGh(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &responseRunner{status: "200 OK", body: `{}`}
-	if _, err := runResponse(r); !errors.Is(err, ErrFailed) || strings.Contains(err.Error(), root) || !strings.Contains(err.Error(), "rate limit state") {
+	if _, err := runResponse(root, r); !errors.Is(err, ErrFailed) || strings.Contains(err.Error(), root) || !strings.Contains(err.Error(), "rate limit state") {
 		t.Fatalf("got %v, want a state error without a path", err)
 	}
 	if r.calls != 0 {

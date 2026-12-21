@@ -28,7 +28,7 @@ func TestAgentAssignmentBuildsPullPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
 		called = true
 		if in.InitialPrompt != "/ply-assignment ASSIGNMENT-7 --project ply --workspace "+root+" --name assignment-7" || in.Agent != "claude" || in.Executable != exe || in.Workspace != "w7" || in.Label != "ASSIGNMENT-7" || in.Args != nil {
 			t.Fatalf("%+v", in)
@@ -65,7 +65,7 @@ func startAssignmentWithSession(t *testing.T) (agentregister.Record, string, *fa
 	cwd := filepath.Join(root, "a/app")
 	child := herdrAgent("codex", "child", "w1:p2", "w1:t2", cwd)
 	herdr := &fakeAgentHerdr{}
-	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
 		if !in.WaitForSession {
 			t.Fatal("assignment launched without waiting for the session ID")
 		}
@@ -120,7 +120,7 @@ func TestAgentAssignmentRefusesACallerOutsideAWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 		t.Fatal("start")
 		return agentlaunch.Result{}, nil
 	}, time.Now, herdrWith())
@@ -139,7 +139,7 @@ func TestAgentAssignmentSucceedsWhenItCannotWriteTheRegister(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 		// Make the register unwritable after the command has checked the name.
 		if err := os.MkdirAll(filepath.Dir(state), 0o755); err != nil {
 			t.Fatal(err)
@@ -164,7 +164,7 @@ func TestAgentAssignmentSucceedsWhenItCannotWriteTheRegister(t *testing.T) {
 }
 
 func TestAgentAssignmentRejectsExtraInstruction(t *testing.T) {
-	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(t.TempDir()), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(t.TempDir()), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 		t.Fatal("start")
 		return agentlaunch.Result{}, nil
 	}, time.Now, herdrWith())
@@ -191,7 +191,7 @@ func TestAgentAssignmentStartsCodexWithSkillMention(t *testing.T) {
 	}
 	checkTrust := checkLaunchTrust(t, "codex")
 	called := false
-	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
 		called = true
 		if in.Cwd != worktree {
 			t.Fatalf("launch cwd %q, want %q", in.Cwd, worktree)
@@ -215,7 +215,7 @@ func TestAgentAssignmentStartsCodexWithSkillMention(t *testing.T) {
 
 func TestAgentAssignmentRejectsUnknownProviderBeforeLookup(t *testing.T) {
 	for _, provider := range []string{"", "gemini", "Codex", "claude "} {
-		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(t.TempDir()), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(t.TempDir()), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 			t.Fatal("start")
 			return agentlaunch.Result{}, nil
 		}, time.Now, herdrWith())
@@ -242,7 +242,7 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	var got [][]string
 	run := func() string {
 		t.Helper()
-		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
 			got = append(got, in.Env)
 			return agentlaunch.Result{State: "agent_observed", Terminal: "term-7"}, nil
 		}, time.Now, herdrWith())
@@ -310,7 +310,7 @@ func TestAgentAssignmentPassesModelAndEffortToTheAgentCLI(t *testing.T) {
 		{"codex", []string{"--effort", "low"}, []string{"--no-daemon", "-c", `model_reasoning_effort="low"`}},
 	} {
 		var got []string
-		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
 			got = in.Args
 			return agentlaunch.Result{State: "agent_observed"}, nil
 		}, time.Now, herdrWith())
@@ -329,7 +329,7 @@ func TestAgentAssignmentPassesModelAndEffortToTheAgentCLI(t *testing.T) {
 
 func TestAgentAssignmentRejectsAModelOrEffortThatIsNotOneValue(t *testing.T) {
 	for _, flags := range [][]string{{"--model", ""}, {"--model", "two\nlines"}, {"--effort", " "}, {"--effort", "-c x"}, {"--model", "--dangerously"}} {
-		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(t.TempDir()), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(t.TempDir()), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 			t.Fatal("start")
 			return agentlaunch.Result{}, nil
 		}, time.Now, herdrWith())
@@ -366,7 +366,7 @@ func TestAgentAssignmentNamesTheAgentByItsLabel(t *testing.T) {
 		{"codex", "$ply-assignment", nil, "assignment-7", []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}},
 	} {
 		var in agentlaunch.Request
-		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(_ context.Context, r agentlaunch.Request) (agentlaunch.Result, error) {
+		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(_ context.Context, r agentlaunch.Request) (agentlaunch.Result, error) {
 			in = r
 			return agentlaunch.Result{State: "agent_observed"}, nil
 		}, time.Now, herdrWith())
@@ -419,7 +419,7 @@ func TestAssignmentStarterInAgentList(t *testing.T) {
 				t.Fatal(err)
 			}
 			var env []string
-			command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+			command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
 				env = in.Env
 				return agentlaunch.Result{State: "agent_observed"}, nil
 			}, time.Now, herdrWith())
@@ -472,7 +472,7 @@ func TestAgentAssignmentRefusesALabelThatIsNoAgentName(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, label := range []string{"Review A", "-x", "tab_x", strings.Repeat("a", 65)} {
-		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 			t.Fatal("start")
 			return agentlaunch.Result{}, nil
 		}, time.Now, herdrWith())
@@ -492,7 +492,7 @@ func TestAgentAssignmentRefusesANameALiveAgentHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := agentRegisterDependencies{now: time.Now}.store()
+	store, err := agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now}.store()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,12 +506,12 @@ func TestAgentAssignmentRefusesANameALiveAgentHolds(t *testing.T) {
 		}
 	}
 	// An unreadable post does not stop the start.
-	state, _ := plyStateDir()
+	state, _ := stateDirectory(systemAbsoluteStateDirectory).plyDir()
 	if err = os.WriteFile(filepath.Join(state, "agents", "claude_broken.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	herdr := herdrWith(herdrAgent("claude", "s-live", "w1:p1", "w1:t1", root))
-	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 		t.Fatal("start")
 		return agentlaunch.Result{}, nil
 	}, time.Now, herdr)
@@ -523,7 +523,7 @@ func TestAgentAssignmentRefusesANameALiveAgentHolds(t *testing.T) {
 	}
 	// The gone post's name is free.
 	called := false
-	command = newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+	command = newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 		called = true
 		return agentlaunch.Result{State: "agent_observed"}, nil
 	}, time.Now, herdr)
@@ -543,7 +543,7 @@ func TestAgentAssignmentRefusesWhenHerdrCannotListAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	offline := func(string) agentHerdr { return &fakeAgentHerdr{listErr: errors.New("Herdr offline")} }
-	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 		t.Fatal("start")
 		return agentlaunch.Result{}, nil
 	}, time.Now, offline)
@@ -562,7 +562,7 @@ func TestAgentAssignmentRefusesTheDefaultNameALiveAgentHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := agentRegisterDependencies{now: time.Now}.store()
+	store, err := agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now}.store()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,7 +571,7 @@ func TestAgentAssignmentRefusesTheDefaultNameALiveAgentHolds(t *testing.T) {
 	if _, err = store.Put(live); err != nil {
 		t.Fatal(err)
 	}
-	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 		t.Fatal("start")
 		return agentlaunch.Result{}, nil
 	}, time.Now, herdrWith(herdrAgent("claude", "s-live", "w1:p1", "w1:t1", root)))
@@ -632,7 +632,7 @@ func TestAgentAssignmentGivesTheAgentTheFirstPlanOfTheAssignment(t *testing.T) {
 	} {
 		var env []string
 		starts := 0
-		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
 			starts++
 			env = in.Env
 			return agentlaunch.Result{State: "agent_observed"}, nil

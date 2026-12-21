@@ -31,7 +31,7 @@ type Source struct {
 
 const configInvalidDescription = "Check issue_sources in the active profile's local-config.yaml."
 
-func ReadList(ctx context.Context) List {
+func ReadList(ctx context.Context, stateRoot string, stateErr error) List {
 	sources, err := activeIssueSources()
 	if err != nil {
 		result := newList(0, time.Now())
@@ -41,7 +41,7 @@ func ReadList(ctx context.Context) List {
 	}
 	run := issueRun{now: time.Now, timeout: 30 * time.Second}
 	if len(sources) > 0 {
-		run.statePath, run.stateErr = rateLimitPath()
+		run.statePath, run.stateErr = filepath.Join(stateRoot, "ply", "issue-sources-rate-limit.json"), stateErr
 	}
 	return listIssues(ctx, sources, run)
 }
@@ -138,16 +138,4 @@ func (run issueRun) readSource(ctx context.Context, source config.IssueSourceCon
 		doc.Issues[i].Source = source.Name
 	}
 	return row, doc.Issues
-}
-
-func rateLimitPath() (string, error) {
-	root := os.Getenv("XDG_STATE_HOME")
-	if root == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		root = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(root, "ply", "issue-sources-rate-limit.json"), nil
 }

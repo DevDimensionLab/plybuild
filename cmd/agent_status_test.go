@@ -33,7 +33,7 @@ func runAgentStatusIn(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...s
 
 func runAgentStatusWithStderr(t *testing.T, herdr *fakeAgentHerdr, cwd string, args ...string) (string, string, error) {
 	t.Helper()
-	command := newAgentStatusCommand(agentRegisterDependencies{workspace: workspace.SystemDependenciesAt(cwd), herdr: herdr, now: func() time.Time { return registerNow }})
+	command := newAgentStatusCommand(agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependenciesAt(cwd), herdr: herdr, now: func() time.Time { return registerNow }})
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)
@@ -544,7 +544,7 @@ func TestAgentTabSyncsOneAtATime(t *testing.T) {
 	}
 	herdr := &gatedHerdr{fakeAgentHerdr: fake, entered: make(chan struct{}), gate: make(chan struct{})}
 	locking := make(chan struct{}, 2)
-	d := agentRegisterDependencies{workspace: workspace.SystemDependencies(), herdr: herdr, now: func() time.Time { return registerNow },
+	d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: herdr, now: func() time.Time { return registerNow },
 		beforeTabLock: func() { locking <- struct{}{} }}
 	first, second := make(chan *agentTab, 1), make(chan *agentTab, 1)
 	go func() { first <- d.syncAgentTab("claude:s-1", nil) }()

@@ -15,7 +15,7 @@ import (
 
 func runQuotaReserve(t *testing.T, now time.Time, args ...string) (string, error) {
 	t.Helper()
-	c := newQuotaCommand(quotaEnv{now: func() time.Time { return now }})
+	c := newQuotaCommand(quotaEnv{state: quota.SystemState, now: func() time.Time { return now }})
 	var out bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&out)
@@ -115,14 +115,14 @@ func TestQuotaReserveRemoveTakesTheEntryWithTheIDAndIsNoUse(t *testing.T) {
 	quotaReportState(t)
 	add := func(expires time.Time) quota.Reserve {
 		t.Helper()
-		r, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: expires}, reportNow)
+		r, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: expires}, reportNow)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r
 	}
 	wrong, kept := add(reportNow.Add(time.Hour)), add(reportNow.Add(2*time.Hour))
-	if err := quota.WriteReport(quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: reportNow, ResetsAt: reportNow.Add(72 * time.Hour), Reporter: "test"}, reportNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceCodex, Model: "gpt-6-astra", ReportedAt: reportNow, ResetsAt: reportNow.Add(72 * time.Hour), Reporter: "test"}, reportNow); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
@@ -163,7 +163,7 @@ func TestQuotaReserveRemoveTakesTheEntryWithTheIDAndIsNoUse(t *testing.T) {
 	if out, err := runQuotaReserve(t, reportNow, "list"); err != nil || out != want {
 		t.Fatalf("text %q %v, want %q", out, err, want)
 	}
-	if reports, err := quota.ReadReports(reportNow); err != nil || len(reports) != 1 {
+	if reports, err := quota.SystemState().ReadReports(reportNow); err != nil || len(reports) != 1 {
 		t.Fatalf("remove touched the model reports: %+v %v", reports, err)
 	}
 }
@@ -209,7 +209,7 @@ func TestQuotaReserveListShowsTheUsedResets(t *testing.T) {
 	writeObservedResetUses(t, seen)
 	var ids []string
 	for range 3 {
-		r, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: reportNow.Add(time.Duration(len(ids)+1) * time.Hour)}, reportNow)
+		r, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: reportNow.Add(time.Duration(len(ids)+1) * time.Hour)}, reportNow)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,7 +243,7 @@ func TestQuotaReserveAlertDryRunSelectsTightestReachedThreshold(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 	add := func(until time.Duration) string {
 		t.Helper()
-		r, err := quota.AddReserve(quota.Reserve{
+		r, err := quota.SystemState().AddReserve(quota.Reserve{
 			Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: now.Add(until),
 		}, now.Add(-time.Hour))
 		if err != nil {
@@ -255,7 +255,7 @@ func TestQuotaReserveAlertDryRunSelectsTightestReachedThreshold(t *testing.T) {
 	six := add(6 * time.Hour)
 	fortyEight := add(48 * time.Hour)
 	later := add(48*time.Hour + time.Second)
-	c := newQuotaCommand(quotaEnv{
+	c := newQuotaCommand(quotaEnv{state: quota.SystemState,
 		now:    func() time.Time { return now.Add(-72 * time.Hour) },
 		codex:  func(context.Context) (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured },
 		claude: func() (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured },

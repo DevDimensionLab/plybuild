@@ -89,7 +89,7 @@ func newQuotaReserveAlertCommand(env quotaEnv) *cobra.Command {
 					return quotaInvalid("--now must be an RFC 3339 time")
 				}
 			}
-			reserves, err := quota.ReadReserves(now)
+			reserves, err := env.state().ReadReserves(now)
 			if err != nil {
 				return err
 			}

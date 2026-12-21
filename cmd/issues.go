@@ -60,7 +60,7 @@ Ply issues list output
   Ply returns rate_limited with duration_ms 0 and skips the call. An ok response
   clears the remembered limit. A local rate limit state failure reports failed.`
 
-func newIssuesCommand() *cobra.Command {
+func newIssuesCommand(state stateDirectory) *cobra.Command {
 	parent := &cobra.Command{
 		Use:               "issues",
 		Short:             "Read issues from configured sources",
@@ -83,7 +83,8 @@ func newIssuesCommand() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			result := issuesources.ReadList(cmd.Context())
+			root, stateErr := state()
+			result := issuesources.ReadList(cmd.Context(), root, stateErr)
 			out := cmd.OutOrStdout()
 			var err error
 			if format == "json" {
@@ -130,5 +131,5 @@ func writeIssuesText(out io.Writer, result issuesources.List) error {
 }
 
 func init() {
-	RootCmd.AddCommand(newIssuesCommand())
+	RootCmd.AddCommand(newIssuesCommand(systemStateDirectory))
 }

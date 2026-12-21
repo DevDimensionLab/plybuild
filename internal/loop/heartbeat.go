@@ -18,11 +18,8 @@ type Heartbeat struct {
 }
 
 // ReadHeartbeat returns the last heartbeat, or nil when none is stored.
-func ReadHeartbeat() (*Heartbeat, error) {
-	path, err := heartbeatPath()
-	if err != nil {
-		return nil, err
-	}
+func ReadHeartbeat(stateRoot string) (*Heartbeat, error) {
+	path := heartbeatPath(stateRoot)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -39,11 +36,8 @@ func ReadHeartbeat() (*Heartbeat, error) {
 
 // WriteHeartbeat stores now and the caller's process ID; pid <= 1 means the
 // caller is unknown.
-func WriteHeartbeat(now time.Time, pid int) (*Heartbeat, error) {
-	path, err := heartbeatPath()
-	if err != nil {
-		return nil, err
-	}
+func WriteHeartbeat(stateRoot string, now time.Time, pid int) (*Heartbeat, error) {
+	path := heartbeatPath(stateRoot)
 	heartbeat := Heartbeat{At: now.UTC()}
 	if pid > 1 {
 		heartbeat.PID = &pid
@@ -58,14 +52,6 @@ func WriteHeartbeat(now time.Time, pid int) (*Heartbeat, error) {
 	return &heartbeat, atomicfile.Replace(path, append(data, '\n'), 0o600)
 }
 
-func heartbeatPath() (string, error) {
-	root := os.Getenv("XDG_STATE_HOME")
-	if root == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		root = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(root, "ply", "loop-heartbeat.json"), nil
+func heartbeatPath(stateRoot string) string {
+	return filepath.Join(stateRoot, "ply", "loop-heartbeat.json")
 }

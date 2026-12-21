@@ -18,7 +18,7 @@ import (
 func TestAgentChooseUsesPreferenceReportsAndPolicy(t *testing.T) {
 	quotaReportState(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if err := quota.WritePreference(quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceCodex, Until: agentNow.Add(time.Hour), SetAt: agentNow, Reason: "use reserve"}); err != nil {
+	if err := quota.SystemState().WritePreference(quota.Preference{Kind: quota.PreferenceKind, Provider: quota.SourceCodex, Until: agentNow.Add(time.Hour), SetAt: agentNow, Reason: "use reserve"}); err != nil {
 		t.Fatal(err)
 	}
 	out, _, err := runAgent(t, goalQuota(5, 90), "agent", "choose", "--level", "standard", "--reason", "plain change", "--format", "json")
@@ -26,7 +26,7 @@ func TestAgentChooseUsesPreferenceReportsAndPolicy(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Provider != quota.SourceCodex || choice.Model != "gpt-6.2-sol" || choice.Effort != "medium" || choice.Preference == nil {
 		t.Fatalf("choice %s %v", out, err)
 	}
-	if err := quota.WriteReport(quota.Report{Provider: quota.SourceCodex, Model: choice.Model, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceCodex, Model: choice.Model, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	out, _, err = runAgent(t, goalQuota(5, 90), "agent", "choose", "--level", "standard", "--reason", "plain change", "--format", "json")
@@ -129,7 +129,7 @@ func TestAgentChooseRejectsUnknownAuthorProviderBeforeReadingQuota(t *testing.T)
 func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
 	quotaReportState(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	reserve, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(2 * 24 * time.Hour)}, agentNow)
+	reserve, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(2 * 24 * time.Hour)}, agentNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
 	if err != nil || !strings.Contains(out, "105.0 %/day capacity") || !strings.Contains(out, reserve.ID) {
 		t.Fatalf("text %s %v", out, err)
 	}
-	if _, err := quota.UseReserve(quota.SourceCodex, quota.ReserveFull, "", reserve.ID, agentNow); err != nil {
+	if _, err := quota.SystemState().UseReserve(quota.SourceCodex, quota.ReserveFull, "", reserve.ID, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	out, _, err = runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r", "--format", "json")
@@ -235,7 +235,7 @@ func TestAgentChooseSkipsAFableMeasuredUsedUp(t *testing.T) {
 // writeExhausted stores a manual report that the Claude model is used up.
 func writeExhausted(t *testing.T, model string) {
 	t.Helper()
-	if err := quota.WriteReport(quota.Report{Provider: quota.SourceClaude, Model: model, ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour), Reporter: "claude:task"}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceClaude, Model: model, ReportedAt: agentNow, ResetsAt: agentNow.Add(time.Hour), Reporter: "claude:task"}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -26,14 +26,14 @@ func (p Preference) valid() bool {
 	return p.Kind == PreferenceKind && (p.Provider == SourceCodex || p.Provider == SourceClaude) && !p.Until.IsZero() && !p.SetAt.IsZero() && strings.TrimSpace(p.Reason) != ""
 }
 
-func preferencePath() string {
-	return filepath.Join(filepath.Dir(reportsPath()), "quota-preference.json")
+func (state State) preferencePath() string {
+	return state.path("quota-preference.json")
 }
 
 // ReadPreference returns only the unexpired preference. An unreadable file
 // returns no preference and an error for the caller's warning.
-func ReadPreference(now time.Time) (*Preference, error) {
-	data, err := os.ReadFile(preferencePath())
+func (state State) ReadPreference(now time.Time) (*Preference, error) {
+	data, err := os.ReadFile(state.preferencePath())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -53,7 +53,7 @@ func ReadPreference(now time.Time) (*Preference, error) {
 	return &p, nil
 }
 
-func WritePreference(p Preference) error {
+func (state State) WritePreference(p Preference) error {
 	if !p.valid() {
 		return fmt.Errorf("invalid %s", PreferenceKind)
 	}
@@ -61,15 +61,15 @@ func WritePreference(p Preference) error {
 	if err != nil {
 		return err
 	}
-	path := preferencePath()
+	path := state.preferencePath()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
 	return atomicfile.Replace(path, append(data, '\n'), 0600)
 }
 
-func ClearPreference() error {
-	err := os.Remove(preferencePath())
+func (state State) ClearPreference() error {
+	err := os.Remove(state.preferencePath())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

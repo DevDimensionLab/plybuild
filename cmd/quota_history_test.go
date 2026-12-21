@@ -112,7 +112,7 @@ func githubActionsTestEnvRecording(home string, err error, got *[]recorded) gith
 
 func runQuota(t *testing.T, now time.Time, args ...string) (string, error) {
 	t.Helper()
-	command := newQuotaCommand(quotaEnv{now: func() time.Time { return now }})
+	command := newQuotaCommand(quotaEnv{state: quota.SystemState, now: func() time.Time { return now }})
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
 	command.SetErr(&bytes.Buffer{})
@@ -253,7 +253,7 @@ func (f *earlyResetFixture) addReserve(t *testing.T, expires string) quota.Reser
 	if f.source == quota.SourceCodex {
 		kind = quota.ReserveFull
 	}
-	r, err := quota.AddReserve(quota.Reserve{Provider: f.source, Kind: kind, ExpiresAt: at}, f.now)
+	r, err := quota.SystemState().AddReserve(quota.Reserve{Provider: f.source, Kind: kind, ExpiresAt: at}, f.now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,11 +276,11 @@ func TestAnEarlyResetUsesNoReserve(t *testing.T) {
 			if _, stderr := f.run(t, "agent", "--json"); strings.Contains(stderr, "quota reserve") {
 				t.Fatalf("stderr %q", stderr)
 			}
-			reserves, err := quota.ReadReserves(f.now)
+			reserves, err := quota.SystemState().ReadReserves(f.now)
 			if err != nil || len(reserves) != 1 || reserves[0].ID != reserve.ID {
 				t.Fatalf("reserves %+v %v", reserves, err)
 			}
-			if used, err := quota.ReadUsedReserves(); err != nil || len(used) != 0 {
+			if used, err := quota.SystemState().ReadUsedReserves(); err != nil || len(used) != 0 {
 				t.Fatalf("used %+v %v", used, err)
 			}
 			out, err := runQuota(t, f.now, "history", "--series", string(source)+".weekly", "--since", "2026-12-01T00:00:00Z", "--format", "json")
@@ -343,10 +343,10 @@ func TestQuotaHistoryClassifiesTheJumpsOfEachSeries(t *testing.T) {
 	// An observed use of another point and a manual use are not linked.
 	other, reserveID := observedResetUse("claude.weekly", "2026-12-03T15:23:29Z"), observedResetUse("claude.weekly", "2026-12-10T04:59:48Z")
 	writeObservedResetUses(t, other, reserveID)
-	if _, err := quota.AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: now.Add(time.Hour)}, now); err != nil {
+	if _, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: now.Add(time.Hour)}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := quota.UseReserve(quota.SourceCodex, quota.ReserveFull, "", "", now); err != nil {
+	if _, err := quota.SystemState().UseReserve(quota.SourceCodex, quota.ReserveFull, "", "", now); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runQuota(t, now, "history", "--since", "2026-12-01T00:00:00Z", "--format", "json")

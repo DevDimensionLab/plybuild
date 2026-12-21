@@ -96,8 +96,8 @@ var acquireClaudeModelLimitsLock = func(path string) (*filelock.Lock, error) {
 // cannot be stored gives its reports with an error that is
 // ErrClaudeModelLimitsNotStored. With ClaudeMeasurePaced an attempt that
 // cannot be stored is an error and nothing is measured.
-func ClaudeModelReports(ctx context.Context, opts ClaudeUsageOptions, policy Policy, now time.Time, measure ClaudeMeasure, maxAge time.Duration, record func(series string, p quotahistory.Point)) ([]Report, error) {
-	path := claudeModelLimitsPath()
+func (state State) ClaudeModelReports(ctx context.Context, opts ClaudeUsageOptions, policy Policy, now time.Time, measure ClaudeMeasure, maxAge time.Duration, record func(series string, p quotahistory.Point)) ([]Report, error) {
+	path := state.claudeModelLimitsPath()
 	seen := readClaudeModelLimits(path)
 	if seen.readWithin(maxAge, now) {
 		return seen.reports(policy, now), nil
@@ -166,8 +166,8 @@ func measureClaudeModelLimitsLocked(ctx context.Context, executable string, time
 	return read, nil
 }
 
-func claudeModelLimitsPath() string {
-	return filepath.Join(filepath.Dir(reportsPath()), claudeModelLimitsFile)
+func (state State) claudeModelLimitsPath() string {
+	return state.path(claudeModelLimitsFile)
 }
 
 // readClaudeModelLimits treats a file that cannot be read as empty.
