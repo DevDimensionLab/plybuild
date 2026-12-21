@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -25,8 +27,12 @@ const (
 		"komprimering ved å markere denne meldingen done (ply assignment done). Ply komprimerer deg " +
 		"etterpå når du er ledig.\n"
 	// Leave up to ten minutes for a compaction in the fourteen-minute job.
-	eveningStartWindow = 4 * time.Minute
-	eveningPoll        = 5 * time.Second
+	eveningStartWindow   = 4 * time.Minute
+	eveningPoll          = 5 * time.Second
+	eveningThreshold     = 40
+	eveningLow           = 20
+	eveningIdleFor       = 30 * time.Minute
+	compactionInProgress = "compaction_in_progress"
 )
 
 type eveningAgentResult struct {
@@ -37,6 +43,7 @@ type eveningAgentResult struct {
 	Message            string `json:"message,omitempty"`
 	ContextUsedPercent *int   `json:"context_used_percent,omitempty"`
 	StillMinutes       *int   `json:"still_minutes,omitempty"`
+	preparation        *loop.Delivery
 }
 
 type eveningReport struct {
@@ -89,7 +96,7 @@ func newAgentCompactEveningCommand(d agentMessageDependencies) *cobra.Command {
 		Long: "Send a preparation message to each uniquely named live agent that is idle or done and has used at least --threshold percent of its context,\n" +
 			"or at least --low-threshold percent when it has been still for --idle-for: its Ply status (status.reported_at in ply agent list) was last\n" +
 			"set at least --idle-for ago. Ply sets it when the agent reports and when a message is delivered. An agent without a status gets only --threshold.\n" +
-			"Count the latest preparation message sent today (Europe/Oslo) by the running loop job or loop:compact-evening. A stored message counts even if delivery did not succeed.\n" +
+			"Count the latest compaction preparation sent today (Europe/Oslo), including preparations sent by wake jobs. A stored message counts even if delivery did not succeed.\n" +
 			"When that message is done, try to compact the agent within the first four minutes of this command. An earlier attempt since the message allows a retry only if it logged not_compacted.\n" +
 			"Requires a running Ply loop job through PLY_LOOP_RUN_ID. --dry-run can also run outside a loop, using loop:compact-evening for history and making no changes.\n" +
 			"Agents without one registered repo are skipped as no_repo. Text prints one outcome per agent and totals. JSON contains agents and counts. A skipped agent or a stored message awaiting delivery does not fail the run.",
@@ -119,9 +126,9 @@ func newAgentCompactEveningCommand(d agentMessageDependencies) *cobra.Command {
 		},
 	}
 	command.SetFlagErrorFunc(func(*cobra.Command, error) error { return assignmentInvalidArguments("invalid flag") })
-	command.Flags().IntVar(&rule.threshold, "threshold", 40, "minimum context use in percent for sending a preparation message")
-	command.Flags().IntVar(&rule.low, "low-threshold", 20, "minimum context use in percent for sending a preparation message to a still agent")
-	command.Flags().DurationVar(&rule.idleFor, "idle-for", 30*time.Minute, "how long the agent's Ply status must be unchanged for --low-threshold")
+	command.Flags().IntVar(&rule.threshold, "threshold", eveningThreshold, "minimum context use in percent for sending a preparation message")
+	command.Flags().IntVar(&rule.low, "low-threshold", eveningLow, "minimum context use in percent for sending a preparation message to a still agent")
+	command.Flags().DurationVar(&rule.idleFor, "idle-for", eveningIdleFor, "how long the agent's Ply status must be unchanged for --low-threshold")
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "report what would happen without storing messages or compacting")
 	command.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	return command
@@ -226,7 +233,7 @@ func (d agentMessageDependencies) waitEveningPreparations(records []agentregiste
 				var message assignment.Assignment
 				message, err = project.store.Read(row.Message)
 				if err == nil {
-					err = d.compactPreparedEveningAgent(project.project, records, by, started, false, message.CreatedAt, row)
+					err = d.compactPreparedEveningAgent(project, records, by, started, false, message.CreatedAt, row)
 				}
 			case err == nil && d.now().Before(deadline):
 				pending = true
@@ -282,10 +289,12 @@ func stillFor(agent agentregister.Agent, now time.Time) (*time.Duration, error) 
 }
 
 type eveningHistory struct {
-	project  workspace.ProjectRecord
-	store    assignment.Store
-	messages map[string]assignment.ViewItem
-	err      error
+	project                 workspace.ProjectRecord
+	store                   assignment.Store
+	day                     time.Time
+	messages                map[string]assignment.ViewItem
+	err                     error
+	allCompactionRequesters bool
 }
 
 func (d agentMessageDependencies) readEveningHistory(projectID, sender string, today time.Time) eveningHistory {
@@ -309,7 +318,7 @@ func (d agentMessageDependencies) readEveningHistory(projectID, sender string, t
 	year, month, day := today.Date()
 	messages := make(map[string]assignment.ViewItem)
 	for _, item := range list.Items {
-		if item.From != sender && item.From != eveningSender {
+		if item.From != sender && item.From != eveningSender && !(item.Title == eveningTitle && strings.HasPrefix(item.From, "loop:")) {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339, item.CreatedAt) // Canonical UTC timestamp validated by the store.
@@ -318,10 +327,10 @@ func (d agentMessageDependencies) readEveningHistory(projectID, sender string, t
 			messages[item.To] = item // For identical timestamps, ListView orders by Assignment number.
 		}
 	}
-	return eveningHistory{project: project, store: store, messages: messages}
+	return eveningHistory{project: project, store: store, day: today, messages: messages}
 }
 
-func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records []agentregister.Record, by agentRequester, started time.Time, rule eveningRule, dryRun bool, history eveningHistory, agent agentregister.Agent, row *eveningAgentResult) error {
+func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records []agentregister.Record, by agentRequester, started time.Time, rule eveningRule, dryRun bool, history eveningHistory, agent agentregister.Agent, row *eveningAgentResult, refs ...string) error {
 	row.Outcome = "skipped"
 	observed := agent.Observed
 	message, found := history.messages[row.Name]
@@ -350,40 +359,94 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 			minutes := int(still.Minutes())
 			row.StillMinutes = &minutes
 		}
-		switch {
-		case dryRun:
+		if dryRun {
 			row.Outcome = "would_send"
-		default:
-			sent, err := d.sendMessage(stderr, records, row.Name, by.name, eveningTitle,
-				strings.NewReader(eveningText), nil, []string{eveningRef}, nil)
-			row.Message = sent.Assignment.ID
-			if row.Message == "" {
-				return err
-			}
-			row.Outcome = "stored"
-			switch {
-			case err != nil:
-				row.Reason = err.Error()
-			case sent.Delivery.Outcome == agentmessage.OutcomeDelivered:
-				row.Outcome = "sent"
-			default:
-				row.Reason = deliveryText(sent.Delivery.Attempt)
-			}
+			return nil
 		}
-		return nil
+		message, err = d.sendEveningPreparation(stderr, records, by, history, row, refs)
+		if err != nil || message.ID == "" {
+			return err
+		}
 	}
 	row.Message = message.ID
 	if message.State != assignment.StateDone {
 		row.Reason = "preparation_pending"
 		return nil
 	}
-	return d.compactPreparedEveningAgent(history.project, records, by, started, dryRun, message.CreatedAt, row)
+	return d.compactPreparedEveningAgent(history, records, by, started, dryRun, message.CreatedAt, row)
 }
 
-func (d agentMessageDependencies) compactPreparedEveningAgent(project workspace.ProjectRecord, records []agentregister.Record, by agentRequester, started time.Time, dryRun bool, preparedAt string, row *eveningAgentResult) error {
-	logs, err := project.Data().AgentCompact()
+// A wake job and the evening job can process the same agent in separate runs.
+// Hold this lock across each history check and its effect. The delivery lock
+// inside sendMessage and compact still protects the actual terminal input.
+func lockEveningAgent(dir, name string) (*filelock.Lock, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return filelock.Acquire(filepath.Join(dir, name+".lock"), filelock.Options{Nonblocking: true})
+}
+
+func releaseEveningAgent(lock *filelock.Lock, err *error) {
+	if failure := lock.Release(); failure != nil {
+		*err = errors.Join(*err, failure)
+	}
+}
+
+func (d agentMessageDependencies) sendEveningPreparation(stderr io.Writer, records []agentregister.Record, by agentRequester, history eveningHistory, row *eveningAgentResult, refs []string) (message assignment.ViewItem, err error) {
+	logs, err := history.project.Data().AgentCompact()
+	if err != nil {
+		return message, err
+	}
+	lock, err := lockEveningAgent(logs, row.Name)
+	if errors.Is(err, filelock.ErrBusy) {
+		row.Reason = compactionInProgress
+		return message, nil
+	}
+	if err != nil {
+		return message, err
+	}
+	defer releaseEveningAgent(lock, &err)
+	fresh := d.readEveningHistory(row.Project, by.name, history.day)
+	if fresh.err != nil {
+		return message, fresh.err
+	}
+	if message = fresh.messages[row.Name]; message.ID != "" {
+		return message, nil
+	}
+	sent, err := d.sendMessage(stderr, records, row.Name, by.name, eveningTitle,
+		strings.NewReader(eveningText), nil, append([]string{eveningRef}, refs...), nil)
+	row.Message = sent.Assignment.ID
+	if row.Message == "" {
+		return message, err
+	}
+	row.preparation = loopMessageDelivery(sent)
+	row.Outcome = "stored"
+	switch {
+	case err != nil:
+		row.Reason = err.Error()
+	case sent.Delivery.Outcome == agentmessage.OutcomeDelivered:
+		row.Outcome = "sent"
+	default:
+		row.Reason = deliveryText(sent.Delivery.Attempt)
+	}
+	return message, nil
+}
+
+func (d agentMessageDependencies) compactPreparedEveningAgent(history eveningHistory, records []agentregister.Record, by agentRequester, started time.Time, dryRun bool, preparedAt string, row *eveningAgentResult) (err error) {
+	logs, err := history.project.Data().AgentCompact()
 	if err != nil {
 		return err
+	}
+	if !dryRun {
+		lock, lockErr := lockEveningAgent(logs, row.Name)
+		if errors.Is(lockErr, filelock.ErrBusy) {
+			row.Reason = compactionInProgress
+			return nil
+		}
+		if lockErr != nil {
+			return lockErr
+		}
+		defer releaseEveningAgent(lock, &err)
 	}
 	attempts, invalid, err := agentmessage.CompactLog(logs, row.Name)
 	if err != nil {
@@ -394,7 +457,10 @@ func (d agentMessageDependencies) compactPreparedEveningAgent(project workspace.
 	}
 	since, _ := time.Parse(time.RFC3339, preparedAt)
 	for _, attempt := range attempts {
-		if (attempt.RequestedBy != by.name && attempt.RequestedBy != eveningSender) || attempt.Outcome == agentmessage.OutcomeNotCompacted {
+		if attempt.Outcome == agentmessage.OutcomeNotCompacted {
+			continue
+		}
+		if !history.allCompactionRequesters && attempt.RequestedBy != by.name && attempt.RequestedBy != eveningSender && attempt.LoopRunID == "" {
 			continue
 		}
 		at, err := time.Parse(time.RFC3339, attempt.At)
@@ -414,7 +480,7 @@ func (d agentMessageDependencies) compactPreparedEveningAgent(project workspace.
 		row.Outcome = "would_compact"
 		return nil
 	}
-	attempt, err := d.compact(project, records, by, row.Name)
+	attempt, err := d.compact(history.project, records, by, row.Name)
 	if err != nil {
 		return err
 	}

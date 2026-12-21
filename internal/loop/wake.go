@@ -26,6 +26,13 @@ const BacklogWaitingOnOwner = "backlog_waiting_on_owner"
 // and has an item in an active Epic. It ends a skip streak like NoBacklogItem.
 const BacklogInWork = "backlog_in_work"
 
+const (
+	CompactPreparationPending = "compact_preparation_pending"
+	CompactNotCompleted       = "compact_not_completed"
+	CompactPrepared           = "compact_prepared"
+	Compacted                 = "compacted"
+)
+
 // MachineBusy skips a wake while the machine is busy. It ends a skip streak
 // like NoBacklogItem.
 const MachineBusy = "machine_busy"
@@ -48,6 +55,8 @@ type Wake func(job Job, runID string, busySince *time.Time) (WakeResult, error)
 
 type WakeResult struct {
 	Skip     string
+	Outcome  string
+	Detail   string
 	Delivery *Delivery
 	Messages *WakeMessages
 	// MachineBusyOverride: the machine was busy, but busySince is at least
@@ -156,6 +165,7 @@ func (s Store) runWake(run *Run, job Job, history []Run) Status {
 		result, err = s.wake(job, run.ID, machineBusySince(job, history))
 	}
 	run.Delivery = result.Delivery
+	run.Outcome = result.Outcome
 	status, failure := wakeOutcome(result, err)
 	run.Error = failure
 
@@ -188,8 +198,14 @@ func wakeOutcome(result WakeResult, err error) (Status, *Error) {
 		return Skipped, fail(result.Skip, "job owner has open backlog items in active Epics and none is available to work on")
 	case result.Skip == MachineBusy:
 		return Skipped, fail(result.Skip, "the machine is busy")
+	case result.Skip == CompactPreparationPending:
+		return Skipped, fail(result.Skip, "the owner's compaction preparation is unfinished")
+	case result.Skip != "" && result.Detail != "":
+		return Skipped, fail(result.Skip, result.Detail)
 	case result.Skip != "":
 		return Skipped, fail(result.Skip, "job owner is unavailable")
+	case result.Outcome == CompactPrepared || result.Outcome == Compacted:
+		return OK, nil
 	case result.Delivery == nil:
 		return Failed, fail("wake_failed", "missing delivery outcome")
 	case result.Delivery.Outcome == "delivered":

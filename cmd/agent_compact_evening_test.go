@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -412,4 +413,44 @@ func TestEveningRequiresLoopRun(t *testing.T) {
 	_, herdr := compactWorld(t)
 	_, err := runEvening(t, herdr, func() time.Time { return registerNow })
 	requireAssignmentError(t, err, "assignment_invalid_arguments: PLY_LOOP_RUN_ID is required outside --dry-run")
+}
+
+func TestCompactionPreparationIsSharedAcrossRuns(t *testing.T) {
+	_, h := compactWorld(t)
+	d := agentMessageDependencies{
+		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: h},
+		herdr:    h,
+	}
+	records, err := d.records()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, skip := wakeOwner(agentregister.Merge(records, (&agentHerdrReading{agents: h.agents, listed: true}).register(), nil, nil), "b-plan")
+	if skip != "" {
+		t.Fatal(skip)
+	}
+	context := 40
+	owner.Observed.ContextUsedPercent = &context
+	synctest.Test(t, func(t *testing.T) {
+		d.now, d.sleep = time.Now, time.Sleep
+		started := d.now()
+		wake := agentRequester{name: "loop:backlog-round-b-plan"}
+		evening := agentRequester{name: "loop:compact-evening-ply"}
+		wakeHistory := d.readEveningHistory(owner.Project, wake.name, started)
+		eveningRead := d.readEveningHistory(owner.Project, evening.name, started)
+		rule := eveningRule{threshold: 40, low: 20, idleFor: 30 * time.Minute}
+		for _, run := range []struct {
+			by      agentRequester
+			history eveningHistory
+		}{{wake, wakeHistory}, {evening, eveningRead}} {
+			row := eveningAgentResult{Name: owner.Name, Project: owner.Project}
+			if err := d.processEveningAgent(io.Discard, records, run.by, started, rule, false, run.history, owner, &row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		messages, err := eveningStore(t).ListView(assignment.ViewAll, eveningRef)
+		if err != nil || len(messages.Items) != 1 || len(h.sent) != 1 {
+			t.Fatalf("preparations %+v, prompts %q, error %v", messages.Items, h.sent, err)
+		}
+	})
 }

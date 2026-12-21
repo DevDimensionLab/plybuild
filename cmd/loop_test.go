@@ -1116,3 +1116,155 @@ func TestLoopPlyJobRunsDeliverPending(t *testing.T) {
 		t.Fatalf("command %q, %v", got, err)
 	}
 }
+
+func TestLoopWakeCompaction(t *testing.T) {
+	for _, tc := range []struct {
+		name, context, history, outcome, skip string
+		backlog, finish, still                bool
+	}{
+		{name: "prepared by wake", context: "40", backlog: true, outcome: "compact_prepared"},
+		{name: "compact in the same round", context: "40", finish: true, outcome: "compacted"},
+		{name: "low threshold after stillness", context: "20", still: true, outcome: "compact_prepared"},
+		{name: "low threshold without stillness", context: "20", backlog: true},
+		{name: "prior preparation pending", context: "10", history: "pending", backlog: true, skip: "compact_preparation_pending"},
+		{name: "prior preparation done", context: "10", history: "done", backlog: true, outcome: "compacted"},
+		{name: "already compacted", context: "40", history: "compacted", backlog: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, h := compactWorld(t)
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			if tc.backlog {
+				addBacklogItem(t, "b-plan", backlog.StatusOpen)
+			}
+			store := eveningStore(t)
+			synctest.Test(t, func(t *testing.T) {
+				clock := time.Now
+				if tc.still {
+					at := setEveningStatus(t, "claude:"+messageRecipientID, "w1:p2")
+					time.Sleep(at.Add(30 * time.Minute).Sub(clock()))
+				}
+				if tc.history != "" {
+					msg, err := store.AddMessage(eveningTitle, eveningText, []string{"b-app"}, nil, "b-plan", "loop:compact-evening-ply", eveningRef)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.history != "pending" {
+						finishWakePreparation(t, store, msg.ID)
+					}
+					if tc.history == "compacted" {
+						recordPriorEveningAttempt(t, h, clock(), agentmessage.OutcomeCompacted)
+						h.sent, h.states = nil, []string{"working", "done"}
+					}
+				}
+				h.after = strings.Replace(compactAfter, "ctx 0%", "ctx "+tc.context+"%", 1)
+				if tc.history == "done" {
+					h.after = compactAfter
+				}
+				preparationDone := false
+				sleep := func(delay time.Duration) {
+					if tc.finish && !preparationDone {
+						list, err := store.ListView(assignment.ViewAll, eveningRef)
+						if err != nil || len(list.Items) != 1 || len(h.sent) != 1 {
+							t.Fatalf("first poll: preparations %+v, prompts %q, error %v", list.Items, h.sent, err)
+						}
+						finishWakePreparation(t, store, list.Items[0].ID)
+						preparationDone = true
+						h.after = compactAfter
+						h.states = append([]string{"done", "done"}, h.states...)
+					}
+					time.Sleep(delay)
+				}
+				ws := workspace.SystemDependencies()
+				d := agentMessageDependencies{
+					register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: ws, herdr: h, now: clock},
+					herdr:    h, now: clock, sleep: sleep, machine: idleMachine,
+				}
+				if _, err := executeLoopWith(t, d, wakeJobInput, "job", "add", "--project", "a"); err != nil {
+					t.Fatal(err)
+				}
+				project, err := resolveAssignmentProject(ws, "a")
+				if err != nil {
+					t.Fatal(err)
+				}
+				runs, err := loop.Open("a", project.Data())
+				if err != nil {
+					t.Fatal(err)
+				}
+				start := clock()
+				runs = runs.WithWake(d.wake(io.Discard))
+				receipt, err := runs.Run(t.Context(), "wake", "schedule")
+				history, readErr := runs.Runs("wake", 1)
+				if readErr != nil || len(history) != 1 || history[0].ID != receipt.ID {
+					t.Fatalf("run %s missing from history: %+v, %v", receipt.ID, history, readErr)
+				}
+				body, marshalErr := json.Marshal(history[0])
+				if marshalErr != nil {
+					t.Fatal(marshalErr)
+				}
+				out := string(body)
+				t.Log(out)
+				var run struct {
+					loop.Run
+					Outcome string `json:"outcome"`
+				}
+				decodeAssignmentJSON(t, out, &run)
+				if tc.skip != "" {
+					if err == nil || run.Status != loop.Skipped || run.Error == nil || run.Error.Code != tc.skip || len(h.sent) != 0 {
+						t.Fatalf("run = %s, %v, prompts %q", out, err, h.sent)
+					}
+					return
+				}
+				if err != nil || run.Status != loop.OK || run.Outcome != tc.outcome {
+					t.Fatalf("run = %s, %v, want ok %q", out, err, tc.outcome)
+				}
+				switch tc.outcome {
+				case "compacted":
+					log := compactLogJSON(t, h, root, "--project", "b")
+					last := log.Attempts[len(log.Attempts)-1]
+					if last.Outcome != agentmessage.OutcomeCompacted || last.RequestedBy != "loop:wake" || last.LoopRunID != run.ID || h.sent[len(h.sent)-1] != "/compact" {
+						t.Fatalf("compaction log %+v, prompts %q", log, h.sent)
+					}
+				case "compact_prepared":
+					if elapsed := clock().Sub(start); elapsed != 4*time.Minute || len(h.sent) != 1 {
+						t.Fatalf("elapsed %s, prompts %q", elapsed, h.sent)
+					}
+				}
+				list, err := store.ListView(assignment.ViewAll)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var titles []string
+				for _, item := range list.Items {
+					titles = append(titles, item.Title)
+				}
+				want := []string{eveningTitle}
+				if tc.outcome == "" {
+					want = []string{"Wake up"}
+					if tc.history != "" {
+						want = append([]string{eveningTitle}, want...)
+					}
+				}
+				if !slices.Equal(titles, want) {
+					t.Fatalf("message titles %q, want %q", titles, want)
+				}
+				if tc.outcome == "compact_prepared" {
+					next, err := runs.Run(t.Context(), "wake", "schedule")
+					if err == nil || next.Status != loop.Skipped || next.Error == nil || next.Error.Code != "compact_preparation_pending" || len(h.sent) != 1 {
+						t.Fatalf("next run = %+v, %v, prompts %q", next, err, h.sent)
+					}
+				}
+			})
+		})
+	}
+}
+
+func finishWakePreparation(t *testing.T, store assignment.Store, id string) {
+	t.Helper()
+	taken, err := store.Take(id, 0, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Done(id, taken.Holder.Claim); err != nil {
+		t.Fatal(err)
+	}
+}

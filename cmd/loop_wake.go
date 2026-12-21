@@ -50,11 +50,17 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 			return result, err
 		}
 		result.Messages = &mail.observed
+		if skip == "" {
+			err := d.wakeCompact(stderr, records, h, owner, job, runID, &result)
+			if err != nil || result.Outcome != "" || result.Skip != "" {
+				return result, err
+			}
+		}
 		if skip == "" && mail.pending {
 			skip = "message_pending"
 		}
 		if skip == "" {
-			if skip, err = d.wakeBacklog(owner); err != nil {
+			if skip, err = d.wakeBacklog(owner.Record); err != nil {
 				return result, err
 			}
 		}
@@ -69,6 +75,69 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 		result.Delivery, err = d.sendLoopMessage(stderr, records, job, runID, job.Title, job.Text)
 		return result, err
 	}
+}
+
+func (d agentMessageDependencies) wakeCompact(stderr io.Writer, records []agentregister.Record, reading agentHerdrReading, owner agentregister.Agent, job loop.Job, runID string, result *loop.WakeResult) error {
+	started := d.now()
+	oslo, err := time.LoadLocation("Europe/Oslo")
+	if err != nil {
+		return err
+	}
+	by := agentRequester{name: "loop:" + job.ID, loopRunID: runID}
+	history := d.readEveningHistory(owner.Project, by.name, started.In(oslo))
+	history.allCompactionRequesters = true
+	if history.err != nil {
+		return history.err
+	}
+	if _, found := history.messages[owner.Name]; !found {
+		for i, agent := range reading.agents {
+			if agent.Pane == owner.Observed.Pane {
+				single := agentHerdrReading{agents: reading.agents[i : i+1]}
+				single.readContexts(d.register.herdr)
+				if context, known := single.context[agent.Pane]; known {
+					owner.Observed.ContextUsedPercent = &context
+				}
+				break
+			}
+		}
+		if context := owner.Observed.ContextUsedPercent; context != nil && *context >= eveningLow && *context < eveningThreshold {
+			statuses, err := d.register.readEveningStatuses([]agentregister.Record{owner.Record})
+			if err != nil {
+				return err
+			}
+			if status, found := statuses[owner.Actor]; found {
+				owner.Status = &status
+			}
+		}
+	}
+	rows := []eveningAgentResult{{Name: owner.Name, Project: owner.Project}}
+	row := &rows[0]
+	rule := eveningRule{threshold: eveningThreshold, low: eveningLow, idleFor: eveningIdleFor}
+	err = d.processEveningAgent(stderr, records, by, started, rule, false, history, owner, row, loopJobRef(job), "loop-run:"+runID)
+	result.Delivery = row.preparation
+	if err != nil {
+		return err
+	}
+	if result.Delivery != nil {
+		if err := errors.Join(d.waitEveningPreparations(records, by, started, map[string]eveningHistory{owner.Project: history}, rows)...); err != nil {
+			return err
+		}
+	}
+	switch {
+	case row.Outcome == "compacted":
+		result.Outcome = loop.Compacted
+	case result.Delivery != nil && (row.Reason == "preparation_pending" || row.Reason == "already_attempted"):
+		result.Outcome = loop.CompactPrepared
+	case row.Reason == "preparation_pending":
+		result.Skip = loop.CompactPreparationPending
+	case row.Reason == compactionInProgress:
+		result.Skip, result.Detail = loop.CompactNotCompleted, row.Reason
+	case row.Message == "" || row.Reason == "already_attempted":
+		// The agent can take a backlog item.
+	default:
+		result.Skip, result.Detail = loop.CompactNotCompleted, row.Reason
+	}
+	return nil
 }
 
 func (d agentMessageDependencies) notifyFailure(stderr io.Writer) loop.FailureNotifier {
@@ -106,6 +175,10 @@ func (d agentMessageDependencies) sendLoopMessage(stderr io.Writer, records []ag
 	if sent.Assignment.ID == "" {
 		return nil, err
 	}
+	return loopMessageDelivery(sent), err
+}
+
+func loopMessageDelivery(sent sentMessage) *loop.Delivery {
 	delivery := &loop.Delivery{AssignmentID: sent.Assignment.ID}
 	switch {
 	case sent.Delivery == nil:
@@ -115,11 +188,11 @@ func (d agentMessageDependencies) sendLoopMessage(stderr io.Writer, records []ag
 	default:
 		delivery.Outcome, delivery.Reason = sent.Delivery.Outcome, sent.Delivery.Reason
 	}
-	return delivery, err
+	return delivery
 }
 
 // Retain the registered Project for message observations even when no session is live.
-func wakeOwner(agents []agentregister.Agent, name string) (agentregister.Record, string) {
+func wakeOwner(agents []agentregister.Agent, name string) (agentregister.Agent, string) {
 	var owner agentregister.Agent
 	live := 0
 	for _, a := range agents {
@@ -135,13 +208,13 @@ func wakeOwner(agents []agentregister.Agent, name string) (agentregister.Record,
 	}
 	switch {
 	case live == 0:
-		return owner.Record, "owner_not_running"
+		return owner, "owner_not_running"
 	case live > 1:
-		return owner.Record, "owner_ambiguous"
+		return owner, "owner_ambiguous"
 	case owner.Observed.State != "idle" && owner.Observed.State != "done":
-		return owner.Record, "owner_not_idle"
+		return owner, "owner_not_idle"
 	}
-	return owner.Record, ""
+	return owner, ""
 }
 
 // wakeBacklog skips a wake when the owner has no open item available to work on
@@ -259,7 +332,7 @@ func (d agentMessageDependencies) readLoopMail(projectID string, job loop.Job, t
 			last = attempts[len(attempts)-1]
 		}
 		mail.observed.LastOutcome = last.Outcome
-		if item.State != assignment.StateDone {
+		if item.State != assignment.StateDone && !slices.Contains(item.Refs, eveningRef) {
 			mail.pending = true
 		}
 		// Revision zero means no take has ever occurred, including a take later released.

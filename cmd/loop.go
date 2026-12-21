@@ -30,25 +30,34 @@ command_failed with the last stderr line. max_duration bounds the process group.
 A failed model or ply run sends its owner a message unless an earlier failure
 message for this job and owner is unfinished. delivery records the attempt.
 
-A wake job sends its text once as a message to its owner. It starts no agent.
+A wake job checks whether to compact its owner or send a backlog message.
+It starts no agent.
 At each scheduled or manual run, Ply checks these conditions in order:
   1. Exactly one live session is registered with the owner's name.
   2. Herdr reports that session as idle or done.
-  3. No unfinished message from this job to the owner remains in the owner's Project.
-  4. The owner's Project backlog has an open item with agent set to the owner's name
+  3. Ply checks today's compaction preparation in Europe/Oslo. An unfinished
+     preparation gives compact_preparation_pending. When it is done and
+     compaction is still due, Ply tries to compact the owner. If no preparation
+     exists today and the owner has a registered repo, Ply sends one at 40%
+     context use, or at 20% after 30 minutes with the same Ply status post.
+     A new preparation is checked for up to four minutes in the same run.
+     The run outcome is compact_prepared if it is still pending, or compacted
+     if compaction succeeded. These runs send no backlog message.
+  4. No unfinished backlog message from this job remains in the owner's Project.
+  5. The owner's Project backlog has an open item with agent set to the owner's name
      (otherwise no_backlog_item).
-  5. At least one of those items neither waits on an unanswered question nor
+  6. At least one of those items neither waits on an unanswered question nor
      is named by an active Epic in the Project. If every item waits on an
      answer, the reason is backlog_waiting_on_owner. Otherwise, when no item
      is available and at least one is in_work, the reason is backlog_in_work.
-  6. The machine is not busy: load_percent 1m at most 100 and memory_pressure
+  7. The machine is not busy: load_percent 1m at most 100 and memory_pressure
      not warn or critical, as ply machine status reads them (otherwise
      machine_busy). When the job's runs have been only machine_busy for at
      least one hour, Ply sends anyway and flags the run machine_busy_override.
      When the status cannot be read, Ply sends and writes a warning on stderr.
 The first unmet condition gives a skipped run with the reason in error.code.
 After a delivery attempt, delivery records the outcome, reason and Assignment ID.
-Only delivered is ok.
+For a backlog message, only delivered is ok.
 
 The schedule says when a job is due. A due job runs the next time the clock calls run.
 
@@ -379,7 +388,11 @@ func writeLoopText(out io.Writer, value any) error {
 			}
 		}
 	case loop.Run:
-		_, err := fmt.Fprintf(out, "%s %s %s %s %s\n", result.StartedAt.Format("2006-01-02T15:04:05Z07:00"), result.Project, result.Job, result.ID, result.Status)
+		status := string(result.Status)
+		if result.Outcome != "" {
+			status += " " + result.Outcome
+		}
+		_, err := fmt.Fprintf(out, "%s %s %s %s %s\n", result.StartedAt.Format("2006-01-02T15:04:05Z07:00"), result.Project, result.Job, result.ID, status)
 		return err
 	case loopRunList:
 		for _, row := range result.Runs {

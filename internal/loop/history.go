@@ -40,6 +40,7 @@ type Run struct {
 	Project       string       `json:"project"`
 	Job           string       `json:"job"`
 	Status        Status       `json:"status"`
+	Outcome       string       `json:"outcome,omitempty"`
 	StartedAt     time.Time    `json:"started_at"`
 	Trigger       string       `json:"trigger"`
 	PID           int          `json:"pid"`
