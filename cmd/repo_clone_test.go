@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/devdimensionlab/plybuild/internal/adapter/process"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
@@ -20,8 +19,7 @@ func cloneWorkspace(t *testing.T) (root, source string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(root)
-	if _, err := workspace.Init(workspace.SystemDependencies()); err != nil {
+	if _, err := workspace.Init(workspace.SystemDependenciesAt(root)); err != nil {
 		t.Fatal(err)
 	}
 	source = filepath.Join(t.TempDir(), "source")
@@ -48,8 +46,9 @@ func cloneWorkspace(t *testing.T) (root, source string) {
 }
 
 func TestRepoCloneClonesMissingRepositoriesWithRemote(t *testing.T) {
+	t.Parallel()
 	root, _ := cloneWorkspace(t)
-	stdout, _, err := executeRepo(t, process.SystemRunner().Runner, "clone", "--project", "a")
+	stdout, _, err := runRepoAt(t, filepath.Join(root, "a"), "clone")
 	if err != nil {
 		t.Fatalf("clone: %v", err)
 	}
@@ -62,14 +61,15 @@ func TestRepoCloneClonesMissingRepositoriesWithRemote(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(root, "a", "local")); !os.IsNotExist(err) {
 		t.Fatalf("repository without remote created: %v", err)
 	}
-	if stdout, _, err = executeRepo(t, process.SystemRunner().Runner, "clone", "--project", "a", "src"); err != nil || stdout != "src: present\n" {
+	if stdout, _, err = runRepoAt(t, root, "clone", "--project", "a", "src"); err != nil || stdout != "src: present\n" {
 		t.Fatalf("rerun %q, error %v", stdout, err)
 	}
 }
 
 func TestRepoCloneRefusesUnknownRepositoryBeforeCloning(t *testing.T) {
+	t.Parallel()
 	root, _ := cloneWorkspace(t)
-	_, stderr, err := executeRepo(t, process.SystemRunner().Runner, "clone", "--project", "a", "src", "missing")
+	_, stderr, err := runRepoAt(t, root, "clone", "--project", "a", "src", "missing")
 	if err == nil || !strings.Contains(stderr, "missing is not a repository of Project a") {
 		t.Fatalf("stderr %q, error %v", stderr, err)
 	}
@@ -79,11 +79,12 @@ func TestRepoCloneRefusesUnknownRepositoryBeforeCloning(t *testing.T) {
 }
 
 func TestRepoCloneReportsFailureAndContinues(t *testing.T) {
+	t.Parallel()
 	root, source := cloneWorkspace(t)
 	if err := os.RemoveAll(source); err != nil {
 		t.Fatal(err)
 	}
-	stdout, _, err := executeRepo(t, process.SystemRunner().Runner, "clone", "--project", "a")
+	stdout, _, err := runRepoAt(t, root, "clone", "--project", "a")
 	if err == nil || !strings.HasPrefix(stdout, "src: failed: ") || !strings.HasSuffix(stdout, "local: skipped, no remote\napp: present\n") {
 		t.Fatalf("stdout %q, error %v", stdout, err)
 	}

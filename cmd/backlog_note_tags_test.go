@@ -17,7 +17,7 @@ func TestBacklogNoteTagsThroughNoteTagsShowListAndGroup(t *testing.T) {
 	root := fixture.roots["ply"]
 	dir := filepath.Join(root, "data", "backlog")
 	run := func(args ...string) (string, error) {
-		command := newBacklogCommandWithDirectory(func(string) (backlogPaths, error) {
+		command := newBacklogCommandWithDirectory(workspace.SystemDependenciesAt(root).Files, func(string) (backlogPaths, error) {
 			return backlogPaths{directory: dir, archive: filepath.Join(root, "archive"), wrapper: root, workspace: fixture.workspace, members: []workspace.RepoID{"code", "web"},
 				waitingOnOwner: func() (map[string]bool, error) { return nil, nil }}, nil
 		})

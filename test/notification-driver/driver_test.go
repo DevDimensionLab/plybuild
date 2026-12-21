@@ -103,7 +103,7 @@ func driverMain() {
 	if cfg.Fault != nil && *cfg.Fault != "after_reservation" && *cfg.Fault != "receipt_commit" {
 		die()
 	}
-	d := notification.Dependencies{Now: func() time.Time { return now }, LookupEnv: os.LookupEnv}
+	d := notification.Dependencies{Getwd: os.Getwd, Now: func() time.Time { return now }, LookupEnv: os.LookupEnv}
 	d.Transport = func(_ context.Context, _ string, payload []byte) notification.Observation {
 		dispatch := "started"
 		if cfg.Transport.Kind == "not_sent" {

@@ -14,7 +14,7 @@ import (
 )
 
 func SystemDependencies() Dependencies {
-	return Dependencies{Now: time.Now, LookupEnv: os.LookupEnv, Transport: sendHTTP}
+	return Dependencies{Getwd: os.Getwd, Now: time.Now, LookupEnv: os.LookupEnv, Transport: sendHTTP}
 }
 
 // A fresh transport/connection per attempt prevents net/http's stale pooled

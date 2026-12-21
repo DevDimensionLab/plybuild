@@ -22,8 +22,8 @@ type repoRemoveEnv struct {
 	run   func(context.Context, reporemove.Request) (reporemove.Result, error)
 }
 
-func systemRepoRemoveEnv(runner process.Runner) repoRemoveEnv {
-	return repoRemoveEnv{files: workspace.SystemDependencies().Files,
+func systemRepoRemoveEnv(runner process.Runner, files workspace.FileSystem) repoRemoveEnv {
+	return repoRemoveEnv{files: files,
 		run: func(ctx context.Context, req reporemove.Request) (reporemove.Result, error) {
 			return reporemove.Run(ctx, req, removesystem.New(runner))
 		}}

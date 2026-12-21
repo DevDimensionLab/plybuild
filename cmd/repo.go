@@ -3,17 +3,18 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
 	"github.com/devdimensionlab/plybuild/internal/adapter/process"
 	"github.com/devdimensionlab/plybuild/internal/gitrepo"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
 const repoInitTimeout = 30 * time.Second
 
-func newRepoCommand(runner process.Runner) *cobra.Command {
+func newRepoCommand(runner process.Runner, deps workspace.Dependencies) *cobra.Command {
 	repoCommand := &cobra.Command{
 		Use:   "repo",
 		Short: "Manage local Git repositories",
@@ -32,7 +33,7 @@ func newRepoCommand(runner process.Runner) *cobra.Command {
 			if jsonOutput, _ := cmd.Flags().GetBool("json"); jsonOutput {
 				return fmt.Errorf("%w: JSON output is not supported", gitrepo.ErrInvalid)
 			}
-			dir, err := filepath.Abs(args[0])
+			dir, err := filesystem.Abs(deps.Files.Getwd, args[0])
 			if err != nil {
 				return fmt.Errorf("%w: %v", gitrepo.ErrInvalid, err)
 			}
@@ -64,7 +65,7 @@ func newRepoCommand(runner process.Runner) *cobra.Command {
 			if jsonOutput, _ := cmd.Flags().GetBool("json"); jsonOutput {
 				return fmt.Errorf("%w: JSON output is not supported", gitrepo.ErrInvalid)
 			}
-			dir, err := filepath.Abs(args[0])
+			dir, err := filesystem.Abs(deps.Files.Getwd, args[0])
 			if err != nil {
 				return fmt.Errorf("%w: %v", gitrepo.ErrInvalid, err)
 			}
@@ -83,13 +84,13 @@ func newRepoCommand(runner process.Runner) *cobra.Command {
 		},
 	})
 	repoCommand.AddCommand(remoteCommand)
-	repoCommand.AddCommand(newRepoCreateCommand(systemRepoCreateEnv(runner)))
-	repoCommand.AddCommand(newRepoRemoveCommand(systemRepoRemoveEnv(runner)))
-	repoCommand.AddCommand(newRepoCloneCommand(runner))
-	repoCommand.AddCommand(newRepoPlanCommand(runner))
+	repoCommand.AddCommand(newRepoCreateCommand(systemRepoCreateEnv(runner, deps.Files)))
+	repoCommand.AddCommand(newRepoRemoveCommand(systemRepoRemoveEnv(runner, deps.Files)))
+	repoCommand.AddCommand(newRepoCloneCommand(runner, deps))
+	repoCommand.AddCommand(newRepoPlanCommand(runner, deps))
 	return repoCommand
 }
 
 func init() {
-	RootCmd.AddCommand(newRepoCommand(process.SystemRunner().Runner))
+	RootCmd.AddCommand(newRepoCommand(process.SystemRunner().Runner, workspace.SystemDependencies()))
 }

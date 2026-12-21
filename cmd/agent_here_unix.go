@@ -4,21 +4,15 @@ package cmd
 
 import (
 	"os"
-	"os/exec"
-	"path/filepath"
 	"syscall"
 )
 
-func execAgentHere(cwd, provider, model, effort, prompt, name string, env []string) error {
-	path, err := exec.LookPath(provider)
+func (d agentRegisterDependencies) execAgentHere(cwd, provider, model, effort, prompt, name string, env []string) error {
+	path, err := absoluteExecutable(d.workspace.Files.Getwd, provider)
 	if err != nil {
 		return err
 	}
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return err
-	}
-	previous, err := os.Getwd()
+	previous, err := d.workspace.Files.Getwd()
 	if err != nil {
 		return err
 	}

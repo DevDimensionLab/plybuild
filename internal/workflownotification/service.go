@@ -7,9 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
 )
 
 type prepared struct {
+	getwd            func() (string, error)
 	uncertain        bool
 	input            Input
 	route            Route
@@ -72,8 +75,8 @@ func bindSender(in Input, prior *record, d Dependencies, req Request, raw []byte
 }
 
 func prepare(d Dependencies, in Input) (*prepared, error) {
-	p := &prepared{input: in}
-	routePath, e := filepath.Abs(in.Route)
+	p := &prepared{input: in, getwd: d.Getwd}
+	routePath, e := filesystem.Abs(d.Getwd, in.Route)
 	if e != nil {
 		return p, invalid()
 	}
@@ -113,7 +116,7 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 	var req Request
 	var requestPath string
 	if in.Operation == "send" {
-		requestPath, e = filepath.Abs(in.File)
+		requestPath, e = filesystem.Abs(d.Getwd, in.File)
 		if e != nil {
 			return p, invalid()
 		}
@@ -278,7 +281,7 @@ func failureOutput(p *prepared, err error) any {
 		var event any
 		var requestSHA any
 		if p.input.Operation == "send" {
-			path, e := filepath.Abs(p.input.File)
+			path, e := filesystem.Abs(p.getwd, p.input.File)
 			if e == nil {
 				if raw, e := readFile(path, 64<<10, false); e == nil {
 					if req, e := parseStoredRequest(raw, ""); e == nil {
@@ -305,7 +308,7 @@ func failureOutput(p *prepared, err error) any {
 
 // Execute returns a public value independently of the executable exit status.
 func Execute(d Dependencies, in Input) (output any, err error) {
-	if d.Now == nil || d.LookupEnv == nil || d.Transport == nil {
+	if d.Getwd == nil || d.Now == nil || d.LookupEnv == nil || d.Transport == nil {
 		return ErrorOutput(invalid()), invalid()
 	}
 	p, e := prepare(d, in)

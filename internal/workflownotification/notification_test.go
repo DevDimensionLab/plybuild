@@ -63,7 +63,7 @@ func newFixture(t *testing.T) *fixture {
 	f.route = Route{"ply.workflow.notification-route", 1, "fixture", "slack_incoming_webhook", "#fixture", "FIXTURE_WEBHOOK", filepath.Join(root, "state")}
 	f.input = Input{Operation: "send", File: filepath.Join(root, "request.json"), Route: filepath.Join(root, "route.json")}
 	f.save(t)
-	f.deps = Dependencies{Now: func() time.Time { return time.Date(2026, 10, 3, 19, 0, 0, 0, time.UTC) }, LookupEnv: func(string) (string, bool) { return syntheticSecret, true }, Transport: func(context.Context, string, []byte) Observation {
+	f.deps = Dependencies{Getwd: func() (string, error) { return work, nil }, Now: func() time.Time { return time.Date(2026, 10, 3, 19, 0, 0, 0, time.UTC) }, LookupEnv: func(string) (string, bool) { return syntheticSecret, true }, Transport: func(context.Context, string, []byte) Observation {
 		f.posts++
 		return Observation{Status: 200, Body: []byte("ok"), Dispatch: "started"}
 	}}
@@ -109,6 +109,8 @@ func stateBytes(t *testing.T, f *fixture) []byte {
 func localReturn(f *fixture) string { return filepath.Join(f.request.Source.Worktree, "return.json") }
 func TestAgentEventJourneyPreservesLocalReturn(t *testing.T) {
 	f := newFixture(t)
+	f.input.Route = "../route.json"
+	f.input.File = "../request.json"
 	before, e := os.ReadFile(localReturn(f))
 	if e != nil {
 		t.Fatal(e)

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -145,25 +144,17 @@ func prepareShare(s publication.Store, d workspace.Dependencies, project workspa
 	if err != nil {
 		return v, request, &publication.Error{Class: publication.ClassIOError, Detail: "could not resolve the run directory"}
 	}
-	executable, err := absoluteExecutable(claude)
+	executable, err := absoluteExecutable(d.Files.Getwd, claude)
 	if err != nil {
 		return v, request, publicationInvalidArguments("--claude-bin is not an executable")
 	}
-	runtime, err := absoluteExecutable(herdr)
+	runtime, err := absoluteExecutable(d.Files.Getwd, herdr)
 	if err != nil {
 		return v, request, publicationInvalidArguments("--herdr-bin is not an executable")
 	}
 	return v, agentlaunch.Request{Agent: "claude", Herdr: runtime, Executable: executable, Cwd: cwd, Workspace: herdrWorkspace,
 		Label: "share " + publicationPathSubject(path), Env: []string{"PLY_ACTOR=" + shareActor},
 		InitialPrompt: sharePrompt(string(project.ID), observed.Root, path, v.Run)}, nil
-}
-
-func absoluteExecutable(name string) (string, error) {
-	executable, err := exec.LookPath(name)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Abs(executable)
 }
 
 func sharePrompt(project, root string, p publication.Path, run string) string {

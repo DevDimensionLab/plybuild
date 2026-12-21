@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 )
 
@@ -169,13 +170,13 @@ func quotaAlertAppLink(routePath string) (string, error) {
 	return value.Link, nil
 }
 
-func quotaAlertRequest(req Request, routePath string, alert QuotaAlert, now time.Time) ([]byte, error) {
+func quotaAlertRequest(getwd func() (string, error), req Request, routePath string, alert QuotaAlert, now time.Time) ([]byte, error) {
 	const timezone = "Europe/Oslo"
 	zone, err := time.LoadLocation(timezone)
 	if err != nil {
 		return nil, localError(err)
 	}
-	cwd, err := os.Getwd()
+	cwd, err := getwd()
 	if err != nil {
 		return nil, localError(err)
 	}
@@ -223,7 +224,7 @@ func SendQuotaAlert(d Dependencies, routePath string, alert QuotaAlert) (string,
 		}
 		routePath = filepath.Join(dir, "route.json")
 	}
-	routePath, err := filepath.Abs(routePath)
+	routePath, err := filesystem.Abs(d.Getwd, routePath)
 	if err != nil {
 		return "", localError(err)
 	}
@@ -296,7 +297,7 @@ func SendQuotaAlert(d Dependencies, routePath string, alert QuotaAlert) (string,
 	const leaf = "quota-alert-request.json"
 	raw, err = readAt(dir, leaf, 64<<10, true)
 	if errors.Is(err, os.ErrNotExist) {
-		raw, err = quotaAlertRequest(req, routePath, alert, d.Now())
+		raw, err = quotaAlertRequest(d.Getwd, req, routePath, alert, d.Now())
 		if err != nil {
 			return "", err
 		}

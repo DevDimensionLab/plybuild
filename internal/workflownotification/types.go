@@ -173,6 +173,7 @@ type Input struct {
 // Dependencies are an internal composition boundary. Production uses SystemDependencies;
 // test executables can replace external transport, time and durable-write fault boundaries.
 type Dependencies struct {
+	Getwd     func() (string, error)
 	Sender    func() (*Sender, error)
 	Now       func() time.Time
 	LookupEnv func(string) (string, bool)

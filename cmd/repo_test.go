@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/process"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 type fakeGit struct {
@@ -46,7 +47,7 @@ func (f *fakeGit) Run(c process.Command) error {
 func executeRepo(t *testing.T, runner process.Runner, args ...string) (string, string, error) {
 	t.Helper()
 	original, _, _ := RootCmd.Find([]string{"repo"})
-	replacement := newRepoCommand(runner)
+	replacement := newRepoCommand(runner, workspace.SystemDependenciesAt(t.TempDir()))
 	RootCmd.RemoveCommand(original)
 	RootCmd.AddCommand(replacement)
 	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
@@ -62,6 +63,19 @@ func executeRepo(t *testing.T, runner process.Runner, args ...string) (string, s
 		_ = RootCmd.PersistentFlags().Set("json", "false")
 	}()
 	err := ExecuteE()
+	return stdout.String(), stderr.String(), err
+}
+
+// runRepoAt executes a fresh repo command with the caller's directory.
+func runRepoAt(t *testing.T, cwd string, args ...string) (string, string, error) {
+	t.Helper()
+	c := newRepoCommand(process.SystemRunner().Runner, workspace.SystemDependenciesAt(cwd))
+	c.SilenceUsage = true
+	var stdout, stderr bytes.Buffer
+	c.SetOut(&stdout)
+	c.SetErr(&stderr)
+	c.SetArgs(args)
+	err := c.Execute()
 	return stdout.String(), stderr.String(), err
 }
 

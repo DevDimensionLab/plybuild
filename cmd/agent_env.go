@@ -16,10 +16,30 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 )
+
+func absoluteExecutable(getwd func() (string, error), name string) (string, error) {
+	lookup := name
+	if dir, _ := filepath.Split(name); dir != "" && !filepath.IsAbs(name) {
+		var err error
+		lookup, err = filesystem.FromWorkingDirectory(getwd, name)
+		if err != nil {
+			return "", err
+		}
+	}
+	path, err := exec.LookPath(lookup)
+	if err != nil {
+		if e, ok := err.(*exec.Error); ok {
+			return "", &exec.Error{Name: name, Err: e.Err}
+		}
+		return "", err
+	}
+	return filesystem.Abs(getwd, path)
+}
 
 // agentBuildEnv returns the environment that moves the write locations of an
 // agent starting in cwd to .build/, and bind, which the caller gives the Herdr
@@ -82,10 +102,11 @@ func agentWriteLocations(cwd, workspaceRoot, key, agent, herePane string, stderr
 // ignoredBuildDir returns the physical path of dir when Git ignores .build/
 // there. Ply writes no ignore rule itself.
 func ignoredBuildDir(dir string) (string, error) {
-	physical, err := filepath.Abs(dir)
-	if err == nil {
-		physical, err = filepath.EvalSymlinks(physical)
+	// The launch plan has already resolved the worktree and workspace paths.
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("expected an absolute directory: %s", dir)
 	}
+	physical, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return "", err
 	}

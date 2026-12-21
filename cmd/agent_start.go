@@ -40,7 +40,8 @@ type agentStartDependencies struct {
 }
 
 func systemAgentStartDependencies(readers agentQuotaReaders) agentStartDependencies {
-	return agentStartDependencies{register: systemAgentRegisterDependencies(), quota: readers, here: execAgentHere, resolveHerdr: agentstart.ResolveHerdr, start: agentstart.StartAgent, resume: agentstart.ResumeAgent}
+	register := systemAgentRegisterDependencies()
+	return agentStartDependencies{register: register, quota: readers, here: register.execAgentHere, resolveHerdr: agentstart.ResolveHerdr, start: agentstart.StartAgent, resume: agentstart.ResumeAgent}
 }
 
 type agentStartPlan struct {

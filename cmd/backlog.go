@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -25,7 +25,7 @@ const backlogStdinLimit = 64*1024 + 1
 
 func newBacklogCommand(dependencies workspace.Dependencies) *cobra.Command {
 	var root string
-	command := newBacklogCommandWithDirectory(func(project string) (backlogPaths, error) {
+	command := newBacklogCommandWithDirectory(dependencies.Files, func(project string) (backlogPaths, error) {
 		d := dependencies
 		if root != "" {
 			var err error
@@ -54,7 +54,7 @@ type backlogPaths struct {
 
 // newBacklogCommandWithDirectory builds `ply backlog`; resolve maps a project ID
 // to its backlog and archive directories, its wrapper and its repo IDs.
-func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) *cobra.Command {
+func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(string) (backlogPaths, error)) *cobra.Command {
 	backlogCommand := &cobra.Command{
 		Use:     "backlog",
 		Short:   "Read, append to and set status in a project backlog",
@@ -329,7 +329,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			}
 			var attachments []backlog.Attachment
 			for i, file := range args[1:] {
-				source, err := filepath.Abs(file)
+				source, err := filesystem.Abs(files.Getwd, file)
 				if err != nil {
 					err = backlogInvalidArguments("could not resolve a file")
 				} else {
@@ -413,7 +413,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 				return err
 			}
 			if file != "" {
-				source, err := filepath.Abs(file)
+				source, err := filesystem.Abs(files.Getwd, file)
 				if err != nil {
 					return backlogInvalidArguments("could not resolve --file")
 				}

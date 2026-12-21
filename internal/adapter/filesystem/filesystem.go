@@ -16,6 +16,47 @@ import (
 // operating-system filesystem operation.
 var ErrNoFilesystem = errors.New("filesystem dependency is not configured")
 
+// FromWorkingDirectory anchors a path without discarding components a lookup
+// still needs to check (for example a trailing slash or "missing/../tool").
+func FromWorkingDirectory(getwd func() (string, error), path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	cwd, err := getwd()
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(cwd) {
+		return "", errors.New("working directory is not absolute")
+	}
+	if volume := filepath.VolumeName(path); volume != "" {
+		if !strings.EqualFold(volume, filepath.VolumeName(cwd)) {
+			// Windows maintains a separate current directory on each drive.
+			return filepath.Abs(path)
+		}
+		path = path[len(volume):]
+	} else if len(path) > 0 && os.IsPathSeparator(path[0]) {
+		// A rooted Windows path inherits only the caller's volume.
+		return filepath.VolumeName(cwd) + path, nil
+	}
+	if path == "" {
+		return cwd, nil
+	}
+	if os.IsPathSeparator(cwd[len(cwd)-1]) {
+		return cwd + path, nil
+	}
+	return cwd + string(filepath.Separator) + path, nil
+}
+
+// Abs returns a clean absolute path using the caller's directory.
+func Abs(getwd func() (string, error), path string) (string, error) {
+	path, err := FromWorkingDirectory(getwd, path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Clean(path), nil
+}
+
 // File is a created file that can receive bytes and be closed by its caller.
 type File interface {
 	io.Writer

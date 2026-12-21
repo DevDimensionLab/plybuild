@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
 	"github.com/devdimensionlab/plybuild/internal/agentchoice"
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
@@ -22,7 +22,7 @@ import (
 // assignmentSkillMention is how each supported provider invokes a skill from its initial prompt.
 var assignmentSkillMention = map[string]string{"claude": "/ply-assignment", "codex": "$ply-assignment"}
 
-func newAgentAssignmentCommand(start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error), now func() time.Time, herdrAt func(executable string) agentHerdr) *cobra.Command {
+func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error), now func() time.Time, herdrAt func(executable string) agentHerdr) *cobra.Command {
 	var provider, project, cwd, herdrWorkspace, label, claude, codex, herdr, model, effort, choice string
 	var timeout time.Duration
 	command := &cobra.Command{
@@ -55,12 +55,11 @@ func newAgentAssignmentCommand(start func(context.Context, agentlaunch.Request) 
 					return fmt.Errorf("--%s must be one value", flag)
 				}
 			}
-			workspaceDeps := workspace.SystemDependencies()
 			observed, err := workspace.ObserveContaining(workspaceDeps)
 			if err != nil {
 				return err
 			}
-			physical, err := filepath.Abs(cwd)
+			physical, err := filesystem.Abs(workspaceDeps.Files.Getwd, cwd)
 			if err == nil {
 				physical, err = filepath.EvalSymlinks(physical)
 			}
@@ -86,19 +85,11 @@ func newAgentAssignmentCommand(start func(context.Context, agentlaunch.Request) 
 				effortFlag = &effort
 			}
 			launchArgs := agentstart.AgentFlags(provider, modelFlag, effortFlag)
-			executable, err := exec.LookPath(binary)
+			executable, err := absoluteExecutable(workspaceDeps.Files.Getwd, binary)
 			if err != nil {
 				return err
 			}
-			executable, err = filepath.Abs(executable)
-			if err != nil {
-				return err
-			}
-			runtime, err := exec.LookPath(herdr)
-			if err != nil {
-				return err
-			}
-			runtime, err = filepath.Abs(runtime)
+			runtime, err := absoluteExecutable(workspaceDeps.Files.Getwd, herdr)
 			if err != nil {
 				return err
 			}

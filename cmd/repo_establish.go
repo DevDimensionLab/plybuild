@@ -21,8 +21,8 @@ type repoCreateEnv struct {
 	run   func(context.Context, repoestablish.Request) (repoestablish.Result, error)
 }
 
-func systemRepoCreateEnv(runner process.Runner) repoCreateEnv {
-	return repoCreateEnv{files: workspace.SystemDependencies().Files,
+func systemRepoCreateEnv(runner process.Runner, files workspace.FileSystem) repoCreateEnv {
+	return repoCreateEnv{files: files,
 		run: func(ctx context.Context, req repoestablish.Request) (repoestablish.Result, error) {
 			home, err := os.UserHomeDir()
 			if err != nil {

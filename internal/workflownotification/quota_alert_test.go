@@ -10,8 +10,8 @@ import (
 )
 
 func TestQuotaAlertDoesNotResendChangedSummary(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
-	t.Chdir(f.request.Source.Worktree)
 	writeJSON(t, filepath.Join(f.root, "app-link.json"), map[string]string{"app_link": fixtureAppLink})
 	var payload Payload
 	f.deps.Transport = func(_ context.Context, _ string, body []byte) Observation {
@@ -39,7 +39,7 @@ func TestQuotaAlertDoesNotResendChangedSummary(t *testing.T) {
 		t.Fatalf("read stored notification: %v", err)
 	}
 	for id, record := range db.Records {
-		if record.Request.Presentation.Provider != "ply" || record.Request.Sender.ActorClaim != "ply" {
+		if record.Request.Source.Worktree != f.request.Source.Worktree || record.Request.Presentation.Provider != "ply" || record.Request.Sender.ActorClaim != "ply" {
 			t.Fatalf("stored notification has the wrong origin: %s", id)
 		}
 		out, err := Execute(f.deps, Input{Operation: "show", Route: f.input.Route, ID: id})

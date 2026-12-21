@@ -13,8 +13,9 @@ import (
 )
 
 func TestBacklogAttachListAndShowAttachments(t *testing.T) {
+	t.Parallel()
 	f := newBacklogFixture(t, "ply")
-	downloads := t.TempDir()
+	downloads := f.workspace
 	for name, contents := range map[string]string{"a.txt": "a", "b.png": "bb", "c.md": "ccc", "d.md": "dddd"} {
 		mustPlanWrite(t, filepath.Join(downloads, name), contents, 0o600)
 	}
@@ -24,7 +25,6 @@ func TestBacklogAttachListAndShowAttachments(t *testing.T) {
 	stored, _ := os.ReadFile(itemFile)
 	copied := func(name string) string { return filepath.Join(directory, "files", item.ID, name) }
 
-	t.Chdir(downloads)
 	text := f.success(t, "", "attach", "--project", "ply", item.ID, "a.txt", filepath.Join(downloads, "b.png"))
 	want := fmt.Sprintf("%s  T\nCreated: %s\nStatus: open\nagent: %s\nAttachment: a.txt (1 bytes, present)\nPath: %s\nAttachment: b.png (2 bytes, present)\nPath: %s\n\ntext\n", item.ID, item.CreatedAt, backlogTestAgent, copied("a.txt"), copied("b.png"))
 	if text != want {

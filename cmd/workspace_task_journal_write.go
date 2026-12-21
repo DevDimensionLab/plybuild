@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
 	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/taskjournal"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -123,7 +124,7 @@ func newJournalWriteCommand(d taskwork.Dependencies, verb string) *cobra.Command
 				in.Outcome = &outcome
 			}
 			for _, path := range sources {
-				ref, err := journalSource(path)
+				ref, err := journalSource(d.Files, path)
 				if err != nil {
 					return err
 				}
@@ -190,8 +191,8 @@ func reporter(d taskwork.Dependencies, task, actor, role string) (string, string
 	return who, role
 }
 
-func journalSource(path string) (taskjournal.SourceRef, error) {
-	abs, err := filepath.Abs(path)
+func journalSource(files workspace.FileSystem, path string) (taskjournal.SourceRef, error) {
+	abs, err := filesystem.Abs(files.Getwd, path)
 	if err == nil {
 		abs, err = filepath.EvalSymlinks(abs)
 	}

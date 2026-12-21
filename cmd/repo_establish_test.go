@@ -225,7 +225,7 @@ func TestRepoCreateHelpSaysItCreatesAPrivateGitHubRepository(t *testing.T) {
 	if !strings.Contains(command.Long, "creates the two private GitHub repositories through gh") || command.Use != "create <repo-name>" {
 		t.Fatalf("help %q", command.Long)
 	}
-	if found, _, err := newRepoCommand(nil).Find([]string{"create"}); err != nil || found.Name() != "create" {
+	if found, _, err := newRepoCommand(nil, workspace.SystemDependenciesAt(t.TempDir())).Find([]string{"create"}); err != nil || found.Name() != "create" {
 		t.Fatalf("create is not registered under repo: %v", err)
 	}
 }

@@ -16,7 +16,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newRepoPlanCommand(runner process.Runner) *cobra.Command {
+func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies) *cobra.Command {
 	return &cobra.Command{
 		Use:   "plan",
 		Short: "Create the planning repository of the repository whose wrapper is the current directory",
@@ -33,11 +33,11 @@ func newRepoPlanCommand(runner process.Runner) *cobra.Command {
 			if jsonOutput, _ := cmd.Flags().GetBool("json"); jsonOutput {
 				return fmt.Errorf("%w: JSON output is not supported", repoestablish.ErrInvalid)
 			}
-			observed, err := workspace.ObserveContaining(workspace.SystemDependencies())
+			observed, err := workspace.ObserveContaining(deps)
 			if err != nil {
 				return err
 			}
-			cwd, err := os.Getwd()
+			cwd, err := deps.Files.Getwd()
 			if err == nil {
 				cwd, err = filepath.EvalSymlinks(cwd)
 			}

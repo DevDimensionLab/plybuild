@@ -12,6 +12,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentchoice"
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 // chooseInA makes a choice logged in Project a and returns its choice_id.
@@ -35,7 +36,7 @@ func chooseInA(t *testing.T, root string) string {
 func TestAgentChooseGivesTheIDOfItsLogEntry(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	id := chooseInA(t, root)
-	if log := readChoiceLog(t, "--project", "a"); len(log.Entries) != 1 || log.Entries[0].ID != id {
+	if log := readChoiceLog(t, root, "--project", "a"); len(log.Entries) != 1 || log.Entries[0].ID != id {
 		t.Fatalf("log %+v", log)
 	}
 	out, _, err := runAgent(t, goalQuota(40, 60), "agent", "choose", "--level", "light", "--reason", "r")
@@ -60,7 +61,7 @@ func TestOutcomesOnAChoiceStayAndTheLatestHolds(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "outcome ch_") || !strings.Contains(out, " on "+id) {
 		t.Fatalf("outcome %q %v", out, err)
 	}
-	log := readChoiceLog(t, "--project", "a")
+	log := readChoiceLog(t, root, "--project", "a")
 	if len(log.Entries) != 3 || log.Entries[1].Event != agentchoice.EventOutcome || log.Entries[1].Ref != id || log.Entries[1].By != "a-plan" || log.Entries[2].Evidence != "ASSIGNMENT-7" {
 		t.Fatalf("entries %+v", log.Entries)
 	}
@@ -91,11 +92,11 @@ func TestAnOutcomeNeedsAKnownEntryAFitAndOneLine(t *testing.T) {
 	if _, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "outcome", id, "--level-fit", "ok", "--reason", "r"); err != nil {
 		t.Fatal(err)
 	}
-	outcome := readChoiceLog(t, "--project", "a").Entries[1].ID
+	outcome := readChoiceLog(t, root, "--project", "a").Entries[1].ID
 	if _, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "outcome", outcome, "--level-fit", "ok", "--reason", "r"); err == nil {
 		t.Fatal("judged an outcome")
 	}
-	if log := readChoiceLog(t, "--project", "a"); len(log.Entries) != 2 {
+	if log := readChoiceLog(t, root, "--project", "a"); len(log.Entries) != 2 {
 		t.Fatalf("entries %+v", log.Entries)
 	}
 }
@@ -124,7 +125,7 @@ func TestAgentAssignmentLinksItsChoiceAndWarnsOfAnUnknownOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := func(choice string) (string, string) {
-		command := newAgentAssignmentCommand(func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(filepath.Join(root, "a", "app")), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
 			return agentlaunch.Result{State: "agent_observed"}, nil
 		}, func() time.Time { return registerNow }, herdrWith())
 		var out, stderr bytes.Buffer
@@ -143,7 +144,7 @@ func TestAgentAssignmentLinksItsChoiceAndWarnsOfAnUnknownOne(t *testing.T) {
 	if _, stderr := start("ch_000000000000"); !strings.Contains(stderr, "warning: --choice ch_000000000000 is not in the agent choice log") {
 		t.Fatalf("unknown %q", stderr)
 	}
-	log := readChoiceLog(t, "--project", "a", "--name", "ASSIGNMENT-7")
+	log := readChoiceLog(t, root, "--project", "a", "--name", "ASSIGNMENT-7")
 	if len(log.Entries) != 2 || log.Entries[0].Choice != id || log.Entries[0].Level != "light" || log.Entries[1].Choice != "ch_000000000000" || log.Entries[1].Level != "" || !agentchoice.ValidID(log.Entries[0].ID) {
 		t.Fatalf("log %+v", log.Entries)
 	}
@@ -156,7 +157,7 @@ func TestAgentAssignmentLinksItsChoiceAndWarnsOfAnUnknownOne(t *testing.T) {
 		t.Fatalf("start as choice %q", stderr)
 	}
 	// The two clocks of the test put the outcome first.
-	log = readChoiceLog(t, "--project", "a", "--name", "ASSIGNMENT-7")
+	log = readChoiceLog(t, root, "--project", "a", "--name", "ASSIGNMENT-7")
 	if len(log.Entries) != 4 || log.Entries[0].Event != agentchoice.EventOutcome || log.Entries[1].Outcome == nil || log.Entries[1].Outcome.ModelFit != "low" {
 		t.Fatalf("log %+v", log.Entries)
 	}

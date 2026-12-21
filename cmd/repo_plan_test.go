@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/devdimensionlab/plybuild/internal/adapter/process"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
@@ -21,8 +20,7 @@ func planWorkspace(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(root)
-	if _, err := workspace.Init(workspace.SystemDependencies()); err != nil {
+	if _, err := workspace.Init(workspace.SystemDependenciesAt(root)); err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
@@ -55,8 +53,7 @@ func planWorkspace(t *testing.T) string {
 func TestRepoPlanCreatesPlanningRepositoryNamedByRepositoryID(t *testing.T) {
 	root := planWorkspace(t)
 	wrapper := filepath.Join(root, "a", "struct_diagram")
-	t.Chdir(wrapper)
-	stdout, _, err := executeRepo(t, process.SystemRunner().Runner, "plan")
+	stdout, _, err := runRepoAt(t, wrapper, "plan")
 	plan := filepath.Join(wrapper, "struct-diagram-plan")
 	if err != nil || stdout != "Planning repository "+plan+": created\n" {
 		t.Fatalf("stdout %q, error %v", stdout, err)
@@ -67,7 +64,7 @@ func TestRepoPlanCreatesPlanningRepositoryNamedByRepositoryID(t *testing.T) {
 	if out, err := exec.Command("git", "-C", plan, "rev-list", "--count", "HEAD").Output(); err != nil || string(out) != "1\n" {
 		t.Fatalf("commits %q, error %v", out, err)
 	}
-	stdout, _, err = executeRepo(t, process.SystemRunner().Runner, "plan")
+	stdout, _, err = runRepoAt(t, wrapper, "plan")
 	if err != nil || stdout != "Planning repository "+plan+": unchanged\n" {
 		t.Fatalf("rerun %q, error %v", stdout, err)
 	}
@@ -78,8 +75,7 @@ func TestRepoPlanCreatesPlanningRepositoryNamedByRepositoryID(t *testing.T) {
 func TestRepoPlanIgnoresTheRegisteredPlanningRepositoryOfTheWrapper(t *testing.T) {
 	root := planWorkspace(t)
 	wrapper := filepath.Join(root, "a", "struct_diagram")
-	t.Chdir(wrapper)
-	if _, _, err := executeRepo(t, process.SystemRunner().Runner, "plan"); err != nil {
+	if _, _, err := runRepoAt(t, wrapper, "plan"); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, workspacedef.File)
@@ -96,7 +92,7 @@ func TestRepoPlanIgnoresTheRegisteredPlanningRepositoryOfTheWrapper(t *testing.T
 	if err := os.WriteFile(path, []byte(registered), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr, err := executeRepo(t, process.SystemRunner().Runner, "plan")
+	stdout, stderr, err := runRepoAt(t, wrapper, "plan")
 	if want := "Planning repository " + filepath.Join(wrapper, "struct-diagram-plan") + ": unchanged\n"; err != nil || stdout != want {
 		t.Fatalf("stdout %q, stderr %q, error %v", stdout, stderr, err)
 	}
@@ -108,8 +104,7 @@ func TestRepoPlanRefusesWrapperWithoutExactlyOneRepository(t *testing.T) {
 		filepath.Join(root, "a", "shared"): "2 repositories (one, two) have wrapper",
 		filepath.Join(root, "a"):           "0 repositories () have wrapper",
 	} {
-		t.Chdir(dir)
-		_, stderr, err := executeRepo(t, process.SystemRunner().Runner, "plan")
+		_, stderr, err := runRepoAt(t, dir, "plan")
 		if err == nil || !strings.Contains(stderr, want) {
 			t.Fatalf("%s: stderr %q, error %v", dir, stderr, err)
 		}

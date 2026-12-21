@@ -73,7 +73,7 @@ func (f backlogFixture) run(stdin string, args ...string) (string, error) {
 
 func (f backlogFixture) runWithInput(stdin io.Reader, args ...string) (string, error) {
 	resolve := backlogDirectory(f.show)
-	command := newBacklogCommandWithDirectory(func(project string) (backlogPaths, error) {
+	command := newBacklogCommandWithDirectory(workspace.SystemDependenciesAt(f.workspace).Files, func(project string) (backlogPaths, error) {
 		paths, err := resolve(project)
 		if f.questions != nil {
 			paths.waitingOnOwner = f.questions
@@ -404,7 +404,7 @@ func TestBacklogRemovedReadyCommandIsRejected(t *testing.T) {
 	before := snapshotTree(t, f.roots)
 	// Nested as under RootCmd, where Cobra does not report unknown subcommands itself.
 	parent := &cobra.Command{Use: "ply"}
-	parent.AddCommand(newBacklogCommandWithDirectory(backlogDirectory(f.show)))
+	parent.AddCommand(newBacklogCommandWithDirectory(workspace.SystemDependenciesAt(f.workspace).Files, backlogDirectory(f.show)))
 	parent.SilenceUsage, parent.SilenceErrors = true, true
 	for _, args := range [][]string{
 		{"backlog", "ready", "--project", "ply", "--value", "true", item.ID},
@@ -504,7 +504,7 @@ func TestBacklogRejectedInputWritesNothing(t *testing.T) {
 
 func TestBacklogStatusValuesAreValidatedBeforeProjectLookup(t *testing.T) {
 	resolved := false
-	command := newBacklogCommandWithDirectory(func(string) (backlogPaths, error) {
+	command := newBacklogCommandWithDirectory(workspace.SystemDependenciesAt(t.TempDir()).Files, func(string) (backlogPaths, error) {
 		resolved = true
 		return backlogPaths{}, &workspace.ProjectError{Class: workspace.ErrorProjectNotFound, Detail: "project ghost is not registered"}
 	})

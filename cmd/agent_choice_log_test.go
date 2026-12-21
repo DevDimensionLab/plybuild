@@ -17,6 +17,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 type choiceLog struct {
@@ -26,12 +27,16 @@ type choiceLog struct {
 	Invalid []agentchoice.InvalidLog `json:"invalid"`
 }
 
-func readChoiceLog(t *testing.T, args ...string) choiceLog {
+func readChoiceLog(t *testing.T, cwd string, args ...string) choiceLog {
 	t.Helper()
-	out, _, err := runAgent(t, &agentFakes{}, append([]string{"agent", "choose", "log", "--format", "json"}, args...)...)
+	c := newAgentChooseCommand((&agentFakes{}).readers(), workspace.SystemDependenciesAt(cwd))
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetArgs(append([]string{"log", "--format", "json"}, args...))
+	err := c.Execute()
 	var log choiceLog
-	if err != nil || json.Unmarshal([]byte(out), &log) != nil || log.Kind != "PlyAgentChoiceLog@1" {
-		t.Fatalf("log %s %v", out, err)
+	if err != nil || json.Unmarshal(out.Bytes(), &log) != nil || log.Kind != "PlyAgentChoiceLog@1" {
+		t.Fatalf("log %s %v", out.String(), err)
 	}
 	return log
 }
@@ -45,7 +50,7 @@ func TestAgentChooseIsLoggedInTheProjectOfTheWorkingDirectory(t *testing.T) {
 	if _, _, err := runAgent(t, goalQuota(40, 60), "agent", "choose", "--level", "light", "--reason", "rename a test"); err != nil {
 		t.Fatal(err)
 	}
-	log := readChoiceLog(t, "--project", "a")
+	log := readChoiceLog(t, root, "--project", "a")
 	if log.Project != "a" || len(log.Entries) != 1 || len(log.Invalid) != 0 {
 		t.Fatalf("log %+v", log)
 	}
@@ -60,7 +65,7 @@ func TestAgentChooseIsLoggedInTheProjectOfTheWorkingDirectory(t *testing.T) {
 	if err != nil || !regexp.MustCompile(` choose ch_[0-9a-f]{12} claude claude-sonnet-5-5 low level light by a-plan: rename a test\n`).MatchString(out) {
 		t.Fatalf("text %q %v", out, err)
 	}
-	if log := readChoiceLog(t, "--project", "a", "--name", "someone-else"); len(log.Entries) != 0 {
+	if log := readChoiceLog(t, root, "--project", "a", "--name", "someone-else"); len(log.Entries) != 0 {
 		t.Fatalf("name filter %+v", log)
 	}
 }
@@ -79,7 +84,7 @@ func TestAgentChooseLogsTheCountedReservePerProvider(t *testing.T) {
 	if _, _, err := runAgent(t, goalQuota(40, 60), "agent", "choose", "--level", "light", "--reason", "r"); err != nil {
 		t.Fatal(err)
 	}
-	e := readChoiceLog(t, "--project", "a").Entries[0]
+	e := readChoiceLog(t, root, "--project", "a").Entries[0]
 	if len(e.Quota) != 2 || e.Quota[0].CountedReserve == nil || *e.Quota[0].CountedReserve != reserve || e.Quota[1].CountedReserve != nil {
 		t.Fatalf("quota %+v", e.Quota)
 	}
@@ -128,8 +133,7 @@ func TestAgentStartLogsTheChoiceAndARepeatedResumeNothing(t *testing.T) {
 	if _, err := runPlanAgent(t, d, "planner", "--project", "a", "--resume"); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(root)
-	log := readChoiceLog(t, "--project", "a", "--name", "planner")
+	log := readChoiceLog(t, root, "--project", "a", "--name", "planner")
 	if len(log.Entries) != 1 {
 		t.Fatalf("log %+v", log)
 	}
@@ -159,8 +163,7 @@ func TestAResumeThatSendsThePromptIsLoggedWithoutANewChoice(t *testing.T) {
 	if _, err := runPlanAgent(t, d, "planner", "--project", "a", "--resume"); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(root)
-	entries := readChoiceLog(t, "--project", "a").Entries
+	entries := readChoiceLog(t, root, "--project", "a").Entries
 	if len(entries) != 1 || entries[0].ChoiceReason != "continue the existing agent" || entries[0].Model != "claude-fable-5-2" || entries[0].Quota != nil {
 		t.Fatalf("entries %+v", entries)
 	}
@@ -186,8 +189,7 @@ func TestATabStartIsLoggedWhenTheAgentStartedThoughRegistrationFailed(t *testing
 	if _, err := runPlanAgent(t, d, "planner", "--project", "a"); err == nil {
 		t.Fatal("expected a registration failure")
 	}
-	t.Chdir(root)
-	if entries := readChoiceLog(t, "--project", "a").Entries; len(entries) != 1 || entries[0].Target != "planner" {
+	if entries := readChoiceLog(t, root, "--project", "a").Entries; len(entries) != 1 || entries[0].Target != "planner" {
 		t.Fatalf("entries %+v", entries)
 	}
 }
@@ -199,8 +201,7 @@ func TestAgentStartHereLogsBeforeTheAgentReplacesPly(t *testing.T) {
 	t.Setenv("PLY_ACTOR", "")
 	var logged int
 	d.here = func(string, string, string, string, string, string, []string) error {
-		t.Chdir(root)
-		logged = len(readChoiceLog(t, "--project", "a").Entries)
+		logged = len(readChoiceLog(t, root, "--project", "a").Entries)
 		return nil
 	}
 	t.Chdir(filepath.Join(root, "a", "app"))
@@ -210,7 +211,7 @@ func TestAgentStartHereLogsBeforeTheAgentReplacesPly(t *testing.T) {
 	if logged != 1 {
 		t.Fatalf("entries before exec %d", logged)
 	}
-	if e := readChoiceLog(t, "--project", "a").Entries[0]; e.By != "unknown" || e.Target != "planner" {
+	if e := readChoiceLog(t, root, "--project", "a").Entries[0]; e.By != "unknown" || e.Target != "planner" {
 		t.Fatalf("entry %+v", e)
 	}
 }
@@ -222,8 +223,7 @@ func TestAgentCheckAndPrintPromptLogNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Chdir(root)
-	if log := readChoiceLog(t, "--project", "a"); len(log.Entries) != 0 {
+	if log := readChoiceLog(t, root, "--project", "a"); len(log.Entries) != 0 {
 		t.Fatalf("logged %+v", log)
 	}
 }
@@ -256,7 +256,7 @@ func TestAgentChooseLogNeedsAProject(t *testing.T) {
 }
 
 func TestAgentAssignmentLogsTheStartInItsProject(t *testing.T) {
-	root := newAssignmentWorkspace(t)
+	root := createAssignmentWorkspace(t)
 	t.Setenv("PLY_ACTOR", "a-plan")
 	exe, err := os.Executable()
 	if err != nil {
@@ -264,8 +264,8 @@ func TestAgentAssignmentLogsTheStartInItsProject(t *testing.T) {
 	}
 	logged := -1
 	fail := true
-	command := newAgentAssignmentCommand(func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
-		logged = len(readChoiceLog(t, "--project", "a").Entries)
+	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+		logged = len(readChoiceLog(t, root, "--project", "a").Entries)
 		if fail {
 			return agentlaunch.Result{State: "launch_failed"}, errors.New("no agent")
 		}
@@ -274,15 +274,14 @@ func TestAgentAssignmentLogsTheStartInItsProject(t *testing.T) {
 	command.SetOut(&bytes.Buffer{})
 	command.SetErr(&bytes.Buffer{})
 	command.SetArgs([]string{"ASSIGNMENT-7", "--project", "a", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})
-	if err := command.Execute(); err == nil || len(readChoiceLog(t, "--project", "a").Entries) != 0 {
+	if err := command.Execute(); err == nil || len(readChoiceLog(t, root, "--project", "a").Entries) != 0 {
 		t.Fatalf("a failed start is logged: %v", err)
 	}
 	fail = false
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(root)
-	entries := readChoiceLog(t, "--project", "a").Entries
+	entries := readChoiceLog(t, root, "--project", "a").Entries
 	if logged != 0 || len(entries) != 1 || entries[0].At != registerNow.UTC().Format(time.RFC3339) || entries[0].Event != agentchoice.EventAssignmentStart || entries[0].By != "a-plan" || entries[0].Target != "ASSIGNMENT-7" || entries[0].Provider != "claude" {
 		t.Fatalf("logged %d before the start, entries %+v", logged, entries)
 	}
@@ -295,14 +294,14 @@ func TestAgentChooseLogsInTheProjectGiven(t *testing.T) {
 	if _, stderr, err := runAgent(t, goalQuota(40, 60), "agent", "choose", "--level", "standard", "--reason", "r", "--project", "b"); err != nil || stderr != "" {
 		t.Fatalf("choice %s %v", stderr, err)
 	}
-	if log := readChoiceLog(t, "--project", "b"); len(log.Entries) != 1 || log.Entries[0].Level != "standard" {
+	if log := readChoiceLog(t, root, "--project", "b"); len(log.Entries) != 1 || log.Entries[0].Level != "standard" {
 		t.Fatalf("log %+v", log)
 	}
 	t.Chdir(filepath.Join(root, "a", "app"))
 	if _, stderr, err := runAgent(t, goalQuota(40, 60), "agent", "choose", "--level", "standard", "--reason", "r", "--project", "nope"); err != nil || !strings.Contains(stderr, "warning: the agent choice was not logged") {
 		t.Fatalf("unknown project %s %v", stderr, err)
 	}
-	if log := readChoiceLog(t, "--project", "a"); len(log.Entries) != 0 {
+	if log := readChoiceLog(t, root, "--project", "a"); len(log.Entries) != 0 {
 		t.Fatalf("logged in the directory's Project %+v", log)
 	}
 }
@@ -317,7 +316,7 @@ func TestAgentChooseWithoutAModelIsLoggedWithItsCode(t *testing.T) {
 			t.Fatal("chose with no quota")
 		}
 	}
-	entries := readChoiceLog(t, "--project", "a").Entries
+	entries := readChoiceLog(t, root, "--project", "a").Entries
 	if len(entries) != 2 || entries[0].Code != "no_provider" || entries[1].Code != "no_reviewer" || entries[0].Model != "" || entries[0].Provider != "" || entries[0].Level != "expert" || entries[0].Reason != "big change" || len(entries[0].Quota) != 2 {
 		t.Fatalf("entries %+v", entries)
 	}
@@ -338,8 +337,7 @@ func TestAFailedTabStartIsNotLogged(t *testing.T) {
 	if _, err := runPlanAgent(t, d, "planner", "--project", "a"); err == nil {
 		t.Fatal("expected fake start failure")
 	}
-	t.Chdir(root)
-	if log := readChoiceLog(t, "--project", "a"); len(log.Entries) != 0 {
+	if log := readChoiceLog(t, root, "--project", "a"); len(log.Entries) != 0 {
 		t.Fatalf("logged %+v", log)
 	}
 }

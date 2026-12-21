@@ -20,7 +20,7 @@ import (
 
 const repoCloneTimeout = 10 * time.Minute
 
-func newRepoCloneCommand(runner process.Runner) *cobra.Command {
+func newRepoCloneCommand(runner process.Runner, deps workspace.Dependencies) *cobra.Command {
 	var project string
 	command := &cobra.Command{
 		Use:   "clone [<repo-id>...]",
@@ -34,13 +34,13 @@ func newRepoCloneCommand(runner process.Runner) *cobra.Command {
 			if jsonOutput, _ := cmd.Flags().GetBool("json"); jsonOutput {
 				return fmt.Errorf("%w: JSON output is not supported", gitrepo.ErrInvalid)
 			}
-			observed, err := workspace.ObserveContaining(workspace.SystemDependencies())
+			observed, err := workspace.ObserveContaining(deps)
 			if err != nil {
 				return err
 			}
 			root := observed.Root
 			if project == "" {
-				cwd, err := os.Getwd()
+				cwd, err := deps.Files.Getwd()
 				if err == nil {
 					cwd, err = filepath.EvalSymlinks(cwd)
 				}
