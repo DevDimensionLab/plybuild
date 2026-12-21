@@ -80,7 +80,7 @@ func TestDefaultPolicyHasTheOwnersLevelTable(t *testing.T) {
 			LevelExpert:   {{"claude-fable-5-2", "high"}, {"claude-opus-5-5", "high"}},
 		},
 		SourceCodex: {
-			LevelLight:    {{"gpt-6-luna", "low"}},
+			LevelLight:    {{"gpt-6.2-sol", "low"}},
 			LevelStandard: {{"gpt-6.2-sol", "medium"}},
 			LevelExpert:   {{"gpt-6.2-astra", "high"}},
 		},

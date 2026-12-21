@@ -177,7 +177,7 @@ func TestAgentChooseAnswersWithTheLevelAndReviewsByAnotherProvider(t *testing.T)
 		{"light", "", "", quota.SourceClaude, "claude-sonnet-5-5", "low"},
 		{"standard", "", "", quota.SourceClaude, "claude-opus-5-5", "medium"},
 		{"expert", "", "", quota.SourceClaude, "claude-fable-5-2", "high"},
-		{"light", "claude", "claude-sonnet-5-5", quota.SourceCodex, "gpt-6-luna", "low"},
+		{"light", "claude", "claude-sonnet-5-5", quota.SourceCodex, "gpt-6.2-sol", "low"},
 		{"expert", "claude", "claude-fable-5-2", quota.SourceCodex, "gpt-6.2-astra", "high"},
 	} {
 		args := []string{"agent", "choose", "--level", c.level, "--reason", "one line", "--format", "json"}

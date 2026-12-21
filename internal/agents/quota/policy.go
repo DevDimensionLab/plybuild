@@ -56,7 +56,7 @@ func DefaultPolicy() Policy {
 	// be corrected from the agent-choice log.
 	p, err := parsePolicy([]byte(`{"kind":"PlyAgentPolicy@2","schema_version":2,"min_remaining_percent":1,"providers":{
  "claude":{"light":[{"model":"claude-sonnet-5-5","effort":"low"}],"standard":[{"model":"claude-opus-5-5","effort":"medium"}],"expert":[{"model":"claude-fable-5-2","effort":"high"},{"model":"claude-opus-5-5","effort":"high"}]},
- "codex":{"light":[{"model":"gpt-6-luna","effort":"low"}],"standard":[{"model":"gpt-6.2-sol","effort":"medium"}],"expert":[{"model":"gpt-6.2-astra","effort":"high"}]}}}`))
+ "codex":{"light":[{"model":"gpt-6.2-sol","effort":"low"}],"standard":[{"model":"gpt-6.2-sol","effort":"medium"}],"expert":[{"model":"gpt-6.2-astra","effort":"high"}]}}}`))
 	if err != nil {
 		panic(err)
 	}
