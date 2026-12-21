@@ -565,6 +565,9 @@ func validateYAMLNodeShape(node *yaml.Node, expected reflect.Type, context strin
 		if (expected == reflect.TypeOf(EpicRecord{}) || expected == reflect.TypeOf(EpicCreateInput{})) && registryNodeField(node, "backlog_items") == nil {
 			fields = slices.DeleteFunc(fields, func(field yamlShapeField) bool { return field.name == "backlog_items" })
 		}
+		if expected == reflect.TypeOf(EpicRecord{}) && registryNodeField(node, "backlog_item_changes") == nil {
+			fields = slices.DeleteFunc(fields, func(field yamlShapeField) bool { return field.name == "backlog_item_changes" })
+		}
 		if expected == reflect.TypeOf(WorkspaceEpicBaseUpdatePlan{}) {
 			present := map[string]bool{}
 			for i := 0; i+1 < len(node.Content); i += 2 {
@@ -757,6 +760,14 @@ func (validation *workItemRegistryValidation) validateEpic(epic EpicRecord) erro
 	}
 	if err := validateEpicBacklogItemIDs(epic.BacklogItems); err != nil {
 		return fmt.Errorf("Epic %s has invalid backlog items", epic.ID)
+	}
+	for _, change := range epic.BacklogItemChanges {
+		if !validTaskUTC(change.At) || change.Items == nil || validateEpicBacklogItemIDs(change.Items) != nil {
+			return fmt.Errorf("Epic %s has an invalid backlog item change", epic.ID)
+		}
+	}
+	if changes := epic.BacklogItemChanges; len(changes) > 0 && !slices.Equal(changes[len(changes)-1].Items, epic.BacklogItems) {
+		return fmt.Errorf("Epic %s backlog items differ from its latest change", epic.ID)
 	}
 	seenRepos := map[workspace.RepoID]bool{}
 	for _, binding := range epic.RepoBindings {

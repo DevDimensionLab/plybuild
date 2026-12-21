@@ -105,6 +105,9 @@ func CreateEpic(d Dependencies, in EpicCreateInput) (EpicCreateResult, error) {
 	if e := requireWorkMutationDependencies(d); e != nil {
 		return out, e
 	}
+	if len(in.BacklogItems) > 0 && d.WorkClock == nil {
+		return out, workspace.WorkError(workspace.ErrorWorkIO, "clock dependency is required", nil)
+	}
 	if e := requireAbsoluteWorktreePath(d.Files, in.Path); e != nil {
 		return out, e
 	}
@@ -440,7 +443,10 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 	r.EpicCreateOperations[index].Observations = append(r.EpicCreateOperations[index].Observations, obs)
 	switch class {
 	case "exact_effect":
-		epic := EpicRecord{ID: in.EpicID, Title: in.Title, ProjectID: in.ProjectID, BacklogItems: in.BacklogItems, RepoBindings: []EpicRepoBinding{{RepoID: in.RepoID, GitCommonDir: op.GitCommonDir, Worktree: EpicWorktreeBinding{ID: op.WorktreeID, OwnerKind: "epic", OwnerID: in.EpicID, Origin: "ply_created", Locator: target, Ref: "refs/heads/" + in.Branch, OID: in.ExpectedParentOID, Tree: op.ParentTree, GitCommonDir: op.GitCommonDir}}}}
+		epic := EpicRecord{ID: in.EpicID, Title: in.Title, ProjectID: in.ProjectID, RepoBindings: []EpicRepoBinding{{RepoID: in.RepoID, GitCommonDir: op.GitCommonDir, Worktree: EpicWorktreeBinding{ID: op.WorktreeID, OwnerKind: "epic", OwnerID: in.EpicID, Origin: "ply_created", Locator: target, Ref: "refs/heads/" + in.Branch, OID: in.ExpectedParentOID, Tree: op.ParentTree, GitCommonDir: op.GitCommonDir}}}}
+		if e = recordEpicBacklogItems(&epic, in.BacklogItems, d.WorkClock); e != nil {
+			return e
+		}
 		r.Epics = append(r.Epics, epic)
 		r.EpicBaseVersions = append(r.EpicBaseVersions, adoptedEpicBase(epic, epic.RepoBindings[0]))
 		r.EpicCreateOperations[index].State = "completed"

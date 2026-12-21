@@ -286,31 +286,73 @@ func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) 
 // question that names backlog items gets its state read, so the cost of the
 // others is one read each: ply backlog list and show call this every time.
 func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
-	st := store{work}
-	ids, err := questionIDs(st)
+	items := make(map[string]bool)
+	err := eachBacklogQuestion(work, func(q Question) error {
+		if q.State == StateWaiting {
+			for _, id := range q.BacklogItems {
+				items[id] = true
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	items := make(map[string]bool)
+	return items, nil
+}
+
+// BacklogQuestionPeriods reads the time each linked question spent waiting.
+func BacklogQuestionPeriods(work workspace.ProjectWork) (backlog.Periods, error) {
+	periods := backlog.Periods{}
+	err := eachBacklogQuestion(work, func(q Question) error {
+		start, err := time.Parse(time.RFC3339Nano, q.CreatedAtUTC)
+		if err != nil {
+			return err
+		}
+		p := backlog.Period{Start: start}
+		switch {
+		case q.Answer != nil:
+			p.End, err = time.Parse(time.RFC3339Nano, q.Answer.RecordedAtUTC)
+		case q.Withdrawal != nil:
+			p.End, err = time.Parse(time.RFC3339Nano, q.Withdrawal.WithdrawnAtUTC)
+		}
+		if err != nil {
+			return err
+		}
+		for _, id := range q.BacklogItems {
+			periods[id] = append(periods[id], p)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return periods, nil
+}
+
+func eachBacklogQuestion(work workspace.ProjectWork, visit func(Question) error) error {
+	st := store{work}
+	ids, err := questionIDs(st)
+	if err != nil {
+		return err
+	}
 	for _, id := range ids {
 		record, err := readQuestionRecord(st, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if len(record.BacklogItems) == 0 {
 			continue
 		}
 		q, err := view(st, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if q.State == StateWaiting {
-			for _, item := range q.BacklogItems {
-				items[item] = true
-			}
+		if err := visit(q); err != nil {
+			return err
 		}
 	}
-	return items, nil
+	return nil
 }
 
 // time.Parse accepts some extensions to RFC 3339, including comma fractions

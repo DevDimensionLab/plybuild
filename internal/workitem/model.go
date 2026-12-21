@@ -45,6 +45,11 @@ type EpicRepoBinding struct {
 	SquashIntegrations []EpicSquashIntegration `yaml:"squash_integrations,omitempty" json:"squash_integrations,omitempty"`
 }
 
+type EpicBacklogChange struct {
+	At    string   `yaml:"at" json:"at"`
+	Items []string `yaml:"items" json:"items"`
+}
+
 type EpicRecord struct {
 	ID           EpicID            `yaml:"id" json:"epic_id"`
 	Title        string            `yaml:"title" json:"title"`
@@ -52,7 +57,8 @@ type EpicRecord struct {
 	RepoBindings []EpicRepoBinding `yaml:"repo_bindings" json:"repo_bindings"`
 	// BacklogItems are IDs in the backlog of the Epic's Project that the Epic
 	// works on. An Epic stored without them names none.
-	BacklogItems []string `yaml:"backlog_items,omitempty" json:"backlog_items,omitempty"`
+	BacklogItems       []string            `yaml:"backlog_items,omitempty" json:"backlog_items,omitempty"`
+	BacklogItemChanges []EpicBacklogChange `yaml:"backlog_item_changes,omitempty" json:"backlog_item_changes,omitempty"`
 }
 
 type TaskWorktreeBinding struct {

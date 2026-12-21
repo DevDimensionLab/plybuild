@@ -3,6 +3,10 @@ package taskwork
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/workitem"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -88,9 +92,8 @@ func SetEpicBacklogItems(d Dependencies, id EpicID, ids []string) (EpicRecord, e
 			if err := checkEpicBacklogItems(project, ids); err != nil {
 				return err
 			}
-			r.Epics[index].BacklogItems = nil
-			if len(ids) > 0 {
-				r.Epics[index].BacklogItems = append([]string(nil), ids...)
+			if err := recordEpicBacklogItems(&r.Epics[index], ids, d.WorkClock); err != nil {
+				return err
 			}
 			if err := s.Publish(r); err != nil {
 				return err
@@ -100,6 +103,21 @@ func SetEpicBacklogItems(d Dependencies, id EpicID, ids []string) (EpicRecord, e
 		})
 	})
 	return out, err
+}
+
+// The current binding and its snapshot are published in the same registry write.
+func recordEpicBacklogItems(epic *EpicRecord, ids []string, clock WorkClock) error {
+	if slices.Equal(epic.BacklogItems, ids) {
+		return nil
+	}
+	if clock == nil {
+		return workspace.WorkError(workspace.ErrorWorkIO, "clock dependency is required", nil)
+	}
+	epic.BacklogItems = slices.Clone(ids)
+	epic.BacklogItemChanges = append(epic.BacklogItemChanges, workitem.EpicBacklogChange{
+		At: clock.Now().UTC().Format(time.RFC3339Nano), Items: append([]string{}, ids...),
+	})
+	return nil
 }
 
 func snapshotProject(projects workspace.ProjectSnapshot, id workspace.ProjectID) (workspace.ProjectRecord, bool) {

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
@@ -47,6 +48,7 @@ func newBacklogCommand(dependencies workspace.Dependencies) *cobra.Command {
 type backlogPaths struct {
 	directory, archive, wrapper, workspace string
 	members                                []workspace.RepoID
+	work                                   func() (workspace.ProjectWork, error)
 	waitingOnOwner, inWork                 func() (map[string]bool, error)
 }
 
@@ -703,6 +705,54 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 		store, err := open()
 		return store, backlog.OpenArchive(paths.archive, paths.wrapper), err
 	}
+	historyCommand := addFlags(&cobra.Command{
+		Use:     "history",
+		Short:   "Show phase changes for active and archived backlog items",
+		Long:    "Show phase changes since " + backlog.HistoryFrom + " or item creation, whichever is later, with today's repos and agent. In JSON, a phase without at has an unknown start time. This occurs for items closed before status changes were recorded and for active Epic bindings without a recorded start.",
+		Example: "  ply backlog history --project ply --format json",
+		Args:    validate(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store, archive, err := openArchive()
+			if err != nil {
+				return err
+			}
+			work, err := paths.work()
+			if err != nil {
+				return err
+			}
+			waiting, err := humaninput.BacklogQuestionPeriods(work)
+			if err != nil {
+				return &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the questions of project " + project}
+			}
+			inWork, err := taskwork.EpicBacklogPeriods(work)
+			if err != nil {
+				return &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the Epics of project " + project}
+			}
+			history, err := store.History(archive, waiting, inWork, time.Now())
+			if err != nil {
+				return err
+			}
+			if format == "json" {
+				return writeBacklogJSON(cmd.OutOrStdout(), struct {
+					Project string `json:"project"`
+					backlog.HistoryResult
+				}{project, history})
+			}
+			for _, item := range history.Items {
+				for _, change := range item.Phases {
+					if _, err := fmt.Fprintln(cmd.OutOrStdout(), item.ID, change.Phase, change.At); err != nil {
+						return err
+					}
+				}
+			}
+			for _, invalid := range history.Invalid {
+				if _, err := fmt.Fprintln(cmd.ErrOrStderr(), invalid.File, invalid.Error); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
 	archiveCommand := addFlags(&cobra.Command{
 		Use:   "archive <item-id>",
 		Short: "Move a done backlog item into an archive group; --new-group creates the group",
@@ -775,7 +825,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			return writeBacklogArchivedItemsText(cmd.OutOrStdout(), archive, read.Items, "")
 		},
 	})
-	backlogCommand.AddCommand(listCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand)
+	backlogCommand.AddCommand(listCommand, historyCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand)
 	return backlogCommand
 }
 
@@ -794,19 +844,23 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 			if paths.directory, err = result.Project.Data().Backlog(); err != nil {
 				return backlogPaths{}, err
 			}
-			paths.waitingOnOwner = func() (map[string]bool, error) {
+			paths.work = func() (workspace.ProjectWork, error) {
 				work, err := result.Project.Data().Work()
+				return workspace.ProjectWork{Workspace: result.Workspace, Project: id, Dir: work}, err
+			}
+			paths.waitingOnOwner = func() (map[string]bool, error) {
+				work, err := paths.work()
 				if err != nil {
 					return nil, err
 				}
-				return humaninput.WaitingBacklogItems(workspace.ProjectWork{Workspace: result.Workspace, Project: id, Dir: work})
+				return humaninput.WaitingBacklogItems(work)
 			}
 			paths.inWork = func() (map[string]bool, error) {
-				work, err := result.Project.Data().Work()
+				work, err := paths.work()
 				if err != nil {
 					return nil, err
 				}
-				return taskwork.ActiveEpicBacklogItems(workspace.ProjectWork{Workspace: result.Workspace, Project: id, Dir: work})
+				return taskwork.ActiveEpicBacklogItems(work)
 			}
 			paths.archive, err = result.Project.Data().BacklogArchive()
 			return paths, err
