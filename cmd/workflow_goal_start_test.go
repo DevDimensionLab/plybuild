@@ -661,6 +661,36 @@ func copyGoalStartWorkspace(t *testing.T, from, to string) {
 	}
 }
 
+type goalStartProjectStore struct {
+	workspace.ProjectStore
+	calls int
+}
+
+func (s *goalStartProjectStore) Snapshot(root string) ([]workspace.ProjectRecord, []workspace.RepoRecord, error) {
+	s.calls++
+	return s.ProjectStore.Snapshot(root)
+}
+
+func TestGoalStartReadsOneProjectSnapshotPerCommand(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	projects := &goalStartProjectStore{ProjectStore: d.Projects}
+	d.Projects = projects
+	if _, err := previewGoalStart(t, d); err != nil {
+		t.Fatal(err)
+	}
+	if projects.calls != 1 {
+		t.Errorf("preview read %d project snapshots, want 1", projects.calls)
+	}
+	projects.calls = 0
+	fakeHerdrOnPath(t)
+	if _, err := applyGoalStart(t, d, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if projects.calls != 1 {
+		t.Errorf("apply read %d project snapshots, want 1", projects.calls)
+	}
+}
+
 func previewGoalStart(t *testing.T, d taskwork.Dependencies) (goalAgentPlan, error) {
 	t.Helper()
 	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)

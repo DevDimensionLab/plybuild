@@ -206,31 +206,68 @@ func checkGoalGit(wt *taskwork.TaskWorktreeBinding) error {
 		b, e := exec.Command("git", append([]string{"--no-optional-locks", "-C", wt.Locator}, a...)...).Output()
 		return string(b), e
 	}
-	status, e := git("status", "--porcelain")
+	status, e := git("status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z")
 	if e != nil {
 		return e
 	}
-	if status != "" {
-		return fmt.Errorf("Task worktree must be clean before initial start")
+	var branch, oid string
+	for entry := range strings.SplitSeq(status, "\x00") {
+		if name, ok := strings.CutPrefix(entry, "# branch.head "); ok {
+			branch = name
+		} else if object, ok := strings.CutPrefix(entry, "# branch.oid "); ok {
+			oid = object
+		} else if entry != "" && !strings.HasPrefix(entry, "# ") {
+			return fmt.Errorf("Task worktree must be clean before initial start")
+		}
 	}
-	ref, e := git("symbolic-ref", "HEAD")
-	if e != nil {
-		return e
+	ref := "refs/heads/" + branch
+	// These markers also make valid branch names. Ask Git for the full
+	// ref in those cases, preserving its error for a detached HEAD.
+	if branch == "(detached)" || branch == "(null)" {
+		symbolic, err := git("symbolic-ref", "HEAD")
+		if err != nil {
+			return err
+		}
+		ref = strings.TrimSuffix(symbolic, "\n")
 	}
-	if ref != wt.Ref+"\n" {
+	if branch == "" || ref != wt.Ref {
 		return fmt.Errorf("Task ref changed before initial start")
 	}
-	oid, e := git("rev-parse", "HEAD")
-	if e != nil {
-		return e
+	// Keep Git's error when HEAD is unborn.
+	if oid == "(initial)" {
+		resolved, err := git("rev-parse", "HEAD")
+		if err != nil {
+			return err
+		}
+		oid = strings.TrimSuffix(resolved, "\n")
 	}
-	if oid != wt.OID+"\n" {
+	if oid == "" || oid != wt.OID {
 		return fmt.Errorf("Task HEAD changed before initial start")
 	}
 	return nil
 }
 
-func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaReaders, state stateDirectory, config folderTrustConfig) *cobra.Command {
+// goalStartProjects reuses the Git-resolved Project snapshot within one
+// command, while journal reads and appends still read their own Task state.
+type goalStartProjects struct {
+	workspace.ProjectStore
+	root     string
+	snapshot workspace.ProjectSnapshot
+	err      error
+}
+
+func (p *goalStartProjects) Snapshot(root string) ([]workspace.ProjectRecord, []workspace.RepoRecord, error) {
+	if p.root == "" {
+		p.root = root
+		p.snapshot.Projects, p.snapshot.Repos, p.err = p.ProjectStore.Snapshot(root)
+	}
+	if root != p.root {
+		return p.ProjectStore.Snapshot(root)
+	}
+	return p.snapshot.Projects, p.snapshot.Repos, p.err
+}
+
+func newWorkflowGoalStartCommand(deps taskwork.Dependencies, readers agentQuotaReaders, state stateDirectory, config folderTrustConfig) *cobra.Command {
 	var spec, herdrWorkspace, actor, quotaOverride, choice string
 	var revision int
 	var apply, resume bool
@@ -246,6 +283,10 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 		id, e := taskwork.ParseTaskID(args[0])
 		if e != nil {
 			return e
+		}
+		d := deps
+		if d.Projects != nil {
+			d.Projects = &goalStartProjects{ProjectStore: d.Projects}
 		}
 		content, e := taskwork.ShowTaskSpec(d, taskwork.TaskContentQuery{TaskID: id, SpecID: spec, Revision: revision})
 		if e != nil {
@@ -273,7 +314,7 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 		if len(missing) > 0 && !resume {
 			return missingGoalExecutor(missing)
 		}
-		task, e := taskwork.ShowTask(d, id)
+		task, e := taskwork.ShowTaskForGoalStart(d, id)
 		if e != nil {
 			return e
 		}
@@ -308,8 +349,10 @@ func newWorkflowGoalStartCommand(d taskwork.Dependencies, readers agentQuotaRead
 		start := *task.Task.Worktree
 		start.OID = *task.Target.OID
 		wt := &start
-		if e = checkGoalGit(wt); e != nil {
-			return e
+		if apply {
+			if e = checkGoalGit(wt); e != nil {
+				return e
+			}
 		}
 		if herdrWorkspace == "" {
 			return fmt.Errorf("--herdr-workspace is required")

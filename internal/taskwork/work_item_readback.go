@@ -180,6 +180,15 @@ func ShowEpic(dependencies Dependencies, id EpicID) (EpicReadbackResult, error) 
 }
 
 func ShowTask(dependencies Dependencies, id TaskID) (TaskReadbackResult, error) {
+	return showTask(dependencies, id, true)
+}
+
+// ShowTaskForGoalStart reads the Task and its own Git binding for agent start.
+func ShowTaskForGoalStart(dependencies Dependencies, id TaskID) (TaskReadbackResult, error) {
+	return showTask(dependencies, id, false)
+}
+
+func showTask(dependencies Dependencies, id TaskID, fullReadback bool) (TaskReadbackResult, error) {
 	dependencies = WithTaskContentScope(dependencies, id)
 	if _, err := ParseTaskID(string(id)); err != nil {
 		return TaskReadbackResult{}, err
@@ -261,24 +270,26 @@ func ShowTask(dependencies Dependencies, id TaskID) (TaskReadbackResult, error) 
 			result.Reasons = append(result.Reasons, "project_binding_stale")
 		}
 	}
-	if dependencies.WorkGit == nil {
-		result.Reasons = append(result.Reasons, "parent_observation_unknown")
-	} else if parent, parentErr := dependencies.WorkGit.ObserveWorktree(binding.Worktree.Locator); parentErr != nil {
-		result.Reasons = append(result.Reasons, "parent_observation_unknown")
-	} else {
-		result.Parent = observedWorktree(parent)
-		result.ParentFreshness = freshWorktree(parent, binding.Worktree.Locator, binding.Worktree.Ref, binding.Worktree.OID, binding.Worktree.Tree, binding.GitCommonDir)
-		if parent.Ref != binding.Worktree.Ref || parent.OID != binding.Worktree.OID || parent.Tree != binding.Worktree.Tree {
-			result.Reasons = append(result.Reasons, "parent_ref_stale")
-		}
-		if parent.Locator != binding.Worktree.Locator || parent.GitCommonDir != binding.GitCommonDir {
-			result.Reasons = append(result.Reasons, "parent_worktree_stale")
-		}
-		if !parent.Clean {
-			result.Reasons = append(result.Reasons, "parent_worktree_dirty")
-		}
-		if !parent.InventoryMatch {
-			result.Reasons = append(result.Reasons, "worktree_inventory_stale")
+	if fullReadback {
+		if dependencies.WorkGit == nil {
+			result.Reasons = append(result.Reasons, "parent_observation_unknown")
+		} else if parent, parentErr := dependencies.WorkGit.ObserveWorktree(binding.Worktree.Locator); parentErr != nil {
+			result.Reasons = append(result.Reasons, "parent_observation_unknown")
+		} else {
+			result.Parent = observedWorktree(parent)
+			result.ParentFreshness = freshWorktree(parent, binding.Worktree.Locator, binding.Worktree.Ref, binding.Worktree.OID, binding.Worktree.Tree, binding.GitCommonDir)
+			if parent.Ref != binding.Worktree.Ref || parent.OID != binding.Worktree.OID || parent.Tree != binding.Worktree.Tree {
+				result.Reasons = append(result.Reasons, "parent_ref_stale")
+			}
+			if parent.Locator != binding.Worktree.Locator || parent.GitCommonDir != binding.GitCommonDir {
+				result.Reasons = append(result.Reasons, "parent_worktree_stale")
+			}
+			if !parent.Clean {
+				result.Reasons = append(result.Reasons, "parent_worktree_dirty")
+			}
+			if !parent.InventoryMatch {
+				result.Reasons = append(result.Reasons, "worktree_inventory_stale")
+			}
 		}
 	}
 	sourceRef, locator, startOID, startTree, common := "", "", "", "", ""
@@ -351,9 +362,11 @@ func ShowTask(dependencies Dependencies, id TaskID) (TaskReadbackResult, error) 
 	}
 	result.Reasons = sortedReasons(result.Reasons)
 	result.ReadyForHandoff = result.WorktreeReady && len(result.Reasons) == 0 && result.ProjectFreshness == "fresh"
-	integration := buildTaskShowIntegrationReadback(dependencies, root, workspace.ProjectSnapshot{Projects: projects, Repos: repositories}, registry, *task, *epic, *binding)
-	result.Integration = &integration
-	result.Content = buildTaskContentReadback(dependencies, work, registry, workspace.ProjectSnapshot{Projects: projects, Repos: repositories}, result)
+	if fullReadback {
+		integration := buildTaskShowIntegrationReadback(dependencies, root, workspace.ProjectSnapshot{Projects: projects, Repos: repositories}, registry, *task, *epic, *binding)
+		result.Integration = &integration
+		result.Content = buildTaskContentReadback(dependencies, work, registry, workspace.ProjectSnapshot{Projects: projects, Repos: repositories}, result)
+	}
 	return result, nil
 }
 
