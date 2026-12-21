@@ -8519,7 +8519,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Supply an explicit title, objective, observable criteria, registered target; supplied UTF-8 documents are optional. --provider, --model and --effort are all required. Provider defaults are never used. Preview is read-only. Apply with its confirmation publishes the first Goal and appends its exact queue reference. A new Task gets an initial Problem; an existing unused Task retains its current Problem and identity. Unrelated queue entries are preserved. Identical retries recover native publications; changed real inputs conflict. Registration never starts an agent or creates a worktree. Choose subsequent operations explicitly.",
+        "long": "Supply an explicit title, objective, observable criteria, registered target; supplied UTF-8 documents are optional. --provider, --model and --effort are all required. Provider defaults are never used. Preview is read-only. Apply with its confirmation publishes the first Goal and appends its exact queue reference. An existing Task keeps its identity and current Problem. A new Task or an unused Task without a Problem gets an initial Problem. Unrelated queue entries are preserved. Identical retries recover native publications; changed real inputs conflict. Registration never starts an agent or creates a worktree. Choose subsequent operations explicitly.",
         "path": "ply workspace task goal register",
         "runnable": true,
         "short": "Preview or publish a supplied first Goal and append its exact queue reference",

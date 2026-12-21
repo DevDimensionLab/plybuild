@@ -168,7 +168,7 @@ func fixtureCreateTaskWithProblem(d Dependencies, root string, in TaskCreateInpu
 				return err
 			}
 			task := TaskRecord{ID: in.TaskID, Title: in.Title, Description: in.Description, ParentEpicID: in.ParentEpicID, ProjectID: in.ProjectID, RepoID: in.RepoID, GitCommonDir: repo.GitCommonDir, WorktreeState: WorkItemUnbound}
-			_, err = createTaskProblem(d, work, session, registry, projects, task)
+			_, err = createTaskProblem(d, work, session, registry, projects, task, "task-create/"+string(task.ID))
 			return err
 		})
 	})

@@ -18,7 +18,7 @@ func newWorkspaceTaskGoalCommand(d taskwork.Dependencies) *cobra.Command {
 	var project, repo, epic, task, document, format, confirmation, provider, model, effort, planID, planStep, actor, role string
 	var additional []string
 	var apply bool
-	c := &cobra.Command{Use: "register TASK_ID", Short: "Preview or publish a supplied first Goal and append its exact queue reference", Long: "Supply an explicit title, objective, observable criteria, registered target; supplied UTF-8 documents are optional. --provider, --model and --effort are all required. Provider defaults are never used. Preview is read-only. Apply with its confirmation publishes the first Goal and appends its exact queue reference. A new Task gets an initial Problem; an existing unused Task retains its current Problem and identity. Unrelated queue entries are preserved. Identical retries recover native publications; changed real inputs conflict. Registration never starts an agent or creates a worktree. Choose subsequent operations explicitly.", Example: "  ply workspace task goal register explain-errors --spec explain-errors-v1 --title 'Explain errors' --objective 'Make failures actionable' --criterion 'Invalid input names the missing choice' --project ply --repo ply --epic workflow --provider codex --model gpt-6.2-astra --effort high --format json\n  # Repeat the same flags with --apply --confirmation <preview confirmation>", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "register TASK_ID", Short: "Preview or publish a supplied first Goal and append its exact queue reference", Long: "Supply an explicit title, objective, observable criteria, registered target; supplied UTF-8 documents are optional. --provider, --model and --effort are all required. Provider defaults are never used. Preview is read-only. Apply with its confirmation publishes the first Goal and appends its exact queue reference. An existing Task keeps its identity and current Problem. A new Task or an unused Task without a Problem gets an initial Problem. Unrelated queue entries are preserved. Identical retries recover native publications; changed real inputs conflict. Registration never starts an agent or creates a worktree. Choose subsequent operations explicitly.", Example: "  ply workspace task goal register explain-errors --spec explain-errors-v1 --title 'Explain errors' --objective 'Make failures actionable' --criterion 'Invalid input names the missing choice' --project ply --repo ply --epic workflow --provider codex --model gpt-6.2-astra --effort high --format json\n  # Repeat the same flags with --apply --confirmation <preview confirmation>", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		if e := validateWorkFormat(format); e != nil {
 			return e
 		}
@@ -44,27 +44,32 @@ func newWorkspaceTaskGoalCommand(d taskwork.Dependencies) *cobra.Command {
 			return err
 		}
 		out, err := taskwork.RegisterFirstGoal(d, in, apply, confirmation)
-		if format == "json" {
-			if e := json.NewEncoder(c.OutOrStdout()).Encode(out); e != nil {
-				return e
+		if err != nil {
+			return err
+		}
+		if apply && out.Applied {
+			records := []taskjournal.PlyAction{{Operation: "goal_register", Refs: map[string]string{"spec_id": out.Goal.SpecID, "spec_revision": fmt.Sprint(out.Goal.Spec.Revision), "role": role}}}
+			if link != nil {
+				records = append(records, *link)
 			}
+			if err := recordPly(d, task, namedActor(actor), "the Goal is registered", records...); err != nil {
+				return err
+			}
+		}
+		if format == "json" {
+			return json.NewEncoder(c.OutOrStdout()).Encode(out)
 		} else if out.Kind != "" {
 			fmt.Fprintf(c.OutOrStdout(), "Task: %s; Goal: %s@%d %s\nPhase: %s; registered: %t; queue revision: %d\nReturn: %s at %s\nConfirmation: %s\nNo execution started.\n", out.TaskID, out.Goal.SpecID, out.Goal.Spec.Revision, out.Goal.Spec.ManifestSHA256, out.Phase, out.Applied, out.Queue.Revision, out.Target.ParentRef, out.Target.ParentLocator, out.Confirmation)
 			if out.Problem != nil {
 				fmt.Fprintf(c.OutOrStdout(), "Problem: revision %d %s\n", out.Problem.Revision, out.Problem.ManifestSHA256)
+			} else if out.Phase == "preview" {
+				fmt.Fprintf(c.OutOrStdout(), "Effect: %s\n", out.Effects[0])
 			}
 			for _, src := range out.Sources {
 				fmt.Fprintf(c.OutOrStdout(), "Source: %s %s (%s, %d bytes)\n", src.ID, src.Locator, src.SHA256, src.SizeBytes)
 			}
 		}
-		if err == nil && apply && out.Applied {
-			records := []taskjournal.PlyAction{{Operation: "goal_register", Refs: map[string]string{"spec_id": out.Goal.SpecID, "spec_revision": fmt.Sprint(out.Goal.Spec.Revision), "role": role}}}
-			if link != nil {
-				records = append(records, *link)
-			}
-			err = recordPly(d, task, namedActor(actor), "the Goal is registered", records...)
-		}
-		return err
+		return nil
 	}}
 	c.Flags().StringVar(&in.SpecID, "spec", "", "explicit fresh Spec ID")
 	c.Flags().StringVar(&document, "document", "", "optional primary supplied UTF-8 Spec document (absolute physical path)")

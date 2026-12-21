@@ -389,7 +389,7 @@ func publishTaskContent(d Dependencies, work workspace.ProjectWork, session Work
 	if e := validateTaskContentClosure(d.TaskContent, work, r, false); e != nil {
 		return e
 	}
-	if creating {
+	if creating && !hasTask(r, task.ID) {
 		r.Tasks = append(r.Tasks, task)
 	}
 	state := taskContentState(r, task.ID)
@@ -733,7 +733,7 @@ func taskIntegrationAuthorityComplete(r WorkItemRegistry, id IntegrationAuthorit
 	}
 	return false
 }
-func createTaskProblem(d Dependencies, work workspace.ProjectWork, session WorkItemStoreSession, r WorkItemRegistry, projects workspace.ProjectSnapshot, task TaskRecord) (TaskContentMutationResult, error) {
+func createTaskProblem(d Dependencies, work workspace.ProjectWork, session WorkItemStoreSession, r WorkItemRegistry, projects workspace.ProjectSnapshot, task TaskRecord, key string) (TaskContentMutationResult, error) {
 	if d.TaskContent == nil || d.WorkClock == nil {
 		return TaskContentMutationResult{}, contentError("task_content_observation_unknown", "content storage and clock dependencies are required", nil)
 	}
@@ -742,12 +742,12 @@ func createTaskProblem(d Dependencies, work workspace.ProjectWork, session WorkI
 	if e != nil {
 		return TaskContentMutationResult{}, e
 	}
-	draft := contentEnvelope("WorkspaceTaskProblemDraft@1", map[string]canonicaljson.Value{"publication_key": "task-create/" + string(task.ID), "task_id": string(task.ID), "expected_previous": nil, "registry_upgrade": nil, "origin": contentObject(map[string]canonicaljson.Value{"kind": "task_create_summary"}), "title": task.Title, "summary": task.Description, "problem_document_id": "problem", "documents": []canonicaljson.Value{}, "sources": []canonicaljson.Value{}, "claims": []canonicaljson.Value{}, "deadline": nil, "change_reason": "Record the initial Task problem.", "recorder": contentObject(map[string]canonicaljson.Value{"actor_claim": "local_cli_user", "control_surface": "ply workspace task create", "recorded_at_utc": now})})
+	draft := contentEnvelope("WorkspaceTaskProblemDraft@1", map[string]canonicaljson.Value{"publication_key": key, "task_id": string(task.ID), "expected_previous": nil, "registry_upgrade": nil, "origin": contentObject(map[string]canonicaljson.Value{"kind": "task_create_summary"}), "title": task.Title, "summary": task.Description, "problem_document_id": "problem", "documents": []canonicaljson.Value{}, "sources": []canonicaljson.Value{}, "claims": []canonicaljson.Value{}, "deadline": nil, "change_reason": "Record the initial Task problem.", "recorder": contentObject(map[string]canonicaljson.Value{"actor_claim": "local_cli_user", "control_surface": "ply workspace task create", "recorded_at_utc": now})})
 	request, e := canonicaljson.Marshal(draft)
 	if e != nil {
 		return TaskContentMutationResult{}, e
 	}
-	result := newTaskContentMutation(work.Workspace, task.ID, "task-create/"+string(task.ID), digestTaskBytes(intent))
+	result := newTaskContentMutation(work.Workspace, task.ID, key, digestTaskBytes(intent))
 	result.PreState = taskContentState(r, task.ID)
 	result.PostState = result.PreState
 	e = publishTaskContent(d, work, session, r, task, projects, draft, "problem_record", request, &result, true)

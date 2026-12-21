@@ -117,10 +117,11 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 		}
 		// A Task created by this helper keeps its original input fence. Imported
 		// Tasks retain their own labels and Problem history instead.
+		problemKey := "task-create/" + string(in.TaskID)
 		createdHere := existing == nil
 		if existing != nil {
 			marker, hasMarker := strings.CutPrefix(existing.Description, "First Goal registration ")
-			if create := taskPublication(r, "task-create/"+string(in.TaskID)); hasMarker && digestPattern.MatchString(marker) && create != nil {
+			if create := taskPublication(r, problemKey); hasMarker && digestPattern.MatchString(marker) && create != nil {
 				v, err := readRegisteredTaskManifest(d.TaskContent, work, r, create.OutcomeRef.ManifestSHA256)
 				if err != nil {
 					return err
@@ -129,6 +130,14 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 				createdHere = contentString(contentFields(initial["origin"]), "kind") == "task_create_summary" && contentString(initial, "summary") == existing.Description
 			}
 		}
+		if !createdHere {
+			problemKey = key + "/problem"
+		}
+		initialProblem := taskPublication(r, problemKey)
+		if !createdHere && initialProblem != nil && (initialProblem.TaskID != in.TaskID || initialProblem.Operation != "task_create") {
+			initialProblem = nil
+		}
+		unbound := existing != nil && existing.Worktree == nil && existing.WorktreeState == WorkItemUnbound
 		state := taskContentState(r, in.TaskID)
 		goalPub := taskPublication(r, key+"/goal")
 		var goalManifest map[string]canonicaljson.Value
@@ -141,14 +150,23 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 			goalManifest = contentFields(v)
 			basis = valueRevision(goalManifest["problem"])
 		}
+		publishProblem := existing == nil || !createdHere && initialProblem == nil && basis == nil && goalPub == nil && unbound
 		if existing != nil {
 			if existing.ProjectID != target.ProjectID || existing.RepoID != target.RepoID || existing.ParentEpicID != target.EpicID || existing.GitCommonDir != target.GitCommonDir {
 				return queueError("first_goal_identity_conflict", "Task scope differs from the selected Project/Repo/Epic; inspect the existing Task")
 			}
 			if createdHere {
-				if !contentTypedEqual(*existing, identity) || taskPublication(r, "task-create/"+string(in.TaskID)) == nil {
+				if !contentTypedEqual(*existing, identity) || initialProblem == nil {
 					return queueError("first_goal_identity_conflict", "Task ID already belongs to different first-registration input")
 				}
+			} else if publishProblem || initialProblem != nil {
+				// The Task summary is the basis before the Problem exists. Use
+				// the same confirmation after our own initial publication.
+				token = queueDigest(struct {
+					Intent      string
+					Title       string
+					Description string
+				}{token, existing.Title, existing.Description})
 			} else {
 				if basis == nil {
 					return queueError("first_goal_identity_conflict", "existing Task needs a native current Problem; inspect Task content before registration")
@@ -173,6 +191,9 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 		if !createdHere {
 			out.Problem = basis
 			out.Effects = []string{goalEffect, "append exact Goal to queue"}
+			if publishProblem {
+				out.Effects = append([]string{"publish initial Problem"}, out.Effects...)
+			}
 		}
 		for _, v := range docs {
 			m := contentFields(v)
@@ -180,7 +201,7 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 			out.Sources = append(out.Sources, GoalSourceBinding{ID: contentString(m, "id"), Locator: contentString(src, "locator"), SHA256: contentString(src, "sha256"), SizeBytes: contentInt(src, "size_bytes")})
 		}
 		readback := func() error {
-			if pub := taskPublication(r, "task-create/"+string(in.TaskID)); createdHere && pub != nil {
+			if pub := taskPublication(r, problemKey); pub != nil && pub.TaskID == in.TaskID && pub.Operation == "task_create" && out.Problem == nil {
 				out.Problem = &TaskRevisionRef{Revision: *pub.OutcomeRef.Revision, ManifestSHA256: pub.OutcomeRef.ManifestSHA256}
 			}
 			if pub := taskPublication(r, key+"/goal"); pub != nil {
@@ -236,7 +257,6 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 			if lifecycle.Task(in.TaskID) != LifecycleActive || lifecycle.Epic(target.EpicID) != LifecycleActive {
 				return queueError("first_goal_inactive", "Task and Epic must be active")
 			}
-			unbound := existing != nil && existing.Worktree == nil && existing.WorktreeState == WorkItemUnbound
 			nativeReady := existing != nil && existing.Worktree != nil && existing.Worktree.NativeReceiptVersion == nativeReceiptVersion && existing.WorktreeState == WorkItemReady
 			if existing != nil && !unbound && !nativeReady {
 				return queueError("first_goal_task_bound", "Task already has started or bound work without a completed registration")
@@ -244,9 +264,8 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 			if op, _ := findOperation(r, in.TaskID); op != nil {
 				return queueError("first_goal_task_bound", "Task already has a worktree operation without a completed registration")
 			}
-			create := taskPublication(r, "task-create/"+string(in.TaskID))
-			initialProblemMatches := !createdHere || create != nil && contentTypedEqual(state.ProblemHead, &TaskRevisionRef{Revision: *create.OutcomeRef.Revision, ManifestSHA256: create.OutcomeRef.ManifestSHA256})
-			if existing != nil && (state.ProblemHead == nil || !initialProblemMatches || !contentTypedEqual(state.ProblemHead, basis) || !firstGoalHeadMatches(r, state.SpecHead, key+"/goal")) {
+			initialProblemMatches := initialProblem == nil || firstGoalHeadMatches(r, state.ProblemHead, problemKey)
+			if existing != nil && (!publishProblem && state.ProblemHead == nil || !initialProblemMatches || !contentTypedEqual(state.ProblemHead, basis) || !firstGoalHeadMatches(r, state.SpecHead, key+"/goal")) {
 				return queueError("first_goal_identity_conflict", "Task history is not this first registration")
 			}
 			for _, revision := range r.TaskSpecRevisions {
@@ -278,12 +297,11 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 		// head and original publication time replace these schema-valid placeholders.
 		when := queueNow(d)
 		problem := TaskRevisionRef{Revision: 1, ManifestSHA256: "sha256:" + fmt.Sprintf("%064d", 0)}
-		create := taskPublication(r, "task-create/"+string(in.TaskID))
-		if createdHere && create != nil {
-			when = create.RecordedAtUTC
-			problem = TaskRevisionRef{Revision: *create.OutcomeRef.Revision, ManifestSHA256: create.OutcomeRef.ManifestSHA256}
+		if initialProblem != nil {
+			when = initialProblem.RecordedAtUTC
+			problem = TaskRevisionRef{Revision: *initialProblem.OutcomeRef.Revision, ManifestSHA256: initialProblem.OutcomeRef.ManifestSHA256}
 		}
-		if !createdHere {
+		if basis != nil {
 			problem = *basis
 		}
 		if goalManifest != nil {
@@ -316,8 +334,8 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 		// Return actual durable refs after a failed acknowledgement. The caller must
 		// inspect these and repeat identical input; no rollback or dependent retry.
 		effectsStarted = true
-		if existing == nil {
-			_, e = createTaskProblem(d, work, session, r, projects, task)
+		if publishProblem {
+			_, e = createTaskProblem(d, work, session, r, projects, task, problemKey)
 			if e != nil {
 				return fmt.Errorf("Task/Problem may be published; inspect Task %s, then repeat identical registration: %w", in.TaskID, e)
 			}
@@ -325,9 +343,9 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 			if e != nil {
 				return e
 			}
-			create = taskPublication(r, "task-create/"+string(in.TaskID))
-			when = create.RecordedAtUTC
-			problem = TaskRevisionRef{Revision: *create.OutcomeRef.Revision, ManifestSHA256: create.OutcomeRef.ManifestSHA256}
+			initialProblem = taskPublication(r, problemKey)
+			when = initialProblem.RecordedAtUTC
+			problem = TaskRevisionRef{Revision: *initialProblem.OutcomeRef.Revision, ManifestSHA256: initialProblem.OutcomeRef.ManifestSHA256}
 		}
 		out.Phase = "task_published"
 		raw, e = canonicaljson.Marshal(draft())

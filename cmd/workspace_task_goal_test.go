@@ -49,6 +49,80 @@ func TestGoalRegisterRequiresEveryExecutorFlag(t *testing.T) {
 	}
 }
 
+func TestGoalRegisterPublishesInitialProblemForUnusedTask(t *testing.T) {
+	d, _, worktree, _, _ := goalStartFixture(t)
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runWorkspaceView(t, d, args...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out
+	}
+	const title = "Task title"
+	const description = "Task description"
+	target := []string{"--project", "example", "--repo", "code", "--epic", "work"}
+	run(append([]string{"task", "create", "unused", "--title", title, "--description", description}, target...)...)
+	args := append([]string{"task", "goal", "register", "unused", "--spec", "unused-v1", "--title", "Goal title",
+		"--objective", "Goal objective", "--criterion", "Goal criterion", "--provider", "claude", "--model", "opus",
+		"--effort", "medium", "--format", "json"}, target...)
+	before := mr05Snapshot(t, filepath.Dir(worktree))
+	var preview taskwork.FirstGoalResult
+	if err := json.Unmarshal([]byte(run(args...)), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.Applied || preview.Problem != nil || !reflect.DeepEqual(preview.Effects, []string{"publish initial Problem", "publish first Goal", "append exact Goal to queue"}) {
+		t.Fatalf("unexpected preview: %#v", preview)
+	}
+	if text := run(append(append([]string{}, args...), "--format", "text")...); !strings.Contains(text, "Effect: publish initial Problem\n") {
+		t.Fatalf("text preview did not show the initial Problem effect: %s", text)
+	}
+	if !reflect.DeepEqual(before, mr05Snapshot(t, filepath.Dir(worktree))) {
+		t.Fatal("preview changed the workspace")
+	}
+	t.Logf("preview effects: %q", preview.Effects)
+	var applied taskwork.FirstGoalResult
+	apply := append(append([]string{}, args...), "--apply", "--confirmation", preview.Confirmation)
+	if err := json.Unmarshal([]byte(run(apply...)), &applied); err != nil {
+		t.Fatal(err)
+	}
+	if !applied.Applied || applied.Problem == nil || applied.Problem.Revision != 1 || applied.Contract == nil || applied.Contract.Problem != *applied.Problem {
+		t.Fatalf("Goal did not bind the new Problem: %#v", applied)
+	}
+	var problem struct {
+		Revision struct {
+			Title   string
+			Summary string
+		}
+	}
+	if err := json.Unmarshal([]byte(run("task", "problem", "show", "unused", "--format", "json")), &problem); err != nil {
+		t.Fatal(err)
+	}
+	if problem.Revision.Title != title || problem.Revision.Summary != description {
+		t.Fatalf("Problem should use Task title and description: %#v", problem.Revision)
+	}
+	var retried taskwork.FirstGoalResult
+	if err := json.Unmarshal([]byte(run(apply...)), &retried); err != nil {
+		t.Fatal(err)
+	}
+	if !retried.Applied || !reflect.DeepEqual(retried.Problem, applied.Problem) || retried.Goal != applied.Goal || retried.Queue.Revision != applied.Queue.Revision {
+		t.Fatalf("retry changed the registered Problem, Goal or queue: %#v", retried)
+	}
+}
+
+func TestGoalRegisterJSONErrorLeavesStdoutEmpty(t *testing.T) {
+	d, _, _, _, _ := goalStartFixture(t)
+	out, err := runWorkspaceView(t, d, "task", "goal", "register", "invalid", "--spec", "invalid-v1",
+		"--title", "Goal title", "--objective", "Goal objective", "--criterion", "Goal criterion",
+		"--project", "example", "--repo", "code", "--epic", "work", "--format", "json")
+	if err == nil || !strings.Contains(err.Error(), "goal_executor_required:") {
+		t.Fatalf("want goal_executor_required, got %v", err)
+	}
+	if out != "" {
+		t.Fatalf("stdout on error = %q, want empty", out)
+	}
+}
+
 // Uses only the supplied make-built CLI and ordinary public registration
 // commands. No provider, process inventory, Herdr or sandbox is exercised.
 func TestFirstGoalCandidateCLIRegistrationAndReadOnlyReadiness(t *testing.T) {

@@ -192,6 +192,34 @@ func TestFirstGoalRegistrationRecoversNativePublicationBoundaries(t *testing.T) 
 	}
 }
 
+func TestFirstGoalForUnusedTaskRecoversInitialProblemPublication(t *testing.T) {
+	t.Parallel()
+	f := newWorkItemJourneyFixture(t)
+	in := firstGoalFixture(t, f)
+	if _, err := CreateTask(f.dependencies, TaskCreateInput{
+		TaskID: in.TaskID, Title: "Unused Task", Description: "Original description",
+		ProjectID: in.Target.ProjectID, RepoID: in.Target.RepoID, ParentEpicID: in.Target.EpicID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := RegisterFirstGoal(f.dependencies, in, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &firstGoalLostAckStore{WorkItemStore: f.dependencies.WorkItems, failAt: 1}
+	f.dependencies.WorkItems = store
+	partial, err := RegisterFirstGoal(f.dependencies, in, true, preview.Confirmation)
+	if err == nil || !strings.Contains(err.Error(), "lost acknowledgement") || partial.Phase != "partial" ||
+		partial.Problem == nil || partial.Problem.Revision != 1 || partial.Contract != nil {
+		t.Fatalf("expected only the initial Problem to be recorded: %#v, %v", partial, err)
+	}
+	f.dependencies.WorkItems = store.WorkItemStore
+	out, err := RegisterFirstGoal(f.dependencies, in, true, preview.Confirmation)
+	if err != nil || !out.Applied || out.Contract == nil || out.Contract.Problem != *partial.Problem || len(out.Queue.Pending) != 1 {
+		t.Fatalf("retry should register the Goal against the recorded Problem: %#v, %v", out, err)
+	}
+}
+
 func TestFirstGoalRegistrationRejectsRealInputDriftWithoutDependentWrites(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"criteria", "document-bytes", "document-identity", "target", "executor", "foreign-task", "inactive-task", "invalid-source", "invalid-criterion", "invalid-constraint", "invalid-executor", "wrong-ref"} {
