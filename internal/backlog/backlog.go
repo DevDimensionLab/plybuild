@@ -162,26 +162,12 @@ func ValidID(id string) bool { return itemID.MatchString(id) }
 // List returns all readable items, newest first, and every unreadable *.json file.
 func (s Store) List() (ListResult, error) {
 	result := ListResult{Items: []Summary{}, Invalid: []InvalidFile{}}
-	if err := s.checkDirectory(); err != nil {
+	items, invalid, err := s.ReadAll()
+	if err != nil {
 		return result, err
 	}
-	entries, err := os.ReadDir(s.dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return result, nil
-	}
-	if err != nil {
-		return result, ioError("read backlog directory", err)
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, fileSuffix) {
-			continue
-		}
-		item, err := s.read(strings.TrimSuffix(name, fileSuffix))
-		if err != nil {
-			result.Invalid = append(result.Invalid, InvalidFile{File: name, Error: detail(err)})
-			continue
-		}
+	result.Invalid = invalid
+	for _, item := range items {
 		updated := item.CreatedAt
 		if len(item.Notes) > 0 {
 			updated = item.Notes[len(item.Notes)-1].At
@@ -193,14 +179,43 @@ func (s Store) List() (ListResult, error) {
 		}
 		result.Items = append(result.Items, summary)
 	}
-	sort.Slice(result.Items, func(i, j int) bool {
-		a, b := result.Items[i], result.Items[j]
+	return result, nil
+}
+
+// ReadAll reads each item file once and returns full items in list order,
+// together with the unreadable files.
+func (s Store) ReadAll() ([]Item, []InvalidFile, error) {
+	items, invalid := []Item{}, []InvalidFile{}
+	if err := s.checkDirectory(); err != nil {
+		return items, invalid, err
+	}
+	entries, err := os.ReadDir(s.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return items, invalid, nil
+	}
+	if err != nil {
+		return items, invalid, ioError("read backlog directory", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, fileSuffix) {
+			continue
+		}
+		item, err := s.read(strings.TrimSuffix(name, fileSuffix))
+		if err != nil {
+			invalid = append(invalid, InvalidFile{File: name, Error: detail(err)})
+			continue
+		}
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i], items[j]
 		if a.CreatedAt != b.CreatedAt {
 			return a.CreatedAt > b.CreatedAt
 		}
 		return a.ID < b.ID
 	})
-	return result, nil
+	return items, invalid, nil
 }
 
 // Read returns the item with id.

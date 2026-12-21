@@ -116,6 +116,17 @@ func (s Store) Attachments(id string) ([]Attachment, error) {
 	return s.readAttachments(id)
 }
 
+// ItemAttachments reads attachments for an item already read from the store.
+func (s Store) ItemAttachments(item Item) ([]Attachment, error) {
+	if err := s.checkDirectory(); err != nil {
+		return nil, err
+	}
+	if !ValidID(item.ID) {
+		return nil, invalidArguments("invalid item id")
+	}
+	return s.readAttachments(item.ID)
+}
+
 // AttachmentState is FileState for one attachment of item id.
 func (s Store) AttachmentState(id string, attachment Attachment) (string, FileState, error) {
 	if err := s.checkDirectory(); err != nil {

@@ -187,8 +187,27 @@ func (a Archive) check() error {
 
 func (a Archive) groupPath(group string) string { return filepath.Join(a.dir, group+fileSuffix) }
 
-// readAll reads every *.json file in name order; a missing directory has none.
+// ReadAllGroupFiles returns readable group files as shown by ReadGroupFile,
+// in group name order, and the same diagnostics as ListGroups.
+func (a Archive) ReadAllGroupFiles() ([]json.RawMessage, []InvalidFile, error) {
+	stored := map[string]json.RawMessage{}
+	groups, invalid, err := a.scanGroups(stored)
+	if err != nil {
+		return nil, nil, err
+	}
+	files := make([]json.RawMessage, 0, len(groups))
+	for _, group := range groups {
+		files = append(files, stored[group.Group])
+	}
+	return files, invalid, nil
+}
+
 func (a Archive) readAll() ([]ArchiveGroup, []InvalidFile, error) {
+	return a.scanGroups(nil)
+}
+
+// scanGroups reads every *.json file in name order; a missing directory has none.
+func (a Archive) scanGroups(stored map[string]json.RawMessage) ([]ArchiveGroup, []InvalidFile, error) {
 	groups, invalid := []ArchiveGroup{}, []InvalidFile{}
 	if err := a.check(); err != nil {
 		return groups, invalid, err
@@ -205,12 +224,15 @@ func (a Archive) readAll() ([]ArchiveGroup, []InvalidFile, error) {
 		if entry.IsDir() || !strings.HasSuffix(name, fileSuffix) {
 			continue
 		}
-		group, _, err := a.read(strings.TrimSuffix(name, fileSuffix))
+		group, contents, err := a.read(strings.TrimSuffix(name, fileSuffix))
 		if err != nil {
 			invalid = append(invalid, InvalidFile{File: name, Error: detail(err)})
 			continue
 		}
 		groups = append(groups, group)
+		if stored != nil {
+			stored[group.Group] = contents
+		}
 	}
 	// An id in two groups makes every group holding it invalid; no group is picked as the first match.
 	holders := map[string]int{}

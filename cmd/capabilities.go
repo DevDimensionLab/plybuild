@@ -140,6 +140,12 @@ func coreCapabilities(build capabilityBuild) capabilityCatalog {
 		Filters: []string{}, FilterPolicy: "none",
 		ResultSchemas: []capabilitySchema{{machine.StatusKind, &one}}, Effect: "read",
 	})
+	extensions = append(extensions, capabilityOperation{
+		ID: "backlog.export", Command: []string{"backlog", "export"}, Mode: "default",
+		Selectors: []string{}, Formats: []string{"text", "json"},
+		Filters: []string{"project"}, FilterPolicy: "independent_and",
+		ResultSchemas: []capabilitySchema{}, Effect: "read",
+	})
 	sort.Slice(extensions, func(i, j int) bool {
 		if extensions[i].ID != extensions[j].ID {
 			return extensions[i].ID < extensions[j].ID
