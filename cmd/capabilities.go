@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -144,7 +145,7 @@ func coreCapabilities(build capabilityBuild) capabilityCatalog {
 		ID: "backlog.export", Command: []string{"backlog", "export"}, Mode: "default",
 		Selectors: []string{}, Formats: []string{"text", "json"},
 		Filters: []string{"project"}, FilterPolicy: "independent_and",
-		ResultSchemas: []capabilitySchema{}, Effect: "read",
+		ResultSchemas: []capabilitySchema{{backlog.ExportKind, &one}}, Effect: "read",
 	})
 	sort.Slice(extensions, func(i, j int) bool {
 		if extensions[i].ID != extensions[j].ID {

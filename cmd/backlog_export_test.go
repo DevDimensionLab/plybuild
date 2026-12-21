@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 )
 
 func TestBacklogExportMatchesShowListAndGroup(t *testing.T) {
@@ -41,14 +43,16 @@ func TestBacklogExportMatchesShowListAndGroup(t *testing.T) {
 		t.Fatalf("export read questions %d times and Epics %d times", questionReads, epicReads)
 	}
 	var got struct {
-		Items   []map[string]any `json:"items"`
+		Kind          string           `json:"kind"`
+		SchemaVersion int              `json:"schema_version"`
+		Items         []map[string]any `json:"items"`
 		Archive []map[string]any `json:"archive"`
 		Invalid []map[string]any `json:"invalid"`
 	}
 	if err := json.Unmarshal([]byte(exported), &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Items) != 2 || len(got.Archive) != 1 {
+	if got.Kind != backlog.ExportKind || got.SchemaVersion != 1 || len(got.Items) != 2 || len(got.Archive) != 1 {
 		t.Fatalf("export = %s", exported)
 	}
 	var list struct {
@@ -89,7 +93,7 @@ func TestBacklogExportMatchesShowListAndGroup(t *testing.T) {
 
 func TestBacklogExportEmptyProject(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
-	if got := f.success(t, "", "export", "--project", "ply", "--format", "json"); got != "{\n  \"items\": [],\n  \"archive\": [],\n  \"invalid\": []\n}\n" {
+	if got := f.success(t, "", "export", "--project", "ply", "--format", "json"); got != "{\n  \"kind\": \"BacklogExport@1\",\n  \"schema_version\": 1,\n  \"items\": [],\n  \"archive\": [],\n  \"invalid\": []\n}\n" {
 		t.Fatalf("empty export = %s", got)
 	}
 	if got := f.success(t, "", "export", "--project", "ply"); got != "0 backlog items, 0 archive groups, 0 invalid files.\n" {

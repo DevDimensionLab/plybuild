@@ -732,10 +732,12 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 				views = append(views, view)
 			}
 			return writeBacklogJSON(cmd.OutOrStdout(), struct {
-				Items   []backlogAttachedItemView `json:"items"`
-				Archive []json.RawMessage         `json:"archive"`
-				Invalid []backlog.InvalidFile     `json:"invalid"`
-			}{views, groups, invalid})
+				Kind          string                    `json:"kind"`
+				SchemaVersion int                       `json:"schema_version"`
+				Items         []backlogAttachedItemView `json:"items"`
+				Archive       []json.RawMessage         `json:"archive"`
+				Invalid       []backlog.InvalidFile     `json:"invalid"`
+			}{backlog.ExportKind, 1, views, groups, invalid})
 		},
 	})
 	historyCommand := addFlags(&cobra.Command{

@@ -236,6 +236,9 @@ func TestCapabilitiesRetainCoreAndAdvertiseReadExtensions(t *testing.T) {
 		if op.Effect != "read" {
 			t.Fatalf("advertised a mutation: %+v", op)
 		}
+		if len(op.ResultSchemas) == 0 {
+			t.Fatalf("extension without result schema: %+v", op)
+		}
 		if op.ID == "workflow.status" && (command.CommandPath() != "ply workflow status" || len(op.ResultSchemas) != 1 || op.ResultSchemas[0].Kind != "WorkflowStatusReadback@1") {
 			t.Fatalf("workflow status advertised the wrong command or contract: %+v", op)
 		}

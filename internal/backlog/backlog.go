@@ -28,6 +28,9 @@ import (
 )
 
 // Error classes shared with the CLI contract.
+// ExportKind is the kind of ply backlog export --format json.
+const ExportKind = "BacklogExport@1"
+
 const (
 	ClassInvalidArguments = "backlog_invalid_arguments"
 	ClassItemNotFound     = "backlog_item_not_found"
