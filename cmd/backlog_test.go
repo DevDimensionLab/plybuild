@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
@@ -66,6 +68,10 @@ func (f backlogFixture) show(id workspace.ProjectID) (workspace.ProjectResult, e
 }
 
 func (f backlogFixture) run(stdin string, args ...string) (string, error) {
+	return f.runWithInput(strings.NewReader(stdin), args...)
+}
+
+func (f backlogFixture) runWithInput(stdin io.Reader, args ...string) (string, error) {
 	resolve := backlogDirectory(f.show)
 	command := newBacklogCommandWithDirectory(func(project string) (backlogPaths, error) {
 		paths, err := resolve(project)
@@ -81,7 +87,7 @@ func (f backlogFixture) run(stdin string, args ...string) (string, error) {
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
 	command.SetErr(&bytes.Buffer{})
-	command.SetIn(strings.NewReader(stdin))
+	command.SetIn(stdin)
 	command.SetArgs(args)
 	err := command.Execute()
 	return stdout.String(), err
@@ -1235,12 +1241,12 @@ func TestBacklogAssessAppendsLogAndDerivesAutomationFromTheLatestOutcome(t *test
 	}
 
 	why := "Liten og avgrenset feil i én funksjon med test"
-	ready := decodeBacklogItemOutput(t, f.success(t, "ignored with ready", append([]string{"assess", id, "--outcome", "ready", "--why", why, "--agent", backlogTestAgent, "--job", "backlog-assess", "--checked", "code@e799e03a"}, flags...)...))
+	ready := decodeBacklogItemOutput(t, f.success(t, "", append([]string{"assess", id, "--outcome", "ready", "--why", why, "--agent", backlogTestAgent, "--job", "backlog-assess", "--checked", "code@e799e03a", "--next", "Read the failing test."}, flags...)...))
 	if len(ready.Assessments) != 1 || ready.Automation != "yes" || ready.AutomationWhy != why || ready.Phase != "" {
 		t.Fatalf("assess ready = %+v", ready)
 	}
 	first := ready.Assessments[0]
-	if first.At == "" || first.Outcome != backlog.OutcomeReady || first.Why != why || first.Agent != backlogTestAgent || first.Job != "backlog-assess" || first.Checked != "code@e799e03a" || first.Next != "" {
+	if first.At == "" || first.Outcome != backlog.OutcomeReady || first.Why != why || first.Agent != backlogTestAgent || first.Job != "backlog-assess" || first.Checked != "code@e799e03a" || first.Next != "Read the failing test." {
 		t.Fatalf("first assessment = %+v", first)
 	}
 	if items := listed("yes"); len(items) != 1 || items[0].ID != id || items[0].Automation != backlog.AutomationYes || items[0].AutomationWhy != why || !reflect.DeepEqual(items[0].Assessments, ready.Assessments) {
@@ -1250,7 +1256,7 @@ func TestBacklogAssessAppendsLogAndDerivesAutomationFromTheLatestOutcome(t *test
 		t.Fatalf("list text = %q", out)
 	}
 
-	choice := decodeBacklogItemOutput(t, f.success(t, "\nSpør eieren om A eller B.\n", append([]string{"assess", id, "--outcome", "owner_choice", "--why", "Krever eierens valg", "--agent", "other"}, flags...)...))
+	choice := decodeBacklogItemOutput(t, f.success(t, "", append([]string{"assess", id, "--outcome", "owner_choice", "--why", "Krever eierens valg", "--agent", "other", "--next", "\nSpør eieren om A eller B.\n"}, flags...)...))
 	if len(choice.Assessments) != 2 || choice.Assessments[0] != first || choice.Automation != "no" || choice.AutomationWhy != "Krever eierens valg" {
 		t.Fatalf("assess owner_choice = %+v", choice)
 	}
@@ -1275,7 +1281,7 @@ func TestBacklogAssessAppendsLogAndDerivesAutomationFromTheLatestOutcome(t *test
 	text := f.success(t, "", "show", id, "--project", "ply")
 	for _, want := range []string{
 		"\nphase: owner_choice\n",
-		"\nAssessment 1 " + first.At + " by " + backlogTestAgent + " (job backlog-assess): ready\nWhy: " + why + "\nChecked: code@e799e03a\n",
+		"\nAssessment 1 " + first.At + " by " + backlogTestAgent + " (job backlog-assess): ready\nWhy: " + why + "\nChecked: code@e799e03a\nNext: Read the failing test.\n",
 		"\nAssessment 2 " + choice.Assessments[1].At + " by other: owner_choice\nWhy: Krever eierens valg\nNext: Spør eieren om A eller B.\n",
 	} {
 		if !strings.Contains(text, want) {
@@ -1286,10 +1292,10 @@ func TestBacklogAssessAppendsLogAndDerivesAutomationFromTheLatestOutcome(t *test
 		t.Errorf("show text gives automation:\n%s", text)
 	}
 
-	// Every outcome but ready takes what a later assessment needs from stdin, and it may be empty.
+	// --next is accepted for every outcome and may be empty.
 	for i, outcome := range []string{"unknown_cause", "other_owner", "close"} {
 		next := []string{"Trenger en logg fra feilen.", " \n", "Rettet i code@e799e03a."}[i]
-		assessed := decodeBacklogItemOutput(t, f.success(t, next, append([]string{"assess", id, "--outcome", outcome, "--why", "w", "--agent", backlogTestAgent}, flags...)...))
+		assessed := decodeBacklogItemOutput(t, f.success(t, "", append([]string{"assess", id, "--outcome", outcome, "--why", "w", "--agent", backlogTestAgent, "--next", next}, flags...)...))
 		latest := assessed.Assessments[len(assessed.Assessments)-1]
 		if len(assessed.Assessments) != 3+i || string(latest.Outcome) != outcome || latest.Next != strings.TrimSpace(next) || assessed.Automation != "no" {
 			t.Fatalf("assess %s = %+v", outcome, assessed)
@@ -1298,6 +1304,43 @@ func TestBacklogAssessAppendsLogAndDerivesAutomationFromTheLatestOutcome(t *test
 	done := decodeBacklogItemOutput(t, f.success(t, "", append([]string{"status", id, "--value", "done"}, flags...)...))
 	if len(done.Assessments) != 5 || done.Automation != "no" {
 		t.Fatalf("status done lost the assessments: %+v", done)
+	}
+}
+
+func TestBacklogAssessDoesNotReadStdin(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	item := decodeBacklogItem(t, f.success(t, "details", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "T", "--format", "json"))
+	stdin := iotest.ErrReader(errors.New("unexpected read from stdin"))
+	out, err := f.runWithInput(stdin, "assess", item.ID, "--project", "ply", "--outcome", "unknown_cause", "--why", "w", "--agent", backlogTestAgent, "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assessed := decodeBacklogItem(t, out)
+	if len(assessed.Assessments) != 1 || assessed.Assessments[0].Next != "" {
+		t.Fatalf("assess = %+v", assessed)
+	}
+}
+
+func TestBacklogAssessRejectsTextRedirectedFromAFile(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	item := decodeBacklogItem(t, f.success(t, "details", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "T", "--format", "json"))
+	path := filepath.Join(t.TempDir(), "next.txt")
+	if err := os.WriteFile(path, []byte("Old next text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	before := snapshotTree(t, f.roots)
+	out, err := f.runWithInput(stdin, "assess", item.ID, "--project", "ply", "--outcome", "unknown_cause", "--why", "w", "--agent", backlogTestAgent)
+	want := backlog.ClassInvalidArguments + ": assessment text on stdin is unsupported. Use --next <text>"
+	if out != "" || err == nil || err.Error() != want {
+		t.Fatalf("assess with redirected text: %q, %v; want %s", out, err, want)
+	}
+	if !reflect.DeepEqual(snapshotTree(t, f.roots), before) {
+		t.Fatal("rejected assessment changed the backlog")
 	}
 }
 
@@ -1311,7 +1354,6 @@ func TestBacklogAssessRejectsInvalidInputWithoutWriting(t *testing.T) {
 	const removed = "--value is removed. Use --outcome with one of ready, owner_choice, unknown_cause, other_owner, close"
 	for _, test := range []struct {
 		name  string
-		stdin string
 		set   map[string]string
 		extra []string
 		want  string
@@ -1325,7 +1367,7 @@ func TestBacklogAssessRejectsInvalidInputWithoutWriting(t *testing.T) {
 		{name: "long why", set: map[string]string{"--why": strings.Repeat("å", 241)}, want: "why must be one non-empty line of at most 240 characters"},
 		{name: "no agent", set: map[string]string{"--agent": ""}, want: "--agent <name> is required"},
 		{name: "bad checked", extra: []string{"--checked", "code"}, want: "checked must be <repo>@<commit> with 7 to 64 hexadecimal digits"},
-		{name: "long next", stdin: strings.Repeat("ø", 1001), want: "next must be UTF-8 of at most 1000 characters"},
+		{name: "long next", extra: []string{"--next", strings.Repeat("ø", 1001)}, want: "next must be UTF-8 of at most 1000 characters"},
 		{name: "clear", extra: []string{"--clear"}, want: "invalid flag"},
 	} {
 		args := []string{"assess", item.ID, "--project", "ply"}
@@ -1336,7 +1378,7 @@ func TestBacklogAssessRejectsInvalidInputWithoutWriting(t *testing.T) {
 			}
 			args = append(args, flag, value)
 		}
-		out, err := f.run(test.stdin, append(args, test.extra...)...)
+		out, err := f.run("", append(args, test.extra...)...)
 		if out != "" || err == nil || err.Error() != backlog.ClassInvalidArguments+": "+test.want {
 			t.Errorf("%s: %q, %v; want %s", test.name, out, err, test.want)
 		}

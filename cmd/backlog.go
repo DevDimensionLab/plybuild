@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,7 +57,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 		Use:     "backlog",
 		Short:   "Read, append to and set status in a project backlog",
 		Long:    "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (" + backlog.OutcomeValues + ") and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nlist and show compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; new when the item has no assessment, or someone other than the author of the latest assessment wrote a note after it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\n--workspace selects a workspace by its physical root instead of the current directory.",
-		Example: "  ply backlog list --project ply\n  echo 'Text' | ply backlog add --project ply --agent plybuild-plan --repo ply --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog assess --project ply 20261104-47530e79 --outcome ready --why 'Small fix in one function' --agent plybuild-plan\n  ply backlog list --project ply --phase ready\n  ply backlog list --project ply --automation yes\n  ply backlog --workspace ~/ws add --project ply --agent plybuild-plan --no-repo --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value done 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
+		Example: "  ply backlog list --project ply\n  echo 'Text' | ply backlog add --project ply --agent plybuild-plan --repo ply --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog assess --project ply 20261104-47530e79 --outcome ready --why 'Small fix in one function' --agent plybuild-plan --next 'Add a regression test'\n  ply backlog list --project ply --phase ready\n  ply backlog list --project ply --automation yes\n  ply backlog --workspace ~/ws add --project ply --agent plybuild-plan --no-repo --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value done 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			return nil
 		},
@@ -77,7 +78,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 
 	var project, format, title, value, filter, file, author, repoFilter, topicFilter string
 	var agent, agentFilter, priority, priorityFilter, itemType, typeFilter string
-	var automationFilter, phaseFilter, outcome, removedValue, why, job, checked string
+	var automationFilter, phaseFilter, outcome, removedValue, why, job, checked, next string
 	var repos, topics []string
 	var clearTags, clearPriority, clearType, noRepo bool
 	var noteNumber int
@@ -611,8 +612,8 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	assessCommand := addFlags(&cobra.Command{
 		Use:     "assess <item-id> --outcome <outcome> --why <reason> --agent <name>",
 		Short:   "Append an assessment of a backlog item, with its outcome, to the item's assessment log",
-		Long:    "Append one assessment to the item's assessment log: what it concluded (--outcome), the reason in one line of at most 240 characters (--why) and who assessed it (--agent). --job names the job that ran the assessment and --checked the code it was checked against, as <repo>@<commit>.\nOutcomes: ready (the item can be done without the owner), owner_choice (the owner must choose first), unknown_cause (the cause is not found), other_owner (the item belongs to another agent or project) and close (the item is already fixed or obsolete). With every outcome but ready, stdin holds what a later assessment needs, at most 1000 characters; it may be empty. With ready stdin is not read.\nThe log only grows: an assessment is never changed or removed. show gives the whole log as assessments, and list gives it too. The latest assessment decides the item's phase unless the item is done, waits on the owner or is new again (see ply backlog --help), and its automation value: yes for ready, no for every other outcome, as automation with automation_why in list and show.",
-		Example: "  ply backlog assess --project ply 20261104-47530e79 --outcome ready --why 'Small fix in one function' --agent plybuild-plan --checked ply@e799e03a\n  echo 'Ask the owner to choose A or B' | ply backlog assess --project ply 20261104-47530e79 --outcome owner_choice --why 'Needs the owner' --agent plybuild-plan --job backlog-assess",
+		Long:    "Append one assessment to the item's assessment log: what it concluded (--outcome), the reason in one line of at most 240 characters (--why) and who assessed it (--agent). --job names the job that ran the assessment and --checked the code it was checked against, as <repo>@<commit>.\nOutcomes: ready (the item can be done without the owner), owner_choice (the owner must choose first), unknown_cause (the cause is not found), other_owner (the item belongs to another agent or project) and close (the item is already fixed or obsolete). Use --next for optional text a later assessment needs, at most 1000 characters, with any outcome. assess does not read stdin.\nThe log only grows: an assessment is never changed or removed. show gives the whole log as assessments, and list gives it too. The latest assessment decides the item's phase unless the item is done, waits on the owner or is new again (see ply backlog --help), and its automation value: yes for ready, no for every other outcome, as automation with automation_why in list and show.",
+		Example: "  ply backlog assess --project ply 20261104-47530e79 --outcome ready --why 'Small fix in one function' --agent plybuild-plan --checked ply@e799e03a\n  ply backlog assess --project ply 20261104-47530e79 --outcome owner_choice --why 'Needs the owner' --agent plybuild-plan --job backlog-assess --next 'Ask the owner to choose A or B'",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(1)(cmd, args); err != nil {
 				return err
@@ -632,16 +633,18 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if stdin, ok := cmd.InOrStdin().(*os.File); ok {
+				// Some systems report buffered pipe bytes as the file size.
+				info, err := stdin.Stat()
+				if err == nil && info.Size() > 0 && (info.Mode().IsRegular() || info.Mode()&os.ModeNamedPipe != 0) {
+					return backlogInvalidArguments("assessment text on stdin is unsupported. Use --next <text>")
+				}
+			}
 			store, err := open()
 			if err != nil {
 				return err
 			}
-			assessment := backlog.Assessment{Outcome: backlog.Outcome(outcome), Why: why, Agent: agent, Job: job, Checked: checked}
-			if assessment.Outcome != backlog.OutcomeReady {
-				if assessment.Next, err = readText(cmd); err != nil {
-					return err
-				}
-			}
+			assessment := backlog.Assessment{Outcome: backlog.Outcome(outcome), Why: why, Agent: agent, Job: job, Checked: checked, Next: next}
 			item, err := store.Assess(args[0], assessment)
 			if err != nil {
 				return err
@@ -654,6 +657,7 @@ func newBacklogCommandWithDirectory(resolve func(string) (backlogPaths, error)) 
 	assessCommand.Flags().StringVar(&agent, "agent", "", "name of the agent that assessed the item")
 	assessCommand.Flags().StringVar(&job, "job", "", "job that ran the assessment")
 	assessCommand.Flags().StringVar(&checked, "checked", "", "code the assessment was checked against, as <repo>@<commit>")
+	assessCommand.Flags().StringVar(&next, "next", "", "optional text a later assessment needs, at most 1000 characters")
 	// The removed flag keeps only its name, so an old call gets the pointer to --outcome.
 	assessCommand.Flags().StringVar(&removedValue, "value", "", "removed; use --outcome")
 	_ = assessCommand.Flags().MarkHidden("value")

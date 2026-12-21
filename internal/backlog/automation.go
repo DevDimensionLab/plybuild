@@ -44,7 +44,7 @@ const (
 
 // Assessment is one entry in an item's assessment log: what the assessment
 // concluded, why, and who assessed it. Job, Checked and Next are optional;
-// Next says what a later assessment needs and is not given with outcome ready.
+// Next optionally says what a later assessment needs.
 type Assessment struct {
 	At      string  `json:"at"`
 	Outcome Outcome `json:"outcome"`
@@ -128,9 +128,6 @@ func checkAssessment(a Assessment) (Assessment, error) {
 	}
 	if a.Checked != "" && !checkedCommit.MatchString(a.Checked) {
 		return a, invalidArguments("checked must be <repo>@<commit> with 7 to 64 hexadecimal digits")
-	}
-	if a.Next != "" && a.Outcome == OutcomeReady {
-		return a, invalidArguments("next is not given with outcome ready")
 	}
 	if !utf8.ValidString(a.Next) || utf8.RuneCountInString(a.Next) > maxNextRunes {
 		return a, invalidArguments("next must be UTF-8 of at most 1000 characters")

@@ -813,9 +813,6 @@ func TestEveryOutcomeIsStoredAndOnlyReadyGivesAutomationYes(t *testing.T) {
 	}
 	for outcome, automation := range map[Outcome]Automation{OutcomeReady: AutomationYes, OutcomeOwnerChoice: AutomationNo, OutcomeUnknownCause: AutomationNo, OutcomeOtherOwner: AutomationNo, OutcomeClose: AutomationNo} {
 		next := "what a later assessment needs"
-		if outcome == OutcomeReady {
-			next = ""
-		}
 		assessed, err := store.Assess(item.ID, Assessment{Outcome: outcome, Why: "why", Agent: fixtureAgent, Next: next})
 		latest, ok := assessed.LatestAssessment()
 		if err != nil || !ok || latest.Outcome != outcome || latest.Next != next || latest.Automation() != automation {
@@ -877,7 +874,6 @@ func TestAssessRejectsInvalidInputWithoutWriting(t *testing.T) {
 		"checked no repo":   {item.ID, with(func(a *Assessment) { a.Checked = "@e799e03a" }), "checked must be <repo>@<commit> with 7 to 64 hexadecimal digits"},
 		"checked not hex":   {item.ID, with(func(a *Assessment) { a.Checked = "ply@master" }), "checked must be <repo>@<commit> with 7 to 64 hexadecimal digits"},
 		"checked short":     {item.ID, with(func(a *Assessment) { a.Checked = "ply@e799e0" }), "checked must be <repo>@<commit> with 7 to 64 hexadecimal digits"},
-		"next with ready":   {item.ID, with(func(a *Assessment) { a.Outcome, a.Next = OutcomeReady, "next" }), "next is not given with outcome ready"},
 		"too long next":     {item.ID, with(func(a *Assessment) { a.Next = strings.Repeat("ø", 1001) }), "next must be UTF-8 of at most 1000 characters"},
 		"invalid next":      {item.ID, with(func(a *Assessment) { a.Next = "\xff" }), "next must be UTF-8 of at most 1000 characters"},
 		"own timestamp":     {item.ID, with(func(a *Assessment) { a.At = "2026-01-01T00:00:00Z" }), "the assessment time is set by the store"},
