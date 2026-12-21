@@ -538,6 +538,8 @@ func TestLoopWakeRun(t *testing.T) {
 		{"done item", "skipped", "no_backlog_item"},
 		{"pending message without item", "skipped", "message_pending"},
 		{"items wait on owner", "skipped", "backlog_waiting_on_owner"},
+		{"item in active epic", "skipped", "backlog_in_work"},
+		{"items wait on owner and are in active epic", "skipped", "backlog_in_work"},
 		{"one item waits", "ok", ""},
 		{"answered question", "ok", ""},
 		{"withdrawn question", "ok", ""},
@@ -552,6 +554,20 @@ func TestLoopWakeRun(t *testing.T) {
 			case "no backlog item", "pending message without item":
 			case "items wait on owner":
 				askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen), addBacklogItem(t, "b-plan", backlog.StatusOpen))
+			case "item in active epic", "items wait on owner and are in active epic":
+				item := addBacklogItem(t, "b-plan", backlog.StatusOpen)
+				for _, member := range []string{"a/app", "a/lib", "b/app"} {
+					loopGit(t, filepath.Join(root, member), "init", "-q", "-b", "main")
+				}
+				repo := filepath.Join(root, "b", "app")
+				loopGit(t, repo, "-c", "user.name=Tester", "-c", "user.email=tester@example.invalid", "commit", "-q", "--allow-empty", "-m", "Fixture")
+				base := loopGit(t, repo, "rev-parse", "HEAD")
+				executeEpic(t, "create", "work", "--title", "Work", "--project", "b", "--repo", "b-app",
+					"--parent-ref", "refs/heads/main", "--expected-parent-oid", base, "--branch", "work",
+					"--path", filepath.Join(root, "b", "work"), "--backlog-item", item)
+				if tc.scenario == "items wait on owner and are in active epic" {
+					askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				}
 			case "one item waits":
 				addBacklogItem(t, "b-plan", backlog.StatusOpen)
 				askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
@@ -632,6 +648,9 @@ func TestLoopWakeRun(t *testing.T) {
 					t.Fatalf("wake = %s", out)
 				}
 				if tc.code == "backlog_waiting_on_owner" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil || run.Error.Description != "every open backlog item of the job owner waits on an unanswered question") {
+					t.Fatalf("wake = %s", out)
+				}
+				if tc.code == "backlog_in_work" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil) {
 					t.Fatalf("wake = %s", out)
 				}
 				return

@@ -14,6 +14,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
@@ -143,9 +144,8 @@ func wakeOwner(agents []agentregister.Agent, name string) (agentregister.Record,
 	return owner.Record, ""
 }
 
-// wakeBacklog gives no_backlog_item unless the owner has an open item in its
-// Project's backlog, and backlog_waiting_on_owner when every such item is
-// named by a question of the Project that waits for an answer.
+// wakeBacklog skips a wake when the owner has no open item available to work on
+// in its Project. An unanswered question or an active Epic can block an item.
 func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (string, error) {
 	project, err := resolveAssignmentProject(d.register.workspace, owner.Project)
 	if err != nil {
@@ -179,16 +179,26 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 	if err != nil {
 		return "", err
 	}
-	waiting, err := humaninput.WaitingBacklogItems(workspace.ProjectWork{Workspace: ws.Root, Project: project.ID, Dir: work})
+	projectWork := workspace.ProjectWork{Workspace: ws.Root, Project: project.ID, Dir: work}
+	waiting, err := humaninput.WaitingBacklogItems(projectWork)
 	if err != nil {
 		return "", fmt.Errorf("read questions in %s: %w", project.ID, err)
 	}
+	inWork, err := taskwork.ActiveEpicBacklogItems(projectWork)
+	if err != nil {
+		return "", fmt.Errorf("read active Epics in %s: %w", project.ID, err)
+	}
+	reason := loop.BacklogWaitingOnOwner
 	for _, id := range open {
-		if !waiting[id] {
+		if waiting[id] {
+			continue
+		}
+		if !inWork[id] {
 			return "", nil
 		}
+		reason = loop.BacklogInWork
 	}
-	return loop.BacklogWaitingOnOwner, nil
+	return reason, nil
 }
 
 // wakeMachine gives machine_busy while the machine is busy, the same

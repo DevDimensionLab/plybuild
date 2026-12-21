@@ -37,8 +37,10 @@ At each scheduled or manual run, Ply checks these conditions in order:
   3. No unfinished message from this job to the owner remains in the owner's Project.
   4. The owner's Project backlog has an open item with agent set to the owner's name
      (otherwise no_backlog_item).
-  5. At least one of those items is not in backlog_items of a question in the
-     Project that waits for an answer (otherwise backlog_waiting_on_owner).
+  5. At least one of those items neither waits on an unanswered question nor
+     is named by an active Epic in the Project. If every item waits on an
+     answer, the reason is backlog_waiting_on_owner. Otherwise, when no item
+     is available and at least one is in_work, the reason is backlog_in_work.
   6. The machine is not busy: load_percent 1m at most 100 and memory_pressure
      not warn or critical, as ply machine status reads them (otherwise
      machine_busy). When the job's runs have been only machine_busy for at
@@ -51,7 +53,9 @@ Only delivered is ok.
 The schedule says when a job is due. A due job runs the next time the clock calls run.
 
 The wake object on the run and in job show/list reports consecutive_skips,
-first_skipped_at and flag_reasons. A no_backlog_item, backlog_waiting_on_owner or machine_busy run ends the skip streak. The reasons are message_not_taken (delivered
+first_skipped_at and flag_reasons. A run skipped with no_backlog_item,
+backlog_waiting_on_owner, backlog_in_work or machine_busy ends the skip streak.
+The flag reasons are message_not_taken (delivered
 at least one hour ago and never taken), delivery_failed (the most recent
 delivery was not_delivered or unknown) and, on the run only,
 machine_busy_override. An empty list means no flags.
