@@ -18,6 +18,11 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
+const (
+	wakeMessageTitle = "Backlogrunde: ta din neste backlogsak"
+	wakeMessageText  = "Ta din neste backlogsak etter ply-backlog-review, Woken with a backlog item"
+)
+
 func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 	return func(job loop.Job, runID string, busySince *time.Time) (loop.WakeResult, error) {
 		var result loop.WakeResult
@@ -72,7 +77,7 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 			return result, nil
 		}
 
-		result.Delivery, err = d.sendLoopMessage(stderr, records, job, runID, job.Title, job.Text)
+		result.Delivery, err = d.sendLoopMessage(stderr, records, job, runID, wakeMessageTitle, wakeMessageText)
 		return result, err
 	}
 }

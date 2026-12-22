@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
-	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -108,6 +107,8 @@ const loopJobListHelp = `List jobs across workspace projects, or in one with --p
 
 Use --owner NAME to list jobs owned by that agent. Wake jobs
 include the skip count, first skip and flag reasons in wake.
+A wake job stored with title or text has an error on its row. Replace it with
+ply loop job update using job JSON without title or text.
 
 heartbeat is the last time a caller passed --heartbeat, with that caller's
 process ID (pid, null when unknown), or null. Only the scheduler (plyloop)
@@ -196,11 +197,6 @@ func newLoopCommand(messages agentMessageDependencies, state stateDirectory, exe
 		if job.Owner != "" && !agentregister.NamePattern.MatchString(job.Owner) {
 			return job, loop.InvalidJob("owner must match " + agentregister.NamePattern.String())
 		}
-		if job.Type == loop.WakeJob {
-			if err := assignment.ValidateMessageContent(job.Title, job.Text); err != nil {
-				return job, loop.InvalidJob(err.Error())
-			}
-		}
 		return job, worktrees.checkJob(job)
 	}
 
@@ -215,9 +211,9 @@ func newLoopCommand(messages agentMessageDependencies, state stateDirectory, exe
 A ply job uses type "ply", args (for example ["workspace","commit","--push"])
 and max_duration (1m to 12h). args must be a nonempty list of strings starting
 with a command name other than "loop". Put flags after the command name. A ply job takes no provider, prompt, cwd, text or worktree fields.
-A wake job uses type "wake",
-owner (a registered agent name) and text (a non-blank UTF-8 message of at most
-64 KiB). Its title is the message title. It needs no provider or prompt file.
+A wake job uses type "wake", id, owner (a registered agent name), schedule and
+enabled. Ply supplies the backlog message title and text. To replace a wake
+job, pass its job JSON without title or text to ply loop job update.
 A job's schedule says when it is due; a due job runs the next time the clock calls run.
 Model and ply jobs may also have an owner. Outside an agent session you may add,
 update or remove any job. Inside a session, first run ply agent hello. Your
@@ -384,7 +380,13 @@ func writeLoopText(out io.Writer, value any) error {
 		return err
 	case loopJobList:
 		for _, row := range result.Jobs {
-			if _, err := fmt.Fprintf(out, "%s %s %s\n", row.Project, row.ID, row.Title); err != nil {
+			label := row.Title
+			if row.Error != nil {
+				label = row.Error.Error()
+			} else if row.Type == loop.WakeJob {
+				label = wakeMessageTitle
+			}
+			if _, err := fmt.Fprintf(out, "%s %s %s\n", row.Project, row.ID, label); err != nil {
 				return err
 			}
 		}

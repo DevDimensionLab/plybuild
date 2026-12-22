@@ -81,7 +81,7 @@ func TestInterruptedWakeEndsSkipStreak(t *testing.T) {
 func TestWakeViewDerivesStreakFromRunHistory(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store, _ := loopFixture(t)
-		job, err := store.Add(Job{Type: WakeJob, Owner: "plan", ID: "wake", Title: "Wake", Text: "Check", Schedule: "0 * * * *", Enabled: true})
+		job, err := store.Add(Job{Type: WakeJob, Owner: "plan", ID: "wake", Schedule: "0 * * * *", Enabled: true})
 		if err != nil {
 			t.Fatal(err)
 		}

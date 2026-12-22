@@ -31,13 +31,12 @@ type Job struct {
 	SchemaVersion  int        `json:"schema_version"`
 	Project        string     `json:"project"`
 	ID             string     `json:"id"`
-	Title          string     `json:"title"`
+	Title          string     `json:"title,omitempty"`
 	Enabled        bool       `json:"enabled"`
 	Schedule       string     `json:"schedule"`
 	Type           string     `json:"type,omitempty"`
 	Args           []string   `json:"args,omitempty"`
 	Owner          string     `json:"owner,omitempty"`
-	Text           string     `json:"text,omitempty"`
 	Provider       string     `json:"provider,omitempty"`
 	Model          *string    `json:"model,omitempty"`
 	ProviderArgs   []string   `json:"provider_args,omitzero"`
@@ -59,8 +58,9 @@ type JobDetails struct {
 
 type JobView struct {
 	JobDetails
-	Running bool `json:"running"`
-	LastRun *Run `json:"last_run"`
+	Running bool   `json:"running"`
+	LastRun *Run   `json:"last_run"`
+	Error   *Error `json:"error,omitempty"`
 }
 
 type Error struct {
@@ -77,11 +77,14 @@ func fail(code, description string) *Error {
 // InvalidJob is the job_invalid error for a rule checked outside loop.
 func InvalidJob(description string) error { return fail(jobInvalid, description) }
 
+var errWakeContent = fail(jobInvalid, "Ply supplies the wake message. Submit job JSON without title or text. To fix a stored job, use ply loop job update")
+
 func DecodeJob(input io.Reader) (Job, error) {
 	var doc struct {
 		Job
 		Enabled *bool           `json:"enabled"`
 		Args    json.RawMessage `json:"args"`
+		Text    json.RawMessage `json:"text"`
 		// show includes computed state; a job replacement never writes it.
 		Wake *WakeState `json:"wake"`
 	}
@@ -95,6 +98,12 @@ func DecodeJob(input io.Reader) (Job, error) {
 		return Job{}, fail(jobInvalid, "enabled must be a boolean")
 	}
 	doc.Job.Enabled = *doc.Enabled
+	if doc.Text != nil {
+		if doc.Type == WakeJob {
+			return Job{}, errWakeContent
+		}
+		return Job{}, fail(jobInvalid, "text is not a job field")
+	}
 	if doc.Args != nil {
 		if doc.Type != PlyJob {
 			return Job{}, fail(jobInvalid, "args requires a ply job")
@@ -122,9 +131,13 @@ func DecodeJob(input io.Reader) (Job, error) {
 			switch strings.ToLower(name) {
 			case "provider", "model", "provider_args", "cwd", "prompt_file", "repo", "base_ref", "worktree_parent":
 				return Job{}, fail(jobInvalid, name+" is not used by a "+doc.Type+" job")
-			case "text":
-				if doc.Type == PlyJob {
-					return Job{}, fail(jobInvalid, "text is not used by a ply job")
+			case "title":
+				if doc.Type == WakeJob {
+					return Job{}, errWakeContent
+				}
+			case "max_duration":
+				if doc.Type == WakeJob {
+					return Job{}, fail(jobInvalid, "max_duration is not used by a wake job")
 				}
 			}
 		}
@@ -160,7 +173,7 @@ func validateJob(job Job) error {
 	switch {
 	case job.Kind != "" && job.Kind != JobKind, job.SchemaVersion != 0 && job.SchemaVersion != 1:
 		return fail(jobInvalid, "expected PlyLoopJob@1 with schema_version 1")
-	case strings.TrimSpace(job.Title) == "":
+	case job.Type != WakeJob && strings.TrimSpace(job.Title) == "":
 		return fail(jobInvalid, "title is required")
 	case !validSchedule(job.Schedule):
 		return fail(jobInvalid, "schedule must have five numeric cron fields")
@@ -168,10 +181,12 @@ func validateJob(job Job) error {
 		return fail(jobInvalid, "args requires a ply job")
 	case job.Type == WakeJob:
 		switch {
+		case job.Title != "":
+			return errWakeContent
+		case job.MaxDuration != "":
+			return fail(jobInvalid, "max_duration is not used by a wake job")
 		case strings.TrimSpace(job.Owner) == "":
 			return fail(jobInvalid, "wake job requires an owner")
-		case strings.TrimSpace(job.Text) == "":
-			return fail(jobInvalid, "wake job requires text")
 		case job.hasModelFields():
 			return fail(jobInvalid, "wake job cannot have provider, prompt or worktree fields")
 		}
@@ -184,13 +199,11 @@ func validateJob(job Job) error {
 			return fail(jobInvalid, "args must start with a command name")
 		case job.Args[0] == "loop":
 			return fail(jobInvalid, "ply job cannot run loop")
-		case job.Text != "" || job.hasModelFields():
-			return fail(jobInvalid, "ply job cannot have text, provider, prompt or worktree fields")
+		case job.hasModelFields():
+			return fail(jobInvalid, "ply job cannot have provider, prompt or worktree fields")
 		}
 	case job.Type != "":
 		return fail(jobInvalid, "unknown job type")
-	case job.Text != "":
-		return fail(jobInvalid, "text requires a wake job")
 	case job.Provider != "claude" && job.Provider != "codex":
 		return fail(jobInvalid, "provider must be claude or codex")
 	}

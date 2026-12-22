@@ -49,7 +49,7 @@ func (s Store) Add(job Job) (Job, error) {
 	if err := s.validateInput(job); err != nil {
 		return Job{}, err
 	}
-	return s.changeJob(job.ID, func(_ Job, exists bool) (Job, error) {
+	return s.changeJob(job.ID, false, func(_ Job, exists bool) (Job, error) {
 		if exists {
 			return Job{}, fail("job_exists", job.ID)
 		}
@@ -67,7 +67,7 @@ func (s Store) Update(id string, job Job) (Job, error) {
 	if err := s.validateInput(job); err != nil {
 		return Job{}, err
 	}
-	return s.changeJob(id, func(previous Job, exists bool) (Job, error) {
+	return s.changeJob(id, true, func(previous Job, exists bool) (Job, error) {
 		if !exists {
 			return Job{}, fail(jobNotFound, id)
 		}
@@ -94,15 +94,31 @@ func (s Store) Show(id string) (Job, error) {
 	if err := ValidateJobID(id); err != nil {
 		return Job{}, err
 	}
-	var job Job
-	err := readJSON(s.jobPath(id), &job)
+	var stored struct {
+		Job
+		Title json.RawMessage `json:"title"`
+		Text  json.RawMessage `json:"text"`
+	}
+	err := readJSON(s.jobPath(id), &stored)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Job{}, fail(jobNotFound, id)
 	}
-	if err == nil && (job.ID != id || job.Project != s.project || job.Kind != JobKind || job.SchemaVersion != 1) {
+	if err != nil {
+		return Job{}, err
+	}
+	job := stored.Job
+	if job.ID != id || job.Project != s.project || job.Kind != JobKind || job.SchemaVersion != 1 {
 		return Job{}, fail(jobInvalid, "stored job does not match its identity")
 	}
-	return job, err
+	if job.Type == WakeJob && (stored.Title != nil || stored.Text != nil) {
+		return job, errWakeContent
+	}
+	if stored.Title != nil {
+		if err := json.Unmarshal(stored.Title, &job.Title); err != nil {
+			return Job{}, fmt.Errorf("read %s.json: %w", id, err)
+		}
+	}
+	return job, nil
 }
 
 func (s Store) Details(id string) (JobDetails, error) {
@@ -121,7 +137,7 @@ func (s Store) RequestRun(id string) (Job, error) {
 	if err := ValidateJobID(id); err != nil {
 		return Job{}, err
 	}
-	return s.changeJob(id, func(job Job, exists bool) (Job, error) {
+	return s.changeJob(id, false, func(job Job, exists bool) (Job, error) {
 		if !exists {
 			return Job{}, fail(jobNotFound, id)
 		}
@@ -175,7 +191,8 @@ func (s Store) Jobs() ([]JobView, error) {
 		if errors.As(err, &failure) && failure.Code == jobNotFound {
 			continue // removed after ReadDir
 		}
-		if err != nil {
+		legacyWake := errors.Is(err, errWakeContent)
+		if err != nil && !legacyWake {
 			return nil, err
 		}
 		runs, err := s.jobRuns(id)
@@ -183,6 +200,9 @@ func (s Store) Jobs() ([]JobView, error) {
 			return nil, err
 		}
 		view := JobView{JobDetails: JobDetails{Job: job, Wake: wakeState(job, runs)}}
+		if legacyWake {
+			view.Error = errWakeContent
+		}
 		if len(runs) != 0 {
 			view.LastRun = &runs[0]
 			view.Running = runs[0].Status == Running
@@ -192,7 +212,7 @@ func (s Store) Jobs() ([]JobView, error) {
 	return jobs, nil
 }
 
-func (s Store) changeJob(id string, change func(Job, bool) (Job, error)) (job Job, err error) {
+func (s Store) changeJob(id string, replaceInvalidWake bool, change func(Job, bool) (Job, error)) (job Job, err error) {
 	lock, err := s.lock(".jobs", false)
 	if err != nil {
 		return Job{}, err
@@ -201,7 +221,7 @@ func (s Store) changeJob(id string, change func(Job, bool) (Job, error)) (job Jo
 	previous, err := s.Show(id)
 	var failure *Error
 	missing := errors.As(err, &failure) && failure.Code == jobNotFound
-	if err != nil && !missing {
+	if err != nil && !missing && !(replaceInvalidWake && errors.Is(err, errWakeContent)) {
 		return Job{}, err
 	}
 	job, err = change(previous, !missing)

@@ -464,7 +464,7 @@ func TestLoopWorktreeEpicStaysPendingAfterAFailedDiscard(t *testing.T) {
 	}
 }
 
-const wakeJobInput = `{"id":"wake","type":"wake","owner":"b-plan","title":"Wake up","text":"Check the backlog","enabled":true,"schedule":"0 * * * *"}`
+const wakeJobInput = `{"id":"wake","type":"wake","owner":"b-plan","enabled":true,"schedule":"0 * * * *"}`
 
 // wakeWorld is messageWorld where the owner b-plan has one open backlog item in Project b.
 func wakeWorld(t *testing.T) (string, *fakeMessageHerdr) {
@@ -493,6 +493,87 @@ func addBacklogItem(t *testing.T, agent string, status backlog.Status) string {
 		t.Fatal(err)
 	}
 	return item.ID
+}
+
+func TestWakeJobRejectsMessageFieldsOnAddAndUpdate(t *testing.T) {
+	newAssignmentWorkspace(t)
+	for _, command := range []string{"add", "update"} {
+		args := []string{"job", command, "--project", "a"}
+		if command == "update" {
+			args = append(args, "wake")
+		}
+		for _, field := range []string{`"text":"custom"`, `"text":""`, `"text":null`, `"title":"custom"`, `"title":""`, `"title":null`} {
+			input := strings.TrimSuffix(wakeJobInput, "}") + "," + field + "}"
+			out, err := executeLoop(t, input, args...)
+			if err == nil || !strings.Contains(out, `"code":"job_invalid"`) || !strings.Contains(out, "without title or text") {
+				t.Errorf("%s with %s = %s, %v", command, field, out, err)
+			}
+		}
+		if command == "add" {
+			if out, err := executeLoop(t, wakeJobInput, args...); err != nil {
+				t.Fatalf("add standard wake job: %s, %v", out, err)
+			}
+		}
+	}
+}
+
+func TestLegacyWakeJobReportsErrorAndCanBeUpdated(t *testing.T) {
+	root, h := wakeWorld(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	now := func() time.Time { return registerNow }
+	reg := agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: h, now: now}
+	msg := agentMessageDependencies{register: reg, herdr: h, now: now, machine: idleMachine}
+	run := func(input string, args ...string) (string, error) {
+		return executeLoopWith(t, msg, input, append(args, "--project", "a")...)
+	}
+	dir := filepath.Join(root, "a", "data", "loop", "jobs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const legacy = `{"kind":"PlyLoopJob@1","schema_version":1,"project":"a","id":"legacy","type":"wake","owner":"b-plan","title":"Old title","text":"Old text","enabled":true,"schedule":"0 * * * *","created_at":"2026-12-22T10:00:00Z","requested_run_at":"2026-12-22T10:15:00Z"}`
+	path := filepath.Join(dir, "legacy.json")
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const repair = "without title or text"
+	for _, args := range [][]string{{"job", "show", "legacy"}, {"job", "request-run", "legacy"}, {"run", "legacy", "--trigger", "schedule"}} {
+		out, err := run("", args...)
+		if err == nil || !strings.Contains(out, `"code":"job_invalid"`) || !strings.Contains(out, "job update") || !strings.Contains(out, repair) {
+			t.Errorf("%v = %s, %v", args, out, err)
+		}
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != legacy {
+		t.Fatalf("legacy job changed: %s, %v", got, err)
+	}
+	if out, err := run(wakeJobInput, "job", "add"); err != nil {
+		t.Fatalf("add another job: %s, %v", out, err)
+	}
+	out, err := run("", "job", "list", "--heartbeat")
+	var list struct {
+		Jobs []struct {
+			ID    string      `json:"id"`
+			Error *loop.Error `json:"error"`
+		} `json:"jobs"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &list) != nil || len(list.Jobs) != 2 ||
+		list.Jobs[0].ID != "legacy" || list.Jobs[0].Error == nil || !strings.Contains(list.Jobs[0].Error.Description, repair) ||
+		list.Jobs[1].ID != "wake" || list.Jobs[1].Error != nil {
+		t.Errorf("list with legacy and standard wake jobs = %s, %v", out, err)
+	}
+	if out, err := run("", "run", "wake", "--trigger", "schedule"); err != nil || len(h.sent) != 1 {
+		t.Fatalf("valid wake job alongside legacy job: %s, %v, sent %v", out, err, h.sent)
+	}
+	replacement := strings.Replace(wakeJobInput, `"id":"wake"`, `"id":"legacy"`, 1)
+	if out, err := run(replacement, "job", "update", "legacy"); err != nil {
+		t.Fatalf("update old job: %s, %v", out, err)
+	}
+	out, err = run("", "job", "show", "legacy")
+	if err != nil || strings.Contains(out, `"title"`) || strings.Contains(out, `"text"`) ||
+		!strings.Contains(out, `"created_at":"2026-12-22T10:00:00Z"`) ||
+		!strings.Contains(out, `"requested_run_at":"2026-12-22T10:15:00Z"`) {
+		t.Fatalf("updated job = %s, %v", out, err)
+	}
 }
 
 func TestLoopJobOwner(t *testing.T) {
@@ -703,7 +784,7 @@ func TestLoopWakeRun(t *testing.T) {
 				t.Fatalf("delivery = %s, assignments %+v", out, list.Items)
 			}
 			a, err := store.Read(run.Delivery.AssignmentID)
-			if err != nil || a.From != "loop:wake" || a.To != "b-plan" || a.Title != "Wake up" || a.Text != "Check the backlog" || !slices.Equal(a.Refs, []string{"loop:a/wake", "loop-run:" + run.ID}) {
+			if err != nil || a.From != "loop:wake" || a.To != "b-plan" || a.Title != "Backlogrunde: ta din neste backlogsak" || a.Text != "Ta din neste backlogsak etter ply-backlog-review, Woken with a backlog item" || !slices.Equal(a.Refs, []string{"loop:a/wake", "loop-run:" + run.ID}) {
 				t.Fatalf("message = %+v, %v", a, err)
 			}
 			attempts, err := agentmessage.Log(dir, a.ID)
@@ -767,30 +848,6 @@ func TestLoopWakeKeepsSkippingWorkingOwnerAfterAnHour(t *testing.T) {
 			}
 		}
 	})
-}
-
-func TestLoopWakeMessageContent(t *testing.T) {
-	newAssignmentWorkspace(t)
-	for _, tc := range []struct{ field, value string }{
-		{"title", "two\nlines"}, {"title", "a\tb"}, {"title", strings.Repeat("a", 201)},
-		{"text", strings.Repeat("ø", 32769)},
-	} {
-		t.Run(tc.field, func(t *testing.T) {
-			var job map[string]any
-			if err := json.Unmarshal([]byte(wakeJobInput), &job); err != nil {
-				t.Fatal(err)
-			}
-			job[tc.field] = tc.value
-			body, err := json.Marshal(job)
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, err := executeLoop(t, string(body), "job", "add", "--project", "a")
-			if err == nil || !strings.Contains(out, `"code":"job_invalid"`) {
-				t.Fatalf("invalid %s: %s, %v", tc.field, out, err)
-			}
-		})
-	}
 }
 
 func TestLoopWakeDeliveryFlags(t *testing.T) {
@@ -1282,7 +1339,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 				}
 				want := []string{eveningTitle}
 				if tc.outcome == "" {
-					want = []string{"Wake up"}
+					want = []string{wakeMessageTitle}
 					if tc.history != "" {
 						want = append([]string{eveningTitle}, want...)
 					}
