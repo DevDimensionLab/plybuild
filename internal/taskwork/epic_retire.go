@@ -68,7 +68,7 @@ func RetireEpic(d Dependencies, input EpicRetireInput) (EpicRetireResult, error)
 		if err != nil {
 			return EpicRetireResult{}, mapMutationError(err)
 		}
-		lifecycle, err := ShowWorkItemLifecycle(d, "epic", string(input.EpicID))
+		lifecycle, err := showWorkItemLifecycleIn(d, root, "epic", string(input.EpicID))
 		if err != nil {
 			return result, err
 		}

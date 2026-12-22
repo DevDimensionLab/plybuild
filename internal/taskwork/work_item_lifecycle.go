@@ -196,6 +196,12 @@ func ShowWorkItemLifecycle(d Dependencies, kind, id string) (WorkItemLifecycleRe
 	if err != nil {
 		return WorkItemLifecycleReadback{}, err
 	}
+	return showWorkItemLifecycleIn(d, root, kind, id)
+}
+
+// showWorkItemLifecycleIn reads the lifecycle in workspace root, for a caller
+// whose working directory may be gone, such as a retired Epic worktree.
+func showWorkItemLifecycleIn(d Dependencies, root, kind, id string) (WorkItemLifecycleReadback, error) {
 	work, err := registeredLifecycleSubject(d, root, kind, id)
 	if err != nil {
 		return WorkItemLifecycleReadback{}, err

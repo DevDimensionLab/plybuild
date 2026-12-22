@@ -18,7 +18,7 @@ func newDeliveryCommand(d taskwork.Dependencies) *cobra.Command {
 		Use:   "delivery",
 		Short: "Deliver an approved Epic to its target branch, revert it and list deliveries",
 		Long: "A delivery carries one Epic repository binding to the branch checked out in the repository's own checkout, as one operation, and keeps one PlyDelivery@1 record per delivery in <project wrapper>/data/deliveries/.\n" +
-			"The repository's " + delivery.RecipeFile + " (" + delivery.RecipeKind + ") gives test, install and installed_commit as argv lists run from the repository root, with PLY_DELIVERY_ID, PLY_DELIVERY_BASIS and, for install and installed_commit, PLY_DELIVERY_COMMIT in the environment. installed_commit prints the commit that actually runs. Without the file a delivery only integrates and pushes.",
+			"The repository's " + delivery.RecipeFile + " (" + delivery.RecipeKind + ") gives install and installed_commit as argv lists run from the repository root, with PLY_DELIVERY_ID, PLY_DELIVERY_BASIS and PLY_DELIVERY_COMMIT in the environment. installed_commit prints the commit that actually runs. Without the file a delivery only integrates and pushes.",
 	}
 	c.AddCommand(newDeliveryAcceptCommand(d), newDeliveryRevertCommand(d), newDeliveryListCommand(d))
 	return c

@@ -71,6 +71,22 @@ func TestRetireEpicRemovesIntegratedWorktreeAndBranchAndArchives(t *testing.T) {
 	}
 }
 
+// Retire run from inside the Epic worktree, as epic integrate --apply is,
+// reports what it did although the working directory is gone afterwards.
+func TestRetireEpicFromInsideItsWorktreeReportsTheRemoval(t *testing.T) {
+	t.Parallel()
+	x := newEpicRetireFixture(t)
+	runLocalGit(t, x.repository, "merge", "--ff-only", "epic")
+	x.f.dependencies.Files = projectCwdFileSystem{FileSystem: x.f.dependencies.Files, cwd: x.epic}
+	applied, err := x.retire(true)
+	if err != nil || applied.Worktree != "removed" || applied.Branch != "deleted" || applied.Lifecycle != LifecycleArchived {
+		t.Fatalf("apply %+v %v", applied, err)
+	}
+	if _, err = os.Stat(x.epic); !os.IsNotExist(err) {
+		t.Fatal("worktree remains")
+	}
+}
+
 func TestRetireEpicRefusesDirtyWorktree(t *testing.T) {
 	t.Parallel()
 	x := newEpicRetireFixture(t)
