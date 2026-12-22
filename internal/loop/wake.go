@@ -26,6 +26,10 @@ const BacklogWaitingOnOwner = "backlog_waiting_on_owner"
 // and has an item in an active Epic. It ends a skip streak like NoBacklogItem.
 const BacklogInWork = "backlog_in_work"
 
+// BacklogNotActionable skips a wake whose owner has no open item in phase new
+// or ready. It ends a skip streak like NoBacklogItem.
+const BacklogNotActionable = "backlog_not_actionable"
+
 const (
 	CompactPreparationPending = "compact_preparation_pending"
 	CompactNotCompleted       = "compact_not_completed"
@@ -46,7 +50,7 @@ const MachineBusyLimit = time.Hour
 
 // streakSkip reports whether a run continues a wake job's skip streak.
 func streakSkip(status Status, failure *Error) bool {
-	return status == Skipped && (failure == nil || failure.Code != "pending_review" && failure.Code != NoBacklogItem && failure.Code != BacklogWaitingOnOwner && failure.Code != BacklogInWork && failure.Code != MachineBusy)
+	return status == Skipped && (failure == nil || failure.Code != "pending_review" && failure.Code != NoBacklogItem && failure.Code != BacklogWaitingOnOwner && failure.Code != BacklogInWork && failure.Code != BacklogNotActionable && failure.Code != MachineBusy)
 }
 
 // Wake checks the owner and attempts at most one delivery. busySince is the
@@ -196,6 +200,8 @@ func wakeOutcome(result WakeResult, err error) (Status, *Error) {
 		return Skipped, fail(result.Skip, "every open backlog item of the job owner waits on an unanswered question")
 	case result.Skip == BacklogInWork:
 		return Skipped, fail(result.Skip, "job owner has open backlog items in active Epics and none is available to work on")
+	case result.Skip == BacklogNotActionable:
+		return Skipped, fail(result.Skip, "job owner has no open backlog item in phase new or ready")
 	case result.Skip == MachineBusy:
 		return Skipped, fail(result.Skip, "the machine is busy")
 	case result.Skip == CompactPreparationPending:

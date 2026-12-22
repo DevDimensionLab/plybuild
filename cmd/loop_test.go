@@ -549,6 +549,10 @@ func TestLoopWakeRun(t *testing.T) {
 		{"items wait on owner", "skipped", "backlog_waiting_on_owner"},
 		{"item in active epic", "skipped", "backlog_in_work"},
 		{"items wait on owner and are in active epic", "skipped", "backlog_in_work"},
+		{"only assessed items requiring follow-up", "skipped", "backlog_not_actionable"},
+		{"new item", "ok", ""},
+		{"ready item", "ok", ""},
+		{"new note by another agent", "ok", ""},
 		{"one item waits", "ok", ""},
 		{"answered question", "ok", ""},
 		{"withdrawn question", "ok", ""},
@@ -580,6 +584,30 @@ func TestLoopWakeRun(t *testing.T) {
 			case "one item waits":
 				addBacklogItem(t, "b-plan", backlog.StatusOpen)
 				askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
+			case "only assessed items requiring follow-up", "ready item", "new note by another agent":
+				synctest.Test(t, func(t *testing.T) {
+					store := backlog.Open(filepath.Join(root, "b", "data", "backlog"))
+					outcomes := []backlog.Outcome{backlog.OutcomeOwnerChoice, backlog.OutcomeUnknownCause, backlog.OutcomeOtherOwner}
+					switch tc.scenario {
+					case "ready item":
+						outcomes = []backlog.Outcome{backlog.OutcomeReady}
+					case "new note by another agent":
+						outcomes = []backlog.Outcome{backlog.OutcomeOwnerChoice}
+					}
+					for _, outcome := range outcomes {
+						id := addBacklogItem(t, "b-plan", backlog.StatusOpen)
+						if _, err := store.Assess(id, backlog.Assessment{Outcome: outcome, Why: "Assessment", Agent: "b-plan"}); err != nil {
+							t.Fatal(err)
+						}
+						if tc.scenario == "new note by another agent" {
+							// Assessments and notes are timestamped to the second.
+							<-time.After(time.Second)
+							if _, err := store.AddNoteAs(id, "New information", "a-plan"); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+				})
 			case "answered question":
 				q := askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
 				p, err := humaninput.PreviewAnswer(humaninput.SystemDependencies(), root, q.QuestionID, "request-wake-1", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: ptrTo("CSV")})
@@ -660,6 +688,9 @@ func TestLoopWakeRun(t *testing.T) {
 					t.Fatalf("wake = %s", out)
 				}
 				if tc.code == "backlog_in_work" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil) {
+					t.Fatalf("wake = %s", out)
+				}
+				if tc.code == "backlog_not_actionable" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil || run.Error.Description != "job owner has no open backlog item in phase new or ready") {
 					t.Fatalf("wake = %s", out)
 				}
 				return

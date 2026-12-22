@@ -208,8 +208,8 @@ func wakeOwner(agents []agentregister.Agent, name string) (agentregister.Agent, 
 	return owner, ""
 }
 
-// wakeBacklog skips a wake when the owner has no open item available to work on
-// in its Project. An unanswered question or an active Epic can block an item.
+// wakeBacklog skips a wake when the owner has no open item in phase new or ready
+// in its Project.
 func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (string, error) {
 	project, err := resolveAssignmentProject(d.register.workspace, owner.Project)
 	if err != nil {
@@ -226,10 +226,10 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 	if len(list.Invalid) != 0 {
 		return "", fmt.Errorf("read backlog in %s: %s: %s", project.ID, list.Invalid[0].File, list.Invalid[0].Error)
 	}
-	var open []string
+	open := list.Items[:0]
 	for _, item := range list.Items {
 		if item.Status == backlog.StatusOpen && item.Agent == owner.Name {
-			open = append(open, item.ID)
+			open = append(open, item)
 		}
 	}
 	if len(open) == 0 {
@@ -252,17 +252,24 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 	if err != nil {
 		return "", fmt.Errorf("read active Epics in %s: %w", project.ID, err)
 	}
-	reason := loop.BacklogWaitingOnOwner
-	for _, id := range open {
-		if waiting[id] {
-			continue
-		}
-		if !inWork[id] {
+	list.Items = open
+	list.SetPhases(waiting, inWork)
+	allWaiting, anyInWork := true, false
+	for _, item := range list.Items {
+		switch item.Phase {
+		case backlog.PhaseNew, backlog.Phase(backlog.OutcomeReady):
 			return "", nil
 		}
-		reason = loop.BacklogInWork
+		allWaiting = allWaiting && item.Phase == backlog.PhaseWaitingOnOwner
+		anyInWork = anyInWork || inWork[item.ID]
 	}
-	return reason, nil
+	if allWaiting {
+		return loop.BacklogWaitingOnOwner, nil
+	}
+	if anyInWork {
+		return loop.BacklogInWork, nil
+	}
+	return loop.BacklogNotActionable, nil
 }
 
 // wakeMachine gives machine_busy while the machine is busy, the same
