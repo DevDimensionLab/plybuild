@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"slices"
 	"time"
 
@@ -19,12 +20,24 @@ type flowEvent struct {
 	Run        string          `json:"run,omitempty"`
 	Job        string          `json:"job,omitempty"`
 	Status     loop.Status     `json:"status,omitempty"`
+	reason     *string
 	Assignment string          `json:"assignment,omitempty"`
 	From       string          `json:"from,omitempty"`
 	Title      string          `json:"title,omitempty"`
 	Phase      backlog.Phase   `json:"phase,omitempty"`
 	Epic       taskwork.EpicID `json:"epic,omitempty"`
 	Commit     string          `json:"commit,omitempty"`
+}
+
+func (event flowEvent) MarshalJSON() ([]byte, error) {
+	type wireEvent flowEvent
+	if event.Type != "wake" {
+		return json.Marshal(wireEvent(event))
+	}
+	return json.Marshal(struct {
+		wireEvent
+		Reason *string `json:"reason"`
+	}{wireEvent(event), event.reason})
 }
 
 type backlogFlowItem struct {
@@ -154,6 +167,9 @@ func (v backlogFlowView) addFlowWakeEvents(result *backlogFlowItem, item backlog
 				continue
 			}
 			event := flowEvent{At: flowTime(run.StartedAt), Type: "wake", Run: run.ID, Job: run.Job, Status: run.Status}
+			if (run.Status == loop.Skipped || run.Status == loop.Failed) && run.Error != nil {
+				event.reason = &run.Error.Code
+			}
 			if run.Delivery != nil {
 				event.Assignment = run.Delivery.AssignmentID
 			}

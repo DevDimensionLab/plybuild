@@ -10,6 +10,7 @@ import (
 
 type flowOldest struct {
 	Item      string `json:"item"`
+	Title     string `json:"title"`
 	CreatedAt string `json:"created_at"`
 }
 
@@ -42,7 +43,7 @@ func backlogBurndown(items []backlog.HistoryItem, filter string, now time.Time) 
 		if created.IsZero() || created.After(now) {
 			continue
 		}
-		row := flowOldest{item.ID, flowTime(created)}
+		row := flowOldest{Item: item.ID, Title: item.Summary.Title, CreatedAt: flowTime(created)}
 		intake[created.In(now.Location()).Format(time.DateOnly)]++
 		for _, status := range item.Summary.StatusChanges {
 			at := parseFlowTime(status.At)

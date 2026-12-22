@@ -11,6 +11,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/projectdata"
+	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -53,12 +54,15 @@ type flowDependency struct {
 }
 
 type flowQuestion struct {
-	ID    string   `json:"id"`
-	Age   string   `json:"age"`
-	Items []string `json:"items"`
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	Age            string   `json:"age"`
+	Items          []string `json:"items"`
+	PublicationKey *string  `json:"publication_key"`
 }
 
 type flowWaiting struct {
+	Title    string          `json:"title,omitempty"`
 	Item     *string         `json:"item"`
 	Agent    *string         `json:"agent"`
 	Phase    backlog.Phase   `json:"phase"`
@@ -68,16 +72,31 @@ type flowWaiting struct {
 	Question *flowQuestion   `json:"question"`
 }
 
+type flowViolation struct {
+	Rule  string  `json:"rule"`
+	Since *string `json:"since"`
+	Cause string  `json:"cause"`
+}
+
 type flowStuck struct {
-	Item     *string         `json:"item"`
-	Title    string          `json:"title,omitempty"`
-	Agent    *string         `json:"agent"`
-	Phase    backlog.Phase   `json:"phase,omitempty"`
-	Rule     string          `json:"rule"`
-	Since    *string         `json:"since"`
-	Cause    string          `json:"cause"`
+	Item  *string       `json:"item"`
+	Title string        `json:"title,omitempty"`
+	Agent *string       `json:"agent"`
+	Phase backlog.Phase `json:"phase,omitempty"`
+	flowViolation
+	Count    int             `json:"count,omitempty"`
+	Rules    []flowViolation `json:"rules"`
 	WaitsOn  *flowDependency `json:"waits_on"`
 	Question *flowQuestion   `json:"question"`
+}
+
+// Add violations in priority order. The first one also supplies the row fields.
+func (row *flowStuck) addRule(rule string, since time.Time, cause string) {
+	violation := flowViolation{Rule: rule, Since: flowSince(since), Cause: cause}
+	if len(row.Rules) == 0 {
+		row.flowViolation = violation
+	}
+	row.Rules = append(row.Rules, violation)
 }
 
 type backlogFlow struct {
@@ -85,6 +104,7 @@ type backlogFlow struct {
 	SchemaVersion int           `json:"schema_version"`
 	Project       string        `json:"project"`
 	ObservedAt    time.Time     `json:"observed_at"`
+	HistoryFrom   string        `json:"history_from"`
 	Rules         []flowRule    `json:"rules"`
 	Stuck         []flowStuck   `json:"stuck"`
 	Waiting       []flowWaiting `json:"waiting"`
@@ -112,14 +132,24 @@ func newBacklogFlowCommand(resolve func(string) (backlogPaths, error), now func(
 		Short: "Show stuck and waiting backlog items and daily burndown",
 		Long: `Read the project's backlog, wake runs and unanswered questions.
 Each burndown row gives the day, its local midnight (start, RFC 3339 with
-offset), intake (in), departures (out), open count and oldest open item.
+offset), intake (in), departures (out), open count and oldest_open with the
+item ID, creation time and title.
+The top-level history_from matches from in ply backlog history.
 
-Stuck rows give the rule, cause and since, which can be null when there is no
-start time. A missing or disabled wake job has cause no_wake_job or
-wake_job_disabled. Every waiting row includes age. Agent is null when unknown.
-An item waiting on another item has item and waits_on. An unanswered question
-has item set to null and question with id, age and the list of open items
-mentioned on the card. Cards older than 48 hours also appear in stuck.`,
+Stuck has one row per item, with a rules list of all violations in priority
+order: no_owner, no_wake_job, new_not_assessed, ready_untouched, owner_card_age.
+Each entry has rule, since and cause. The row repeats these fields from the
+first entry. Cards and wake_without_work each have one entry in rules.
+A wake_without_work row gives count, the number of consecutive wake runs
+that found no actionable work.
+Since can be null when there is no start time. A missing or disabled wake job
+has cause no_wake_job or wake_job_disabled. Every waiting row includes age.
+Agent is null when unknown. An item waiting on another has item, its own title
+and waits_on. An unanswered question has item set to null and question with
+id, age and the list of open items mentioned on the card. Cards older than 48
+hours also appear in stuck. On both rows, question.title is the question text
+or, if missing, the activity title. question.publication_key is the key from
+ply workflow input show when a review package is linked, or null otherwise.`,
 		Example: "  ply backlog flow --project ply --format json",
 		Args:    check(0),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -141,8 +171,9 @@ mentioned on the card. Cards older than 48 hours also appear in stuck.`,
 		Use:   "item <item-id>",
 		Short: "Show the recorded timeline of a backlog item",
 		Long: `Show recorded events for one backlog item. Agent is null when unknown.
-Wake runs appear during open periods. Integrated marks a Task integrated into
-an Epic. Delivered marks an accepted delivery and reverted marks its reversal.`,
+Wake runs appear during open periods. A wake event gives reason as the run's
+error code when skipped or failed, and null when there is no error code.
+Integrated marks a Task integrated into an Epic. Delivered marks an accepted delivery and reverted marks its reversal.`,
 		Example: "  ply backlog flow item 20261222-a3edbe31 --project ply --format json",
 		Args:    check(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -218,7 +249,7 @@ func readBacklogFlow(resolve func(string) (backlogPaths, error), project string,
 func (v backlogFlowView) overview(filter string) (backlogFlow, error) {
 	result := backlogFlow{
 		Kind: "PlyBacklogFlow@1", SchemaVersion: 1, Project: v.project, ObservedAt: v.now,
-		Rules: flowRules, Stuck: []flowStuck{}, Waiting: []flowWaiting{},
+		HistoryFrom: backlog.HistoryFrom, Rules: flowRules, Stuck: []flowStuck{}, Waiting: []flowWaiting{},
 		Burndown: backlogBurndown(v.history, filter, v.now.In(time.Local)),
 	}
 	wakeJobsEnabled := map[string]bool{}
@@ -251,10 +282,9 @@ func (v backlogFlowView) overview(filter string) (backlogFlow, error) {
 			count++
 		}
 		if count >= flowWakeLimit {
-			result.Stuck = append(result.Stuck, flowStuck{
-				Agent: &owner, Rule: flowWakeWithoutWork,
-				Since: flowSince(history[count-flowWakeLimit].StartedAt), Cause: loop.BacklogNotActionable,
-			})
+			row := flowStuck{Agent: &owner, Count: count}
+			row.addRule(flowWakeWithoutWork, history[count-flowWakeLimit].StartedAt, loop.BacklogNotActionable)
+			result.Stuck = append(result.Stuck, row)
 		}
 	}
 	byID := make(map[string]backlog.HistoryItem, len(v.history))
@@ -262,6 +292,10 @@ func (v backlogFlowView) overview(filter string) (backlogFlow, error) {
 		byID[item.ID] = item
 	}
 	cardAgents, err := flowCardAgents(v.project, v.questions)
+	if err != nil {
+		return result, err
+	}
+	reviewKeys, err := v.reviewKeys()
 	if err != nil {
 		return result, err
 	}
@@ -284,7 +318,10 @@ func (v backlogFlowView) overview(filter string) (backlogFlow, error) {
 		}
 		_, ownsLinkedItem := owners[filter]
 		if filter == "" || agent == filter || ownsLinkedItem {
-			result.addWaitingQuestion(agent, q, openItems, v.now)
+			card := result.addWaitingQuestion(agent, q, openItems, v.now)
+			if _, linked := reviewKeys[q.PublicationKey]; card != nil && linked {
+				card.PublicationKey = &q.PublicationKey
+			}
 		}
 	}
 	for _, item := range v.history {
@@ -292,18 +329,13 @@ func (v backlogFlowView) overview(filter string) (backlogFlow, error) {
 			continue
 		}
 		status := item.Phases[len(item.Phases)-1]
-		base := flowStuck{Item: &item.ID, Title: item.Summary.Title, Agent: flowAgent(item.Agent), Phase: status.Phase}
-		addStuck := func(rule string, since time.Time, cause string) {
-			row := base
-			row.Rule, row.Since, row.Cause = rule, flowSince(since), cause
-			result.Stuck = append(result.Stuck, row)
-		}
+		row := flowStuck{Item: &item.ID, Title: item.Summary.Title, Agent: flowAgent(item.Agent), Phase: status.Phase}
 		created := parseFlowTime(item.CreatedAt)
 		switch cause := flowWakeJobCause(item.Agent, wakeJobsEnabled); cause {
 		case flowNoOwner:
-			addStuck(flowNoOwner, created, cause)
+			row.addRule(flowNoOwner, created, cause)
 		case flowNoWakeJob, flowWakeJobDisabled:
-			addStuck(flowNoWakeJob, time.Time{}, cause)
+			row.addRule(flowNoWakeJob, time.Time{}, cause)
 		}
 		since := parseFlowTime(status.At)
 		if item.WaitsOn != nil && status.Phase == backlog.PhaseWaitingOnItem {
@@ -311,7 +343,7 @@ func (v backlogFlowView) overview(filter string) (backlogFlow, error) {
 			if len(other.Phases) != 0 {
 				target := &flowDependency{other.ID, other.Summary.Title, other.Phases[len(other.Phases)-1].Phase}
 				result.Waiting = append(result.Waiting, flowWaiting{
-					Item: &item.ID, Agent: base.Agent, Phase: status.Phase, Since: status.At,
+					Item: &item.ID, Title: item.Summary.Title, Agent: row.Agent, Phase: status.Phase, Since: status.At,
 					Age: flowAge(v.now.Sub(since)), WaitsOn: target,
 				})
 			}
@@ -319,7 +351,7 @@ func (v backlogFlowView) overview(filter string) (backlogFlow, error) {
 		switch status.Phase {
 		case backlog.PhaseNew:
 			if v.now.Sub(since) > flowNewLimit {
-				addStuck(flowNewNotAssessed, since, flowLatestCause(item.Agent, wakeJobsEnabled, runs, flowNewNotAssessed))
+				row.addRule(flowNewNotAssessed, since, flowLatestCause(item.Agent, wakeJobsEnabled, runs, flowNewNotAssessed))
 			}
 		case backlog.Phase(backlog.OutcomeReady):
 			for _, note := range item.Summary.NoteTimes {
@@ -331,8 +363,11 @@ func (v backlogFlowView) overview(filter string) (backlogFlow, error) {
 				since = flowLatestTouch(since, parseFlowTime(assessment.At), v.now)
 			}
 			if v.now.Sub(since) > flowReadyLimit {
-				addStuck(flowReadyUntouched, since, flowLatestCause(item.Agent, wakeJobsEnabled, runs, flowReadyUntouched))
+				row.addRule(flowReadyUntouched, since, flowLatestCause(item.Agent, wakeJobsEnabled, runs, flowReadyUntouched))
 			}
+		}
+		if len(row.Rules) != 0 {
+			result.Stuck = append(result.Stuck, row)
 		}
 	}
 	slices.SortFunc(result.Stuck, func(a, b flowStuck) int {
@@ -344,22 +379,51 @@ func (v backlogFlowView) overview(filter string) (backlogFlow, error) {
 	return result, nil
 }
 
-func (result *backlogFlow) addWaitingQuestion(agent string, q humaninput.Question, items []string, now time.Time) {
+func (result *backlogFlow) addWaitingQuestion(agent string, q humaninput.Question, items []string, now time.Time) *flowQuestion {
 	start := parseFlowTime(q.CreatedAtUTC)
 	if start.After(now) {
-		return
+		return nil
 	}
 	age := now.Sub(start)
-	card := &flowQuestion{ID: q.QuestionID, Age: flowAge(age), Items: items}
+	title := q.Text
+	if title == "" {
+		title = q.Scope.ActivityTitle
+	}
+	card := &flowQuestion{ID: q.QuestionID, Title: title, Age: flowAge(age), Items: items}
 	result.Waiting = append(result.Waiting, flowWaiting{
 		Agent: flowAgent(agent), Phase: backlog.PhaseWaitingOnOwner, Since: flowTime(start), Age: card.Age, Question: card,
 	})
 	if age > flowCardLimit {
-		result.Stuck = append(result.Stuck, flowStuck{
-			Agent: flowAgent(agent), Phase: backlog.PhaseWaitingOnOwner, Rule: flowOwnerCardAge,
-			Since: flowSince(start), Cause: string(backlog.PhaseWaitingOnOwner), Question: card,
-		})
+		row := flowStuck{Agent: flowAgent(agent), Phase: backlog.PhaseWaitingOnOwner, Question: card}
+		row.addRule(flowOwnerCardAge, start, string(backlog.PhaseWaitingOnOwner))
+		result.Stuck = append(result.Stuck, row)
 	}
+	return card
+}
+
+func (v backlogFlowView) reviewKeys() (map[string]struct{}, error) {
+	const category = "review"
+	const prefix = category + "/"
+	if !slices.ContainsFunc(v.questions, func(q humaninput.Question) bool {
+		return strings.HasPrefix(q.PublicationKey, prefix)
+	}) {
+		return nil, nil
+	}
+	dir, err := v.area.Publications()
+	if err != nil {
+		return nil, err
+	}
+	reviews, err := publication.Open(dir).List(publication.Filter{Category: category, All: true, Modules: true})
+	if err != nil {
+		return nil, err
+	}
+	keys := make(map[string]struct{}, len(reviews.Items))
+	for _, review := range reviews.Items {
+		if review.Project == v.project {
+			keys[prefix+strings.ToLower(review.Run)] = struct{}{}
+		}
+	}
+	return keys, nil
 }
 
 // Use the registered agent in this project or the session recorded on the card

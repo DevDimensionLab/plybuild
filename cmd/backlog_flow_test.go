@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/delivery"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
+	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
@@ -98,7 +100,11 @@ func TestBacklogFlowShowsStuckWaitingAndBurndown(t *testing.T) {
 		Stuck    []struct {
 			Item, Rule, Agent, Cause string
 			Since                    *string
-			Question                 *struct {
+			Rules                    []struct {
+				Rule, Cause string
+				Since       *string
+			}
+			Question *struct {
 				ID    string
 				Items []string
 			}
@@ -230,9 +236,9 @@ func TestBacklogFlowShowsStuckWaitingAndBurndown(t *testing.T) {
 		t.Fatal(out)
 	}
 	want := []string{
-		unowned + ":no_owner", unowned + ":new_not_assessed", ready + ":ready_untouched",
-		secondOwner + ":no_wake_job", target + ":no_wake_job", target + ":new_not_assessed", released + ":new_not_assessed",
-		disabled + ":no_wake_job", disabled + ":new_not_assessed",
+		unowned + ":no_owner", ready + ":ready_untouched",
+		secondOwner + ":no_wake_job", target + ":no_wake_job", released + ":new_not_assessed",
+		disabled + ":no_wake_job",
 		":wake_without_work", ":owner_card_age", ":owner_card_age", ":owner_card_age",
 	}
 	var actual []string
@@ -250,8 +256,35 @@ func TestBacklogFlowShowsStuckWaitingAndBurndown(t *testing.T) {
 	slices.Sort(want)
 	slices.Sort(actual)
 	if !slices.Equal(actual, want) {
-		t.Fatalf("stuck = %v, want %v", actual, want)
+		t.Errorf("stuck = %v, want %v", actual, want)
 	}
+	t.Run("rules in priority order", func(t *testing.T) {
+		for _, row := range got.Stuck {
+			wantRules := []string{row.Rule}
+			switch row.Item {
+			case unowned, target, disabled:
+				wantRules = append(wantRules, "new_not_assessed")
+			}
+			var rules []string
+			for _, rule := range row.Rules {
+				rules = append(rules, rule.Rule)
+			}
+			if !slices.Equal(rules, wantRules) {
+				t.Errorf("item %q rules = %v, want %v", row.Item, rules, wantRules)
+				continue
+			}
+			first := row.Rules[0]
+			if first.Cause != row.Cause || !reflect.DeepEqual(first.Since, row.Since) {
+				t.Errorf("primary rule fields differ from row: %+v", row)
+			}
+			if len(row.Rules) > 1 {
+				second := row.Rules[1]
+				if second.Cause != row.Cause || second.Since == nil || *second.Since != stamp(created) {
+					t.Errorf("unexpected secondary rule: %+v", second)
+				}
+			}
+		}
+	})
 	dependencies := map[string]string{}
 	for _, row := range got.Waiting {
 		if row.WaitsOn != nil {
@@ -410,6 +443,298 @@ func TestBacklogFlowItemReportsRecordedEventsInOrder(t *testing.T) {
 	for _, typ := range []string{"created", "assessed", "note", "phase", "wake", "message", "delivered", "done"} {
 		if !seen[typ] {
 			t.Fatalf("missing %s in %s", typ, out)
+		}
+	}
+}
+
+func TestBacklogFlowHistoryFrom(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	t.Chdir(root)
+	now := time.Date(2026, 12, 22, 14, 0, 0, 0, time.UTC)
+	out, err := runBacklogFlowAtRoot(root, now, "--project", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flow struct {
+		HistoryFrom string `json:"history_from"`
+	}
+	if err := json.Unmarshal([]byte(out), &flow); err != nil {
+		t.Fatal(err)
+	}
+	if flow.HistoryFrom != backlog.HistoryFrom {
+		t.Errorf("history_from = %q, want %q", flow.HistoryFrom, backlog.HistoryFrom)
+	}
+}
+
+func TestBacklogFlowWakeReason(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	t.Chdir(root)
+	wrapper := filepath.Join(root, "b")
+	const id = "20261220-00000001"
+	now := time.Date(2026, 12, 22, 14, 0, 0, 0, time.UTC)
+	writeBacklogItem(t, filepath.Join(wrapper, "data", "backlog"), id, `{"id":"`+id+`","title":"Item","text":"Work","status":"open","agent":"b-plan","created_at":"2026-12-20T15:00:00Z"}`)
+	writeFlowJob(t, wrapper, loop.Job{ID: "wake", Owner: "b-plan", Enabled: true, CreatedAt: now.Add(-48 * time.Hour)})
+	tests := []struct {
+		id       string
+		status   loop.Status
+		runError *loop.Error
+		want     string
+	}{
+		{"skipped", loop.Skipped, &loop.Error{Code: "owner_not_idle"}, `"owner_not_idle"`},
+		{"failed", loop.Failed, &loop.Error{Code: "machine_busy"}, `"machine_busy"`},
+		{"ok", loop.OK, nil, "null"},
+	}
+	dir := filepath.Join(wrapper, "data", "loop", "runs", "wake")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i, tt := range tests {
+		at := now.Add(time.Duration(i-3) * time.Hour)
+		raw, err := json.Marshal(loop.Run{
+			Kind: loop.RunKind, SchemaVersion: 1, ID: tt.id, Project: "b", Job: "wake",
+			Status: tt.status, StartedAt: at, EndedAt: &at, Error: tt.runError,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, tt.id+".json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := runBacklogFlowAtRoot(root, now, "item", id, "--project", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var timeline struct {
+		Events []struct {
+			Type, Run string
+			Reason    json.RawMessage
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &timeline); err != nil {
+		t.Fatal(err)
+	}
+	reasons := map[string]string{}
+	for _, event := range timeline.Events {
+		if event.Type == "wake" {
+			reasons[event.Run] = string(event.Reason)
+		}
+	}
+	for _, tt := range tests {
+		if reason := reasons[tt.id]; reason != tt.want {
+			t.Errorf("%s wake reason = %q, want %s", tt.id, reason, tt.want)
+		}
+	}
+}
+
+func TestBacklogFlowQuestionTitle(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct{ name, text, want string }{
+		{"question text", "Choose the next action", "Choose the next action"},
+		{"missing text", "", "Backlog activity"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var result backlogFlow
+			result.addWaitingQuestion("b-plan", humaninput.Question{
+				QuestionID: "question", Text: tt.text,
+				Scope:        humaninput.Scope{ActivityTitle: "Backlog activity"},
+				CreatedAtUTC: now.Add(-49 * time.Hour).Format(time.RFC3339),
+			}, nil, now)
+			raw, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type row struct{ Question *struct{ Title string } }
+			var wire struct{ Stuck, Waiting []row }
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatal(err)
+			}
+			for name, rows := range map[string][]row{"stuck": wire.Stuck, "waiting": wire.Waiting} {
+				if len(rows) != 1 || rows[0].Question == nil {
+					t.Errorf("%s has no question: %s", name, raw)
+					continue
+				}
+				if got := rows[0].Question.Title; got != tt.want {
+					t.Errorf("%s question.title = %q, want %q", name, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestBacklogFlowItemTitles(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	t.Chdir(root)
+	data := filepath.Join(root, "b", "data")
+	const waiting = "20261221-00000001"
+	const target = "20261221-00000002"
+	const archived = "20261220-00000001"
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	writeBacklogItem(t, filepath.Join(data, "backlog"), waiting, `{"id":"`+waiting+`","title":"Waiting issue","text":"Work","status":"open","created_at":"2026-12-21T15:00:00Z","waits_on":{"item":"`+target+`","at":"2026-12-22T14:00:00Z"}}`)
+	writeBacklogItem(t, filepath.Join(data, "backlog"), target, `{"id":"`+target+`","title":"Blocking issue","text":"Work","status":"open","created_at":"2026-12-21T16:00:00Z"}`)
+	writeBacklogItem(t, filepath.Join(data, "backlog-archive"), "history", `{"format":"ply-backlog-archive-group/v1","group":"history","items":[{"id":"`+archived+`","title":"Archived issue","text":"Work","created_at":"2026-12-20T15:00:00Z","status_changes":[{"at":"2026-12-22T12:00:00Z","value":"done"}],"notes":[],"archived_at":"2026-12-22T13:00:00Z"}]}`)
+	out, err := runBacklogFlowAtRoot(root, now, "--project", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type itemTitle struct{ Item, Title string }
+	var got struct {
+		Waiting []struct {
+			itemTitle
+			WaitsOn *itemTitle `json:"waits_on"`
+		}
+		Burndown []struct {
+			OldestOpen *itemTitle `json:"oldest_open"`
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("waiting item", func(t *testing.T) {
+		if len(got.Waiting) != 1 || got.Waiting[0].Item != waiting || got.Waiting[0].WaitsOn == nil ||
+			*got.Waiting[0].WaitsOn != (itemTitle{target, "Blocking issue"}) {
+			t.Fatalf("unexpected waiting rows: %s", out)
+		}
+		if title := got.Waiting[0].Title; title != "Waiting issue" {
+			t.Errorf("waiting.title = %q, want Waiting issue", title)
+		}
+	})
+	t.Run("oldest open item", func(t *testing.T) {
+		titles := map[string]string{}
+		for _, day := range got.Burndown {
+			if day.OldestOpen != nil {
+				titles[day.OldestOpen.Item] = day.OldestOpen.Title
+			}
+		}
+		for id, want := range map[string]string{archived: "Archived issue", waiting: "Waiting issue"} {
+			if title := titles[id]; title != want {
+				t.Errorf("oldest_open.title for %s = %q, want %q", id, title, want)
+			}
+		}
+	})
+}
+
+func TestBacklogFlowWakeWithoutWorkCount(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	t.Chdir(root)
+	wrapper := filepath.Join(root, "b")
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	const id = "20261220-00000001"
+	writeBacklogItem(t, filepath.Join(wrapper, "data", "backlog"), id, `{"id":"`+id+`","title":"Unowned issue","text":"Work","status":"open","created_at":"2026-12-20T15:00:00Z"}`)
+	writeFlowJob(t, wrapper, loop.Job{ID: "wake", Owner: "b-plan", Enabled: true, CreatedAt: now.Add(-48 * time.Hour)})
+	dir := filepath.Join(wrapper, "data", "loop", "runs", "wake")
+	for i, runID := range []string{"old", "interruption", "first", "second", "third", "fourth"} {
+		at := now.Add(time.Duration(i-6) * time.Hour)
+		run := loop.Run{
+			Kind: loop.RunKind, SchemaVersion: 1, ID: runID, Project: "b", Job: "wake",
+			StartedAt: at, EndedAt: &at, Status: loop.Skipped,
+			Error: &loop.Error{Code: loop.BacklogNotActionable},
+		}
+		if runID == "interruption" {
+			run.Status, run.Error = loop.OK, nil
+		}
+		raw, err := json.Marshal(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeBacklogItem(t, dir, runID, string(raw))
+	}
+	out, err := runBacklogFlowAtRoot(root, now, "--project", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Stuck []struct {
+			Rule, Agent string
+			Count       json.RawMessage
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	rows := 0
+	for _, row := range got.Stuck {
+		if row.Rule == "wake_without_work" {
+			rows++
+			if row.Agent != "b-plan" || string(row.Count) != "4" {
+				t.Errorf("wake_without_work agent=%q count=%s, want b-plan and 4", row.Agent, row.Count)
+			}
+		} else if len(row.Count) != 0 {
+			t.Errorf("%s has unexpected count %s", row.Rule, row.Count)
+		}
+	}
+	if rows != 1 {
+		t.Errorf("wake_without_work rows = %d, want 1", rows)
+	}
+}
+
+func TestBacklogFlowQuestionPublicationKey(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	wrapper := filepath.Join(root, "b")
+	repo := filepath.Join(wrapper, "app")
+	for _, dir := range []string{"a/app", "a/lib", "b/app"} {
+		gitInit(t, filepath.Join(root, dir))
+	}
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "review.json"), []byte(`{"format_version":2,"title":"Review"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	review, err := publication.Open(filepath.Join(wrapper, "data", "publications")).Publish(publication.Request{
+		Project: "b", Repo: "b-app", Agent: "reviewer", Category: "review", Title: "Review", Dir: source, Entry: "review.json",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewKey := "review/" + strings.ToLower(review.Run)
+	d := humaninput.SystemDependencies()
+	d.Now = func() time.Time { return now.Add(-49 * time.Hour) }
+	wantByID := map[string]string{}
+	for _, key := range []string{reviewKey, "backlog/ordinary", "review/missing"} {
+		q, err := humaninput.AskDraft(d, root, humaninput.QuestionDraft{
+			Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion,
+			PublicationKey: key, ActivityID: "backlog", ActivityTitle: "Backlog",
+			ProjectID: "b", Provider: "codex", OriginCWD: repo,
+			Text: "Choose the next action", Reason: "The item needs a decision.",
+			AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantByID[q.QuestionID] = "null"
+		if key == reviewKey {
+			shown, err := humaninput.Show(d, root, q.QuestionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantByID[q.QuestionID] = `"` + shown.PublicationKey + `"`
+		}
+	}
+	out, err := runBacklogFlowAtRoot(root, now, "--project", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		Question *struct {
+			ID             string
+			PublicationKey json.RawMessage `json:"publication_key"`
+		}
+	}
+	var got struct{ Stuck, Waiting []row }
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	for name, rows := range map[string][]row{"stuck": got.Stuck, "waiting": got.Waiting} {
+		keys := map[string]string{}
+		for _, row := range rows {
+			if row.Question != nil {
+				keys[row.Question.ID] = string(row.Question.PublicationKey)
+			}
+		}
+		for id, want := range wantByID {
+			if key := keys[id]; key != want {
+				t.Errorf("%s question %s publication_key = %q, want %s", name, id, key, want)
+			}
 		}
 	}
 }
