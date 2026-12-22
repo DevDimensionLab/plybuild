@@ -2,11 +2,18 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -319,5 +326,184 @@ func TestWorkspaceProjectRemoveMemberCommand(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("calls = %d", calls)
+	}
+}
+
+func TestWorkspaceProjectRemoveAllowsRegisteringRepoInAnotherProject(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	d, root := viewFixture(t)
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runWorkspaceView(t, d, args...)
+		if err != nil {
+			t.Fatalf("workspace %v: %v", args, err)
+		}
+		return out
+	}
+	source := filepath.Join(root, "source")
+	target := filepath.Join(root, "target")
+	repo := filepath.Join(source, "code", "main")
+	for _, dir := range []string{repo, target, filepath.Join(source, "docs"), filepath.Join(source, "data")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loopGit(t, repo, "init", "-q", "-b", "main")
+	run("project", "add", "source", "--name", "Source", "--wrapper", source, "--repo", "code="+repo)
+	run("project", "companion", "add", "source", "--role", "docs", "--path", filepath.Join(source, "docs"))
+	run("project", "repo-wrapper", "set", "source", "--repo", "code", "--wrapper", filepath.Dir(repo))
+	run("project", "add", "target", "--name", "Target", "--wrapper", target)
+	if _, err := runWorkspaceView(t, d, "project", "add-member", "target", "--repo", "code="+repo); err == nil {
+		t.Fatal("added a repo already registered in source")
+	}
+	out := run("project", "remove", "source")
+	if !strings.Contains(out, "Removed project source") {
+		t.Fatalf("remove = %q", out)
+	}
+	if got := run("project", "list", "--format", "json"); strings.Contains(got, `"source"`) || !strings.Contains(got, `"target"`) {
+		t.Fatalf("remaining Projects = %s", got)
+	}
+	run("project", "add-member", "target", "--repo", "code="+repo)
+	for _, path := range []string{filepath.Join(repo, ".git"), filepath.Join(source, "docs"), filepath.Join(source, "data")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("remove changed %s: %v", path, err)
+		}
+	}
+}
+
+func TestWorkspaceProjectRemoveRejectsUnknownProject(t *testing.T) {
+	d, _ := viewFixture(t)
+	out, err := runWorkspaceView(t, d, "project", "remove", "unknown")
+	var projectErr *workspace.ProjectError
+	if !errors.As(err, &projectErr) || projectErr.Class != workspace.ErrorProjectNotFound || !strings.Contains(err.Error(), "unknown") || out != "" {
+		t.Fatalf("out = %q, err = %v", out, err)
+	}
+}
+
+func TestWorkspaceProjectRemoveListsEveryBlockingRegistration(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	w := newInWorkWorld(t)
+	project, err := workspace.ShowProject(w.d.Dependencies, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans, err := project.Project.Data().Plans()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := plan.Open(plans).Add([]byte(`{
+		"title":"Plan", "goal":"Goal", "scope":"Project", "owner":"fixture",
+		"selection":"selected", "status":"active", "summary":"In progress", "next_action":"Work",
+		"steps":[{"id":"work","title":"Work","outcome":"Done","owner":"fixture","status":"active","next_action":"Work"}]
+	}`), "fixture", "Start plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := w.createEpic("epic"); err != nil {
+		t.Fatalf("create Epic: %s %v", out, err)
+	}
+	if _, err := taskwork.CreateTask(w.d, taskwork.TaskCreateInput{
+		TaskID: "task", Title: "Task", Description: "Fixture", ParentEpicID: "epic", ProjectID: "example", RepoID: "code",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	agents := agentregister.Open(filepath.Join(state, "ply", "agents"), time.Now)
+	agent, err := agents.Put(agentregister.Record{
+		Actor: "codex:fixture", Name: "fixture", Role: "developer", Project: "example", Repo: "code", Cwd: w.repo, Provider: "codex",
+		StartedBy: agentregister.StartedByAgent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(w.root, workspace.DefinitionsFile)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBlocked := func(want ...string) {
+		t.Helper()
+		out, err := runWorkspaceView(t, w.d, "project", "remove", "example")
+		var projectErr *workspace.ProjectError
+		if out != "" || !errors.As(err, &projectErr) || projectErr.Class != workspace.ErrorProjectConflict {
+			t.Fatalf("out = %q, err = %v", out, err)
+		}
+		for _, text := range want {
+			if !strings.Contains(projectErr.Detail, text) {
+				t.Errorf("error missing %q: %v", text, err)
+			}
+		}
+		if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("definitions changed after refusal: %v", err)
+		}
+	}
+	assertBlocked("Open backlog:", w.first, w.second, "Unfinished plans: "+p.ID, "Epics: epic", "Tasks: task", "Registered agents: "+agent.Actor)
+
+	setLifecycle := func(kind, id string, state taskwork.LifecycleState) {
+		t.Helper()
+		if _, err := taskwork.SetWorkItemLifecycle(w.d, taskwork.WorkItemLifecycleInput{
+			SubjectKind: kind, SubjectID: id, State: state, ActorClaim: "fixture",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setLifecycle("epic", "epic", taskwork.LifecycleParked)
+	setLifecycle("task", "task", taskwork.LifecycleFrozen)
+	assertBlocked("Epics: epic", "Tasks: task")
+
+	setLifecycle("task", "task", taskwork.LifecycleArchived)
+	setLifecycle("epic", "epic", taskwork.LifecycleArchived)
+	if _, err := agents.Forget(agent.Actor); err != nil {
+		t.Fatal(err)
+	}
+	p.Plan.Status, p.Plan.Steps[0].Status = plan.StatusDone, plan.StatusDone
+	raw, err := json.Marshal(p.Plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Open(plans).Update(p.ID, p.Revision, raw, "fixture", "Finish plan"); err != nil {
+		t.Fatal(err)
+	}
+	backlogDir, err := project.Project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{w.first, w.second} {
+		if _, err := backlog.Open(backlogDir).SetStatus(id, backlog.StatusDone); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.workspace(t, "project", "remove", "example")
+	if _, err := backlog.Open(backlogDir).Read(w.first); err != nil {
+		t.Fatalf("closed backlog item was not preserved: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(w.root, "epic", ".git")); err != nil {
+		t.Fatalf("archived Epic worktree was not preserved: %v", err)
+	}
+}
+
+type projectRemovalNoCreateGit struct {
+	taskwork.WorkItemGit
+}
+
+func (projectRemovalNoCreateGit) CreateBranchAndWorktree(taskwork.GitCreateInput) taskwork.GitCommandOutcome {
+	return taskwork.GitCommandOutcome{Exit: 1, Err: errors.New("worktree creation failed in fixture")}
+}
+
+func TestWorkspaceProjectRemoveRejectsPendingEpicCreation(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	w := newInWorkWorld(t)
+	d := w.d
+	d.WorkGit = projectRemovalNoCreateGit{d.WorkGit}
+	created, err := taskwork.CreateEpic(d, taskwork.EpicCreateInput{
+		EpicID: "pending", Title: "Pending", ProjectID: "example", RepoID: "code", Branch: "pending",
+		ParentRef: "refs/heads/main", ExpectedParentOID: w.oid, Path: filepath.Join(w.root, "pending"),
+	})
+	if err == nil || created.Epic != nil || created.Operation.ID == "" {
+		t.Fatalf("expected recorded intent without Epic: %+v, %v", created, err)
+	}
+	out, err := runWorkspaceView(t, w.d, "project", "remove", "example")
+	if err == nil || out != "" || !strings.Contains(err.Error(), "Epic creations: "+string(created.Operation.ID)+" (pending)") {
+		t.Fatalf("out = %q, err = %v", out, err)
 	}
 }

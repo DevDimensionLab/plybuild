@@ -41,6 +41,7 @@ func newWorkspaceProjectCommand(dependencies taskwork.Dependencies) *cobra.Comma
 			return workspaceview.ListProjects(dependencies.Dependencies)
 		},
 	})
+	command.AddCommand(newWorkspaceProjectRemoveCommand(dependencies))
 	addWorkspaceProjectMetadataCommands(command, dependencies)
 	return command
 }

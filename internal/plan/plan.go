@@ -42,8 +42,11 @@ type Error struct{ Class, Detail string }
 
 func (e *Error) Error() string { return e.Class + ": " + e.Detail }
 
+// StatusDone is the terminal status of a plan or a step.
+const StatusDone = "done"
+
 // Statuses are the states of a plan and of a step.
-var Statuses = []string{"planned", "active", "waiting", "blocked", "done", "unknown"}
+var Statuses = []string{"planned", "active", "waiting", "blocked", StatusDone, "unknown"}
 
 // Attention is a stated need for someone's action.
 type Attention struct {
@@ -177,7 +180,6 @@ const (
 	nothingWritten    = "; no plan file changed"
 	selectionProposal = "proposal"
 	selectionSelected = "selected"
-	statusDone        = "done"
 )
 
 // idText is the rule of a plan ID, PLAN-<n>, with <n> as its group.
@@ -729,9 +731,9 @@ func checkPlan(p Plan) string {
 	if detail := checkDependencies(p.Steps, positions); detail != "" {
 		return detail
 	}
-	if p.Status == statusDone {
+	if p.Status == StatusDone {
 		for i, step := range p.Steps {
-			if step.Status != statusDone {
+			if step.Status != StatusDone {
 				return fmt.Sprintf("status done requires every step done; step %d is not", i+1)
 			}
 		}

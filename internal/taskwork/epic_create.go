@@ -44,6 +44,9 @@ type EpicCreateOperation struct {
 	Observations  []WorktreeObservationRecord `yaml:"observations" json:"observations"`
 }
 
+// InProgress reports whether the creation has yet to publish an Epic.
+func (op EpicCreateOperation) InProgress() bool { return op.State != "completed" }
+
 type EpicCreateResult struct {
 	Kind       string              `json:"kind"`
 	Workspace  string              `json:"workspace"`

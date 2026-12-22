@@ -238,7 +238,7 @@ func repoUses(registry WorkItemRegistry, lifecycles WorkItemLifecycles) []worksp
 		uses = append(uses, workspace.RepoUse{Kind: workspace.RepoUseWorktreeOperation, ID: string(operation.ID), RepoID: operation.RepoID, Live: liveTasks[operation.TaskID]})
 	}
 	for _, operation := range registry.EpicCreateOperations {
-		uses = append(uses, workspace.RepoUse{Kind: workspace.RepoUseEpicCreate, ID: string(operation.ID), RepoID: operation.Request.RepoID, Live: operation.State != "completed"})
+		uses = append(uses, workspace.RepoUse{Kind: workspace.RepoUseEpicCreate, ID: string(operation.ID), RepoID: operation.Request.RepoID, Live: operation.InProgress()})
 	}
 	return uses
 }
