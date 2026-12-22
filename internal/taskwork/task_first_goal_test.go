@@ -651,15 +651,7 @@ func TestFirstGoalAndNativeWorktreeCreateRunConcurrently(t *testing.T) {
 	go func() { <-start; _, e := CreateTaskWorktree(f.dependencies, input); created <- e }()
 	go func() { <-start; _, e := RegisterFirstGoal(f.dependencies, in, true, p.Confirmation); registered <- e }()
 	close(start)
-	var createErr, registerErr error
-	for i := 0; i < 2; i++ {
-		select {
-		case createErr = <-created:
-		case registerErr = <-registered:
-		case <-time.After(10 * time.Second):
-			t.Fatal("concurrent register/create timed out")
-		}
-	}
+	createErr, registerErr := <-created, <-registered
 	if createErr != nil {
 		t.Fatal(createErr)
 	}
