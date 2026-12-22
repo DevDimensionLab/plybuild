@@ -48,6 +48,9 @@ func TestPhaseFollowsStatusThenOwnerQuestionThenNewThenLatestOutcome(t *testing.
 		{"times are compared as instants: later", open(note("2026-11-04T21:31:00-01:00", "other"), assessed(OutcomeReady, "")), false, PhaseNew},
 		{"note with an unreadable time", open(note("yesterday", "other"), assessed(OutcomeReady, "")), false, "ready"},
 		{"outcome unknown to this version", open(nil, assessed("future", "")), false, "future"},
+		{"other_owner by another agent than the item's", Item{Status: StatusOpen, Agent: "next-agent", Assessments: []Assessment{assessed(OutcomeOtherOwner, "")}}, false, PhaseNew},
+		{"other_owner by the item's agent", Item{Status: StatusOpen, Agent: fixtureAgent, Assessments: []Assessment{assessed(OutcomeOtherOwner, "")}}, false, "other_owner"},
+		{"another outcome by another agent than the item's", Item{Status: StatusOpen, Agent: "next-agent", Assessments: []Assessment{assessed(OutcomeReady, "")}}, false, "ready"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := test.item.Phase(test.waiting, false); got != test.want {

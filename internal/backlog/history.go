@@ -160,7 +160,7 @@ func (item Summary) history(from, now time.Time, waiting, work []Period) ([]Phas
 	waitCount, workCount := 0, 0
 	changes := []PhaseChange{}
 	record := func(at string, working bool) {
-		p := phase(status, notes, assessments, waitCount > 0, working)
+		p := phase(status, item.Agent, notes, assessments, waitCount > 0, working)
 		if len(changes) == 0 || changes[len(changes)-1].Phase != p {
 			changes = append(changes, PhaseChange{at, p})
 		}

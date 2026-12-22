@@ -37,8 +37,10 @@ func ValidPhase(phase Phase) bool {
 //  1. done: the item's status is done.
 //  2. waiting_on_owner: waitingOnOwner is set.
 //  3. in_work: inWork is set.
-//  4. new: the item has no assessment, or someone other than the author of
-//     the latest assessment wrote a note after it.
+//  4. new: the item has no assessment, someone other than the author of
+//     the latest assessment wrote a note after it, or the latest assessment
+//     is other_owner by another agent than the item's (when it has one),
+//     as after ply backlog agent moved it.
 //  5. the outcome of the latest assessment.
 //
 // The author of an assessment is its agent and, when it has a job, loop:<job>.
@@ -49,7 +51,7 @@ func ValidPhase(phase Phase) bool {
 // taken as seen by the assessment, and a note whose time cannot be read does
 // not count.
 func (i Item) Phase(waitingOnOwner, inWork bool) Phase {
-	return phase(i.Status, noteTimes(i.Notes), i.Assessments, waitingOnOwner, inWork)
+	return phase(i.Status, i.Agent, noteTimes(i.Notes), i.Assessments, waitingOnOwner, inWork)
 }
 
 // SetPhases computes the phase of every item again, with waiting as the IDs
@@ -58,11 +60,11 @@ func (i Item) Phase(waitingOnOwner, inWork bool) Phase {
 func (r ListResult) SetPhases(waiting, inWork map[string]bool) {
 	for i := range r.Items {
 		item := &r.Items[i]
-		item.Phase = phase(item.Status, item.NoteTimes, item.Assessments, waiting[item.ID], inWork[item.ID])
+		item.Phase = phase(item.Status, item.Agent, item.NoteTimes, item.Assessments, waiting[item.ID], inWork[item.ID])
 	}
 }
 
-func phase(status Status, notes []NoteTime, assessments []Assessment, waitingOnOwner, inWork bool) Phase {
+func phase(status Status, agent string, notes []NoteTime, assessments []Assessment, waitingOnOwner, inWork bool) Phase {
 	switch {
 	case status == StatusDone:
 		return PhaseDone
@@ -74,6 +76,9 @@ func phase(status Status, notes []NoteTime, assessments []Assessment, waitingOnO
 		return PhaseNew
 	}
 	latest := assessments[len(assessments)-1]
+	if latest.Outcome == OutcomeOtherOwner && agent != "" && latest.Agent != agent {
+		return PhaseNew
+	}
 	if assessed, err := time.Parse(timestampStyle, latest.At); err == nil {
 		for _, note := range notes {
 			if note.Author == latest.Agent || strings.HasPrefix(note.Author, "loop:") {
