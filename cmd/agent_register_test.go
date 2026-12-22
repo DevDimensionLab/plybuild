@@ -1288,16 +1288,52 @@ func TestAgentListCorrectsATabWhoseStatusExpired(t *testing.T) {
 	}
 }
 
-// An agent without a post in its tab gets no prefix: list removes a known one.
-func TestAgentListRemovesThePrefixOfATabWithoutARegisteredAgent(t *testing.T) {
-	root, herdr := tabFixture(t, "planner", "🌱 plan")
-	herdr.agents = append(herdr.agents, herdrAgent("codex", "x-2", "w1:p2", "w1:t2", root))
-	list := agentListJSON(t, herdr, root)
-	if want := [][2]string{{"w1:t2", "other"}}; !reflect.DeepEqual(herdr.renames, want) {
+// Another tool may name the tabs of agents it starts with emojis Ply also
+// uses; list leaves a tab with only agents without a post as it is.
+func TestAgentListPreservesUnregisteredTabLabels(t *testing.T) {
+	root, herdr := tabFixture(t, "planner", "plan")
+	herdr.tabs[1].Label = "🤖 sak navn"
+	herdr.tabs = append(herdr.tabs, agentwork.Tab{Workspace: "w1", ID: "w1:t3", Label: "✅ sak navn"})
+	herdr.agents = append(herdr.agents,
+		herdrAgent("codex", "x-2", "w1:p2", "w1:t2", root),
+		herdrAgent("codex", "x-3", "w1:p3", "w1:t3", root),
+	)
+
+	agentListJSON(t, herdr, root)
+
+	if want := [][2]string{{"w1:t1", "🌱 plan"}}; !reflect.DeepEqual(herdr.renames, want) {
 		t.Fatalf("renames %q, want %q", herdr.renames, want)
 	}
-	if other := list.Agents[1].Observed; other.TabLabel != "other" || other.TabName != "other" {
-		t.Fatalf("unregistered agent %+v", other)
+	if herdr.tabs[1].Label != "🤖 sak navn" || herdr.tabs[2].Label != "✅ sak navn" {
+		t.Fatalf("tabs %+v", herdr.tabs)
+	}
+}
+
+// An agent without a post that now runs in the pane an old post registered
+// from keeps the label of its tab: the post's agent is not gone from the pane.
+func TestAgentListPreservesTheTabOfAnUnregisteredAgentInAnOldPostsPane(t *testing.T) {
+	root, herdr := tabFixture(t, "developer", "🤖 sak navn")
+	herdr.agents = []agentwork.Observation{herdrAgent("codex", "x-2", "w1:p1", "w1:t1", root)}
+	herdr.panes = []agentwork.Pane{{ID: "w1:p1", Tab: "w1:t1"}, {ID: "w1:p2", Tab: "w1:t2"}}
+
+	agentListJSON(t, herdr, root)
+
+	if len(herdr.renames) != 0 || herdr.tabs[0].Label != "🤖 sak navn" {
+		t.Fatalf("label %q, renames %q", herdr.tabs[0].Label, herdr.renames)
+	}
+}
+
+// A tab with a pane whose post's agent is gone keeps its label when Herdr
+// shows another agent, without a post, in the same tab.
+func TestAgentListPreservesATabWithAnUnregisteredAgentBesideAGonePost(t *testing.T) {
+	root, herdr := tabFixture(t, "developer", "✅ sak navn")
+	herdr.agents = []agentwork.Observation{herdrAgent("codex", "x-2", "w1:p3", "w1:t1", root)}
+	herdr.panes = []agentwork.Pane{{ID: "w1:p1", Tab: "w1:t1"}, {ID: "w1:p3", Tab: "w1:t1"}}
+
+	agentListJSON(t, herdr, root)
+
+	if len(herdr.renames) != 0 || herdr.tabs[0].Label != "✅ sak navn" {
+		t.Fatalf("label %q, renames %q", herdr.tabs[0].Label, herdr.renames)
 	}
 }
 

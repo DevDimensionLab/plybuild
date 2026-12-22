@@ -239,7 +239,8 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"Herdr are still listed; no directory is then judged and no status post is read.\n" +
 			"Files that cannot be read are listed under invalid, as register/<file> or agent-status/<project>/<file>.\n" +
 			"Nothing is written, except that a tab whose status prefix no longer matches is renamed (see ply agent-status): a tab Herdr\n" +
-			"shows an agent in, or the tab of a pane an agent of this workspace registered from and is gone from. That happens only when\n" +
+			"shows a registered agent in, or the tab of a pane an agent of this workspace registered from and is gone from. A tab Herdr\n" +
+			"shows only agents without a post in is left unchanged. A rename happens only when\n" +
 			"Herdr, the workspace, status posts and question inventories could be read and no register or status file is invalid. A failed rename is\n" +
 			"written to stderr.\n" +
 			"Delivered messages set the recipient's status post to working for 4h. A waiting ply workflow input question gives its session's\n" +

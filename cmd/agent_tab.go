@@ -41,6 +41,8 @@ type agentTabView struct {
 	labels   map[string]string
 	bound    map[string]agentregister.Binding
 	paneTabs map[string]string
+	// forgotten is the post of an actor just forgotten, or nil.
+	forgotten *agentregister.Record
 }
 
 // local reports whether the post of r belongs to this workspace: its
@@ -119,9 +121,38 @@ func (v agentTabView) tabOf(r agentregister.Record) string {
 	return ""
 }
 
+// left reports whether tab, with no registered agent bound to it, still has
+// Ply's prefix to remove: Herdr shows the agent of the post just forgotten in
+// it, or shows no agent in it and it has the registered pane of a post of this
+// workspace whose agent is gone. A tab with only agents without a post is not
+// Ply's; another tool may have named it.
+func (v agentTabView) left(tab string) bool {
+	posts := append([]agentregister.Record{}, v.records...)
+	if v.forgotten != nil {
+		posts = append(posts, *v.forgotten)
+		for _, a := range v.agents {
+			if a.Tab == tab && a.Provider+":"+a.Session == v.forgotten.Actor {
+				return true
+			}
+		}
+	}
+	for _, a := range v.agents {
+		if a.Tab == tab {
+			return false
+		}
+	}
+	for _, r := range posts {
+		if v.gone(r) && v.paneTabs[r.RegisteredPane] == tab {
+			return true
+		}
+	}
+	return false
+}
+
 // prefix is the prefix tab should have: that of its one registered agent, or
-// none with no or several. known is false when that agent's post belongs to
-// another workspace, so its status post was not read.
+// none with several or when it is left (see left). known is false when Ply
+// does not own the label: no registered agent and not left, or its one agent
+// belongs to another workspace.
 func (v agentTabView) prefix(tab string) (prefix string, known bool) {
 	var agents []agentregister.Record
 	for _, r := range v.records {
@@ -129,7 +160,10 @@ func (v agentTabView) prefix(tab string) (prefix string, known bool) {
 			agents = append(agents, r)
 		}
 	}
-	if len(agents) != 1 {
+	if len(agents) == 0 {
+		return "", v.left(tab)
+	}
+	if len(agents) > 1 {
 		return "", true
 	}
 	r := agents[0]
@@ -183,8 +217,11 @@ func (v agentTabView) rename(herdr agentHerdr, tab string) agentTab {
 		return agentTab{TabID: tab, Error: "herdr_tab_not_found"}
 	}
 	prefix, known := v.prefix(tab)
+	if !known {
+		return agentTab{TabID: tab, Label: label}
+	}
 	want := agenttab.Want(label, prefix)
-	if !known || want == label {
+	if want == label {
 		return agentTab{TabID: tab, Label: label}
 	}
 	if err := herdr.RenameTab(tab, want); err != nil {
@@ -333,6 +370,7 @@ func (d agentRegisterDependencies) syncAgentTabWithWarning(actor string, forgott
 	}
 	if record == nil {
 		record = forgotten
+		v.forgotten = forgotten
 	}
 	if record == nil {
 		return nil
