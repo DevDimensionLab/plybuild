@@ -28,6 +28,54 @@ func runAgentLearning(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
+func TestAgentLearningRemove(t *testing.T) {
+	planAgentFixture(t)
+	var ids []string
+	for _, what := range []string{"first", "second", "keep"} {
+		out, err := runAgentLearning(t, "add", "planner", "--what", what, "--evidence", "test", "--next", "act", "--format", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record agentlearning.Record
+		if err := json.Unmarshal([]byte(out), &record); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, record.ID)
+	}
+	list := func() string {
+		t.Helper()
+		out, err := runAgentLearning(t, "list", "planner", "--format", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := list()
+	missing := "lrn-00000000-0000-0000-0000-000000000000"
+	if _, err := runAgentLearning(t, "remove", "planner", ids[0], missing); err == nil || !strings.Contains(err.Error(), "learning record not found: "+missing) {
+		t.Fatalf("remove with unknown ID: %v", err)
+	}
+	if after := list(); after != before {
+		t.Fatalf("remove with unknown ID changed learning: %s", after)
+	}
+	if _, err := runAgentLearning(t, "remove", "planner", ids[0], "../other"); err == nil {
+		t.Fatal("remove accepted invalid ID")
+	}
+	if after := list(); after != before {
+		t.Fatalf("remove with invalid ID changed learning: %s", after)
+	}
+	if _, err := runAgentLearning(t, "remove", "planner", ids[0], ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	var remaining agentlearning.ListResult
+	if err := json.Unmarshal([]byte(list()), &remaining); err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining.Items) != 1 || remaining.Items[0].ID != ids[2] || len(remaining.Invalid) != 0 {
+		t.Fatalf("remaining learning: %+v", remaining)
+	}
+}
+
 func TestAgentLearningCommandsPreserveLearningAfterDefinitionRemoval(t *testing.T) {
 	root, _, _ := planAgentFixture(t)
 	out, err := runAgentLearning(t, "add", "planner", "--what", "correction\nmore", "--evidence", "test", "--next", "act", "--format", "json")
@@ -61,6 +109,9 @@ func TestAgentLearningCommandsPreserveLearningAfterDefinitionRemoval(t *testing.
 	}
 	if _, err := runAgentLearning(t, "add", "planner", "--project", "a", "--what", "w", "--evidence", "e", "--next", "n"); err == nil {
 		t.Fatal("add without definition accepted")
+	}
+	if _, err := runAgentLearning(t, "remove", "planner", record.ID, "--project", "a"); err == nil {
+		t.Fatal("remove without definition accepted")
 	}
 	file := filepath.Join(root, "redefined-agent.json")
 	if err := os.WriteFile(file, []byte(`{"name":"planner","role":"planner","repo":"a-app","work":"expert","enabled":true}`), 0600); err != nil {

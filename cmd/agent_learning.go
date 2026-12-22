@@ -18,8 +18,8 @@ import (
 func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time) *cobra.Command {
 	var project, format, what, evidence, next string
 	var limit int
-	command := &cobra.Command{Use: "learning", Short: "Record and read an agent's learning",
-		Long: "Record and read an agent's learning in <workspace>/agent-data/<project>/<name>/learning/<id>.json."}
+	command := &cobra.Command{Use: "learning", Short: "Record, read, and remove an agent's learning",
+		Long: "Record, read, and remove an agent's learning in <workspace>/agent-data/<project>/<name>/learning/<id>.json."}
 	command.PersistentFlags().StringVar(&project, "project", "", "Project ID (default: the named agent's Project)")
 	command.PersistentFlags().StringVar(&format, "format", "text", "output format (text or json)")
 	validate := func(c *cobra.Command, args []string) error {
@@ -70,6 +70,24 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time) *co
 	add.Flags().StringVar(&what, "what", "", "what happened")
 	add.Flags().StringVar(&evidence, "evidence", "", "evidence for the observation")
 	add.Flags().StringVar(&next, "next", "", "what to do now")
+	remove := &cobra.Command{
+		Use:   "remove <name> <id>...",
+		Short: "Remove learning records for a defined agent",
+		Long:  "Remove one or more learning records for a defined agent. If any ID is unknown, no records are removed.",
+		Args: func(c *cobra.Command, args []string) error {
+			if err := cobra.MinimumNArgs(2)(c, args); err != nil {
+				return err
+			}
+			return validate(c, args[:1])
+		},
+		RunE: func(c *cobra.Command, args []string) error {
+			s, err := store(args[0], true)
+			if err != nil {
+				return err
+			}
+			return s.Remove(args[1:])
+		},
+	}
 	list := &cobra.Command{Use: "list <name>", Short: "Read learning, including after the definition is removed", Args: validate, RunE: func(c *cobra.Command, args []string) error {
 		s, err := store(args[0], false)
 		if err != nil {
@@ -95,7 +113,7 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time) *co
 		return nil
 	}}
 	list.Flags().IntVar(&limit, "limit", 20, "maximum number of records, newest first")
-	command.AddCommand(add, list)
+	command.AddCommand(add, list, remove)
 	return command
 }
 

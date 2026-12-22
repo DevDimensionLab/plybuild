@@ -5,6 +5,7 @@ package agentlearning
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 )
 
 const (
@@ -58,8 +60,7 @@ func Open(directory string, now func() time.Time) Store {
 	return Store{dir: directory, now: now}
 }
 
-// Add assigns a fresh UUID and atomically writes a complete record. There is no
-// update or delete operation; subsequent adds leave existing records untouched.
+// Add assigns a fresh UUID and atomically writes a complete record.
 func (s Store) Add(what, evidence, next string) (Record, error) {
 	if !filepath.IsAbs(s.dir) {
 		return Record{}, fmt.Errorf("learning directory must be absolute")
@@ -85,6 +86,11 @@ func (s Store) Add(what, evidence, next string) (Record, error) {
 	if err := os.MkdirAll(s.dir, 0755); err != nil {
 		return Record{}, err
 	}
+	lock, err := s.lock()
+	if err != nil {
+		return Record{}, err
+	}
+	defer lock.Release()
 	path := filepath.Join(s.dir, r.ID+".json")
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		if err != nil {
@@ -96,6 +102,60 @@ func (s Store) Add(what, evidence, next string) (Record, error) {
 		return Record{}, err
 	}
 	return r, nil
+}
+
+func (s Store) lock() (*filelock.Lock, error) {
+	return filelock.Acquire(filepath.Join(s.dir, ".lock"), filelock.Options{})
+}
+
+// Remove checks all requested IDs under the write lock before removing any.
+func (s Store) Remove(ids []string) error {
+	if !filepath.IsAbs(s.dir) {
+		return fmt.Errorf("learning directory must be absolute")
+	}
+	if len(ids) == 0 {
+		return fmt.Errorf("at least one learning record ID is required")
+	}
+	for _, id := range ids {
+		if !idPattern.MatchString(id) {
+			return fmt.Errorf("learning record ID must be lrn-<uuid>: %q", id)
+		}
+	}
+	lock, err := s.lock()
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("learning record not found: %s", ids[0])
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	paths := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		path := filepath.Join(s.dir, id+".json")
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			return fmt.Errorf("learning record not found: %s", id)
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("learning record %s is not a regular file", id)
+		}
+		paths = append(paths, path)
+	}
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // List returns the newest records and all unreadable files, including those

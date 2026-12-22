@@ -12393,10 +12393,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Record and read an agent's learning in <workspace>/agent-data/<project>/<name>/learning/<id>.json.",
+        "long": "Record, read, and remove an agent's learning in <workspace>/agent-data/<project>/<name>/learning/<id>.json.",
         "path": "ply agent learning",
         "runnable": false,
-        "short": "Record and read an agent's learning",
+        "short": "Record, read, and remove an agent's learning",
         "suggest_for": null,
         "traverse_children": false,
         "use": "learning"
@@ -12944,6 +12944,50 @@
       },
       "kind": "command_added",
       "path": "ply agent definition remove"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for remove"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Remove one or more learning records for a defined agent. If any ID is unknown, no records are removed.",
+        "path": "ply agent learning remove",
+        "runnable": true,
+        "short": "Remove learning records for a defined agent",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "remove <name> <id>..."
+      },
+      "kind": "command_added",
+      "path": "ply agent learning remove"
     },
     {
       "after": {
