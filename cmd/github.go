@@ -45,8 +45,9 @@ type githubActionsEnv struct {
 	now     func() time.Time
 	home    func() (string, error)
 	// record appends a point to the quota history; nil records nothing.
-	record func(series string, p quotahistory.Point) error
-	ensure func(ctx context.Context, owner, name string) (githubrepo.Repo, bool, error)
+	record     func(series string, p quotahistory.Point) error
+	historyDir func() (string, error)
+	ensure     func(ctx context.Context, owner, name string) (githubrepo.Repo, bool, error)
 }
 
 func systemGitHubActionsEnv(runner process.Runner, state stateDirectory) githubActionsEnv {
@@ -63,9 +64,10 @@ func systemGitHubActionsEnv(runner process.Runner, state stateDirectory) githubA
 		details: func(ctx context.Context, ids []string) ([]githubprs.Detailed, error) {
 			return githubprs.Details(ctx, client(), ids)
 		},
-		now:    time.Now,
-		home:   os.UserHomeDir,
-		record: recordQuotaHistory,
+		now:        time.Now,
+		home:       os.UserHomeDir,
+		record:     recordQuotaHistory,
+		historyDir: systemQuotaHistoryDirectory,
 		ensure: func(ctx context.Context, owner, name string) (githubrepo.Repo, bool, error) {
 			return githubrepo.EnsurePrivate(ctx, runner, owner, name)
 		},
@@ -79,20 +81,21 @@ type githubActionsError struct {
 }
 
 type githubActionsQuota struct {
-	Kind             string              `json:"kind"`
-	SchemaVersion    int                 `json:"schema_version"`
-	ID               string              `json:"id"`
-	Source           string              `json:"source"`
-	Status           string              `json:"status"`
-	Error            *githubActionsError `json:"error,omitempty"`
-	ObservedAt       string              `json:"observed_at,omitempty"`
-	Unit             string              `json:"unit,omitempty"`
-	Used             *int                `json:"used,omitempty"`
-	Limit            *int                `json:"limit,omitempty"`
-	Remaining        *int                `json:"remaining,omitempty"`
-	RemainingPercent *int                `json:"remaining_percent,omitempty"`
-	ResetsAt         string              `json:"resets_at,omitempty"`
-	Level            string              `json:"level,omitempty"`
+	Kind             string                `json:"kind"`
+	SchemaVersion    int                   `json:"schema_version"`
+	ID               string                `json:"id"`
+	Source           string                `json:"source"`
+	Status           string                `json:"status"`
+	Error            *githubActionsError   `json:"error,omitempty"`
+	ObservedAt       string                `json:"observed_at,omitempty"`
+	Unit             string                `json:"unit,omitempty"`
+	Used             *int                  `json:"used,omitempty"`
+	Limit            *int                  `json:"limit,omitempty"`
+	Remaining        *int                  `json:"remaining,omitempty"`
+	RemainingPercent *int                  `json:"remaining_percent,omitempty"`
+	ResetsAt         string                `json:"resets_at,omitempty"`
+	Level            string                `json:"level,omitempty"`
+	Forecast         githubActionsForecast `json:"forecast"`
 }
 
 type githubActionsUsage struct {
@@ -149,7 +152,12 @@ func newGitHubCommand(env githubActionsEnv) *cobra.Command {
 	add(&cobra.Command{
 		Use:   "quota",
 		Short: "Show the included Actions minutes used and left this month, with a level",
-		Long: "Show the Actions minutes used this month against the included minutes, what is left and the level:\nexhausted at 0% left, low below 20%, else ok. Without the included minutes, limit, remaining and level are left out.\nThe exit status is 1 when GitHub could not be read.\n" +
+		Long: "Show the Actions minutes used this month against the included minutes, what is left and the level:\nexhausted at 0% left, low below 20%, else ok. Without the included minutes, limit, remaining and level are left out.\n" +
+			"The forecast projects total minutes at the monthly UTC reset using up to seven days of local quota history.\n" +
+			"The forecast state is within_quota, risk, exhausted or deferred. A projection needs at least one day of\n" +
+			"consistent history from the current period. In JSON, forecast gives the projected_total_minutes when available,\n" +
+			"the reason when deferred and the period's event_id when risk or exhausted.\n" +
+			"The exit status is 1 when GitHub could not be read.\n" +
 			githubbilling.CallCostHelp + " " + ghapi.RateLimitHelp,
 		Example: "  ply github actions quota\n  ply github actions quota --format json",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -173,7 +181,8 @@ func newGitHubCommand(env githubActionsEnv) *cobra.Command {
 				}
 				recordActionsHistory(env.record, quota)
 			}
-			if err := githubActionsWrite(cmd.OutOrStdout(), format, quota, githubActionsQuotaText(quota)); err != nil {
+			quota.Forecast = forecastGitHubActionsQuota(env, quota, report.period)
+			if err := githubActionsWrite(cmd.OutOrStdout(), format, quota, githubActionsQuotaText(quota)+quota.Forecast.text()); err != nil {
 				return err
 			}
 			return failed

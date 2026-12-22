@@ -1487,7 +1487,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Show the Actions minutes used this month against the included minutes, what is left and the level:\nexhausted at 0% left, low below 20%, else ok. Without the included minutes, limit, remaining and level are left out.\nThe exit status is 1 when GitHub could not be read.\nCosts 2 REST calls (user and billing usage). Ply remembers a GitHub rate limit and returns rate_limited without calling GitHub until it expires.",
+        "long": "Show the Actions minutes used this month against the included minutes, what is left and the level:\nexhausted at 0% left, low below 20%, else ok. Without the included minutes, limit, remaining and level are left out.\nThe forecast projects total minutes at the monthly UTC reset using up to seven days of local quota history.\nThe forecast state is within_quota, risk, exhausted or deferred. A projection needs at least one day of\nconsistent history from the current period. In JSON, forecast gives the projected_total_minutes when available,\nthe reason when deferred and the period's event_id when risk or exhausted.\nThe exit status is 1 when GitHub could not be read.\nCosts 2 REST calls (user and billing usage). Ply remembers a GitHub rate limit and returns rate_limited without calling GitHub until it expires.",
         "path": "ply github actions quota",
         "runnable": true,
         "short": "Show the included Actions minutes used and left this month, with a level",
