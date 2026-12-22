@@ -256,10 +256,12 @@ func TestEveningUsesPreparationHistory(t *testing.T) {
 	for _, tc := range []struct {
 		name, prior, outcome, reason string
 		done, late, dry, tomorrow    bool
+		alreadyCompacted             bool
 		wantCompact                  bool
 	}{
 		{name: "prepared today", outcome: "skipped", reason: "preparation_pending"},
 		{name: "done", done: true, outcome: "compacted", wantCompact: true},
+		{name: "self-compacted after preparation", done: true, alreadyCompacted: true, outcome: "skipped", reason: "already_compacted"},
 		{name: "already tried", done: true, prior: agentmessage.OutcomeCompacted, outcome: "skipped", reason: "already_attempted"},
 		{name: "retry when nothing typed", done: true, prior: agentmessage.OutcomeNotCompacted, outcome: "compacted", wantCompact: true},
 		{name: "wait for next run", done: true, late: true, outcome: "skipped", reason: "start_deadline_passed"},
@@ -267,7 +269,7 @@ func TestEveningUsesPreparationHistory(t *testing.T) {
 		{name: "yesterday does not count", dry: true, tomorrow: true, outcome: "would_send"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, herdr := compactWorld(t)
+			root, herdr := compactWorld(t)
 			store := eveningStore(t)
 			msg, err := store.AddMessage("Forbered komprimering etter agent-restart", "Forbered komprimering etter agent-restart\n", []string{"b-app"}, nil, "b-plan", "loop:compact-evening", preparationRef)
 			if err != nil {
@@ -288,7 +290,6 @@ func TestEveningUsesPreparationHistory(t *testing.T) {
 			}
 			if tc.tomorrow {
 				start = start.Add(25 * time.Hour)
-				herdr.after = strings.Replace(compactAfter, "ctx 0%", "ctx 40%", 1)
 			}
 			if tc.prior != "" {
 				herdr.agents[0].Status = "idle"
@@ -297,6 +298,10 @@ func TestEveningUsesPreparationHistory(t *testing.T) {
 				}
 				recordPriorEveningAttempt(t, herdr, start, tc.prior)
 				herdr.sent, herdr.screen, herdr.states = nil, compactBefore, []string{"working", "done"}
+			}
+			if !tc.alreadyCompacted {
+				herdr.after = strings.Replace(compactAfter, "ctx 0%", "ctx 40%", 1)
+				herdr.screen = strings.Replace(herdr.screen, "ctx 10%", "ctx 50%", 1)
 			}
 			if !tc.dry {
 				eveningLoop(t)
@@ -318,6 +323,12 @@ func TestEveningUsesPreparationHistory(t *testing.T) {
 			if (len(herdr.sent) == 1 && herdr.sent[0] == "/compact") != tc.wantCompact || !tc.wantCompact && len(herdr.sent) != 0 {
 				t.Fatalf("typed %q", herdr.sent)
 			}
+			if tc.alreadyCompacted {
+				log := compactLogJSON(t, herdr, root, "--project", "b")
+				if len(log.Attempts) != 0 || len(log.Invalid) != 0 {
+					t.Fatalf("unexpected compaction log %+v", log)
+				}
+			}
 			items, err := store.ListView(assignment.ViewAll, preparationRef)
 			if err != nil || len(items.Items) != 1 {
 				t.Fatalf("messages %+v, %v", items, err)
@@ -330,8 +341,10 @@ func TestEveningWaitsForNewPreparation(t *testing.T) {
 	for _, tc := range []struct {
 		name, outcome, reason string
 		ready, stored         bool
+		alreadyCompacted      bool
 	}{
 		{name: "done in this run", outcome: "compacted", ready: true},
+		{name: "self-compacted in this run", outcome: "skipped", reason: "already_compacted", ready: true, alreadyCompacted: true},
 		{name: "stored preparation done in this run", outcome: "compacted", ready: true, stored: true},
 		{name: "pending at the deadline", outcome: "skipped", reason: "preparation_pending"},
 	} {
@@ -364,7 +377,11 @@ func TestEveningWaitsForNewPreparation(t *testing.T) {
 							t.Fatal(err)
 						}
 						herdr.screen = compactBefore
-						herdr.after = compactAfter
+						if tc.alreadyCompacted {
+							herdr.after = compactAfter
+						} else {
+							herdr.screen = strings.Replace(compactBefore, "ctx 10%", "ctx 50%", 1)
+						}
 						if !tc.stored {
 							// The fake starts returning scripted states after any prompt.
 							// The agent is done at both checks before /compact is typed.
@@ -375,7 +392,11 @@ func TestEveningWaitsForNewPreparation(t *testing.T) {
 				}
 				out, err := runEveningWithClock(t, herdr, time.Now, sleep, "--format", "json")
 				requireEveningResult(t, out, err, tc.outcome, tc.reason)
-				if tc.ready {
+				if tc.alreadyCompacted {
+					if len(herdr.sent) != preparationPrompts {
+						t.Fatalf("prompts %q, want only the preparation", herdr.sent)
+					}
+				} else if tc.ready {
 					var report eveningReport
 					decodeAssignmentJSON(t, out, &report)
 					if len(herdr.sent) != preparationPrompts+1 || herdr.sent[preparationPrompts] != "/compact" || report.Agents[0].Message != preparedID {

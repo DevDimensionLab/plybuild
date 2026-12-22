@@ -693,6 +693,20 @@ const (
 	agentContextReaders = 8
 )
 
+func (r *agentHerdrReading) readPaneContext(herdr agentHerdr, pane string) *int {
+	for i, agent := range r.agents {
+		if agent.Pane == pane {
+			single := agentHerdrReading{agents: r.agents[i : i+1]}
+			single.readContexts(herdr)
+			if used, known := single.context[pane]; known {
+				return &used
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 // readContexts reads the context use of each Claude and Codex pane. A pane
 // that cannot be read within agentContextWait, or shows none, is left out.
 func (r *agentHerdrReading) readContexts(herdr agentHerdr) {

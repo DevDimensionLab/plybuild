@@ -33,6 +33,7 @@ const (
 	eveningLow           = 20
 	eveningIdleFor       = 30 * time.Minute
 	compactionInProgress = "compaction_in_progress"
+	alreadyCompacted     = "already_compacted"
 )
 
 type eveningAgentResult struct {
@@ -43,6 +44,7 @@ type eveningAgentResult struct {
 	Message            string `json:"message,omitempty"`
 	ContextUsedPercent *int   `json:"context_used_percent,omitempty"`
 	StillMinutes       *int   `json:"still_minutes,omitempty"`
+	pane               string
 	preparation        *loop.Delivery
 }
 
@@ -99,6 +101,7 @@ func newAgentCompactEveningCommand(d agentMessageDependencies) *cobra.Command {
 			"Count the latest compaction preparation sent today (Europe/Oslo), including preparations sent by wake jobs. A stored message counts even if delivery did not succeed.\n" +
 			"When that message is done, try to compact the agent within the first four minutes of this command. An earlier attempt since the message allows a retry only if it logged not_compacted.\n" +
 			"Requires a running Ply loop job through PLY_LOOP_RUN_ID. --dry-run can also run outside a loop, using loop:compact-evening for history and making no changes.\n" +
+			"An agent with a completed preparation and known context below 20 percent is skipped as already_compacted.\n" +
 			"Agents without one registered repo are skipped as no_repo. Text prints one outcome per agent and totals. JSON contains agents and counts. A skipped agent or a stored message awaiting delivery does not fail the run.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
@@ -207,7 +210,7 @@ func (d agentMessageDependencies) compactEvening(stdout, stderr io.Writer, rule 
 		report.Agents = append(report.Agents, row)
 	}
 	if !dryRun {
-		failures = append(failures, d.waitEveningPreparations(records, by, started, history, report.Agents)...)
+		failures = append(failures, d.waitEveningPreparations(records, by, started, history, reading, report.Agents)...)
 	}
 	for _, row := range report.Agents {
 		report.Counts[row.Outcome]++
@@ -215,7 +218,7 @@ func (d agentMessageDependencies) compactEvening(stdout, stderr io.Writer, rule 
 	return errors.Join(report.write(stdout, format), errors.Join(failures...))
 }
 
-func (d agentMessageDependencies) waitEveningPreparations(records []agentregister.Record, by agentRequester, started time.Time, history map[string]eveningHistory, rows []eveningAgentResult) []error {
+func (d agentMessageDependencies) waitEveningPreparations(records []agentregister.Record, by agentRequester, started time.Time, history map[string]eveningHistory, reading *agentHerdrReading, rows []eveningAgentResult) []error {
 	deadline := started.Add(eveningStartWindow)
 	var failures []error
 	for {
@@ -233,6 +236,7 @@ func (d agentMessageDependencies) waitEveningPreparations(records []agentregiste
 				var message assignment.Assignment
 				message, err = project.store.Read(row.Message)
 				if err == nil {
+					row.ContextUsedPercent = reading.readPaneContext(d.register.herdr, row.pane)
 					err = d.compactPreparedEveningAgent(project, records, by, started, false, message.CreatedAt, row)
 				}
 			case err == nil && d.now().Before(deadline):
@@ -333,6 +337,7 @@ func (d agentMessageDependencies) readEveningHistory(projectID, sender string, t
 func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records []agentregister.Record, by agentRequester, started time.Time, rule eveningRule, dryRun bool, history eveningHistory, agent agentregister.Agent, row *eveningAgentResult, refs ...string) error {
 	row.Outcome = "skipped"
 	observed := agent.Observed
+	row.pane = observed.Pane
 	message, found := history.messages[row.Name]
 	if !found {
 		still, err := stillFor(agent, started)
@@ -454,6 +459,10 @@ func (d agentMessageDependencies) compactPreparedEveningAgent(history eveningHis
 	}
 	if len(invalid) > 0 {
 		return fmt.Errorf("read compaction log %s: %s", invalid[0].File, invalid[0].Error)
+	}
+	if row.ContextUsedPercent != nil && *row.ContextUsedPercent < eveningLow {
+		row.Reason = alreadyCompacted
+		return nil
 	}
 	since, _ := time.Parse(time.RFC3339, preparedAt)
 	for _, attempt := range attempts {

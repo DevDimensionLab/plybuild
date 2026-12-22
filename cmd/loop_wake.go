@@ -89,17 +89,8 @@ func (d agentMessageDependencies) wakeCompact(stderr io.Writer, records []agentr
 	if history.err != nil {
 		return history.err
 	}
+	owner.Observed.ContextUsedPercent = reading.readPaneContext(d.register.herdr, owner.Observed.Pane)
 	if _, found := history.messages[owner.Name]; !found {
-		for i, agent := range reading.agents {
-			if agent.Pane == owner.Observed.Pane {
-				single := agentHerdrReading{agents: reading.agents[i : i+1]}
-				single.readContexts(d.register.herdr)
-				if context, known := single.context[agent.Pane]; known {
-					owner.Observed.ContextUsedPercent = &context
-				}
-				break
-			}
-		}
 		if context := owner.Observed.ContextUsedPercent; context != nil && *context >= eveningLow && *context < eveningThreshold {
 			statuses, err := d.register.readEveningStatuses([]agentregister.Record{owner.Record})
 			if err != nil {
@@ -110,7 +101,7 @@ func (d agentMessageDependencies) wakeCompact(stderr io.Writer, records []agentr
 			}
 		}
 	}
-	rows := []eveningAgentResult{{Name: owner.Name, Project: owner.Project}}
+	rows := []eveningAgentResult{{Name: owner.Name, Project: owner.Project, ContextUsedPercent: owner.Observed.ContextUsedPercent}}
 	row := &rows[0]
 	rule := eveningRule{threshold: eveningThreshold, low: eveningLow, idleFor: eveningIdleFor}
 	err = d.processEveningAgent(stderr, records, by, started, rule, false, history, owner, row, loopJobRef(job), "loop-run:"+runID)
@@ -119,7 +110,7 @@ func (d agentMessageDependencies) wakeCompact(stderr io.Writer, records []agentr
 		return err
 	}
 	if result.Delivery != nil {
-		if err := errors.Join(d.waitEveningPreparations(records, by, started, map[string]eveningHistory{owner.Project: history}, rows)...); err != nil {
+		if err := errors.Join(d.waitEveningPreparations(records, by, started, map[string]eveningHistory{owner.Project: history}, &reading, rows)...); err != nil {
 			return err
 		}
 	}
@@ -132,7 +123,7 @@ func (d agentMessageDependencies) wakeCompact(stderr io.Writer, records []agentr
 		result.Skip = loop.CompactPreparationPending
 	case row.Reason == compactionInProgress:
 		result.Skip, result.Detail = loop.CompactNotCompleted, row.Reason
-	case row.Message == "" || row.Reason == "already_attempted":
+	case row.Message == "" || row.Reason == "already_attempted" || row.Reason == alreadyCompacted:
 		// The agent can take a backlog item.
 	default:
 		result.Skip, result.Detail = loop.CompactNotCompleted, row.Reason

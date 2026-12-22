@@ -1127,8 +1127,10 @@ func TestLoopWakeCompaction(t *testing.T) {
 		{name: "low threshold after stillness", context: "20", still: true, outcome: "compact_prepared"},
 		{name: "low threshold without stillness", context: "20", backlog: true},
 		{name: "prior preparation pending", context: "10", history: "pending", backlog: true, skip: "compact_preparation_pending"},
-		{name: "prior preparation done", context: "10", history: "done", backlog: true, outcome: "compacted"},
-		{name: "already compacted", context: "40", history: "compacted", backlog: true},
+		{name: "prior preparation done at low threshold", context: "20", history: "done", backlog: true, outcome: "compacted"},
+		{name: "prior preparation done with unknown context", history: "done", backlog: true, outcome: "compacted"},
+		{name: "self-compacted after preparation", context: "0", history: "done", backlog: true},
+		{name: "compaction already logged", context: "40", history: "compacted", backlog: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, h := compactWorld(t)
@@ -1157,11 +1159,14 @@ func TestLoopWakeCompaction(t *testing.T) {
 					}
 				}
 				h.after = strings.Replace(compactAfter, "ctx 0%", "ctx "+tc.context+"%", 1)
-				if tc.history == "done" {
-					h.after = compactAfter
+				if tc.history == "done" && tc.context == "20" {
+					h.screen = strings.Replace(compactBefore, "ctx 10%", "ctx 40%", 1)
 				}
 				preparationDone := false
 				sleep := func(delay time.Duration) {
+					if tc.history == "done" && tc.context == "" && len(h.sent) > 0 {
+						h.after = compactAfter
+					}
 					if tc.finish && !preparationDone {
 						list, err := store.ListView(assignment.ViewAll, eveningRef)
 						if err != nil || len(list.Items) != 1 || len(h.sent) != 1 {
@@ -1169,7 +1174,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 						}
 						finishWakePreparation(t, store, list.Items[0].ID)
 						preparationDone = true
-						h.after = compactAfter
+						h.screen = strings.Replace(compactBefore, "ctx 10%", "ctx 50%", 1)
 						h.states = append([]string{"done", "done"}, h.states...)
 					}
 					time.Sleep(delay)
@@ -1218,6 +1223,13 @@ func TestLoopWakeCompaction(t *testing.T) {
 					t.Fatalf("run = %s, %v, want ok %q", out, err, tc.outcome)
 				}
 				switch tc.outcome {
+				case "":
+					if tc.history == "done" {
+						log := compactLogJSON(t, h, root, "--project", "b")
+						if len(log.Attempts) != 0 || len(log.Invalid) != 0 || len(h.sent) != 1 || h.sent[0] == "/compact" || run.Delivery == nil || run.Delivery.Outcome != agentmessage.OutcomeDelivered {
+							t.Fatalf("compaction log %+v, prompts %q, backlog delivery %+v", log, h.sent, run.Delivery)
+						}
+					}
 				case "compacted":
 					log := compactLogJSON(t, h, root, "--project", "b")
 					last := log.Attempts[len(log.Attempts)-1]
