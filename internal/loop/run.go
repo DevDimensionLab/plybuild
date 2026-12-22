@@ -120,6 +120,15 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 	if err := s.writeRun(run); err != nil {
 		return Run{}, err
 	}
+	if job.Owner != "" && run.Worktree != nil {
+		epic, wakeErr := s.pendingReview([]Run{run})
+		if wakeErr == nil && epic != nil {
+			wakeErr = s.RequestWake(job.Owner)
+		}
+		if wakeErr != nil && s.wakeWarning != nil {
+			s.wakeWarning(job, wakeErr)
+		}
+	}
 	if run.Error != nil {
 		return run, run.Error
 	}
@@ -187,8 +196,8 @@ func (s Store) startRun(run *Run, history []Run, started time.Time) (job Job, pr
 		if err != nil {
 			return job, nil, err
 		}
-		if epic != "" {
-			run.Error = fail("pending_review", "Epic "+epic+" awaits epic integrate --apply or epic discard --apply")
+		if epic != nil {
+			run.Error = fail("pending_review", "Epic "+epic.Epic+" awaits epic integrate --apply or epic discard --apply")
 			run.finish(Skipped, time.Now(), time.Since(started))
 		}
 	} else if job.Type != WakeJob && job.Type != PlyJob {

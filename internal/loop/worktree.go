@@ -55,23 +55,54 @@ func (s Store) WithWorktrees(w Worktrees) Store {
 
 func loopActor(job Job) string { return "ply-loop/" + job.ID }
 
+type PendingEpic struct {
+	Job string
+	RunWorktree
+}
+
+// PendingEpics lists the Epics awaiting review for the owner's jobs in this Project.
+func (s Store) PendingEpics(owner string) ([]PendingEpic, error) {
+	jobs, err := s.readJobs()
+	if err != nil {
+		return nil, err
+	}
+	var pending []PendingEpic
+	for _, job := range jobs {
+		if job.Owner != owner || !job.worktree() {
+			continue
+		}
+		runs, err := s.jobRuns(job.ID)
+		if err != nil {
+			return nil, err
+		}
+		epic, err := s.pendingReview(runs)
+		if err != nil {
+			return nil, err
+		}
+		if epic != nil {
+			pending = append(pending, PendingEpic{Job: job.ID, RunWorktree: *epic})
+		}
+	}
+	return pending, nil
+}
+
 // pendingReview reports the Epic of the newest run with a worktree when it is
 // neither integrated nor discarded.
-func (s Store) pendingReview(history []Run) (string, error) {
+func (s Store) pendingReview(history []Run) (*RunWorktree, error) {
 	for _, run := range history {
 		if run.Worktree == nil {
 			continue
 		}
-		if run.Worktree.Epic == "" {
-			return "", nil
+		if run.Status == Running || run.Worktree.Epic == "" {
+			return nil, nil
 		}
 		pending, err := s.worktrees.Pending(run.Worktree.Epic)
 		if err != nil || !pending {
-			return "", err
+			return nil, err
 		}
-		return run.Worktree.Epic, nil
+		return run.Worktree, nil
 	}
-	return "", nil
+	return nil, nil
 }
 
 // prepareWorktree creates the Epic and records it in the running run before

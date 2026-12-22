@@ -48,11 +48,11 @@ func (s Store) SetType(id string, itemType Type) (Item, error) {
 	if _, err := os.Stat(s.dir); errors.Is(err, fs.ErrNotExist) {
 		return Item{}, notFound(id)
 	}
-	unlock, err := s.lock()
+	finishWrite, err := s.lockItemWrite()
 	if err != nil {
 		return Item{}, err
 	}
-	defer unlock()
+	defer finishWrite()
 	item, err := s.read(id)
 	if err != nil || item.Type == itemType {
 		return item, err

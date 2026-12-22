@@ -346,3 +346,28 @@ func TestRunWithoutWorktreeHasNullWorktree(t *testing.T) {
 		t.Fatalf("PLY_LOOP_EPIC = %q, %v", epic, err)
 	}
 }
+
+func TestPendingEpicsSkipsRunningWorktree(t *testing.T) {
+	store, job := loopFixture(t)
+	job.CWD, job.Repo, job.BaseRef, job.WorktreeParent = "", "app", "refs/heads/main", t.TempDir()
+	job.Owner = "plan"
+	if _, err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := store.runLock(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	const epic = "sweep-20260101"
+	store = store.WithWorktrees(&fakeWorktrees{t: t, pending: map[string]bool{epic: true}})
+	run := Run{Kind: RunKind, SchemaVersion: 1, ID: "active", Project: store.project, Job: job.ID,
+		Status: Running, Worktree: &RunWorktree{Epic: epic}}
+	if err := store.writeRun(run); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := store.PendingEpics(job.Owner)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("running worktree reported as pending review: %+v, %v", pending, err)
+	}
+}

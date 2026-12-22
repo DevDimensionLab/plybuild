@@ -278,6 +278,8 @@ type ErrorResult struct {
 type Dependencies struct {
 	Workspace taskwork.Dependencies
 	Now       func() time.Time
+	// AnswerRecorded observes a newly published answer after releasing the question lock.
+	AnswerRecorded func(Question)
 	// Fault is an in-process test seam around answer publication.
 	Fault func(string) error
 	// Poll is the read-only wait interval; zero selects 500ms.

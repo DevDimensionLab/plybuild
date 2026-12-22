@@ -6,6 +6,30 @@ import (
 	"time"
 )
 
+// RequestWake requests each wake job for owner in this store's Project.
+func (s Store) RequestWake(owner string) error {
+	if owner == "" {
+		return nil
+	}
+	jobs, err := s.readJobs()
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if job.Type == WakeJob && job.Owner == owner {
+			_, requestErr := s.RequestRun(job.ID)
+			err = errors.Join(err, requestErr)
+		}
+	}
+	return err
+}
+
+// WithWakeRequestWarning reports errors requesting a wake after a loop run.
+func (s Store) WithWakeRequestWarning(report func(Job, error)) Store {
+	s.wakeWarning = report
+	return s
+}
+
 // MessageNotTakenThreshold is how long a delivered message can remain unclaimed before it is flagged.
 const MessageNotTakenThreshold = time.Hour
 

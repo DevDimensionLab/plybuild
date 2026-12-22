@@ -6,7 +6,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/loop"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
@@ -79,7 +82,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 	input := &cobra.Command{
 		Use:   "input",
 		Short: "Publish and answer necessary human input for an ordinary cooperative agent",
-		Long:  "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-6 fixed choices or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Nothing here starts, wakes or resumes an agent, creates a Task, or grants Git, process or tool authority. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
+		Long:  "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-6 fixed choices or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Answer apply can request a wake job for linked backlog items. These commands start no agent and create no Task. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
 		Example: "  ply workflow input ask --workspace /physical/workspace --file /absolute/question.json\n" +
 			"  ply workflow input list --workspace /physical/workspace --project ply\n" +
 			"  ply workflow input wait QUESTION_ID --workspace /physical/workspace --timeout-seconds 300",
@@ -235,7 +238,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 	apply := &cobra.Command{
 		Use:     "apply",
 		Short:   "Record one previewed answer request as the question's one winner",
-		Long:    "Apply only the complete unchanged request from answer preview. The same request again is an idempotent read of the same winner (state recorded, exit 0). Any other request, or the same request ID with other bytes, is refused without overwriting (state other_winner with winner). Refusals before any change are not_recorded with a reason. After a lost or interrupted reply, read answer status for the same request; never create a new request to retry. A nonzero exit still prints the status JSON when the request identity is known.",
+		Long:    "Apply only the complete unchanged request from answer preview. The same request again is an idempotent read of the same winner (state recorded, exit 0). Any other request, or the same request ID with other bytes, is refused without overwriting (state other_winner with winner). Refusals before any change are not_recorded with a reason. After a lost or interrupted reply, read answer status for the same request; never create a new request to retry. A nonzero exit still prints the status JSON when the request identity is known. A newly recorded answer with backlog_items requests wake jobs for the open items’ agents in the question’s Project. A request failure prints a warning on stderr and leaves the answer recorded.",
 		Example: "  ply workflow input answer apply --workspace /physical/workspace --file /absolute/answer-request.json --format json",
 		Args:    exactArgs(0, "apply takes no positional arguments"),
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -249,7 +252,14 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 			if e != nil {
 				return writeInput(c, applyFlags.workspace, nil, e)
 			}
-			s, e := humaninput.Apply(d, applyFlags.workspace, r)
+			deps := d
+			deps.AnswerRecorded = func(question humaninput.Question) {
+				if len(question.BacklogItems) != 0 {
+					err := requestAnswerWakes(d.Workspace.Dependencies, applyFlags.workspace, question)
+					warnWakeRequest(c.ErrOrStderr(), question.Scope.ProjectID, err)
+				}
+			}
+			s, e := humaninput.Apply(deps, applyFlags.workspace, r)
 			return writeStatus(c, s, e)
 		},
 	}
@@ -395,4 +405,41 @@ func writeStatus(c *cobra.Command, s humaninput.AnswerStatus, e error) error {
 		return err
 	}
 	return e
+}
+
+func requestAnswerWakes(d workspace.Dependencies, root string, question humaninput.Question) error {
+	d, err := workspace.AtRoot(d, root)
+	if err != nil {
+		return err
+	}
+	project, err := resolveAssignmentProject(d, question.Scope.ProjectID)
+	if err != nil {
+		return err
+	}
+	dir, err := project.Data().Backlog()
+	if err != nil {
+		return err
+	}
+	items := backlog.Open(dir)
+	jobs, err := loop.Open(string(project.ID), project.Data())
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	var failures error
+	for _, id := range question.BacklogItems {
+		item, err := items.Read(id)
+		if err != nil {
+			var failure *backlog.Error
+			if !errors.As(err, &failure) || failure.Class != backlog.ClassItemNotFound {
+				failures = errors.Join(failures, err)
+			}
+			continue
+		}
+		if backlogItemCanRequestWake(item) && !seen[item.Agent] {
+			seen[item.Agent] = true
+			failures = errors.Join(failures, jobs.RequestWake(item.Agent))
+		}
+	}
+	return failures
 }

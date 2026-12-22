@@ -139,12 +139,19 @@ type Store struct {
 	now     func() time.Time
 	random  io.Reader
 	replace func(string, []byte, fs.FileMode) error
+	written func(Item)
 }
 
 // Open returns the store for directory, which must be absolute. Reads never
 // create it; Add creates it and missing parents.
 func Open(directory string) Store {
 	return Store{dir: directory, now: time.Now, random: rand.Reader, replace: atomicfile.Replace}
+}
+
+// WithItemWritten observes each successful item write after the lock is released.
+func (s Store) WithItemWritten(written func(Item)) Store {
+	s.written = written
+	return s
 }
 
 const (
@@ -265,11 +272,11 @@ func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Prior
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return Item{}, ioError("create backlog directory", err)
 	}
-	unlock, err := s.lock()
+	finishWrite, err := s.lockItemWrite()
 	if err != nil {
 		return Item{}, err
 	}
-	defer unlock()
+	defer finishWrite()
 	now := s.now().UTC()
 	for attempt := 0; attempt < maxIDAttempts; attempt++ {
 		id, taken, err := s.candidateID(now)
@@ -326,11 +333,11 @@ func (s Store) SetStatus(id string, status Status) (Item, error) {
 	if _, err := os.Stat(s.dir); errors.Is(err, fs.ErrNotExist) {
 		return Item{}, notFound(id)
 	}
-	unlock, err := s.lock()
+	finishWrite, err := s.lockItemWrite()
 	if err != nil {
 		return Item{}, err
 	}
-	defer unlock()
+	defer finishWrite()
 	item, err := s.read(id)
 	if err != nil || item.Status == status {
 		return item, err
@@ -421,8 +428,11 @@ func (s Store) write(item Item) error {
 	if err != nil {
 		return err
 	}
-	if err := atomicfile.Replace(s.path(item.ID), contents, 0o644); err != nil {
+	if err := s.replace(s.path(item.ID), contents, 0o644); err != nil {
 		return ioError("write item "+item.ID, err)
+	}
+	if s.written != nil {
+		s.written(item)
 	}
 	return nil
 }
@@ -445,6 +455,23 @@ func encodeIndented(value any) ([]byte, error) {
 		return nil, err
 	}
 	return buffer.Bytes(), nil
+}
+
+// lockItemWrite collects the written item in the operation's Store copy.
+func (s *Store) lockItemWrite() (func(), error) {
+	unlock, err := s.lock()
+	if err != nil || s.written == nil {
+		return unlock, err
+	}
+	observe := s.written
+	var written *Item
+	s.written = func(item Item) { written = &item }
+	return func() {
+		unlock()
+		if written != nil {
+			observe(*written)
+		}
+	}, nil
 }
 
 func (s Store) lock() (func(), error) {

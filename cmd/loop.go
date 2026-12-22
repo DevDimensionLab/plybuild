@@ -29,7 +29,7 @@ command_failed with the last stderr line. max_duration bounds the process group.
 A failed model or ply run sends its owner a message unless an earlier failure
 message for this job and owner is unfinished. delivery records the attempt.
 
-A wake job checks whether to compact its owner or send a backlog message.
+A wake job checks whether to compact its owner or send a message about available work.
 It starts no agent.
 At each scheduled or manual run, Ply checks these conditions in order:
   1. Exactly one live session is registered with the owner's name.
@@ -42,21 +42,25 @@ At each scheduled or manual run, Ply checks these conditions in order:
      A new preparation is checked for up to four minutes in the same run.
      The run outcome is compact_prepared if it is still pending, or compacted
      if compaction succeeded. These runs send no backlog message.
-  4. No unfinished backlog message from this job remains in the owner's Project.
-  5. The owner's Project backlog has an open item with agent set to the owner's name
-     (otherwise no_backlog_item).
-  6. At least one of those items is in phase new or ready. If every item waits
-     on an unanswered question, the reason is backlog_waiting_on_owner.
-     Otherwise, if at least one item is named by an active Epic, the reason is
-     backlog_in_work. In all other cases the reason is backlog_not_actionable.
-  7. The machine is not busy: load_percent 1m at most 100 and memory_pressure
+  4. No unfinished work message from this job remains in the owner's Project.
+  5. A loop Epic for the same owner in the wake job's Project awaits review,
+     or the owner's Project backlog has an open item in phase new or ready
+     assigned to the owner. For each pending Epic, the message includes its
+     repo, target ref, target commit and Epic commit when recorded, and asks
+     the owner to check the preview before using --apply.
+     With no pending Epic and no open item for the owner, the reason is
+     no_backlog_item. If every assigned open item waits on an unanswered
+     question, the reason is backlog_waiting_on_owner. Otherwise, if at least
+     one item is named by an active Epic, the reason is backlog_in_work.
+     In all other cases the reason is backlog_not_actionable.
+  6. The machine is not busy: load_percent 1m at most 100 and memory_pressure
      not warn or critical, as ply machine status reads them (otherwise
      machine_busy). When the job's runs have been only machine_busy for at
      least one hour, Ply sends anyway and flags the run machine_busy_override.
      When the status cannot be read, Ply sends and writes a warning on stderr.
 The first unmet condition gives a skipped run with the reason in error.code.
 After a delivery attempt, delivery records the outcome, reason and Assignment ID.
-For a backlog message, only delivered is ok.
+For a work message, only delivered is ok.
 
 The schedule says when a job is due. A due job runs the next time the clock calls run.
 
@@ -79,8 +83,10 @@ descendant of it and that the worktree is clean (base_changed,
 head_not_on_base, worktree_dirty). Without a commit Ply discards the Epic.
 Otherwise it stays until the owner runs ply workspace epic integrate --apply or
 ply workspace epic discard --apply; until then the job is skipped (status
-skipped, pending_review). The run's worktree field records repo, branch, base
-and head.
+skipped, pending_review). A worktree run that leaves an Epic awaiting review
+requests the owner's wake job in the same Project when one exists. A request
+failure prints a warning on stderr. The run's worktree field records repo,
+branch, base and head.
 
 Environment for a model job
   PLY_LOOP_RUN_ID is the ID of this run.
@@ -212,7 +218,7 @@ A ply job uses type "ply", args (for example ["workspace","commit","--push"])
 and max_duration (1m to 12h). args must be a nonempty list of strings starting
 with a command name other than "loop". Put flags after the command name. A ply job takes no provider, prompt, cwd, text or worktree fields.
 A wake job uses type "wake", id, owner (a registered agent name), schedule and
-enabled. Ply supplies the backlog message title and text. To replace a wake
+enabled. Ply supplies the work message title and text. To replace a wake
 job, pass its job JSON without title or text to ply loop job update.
 A job's schedule says when it is due; a due job runs the next time the clock calls run.
 Model and ply jobs may also have an owner. Outside an agent session you may add,
@@ -243,6 +249,9 @@ owner on update and remove.`
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer stop()
 		store = store.WithWake(messages.wake(cmd.ErrOrStderr())).WithFailureNotifier(messages.notifyFailure(cmd.ErrOrStderr()))
+		store = store.WithWakeRequestWarning(func(job loop.Job, err error) {
+			warnWakeRequest(cmd.ErrOrStderr(), job.Project, err)
+		})
 		result, err := store.Run(ctx, args[0], trigger)
 		if result.ID == "" {
 			return nil, err

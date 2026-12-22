@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -753,4 +754,45 @@ func TestWorkflowInputChoiceCommentRoundTrip(t *testing.T) {
 			{Name: "choice comment over limit", Definition: "request", Value: mustRaw(t, with.Request)},
 		}, false)
 	}
+}
+
+func TestAnswerRequestsBacklogWake(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	id := addBacklogItem(t, "b-plan", backlog.StatusOpen)
+	q := askAgentQuestion(t, root, "b", "claude", "asker", id)
+	d := humaninput.SystemDependencies()
+	answer := "JSON"
+	p, err := humaninput.PreviewAnswer(d, root, q.QuestionID, "answer-wake", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: &answer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(p.Request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(file, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{"a", "b"} {
+		if out, err := executeLoop(t, wakeJobInput, "job", "add", "--project", project); err != nil {
+			t.Fatalf("add: %s, %v", out, err)
+		}
+	}
+	if out, err := hiRun(t, d, "answer", "apply", "--workspace", root, "--file", file); err != nil || hiField(t, out, "state") != humaninput.StatusRecorded {
+		t.Fatalf("record answer: %s, %v", out, err)
+	}
+	assertWakeRequested(t, "a", false)
+	assertWakeRequested(t, "b", true)
+
+	if out, err := executeLoop(t, "", "job", "remove", "wake", "--project", "b"); err != nil {
+		t.Fatalf("remove: %s, %v", out, err)
+	}
+	if out, err := executeLoop(t, wakeJobInput, "job", "add", "--project", "b"); err != nil {
+		t.Fatalf("add: %s, %v", out, err)
+	}
+	if out, err := hiRun(t, d, "answer", "apply", "--workspace", root, "--file", file); err != nil || hiField(t, out, "state") != humaninput.StatusRecorded {
+		t.Fatalf("repeat answer: %s, %v", out, err)
+	}
+	assertWakeRequested(t, "b", false)
 }

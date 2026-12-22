@@ -12,9 +12,11 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
@@ -1521,5 +1523,107 @@ func TestBacklogRemovedReadyStatusIsRejected(t *testing.T) {
 	}
 	if after := snapshotTree(t, f.roots); !reflect.DeepEqual(after, before) {
 		t.Fatal("rejected ready status changed the backlog")
+	}
+}
+
+func TestBacklogWritesRequestWake(t *testing.T) {
+	for _, operation := range []string{"add", "add-file", "assess", "note", "agent", "reopen", "close", "tags", "type", "other-owner", "no-job", "request-error"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newBacklogFixture(t, "ply")
+			project, err := f.show("ply")
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := loop.Open("ply", project.Project.Data())
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(t.TempDir(), "input.txt")
+			if err := os.WriteFile(file, []byte("Backlog file"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				add := []string{"add", "--no-repo", "--agent", backlogTestAgent, "--title", "Work"}
+				args, stdin := add, "Work details"
+				if operation == "add-file" {
+					args = append(args, "--file", file)
+					stdin = ""
+				} else if operation != "add" {
+					seed := decodeBacklogItem(t, f.success(t, stdin, append(add, "--project", "ply", "--format", "json")...))
+					id := seed.ID
+					switch operation {
+					case "assess":
+						args = []string{"assess", id, "--outcome", "ready", "--why", "Checked", "--agent", "other"}
+					case "agent":
+						f.success(t, "", "agent", id, "other", "--project", "ply")
+						args = []string{"agent", id, backlogTestAgent}
+					case "reopen":
+						f.success(t, "", "status", "--value", "done", id, "--project", "ply")
+						args = []string{"status", "--value", "open", id}
+					case "close":
+						args = []string{"status", "--value", "done", id}
+					case "tags":
+						args = []string{"tags", id, "--topic", "Work"}
+					case "type":
+						args = []string{"type", id, "feil"}
+					default:
+						args = []string{"note", id}
+					}
+				}
+				owner := backlogTestAgent
+				if operation == "other-owner" {
+					owner = "other"
+				}
+				if operation != "no-job" {
+					if _, err := store.Add(loop.Job{ID: "wake", Type: loop.WakeJob, Owner: owner, Enabled: true, Schedule: "0 * * * *"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if operation == "request-error" {
+					dir, err := project.Project.Data().Loop()
+					if err != nil {
+						t.Fatal(err)
+					}
+					lock := filepath.Join(dir, "locks", ".jobs.lock")
+					// Leave the job readable and prevent RequestRun from opening its lock.
+					if err := os.Rename(lock, lock+".fixture"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(lock, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cmd := newBacklogCommandWithDirectory(workspace.SystemDependenciesAt(f.workspace).Files, backlogDirectory(f.show))
+				var out, stderr bytes.Buffer
+				cmd.SetIn(strings.NewReader(stdin))
+				cmd.SetOut(&out)
+				cmd.SetErr(&stderr)
+				cmd.SetArgs(append(args, "--project", "ply", "--format", "json"))
+				if err := cmd.Execute(); err != nil {
+					t.Fatalf("backlog write: %v, stderr %s", err, stderr.String())
+				}
+				if operation == "request-error" {
+					if strings.Count(stderr.String(), "warning:") != 1 {
+						t.Fatalf("want one wake warning, got %q", stderr.String())
+					}
+					item := decodeBacklogItemOutput(t, out.String())
+					written := decodeBacklogItem(t, f.success(t, "", "show", item.ID, "--project", "ply", "--format", "json"))
+					if len(written.Notes) != 1 || written.Notes[0].Text != stdin {
+						t.Fatalf("note was not stored: %+v", written.Notes)
+					}
+					return
+				}
+				if stderr.Len() != 0 {
+					t.Fatalf("unexpected warning: %s", stderr.String())
+				}
+				if operation != "no-job" {
+					job, err := store.Show("wake")
+					wantRequest := operation != "close" && operation != "other-owner"
+					if err != nil || (job.RequestedRunAt != nil) != wantRequest {
+						t.Fatalf("requested_run_at = %v, want request %t, err %v", job.RequestedRunAt, wantRequest, err)
+					}
+				}
+			})
+		})
 	}
 }

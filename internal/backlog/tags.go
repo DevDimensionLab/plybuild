@@ -33,11 +33,11 @@ func (s Store) SetTags(id string, repos, topics []string) (Item, error) {
 	if _, err := os.Stat(s.dir); errors.Is(err, fs.ErrNotExist) {
 		return Item{}, notFound(id)
 	}
-	unlock, err := s.lock()
+	finishWrite, err := s.lockItemWrite()
 	if err != nil {
 		return Item{}, err
 	}
-	defer unlock()
+	defer finishWrite()
 	item, err := s.read(id)
 	if err != nil || (slices.Equal(item.Repos, repos) && slices.Equal(item.Topics, topics)) {
 		return item, err
@@ -68,11 +68,11 @@ func (s Store) AddNoteTagged(id, text, author string, repos, topics []string) (I
 	if _, err := os.Stat(s.dir); errors.Is(err, fs.ErrNotExist) {
 		return Item{}, notFound(id)
 	}
-	unlock, err := s.lock()
+	finishWrite, err := s.lockItemWrite()
 	if err != nil {
 		return Item{}, err
 	}
-	defer unlock()
+	defer finishWrite()
 	item, err := s.read(id)
 	if err != nil {
 		return Item{}, err
@@ -100,11 +100,11 @@ func (s Store) SetNoteTags(id string, index int, repos, topics []string) (Item, 
 	if _, err := os.Stat(s.dir); errors.Is(err, fs.ErrNotExist) {
 		return Item{}, notFound(id)
 	}
-	unlock, err := s.lock()
+	finishWrite, err := s.lockItemWrite()
 	if err != nil {
 		return Item{}, err
 	}
-	defer unlock()
+	defer finishWrite()
 	item, err := s.read(id)
 	if err != nil {
 		return Item{}, err

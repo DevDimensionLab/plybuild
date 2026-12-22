@@ -64,8 +64,27 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 		if skip == "" && mail.pending {
 			skip = "message_pending"
 		}
+		title, text := wakeMessageTitle, wakeMessageText
 		if skip == "" {
-			if skip, err = d.wakeBacklog(owner.Record); err != nil {
+			pending, err := d.pendingLoopEpics(job)
+			if err != nil {
+				return result, err
+			}
+			if len(pending) != 0 {
+				title = "Loop-Epic venter på gjennomgang"
+				var body strings.Builder
+				for _, item := range pending {
+					fmt.Fprintf(&body, "Epic %s fra loop-jobben %s/%s venter på gjennomgang. Før neste kjøring, bruk ply workspace epic integrate eller ply workspace epic discard for Epicen. Bruk --repo %s for begge, og --target-ref %s --expected-target-oid %s ved integrering. ",
+						item.Epic, job.Project, item.Job, item.Repo, item.BaseRef, item.BaseOID)
+					if item.HeadOID != nil {
+						fmt.Fprintf(&body, "Bruk --expected-epic-oid %s ved integrering eller --expected-oid %s ved forkasting. ", *item.HeadOID, *item.HeadOID)
+					} else {
+						fmt.Fprintf(&body, "Se tilstanden med ply workspace epic show %s. ", item.Epic)
+					}
+					body.WriteString("Bruk --apply etter at du har kontrollert forhåndsvisningen.\n")
+				}
+				text = strings.TrimSpace(body.String())
+			} else if skip, err = d.wakeBacklog(owner.Record); err != nil {
 				return result, err
 			}
 		}
@@ -77,8 +96,28 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 			return result, nil
 		}
 
-		result.Delivery, err = d.sendLoopMessage(stderr, records, job, runID, wakeMessageTitle, wakeMessageText)
+		result.Delivery, err = d.sendLoopMessage(stderr, records, job, runID, title, text)
 		return result, err
+	}
+}
+
+func (d agentMessageDependencies) pendingLoopEpics(job loop.Job) ([]loop.PendingEpic, error) {
+	project, err := resolveAssignmentProject(d.register.workspace, job.Project)
+	if err != nil {
+		return nil, err
+	}
+	store, err := loop.Open(job.Project, project.Data())
+	if err != nil {
+		return nil, err
+	}
+	work := taskwork.SystemDependencies()
+	work.Files = d.register.workspace.Files
+	return store.WithWorktrees(loopWorktrees{d: work, project: project.ID}).PendingEpics(job.Owner)
+}
+
+func warnWakeRequest(stderr io.Writer, project string, err error) {
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: could not request wake in project %s: %q\n", project, err.Error())
 	}
 }
 

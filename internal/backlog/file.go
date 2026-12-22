@@ -88,11 +88,11 @@ func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority
 			_ = os.Remove(temp)
 		}
 	}()
-	unlock, err := s.lock()
+	finishWrite, err := s.lockItemWrite()
 	if err != nil {
 		return Item{}, err
 	}
-	defer unlock()
+	defer finishWrite()
 	now := s.now().UTC()
 	for attempt := 0; attempt < maxIDAttempts; attempt++ {
 		id, taken, err := s.candidateID(now)
@@ -198,14 +198,7 @@ func (s Store) publish(item Item, directory string) error {
 	if err := syncDirectory(s.filesDir()); err != nil {
 		return ioError("sync files directory", err)
 	}
-	contents, err := encode(item)
-	if err != nil {
-		return err
-	}
-	if err := s.replace(s.path(item.ID), contents, 0o644); err != nil {
-		return ioError("write item "+item.ID, err)
-	}
-	return nil
+	return s.write(item)
 }
 
 // validFileName accepts one UTF-8 path element; the name is never a path.

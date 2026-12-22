@@ -667,6 +667,7 @@ func Apply(d Dependencies, root string, r AnswerRequest) (AnswerStatus, error) {
 		return out, e
 	}
 	var out AnswerStatus
+	published := false
 	e := withLock(st, func() error {
 		var e error
 		if out, e = decide(); out.Kind != "" {
@@ -678,18 +679,19 @@ func Apply(d Dependencies, root string, r AnswerRequest) (AnswerStatus, error) {
 		if e = publish(answerPath(st, id), answerRecord{Request: r, RequestSHA256: sha, RecordedAtUTC: d.now()}); e != nil {
 			return e
 		}
+		published = true
 		return d.fault("after_answer_publish")
 	})
-	if e == nil {
-		q, e := view(st, id)
-		return classify(s, q, e), nil
-	}
-	if out.Kind != "" {
+	if e != nil && out.Kind != "" {
 		return out, e
 	}
-	// An interrupted write reports only what a fresh read proves.
 	q, ve := view(st, id)
-	if observed := classify(s, q, ve); observed.State == StatusRecorded || observed.State == StatusOtherWinner {
+	observed := classify(s, q, ve)
+	if published && observed.State == StatusRecorded && d.AnswerRecorded != nil {
+		d.AnswerRecorded(q)
+	}
+	// An interrupted write reports only what a fresh read proves.
+	if e == nil || observed.State == StatusRecorded || observed.State == StatusOtherWinner {
 		return observed, e
 	}
 	s.Reasons = append(s.Reasons, Reason{CodeOutcomeUnknown, "The apply attempt was interrupted; read status for the same request before any new attempt."})

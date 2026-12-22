@@ -25,6 +25,7 @@ type Store struct {
 	editor        string
 	worktrees     Worktrees
 	wake          Wake
+	wakeWarning   func(Job, error)
 }
 
 func Open(project string, area projectdata.Area) (Store, error) {
@@ -176,6 +177,27 @@ func (s Store) Remove(id string) (err error) {
 }
 
 func (s Store) Jobs() ([]JobView, error) {
+	jobs, err := s.readJobs()
+	if err != nil {
+		return nil, err
+	}
+	for i := range jobs {
+		view := &jobs[i]
+		runs, err := s.jobRuns(view.ID)
+		if err != nil {
+			return nil, err
+		}
+		view.Wake = wakeState(view.Job, runs)
+		if len(runs) != 0 {
+			view.LastRun = &runs[0]
+			view.Running = runs[0].Status == Running
+		}
+	}
+	return jobs, nil
+}
+
+// readJobs reads job definitions without consulting or modifying run history.
+func (s Store) readJobs() ([]JobView, error) {
 	entries, err := readDir(filepath.Join(s.root, "jobs"))
 	if err != nil {
 		return nil, err
@@ -195,17 +217,9 @@ func (s Store) Jobs() ([]JobView, error) {
 		if err != nil && !legacyWake {
 			return nil, err
 		}
-		runs, err := s.jobRuns(id)
-		if err != nil {
-			return nil, err
-		}
-		view := JobView{JobDetails: JobDetails{Job: job, Wake: wakeState(job, runs)}}
+		view := JobView{JobDetails: JobDetails{Job: job}}
 		if legacyWake {
 			view.Error = errWakeContent
-		}
-		if len(runs) != 0 {
-			view.LastRun = &runs[0]
-			view.Running = runs[0].Status == Running
 		}
 		jobs = append(jobs, view)
 	}

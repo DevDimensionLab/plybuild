@@ -16,6 +16,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
@@ -1366,5 +1367,115 @@ func finishWakePreparation(t *testing.T, store assignment.Store, id string) {
 	}
 	if _, err := store.Done(id, taken.Holder.Claim); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func assertWakeRequested(t *testing.T, project string, want bool) {
+	t.Helper()
+	out, err := executeLoop(t, "", "job", "show", "wake", "--project", project)
+	var job loop.Job
+	if err != nil || json.Unmarshal([]byte(out), &job) != nil || (job.RequestedRunAt != nil) != want {
+		t.Fatalf("wake request in %s: want %t, got %s, %v", project, want, out, err)
+	}
+}
+
+func TestLoopWorktreeRequestsWake(t *testing.T) {
+	f := newLoopWorktreeFixture(t)
+	for _, project := range []string{"a", "b"} {
+		if out, err := executeLoop(t, wakeJobInput, "job", "add", "--project", project); err != nil {
+			t.Fatalf("add wake: %s, %v", out, err)
+		}
+	}
+	if out, err := executeLoop(t, f.job(t, func(job map[string]any) { job["owner"] = "b-plan" }), "job", "add", "--project", "a"); err != nil {
+		t.Fatalf("add worktree job: %s, %v", out, err)
+	}
+	if run := f.run(t, "none", ""); run.Worktree == nil || !run.Worktree.Discarded {
+		t.Fatalf("want discarded Epic: %+v", run.Worktree)
+	}
+	assertWakeRequested(t, "a", false)
+	f.run(t, "commit", "")
+	assertWakeRequested(t, "a", true)
+	assertWakeRequested(t, "b", false)
+}
+
+func TestLoopWakeForPendingEpic(t *testing.T) {
+	f := newLoopWorktreeFixture(t)
+	registerPost(t, agentregister.Record{
+		Actor: "claude:" + messageRecipientID, Name: "b-plan", Project: "a", Repo: "a-app", Cwd: f.repo,
+	})
+	recipient := herdrAgent("claude", messageRecipientID, "w1:p2", "w1:t2", f.root)
+	recipient.Status = "idle"
+	h := &fakeMessageHerdr{screen: messageFieldEmpty}
+	h.agents = append(h.agents, recipient)
+	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "Planner"}}
+	d := messageDependencies(h, workspace.SystemDependenciesAt(f.root))
+	d.machine = idleMachine
+	for _, project := range []string{"a", "b"} {
+		if out, err := executeLoop(t, wakeJobInput, "job", "add", "--project", project); err != nil {
+			t.Fatalf("add wake: %s, %v", out, err)
+		}
+	}
+	if out, err := executeLoop(t, f.job(t, func(job map[string]any) { job["owner"] = "b-plan" }), "job", "add", "--project", "a"); err != nil {
+		t.Fatalf("add worktree job: %s, %v", out, err)
+	}
+	w := f.run(t, "commit", "").Worktree
+	runWake := func(project, skip string) loop.Run {
+		t.Helper()
+		out, err := executeLoopWith(t, d, "", "run", "wake", "--trigger", "schedule", "--project", project)
+		var run loop.Run
+		if json.Unmarshal([]byte(out), &run) != nil || (err == nil) != (skip == "") || skip != "" && (run.Error == nil || run.Error.Code != skip) {
+			t.Fatalf("wake in %s: %s, %v", project, out, err)
+		}
+		return run
+	}
+	runWake("b", loop.NoBacklogItem)
+	wake := runWake("a", "")
+	if wake.Delivery == nil || wake.Delivery.Outcome != agentmessage.OutcomeDelivered {
+		t.Fatalf("delivery: %+v", wake.Delivery)
+	}
+	store := assignment.Open(filepath.Join(f.root, "a", "data", "assignments"))
+	msg, err := store.Read(wake.Delivery.AssignmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{w.Epic, "sweep", "ply workspace epic integrate", "ply workspace epic discard", "--apply"} {
+		if !strings.Contains(msg.Text, part) {
+			t.Errorf("text missing %q: %s", part, msg.Text)
+		}
+	}
+}
+
+func TestPendingEpicWakeIncludesReviewInputs(t *testing.T) {
+	f := newLoopWorktreeFixture(t)
+	registerPost(t, agentregister.Record{
+		Actor: "claude:" + messageRecipientID, Name: "b-plan", Project: "a", Repo: "a-app", Cwd: f.repo,
+	})
+	recipient := herdrAgent("claude", messageRecipientID, "w1:p2", "w1:t2", f.root)
+	recipient.Status = "idle"
+	h := &fakeMessageHerdr{screen: messageFieldEmpty}
+	h.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "Planner"}}
+	h.agents = append(h.agents, recipient)
+	d := messageDependencies(h, workspace.SystemDependenciesAt(f.root))
+	d.machine = idleMachine
+	if out, err := executeLoop(t, wakeJobInput, "job", "add", "--project", "a"); err != nil {
+		t.Fatalf("add wake: %s, %v", out, err)
+	}
+	if out, err := executeLoop(t, f.job(t, func(job map[string]any) { job["owner"] = "b-plan" }), "job", "add", "--project", "a"); err != nil {
+		t.Fatalf("add worktree job: %s, %v", out, err)
+	}
+	w := f.run(t, "commit", "").Worktree
+	out, err := executeLoopWith(t, d, "", "run", "wake", "--trigger", "schedule", "--project", "a")
+	var wake loop.Run
+	if err != nil || json.Unmarshal([]byte(out), &wake) != nil || wake.Delivery == nil {
+		t.Fatalf("wake: %s, %v", out, err)
+	}
+	msg, err := assignment.Open(filepath.Join(f.root, "a", "data", "assignments")).Read(wake.Delivery.AssignmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{w.Repo, w.BaseRef, w.BaseOID, *w.HeadOID, "forhåndsvisningen"} {
+		if !strings.Contains(msg.Text, part) {
+			t.Errorf("text missing %q: %s", part, msg.Text)
+		}
 	}
 }

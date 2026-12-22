@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 )
 
 var fixedTime = time.Date(2026, 11, 4, 21, 30, 0, 0, time.UTC)
@@ -931,5 +933,24 @@ func TestStoredAssessmentWithoutOutcomeIsInvalid(t *testing.T) {
 				t.Fatalf("read = %v, list = %+v, %v", err, list, listErr)
 			}
 		})
+	}
+}
+
+func TestItemWrittenObserverRunsAfterUnlock(t *testing.T) {
+	store := testStore(t)
+	var observed string
+	store = store.WithItemWritten(func(item Item) {
+		lock, err := filelock.Acquire(filepath.Join(store.dir, lockName), filelock.Options{Nonblocking: true})
+		if err != nil {
+			t.Fatalf("observer could not acquire backlog lock: %v", err)
+		}
+		if err := lock.Release(); err != nil {
+			t.Fatal(err)
+		}
+		observed = item.ID
+	})
+	item, err := store.Add("New item", "Text", fixtureAgent)
+	if err != nil || observed != item.ID || observed == "" {
+		t.Fatalf("item %q, observed %q, error %v", item.ID, observed, err)
 	}
 }
