@@ -29,12 +29,11 @@ func quotaAlertID(reserveID, eventID string) bool {
 	return eventID == reserveID+"-6h" || eventID == reserveID+"-48h"
 }
 
-func nativeQuotaAlert(r Request) bool {
-	return r.Source.Activity == quotaAlertActivity &&
+func nativePlyAlert(r Request) bool {
+	return validNativeAlertID(r) &&
 		r.Source.Worktree == r.Presentation.OriginCWD && r.Presentation.Herdr == nil &&
 		r.Sender.ActorClaim == quotaAlertProvider && r.Event.Type == "agent_finished" &&
-		r.Public.Status == "ready_for_your_check" && r.Public.NextActor == "user" &&
-		quotaAlertID(r.Source.Run, r.Event.ID)
+		r.Public.Status == "ready_for_your_check" && r.Public.NextActor == "user"
 }
 
 func quotaAlertConfigDir() (string, error) {
@@ -51,11 +50,11 @@ func quotaAlertConfigDir() (string, error) {
 
 // The retired quota-alert job's notify.py key is sorted, compact UTF-8 JSON
 // with one trailing newline. The folder and its lock are shared with that job.
-func quotaAlertEventDir(routePath string, alert QuotaAlert) (string, error) {
+func nativeAlertEventDir(routePath string, req Request) (string, error) {
 	keyJSON, err := canonicaljson.Marshal(canonicaljson.Object{
-		{Name: "activity", Value: quotaAlertActivity},
-		{Name: "event", Value: alert.EventID},
-		{Name: "run", Value: alert.ReserveID},
+		{Name: "activity", Value: req.Source.Activity},
+		{Name: "event", Value: req.Event.ID},
+		{Name: "run", Value: req.Source.Run},
 	})
 	if err != nil {
 		return "", invalid()
@@ -130,7 +129,7 @@ func bindQuotaAlert(dir *os.File, routePath, stateRoot, sha string) error {
 	}
 	var got binding
 	if _, err := strict(raw, &got); err != nil || got != want {
-		return conflict("binding_changed", "The preserved quota notification route binding has changed.")
+		return conflict("binding_changed", "The preserved notification route binding has changed.")
 	}
 	return nil
 }
@@ -170,7 +169,7 @@ func quotaAlertAppLink(routePath string) (string, error) {
 	return value.Link, nil
 }
 
-func quotaAlertRequest(getwd func() (string, error), req Request, routePath string, alert QuotaAlert, now time.Time) ([]byte, error) {
+func nativeAlertRequest(getwd func() (string, error), req Request, routePath string, now time.Time) ([]byte, error) {
 	const timezone = "Europe/Oslo"
 	zone, err := time.LoadLocation(timezone)
 	if err != nil {
@@ -204,7 +203,8 @@ func quotaAlertRequest(getwd func() (string, error), req Request, routePath stri
 	req.Event.Type = "agent_finished"
 	req.Event.Phase = "after_start"
 	req.Event.OccurredAt = stamp(now)
-	req.Public = Public{TaskTitle: alert.Title, Summary: alert.Summary, NextAction: alert.NextAction, NextActor: "user", Status: "ready_for_your_check"}
+	req.Public.NextActor = "user"
+	req.Public.Status = "ready_for_your_check"
 	req.Presentation = &Presentation{
 		Provider: quotaAlertProvider, OriginCWD: cwd, ContextRoot: root, Context: filepath.ToSlash(context),
 		Timezone: timezone, LocalOccurredAt: now.In(zone).Format(time.RFC3339), AppLink: link,
@@ -217,6 +217,17 @@ func SendQuotaAlert(d Dependencies, routePath string, alert QuotaAlert) (string,
 		!quotaAlertID(alert.ReserveID, alert.EventID) {
 		return "", invalid()
 	}
+	req := Request{
+		Source: Source{Activity: quotaAlertActivity, Run: alert.ReserveID},
+		Event:  &Event{ID: alert.EventID},
+		Public: Public{TaskTitle: alert.Title, Summary: alert.Summary, NextAction: alert.NextAction},
+	}
+	return sendNativeAlert(d, routePath, req)
+}
+
+// Quota and workspace alerts use the same route, durable reservation and
+// replay handling. Their event identities belong to separate activities.
+func sendNativeAlert(d Dependencies, routePath string, req Request) (string, error) {
 	if routePath == "" {
 		dir, err := quotaAlertConfigDir()
 		if err != nil {
@@ -237,12 +248,9 @@ func SendQuotaAlert(d Dependencies, routePath string, alert QuotaAlert) (string,
 		return "", err
 	}
 	sha := Digest(raw)
-	req := Request{
-		Route: route.Name, Source: Source{Activity: quotaAlertActivity, Run: alert.ReserveID},
-		Event: &Event{ID: alert.EventID},
-	}
+	req.Route = route.Name
 	id := identity(req)
-	eventDir, err := quotaAlertEventDir(routePath, alert)
+	eventDir, err := nativeAlertEventDir(routePath, req)
 	if err != nil {
 		return "", err
 	}
@@ -294,10 +302,13 @@ func SendQuotaAlert(d Dependencies, routePath string, alert QuotaAlert) (string,
 	if err := bindQuotaAlert(dir, routePath, route.StateRoot, sha); err != nil {
 		return "", err
 	}
-	const leaf = "quota-alert-request.json"
+	leaf := "workspace-clean-request.json"
+	if req.Source.Activity == quotaAlertActivity {
+		leaf = "quota-alert-request.json"
+	}
 	raw, err = readAt(dir, leaf, 64<<10, true)
 	if errors.Is(err, os.ErrNotExist) {
-		raw, err = quotaAlertRequest(d.Getwd, req, routePath, alert, d.Now())
+		raw, err = nativeAlertRequest(d.Getwd, req, routePath, d.Now())
 		if err != nil {
 			return "", err
 		}
@@ -312,7 +323,7 @@ func SendQuotaAlert(d Dependencies, routePath string, alert QuotaAlert) (string,
 	}
 	stored, err := parseStoredRequest(raw, secret)
 	if err != nil || identity(stored) != id {
-		return "", conflict("binding_changed", "The preserved quota notification does not match this event.")
+		return "", conflict("binding_changed", "The preserved notification does not match this event.")
 	}
 	in := Input{Operation: "send", Route: routePath, File: filepath.Join(eventDir, leaf)}
 	out, err := Execute(deps, in)
@@ -321,7 +332,7 @@ func SendQuotaAlert(d Dependencies, routePath string, alert QuotaAlert) (string,
 	}
 	preview := out.(Preview)
 	if preview.Route.SHA256 != sha || preview.ID != id {
-		return "", conflict("binding_changed", "The quota notification route or request changed before sending.")
+		return "", conflict("binding_changed", "The notification route or request changed before sending.")
 	}
 	if preview.ExistingState != nil {
 		if *preview.ExistingState == "transport_acknowledged" {

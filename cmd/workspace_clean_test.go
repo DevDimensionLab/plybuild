@@ -1,0 +1,350 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
+	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+)
+
+func TestWorkspaceCleanUsesNewestModification(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		dry  bool
+	}{{"apply", false}, {"dry run", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, root := viewFixture(t)
+			tmp := filepath.Join(root, ".build", "tmp")
+			agent := filepath.Join(tmp, "aabbccdd")
+			otherAgent := filepath.Join(tmp, "eeff0011")
+			kept := filepath.Join(agent, "checkout", "deep", "new")
+			oldDir := filepath.Join(agent, "module")
+			oldFile := filepath.Join(otherAgent, "old.txt")
+			outside := filepath.Join(root, "outside")
+			for _, dir := range []string{agent, outside} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link := filepath.Join(agent, "link")
+			if err := os.Symlink(outside, link); err != nil {
+				t.Fatal(err)
+			}
+			linkInfo, err := os.Lstat(link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Use the link's recorded mtime as the fixture's origin, then
+			// set every other timestamp and the fake clock relative to it.
+			old := linkInfo.ModTime()
+			now := old.Add(72 * time.Hour)
+			d.WorkClock = workspaceListClock{now}
+			for _, file := range []string{filepath.Join(oldDir, "nested", "file"), oldFile, kept, filepath.Join(outside, "keep")} {
+				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte("abc"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, path := range []string{oldDir, filepath.Join(oldDir, "nested"), filepath.Join(oldDir, "nested", "file"), oldFile, filepath.Join(agent, "checkout"), filepath.Dir(kept)} {
+				if err := os.Chtimes(path, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chtimes(kept, now, now); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(oldDir, "nested"), 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Chmod(filepath.Join(oldDir, "nested"), 0o700); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					t.Error(err)
+				}
+			})
+			idLink := filepath.Join(tmp, "01234567")
+			if err := os.Symlink(outside, idLink); err != nil {
+				t.Fatal(err)
+			}
+
+			args := []string{"--format", "json"}
+			if tc.dry {
+				args = append(args, "--dry-run")
+			}
+			out, err := executeWorkspaceClean(t, d, workspaceCleanTestEnv(t), args...)
+			if err != nil {
+				t.Fatalf("workspace clean: %v", err)
+			}
+			var result struct {
+				DryRun  bool `json:"dry_run"`
+				Deleted struct {
+					Entries int
+					Bytes   int64
+				}
+				WouldDelete struct {
+					Entries int
+					Bytes   int64
+					Paths   []string
+				} `json:"would_delete"`
+				Areas []struct {
+					Path  string
+					Bytes int64
+				}
+			}
+			if err := json.Unmarshal([]byte(out), &result); err != nil {
+				t.Fatal(err)
+			}
+			counts := result.Deleted
+			if tc.dry {
+				counts.Entries, counts.Bytes = result.WouldDelete.Entries, result.WouldDelete.Bytes
+				if len(result.WouldDelete.Paths) != 3 {
+					t.Fatalf("dry run did not list the candidates: %s", out)
+				}
+				if result.Deleted.Entries != 0 {
+					t.Fatalf("dry run reported deletion: %s", out)
+				}
+			}
+			if result.DryRun != tc.dry || counts.Entries != 3 || counts.Bytes != int64(6+len(outside)) {
+				t.Fatalf("cleanup counts: %s", out)
+			}
+			wantBytes := int64(3 + len(outside))
+			if tc.dry {
+				wantBytes += counts.Bytes
+			}
+			if len(result.Areas) != 1 || result.Areas[0].Path != tmp || result.Areas[0].Bytes != wantBytes {
+				t.Fatalf("temp area: %s", out)
+			}
+			for _, path := range []string{kept, filepath.Join(outside, "keep"), agent, otherAgent, idLink} {
+				if _, err := os.Lstat(path); err != nil {
+					t.Errorf("wanted to keep %s: %v", path, err)
+				}
+			}
+			for _, path := range []string{oldDir, oldFile, link} {
+				_, err := os.Lstat(path)
+				if tc.dry && err != nil || !tc.dry && !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("unexpected state of %s: %v", path, err)
+				}
+			}
+			if tc.dry {
+				info, err := os.Stat(filepath.Join(oldDir, "nested"))
+				if err != nil || info.Mode().Perm()&0o200 != 0 {
+					t.Errorf("dry run changed the read-only directory: %v, %v", info, err)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkspaceCleanRefusesLinkedTempRoot(t *testing.T) {
+	t.Parallel()
+	d, root := viewFixture(t)
+	tmp := filepath.Join(root, ".build", "tmp")
+	if err := os.MkdirAll(filepath.Dir(tmp), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, tmp); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runWorkspaceView(t, d, "clean", "--dry-run")
+	if err != nil || !strings.Contains(out, tmp) || !strings.Contains(out, "not a directory") {
+		t.Fatalf("linked temp root: %q, %v", out, err)
+	}
+	if info, err := os.Lstat(tmp); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("temp root entry was changed: %v, %v", info, err)
+	}
+}
+
+func TestWorkspaceCleanAlertsOncePerDay(t *testing.T) {
+	d, root := viewFixture(t)
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	route := filepath.Join(root, "route.json")
+	raw := fmt.Sprintf(`{"kind":"ply.workflow.notification-route","schema_version":1,"name":"fixture","transport":"slack_incoming_webhook","channel_label":"#fixture","webhook_env":"FIXTURE_WEBHOOK","state_root":%q}`, filepath.Join(root, "notification-state"))
+	if err := os.WriteFile(route, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	posts := 0
+	deps := notification.Dependencies{
+		Getwd: func() (string, error) { return root, nil },
+		Now:   func() time.Time { return now },
+		LookupEnv: func(string) (string, bool) {
+			return "https://hooks.slack.com/services/T00000000/B00000000/fixturetoken1234567890", true
+		},
+		Transport: func(_ context.Context, _ string, body []byte) notification.Observation {
+			posts++
+			if !bytes.Contains(body, []byte("81.0")) && !bytes.Contains(body, []byte("82.0")) {
+				t.Errorf("alert does not show disk usage: %s", body)
+			}
+			return notification.Observation{Status: 200, Body: []byte("ok"), Dispatch: "started"}
+		},
+	}
+	percent := 80.0
+	env := workspaceCleanEnv{
+		diskUsed: func(string) (float64, error) { return percent, nil },
+		send: func(_ string, alert notification.WorkspaceCleanAlert) (string, error) {
+			return notification.SendWorkspaceCleanAlert(deps, route, alert)
+		},
+	}
+	check := func(want string, dry bool) {
+		t.Helper()
+		d.WorkClock = workspaceListClock{now}
+		args := []string{"--format", "json"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := executeWorkspaceClean(t, d, env, args...)
+		if err != nil || !strings.Contains(out, want) {
+			t.Fatalf("want %s, got %q, %v", want, out, err)
+		}
+	}
+	check(`"alerts": []`, false)
+	percent = 81
+	check(`"status": "would_send"`, true)
+	if posts != 0 {
+		t.Fatal("dry run sent a message")
+	}
+	if _, err := os.Stat(filepath.Join(root, "notification-events")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("dry run wrote notification state: %v", err)
+	}
+	check(`"status": "sent"`, false)
+	percent = 82
+	check(`"status": "already_sent"`, false)
+	if posts != 1 {
+		t.Fatalf("same day: %d notifications", posts)
+	}
+	now = now.AddDate(0, 0, 1)
+	check(`"status": "sent"`, false)
+	if posts != 2 {
+		t.Fatalf("next day: %d notifications", posts)
+	}
+}
+
+func executeWorkspaceClean(t *testing.T, d taskwork.Dependencies, env workspaceCleanEnv, args ...string) (string, error) {
+	t.Helper()
+	c := newWorkspaceCleanCommand(d, env)
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&bytes.Buffer{})
+	c.SilenceErrors, c.SilenceUsage = true, true
+	c.SetArgs(args)
+	err := c.Execute()
+	return out.String(), err
+}
+
+func workspaceCleanTestEnv(t *testing.T) workspaceCleanEnv {
+	return workspaceCleanEnv{
+		diskUsed: func(string) (float64, error) { return 0, nil },
+		send: func(string, notification.WorkspaceCleanAlert) (string, error) {
+			t.Fatal("unexpected alert")
+			return "", nil
+		},
+	}
+}
+
+func TestWorkspaceCleanMeasuresWorktreesAndPlanningRepo(t *testing.T) {
+	t.Parallel()
+	d, root := repoCheckFixture(t, [][2]string{{"repo", ".build/\n"}})
+	repo, linked, planning := filepath.Join(root, "repo"), filepath.Join(root, "linked"), filepath.Join(root, "plan")
+	git := func(args ...string) {
+		t.Helper()
+		options := []string{"-C", repo, "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"}
+		if out, err := exec.Command("git", append(options, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("commit", "-qm", "Fixture", "--allow-empty")
+	git("worktree", "add", "-qb", "linked", linked)
+	gitInitDir(t, planning, ".build/\n")
+	// A repo also registered as a planning companion has one size row.
+	for _, locator := range []string{planning, repo} {
+		_, err := workspace.UpdateProjectMetadata(d.Dependencies, workspace.ProjectMetadataInput{
+			Operation: workspace.ProjectCompanionAdd, ProjectID: "project", Role: workspace.CompanionPlanning, Locator: locator,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	sizes := map[string]int64{
+		filepath.Join(repo, ".build"):     50,
+		filepath.Join(linked, ".build"):   51,
+		filepath.Join(planning, ".build"): 17,
+	}
+	for path, size := range sizes {
+		file := filepath.Join(path, "go-build", "cached")
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(file, size); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+		if err := os.Chtimes(file, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.Files = viewCWD{d.Files, linked}
+	out, err := executeWorkspaceClean(t, d, workspaceCleanTestEnv(t), "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result workspaceCleanResult
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Areas) != 4 || len(result.Failures) != 0 || result.Deleted.Entries != 0 {
+		t.Fatalf("build areas or alerts: %s", out)
+	}
+	for _, area := range result.Areas[1:] {
+		want, ok := sizes[area.Path]
+		if !ok || area.Bytes == nil || *area.Bytes != want {
+			t.Errorf("incorrect build area in %s", out)
+		}
+		delete(sizes, area.Path)
+		info, err := os.Stat(filepath.Join(area.Path, "go-build", "cached"))
+		if err != nil || info.Size() != want {
+			t.Errorf("build cache was changed: %v, %v", info, err)
+		}
+	}
+}
+
+func TestWorkspaceCleanBuildAlertUsesStrictThreshold(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	linked := filepath.Join(root, "linked", ".build")
+	zero, threshold, above := int64(0), int64(50_000_000_000), int64(51_000_000_000)
+	result := workspaceCleanResult{Areas: []workspaceCleanArea{
+		{Path: filepath.Join(root, ".build", "tmp"), Bytes: &zero},
+		{Path: filepath.Join(root, "repo", ".build"), Bytes: &threshold},
+		{Path: linked, Bytes: &above},
+	}}
+	env := workspaceCleanTestEnv(t)
+	sends := 0
+	env.send = func(_ string, alert notification.WorkspaceCleanAlert) (string, error) {
+		sends++
+		if alert.Condition != linked || !strings.Contains(alert.Summary, "51.0 GB") || !strings.Contains(alert.Summary, "50.0 GB") {
+			t.Errorf("unexpected build alert: %+v", alert)
+		}
+		return "sent", nil
+	}
+	result.addAlerts(env, root)
+	if sends != 1 {
+		t.Fatalf("sent %d build alerts: %+v", sends, result.Alerts)
+	}
+}

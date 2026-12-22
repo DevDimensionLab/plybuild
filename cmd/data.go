@@ -91,7 +91,7 @@ func agentTempCategory(segments []string) string {
 // agentTempUsage is one item for each agent temp dir below <workspace
 // root>/.build/tmp, also an empty one, and agent-tmp/other for the rest.
 func agentTempUsage(ctx context.Context, workspaceRoot string) ([]dataUsageItem, error) {
-	tmp := filepath.Join(workspaceRoot, ".build", "tmp")
+	tmp := agentTempRoot(workspaceRoot)
 	entries, err := os.ReadDir(tmp)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil

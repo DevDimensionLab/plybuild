@@ -1,0 +1,472 @@
+package cmd
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
+	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/spf13/cobra"
+)
+
+const (
+	workspaceCleanAge   = 48 * time.Hour
+	workspaceDiskLimit  = 80
+	workspaceBuildLimit = 50_000_000_000
+)
+
+type workspaceCleanEnv struct {
+	diskUsed func(string) (float64, error)
+	send     func(string, notification.WorkspaceCleanAlert) (string, error)
+}
+
+func systemWorkspaceCleanEnv() workspaceCleanEnv {
+	return workspaceCleanEnv{
+		diskUsed: workspaceDiskUsed,
+		send: func(root string, alert notification.WorkspaceCleanAlert) (string, error) {
+			d := notification.SystemDependencies()
+			d.Getwd = func() (string, error) { return root, nil }
+			return notification.SendWorkspaceCleanAlert(d, "", alert)
+		},
+	}
+}
+
+type workspaceCleanCount struct {
+	Entries int   `json:"entries"`
+	Bytes   int64 `json:"bytes"`
+}
+
+type workspaceCleanPreview struct {
+	workspaceCleanCount
+	Paths []string `json:"paths"`
+}
+
+type workspaceCleanIssue struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
+}
+
+type workspaceCleanArea struct {
+	Path  string `json:"path"`
+	Bytes *int64 `json:"bytes"`
+}
+
+type workspaceCleanNotice struct {
+	Status  string `json:"status"`
+	Title   string `json:"title"`
+	Summary string `json:"summary"`
+	Error   string `json:"error,omitempty"`
+}
+
+type workspaceCleanResult struct {
+	DryRun      bool                   `json:"dry_run"`
+	Deleted     workspaceCleanCount    `json:"deleted"`
+	WouldDelete *workspaceCleanPreview `json:"would_delete,omitempty"`
+	Failures    []workspaceCleanIssue  `json:"failures"`
+	Areas       []workspaceCleanArea   `json:"areas"`
+	DiskUsed    *float64               `json:"disk_used_percent"`
+	Alerts      []workspaceCleanNotice `json:"alerts"`
+}
+
+func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *cobra.Command {
+	var dryRun bool
+	c := &cobra.Command{
+		Use:   "clean",
+		Short: "Remove stale agent temporary files and report disk usage",
+		Long: "Remove entries under each agent's workspace .build/tmp directory when their newest file or directory modification is at least two days old. " +
+			"Remove symbolic links without following them. Report deletions, errors and the sizes of workspace temp and repository .build directories. " +
+			"Notify once per day for a workspace disk above 80% used or a repository .build directory above 50 GB. Use --dry-run to preview.",
+		Args: viewNoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			cwd, err := workspace.ProjectPhysicalWorkingDirectory(d.Files)
+			if err != nil {
+				return err
+			}
+			root, err := d.LocateContainingWorkspace(cwd)
+			if err != nil {
+				return err
+			}
+			projects, err := workspace.DefinedProjects(d.Dependencies, root)
+			if err != nil {
+				return err
+			}
+			dir, err := os.OpenRoot(root)
+			if err != nil {
+				return err
+			}
+			defer dir.Close()
+			result := workspaceCleanResult{
+				DryRun: dryRun, Failures: []workspaceCleanIssue{}, Areas: []workspaceCleanArea{}, Alerts: []workspaceCleanNotice{},
+			}
+			if dryRun {
+				result.WouldDelete = &workspaceCleanPreview{Paths: []string{}}
+			}
+			result.cleanTemp(dir, d.WorkClock.Now().Add(-workspaceCleanAge))
+			result.measureBuilds(d, root, projects)
+			result.addAlerts(env, root)
+			return writeWorkspaceClean(c, result)
+		},
+	}
+	addViewFormat(c)
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be removed and what would trigger a notification")
+	return c
+}
+
+func (r *workspaceCleanResult) failure(path string, err error) {
+	r.Failures = append(r.Failures, workspaceCleanIssue{path, err.Error()})
+}
+
+// openCleanDirectory opens a single real directory relative to a pinned root.
+// A missing directory is normal. Comparing identities detects replacement
+// between inspecting the name and opening the directory.
+func openCleanDirectory(parent *os.Root, name string, info fs.FileInfo) (*os.Root, error) {
+	if info == nil {
+		var err error
+		info, err = parent.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !info.IsDir() {
+		return nil, errors.New("not a directory")
+	}
+	dir, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := dir.Stat(".")
+	if err == nil && !os.SameFile(info, opened) {
+		err = errors.New("directory was replaced while opening it")
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+func (r *workspaceCleanResult) cleanTemp(root *os.Root, cutoff time.Time) {
+	path := agentTempRoot(root.Name())
+	area := workspaceCleanArea{Path: path}
+	defer func() { r.Areas = append(r.Areas, area) }()
+
+	build, err := openCleanDirectory(root, ".build", nil)
+	if err != nil {
+		r.failure(path, err)
+		return
+	}
+	if build == nil {
+		area.Bytes = new(int64)
+		return
+	}
+	defer build.Close()
+	tmp, err := openCleanDirectory(build, "tmp", nil)
+	if err != nil {
+		r.failure(path, err)
+		return
+	}
+	if tmp == nil {
+		area.Bytes = new(int64)
+		return
+	}
+	defer tmp.Close()
+
+	dirs, err := fs.ReadDir(tmp.FS(), ".")
+	if err != nil {
+		r.failure(path, err)
+		return
+	}
+	for _, entry := range dirs {
+		if !entry.IsDir() || !agentTempIDPattern.MatchString(entry.Name()) {
+			continue
+		}
+		agentPath := filepath.Join(path, entry.Name())
+		agent, err := openCleanDirectory(tmp, entry.Name(), nil)
+		if err != nil {
+			r.failure(agentPath, err)
+		} else if agent != nil {
+			r.cleanAgent(agent, agentPath, cutoff)
+			_ = agent.Close()
+		}
+	}
+	area.Bytes = r.measureArea(tmp, path)
+}
+
+func (r *workspaceCleanResult) cleanAgent(agent *os.Root, path string, cutoff time.Time) {
+	entries, err := fs.ReadDir(agent.FS(), ".")
+	if err != nil {
+		r.failure(path, err)
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		entryPath := filepath.Join(path, name)
+		info, err := agent.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			r.failure(entryPath, err)
+			continue
+		}
+		if info.ModTime().After(cutoff) {
+			continue
+		}
+		tree, err := workspaceCleanTree(agent, name, info)
+		if err != nil {
+			r.failure(entryPath, err)
+			continue
+		}
+		if tree.newest.After(cutoff) {
+			continue
+		}
+		count := &r.Deleted
+		if r.DryRun {
+			count = &r.WouldDelete.workspaceCleanCount
+			r.WouldDelete.Paths = append(r.WouldDelete.Paths, entryPath)
+		} else {
+			current, err := agent.Lstat(name)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				r.failure(entryPath, err)
+				continue
+			}
+			if !os.SameFile(info, current) || !info.ModTime().Equal(current.ModTime()) {
+				continue
+			}
+			if err := taskwork.RemoveBuildEntry(agent, name); err != nil {
+				r.failure(entryPath, err)
+				continue
+			}
+		}
+		count.Entries++
+		count.Bytes += tree.bytes
+	}
+}
+
+type cleanTreeStats struct {
+	newest time.Time
+	bytes  int64
+}
+
+// workspaceCleanTree measures logical file sizes and the newest modification
+// of files and directories. No symlinks are followed, including when
+// descending into a directory that another process may replace.
+func workspaceCleanTree(parent *os.Root, name string, info fs.FileInfo) (cleanTreeStats, error) {
+	stat := cleanTreeStats{newest: info.ModTime()}
+	if !info.IsDir() {
+		stat.bytes = info.Size()
+		return stat, nil
+	}
+	dir, err := openCleanDirectory(parent, name, info)
+	if err != nil {
+		return stat, err
+	}
+	defer dir.Close()
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		return stat, err
+	}
+	for _, entry := range entries {
+		leaf := entry.Name()
+		info, err := dir.Lstat(leaf)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return stat, err
+		}
+		child, err := workspaceCleanTree(dir, leaf, info)
+		if err != nil {
+			return stat, err
+		}
+		stat.bytes += child.bytes
+		if child.newest.After(stat.newest) {
+			stat.newest = child.newest
+		}
+	}
+	latest, err := dir.Stat(".")
+	if err == nil && latest.ModTime().After(stat.newest) {
+		stat.newest = latest.ModTime()
+	}
+	return stat, err
+}
+
+func (r *workspaceCleanResult) measureArea(dir *os.Root, path string) *int64 {
+	info, err := dir.Stat(".")
+	if err != nil {
+		r.failure(path, err)
+		return nil
+	}
+	tree, err := workspaceCleanTree(dir, ".", info)
+	if err != nil {
+		r.failure(path, err)
+		return nil
+	}
+	return &tree.bytes
+}
+
+func (r *workspaceCleanResult) measureBuilds(d taskwork.Dependencies, root string, projects workspace.ProjectSnapshot) {
+	locators := map[string]bool{}
+	add := func(path string) {
+		if rel, err := filepath.Rel(root, path); err == nil && filepath.IsLocal(rel) {
+			locators[path] = true
+		}
+	}
+	for _, project := range projects.Projects {
+		for _, companion := range project.Companions {
+			if companion.Role == workspace.CompanionPlanning {
+				add(companion.Locator)
+			}
+		}
+	}
+	for _, repo := range projects.Repos {
+		add(repo.Locator)
+		if availability, diagnostic := workspace.ObserveMember(repo); availability != "" {
+			r.failure(repo.Locator, errors.New(diagnostic))
+			continue
+		}
+		inventory, err := d.WorkGit.ListWorktrees(repo)
+		if err != nil {
+			r.failure(repo.Locator, err)
+			continue
+		}
+		for _, entry := range inventory.Entries {
+			if !entry.Bare && !entry.Prunable {
+				add(entry.Locator)
+			}
+		}
+	}
+	for _, locator := range slices.Sorted(maps.Keys(locators)) {
+		path := filepath.Join(locator, ".build")
+		r.Areas = append(r.Areas, workspaceCleanArea{Path: path, Bytes: r.measureBuild(locator, path)})
+	}
+}
+
+func (r *workspaceCleanResult) measureBuild(locator, path string) *int64 {
+	root, err := os.OpenRoot(locator)
+	if err != nil {
+		r.failure(path, err)
+		return nil
+	}
+	defer root.Close()
+	build, err := openCleanDirectory(root, ".build", nil)
+	if err != nil {
+		r.failure(path, err)
+		return nil
+	}
+	if build == nil {
+		return new(int64)
+	}
+	defer build.Close()
+	return r.measureArea(build, path)
+}
+
+func (r *workspaceCleanResult) addAlerts(env workspaceCleanEnv, root string) {
+	largest := append([]workspaceCleanArea(nil), r.Areas...)
+	slices.SortStableFunc(largest, func(a, b workspaceCleanArea) int {
+		switch {
+		case a.Bytes == nil && b.Bytes == nil:
+			return 0
+		case a.Bytes == nil:
+			return 1
+		case b.Bytes == nil:
+			return -1
+		default:
+			return cmp.Compare(*b.Bytes, *a.Bytes)
+		}
+	})
+	var names []string
+	for _, area := range largest[:min(len(largest), 3)] {
+		if area.Bytes != nil {
+			rel, _ := filepath.Rel(root, area.Path)
+			names = append(names, fmt.Sprintf("%s %.1f GB", quotaAlertText(strings.Join(strings.Fields(rel), " "), 19), float64(*area.Bytes)/1e9))
+		}
+	}
+	summary := strings.TrimSpace(quotaAlertText("Størst: "+strings.Join(names, ", "), 100))
+	if len(names) == 0 {
+		summary = "Ingen områdestørrelser kunne leses."
+	}
+	add := func(condition, title string) {
+		alert := notification.WorkspaceCleanAlert{
+			Condition: condition, Title: strings.TrimSpace(quotaAlertText(title, 60)), Summary: summary,
+			NextAction: "Se størrelsene med ply workspace clean --dry-run.",
+		}
+		n := workspaceCleanNotice{Status: quotaAlertWouldSend, Title: alert.Title, Summary: alert.Summary}
+		if !r.DryRun {
+			status, err := env.send(root, alert)
+			n.Status = status
+			if err != nil {
+				n.Status, n.Error = "failed", err.Error()
+			}
+		}
+		r.Alerts = append(r.Alerts, n)
+	}
+
+	used, err := env.diskUsed(root)
+	if err != nil {
+		r.failure(root, err)
+	} else {
+		r.DiskUsed = &used
+		if used > workspaceDiskLimit {
+			add("disk", fmt.Sprintf("Diskbruk %.1f %%", used))
+		}
+	}
+	// The first area is workspace temp. Only repository/plan build areas
+	// have the independent build-size threshold.
+	for _, area := range r.Areas[1:] {
+		if area.Bytes != nil && *area.Bytes > workspaceBuildLimit {
+			rel, _ := filepath.Rel(root, area.Path)
+			add(area.Path, fmt.Sprintf("%.1f GB i %s", float64(*area.Bytes)/1e9, strings.Join(strings.Fields(rel), " ")))
+		}
+	}
+}
+
+func writeWorkspaceClean(c *cobra.Command, r workspaceCleanResult) error {
+	out := c.OutOrStdout()
+	if viewFormat(c) == "json" {
+		return writeAssignmentJSON(out, r)
+	}
+	var lines []string
+	if r.DryRun {
+		lines = append(lines, fmt.Sprintf("Would remove %d entries (%d bytes)", r.WouldDelete.Entries, r.WouldDelete.Bytes))
+		lines = append(lines, r.WouldDelete.Paths...)
+	} else {
+		lines = append(lines, fmt.Sprintf("Removed %d entries (%d bytes)", r.Deleted.Entries, r.Deleted.Bytes))
+	}
+	for _, issue := range r.Failures {
+		lines = append(lines, fmt.Sprintf("%s: %s", issue.Path, issue.Error))
+	}
+	for _, area := range r.Areas {
+		size := "size unavailable"
+		if area.Bytes != nil {
+			size = fmt.Sprintf("%d bytes", *area.Bytes)
+		}
+		lines = append(lines, fmt.Sprintf("%s: %s", area.Path, size))
+	}
+	if r.DiskUsed != nil {
+		lines = append(lines, fmt.Sprintf("Workspace disk used: %.1f%%", *r.DiskUsed))
+	}
+	for _, alert := range r.Alerts {
+		lines = append(lines, fmt.Sprintf("%s: %s. %s", alert.Status, alert.Title, alert.Summary))
+		if alert.Error != "" {
+			lines = append(lines, alert.Error)
+		}
+	}
+	_, err := fmt.Fprintln(out, strings.Join(lines, "\n"))
+	return err
+}

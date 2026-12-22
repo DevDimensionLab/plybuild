@@ -201,6 +201,8 @@ type agentTemp struct {
 	stderr                  io.Writer
 }
 
+func agentTempRoot(workspaceRoot string) string { return filepath.Join(workspaceRoot, ".build", "tmp") }
+
 func (t *agentTemp) dir(id string) string    { return filepath.Join(t.root, id) }
 func (t *agentTemp) marker(id string) string { return filepath.Join(t.root, id+".json") }
 
@@ -219,7 +221,7 @@ func (t *agentTemp) prepare(workspaceRoot, herePane string) (terminal string, er
 	if err != nil {
 		return "", err
 	}
-	t.root = filepath.Join(physical, ".build", "tmp")
+	t.root = agentTempRoot(physical)
 	if err = os.MkdirAll(t.root, 0o700); err != nil {
 		return "", err
 	}

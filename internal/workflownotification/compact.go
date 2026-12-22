@@ -54,7 +54,7 @@ func compactText(s string, max int) bool {
 func validCompact(r Request, fresh bool) bool {
 	p := r.Presentation
 	if p == nil || (p.Provider != "codex" && p.Provider != "claude" &&
-		(p.Provider != quotaAlertProvider || !nativeQuotaAlert(r))) ||
+		(p.Provider != quotaAlertProvider || !nativePlyAlert(r))) ||
 		!validPath(p.OriginCWD) || !validPath(p.ContextRoot) ||
 		r.SchemaVersion != appLinkSchema && (r.SchemaVersion == herdrSchema) != (p.Herdr != nil) ||
 		(r.SchemaVersion == appLinkSchema) != (p.AppLink != "") || p.AppLink != "" && (len(p.AppLink) > 200 || !appLink.MatchString(p.AppLink)) || p.Herdr != nil && (!compactText(p.Herdr.Workspace, 32) || !compactText(p.Herdr.Tab, 32)) ||

@@ -27,7 +27,7 @@ func CleanBuild(worktree string) (int, error) {
 		return 0, err
 	}
 	for i, entry := range entries {
-		if err = removeBuildEntry(root, entry.Name()); err != nil {
+		if err = RemoveBuildEntry(root, entry.Name()); err != nil {
 			return i, fmt.Errorf("remove %s: %w", filepath.Join(root.Name(), entry.Name()), err)
 		}
 	}
@@ -73,7 +73,9 @@ func readRootDirectory(root *os.Root, name string) ([]fs.DirEntry, error) {
 	return dir.ReadDir(-1)
 }
 
-func removeBuildEntry(root *os.Root, name string) error {
+// RemoveBuildEntry removes a rooted entry, retrying after giving the owner
+// access to its real directories if deletion fails for lack of permission.
+func RemoveBuildEntry(root *os.Root, name string) error {
 	err := root.RemoveAll(name)
 	if !errors.Is(err, fs.ErrPermission) {
 		return err
