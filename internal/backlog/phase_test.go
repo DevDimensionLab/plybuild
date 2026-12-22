@@ -82,7 +82,7 @@ func TestPhaseInWorkComesAfterTheOwnerQuestionAndBeforeNew(t *testing.T) {
 			}
 		})
 	}
-	if !ValidPhase(PhaseInWork) || PhaseValues != "done, waiting_on_owner, in_work, new, "+OutcomeValues {
+	if !ValidPhase(PhaseInWork) || PhaseValues != "done, waiting_on_owner, in_work, waiting_on_item, new, "+OutcomeValues {
 		t.Fatalf("in_work is not a listed phase: %s", PhaseValues)
 	}
 }

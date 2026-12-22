@@ -26,6 +26,8 @@ type HistoryItem struct {
 	Agent     string        `json:"agent"`
 	Archived  bool          `json:"archived"`
 	Phases    []PhaseChange `json:"phases"`
+	WaitsOn   *Wait         `json:"waits_on,omitempty"`
+	Summary   Summary       `json:"-"`
 }
 type HistoryResult struct {
 	From    string        `json:"from"`
@@ -40,25 +42,44 @@ func (s Store) History(archive Archive, waiting, inWork Periods, now time.Time) 
 	if err != nil {
 		return HistoryResult{}, err
 	}
+	from, _ := time.Parse(time.RFC3339, HistoryFrom)
+	return active.History(archive, waiting, inWork, from, now)
+}
+
+// History reconstructs phases from this active snapshot and the archive.
+// A zero cutoff includes all recorded history back to item creation.
+func (active ListResult) History(archive Archive, waiting, inWork Periods, from, now time.Time) (HistoryResult, error) {
 	groups, invalid, err := archive.readAll()
 	if err != nil {
 		return HistoryResult{}, err
 	}
-	from, _ := time.Parse(time.RFC3339, HistoryFrom)
-	result := HistoryResult{From: HistoryFrom, Items: []HistoryItem{}, Invalid: append(active.Invalid, invalid...)}
+	result := HistoryResult{From: from.UTC().Format(time.RFC3339Nano), Items: []HistoryItem{}, Invalid: append(active.Invalid, invalid...)}
+	items := make(map[string]Summary, len(active.Items))
+	for _, item := range active.Items {
+		items[item.ID] = item
+	}
+	for _, group := range groups {
+		for _, item := range group.Items {
+			items[item.ID] = item.historySummary()
+		}
+	}
 	add := func(item Summary, archived bool, file string) {
-		changes, err := item.history(from, now, waiting[item.ID], inWork[item.ID])
+		var dependency []Period
+		if item.WaitsOn != nil {
+			dependency = items[item.WaitsOn.Item].openPeriods(item.WaitsOn.At)
+		}
+		changes, err := item.history(from, now, waiting[item.ID], inWork[item.ID], dependency)
 		if err != nil {
 			result.Invalid = append(result.Invalid, InvalidFile{File: file, Error: item.ID + ": " + err.Error()})
 			return
 		}
-		result.Items = append(result.Items, HistoryItem{item.ID, item.CreatedAt, append([]string{}, item.Repos...), item.Agent, archived, changes})
+		result.Items = append(result.Items, HistoryItem{item.ID, item.CreatedAt, append([]string{}, item.Repos...), item.Agent, archived, changes, item.WaitsOn, item})
 	}
 	archived := map[string]bool{}
 	for _, group := range groups {
 		for _, item := range group.Items {
 			archived[item.ID] = true
-			add(item.historySummary(), true, group.Group+fileSuffix)
+			add(items[item.ID], true, group.Group+fileSuffix)
 		}
 	}
 	for _, item := range active.Items {
@@ -70,7 +91,7 @@ func (s Store) History(archive Archive, waiting, inWork Periods, now time.Time) 
 }
 
 func (item ArchivedItem) historySummary() Summary {
-	s := Summary{ID: item.ID, CreatedAt: item.CreatedAt, Repos: item.Repos, Agent: item.Agent, Status: StatusDone}
+	s := Summary{ID: item.ID, CreatedAt: item.CreatedAt, Repos: item.Repos, Agent: item.Agent, Status: StatusDone, WaitsOn: item.WaitsOn}
 	for _, v := range item.StatusChanges {
 		s.StatusChanges = append(s.StatusChanges, StatusChange(v))
 	}
@@ -84,10 +105,10 @@ func (item ArchivedItem) historySummary() Summary {
 }
 
 type historyEvent struct {
-	status           Status
-	notes            []NoteTime
-	assessments      []Assessment
-	waiting, working int
+	status                    Status
+	notes                     []NoteTime
+	assessments               []Assessment
+	waiting, working, blocked int
 }
 type timeline map[time.Time]*historyEvent
 
@@ -99,7 +120,7 @@ func (events timeline) at(t time.Time) *historyEvent {
 	return events[t]
 }
 
-func (item Summary) history(from, now time.Time, waiting, work []Period) ([]PhaseChange, error) {
+func (item Summary) history(from, now time.Time, waiting, work, dependency []Period) ([]PhaseChange, error) {
 	if item.Status == StatusDone && len(item.StatusChanges) == 0 {
 		return []PhaseChange{{Phase: PhaseDone}}, nil
 	}
@@ -139,6 +160,12 @@ func (item Summary) history(from, now time.Time, waiting, work []Period) ([]Phas
 			events.at(p.End).waiting--
 		}
 	}
+	for _, p := range dependency {
+		events.at(p.Start).blocked++
+		if !p.End.IsZero() {
+			events.at(p.End).blocked--
+		}
+	}
 	unknownStart := false
 	for _, p := range work {
 		if p.Start.IsZero() {
@@ -157,10 +184,10 @@ func (item Summary) history(from, now time.Time, waiting, work []Period) ([]Phas
 	}
 	var notes []NoteTime
 	var assessments []Assessment
-	waitCount, workCount := 0, 0
+	waitCount, workCount, blockedCount := 0, 0, 0
 	changes := []PhaseChange{}
 	record := func(at string, working bool) {
-		p := phase(status, item.Agent, notes, assessments, waitCount > 0, working)
+		p := phase(status, item.Agent, notes, assessments, waitCount > 0, working, blockedCount > 0)
 		if len(changes) == 0 || changes[len(changes)-1].Phase != p {
 			changes = append(changes, PhaseChange{at, p})
 		}
@@ -177,6 +204,7 @@ func (item Summary) history(from, now time.Time, waiting, work []Period) ([]Phas
 		assessments = append(assessments, e.assessments...)
 		waitCount += e.waiting
 		workCount += e.working
+		blockedCount += e.blocked
 		if !at.Before(from) {
 			record(at.Format(time.RFC3339Nano), workCount > 0)
 		}
@@ -185,4 +213,36 @@ func (item Summary) history(from, now time.Time, waiting, work []Period) ([]Phas
 		record("", true)
 	}
 	return changes, nil
+}
+
+// openPeriods gives the lifetime of the current dependency intersected with
+// the target's recorded open periods.
+func (item Summary) openPeriods(since string) []Period {
+	if item.ID == "" || item.Status == StatusDone && len(item.StatusChanges) == 0 {
+		return nil
+	}
+	start, _ := time.Parse(time.RFC3339Nano, since)
+	open := len(item.StatusChanges) == 0 || item.StatusChanges[0].Value != StatusOpen
+	var periods []Period
+	for _, change := range item.StatusChanges {
+		at, err := time.Parse(time.RFC3339Nano, change.At)
+		if err != nil {
+			continue
+		}
+		if at.Before(start) {
+			open = change.Value == StatusOpen
+			continue
+		}
+		if change.Value == StatusOpen && !open {
+			start, open = at, true
+		}
+		if change.Value == StatusDone && open {
+			periods = append(periods, Period{Start: start, End: at})
+			open = false
+		}
+	}
+	if open {
+		periods = append(periods, Period{Start: start})
+	}
+	return periods
 }

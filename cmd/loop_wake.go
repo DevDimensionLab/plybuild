@@ -270,13 +270,9 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 	if len(list.Invalid) != 0 {
 		return "", fmt.Errorf("read backlog in %s: %s: %s", project.ID, list.Invalid[0].File, list.Invalid[0].Error)
 	}
-	open := list.Items[:0]
-	for _, item := range list.Items {
-		if item.Status == backlog.StatusOpen && item.Agent == owner.Name {
-			open = append(open, item)
-		}
-	}
-	if len(open) == 0 {
+	if !slices.ContainsFunc(list.Items, func(item backlog.Summary) bool {
+		return item.Status == backlog.StatusOpen && item.Agent == owner.Name
+	}) {
 		return loop.NoBacklogItem, nil
 	}
 	ws, err := workspace.ObserveContaining(d.register.workspace)
@@ -296,15 +292,17 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 	if err != nil {
 		return "", fmt.Errorf("read active Epics in %s: %w", project.ID, err)
 	}
-	list.Items = open
 	list.SetPhases(waiting, inWork)
 	allWaiting, anyInWork := true, false
 	for _, item := range list.Items {
+		if item.Status != backlog.StatusOpen || item.Agent != owner.Name {
+			continue
+		}
 		switch item.Phase {
 		case backlog.PhaseNew, backlog.Phase(backlog.OutcomeReady):
 			return "", nil
 		}
-		allWaiting = allWaiting && item.Phase == backlog.PhaseWaitingOnOwner
+		allWaiting = allWaiting && (item.Phase == backlog.PhaseWaitingOnOwner || item.Phase == backlog.PhaseWaitingOnItem)
 		anyInWork = anyInWork || inWork[item.ID]
 	}
 	if allWaiting {

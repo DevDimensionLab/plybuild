@@ -89,6 +89,7 @@ type Item struct {
 	Priority      Priority       `json:"priority,omitempty"`
 	Type          Type           `json:"type,omitempty"`
 	Assessments   []Assessment   `json:"assessments,omitempty"`
+	WaitsOn       *Wait          `json:"waits_on,omitempty"`
 }
 
 // NoteTime is when a note was written and by whom, without its text.
@@ -119,6 +120,7 @@ type Summary struct {
 	Automation    Automation     `json:"automation,omitempty"`
 	AutomationWhy string         `json:"automation_why,omitempty"`
 	Assessments   []Assessment   `json:"assessments,omitempty"`
+	WaitsOn       *Wait          `json:"waits_on,omitempty"`
 }
 
 // InvalidFile is a *.json file in the backlog directory that cannot be read as an item.
@@ -182,13 +184,14 @@ func (s Store) List() (ListResult, error) {
 		if len(item.Notes) > 0 {
 			updated = item.Notes[len(item.Notes)-1].At
 		}
-		summary := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, StatusChanges: item.StatusChanges, Phase: item.Phase(false, false), NoteTimes: noteTimes(item.Notes),
-			Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Assessments: item.Assessments}
+		summary := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, StatusChanges: item.StatusChanges, NoteTimes: noteTimes(item.Notes),
+			Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Assessments: item.Assessments, WaitsOn: item.WaitsOn}
 		if latest, ok := item.LatestAssessment(); ok {
 			summary.Automation, summary.AutomationWhy = latest.Automation(), latest.Why
 		}
 		result.Items = append(result.Items, summary)
 	}
+	result.SetPhases(nil, nil)
 	return result, nil
 }
 
@@ -399,6 +402,8 @@ func (s Store) read(id string) (Item, error) {
 		return Item{}, itemInvalid("invalid repos")
 	case !validTags(item.Topics, validLabel):
 		return Item{}, itemInvalid("invalid topics")
+	case !item.WaitsOn.valid(item.ID):
+		return Item{}, itemInvalid("invalid waits_on")
 	case ValidateAgent(item.Agent) != nil:
 		return Item{}, itemInvalid("invalid agent")
 	}

@@ -15,6 +15,7 @@ import (
 )
 
 const backlogPhases = "done, waiting_on_owner, in_work, new, ready, owner_choice, unknown_cause, other_owner, close"
+const backlogPhaseErrorValues = "done, waiting_on_owner, in_work, waiting_on_item, new, ready, owner_choice, unknown_cause, other_owner, close"
 
 func TestBacklogListAndShowGiveThePhaseAndListFiltersByIt(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
@@ -93,7 +94,7 @@ func TestBacklogListAndShowGiveThePhaseAndListFiltersByIt(t *testing.T) {
 	}
 	for _, phase := range []string{"", "waiting", "Ready", "in_progress", "open"} {
 		_, err := f.run("", "list", "--project", "ply", "--phase", phase)
-		if err == nil || err.Error() != backlog.ClassInvalidArguments+": --phase must be one of "+backlogPhases {
+		if err == nil || err.Error() != backlog.ClassInvalidArguments+": --phase must be one of "+backlogPhaseErrorValues {
 			t.Errorf("list --phase %q: %v", phase, err)
 		}
 	}

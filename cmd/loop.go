@@ -50,8 +50,8 @@ At each scheduled or manual run, Ply checks these conditions in order:
      the owner to check the preview before using --apply.
      With no pending Epic and no open item for the owner, the reason is
      no_backlog_item. If every assigned open item waits on an unanswered
-     question, the reason is backlog_waiting_on_owner. Otherwise, if at least
-     one item is named by an active Epic, the reason is backlog_in_work.
+     question or an open backlog item, the reason is backlog_waiting_on_owner.
+     Otherwise, if at least one item is named by an active Epic, the reason is backlog_in_work.
      In all other cases the reason is backlog_not_actionable.
   6. The machine is not busy: load_percent 1m at most 100 and memory_pressure
      not warn or critical, as ply machine status reads them (otherwise

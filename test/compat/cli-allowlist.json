@@ -634,6 +634,133 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply backlog flow --project ply --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "agent",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only items and wake runs of this owner"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for flow"
+          },
+          {
+            "annotations": {},
+            "default": "json",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "persistent",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (json)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "persistent",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read the project's backlog, wake runs and unanswered questions.\nEach burndown row gives the day, its local midnight (start, RFC 3339 with\noffset), intake (in), departures (out), open count and oldest open item.\n\nStuck rows give the rule, cause and since, which can be null when there is no\nstart time. A missing or disabled wake job has cause no_wake_job or\nwake_job_disabled. Every waiting row includes age. Agent is null when unknown.\nAn item waiting on another item has item and waits_on. An unanswered question\nhas item set to null and question with id, age and the list of open items\nmentioned on the card. Cards older than 48 hours also appear in stuck.",
+        "path": "ply backlog flow",
+        "runnable": true,
+        "short": "Show stuck and waiting backlog items and daily burndown",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "flow"
+      },
+      "kind": "command_added",
+      "path": "ply backlog flow"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply backlog flow item 20261222-a3edbe31 --project ply --format json",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for item"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Show recorded events for one backlog item. Agent is null when unknown.\nWake runs appear during open periods. Integrated marks a Task integrated into\nan Epic. Delivered marks an accepted delivery and reverted marks its reversal.",
+        "path": "ply backlog flow item",
+        "runnable": true,
+        "short": "Show the recorded timeline of a backlog item",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "item <item-id>"
+      },
+      "kind": "command_added",
+      "path": "ply backlog flow item"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply backlog history --project ply --format json",
         "flags": [
           {
@@ -743,7 +870,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (ready, owner_choice, unknown_cause, other_owner, close) and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent\u2019s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
+        "long": "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (ready, owner_choice, unknown_cause, other_owner, close) and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; waiting_on_item when the item set by ply backlog wait is open; new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent\u2019s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
         "path": "ply backlog",
         "runnable": true,
         "short": "Read, append to and set status in a project backlog",
@@ -15496,7 +15623,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "only items in this phase (done, waiting_on_owner, in_work, new, ready, owner_choice, unknown_cause, other_owner, close)"
+            "usage": "only items in this phase (done, waiting_on_owner, in_work, waiting_on_item, new, ready, owner_choice, unknown_cause, other_owner, close)"
           },
           {
             "annotations": {},
@@ -19076,6 +19203,102 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "clear the dependency"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for wait"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "on",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "open item in the same project to wait on"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog wait",
+        "runnable": true,
+        "short": "Set or clear the open backlog item this item waits on",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "wait <item-id> (--on <other-item-id> | --clear)"
+      },
+      "kind": "command_added",
+      "path": "ply backlog wait"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "clear",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "remove all repo IDs and topics"
           },
           {
@@ -21965,7 +22188,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Run one enabled job now. --trigger schedule|manual is required and records why the job ran.\nOne model job run costs one agent execution and uses the provider's quota. Ply passes the\nprompt on stdin in the job's cwd and stops the process group at max_duration.\n\nA ply job runs in the workspace root and executes this Ply binary with args and\nPLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok without a\nreceipt. A nonzero exit gives\ncommand_failed with the last stderr line. max_duration bounds the process group.\n\nA failed model or ply run sends its owner a message unless an earlier failure\nmessage for this job and owner is unfinished. delivery records the attempt.\n\nA wake job checks whether to compact its owner or send a message about available work.\nIt starts no agent.\nAt each scheduled or manual run, Ply checks these conditions in order:\n  1. Exactly one live session is registered with the owner's name.\n  2. Herdr reports that session as idle or done.\n  3. Ply checks today's compaction preparation in Europe/Oslo. An unfinished\n     preparation gives compact_preparation_pending. When it is done and\n     compaction is still due, Ply tries to compact the owner. If no preparation\n     exists today and the owner has a registered repo, Ply sends one at 40%\n     context use, or at 20% after 30 minutes with the same Ply status post.\n     A new preparation is checked for up to four minutes in the same run.\n     The run outcome is compact_prepared if it is still pending, or compacted\n     if compaction succeeded. These runs send no backlog message.\n  4. No unfinished work message from this job remains in the owner's Project.\n  5. A loop Epic for the same owner in the wake job's Project awaits review,\n     or the owner's Project backlog has an open item in phase new or ready\n     assigned to the owner. For each pending Epic, the message includes its\n     repo, target ref, target commit and Epic commit when recorded, and asks\n     the owner to check the preview before using --apply.\n     With no pending Epic and no open item for the owner, the reason is\n     no_backlog_item. If every assigned open item waits on an unanswered\n     question, the reason is backlog_waiting_on_owner. Otherwise, if at least\n     one item is named by an active Epic, the reason is backlog_in_work.\n     In all other cases the reason is backlog_not_actionable.\n  6. The machine is not busy: load_percent 1m at most 100 and memory_pressure\n     not warn or critical, as ply machine status reads them (otherwise\n     machine_busy). When the job's runs have been only machine_busy for at\n     least one hour, Ply sends anyway and flags the run machine_busy_override.\n     When the status cannot be read, Ply sends and writes a warning on stderr.\nThe first unmet condition gives a skipped run with the reason in error.code.\nAfter a delivery attempt, delivery records the outcome, reason and Assignment ID.\nFor a work message, only delivered is ok.\n\nThe schedule says when a job is due. A due job runs the next time the clock calls run.\n\nThe wake object on the run and in job show/list reports consecutive_skips,\nfirst_skipped_at and flag_reasons. A run skipped with no_backlog_item,\nbacklog_waiting_on_owner, backlog_in_work, backlog_not_actionable or machine_busy\nends the skip streak.\nThe flag reasons are message_not_taken (delivered\nat least one hour ago and never taken), delivery_failed (the most recent\ndelivery was not_delivered or unknown) and, on the run only,\nmachine_busy_override. An empty list means no flags.\nPly checks message state at run time.\n\nA model job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own\nbranch. Ply creates an Epic <job>-<YYYYMMDD> (or -2, -3 the same day) from\nbase_ref, in worktree_parent/<epic>, reads prompt_file from that worktree and\nruns the agent there. The agent may commit; base_ref must not move. After the\nagent Ply checks that base_ref is unchanged, that head is base_ref or a\ndescendant of it and that the worktree is clean (base_changed,\nhead_not_on_base, worktree_dirty). Without a commit Ply discards the Epic.\nOtherwise it stays until the owner runs ply workspace epic integrate --apply or\nply workspace epic discard --apply; until then the job is skipped (status\nskipped, pending_review). A worktree run that leaves an Epic awaiting review\nrequests the owner's wake job in the same Project when one exists. A request\nfailure prints a warning on stderr. The run's worktree field records repo,\nbranch, base and head.\n\nEnvironment for a model job\n  PLY_LOOP_RUN_ID is the ID of this run.\n  PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.\n  PLY_LOOP_EPIC is the Epic of this run, for a job with a worktree.\n\nThe last nonempty line of a model job answer must be this JSON receipt:\n  {\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null,\"counts\":[{\"label\":\"Open items\",\"value\":3}]}\nbacklog_items lists IDs that exist in this project's backlog. since is the\nRFC 3339 starting timestamp used by the agent, or null.\ncounts is optional and preserves the order of up to 32 entries, each with a\none-line label of 1 to 100 characters and a nonnegative integer value.\n\nExit 0 means the run finished with status ok.",
+        "long": "Run one enabled job now. --trigger schedule|manual is required and records why the job ran.\nOne model job run costs one agent execution and uses the provider's quota. Ply passes the\nprompt on stdin in the job's cwd and stops the process group at max_duration.\n\nA ply job runs in the workspace root and executes this Ply binary with args and\nPLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok without a\nreceipt. A nonzero exit gives\ncommand_failed with the last stderr line. max_duration bounds the process group.\n\nA failed model or ply run sends its owner a message unless an earlier failure\nmessage for this job and owner is unfinished. delivery records the attempt.\n\nA wake job checks whether to compact its owner or send a message about available work.\nIt starts no agent.\nAt each scheduled or manual run, Ply checks these conditions in order:\n  1. Exactly one live session is registered with the owner's name.\n  2. Herdr reports that session as idle or done.\n  3. Ply checks today's compaction preparation in Europe/Oslo. An unfinished\n     preparation gives compact_preparation_pending. When it is done and\n     compaction is still due, Ply tries to compact the owner. If no preparation\n     exists today and the owner has a registered repo, Ply sends one at 40%\n     context use, or at 20% after 30 minutes with the same Ply status post.\n     A new preparation is checked for up to four minutes in the same run.\n     The run outcome is compact_prepared if it is still pending, or compacted\n     if compaction succeeded. These runs send no backlog message.\n  4. No unfinished work message from this job remains in the owner's Project.\n  5. A loop Epic for the same owner in the wake job's Project awaits review,\n     or the owner's Project backlog has an open item in phase new or ready\n     assigned to the owner. For each pending Epic, the message includes its\n     repo, target ref, target commit and Epic commit when recorded, and asks\n     the owner to check the preview before using --apply.\n     With no pending Epic and no open item for the owner, the reason is\n     no_backlog_item. If every assigned open item waits on an unanswered\n     question or an open backlog item, the reason is backlog_waiting_on_owner.\n     Otherwise, if at least one item is named by an active Epic, the reason is backlog_in_work.\n     In all other cases the reason is backlog_not_actionable.\n  6. The machine is not busy: load_percent 1m at most 100 and memory_pressure\n     not warn or critical, as ply machine status reads them (otherwise\n     machine_busy). When the job's runs have been only machine_busy for at\n     least one hour, Ply sends anyway and flags the run machine_busy_override.\n     When the status cannot be read, Ply sends and writes a warning on stderr.\nThe first unmet condition gives a skipped run with the reason in error.code.\nAfter a delivery attempt, delivery records the outcome, reason and Assignment ID.\nFor a work message, only delivered is ok.\n\nThe schedule says when a job is due. A due job runs the next time the clock calls run.\n\nThe wake object on the run and in job show/list reports consecutive_skips,\nfirst_skipped_at and flag_reasons. A run skipped with no_backlog_item,\nbacklog_waiting_on_owner, backlog_in_work, backlog_not_actionable or machine_busy\nends the skip streak.\nThe flag reasons are message_not_taken (delivered\nat least one hour ago and never taken), delivery_failed (the most recent\ndelivery was not_delivered or unknown) and, on the run only,\nmachine_busy_override. An empty list means no flags.\nPly checks message state at run time.\n\nA model job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own\nbranch. Ply creates an Epic <job>-<YYYYMMDD> (or -2, -3 the same day) from\nbase_ref, in worktree_parent/<epic>, reads prompt_file from that worktree and\nruns the agent there. The agent may commit; base_ref must not move. After the\nagent Ply checks that base_ref is unchanged, that head is base_ref or a\ndescendant of it and that the worktree is clean (base_changed,\nhead_not_on_base, worktree_dirty). Without a commit Ply discards the Epic.\nOtherwise it stays until the owner runs ply workspace epic integrate --apply or\nply workspace epic discard --apply; until then the job is skipped (status\nskipped, pending_review). A worktree run that leaves an Epic awaiting review\nrequests the owner's wake job in the same Project when one exists. A request\nfailure prints a warning on stderr. The run's worktree field records repo,\nbranch, base and head.\n\nEnvironment for a model job\n  PLY_LOOP_RUN_ID is the ID of this run.\n  PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.\n  PLY_LOOP_EPIC is the Epic of this run, for a job with a worktree.\n\nThe last nonempty line of a model job answer must be this JSON receipt:\n  {\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null,\"counts\":[{\"label\":\"Open items\",\"value\":3}]}\nbacklog_items lists IDs that exist in this project's backlog. since is the\nRFC 3339 starting timestamp used by the agent, or null.\ncounts is optional and preserves the order of up to 32 entries, each with a\none-line label of 1 to 100 characters and a nonnegative integer value.\n\nExit 0 means the run finished with status ok.",
         "path": "ply loop run",
         "runnable": true,
         "short": "Run one job and wait for its result",

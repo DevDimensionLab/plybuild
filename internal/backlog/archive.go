@@ -51,6 +51,7 @@ type ArchivedItem struct {
 	Type          Type                   `json:"type,omitempty"`
 	Assessments   []ArchivedAssessment   `json:"assessments,omitempty"`
 	File          *ArchivedFile          `json:"file,omitempty"`
+	WaitsOn       *Wait                  `json:"waits_on,omitempty"`
 	ArchivedAt    string                 `json:"archived_at"`
 }
 
@@ -346,6 +347,8 @@ func archivedProblem(item ArchivedItem) string {
 		return "invalid repos"
 	case !validTags(item.Topics, validLabel):
 		return "invalid topics"
+	case !item.WaitsOn.valid(item.ID):
+		return "invalid waits_on"
 	case ValidateAgent(item.Agent) != nil:
 		return "invalid agent"
 	}
@@ -505,7 +508,7 @@ func toArchived(item Item, at string) ArchivedItem {
 	for _, note := range item.Notes {
 		notes = append(notes, ArchivedNote(note))
 	}
-	archived := ArchivedItem{ID: item.ID, Title: item.Title, Text: item.Text, CreatedAt: item.CreatedAt, Notes: notes, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, ArchivedAt: at}
+	archived := ArchivedItem{ID: item.ID, Title: item.Title, Text: item.Text, CreatedAt: item.CreatedAt, Notes: notes, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, WaitsOn: item.WaitsOn, ArchivedAt: at}
 	for _, change := range item.StatusChanges {
 		archived.StatusChanges = append(archived.StatusChanges, ArchivedStatusChange(change))
 	}
