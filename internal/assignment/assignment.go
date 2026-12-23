@@ -137,9 +137,12 @@ const (
 )
 
 var (
-	idPattern   = regexp.MustCompile(`^ASSIGNMENT-([1-9][0-9]{0,8})$`)
-	filePattern = regexp.MustCompile(`^ASSIGNMENT-([1-9][0-9]{0,8})\.json$`)
-	repoPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,99}$`)
+	idPattern = regexp.MustCompile(`^ASSIGNMENT-([1-9][0-9]{0,8})$`)
+	// replyRefPattern is a reply's ref: the original's ID, with its Project
+	// before it when the reply is stored in another Project.
+	replyRefPattern = regexp.MustCompile(`^([^:\s]+:)?ASSIGNMENT-[1-9][0-9]{0,8}$`)
+	filePattern     = regexp.MustCompile(`^ASSIGNMENT-([1-9][0-9]{0,8})\.json$`)
+	repoPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,99}$`)
 )
 
 // Add validates everything before any effect, then stores a new Assignment
@@ -382,7 +385,7 @@ func decode(id string, contents []byte) (Assignment, error) {
 	a := stored.Assignment
 	a.replyRevision = stored.ReplyRevision
 	switch {
-	case a.replyRevision < 0 || a.replyRevision > 0 && (a.To == "" || len(a.Refs) != 1 || !idPattern.MatchString(a.Refs[0])):
+	case a.replyRevision < 0 || a.replyRevision > 0 && (a.To == "" || len(a.Refs) != 1 || !replyRefPattern.MatchString(a.Refs[0])):
 		return Assignment{}, invalid("invalid reply revision")
 	case a.ID == "":
 		return Assignment{}, invalid("missing id")

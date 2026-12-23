@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -897,7 +898,6 @@ func TestAssignmentListBySenderRecipientAndChange(t *testing.T) {
 func TestAgentReplyUsesMessageDeliveryInOriginalProject(t *testing.T) {
 	for _, tc := range []struct{ project, outcome, reason string }{
 		{"b", agentmessage.OutcomeDelivered, ""},
-		{"a", agentmessage.OutcomeNotDelivered, agentmessage.ReasonRecipientProjectChanged},
 	} {
 		t.Run(tc.project, func(t *testing.T) {
 			root, herdr := messageWorld(t)
@@ -923,6 +923,78 @@ func TestAgentReplyUsesMessageDeliveryInOriginalProject(t *testing.T) {
 			decodeAssignmentJSON(t, out, &reply)
 			if reply.Project != "b" || reply.Assignment.To != "a-plan" || reply.Delivery.Outcome != tc.outcome || reply.Delivery.Reason != tc.reason {
 				t.Fatal(out)
+			}
+		})
+	}
+}
+
+// A reply to a sender registered in another Project is stored there, as send
+// stores a message, with the original's Project before its ID in the ref
+// (backlog 20261223-7521b07c, owner hiq_1553c75c).
+func TestAgentReplyToASenderInAnotherProjectIsStoredInTheSendersProject(t *testing.T) {
+	root, herdr := messageWorld(t)
+	original, err := runMessage(t, herdr, root, "question", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent sentMessage
+	decodeAssignmentJSON(t, original, &sent)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
+	if _, err := runMessage(t, herdr, root, "", "assignment", "take", sent.Assignment.ID, "--project", "b", "--as", "claude:"+messageRecipientID, "--revision", "0"); err != nil {
+		t.Fatal(err)
+	}
+	agent := herdrAgent("claude", messageSenderID, "w1:p3", "w1:t3", root)
+	agent.Status = "idle"
+	herdr.agents = append(herdr.agents, agent)
+	out, err := runMessage(t, herdr, root, "answer", "agent", "message", "reply", sent.Assignment.ID, "--project", "b", "--format", "json")
+	if err != nil {
+		t.Fatal(out, err)
+	}
+	var reply sentMessage
+	decodeAssignmentJSON(t, out, &reply)
+	if reply.Project != "a" || reply.Assignment.To != "a-plan" || reply.Assignment.From != "b-plan" ||
+		!slices.Equal(reply.Assignment.Refs, []string{"b:" + sent.Assignment.ID}) || !slices.Equal(reply.Assignment.Repos, []string{"a-app"}) ||
+		reply.Delivery.Outcome != agentmessage.OutcomeDelivered {
+		t.Fatal(out)
+	}
+	shown, err := runMessage(t, herdr, root, "", "assignment", "show", sent.Assignment.ID, "--project", "b")
+	if err != nil || !strings.Contains(shown, "state: done") {
+		t.Fatalf("original %q, %v", shown, err)
+	}
+	stored, err := runMessage(t, herdr, root, "", "assignment", "show", reply.Assignment.ID, "--project", "a")
+	if err != nil || !strings.Contains(stored, "answer") {
+		t.Fatalf("reply %q, %v", stored, err)
+	}
+}
+
+// A sender in another Project that send could not address without --repo
+// gets no reply stored anywhere: reply stops before it writes.
+func TestAgentReplyToASenderInAnotherProjectWithoutOneRepoStoresNothing(t *testing.T) {
+	for _, repo := range []string{"", "c-app"} {
+		t.Run(repo, func(t *testing.T) {
+			root, herdr := messageWorld(t)
+			original, err := runMessage(t, herdr, root, "question", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sent sentMessage
+			decodeAssignmentJSON(t, original, &sent)
+			registerPost(t, agentregister.Record{Actor: "claude:" + messageSenderID, Name: "a-plan", Project: "a", Repo: repo, Cwd: root + "/a/app"})
+			t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
+			if _, err := runMessage(t, herdr, root, "", "assignment", "take", sent.Assignment.ID, "--project", "b", "--as", "claude:"+messageRecipientID, "--revision", "0"); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runMessage(t, herdr, root, "answer", "agent", "message", "reply", sent.Assignment.ID, "--project", "b")
+			var failure *assignment.Error
+			if !errors.As(err, &failure) || failure.Class != assignment.ClassInvalidArguments {
+				t.Fatalf("reply %q, %v", out, err)
+			}
+			shown, err := runMessage(t, herdr, root, "", "assignment", "show", sent.Assignment.ID, "--project", "b")
+			if err != nil || !strings.Contains(shown, "state: taken") {
+				t.Fatalf("original %q, %v", shown, err)
+			}
+			if listed, err := runMessage(t, herdr, root, "", "assignment", "list", "--project", "a"); err != nil || strings.Contains(listed, "ASSIGNMENT-") {
+				t.Fatalf("project a %q, %v", listed, err)
 			}
 		})
 	}

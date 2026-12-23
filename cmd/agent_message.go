@@ -404,11 +404,59 @@ func (d agentMessageDependencies) replyMessage(stderr io.Writer, records []agent
 	if err != nil {
 		return sent, err
 	}
-	reply, err := assignment.Open(dir).Reply(id, sender.actor, sender.name, text, title)
+	store := assignment.Open(dir)
+	to, err := d.replyDestination(records, store, resolved.ID, id)
+	if err != nil {
+		return sent, err
+	}
+	var reply assignment.Assignment
+	if to == nil {
+		reply, err = store.Reply(id, sender.actor, sender.name, text, title)
+	} else {
+		resolved = to.project
+		reply, err = store.ReplyIn(to.Destination, id, sender.actor, sender.name, text, title)
+	}
 	if err != nil {
 		return sentMessage{Project: resolved.ID, Assignment: reply}, err
 	}
 	return d.deliverStoredMessage(stderr, resolved, records, reply)
+}
+
+type replyDestination struct {
+	assignment.Destination
+	project workspace.ProjectRecord
+}
+
+// replyDestination is the Project the original's sender is registered in, when
+// that is another Project than the original's, as send would store a message
+// to the sender. It is nil for owner, for a sender in the original's Project,
+// and for a sender the register does not place in one Project; delivery then
+// reports why it cannot reach the sender.
+func (d agentMessageDependencies) replyDestination(records []agentregister.Record, store assignment.Store, project workspace.ProjectID, id string) (*replyDestination, error) {
+	original, err := store.Read(id)
+	if err != nil || original.From == agentregister.OwnerName {
+		return nil, err
+	}
+	senderProject, repo, err := agentmessage.Recipient(records, original.From)
+	if err != nil || senderProject == string(project) {
+		return nil, nil
+	}
+	resolved, err := resolveAssignmentProject(d.register.workspace, senderProject)
+	if err != nil {
+		return nil, err
+	}
+	// The repo send would use without --repo.
+	if repo == "" || !slices.Contains(resolved.RepoIDs, workspace.RepoID(repo)) {
+		return nil, assignmentInvalidArguments(original.From + " is not registered with one repo of project " + senderProject + "; answer with ply agent message send " + original.From + " --repo <repo> --ref " + string(project) + ":" + id + " and run ply assignment done " + id)
+	}
+	dir, err := resolved.Data().Assignments()
+	if err != nil {
+		return nil, err
+	}
+	return &replyDestination{
+		Destination: assignment.Destination{Store: assignment.Open(dir), Ref: string(project) + ":" + id, Repos: []string{repo}},
+		project:     resolved,
+	}, nil
 }
 
 func writeSentMessage(cmd *cobra.Command, format string, sent sentMessage, failed error) error {
@@ -560,7 +608,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	reply := add(&cobra.Command{
 		Use:   "reply <ASSIGNMENT-n> [--project <project>] [--title <title>]",
 		Short: "Answer a message held by this session and mark it done",
-		Long:  "Read the answer from stdin under the same text rules as send. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. Store the reply in the original Project with the original ID as its ref. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
+		Long:  "Read the answer from stdin under the same text rules as send. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. Store the reply in the original Project with the original ID as its ref. When the original's sender is registered in another Project, store the reply there, as send stores a message to the sender, with <original Project>:<original ID> as its ref and the sender's repos. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
 		Args:  validate,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			records, err := d.records()
