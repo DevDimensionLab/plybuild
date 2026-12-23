@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -140,7 +141,11 @@ func (s Store) readRuns(id string) ([]Run, error) {
 			continue
 		}
 		var run Run
-		if err := readJSON(filepath.Join(dir, entry.Name()), &run); err != nil {
+		err := readJSON(filepath.Join(dir, entry.Name()), &run)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // removed by a ply job's run since ReadDir
+		}
+		if err != nil {
 			return nil, err
 		}
 		if run.Project != s.project || run.Job != id || run.ID != runID || run.Kind != RunKind || run.SchemaVersion != 1 {
@@ -215,4 +220,23 @@ func (s Store) Running(runID string) (Run, bool, error) {
 
 func (s Store) writeRun(run Run) error {
 	return writeJSON(filepath.Join(s.root, "runs", run.Job, run.ID+".json"), run)
+}
+
+// keptPlyRuns is how many runs a ply job keeps: as many as ply loop run list
+// shows. A ply job that runs every minute would otherwise add 1440 files a
+// day, and every run of the job reads them all.
+const keptPlyRuns = MaxLimit
+
+// removeOldRuns removes the runs of history after the newest keep, oldest
+// last as readRuns sorts them, except runs still running.
+func (s Store) removeOldRuns(id string, history []Run, keep int) error {
+	for _, run := range history[min(len(history), keep):] {
+		if run.Status == Running {
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.root, "runs", id, run.ID+".json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }

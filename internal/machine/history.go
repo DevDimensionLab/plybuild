@@ -70,11 +70,20 @@ func ReadHistory(r HistoryReader, now time.Time) (History, error) {
 	return h, nil
 }
 
-// parseProcessHistory reads pid, time, lstart and comm from macOS ps.
+// processRow is one process of ps -o pid=,time=,lstart=,comm=.
+type processRow struct {
+	pid     int
+	name    string
+	cpu     float64
+	started time.Time
+}
+
+// parseProcessRows reads pid, time, lstart and comm from macOS ps.
 // lstart has five fields in the C locale. The remaining text is the command
-// path, which may contain spaces.
-func parseProcessHistory(out []byte, self int, uptime float64) ([]HistoryProcess, error) {
-	groups := make(map[string]HistoryProcess)
+// path, which may contain spaces. Lines it cannot read and the ps process
+// itself are left out.
+func parseProcessRows(out []byte, self int) ([]processRow, error) {
+	var rows []processRow
 	lines := bufio.NewScanner(bytes.NewReader(out))
 	for lines.Scan() {
 		var fields [7]string
@@ -85,19 +94,28 @@ func parseProcessHistory(out []byte, self int, uptime float64) ([]HistoryProcess
 		if name == "" || pidErr != nil || pid < 0 || pid == self || !cpuOK || startErr != nil {
 			continue
 		}
-		group := groups[name]
-		group.Name = name
+		rows = append(rows, processRow{pid: pid, name: name, cpu: cpu, started: started})
+	}
+	return rows, lines.Err()
+}
+
+func parseProcessHistory(out []byte, self int, uptime float64) ([]HistoryProcess, error) {
+	processes, err := parseProcessRows(out, self)
+	if err != nil {
+		return nil, err
+	}
+	groups := make(map[string]HistoryProcess)
+	for _, p := range processes {
+		group := groups[p.name]
+		group.Name = p.name
 		group.Count++
-		group.CPUSeconds += cpu
+		group.CPUSeconds += p.cpu
 		if group.Count == 1 {
-			group.PID, group.StartedAt = &pid, ptr(started.Format(time.RFC3339))
+			group.PID, group.StartedAt = &p.pid, ptr(p.started.Format(time.RFC3339))
 		} else {
 			group.PID, group.StartedAt = nil, nil
 		}
-		groups[name] = group
-	}
-	if err := lines.Err(); err != nil {
-		return nil, err
+		groups[p.name] = group
 	}
 	rows := make([]HistoryProcess, 0, len(groups))
 	for _, group := range groups {

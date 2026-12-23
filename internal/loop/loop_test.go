@@ -3,6 +3,7 @@ package loop
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -506,5 +507,45 @@ exit "$COMMAND_EXIT"
 				t.Fatalf("failed command: %+v", run)
 			}
 		}
+	}
+}
+
+func TestPlyJobKeepsItsNewestRuns(t *testing.T) {
+	store, model := loopFixture(t)
+	path := filepath.Join(model.CWD, "fake-ply")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store = store.WithPlyCommand(model.CWD, func() (string, error) { return path, nil })
+	job, err := DecodeJob(strings.NewReader(`{"id":"record","title":"Record","enabled":true,"schedule":"* * * * *","type":"ply","args":["machine","record"],"max_duration":"1m"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var oldest string
+	for i := range keptPlyRuns + 2 {
+		ended := old.Add(time.Duration(i) * time.Minute)
+		run := Run{Kind: RunKind, SchemaVersion: 1, ID: strings.ToLower(rand.Text()), Project: "test", Job: job.ID,
+			Status: OK, StartedAt: ended, Trigger: "schedule", EndedAt: &ended}
+		if i == 3 { // 203 runs with the new one: the three oldest go
+			oldest = run.ID
+		}
+		if err := store.writeRun(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := store.Run(t.Context(), job.ID, "schedule")
+	if err != nil || run.Status != OK {
+		t.Fatalf("run = %+v, %v", run, err)
+	}
+	runs, err := store.ObserveRuns(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != keptPlyRuns || runs[0].ID != run.ID || runs[len(runs)-1].ID != oldest {
+		t.Fatalf("kept %d runs, newest %s, oldest %s; want %d, %s, %s", len(runs), runs[0].ID, runs[len(runs)-1].ID, keptPlyRuns, run.ID, oldest)
 	}
 }

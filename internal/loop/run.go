@@ -120,6 +120,11 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 	if err := s.writeRun(run); err != nil {
 		return Run{}, err
 	}
+	if job.Type == PlyJob {
+		if err := s.removeOldRuns(id, history, keptPlyRuns-1); err != nil {
+			return run, err
+		}
+	}
 	if job.Owner != "" && run.Worktree != nil {
 		epic, wakeErr := s.pendingReview([]Run{run})
 		if wakeErr == nil && epic != nil {

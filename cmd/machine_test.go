@@ -11,8 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/machine"
+	"github.com/spf13/cobra"
 )
 
 func runMachine(t *testing.T, read func() (machine.Status, error), args ...string) (string, string, error) {
@@ -210,5 +212,77 @@ func TestMachineHistoryReportsUnreadableProcessLabels(t *testing.T) {
 				t.Fatalf("output %q does not contain %q", out.String(), tc.want)
 			}
 		})
+	}
+}
+
+func runCobra(t *testing.T, c *cobra.Command, args ...string) (string, error) {
+	t.Helper()
+	c.SilenceUsage, c.SilenceErrors = true, true
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&out)
+	c.SetArgs(args)
+	err := c.Execute()
+	return out.String(), err
+}
+
+func TestMachineTimelineReadsTheLastDayByDefaultAndNamesPrograms(t *testing.T) {
+	labels := filepath.Join(t.TempDir(), "process-labels.json")
+	if _, err := machine.SetLabel(labels, machine.Label{Name: "wdavdaemon", DisplayName: "Defender"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	var gotSince, gotUntil time.Time
+	read := func(since, until time.Time) (machine.Timeline, error) {
+		gotSince, gotUntil = since, until
+		return machine.Timeline{Kind: machine.TimelineKind, SchemaVersion: 1, Records: []machine.TimelineRecord{{
+			At: now, IntervalSeconds: 60, Cores: 10,
+			Programs: []machine.TimelineProgram{{ProgramCPU: machine.ProgramCPU{Name: "wdavdaemon", CPUSeconds: 120}, CoresUsed: 2}},
+		}}, Invalid: []machine.TimelineInvalid{}}, nil
+	}
+	c := newMachineTimelineCommand(read, func() time.Time { return now }, func() (string, error) { return labels, nil })
+	out, err := runCobra(t, c, "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotSince.Equal(now.Add(-24*time.Hour)) || !gotUntil.Equal(now) {
+		t.Fatalf("default period: %s to %s", gotSince, gotUntil)
+	}
+	var doc struct {
+		Records []struct {
+			Programs []struct {
+				DisplayName *string `json:"display_name"`
+			} `json:"programs"`
+		} `json:"records"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || doc.Records[0].Programs[0].DisplayName == nil ||
+		*doc.Records[0].Programs[0].DisplayName != "Defender" {
+		t.Fatalf("timeline json: %s, %v", out, err)
+	}
+
+	c = newMachineTimelineCommand(read, func() time.Time { return now }, func() (string, error) { return labels, nil })
+	if _, err := runCobra(t, c, "--since", "2026-12-23T10:00:00Z", "--until", "2026-12-23T11:00:00Z"); err != nil ||
+		!gotSince.Equal(now.Add(-2*time.Hour)) || !gotUntil.Equal(now.Add(-time.Hour)) {
+		t.Fatalf("explicit period: %s to %s, %v", gotSince, gotUntil, err)
+	}
+	c = newMachineTimelineCommand(read, func() time.Time { return now }, func() (string, error) { return labels, nil })
+	if _, err := runCobra(t, c, "--since", "2h"); err == nil || !strings.Contains(err.Error(), "--since must be an RFC 3339 time") {
+		t.Fatalf("invalid --since: %v", err)
+	}
+	c = newMachineTimelineCommand(read, func() time.Time { return now }, func() (string, error) { return labels, nil })
+	if _, err := runCobra(t, c, "--since", "2026-12-23T11:00:00Z", "--until", "2026-12-23T10:00:00Z"); err == nil ||
+		!strings.Contains(err.Error(), "--since must not be after --until") {
+		t.Fatalf("reversed period: %v", err)
+	}
+}
+
+func TestMachineRecordReportsWhatItStored(t *testing.T) {
+	reason := machine.BaselineFirst
+	c := newMachineRecordCommand(func() (machine.RecordResult, error) {
+		return machine.RecordResult{Kind: machine.RecordKind, SchemaVersion: 1, ObservedAt: "2026-12-23T12:00:00Z", BaselineReason: &reason}, nil
+	})
+	out, err := runCobra(t, c)
+	if err != nil || !strings.Contains(out, "Baseline at 2026-12-23T12:00:00Z (first)") {
+		t.Fatalf("record text: %q, %v", out, err)
 	}
 }

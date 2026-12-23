@@ -21803,6 +21803,63 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for record"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read every process with ps and store, as one line in ~/.local/state/ply/machine-timeline ($XDG_STATE_HOME when set), the CPU seconds each program name used since the previous record: the 20 that used most by name, the rest as other_cpu_seconds, with the 1-minute load and the number of logical cores. A process that started and ended between two records is not counted, so programs with short-lived processes (for example build tools that start a new java for each step) can show less than they used; load_1m still includes them. All JVMs are named java. The record leaves out its own CPU time. Sleep shorter than 20 minutes counts in the interval and lowers cores_used. The first record, one after more than 20 minutes and one after the clock went back store nothing and take a new baseline. Run it from a loop job; another record running at the same time makes it fail. Nothing leaves the machine. macOS only.",
+        "path": "ply machine record",
+        "runnable": true,
+        "short": "Store the CPU time each program used since the previous record",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "record"
+      },
+      "kind": "command_added",
+      "path": "ply machine record"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for remove"
           },
           {
@@ -22188,7 +22245,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Run one enabled job now. --trigger schedule|manual is required and records why the job ran.\nOne model job run costs one agent execution and uses the provider's quota. Ply passes the\nprompt on stdin in the job's cwd and stops the process group at max_duration.\n\nA ply job runs in the workspace root and executes this Ply binary with args and\nPLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok without a\nreceipt. A nonzero exit gives\ncommand_failed with the last stderr line. max_duration bounds the process group.\n\nA failed model or ply run sends its owner a message unless an earlier failure\nmessage for this job and owner is unfinished. delivery records the attempt.\n\nA wake job checks whether to compact its owner or send a message about available work.\nIt starts no agent.\nAt each scheduled or manual run, Ply checks these conditions in order:\n  1. Exactly one live session is registered with the owner's name.\n  2. Herdr reports that session as idle or done.\n  3. Ply checks today's compaction preparation in Europe/Oslo. An unfinished\n     preparation gives compact_preparation_pending. When it is done and\n     compaction is still due, Ply tries to compact the owner. If no preparation\n     exists today and the owner has a registered repo, Ply sends one at 40%\n     context use, or at 20% after 30 minutes with the same Ply status post.\n     A new preparation is checked for up to four minutes in the same run.\n     The run outcome is compact_prepared if it is still pending, or compacted\n     if compaction succeeded. These runs send no backlog message.\n  4. No unfinished work message from this job remains in the owner's Project.\n  5. A loop Epic for the same owner in the wake job's Project awaits review,\n     or the owner's Project backlog has an open item in phase new or ready\n     assigned to the owner. For each pending Epic, the message includes its\n     repo, target ref, target commit and Epic commit when recorded, and asks\n     the owner to check the preview before using --apply.\n     With no pending Epic and no open item for the owner, the reason is\n     no_backlog_item. If every assigned open item waits on an unanswered\n     question or an open backlog item, the reason is backlog_waiting_on_owner.\n     Otherwise, if at least one item is named by an active Epic, the reason is backlog_in_work.\n     In all other cases the reason is backlog_not_actionable.\n  6. The machine is not busy: load_percent 1m at most 100 and memory_pressure\n     not warn or critical, as ply machine status reads them (otherwise\n     machine_busy). When the job's runs have been only machine_busy for at\n     least one hour, Ply sends anyway and flags the run machine_busy_override.\n     When the status cannot be read, Ply sends and writes a warning on stderr.\nThe first unmet condition gives a skipped run with the reason in error.code.\nAfter a delivery attempt, delivery records the outcome, reason and Assignment ID.\nFor a work message, only delivered is ok.\n\nThe schedule says when a job is due. A due job runs the next time the clock calls run.\n\nThe wake object on the run and in job show/list reports consecutive_skips,\nfirst_skipped_at and flag_reasons. A run skipped with no_backlog_item,\nbacklog_waiting_on_owner, backlog_in_work, backlog_not_actionable or machine_busy\nends the skip streak.\nThe flag reasons are message_not_taken (delivered\nat least one hour ago and never taken), delivery_failed (the most recent\ndelivery was not_delivered or unknown) and, on the run only,\nmachine_busy_override. An empty list means no flags.\nPly checks message state at run time.\n\nA model job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own\nbranch. Ply creates an Epic <job>-<YYYYMMDD> (or -2, -3 the same day) from\nbase_ref, in worktree_parent/<epic>, reads prompt_file from that worktree and\nruns the agent there. The agent may commit; base_ref must not move. After the\nagent Ply checks that base_ref is unchanged, that head is base_ref or a\ndescendant of it and that the worktree is clean (base_changed,\nhead_not_on_base, worktree_dirty). Without a commit Ply discards the Epic.\nOtherwise it stays until the owner runs ply workspace epic integrate --apply or\nply workspace epic discard --apply; until then the job is skipped (status\nskipped, pending_review). A worktree run that leaves an Epic awaiting review\nrequests the owner's wake job in the same Project when one exists. A request\nfailure prints a warning on stderr. The run's worktree field records repo,\nbranch, base and head.\n\nEnvironment for a model job\n  PLY_LOOP_RUN_ID is the ID of this run.\n  PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.\n  PLY_LOOP_EPIC is the Epic of this run, for a job with a worktree.\n\nThe last nonempty line of a model job answer must be this JSON receipt:\n  {\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null,\"counts\":[{\"label\":\"Open items\",\"value\":3}]}\nbacklog_items lists IDs that exist in this project's backlog. since is the\nRFC 3339 starting timestamp used by the agent, or null.\ncounts is optional and preserves the order of up to 32 entries, each with a\none-line label of 1 to 100 characters and a nonnegative integer value.\n\nExit 0 means the run finished with status ok.",
+        "long": "Run one enabled job now. --trigger schedule|manual is required and records why the job ran.\nOne model job run costs one agent execution and uses the provider's quota. Ply passes the\nprompt on stdin in the job's cwd and stops the process group at max_duration.\n\nA ply job runs in the workspace root and executes this Ply binary with args and\nPLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok without a\nreceipt. A nonzero exit gives\ncommand_failed with the last stderr line. max_duration bounds the process group.\nA ply job keeps its newest 200 runs; each run removes older ones.\n\nA failed model or ply run sends its owner a message unless an earlier failure\nmessage for this job and owner is unfinished. delivery records the attempt.\n\nA wake job checks whether to compact its owner or send a message about available work.\nIt starts no agent.\nAt each scheduled or manual run, Ply checks these conditions in order:\n  1. Exactly one live session is registered with the owner's name.\n  2. Herdr reports that session as idle or done.\n  3. Ply checks today's compaction preparation in Europe/Oslo. An unfinished\n     preparation gives compact_preparation_pending. When it is done and\n     compaction is still due, Ply tries to compact the owner. If no preparation\n     exists today and the owner has a registered repo, Ply sends one at 40%\n     context use, or at 20% after 30 minutes with the same Ply status post.\n     A new preparation is checked for up to four minutes in the same run.\n     The run outcome is compact_prepared if it is still pending, or compacted\n     if compaction succeeded. These runs send no backlog message.\n  4. No unfinished work message from this job remains in the owner's Project.\n  5. A loop Epic for the same owner in the wake job's Project awaits review,\n     or the owner's Project backlog has an open item in phase new or ready\n     assigned to the owner. For each pending Epic, the message includes its\n     repo, target ref, target commit and Epic commit when recorded, and asks\n     the owner to check the preview before using --apply.\n     With no pending Epic and no open item for the owner, the reason is\n     no_backlog_item. If every assigned open item waits on an unanswered\n     question or an open backlog item, the reason is backlog_waiting_on_owner.\n     Otherwise, if at least one item is named by an active Epic, the reason is backlog_in_work.\n     In all other cases the reason is backlog_not_actionable.\n  6. The machine is not busy: load_percent 1m at most 100 and memory_pressure\n     not warn or critical, as ply machine status reads them (otherwise\n     machine_busy). When the job's runs have been only machine_busy for at\n     least one hour, Ply sends anyway and flags the run machine_busy_override.\n     When the status cannot be read, Ply sends and writes a warning on stderr.\nThe first unmet condition gives a skipped run with the reason in error.code.\nAfter a delivery attempt, delivery records the outcome, reason and Assignment ID.\nFor a work message, only delivered is ok.\n\nThe schedule says when a job is due. A due job runs the next time the clock calls run.\n\nThe wake object on the run and in job show/list reports consecutive_skips,\nfirst_skipped_at and flag_reasons. A run skipped with no_backlog_item,\nbacklog_waiting_on_owner, backlog_in_work, backlog_not_actionable or machine_busy\nends the skip streak.\nThe flag reasons are message_not_taken (delivered\nat least one hour ago and never taken), delivery_failed (the most recent\ndelivery was not_delivered or unknown) and, on the run only,\nmachine_busy_override. An empty list means no flags.\nPly checks message state at run time.\n\nA model job with repo, base_ref and worktree_parent (and an empty cwd) runs on its own\nbranch. Ply creates an Epic <job>-<YYYYMMDD> (or -2, -3 the same day) from\nbase_ref, in worktree_parent/<epic>, reads prompt_file from that worktree and\nruns the agent there. The agent may commit; base_ref must not move. After the\nagent Ply checks that base_ref is unchanged, that head is base_ref or a\ndescendant of it and that the worktree is clean (base_changed,\nhead_not_on_base, worktree_dirty). Without a commit Ply discards the Epic.\nOtherwise it stays until the owner runs ply workspace epic integrate --apply or\nply workspace epic discard --apply; until then the job is skipped (status\nskipped, pending_review). A worktree run that leaves an Epic awaiting review\nrequests the owner's wake job in the same Project when one exists. A request\nfailure prints a warning on stderr. The run's worktree field records repo,\nbranch, base and head.\n\nEnvironment for a model job\n  PLY_LOOP_RUN_ID is the ID of this run.\n  PLY_LOOP_LAST_OK_AT is the ended_at of the previous successful run, or empty.\n  PLY_LOOP_EPIC is the Epic of this run, for a job with a worktree.\n\nThe last nonempty line of a model job answer must be this JSON receipt:\n  {\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null,\"counts\":[{\"label\":\"Open items\",\"value\":3}]}\nbacklog_items lists IDs that exist in this project's backlog. since is the\nRFC 3339 starting timestamp used by the agent, or null.\ncounts is optional and preserves the order of up to 32 entries, each with a\none-line label of 1 to 100 characters and a nonnegative integer value.\n\nExit 0 means the run finished with status ok.",
         "path": "ply loop run",
         "runnable": true,
         "short": "Run one job and wait for its result",
@@ -22815,6 +22872,89 @@
       },
       "kind": "command_added",
       "path": "ply machine status"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for timeline"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "since",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "first time, RFC 3339 (default: 24 hours ago)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "until",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "last time, RFC 3339 (default: now)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Show the records ply machine record stored on this machine from --since to --until (RFC 3339; by default the last 24 hours), oldest first. In cores_used, 1 is one logical core for the whole interval of the record; the whole machine is cores. Programs have display_name and category from ply machine process-label. Lines that cannot be read are listed in invalid.",
+        "path": "ply machine timeline",
+        "runnable": true,
+        "short": "Show the CPU time per program that ply machine record stored",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "timeline"
+      },
+      "kind": "command_added",
+      "path": "ply machine timeline"
     },
     {
       "after": {

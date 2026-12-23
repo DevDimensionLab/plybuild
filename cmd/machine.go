@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/spf13/cobra"
 )
@@ -63,6 +65,72 @@ func newMachineHistoryCommand(read func() (machine.History, error), labelsPath f
 	}
 	history.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	return history
+}
+
+func newMachineRecordCommand(record func() (machine.RecordResult, error)) *cobra.Command {
+	format := "text"
+	c := &cobra.Command{
+		Use: "record", Short: "Store the CPU time each program used since the previous record", Args: cobra.NoArgs,
+		Long: "Read every process with ps and store, as one line in ~/.local/state/" + machine.TimelineDir + " ($XDG_STATE_HOME when set), the CPU seconds each program name used since the previous record: the 20 that used most by name, the rest as other_cpu_seconds, with the 1-minute load and the number of logical cores. A process that started and ended between two records is not counted, so programs with short-lived processes (for example build tools that start a new java for each step) can show less than they used; load_1m still includes them. All JVMs are named java. The record leaves out its own CPU time. Sleep shorter than 20 minutes counts in the interval and lowers cores_used. The first record, one after more than 20 minutes and one after the clock went back store nothing and take a new baseline. Run it from a loop job; another record running at the same time makes it fail. Nothing leaves the machine. macOS only.",
+		RunE: func(c *cobra.Command, _ []string) error {
+			if err := checkFormat(format); err != nil {
+				return err
+			}
+			r, err := record()
+			if errors.Is(err, filelock.ErrBusy) {
+				return errors.New("record_running: another ply machine record is running")
+			}
+			if err != nil {
+				return err
+			}
+			return writeMachine(c.OutOrStdout(), format, r, r.Text())
+		},
+	}
+	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	return c
+}
+
+func newMachineTimelineCommand(read func(since, until time.Time) (machine.Timeline, error), now func() time.Time, labelsPath func() (string, error)) *cobra.Command {
+	format, since, until := "text", "", ""
+	c := &cobra.Command{
+		Use: "timeline", Short: "Show the CPU time per program that ply machine record stored", Args: cobra.NoArgs,
+		Long: "Show the records ply machine record stored on this machine from --since to --until (RFC 3339; by default the last 24 hours), oldest first. In cores_used, 1 is one logical core for the whole interval of the record; the whole machine is cores. Programs have display_name and category from ply machine process-label. Lines that cannot be read are listed in invalid.",
+		RunE: func(c *cobra.Command, _ []string) error {
+			if err := checkFormat(format); err != nil {
+				return err
+			}
+			to, from := now().UTC(), now().UTC().Add(-24*time.Hour)
+			for _, flag := range []struct {
+				name, value string
+				into        *time.Time
+			}{{"--since", since, &from}, {"--until", until, &to}} {
+				if flag.value == "" {
+					continue
+				}
+				t, err := time.Parse(time.RFC3339, flag.value)
+				if err != nil {
+					return fmt.Errorf("invalid_arguments: %s must be an RFC 3339 time", flag.name)
+				}
+				*flag.into = t
+			}
+			if from.After(to) {
+				return errors.New("invalid_arguments: --since must not be after --until")
+			}
+			t, err := read(from, to)
+			if err != nil {
+				return err
+			}
+			if len(t.Records) > 0 {
+				labels, err := readLabels(labelsPath)
+				t.ApplyLabels(labels, err)
+			}
+			return writeMachine(c.OutOrStdout(), format, t, t.Text())
+		},
+	}
+	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	c.Flags().StringVar(&since, "since", "", "first time, RFC 3339 (default: 24 hours ago)")
+	c.Flags().StringVar(&until, "until", "", "last time, RFC 3339 (default: now)")
+	return c
 }
 
 func newProcessLabelCommand(labelsPath func() (string, error)) *cobra.Command {
@@ -180,7 +248,8 @@ func writeMachine(w io.Writer, format string, doc any, text string) error {
 
 func init() {
 	system := machine.System()
-	RootCmd.AddCommand(newMachineCommand(
+	timelineDir := func() (string, error) { return machine.DefaultTimelineDir(os.Getenv, os.UserHomeDir) }
+	group := newMachineCommand(
 		func() (machine.Status, error) { return machine.Read(system, time.Now()) },
 		system.(machine.ProcessReader).Processes,
 		func() (machine.History, error) {
@@ -189,5 +258,24 @@ func init() {
 		func() (string, error) {
 			home, err := os.UserHomeDir()
 			return filepath.Join(home, filepath.FromSlash(machine.LabelsFile)), err
+		})
+	group.AddCommand(
+		newMachineRecordCommand(func() (machine.RecordResult, error) {
+			dir, err := timelineDir()
+			if err != nil {
+				return machine.RecordResult{}, err
+			}
+			return machine.Record(dir, system.(machine.TimelineSystem), time.Now())
+		}),
+		newMachineTimelineCommand(func(since, until time.Time) (machine.Timeline, error) {
+			dir, err := timelineDir()
+			if err != nil {
+				return machine.Timeline{}, err
+			}
+			return machine.ReadTimeline(dir, since, until)
+		}, time.Now, func() (string, error) {
+			home, err := os.UserHomeDir()
+			return filepath.Join(home, filepath.FromSlash(machine.LabelsFile)), err
 		}))
+	RootCmd.AddCommand(group)
 }

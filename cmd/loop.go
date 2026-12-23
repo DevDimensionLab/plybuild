@@ -25,6 +25,7 @@ A ply job runs in the workspace root and executes this Ply binary with args and
 PLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok without a
 receipt. A nonzero exit gives
 command_failed with the last stderr line. max_duration bounds the process group.
+A ply job keeps its newest 200 runs; each run removes older ones.
 
 A failed model or ply run sends its owner a message unless an earlier failure
 message for this job and owner is unfinished. delivery records the attempt.
