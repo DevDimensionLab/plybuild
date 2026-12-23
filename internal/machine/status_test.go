@@ -93,7 +93,7 @@ func TestStatusJSONShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"kind":"MachineStatusReadback@1","schema_version":1,"observed_at":"2026-11-23T20:04:05Z","cores":8,"load":{"1m":20,"5m":1,"15m":0.5},"load_percent":{"1m":250,"5m":12.5,"15m":6.3},"memory_pressure":"normal","memory_pressure_reason":null,"memory_total_bytes":1073741824,"memory_used_bytes":22937600,"memory_used_percent":2.1,"memory_used_reason":null,"swap_used_bytes":536870912,"swap_total_bytes":2147483648,"swap_reason":null}`
+	want := `{"kind":"MachineStatusReadback@1","schema_version":1,"observed_at":"2026-11-23T20:04:05Z","cores":8,"load":{"1m":20,"5m":1,"15m":0.5},"load_percent":{"1m":250,"5m":12.5,"15m":6.3},"memory_pressure":"normal","memory_pressure_reason":null,"memory_total_bytes":1073741824,"memory_used_bytes":22937600,"memory_used_percent":2.1,"memory_used_reason":null,"swap_used_bytes":536870912,"swap_total_bytes":2147483648,"swap_reason":null,"cpu_busy_percent":null,"cpu_busy_at":null}`
 	if string(b) != want {
 		t.Fatalf("got  %s\nwant %s", b, want)
 	}
@@ -160,5 +160,28 @@ func TestSwap(t *testing.T) {
 	}
 	if _, _, err := decodeSwap(raw[:20]); err == nil {
 		t.Fatal("accepted a short xsw_usage")
+	}
+}
+
+func TestStatusNamesTheCPUOfTheLatestRecentRecord(t *testing.T) {
+	s, _ := Read(fakeReader{cores: 16, load: [3]float64{4.91, 9.34, 9.97}, level: 1, memTotal: 48 << 30, vmstat: vmstat16k, swapUsed: 5299 << 20, swapTotal: 6 << 30}, now)
+	busy, old := 7.2, 15.9
+	s.AddCPU(Timeline{Records: []TimelineRecord{
+		{At: now.Add(-90 * time.Second), Cores: 16, CPUBusyCores: &old},
+		{At: now.Add(-30 * time.Second), Cores: 16, CPUBusyCores: &busy},
+	}}, now)
+	if s.CPUBusyPercent == nil || *s.CPUBusyPercent != 45 || s.CPUBusyAt == nil || *s.CPUBusyAt != now.Add(-30*time.Second).UTC().Format(time.RFC3339) {
+		t.Fatalf("cpu %v at %v", s.CPUBusyPercent, s.CPUBusyAt)
+	}
+	// The load the agents steer by stays first and unchanged.
+	if got := s.Text(); got != "Load 31% (1m) 58% (5m) 62% (15m) of 16 cores; memory 0% used (0.0 of 48.0 GiB), swap 5.2 of 6.0 GiB; memory pressure normal; CPU 45% of 16 cores (record at 20:03:35Z)" {
+		t.Fatalf("got %q", got)
+	}
+
+	// Without a record from the last three minutes the CPU is unknown.
+	s, _ = Read(fakeReader{cores: 16, level: 1}, now)
+	s.AddCPU(Timeline{Records: []TimelineRecord{{At: now.Add(-4 * time.Minute), Cores: 16, CPUBusyCores: &busy}}}, now)
+	if s.CPUBusyPercent != nil || !strings.HasSuffix(s.Text(), "; CPU unknown (no record in the last 3 minutes; ply machine record measures it)") {
+		t.Fatalf("stale %v %q", s.CPUBusyPercent, s.Text())
 	}
 }

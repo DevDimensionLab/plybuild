@@ -21,3 +21,4 @@ func (system) VMStat() ([]byte, error)              { return nil, ErrUnsupported
 func (system) Swap() (uint64, uint64, error)        { return 0, 0, ErrUnsupportedOS }
 func (system) BootTime() (time.Time, error)         { return time.Time{}, ErrUnsupportedOS }
 func (system) ProcessHistory() ([]byte, int, error) { return nil, 0, ErrUnsupportedOS }
+func (system) CPUTime() (CPUTime, error)            { return CPUTime{}, ErrUnsupportedOS }

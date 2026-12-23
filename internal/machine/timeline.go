@@ -53,6 +53,14 @@ type TimelineSystem interface {
 	Cores() int
 	LoadAverage() ([3]float64, error)
 	ProcessHistory() (out []byte, self int, err error)
+	CPUTime() (CPUTime, error)
+}
+
+// CPUTime is the CPU time all cores spent busy (user, system and nice) since
+// boot, from the kernel's counters. Its change between two records is the CPU
+// the whole machine used, also by processes that ran and exited between them.
+type CPUTime struct {
+	BusySeconds float64 `json:"busy_seconds"`
 }
 
 // ProgramCPU is the CPU time one program name used in a record's interval.
@@ -65,10 +73,13 @@ type ProgramCPU struct {
 // previous record and At. A process that started and ended between two
 // records is not in it.
 type TimelineEntry struct {
-	At              time.Time    `json:"at"`
-	IntervalSeconds float64      `json:"interval_seconds"`
-	Cores           int          `json:"cores"`
-	Load1m          *float64     `json:"load_1m"`
+	At              time.Time `json:"at"`
+	IntervalSeconds float64   `json:"interval_seconds"`
+	Cores           int       `json:"cores"`
+	Load1m          *float64  `json:"load_1m"`
+	// CPUBusyCores is how many cores the whole machine used on average in
+	// the interval, from the kernel's counters; nil when they are not known.
+	CPUBusyCores    *float64     `json:"cpu_busy_cores"`
 	Programs        []ProgramCPU `json:"programs"`
 	OtherCPUSeconds float64      `json:"other_cpu_seconds"`
 }
@@ -86,6 +97,7 @@ type RecordResult struct {
 type snapshot struct {
 	At        time.Time          `json:"at"`
 	Processes map[string]float64 `json:"processes"`
+	CPU       *CPUTime           `json:"cpu,omitempty"`
 }
 
 // DefaultTimelineDir is $XDG_STATE_HOME/ply/machine-timeline, by default below ~/.local/state.
@@ -140,6 +152,9 @@ func record(dir string, sys TimelineSystem, now time.Time, result RecordResult) 
 	for _, p := range processes {
 		current.Processes[processKey(p)] = p.cpu
 	}
+	if cpu, err := sys.CPUTime(); err == nil {
+		current.CPU = &cpu
+	}
 	previous, reason := readSnapshot(dir, now)
 	// The snapshot is written first: a failed append then leaves a gap,
 	// never an interval that overlaps a stored line.
@@ -154,7 +169,7 @@ func record(dir string, sys TimelineSystem, now time.Time, result RecordResult) 
 		result.BaselineReason = &reason
 		return result, nil
 	}
-	r := newRecord(previous, processes, now, sys)
+	r := newRecord(previous, current, processes, sys)
 	if err := appendRecord(dir, r); err != nil {
 		return result, err
 	}
@@ -184,7 +199,8 @@ func readSnapshot(dir string, now time.Time) (snapshot, string) {
 
 // newRecord counts, per program name, the CPU time of each process since the
 // previous snapshot; a process started after it counts all of its CPU time.
-func newRecord(previous snapshot, processes []processRow, now time.Time, sys TimelineSystem) TimelineEntry {
+func newRecord(previous, current snapshot, processes []processRow, sys TimelineSystem) TimelineEntry {
+	now := current.At
 	programs := rankedPrograms(usedSince(previous, processes))
 	r := TimelineEntry{At: now, IntervalSeconds: now.Sub(previous.At).Seconds(), Cores: sys.Cores(),
 		Programs: programs[:min(len(programs), maxTimelinePrograms)]}
@@ -195,7 +211,19 @@ func newRecord(previous snapshot, processes []processRow, now time.Time, sys Tim
 	if load, err := sys.LoadAverage(); err == nil {
 		r.Load1m = &load[0]
 	}
+	r.CPUBusyCores = busyCores(previous.CPU, current.CPU, r.IntervalSeconds)
 	return r
+}
+
+// busyCores is how many cores the machine used on average over the
+// interval's wall time, as cores_used is for a program, or nil when either
+// reading is missing or the counters went back (a restart).
+func busyCores(before, after *CPUTime, intervalSeconds float64) *float64 {
+	if before == nil || after == nil || after.BusySeconds < before.BusySeconds || intervalSeconds <= 0 {
+		return nil
+	}
+	used := round((after.BusySeconds-before.BusySeconds)/intervalSeconds, 2)
+	return &used
 }
 
 func usedSince(previous snapshot, processes []processRow) map[string]float64 {
@@ -264,6 +292,7 @@ type TimelineRecord struct {
 	IntervalSeconds float64           `json:"interval_seconds"`
 	Cores           int               `json:"cores"`
 	Load1m          *float64          `json:"load_1m"`
+	CPUBusyCores    *float64          `json:"cpu_busy_cores"`
 	Programs        []TimelineProgram `json:"programs"`
 	OtherCPUSeconds float64           `json:"other_cpu_seconds"`
 	OtherCoresUsed  float64           `json:"other_cores_used"`
@@ -336,7 +365,7 @@ func (t *Timeline) readDay(dir, day string, since, until time.Time) error {
 }
 
 func timelineRecord(r TimelineEntry) TimelineRecord {
-	out := TimelineRecord{At: r.At, IntervalSeconds: r.IntervalSeconds, Cores: r.Cores, Load1m: r.Load1m,
+	out := TimelineRecord{At: r.At, IntervalSeconds: r.IntervalSeconds, Cores: r.Cores, Load1m: r.Load1m, CPUBusyCores: r.CPUBusyCores,
 		Programs: make([]TimelineProgram, len(r.Programs)), OtherCPUSeconds: r.OtherCPUSeconds,
 		OtherCoresUsed: round(r.OtherCPUSeconds/r.IntervalSeconds, 3)}
 	for i, p := range r.Programs {

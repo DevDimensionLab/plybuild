@@ -20,7 +20,7 @@ func newMachineCommand(read func() (machine.Status, error), processes func() ([]
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil }}
 	format, withProcesses := "text", false
 	status := &cobra.Command{Use: "status", Short: "Show load per logical core and memory pressure without reading a workspace", Args: cobra.NoArgs,
-		Long: "Show the load average for 1, 5 and 15 minutes, as is and as load_percent (load / logical cores x 100, can exceed 100), and macOS memory pressure (normal, warn, critical, or null with a reason). load_percent is queued work per core, not CPU utilisation. With --processes, also the ten processes that use most CPU: pid, program name only (no arguments or path), cpu_percent as ps reports it (100 is one full core; not the same measure as load_percent), rss_bytes, and display_name and category from ply machine process-label (null without a label); processes is null with processes_reason when ps cannot be read, and process_labels_reason says why labels are missing when the label table cannot be read. Every call reads the system; nothing is stored. macOS only.",
+		Long: "Show the load average for 1, 5 and 15 minutes, as is and as load_percent (load / logical cores x 100, can exceed 100), and macOS memory pressure (normal, warn, critical, or null with a reason). load_percent is queued work per core, not CPU utilisation. cpu_busy_percent is the CPU utilisation: the share of all cores the whole machine used in the latest record of ply machine record (cpu_busy_at), from the kernel's counters, so also processes that came and went; both are null when no record is from the last three minutes. The text line ends with it. With --processes, also the ten processes that use most CPU: pid, program name only (no arguments or path), cpu_percent as ps reports it (100 is one full core; not the same measure as load_percent), rss_bytes, and display_name and category from ply machine process-label (null without a label); processes is null with processes_reason when ps cannot be read, and process_labels_reason says why labels are missing when the label table cannot be read. Every call reads the system; nothing is stored. macOS only.",
 		RunE: func(c *cobra.Command, _ []string) error {
 			if err := checkFormat(format); err != nil {
 				return err
@@ -71,7 +71,7 @@ func newMachineRecordCommand(record func() (machine.RecordResult, error)) *cobra
 	format := "text"
 	c := &cobra.Command{
 		Use: "record", Short: "Store the CPU time each program used since the previous record", Args: cobra.NoArgs,
-		Long: "Read every process with ps and store, as one line in ~/.local/state/" + machine.TimelineDir + " ($XDG_STATE_HOME when set), the CPU seconds each program name used since the previous record: the 20 that used most by name, the rest as other_cpu_seconds, with the 1-minute load and the number of logical cores. A process that started and ended between two records is not counted, so programs with short-lived processes (for example build tools that start a new java for each step) can show less than they used; load_1m still includes them. All JVMs are named java. The record leaves out its own CPU time. Sleep shorter than 20 minutes counts in the interval and lowers cores_used. The first record, one after more than 20 minutes and one after the clock went back store nothing and take a new baseline. Run it from a loop job; another record running at the same time makes it fail. Nothing leaves the machine. macOS only.",
+		Long: "Read every process with ps and store, as one line in ~/.local/state/" + machine.TimelineDir + " ($XDG_STATE_HOME when set), the CPU seconds each program name used since the previous record: the 20 that used most by name, the rest as other_cpu_seconds, with the 1-minute load and the number of logical cores. A process that started and ended between two records is not counted per program, so programs with short-lived processes (for example build tools that start a new java for each step) can show less than they used. cpu_busy_cores has them: the cores the whole machine used on average in the interval, from the kernel's counters of busy time divided by the interval's wall time like cores_used (null when they cannot be read, the previous record has none, or they went back after a restart); what the programs and other_cpu_seconds leave out of it is short-lived processes. All JVMs are named java. The record leaves out its own CPU time. Sleep shorter than 20 minutes counts in the interval and lowers cores_used. The first record, one after more than 20 minutes and one after the clock went back store nothing and take a new baseline. Run it from a loop job; another record running at the same time makes it fail. Nothing leaves the machine. macOS only.",
 		RunE: func(c *cobra.Command, _ []string) error {
 			if err := checkFormat(format); err != nil {
 				return err
@@ -94,7 +94,7 @@ func newMachineTimelineCommand(read func(since, until time.Time) (machine.Timeli
 	format, since, until := "text", "", ""
 	c := &cobra.Command{
 		Use: "timeline", Short: "Show the CPU time per program that ply machine record stored", Args: cobra.NoArgs,
-		Long: "Show the records ply machine record stored on this machine from --since to --until (RFC 3339; by default the last 24 hours), oldest first. In cores_used, 1 is one logical core for the whole interval of the record; the whole machine is cores. Programs have display_name and category from ply machine process-label. Lines that cannot be read are listed in invalid.",
+		Long: "Show the records ply machine record stored on this machine from --since to --until (RFC 3339; by default the last 24 hours), oldest first. In cores_used, 1 is one logical core for the whole interval of the record; the whole machine is cores. cpu_busy_cores is what the whole machine used, also by processes that came and went between two records. Programs have display_name and category from ply machine process-label. Lines that cannot be read are listed in invalid.",
 		RunE: func(c *cobra.Command, _ []string) error {
 			if err := checkFormat(format); err != nil {
 				return err
@@ -250,7 +250,20 @@ func init() {
 	system := machine.System()
 	timelineDir := func() (string, error) { return machine.DefaultTimelineDir(os.Getenv, os.UserHomeDir) }
 	group := newMachineCommand(
-		func() (machine.Status, error) { return machine.Read(system, time.Now()) },
+		func() (machine.Status, error) {
+			now := time.Now()
+			s, err := machine.Read(system, now)
+			if err != nil {
+				return s, err
+			}
+			// The CPU of the latest record; a timeline that cannot be read leaves it unknown.
+			var timeline machine.Timeline
+			if dir, dirErr := timelineDir(); dirErr == nil {
+				timeline, _ = machine.ReadTimeline(dir, now.Add(-5*time.Minute), now)
+			}
+			s.AddCPU(timeline, now)
+			return s, nil
+		},
 		system.(machine.ProcessReader).Processes,
 		func() (machine.History, error) {
 			return machine.ReadHistory(system.(machine.HistoryReader), time.Now())

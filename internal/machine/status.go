@@ -53,6 +53,13 @@ type Status struct {
 	SwapUsedBytes        *uint64  `json:"swap_used_bytes"`
 	SwapTotalBytes       *uint64  `json:"swap_total_bytes"`
 	SwapReason           *string  `json:"swap_reason"`
+	// CPUBusyPercent is the CPU the whole machine used in the latest record
+	// of ply machine record, as a share of its cores; CPUBusyAt is that
+	// record's time. Both are null when no record is from the last three
+	// minutes.
+	CPUBusyPercent *float64 `json:"cpu_busy_percent"`
+	CPUBusyAt      *string  `json:"cpu_busy_at"`
+	cpuRead        bool
 }
 
 var pressureNames = map[uint32]string{1: "normal", 2: "warn", 4: "critical"}
@@ -103,7 +110,35 @@ func (s Status) Text() string {
 		pressure = *s.MemoryPressure
 	}
 	p := s.LoadPercent
-	return fmt.Sprintf("Load %.0f%% (1m) %.0f%% (5m) %.0f%% (15m) of %d cores; %s, %s; memory pressure %s", p.M1, p.M5, p.M15, s.Cores, s.memoryText(), s.swapText(), pressure)
+	return fmt.Sprintf("Load %.0f%% (1m) %.0f%% (5m) %.0f%% (15m) of %d cores; %s, %s; memory pressure %s", p.M1, p.M5, p.M15, s.Cores, s.memoryText(), s.swapText(), pressure) + s.cpuText()
+}
+
+// cpuRecent is how old the latest record may be for status to show its CPU.
+const cpuRecent = 3 * time.Minute
+
+// AddCPU sets the CPU of the latest record in t from the last three minutes.
+func (s *Status) AddCPU(t Timeline, now time.Time) {
+	s.cpuRead = true
+	for i := len(t.Records) - 1; i >= 0; i-- {
+		r := t.Records[i]
+		if r.CPUBusyCores == nil || r.Cores == 0 || now.Sub(r.At) > cpuRecent {
+			continue
+		}
+		percent := round(*r.CPUBusyCores/float64(r.Cores)*100, 1)
+		at := r.At.UTC().Format(time.RFC3339)
+		s.CPUBusyPercent, s.CPUBusyAt = &percent, &at
+		return
+	}
+}
+
+func (s Status) cpuText() string {
+	switch {
+	case !s.cpuRead:
+		return ""
+	case s.CPUBusyPercent == nil:
+		return "; CPU unknown (no record in the last 3 minutes; ply machine record measures it)"
+	}
+	return fmt.Sprintf("; CPU %.0f%% of %d cores (record at %sZ)", *s.CPUBusyPercent, s.Cores, (*s.CPUBusyAt)[11:19])
 }
 
 const gib = 1 << 30

@@ -13,10 +13,14 @@ import (
 )
 
 type timelineSystem struct {
-	ps   string
-	load float64
-	err  error
+	ps     string
+	load   float64
+	err    error
+	cpu    CPUTime
+	cpuErr error
 }
+
+func (s *timelineSystem) CPUTime() (CPUTime, error) { return s.cpu, s.cpuErr }
 
 func (s *timelineSystem) Cores() int { return 10 }
 func (s *timelineSystem) LoadAverage() ([3]float64, error) {
@@ -240,5 +244,49 @@ func TestRecordTimeIsWholeSecondsSoItCanBeReadBack(t *testing.T) {
 	timeline, err := ReadTimeline(dir, at, at)
 	if err != nil || len(timeline.Records) != 1 || !timeline.Records[0].At.Equal(at) {
 		t.Fatalf("record at its shown second: %+v, %v", timeline.Records, err)
+	}
+}
+
+func TestRecordStoresTheCPUTheWholeMachineUsedFromItsCounters(t *testing.T) {
+	dir := t.TempDir()
+	start := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	// A short process that ran and exited between the records is in the
+	// counters, not in ps.
+	sys := &timelineSystem{ps: psLine(10, 100, start.Add(-time.Hour), "/usr/bin/java"), cpu: CPUTime{BusySeconds: 4000}}
+	if _, err := Record(dir, sys, start); err != nil {
+		t.Fatal(err)
+	}
+	// 360 CPU seconds in 60 seconds of wall time: 6 cores.
+	sys.cpu = CPUTime{BusySeconds: 4360}
+	later := start.Add(time.Minute)
+	second, err := Record(dir, sys, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := second.Record.CPUBusyCores; got == nil || *got != 6 {
+		t.Fatalf("cpu busy cores %v; want 6 of 10", got)
+	}
+	timeline, err := ReadTimeline(dir, start, later.Add(time.Second))
+	if err != nil || len(timeline.Records) != 1 || timeline.Records[0].CPUBusyCores == nil || *timeline.Records[0].CPUBusyCores != 6 {
+		t.Fatalf("timeline %+v %v", timeline, err)
+	}
+
+	// Counters that cannot be read leave the value unknown; the record is kept.
+	sys.cpuErr = errors.New("no counters")
+	third, err := Record(dir, sys, later.Add(time.Minute))
+	if err != nil || !third.Written || third.Record.CPUBusyCores != nil {
+		t.Fatalf("without counters %+v %v", third, err)
+	}
+	// The next record has no counters to compare with.
+	sys.cpuErr, sys.cpu = nil, CPUTime{BusySeconds: 5000}
+	fourth, err := Record(dir, sys, later.Add(2*time.Minute))
+	if err != nil || !fourth.Written || fourth.Record.CPUBusyCores != nil {
+		t.Fatalf("after a record without counters %+v %v", fourth, err)
+	}
+	// Counters that went back, as after a restart, give no value.
+	sys.cpu = CPUTime{BusySeconds: 10}
+	fifth, err := Record(dir, sys, later.Add(3*time.Minute))
+	if err != nil || !fifth.Written || fifth.Record.CPUBusyCores != nil {
+		t.Fatalf("after counters went back %+v %v", fifth, err)
 	}
 }
