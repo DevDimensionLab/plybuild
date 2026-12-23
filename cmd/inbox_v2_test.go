@@ -339,6 +339,7 @@ func TestInboxV2ArchiveCommands(t *testing.T) {
 
 	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, append([]string{"archive"}, scope...)...)
 	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, append([]string{"archive", "--before", "yesterday"}, scope...)...)
+	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, append([]string{"archive", "--before", "2026-12-10T14:01:00Z", "--answer-source", "has space"}, scope...)...)
 	var result inbox.ArchiveResult
 	inboxV2JSON(t, root, "", &result, "archive", "--before", "2026-12-10T14:01:00Z")
 	if result.Kind != inbox.ArchiveResultKindV2 || result.Archived != 1 || result.BeforeUTC != "2026-12-10T14:01:00.000000000Z" || len(result.Invalid) != 0 {

@@ -406,7 +406,8 @@
         "--workspace",
         "--project",
         "--owner",
-        "--before"
+        "--before",
+        "--answer-source"
       ],
       "formats": [
         "text",

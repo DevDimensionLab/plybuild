@@ -179,7 +179,10 @@ decode each one back with the production types:
   before the time to the archive, with all its events and its read mark. The
   time is RFC 3339 with `Z`; Ply has no rule about age, the caller chooses.
   The messages are chosen by their file names, which carry `sent_at_utc`; a
-  message sent at the time stays. The follow list and the names stay.
+  message sent at the time stays. With `--answer-source` only the agent
+  messages with that `answer_source` move; owner messages and other sources
+  stay. `answer_source` in the result is that source, or null for all
+  messages. The follow list and the names stay.
   `archived` is the number of messages moved. `invalid` lists the chosen
   messages whose message, event or mark file is malformed: they stay active
   and are `invalid` in `message list` as before.
@@ -193,7 +196,7 @@ decode each one back with the production types:
 - A run that moved messages replaces the log when it is done. The new log
   has a new ID, so every earlier `changes` cursor is `inbox_cursor_invalid`
   and its reader starts again. It starts with an `archive` change
-  (`before_utc` of the run) and, when a follow list exists, a `follow`
+  (`before_utc` and `answer_source` of the run) and, when a follow list exists, a `follow`
   change, and holds nothing written before the run: the active messages are
   in `message list`. A write between the batches of a run is in the old log
   only; the reader gets it from the lists when it starts again. A run that

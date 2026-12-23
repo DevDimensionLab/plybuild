@@ -75,6 +75,7 @@ type ArchiveResult struct {
 	ProjectID     string         `json:"project_id"`
 	Owner         string         `json:"owner"`
 	BeforeUTC     string         `json:"before_utc"`
+	AnswerSource  *string        `json:"answer_source"`
 	Archived      int            `json:"archived"`
 	Invalid       []InvalidEntry `json:"invalid"`
 }
@@ -95,7 +96,8 @@ type ArchiveList struct {
 
 // ArchiveChange is the archive change of changes.
 type ArchiveChange struct {
-	BeforeUTC string `json:"before_utc"`
+	BeforeUTC    string  `json:"before_utc"`
+	AnswerSource *string `json:"answer_source"`
 }
 
 func (c *Conversations) archiveDir() string { return filepath.Join(c.dir(), archiveDirName) }
@@ -109,12 +111,17 @@ func (c *Conversations) logSwapPath() string { return filepath.Join(c.dir(), log
 // their file names. The lock is free between the batches, so other writes get
 // in. A run that moves nothing writes nothing, unless an earlier run stopped
 // before it replaced the log.
-func (c *Conversations) Archive(before string) (ArchiveResult, error) {
+//
+// With answerSource only the agent messages with that answer_source move.
+func (c *Conversations) Archive(before string, answerSource *string) (ArchiveResult, error) {
 	canonical, err := canonicalTime(before)
 	if err != nil {
 		return ArchiveResult{}, invalidArguments("--before must be RFC 3339 with Z and at most 9 fraction digits")
 	}
-	result := ArchiveResult{ArchiveResultKindV2, SchemaVersionV2, c.project, c.owner, canonical, 0, []InvalidEntry{}}
+	if answerSource != nil && !sourcePattern.MatchString(*answerSource) {
+		return ArchiveResult{}, invalidArguments("--answer-source must be a valid answer_source")
+	}
+	result := ArchiveResult{ArchiveResultKindV2, SchemaVersionV2, c.project, c.owner, canonical, answerSource, 0, []InvalidEntry{}}
 	keys, err := c.sentBefore(compactTime(canonical))
 	if err != nil {
 		return ArchiveResult{}, err
@@ -123,11 +130,11 @@ func (c *Conversations) Archive(before string) (ArchiveResult, error) {
 		if start > 0 {
 			c.betweenBatches()
 		}
-		if err := c.archiveBatchOf(keys[start:min(start+c.archiveBatch, len(keys))], &result); err != nil {
+		if err := c.archiveBatchOf(keys[start:min(start+c.archiveBatch, len(keys))], answerSource, &result); err != nil {
 			return ArchiveResult{}, err
 		}
 	}
-	if err := c.replaceLog(canonical); err != nil {
+	if err := c.replaceLog(canonical, answerSource); err != nil {
 		return ArchiveResult{}, err
 	}
 	return result, nil
@@ -152,7 +159,8 @@ func (c *Conversations) sentBefore(before string) ([]string, error) {
 }
 
 // archiveBatchOf moves the messages of keys in one hold of the lock.
-func (c *Conversations) archiveBatchOf(keys []string, result *ArchiveResult) error {
+// With answerSource a message with another answer_source stays.
+func (c *Conversations) archiveBatchOf(keys []string, answerSource *string, result *ArchiveResult) error {
 	unlock, err := c.lockForWrite(c.archiveDir())
 	if err != nil {
 		return err
@@ -163,6 +171,12 @@ func (c *Conversations) archiveBatchOf(keys []string, result *ArchiveResult) err
 	for _, key := range keys {
 		match := allKeyPattern.FindStringSubmatch(key)
 		id := identity{match[3], match[2], match[1] + "_" + match[2] + fileSuffix}
+		if answerSource != nil {
+			stored, err := c.readMessage(id.conversation, id.name)
+			if err == nil && (stored.AnswerSource == nil || *stored.AnswerSource != *answerSource) {
+				continue
+			}
+		}
 		line, err := c.archiveLine(id.conversation, id.message, id.name, now)
 		switch {
 		case errors.Is(err, errMessageGone):
@@ -278,7 +292,7 @@ func (c *Conversations) markLogSwap() error {
 // its reader starts again; it holds the archive line and the follow revision,
 // which a set that replaces a broken follow.json reads. Nothing of the old
 // log is kept: message list has the active messages.
-func (c *Conversations) replaceLog(before string) error {
+func (c *Conversations) replaceLog(before string, answerSource *string) error {
 	if pending, err := c.logSwapPending(); err != nil || !pending {
 		return err
 	}
@@ -298,7 +312,7 @@ func (c *Conversations) replaceLog(before string) error {
 	if err != nil {
 		return err
 	}
-	lines := []any{logHeader{LogKindV2, SchemaVersionV2, id, c.project, c.owner, c.nowUTC()}, logEntry{Type: ChangeArchive, BeforeUTC: &before}}
+	lines := []any{logHeader{LogKindV2, SchemaVersionV2, id, c.project, c.owner, c.nowUTC()}, logEntry{Type: ChangeArchive, BeforeUTC: &before, AnswerSource: answerSource}}
 	if revision > 0 {
 		lines = append(lines, logEntry{Type: ChangeFollow, Revision: revision})
 	}

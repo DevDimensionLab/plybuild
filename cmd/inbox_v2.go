@@ -47,7 +47,7 @@ var inboxV2Operations = []inboxV2Operation{
 	{[]string{"name", "set"}, "inbox_name_record", inbox.NameResultKindV2, []string{"--conversation", "--name"}},
 	{[]string{"name", "list"}, "read", inbox.NameListKindV2, nil},
 	{[]string{"changes"}, "read", inbox.ChangesKindV2, []string{"--after", "--limit", "--from-end"}},
-	{[]string{"archive"}, "inbox_archive", inbox.ArchiveResultKindV2, []string{"--before"}},
+	{[]string{"archive"}, "inbox_archive", inbox.ArchiveResultKindV2, []string{"--before", "--answer-source"}},
 	{[]string{"archive", "list"}, "read", inbox.ArchiveListKindV2, []string{"--limit", "--cursor"}},
 }
 
@@ -69,7 +69,7 @@ func inboxV2Capabilities() []capabilityOperation {
 // newInboxV2Commands are message, event, follow, name, changes and archive of ply inbox;
 // resolve maps a project ID to its Inbox data path.
 func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
-	var project, owner, format, file, conversation, message, value, cursor, state, occurredAt, writeKind, name, after, before string
+	var project, owner, format, file, conversation, message, value, cursor, state, occurredAt, writeKind, name, after, before, answerSource string
 	var limit, changesLimit int
 	var fromEnd bool
 	var number int64
@@ -294,7 +294,11 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 		if before == "" {
 			return inboxInvalidArguments("--before is required")
 		}
-		result, err := store.Archive(before)
+		var source *string
+		if cmd.Flags().Changed("answer-source") {
+			source = &answerSource
+		}
+		result, err := store.Archive(before, source)
 		if err != nil {
 			return err
 		}
@@ -306,6 +310,7 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 		return render(cmd, result, b.String())
 	})
 	archive.Flags().StringVar(&before, "before", "", "archive the messages with sent_at_utc before this time, RFC 3339 UTC with Z")
+	archive.Flags().StringVar(&answerSource, "answer-source", "", "archive only the agent messages with this answer_source, such as ply.loop")
 	archiveList := verb("list", "List the archived messages with their events and read marks, one page at a time", func(cmd *cobra.Command, store *inbox.Conversations) error {
 		result, err := store.ArchiveList(limit, cursor)
 		if err != nil {
@@ -332,7 +337,8 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 	long := "Contract ply-inbox-v2 (schemas/ply-inbox-v2): conversations of one owner in a project, in <project wrapper>/data/inbox/<owner>/v2/.\n" +
 		"The Project is found through the workspace's project metadata."
 	archive.Long = long + "\narchive --before moves every message whose sent_at_utc is before the time to <owner>/v2/archive/<YYYY-MM>.jsonl, one line\n" +
-		"per message with its events and read mark. The conversations' follow list and names stay. An archived message is not in\n" +
+		"per message with its events and read mark; with --answer-source only the agent messages with that answer_source (such as\n" +
+		"ply.loop) move. The conversations' follow list and names stay. An archived message is not in\n" +
 		"message list, message show or changes; event put and message mark for it are inbox_item_not_found, and message put with\n" +
 		"the same key is created and active until the next run. The messages move a batch at a time with the lock free in between,\n" +
 		"so other writes get in. A run that moved messages replaces the log (see changes). Running it again, or after a run that\n" +

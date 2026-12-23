@@ -16057,6 +16057,115 @@
             "default": "",
             "deprecated": "",
             "hidden": false,
+            "name": "answer-source",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "archive only the agent messages with this answer_source, such as ply.loop"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "before",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "archive the messages with sent_at_utc before this time, RFC 3339 UTC with Z"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for archive"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "owner",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "owner ID ([A-Za-z0-9_.-]{1,64})"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Contract ply-inbox-v2 (schemas/ply-inbox-v2): conversations of one owner in a project, in <project wrapper>/data/inbox/<owner>/v2/.\nThe Project is found through the workspace's project metadata.\narchive --before moves every message whose sent_at_utc is before the time to <owner>/v2/archive/<YYYY-MM>.jsonl, one line\nper message with its events and read mark; with --answer-source only the agent messages with that answer_source (such as\nply.loop) move. The conversations' follow list and names stay. An archived message is not in\nmessage list, message show or changes; event put and message mark for it are inbox_item_not_found, and message put with\nthe same key is created and active until the next run. The messages move a batch at a time with the lock free in between,\nso other writes get in. A run that moved messages replaces the log (see changes). Running it again, or after a run that\nstopped, is safe: a message is never lost, but can then be in the archive twice. Ply has no rule about age: the caller\nchooses the time.\narchive list pages through the archive for analysis, month by month and in the order written; apply the lines by key.",
+        "path": "ply inbox archive",
+        "runnable": true,
+        "short": "Move the messages sent before a time to the archive, with their events and read marks (ply-inbox-v2)",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "archive"
+      },
+      "kind": "command_added",
+      "path": "ply inbox archive"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
             "name": "approval",
             "no_opt_default": "",
             "scope": "local",
@@ -16748,102 +16857,6 @@
       },
       "kind": "command_added",
       "path": "ply agent choose"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "before",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "archive the messages with sent_at_utc before this time, RFC 3339 UTC with Z"
-          },
-          {
-            "annotations": {},
-            "default": "text",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (text or json)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for archive"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "owner",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "owner ID ([A-Za-z0-9_.-]{1,64})"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "project ID"
-          }
-        ],
-        "has_args_validator": false,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "Contract ply-inbox-v2 (schemas/ply-inbox-v2): conversations of one owner in a project, in <project wrapper>/data/inbox/<owner>/v2/.\nThe Project is found through the workspace's project metadata.\narchive --before moves every message whose sent_at_utc is before the time to <owner>/v2/archive/<YYYY-MM>.jsonl, one line\nper message with its events and read mark. The conversations' follow list and names stay. An archived message is not in\nmessage list, message show or changes; event put and message mark for it are inbox_item_not_found, and message put with\nthe same key is created and active until the next run. The messages move a batch at a time with the lock free in between,\nso other writes get in. A run that moved messages replaces the log (see changes). Running it again, or after a run that\nstopped, is safe: a message is never lost, but can then be in the archive twice. Ply has no rule about age: the caller\nchooses the time.\narchive list pages through the archive for analysis, month by month and in the order written; apply the lines by key.",
-        "path": "ply inbox archive",
-        "runnable": true,
-        "short": "Move the messages sent before a time to the archive, with their events and read marks (ply-inbox-v2)",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "archive"
-      },
-      "kind": "command_added",
-      "path": "ply inbox archive"
     },
     {
       "after": {

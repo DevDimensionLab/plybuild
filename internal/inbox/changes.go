@@ -133,7 +133,7 @@ func (c *Conversations) change(entry logEntry, follow **FollowList) (Change, err
 	case ChangeName:
 		return Change{Type: ChangeName, Name: entry.Name}, nil
 	case ChangeArchive:
-		return Change{Type: ChangeArchive, Archive: &ArchiveChange{*entry.BeforeUTC}}, nil
+		return Change{Type: ChangeArchive, Archive: &ArchiveChange{*entry.BeforeUTC, entry.AnswerSource}}, nil
 	}
 	if *follow == nil {
 		list, err := c.readFollow()

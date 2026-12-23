@@ -10,7 +10,8 @@
     {
       "type": "archive",
       "archive": {
-        "before_utc": "2026-12-10T15:00:00.000000000Z"
+        "before_utc": "2026-12-10T15:00:00.000000000Z",
+        "answer_source": null
       }
     },
     {

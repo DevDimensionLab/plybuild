@@ -24,7 +24,7 @@ func minute(i int) string {
 
 func mustArchive(t *testing.T, c *Conversations, before string) ArchiveResult {
 	t.Helper()
-	result, err := c.Archive(before)
+	result, err := c.Archive(before, nil)
 	if err != nil {
 		t.Fatalf("archive: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestArchiveMovesTheMessagesSentBeforeTheTime(t *testing.T) {
 	}
 
 	result := mustArchive(t, c, minute(4))
-	want := ArchiveResult{ArchiveResultKindV2, SchemaVersionV2, "ply", "owner-1", "2026-12-10T14:04:00.000000000Z", 3, []InvalidEntry{}}
+	want := ArchiveResult{ArchiveResultKindV2, SchemaVersionV2, "ply", "owner-1", "2026-12-10T14:04:00.000000000Z", nil, 3, []InvalidEntry{}}
 	if !reflect.DeepEqual(result, want) {
 		t.Fatalf("result %+v", result)
 	}
@@ -118,7 +118,7 @@ func TestArchiveMovesTheMessagesSentBeforeTheTime(t *testing.T) {
 		expectClass(t, err, ClassItemNotFound)
 	}
 	for _, before := range []string{"", "yesterday", "2026-12-10"} {
-		_, err := c.Archive(before)
+		_, err := c.Archive(before, nil)
 		expectClass(t, err, ClassInvalidArguments)
 	}
 }
@@ -191,7 +191,7 @@ func TestArchiveStoppedBeforeTheRemovalKeepsTheMessageAndTheNextRunDuplicatesIt(
 	mustPutMessage(t, c, ownerMessage(1, 1))
 	mustPutEvent(t, c, eventRequest(1, 1, "queued"))
 	c.remove = func(string) error { return errStopped }
-	_, err := c.Archive(minute(10))
+	_, err := c.Archive(minute(10), nil)
 	expectClass(t, err, ClassIOError)
 	if item, err := c.ShowMessage(conversationID(1), messageID(1)); err != nil || item.LastEvent == nil {
 		t.Fatalf("the message after the stopped run %+v %v", item, err)
@@ -229,7 +229,7 @@ func TestArchiveStoppedAfterTheMessageFileLeavesNothingToANewMessage(t *testing.
 		}
 		return os.Remove(path)
 	}
-	_, err := c.Archive(minute(10))
+	_, err := c.Archive(minute(10), nil)
 	expectClass(t, err, ClassIOError)
 	_, err = c.ShowMessage(conversationID(1), messageID(1))
 	expectClass(t, err, ClassItemNotFound)
@@ -270,7 +270,7 @@ func TestArchiveReplacesTheLog(t *testing.T) {
 	expectClass(t, err, ClassCursorInvalid)
 	fresh := mustChanges(t, c, "", 100)
 	if !reflect.DeepEqual(changeTypes(fresh), []string{ChangeArchive, ChangeFollow}) || len(fresh.Invalid) != 0 ||
-		*fresh.Changes[0].Archive != (ArchiveChange{"2026-12-10T14:03:00.000000000Z"}) || fresh.Changes[1].Follow.Revision != 1 {
+		*fresh.Changes[0].Archive != (ArchiveChange{"2026-12-10T14:03:00.000000000Z", nil}) || fresh.Changes[1].Follow.Revision != 1 {
 		t.Fatalf("the new log %+v", fresh)
 	}
 	log := string(readFile(t, v2Path(root, "log.jsonl")))
@@ -299,7 +299,7 @@ func TestArchiveStoppedBeforeTheLogIsReplacedIsFinishedByTheNextRun(t *testing.T
 		}
 		return replace(path, contents, mode)
 	}
-	_, err := c.Archive(minute(10))
+	_, err := c.Archive(minute(10), nil)
 	expectClass(t, err, ClassIOError)
 	if got := archivedKeys(t, c); !reflect.DeepEqual(got, []string{key(1, 1)}) {
 		t.Fatalf("archived %v", got)
@@ -671,7 +671,7 @@ func TestArchiveWhileOthersWriteAndReadLosesNothing(t *testing.T) {
 
 	archiver := open()
 	archiver.archiveBatch, archiver.betweenBatches = 7, runtime.Gosched
-	result, err := archiver.Archive(minute(500))
+	result, err := archiver.Archive(minute(500), nil)
 	writing.Wait()
 	close(done)
 	reading.Wait()
@@ -764,5 +764,40 @@ func TestArchiveFixturesMatchStoreBehaviour(t *testing.T) {
 		if err := decoder.Decode(decoded.Interface()); err != nil || !reflect.DeepEqual(decoded.Elem().Interface(), value) {
 			t.Fatalf("%s does not decode back with %T: %v", name, value, err)
 		}
+	}
+}
+
+// With an answer source only that source's messages move; the others stay
+// active, and the archive change in the new log names the source.
+func TestArchiveOfOneAnswerSourceLeavesTheOtherMessages(t *testing.T) {
+	root := storeRoot(t)
+	c := newTestConversations(t, root, "owner-1")
+	loop := func(conversation, i int) MessagePutRequest {
+		m := agentMessage(conversation, i)
+		m.AnswerSource, m.Provider = strPtr("ply.loop"), strPtr("ply")
+		return m
+	}
+	for _, m := range []MessagePutRequest{agentMessage(0, 1), loop(0, 2), loop(1, 3), ownerMessage(0, 4), loop(1, 9)} {
+		mustPutMessage(t, c, m)
+	}
+	source := "ply.loop"
+	result, err := c.Archive(minute(5), &source)
+	if err != nil || result.Archived != 2 || result.AnswerSource == nil || *result.AnswerSource != source {
+		t.Fatalf("result %+v %v", result, err)
+	}
+	if got := archivedKeys(t, c); !reflect.DeepEqual(got, []string{key(0, 2), key(1, 3)}) {
+		t.Fatalf("archived %v", got)
+	}
+	if got := activeKeys(t, c); !reflect.DeepEqual(got, []string{key(1, 9), key(0, 4), key(0, 1)}) {
+		t.Fatalf("active %v", got)
+	}
+	changes, err := c.Changes("", 10)
+	if err != nil || len(changes.Changes) == 0 || changes.Changes[0].Archive == nil ||
+		changes.Changes[0].Archive.AnswerSource == nil || *changes.Changes[0].Archive.AnswerSource != source {
+		t.Fatalf("changes %+v %v", changes, err)
+	}
+	for _, bad := range []string{"", "has space"} {
+		_, err := c.Archive(minute(5), &bad)
+		expectClass(t, err, ClassInvalidArguments)
 	}
 }

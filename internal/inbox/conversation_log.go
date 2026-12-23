@@ -44,6 +44,7 @@ type logEntry struct {
 	Revision       int64             `json:"revision,omitempty"`
 	Name           *ConversationName `json:"name,omitempty"`
 	BeforeUTC      *string           `json:"before_utc,omitempty"`
+	AnswerSource   *string           `json:"answer_source,omitempty"`
 }
 
 const (
