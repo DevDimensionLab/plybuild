@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -281,6 +282,11 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 			wantStatus = "Warning: ASSIGNMENT-7 gives the agent no plan: assignment_not_found: ASSIGNMENT-7\nfolder trust: written " + root + " (" + config + ")\n"
 		}
 		wantStatus += "Warning: assignment-7 has no session ID from Herdr; the delegate is not registered until it runs ply agent hello.\n"
+		if start == 2 {
+			// The first start's tab is gone, so the second removes its temp dir.
+			wantStatus = "Removing the temp dir of a done agent: " + filepath.Join(tmp, filepath.Base(strings.TrimPrefix(got[1][0], "TMPDIR="))) + "\nRemoved 1 temp dir of done agents in Xs\n" + wantStatus
+		}
+		stderr = removalSeconds.ReplaceAllString(stderr, "in Xs\n")
 		if len(got) != start+1 || len(got[start]) != 8 || stderr != wantStatus {
 			t.Fatalf("build dir ignored: env %q, stderr %q", got, stderr)
 		}
@@ -686,3 +692,6 @@ func TestRelativeExecutableUsesCallerDirectory(t *testing.T) {
 		}
 	}
 }
+
+// removalSeconds is the measured time in the line after removed temp dirs.
+var removalSeconds = regexp.MustCompile(`in [0-9.]+s\n`)

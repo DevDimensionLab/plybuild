@@ -138,6 +138,12 @@ func TestAgentStartLogsTheChoiceAndARepeatedResumeNothing(t *testing.T) {
 	if start.Event != agentchoice.EventAgentStart || start.By != "owner" || start.Target != "planner" || start.Level != "expert" || start.Provider != "claude" || start.Model != "claude-fable-5-2" || start.Effort != "high" || len(start.Quota) != 2 {
 		t.Fatalf("start %+v", start)
 	}
+	// The log says where the start spent its time.
+	for _, step := range []string{"quota", "prepare", "total"} {
+		if seconds, found := start.Seconds[step]; !found || seconds < 0 || seconds > start.Seconds["total"] {
+			t.Errorf("seconds %s: %v in %v", step, seconds, start.Seconds)
+		}
+	}
 }
 
 func TestAResumeThatSendsThePromptIsLoggedWithoutANewChoice(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
@@ -225,7 +226,12 @@ func (t *agentTemp) prepare(workspaceRoot, herePane string) (terminal string, er
 	if err = os.MkdirAll(t.root, 0o700); err != nil {
 		return "", err
 	}
-	lock, lockErr := filelock.Acquire(filepath.Join(t.root, ".lock"), filelock.Options{})
+	lockPath := filepath.Join(t.root, ".lock")
+	lock, lockErr := filelock.Acquire(lockPath, filelock.Options{Nonblocking: true})
+	if errors.Is(lockErr, filelock.ErrBusy) {
+		fmt.Fprintf(t.stderr, "Waiting for %s: another agent start holds it while it prepares temp dirs\n", lockPath)
+		lock, lockErr = filelock.Acquire(lockPath, filelock.Options{})
+	}
 	if lockErr != nil {
 		t.warn("temp dirs of done agents are not removed from %s: %v", t.root, lockErr)
 	} else {
@@ -270,6 +276,7 @@ func (t *agentTemp) removeDone(herePane string) (hereTerminal string) {
 		t.warn("temp dirs of done agents are not removed from %s: %v", t.root, err)
 		return hereTerminal
 	}
+	removed, began := 0, time.Time{}
 	for _, entry := range entries {
 		id, isMarker := strings.CutSuffix(entry.Name(), ".json")
 		if !isMarker || !agentTempIDPattern.MatchString(id) {
@@ -283,14 +290,42 @@ func (t *agentTemp) removeDone(herePane string) (hereTerminal string) {
 		if marker.HerdrSocket != t.socket || live[marker.Terminal] {
 			continue
 		}
-		if err = removeAgentTempDir(t.dir(id)); err == nil {
-			err = os.Remove(t.marker(id))
+		if began.IsZero() {
+			began = time.Now()
 		}
-		if err != nil {
-			t.warn("cannot remove the temp dir of a done agent: %v", err)
+		if t.removeDoneDir(id) {
+			removed++
 		}
 	}
+	t.reportRemoved(removed, began)
 	return hereTerminal
+}
+
+// removeDoneDir says on stderr that it removes the temp dir id of a done
+// agent, removes it and its marker, and reports whether both are gone.
+func (t *agentTemp) removeDoneDir(id string) bool {
+	fmt.Fprintf(t.stderr, "Removing the temp dir of a done agent: %s\n", t.dir(id))
+	err := removeAgentTempDir(t.dir(id))
+	if err == nil {
+		err = os.Remove(t.marker(id))
+	}
+	if err != nil {
+		t.warn("cannot remove the temp dir of a done agent: %v", err)
+		return false
+	}
+	return true
+}
+
+// reportRemoved says how many temp dirs were removed since began, when any.
+func (t *agentTemp) reportRemoved(removed int, began time.Time) {
+	if removed == 0 {
+		return
+	}
+	dirs := "dirs"
+	if removed == 1 {
+		dirs = "dir"
+	}
+	fmt.Fprintf(t.stderr, "Removed %d temp %s of done agents in %.1fs\n", removed, dirs, time.Since(began).Seconds())
 }
 
 func removeAgentTempDir(dir string) error {

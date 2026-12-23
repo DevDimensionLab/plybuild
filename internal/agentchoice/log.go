@@ -105,6 +105,12 @@ type Entry struct {
 	ModelFit     string  `json:"model_fit,omitempty"`
 	Evidence     string  `json:"evidence,omitempty"`
 	Outcome      *Entry  `json:"outcome,omitempty"`
+	// Seconds is how long an agent start spent per step: quota (reading
+	// quota and choosing), prepare (temp dirs, removal of those of done
+	// agents, and build caches) and total (from the command's start until
+	// the start is logged: with --here right before folder trust and the
+	// agent, in a tab after the agent got its prompt).
+	Seconds map[string]float64 `json:"seconds,omitempty"`
 }
 
 // InvalidLog is a file, or a line of one, that is not a log entry.

@@ -1154,7 +1154,8 @@ ply quota report --provider claude --model claude-fable-5-2 --clear
   also if a later step fails; a repeat of a finished start is not logged
   (`--here` right before the agent replaces Ply). An entry has `at`,
   `event`, `by`, `target`, `level`, `reason`, `provider`, `model`, `effort`,
-  `choice_reason` and `quota` per provider. A log that cannot be written gives a
+  `choice_reason` and `quota` per provider, and for `ply agent start`
+  `seconds` (`quota`, `prepare` and `total`). A log that cannot be written gives a
   warning and stops nothing. `ply agent choose log [--name <name>] [--project
   <project>] --format json` (`PlyAgentChoiceLog@1`) lists it as `ply agent
   compact log` lists compactions, and `ply data usage` counts it.

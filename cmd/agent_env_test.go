@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -385,7 +386,11 @@ func TestAgentBuildEnvRemovesReadOnlyTempOfDoneAgent(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(module, 0o700) })
 
 	var stderr bytes.Buffer
-	if _, _ = agentBuildEnv(cwd, root, "agent-start:planner", "", &stderr); stderr.Len() != 0 {
+	agentBuildEnv(cwd, root, "agent-start:planner", "", &stderr)
+	// The owner sees what the start spends its time on (owner 2026-12-23).
+	if lines := strings.Split(strings.TrimSpace(stderr.String()), "\n"); len(lines) != 2 ||
+		lines[0] != "Removing the temp dir of a done agent: "+done ||
+		!strings.HasPrefix(lines[1], "Removed 1 temp dir of done agents in ") {
 		t.Fatalf("stderr %q", stderr.String())
 	}
 	if exists(filepath.Join(tmp, "0000aaaa")) || exists(filepath.Join(tmp, "0000aaaa.json")) {
@@ -516,7 +521,8 @@ func TestAgentBuildEnvHereTakesOverTheMarkersOfItsTerminal(t *testing.T) {
 	leaveAgentTemp(t, tmp, "0000bbbb", agentTempMarkerJSON("term-2", testHerdrSocket, ""))
 	var stderr bytes.Buffer
 	got := agentBuildEnvHere(cwd, root, "agent-start:planner", "planner", &stderr)
-	if want := wantAgentBuildEnv(root, cwd, "agent-start:planner"); !reflect.DeepEqual(got, want) || stderr.Len() != 0 {
+	if want := wantAgentBuildEnv(root, cwd, "agent-start:planner"); !reflect.DeepEqual(got, want) || strings.Contains(stderr.String(), "Warning") ||
+		!strings.Contains(stderr.String(), "Removed 2 temp dirs of done agents in ") {
 		t.Fatalf("env %q, stderr %q; want %q", got, stderr.String(), want)
 	}
 	// The agents that ran in this terminal are done; its own dir starts empty.
@@ -532,6 +538,7 @@ func TestAgentBuildEnvHereTakesOverTheMarkersOfItsTerminal(t *testing.T) {
 
 	// A pane Herdr does not list gives no marker.
 	t.Setenv("HERDR_PANE_ID", "w1:p7")
+	stderr.Reset()
 	agentBuildEnvHere(cwd, root, "agent-start:other", "", &stderr)
 	if exists(filepath.Join(tmp, agentTempIDOf("agent-start:other")+".json")) || !exists(filepath.Join(tmp, id+".json")) || stderr.Len() != 0 {
 		t.Fatalf("markers after a start in an unlisted pane; stderr %q", stderr.String())
@@ -572,7 +579,9 @@ func TestAgentBuildEnvCleansUpAndCreatesUnderOneLock(t *testing.T) {
 	if err = os.Remove(hold); err != nil {
 		t.Fatal(err)
 	}
-	if stderr := <-done; stderr != "" {
+	if lines := strings.Split(strings.TrimSpace(<-done), "\n"); len(lines) != 2 || lines[0] != "Removing the temp dir of a done agent: "+filepath.Join(tmp, id) ||
+		!strings.HasPrefix(lines[1], "Removed 1 temp dir of done agents in ") {
+		stderr := strings.Join(lines, "\n")
 		t.Fatalf("stderr %q", stderr)
 	}
 	if exists(filepath.Join(tmp, id, "left")) || !exists(filepath.Join(tmp, id)) || exists(filepath.Join(tmp, id+".json")) {
@@ -584,6 +593,41 @@ func TestAgentBuildEnvCleansUpAndCreatesUnderOneLock(t *testing.T) {
 	if !exists(filepath.Join(tmp, id)) || stderr.Len() != 0 {
 		t.Fatalf("the dir of a start in progress was removed; stderr %q", stderr.String())
 	}
+}
+
+func TestAgentBuildEnvSaysWhenItWaitsForTheTempLock(t *testing.T) {
+	root, cwd, tmp, _ := agentTempFixture(t)
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := filelock.Acquire(filepath.Join(tmp, ".lock"), filelock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			_ = lock.Release()
+		}
+	})
+	stderr := &lockedBuffer{}
+	done := make(chan struct{})
+	go func() {
+		agentBuildEnv(cwd, root, "agent-start:planner", "", stderr)
+		close(done)
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for !strings.Contains(stderr.String(), "Waiting for "+filepath.Join(tmp, ".lock")+": another agent start holds it while it prepares temp dirs") {
+		if time.Now().After(deadline) {
+			t.Fatalf("no waiting line: %q", stderr.String())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	released = true
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
 }
 
 // A workspace root of 32 bytes, as on the owner's machine, gives a temp dir of
@@ -616,4 +660,22 @@ func TestAgentTempSocketFits(t *testing.T) {
 	if err = listener.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// lockedBuffer is a buffer one goroutine writes while another reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

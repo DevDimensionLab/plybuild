@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentchoice"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
@@ -65,7 +66,22 @@ type agentStartPlan struct {
 	earlierStartUnknown bool
 	// before is the receipt a resume continues; a new start has none.
 	before *agentstart.Receipt
+	// begun is when the command started and seconds what each step took,
+	// for the log of the start.
+	begun   time.Time
+	seconds map[string]float64
 }
+
+// timed runs step and records its seconds under name.
+func (p agentStartPlan) timed(name string, step func()) {
+	began := time.Now()
+	step()
+	if p.seconds != nil {
+		p.seconds[name] = roundedSeconds(time.Since(began))
+	}
+}
+
+func roundedSeconds(d time.Duration) float64 { return d.Round(time.Millisecond).Seconds() }
 
 func (d agentStartDependencies) plan(name, project string) (agentStartPlan, error) {
 	root, defs, err := agentDefinitions(d.register.workspace)
@@ -367,6 +383,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 	var project, herdrWorkspace, override string
 	var check, printPrompt, here, resume, newWorkspace bool
 	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. With --new-herdr-workspace it starts in the first tab of a new Herdr workspace labelled with its name, or in a new tab of the one workspace that already has that label; --resume continues in the workspace the start created. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed." + folderTrustHelp + folderTrustResumeHelp, Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
+		begun := time.Now()
 		fromFolder := len(args) == 0
 		if (check && printPrompt) || (here && (check || printPrompt || resume)) || (printPrompt && resume) {
 			return fmt.Errorf("--check, --print-prompt and --here are mutually exclusive")
@@ -393,6 +410,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		p.begun, p.seconds = begun, map[string]float64{}
 		if fromFolder {
 			fmt.Fprintf(c.ErrOrStderr(), "Agent %s, Project %s, working directory %s\n", p.Name, p.Project, p.Cwd)
 		}
@@ -428,11 +446,12 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 		} else {
 			// As goal-start: an agent that cannot start is worse than a warning.
 			policy := readAgentPolicyOrDefault(d.quota.policy(), c.ErrOrStderr())
-			assessment, err := readAgentAssessment(c.Context(), c.ErrOrStderr(), d.quota, policy, true)
-			if err != nil {
-				return err
-			}
-			p.Choice, err = chooseDefinedAgent(p.definition, assessment, policy)
+			var assessment quota.Assessment
+			p.timed("quota", func() {
+				if assessment, err = readAgentAssessment(c.Context(), c.ErrOrStderr(), d.quota, policy, true); err == nil {
+					p.Choice, err = chooseDefinedAgent(p.definition, assessment, policy)
+				}
+			})
 			if err != nil {
 				return err
 			}
@@ -474,7 +493,9 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 				return err
 			}
 			// agentHereEnv adds the identity.
-			env, _ := p.launchMetadataEnv(agentBuildEnvHere(p.Cwd, p.root, agentStartKey(p.Name), p.Name, c.ErrOrStderr()), "")
+			var built []string
+			p.timed("prepare", func() { built = agentBuildEnvHere(p.Cwd, p.root, agentStartKey(p.Name), p.Name, c.ErrOrStderr()) })
+			env, _ := p.launchMetadataEnv(built, "")
 			env = append(env, agentstart.StarterEnv(starter))
 			// The agent replaces this process, so the start is logged first.
 			d.logStart(p, c.ErrOrStderr())
@@ -526,7 +547,20 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 // new choice and has no quota.
 func (d agentStartDependencies) logStart(p agentStartPlan, stderr io.Writer) {
 	logAgentChoice(d.register.workspace, p.Project, d.register.now(), stderr, agentchoice.Entry{Event: agentchoice.EventAgentStart, By: agentChoiceBy(""), Target: p.Name, Level: p.definition.Work,
-		Provider: string(p.Choice.Provider), Model: p.Choice.Model, Effort: p.Choice.Effort, ChoiceReason: p.Choice.Reason, Quota: agentChoiceQuota(p.Choice.Assessment)})
+		Provider: string(p.Choice.Provider), Model: p.Choice.Model, Effort: p.Choice.Effort, ChoiceReason: p.Choice.Reason, Quota: agentChoiceQuota(p.Choice.Assessment), Seconds: p.loggedSeconds()})
+}
+
+// loggedSeconds are the steps' seconds and the total until now, or none for
+// a plan that did not time its start.
+func (p agentStartPlan) loggedSeconds() map[string]float64 {
+	if p.seconds == nil {
+		return nil
+	}
+	logged := map[string]float64{"total": roundedSeconds(time.Since(p.begun))}
+	for name, seconds := range p.seconds {
+		logged[name] = seconds
+	}
+	return logged
 }
 
 // agentStartKey names the start of a defined agent, in its receipt and for
@@ -613,7 +647,9 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 			return agentstart.Receipt{}, e
 		}
 	}
-	env, bindTemp := agentBuildEnv(p.Cwd, p.root, in.Key, p.Name, stderr)
+	var env []string
+	var bindTemp func(string)
+	p.timed("prepare", func() { env, bindTemp = agentBuildEnv(p.Cwd, p.root, in.Key, p.Name, stderr) })
 	in.Env = append(in.Env, env...)
 	in.BeforeAgentStart = func() { ensureFolderTrust(ctx, stderr, d.register.state, d.trustConfig, in.Provider, in.Cwd, in.Env) }
 	receipt, startErr := run(ctx, in)
