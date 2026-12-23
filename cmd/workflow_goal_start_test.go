@@ -354,7 +354,7 @@ func TestGoalStartStartsEitherProviderOnceThroughSharedOwner(t *testing.T) {
 			checkTrust(wt)
 			raw, _ := os.ReadFile(log)
 			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-			nativeFlags := map[string]string{"claude": "", "codex": " -- --no-daemon"}[provider]
+			nativeFlags := map[string]string{"claude": ` -- --settings {"hooks":{"Stop":[{"hooks":[{"type":"command","command":"ply agent-status turn-end --provider claude","timeout":10}]}]}}`, "codex": " -- --no-daemon"}[provider]
 			promptAt := 4
 			if provider == "codex" {
 				if len(lines) <= promptAt || lines[promptAt] != "pane read w1:p2 --source visible --lines 60" {

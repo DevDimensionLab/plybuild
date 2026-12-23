@@ -16,9 +16,13 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
+
+// claudeHook are the flags every Claude start carries without model or effort.
+var claudeHook = agentstart.AgentFlags(agentstart.ProviderClaude, nil, nil)
 
 func TestAgentAssignmentBuildsPullPrompt(t *testing.T) {
 	t.Parallel()
@@ -30,7 +34,7 @@ func TestAgentAssignmentBuildsPullPrompt(t *testing.T) {
 	called := false
 	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, systemFolderTrustConfig, func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
 		called = true
-		if in.InitialPrompt != "/ply-assignment ASSIGNMENT-7 --project ply --workspace "+root+" --name assignment-7" || in.Agent != "claude" || in.Executable != exe || in.Workspace != "w7" || in.Label != "ASSIGNMENT-7" || in.Args != nil {
+		if in.InitialPrompt != "/ply-assignment ASSIGNMENT-7 --project ply --workspace "+root+" --name assignment-7" || in.Agent != "claude" || in.Executable != exe || in.Workspace != "w7" || in.Label != "ASSIGNMENT-7" || !slices.Equal(in.Args, claudeHook) {
 			t.Fatalf("%+v", in)
 		}
 		return agentlaunch.Result{State: "agent_observed", AgentStatus: "working"}, nil
@@ -309,9 +313,9 @@ func TestAgentAssignmentPassesModelAndEffortToTheAgentCLI(t *testing.T) {
 		flags    []string
 		want     []string
 	}{
-		{"claude", []string{"--model", "claude-opus-5-5", "--effort", "medium"}, []string{"--model", "claude-opus-5-5", "--effort", "medium"}},
+		{"claude", []string{"--model", "claude-opus-5-5", "--effort", "medium"}, append([]string{"--model", "claude-opus-5-5", "--effort", "medium"}, claudeHook...)},
 		{"codex", []string{"--model", "gpt-6.2-sol", "--effort", "medium"}, []string{"--model", "gpt-6.2-sol", "--no-daemon", "-c", `model_reasoning_effort="medium"`}},
-		{"claude", []string{"--model", "claude-sonnet-5-5"}, []string{"--model", "claude-sonnet-5-5"}},
+		{"claude", []string{"--model", "claude-sonnet-5-5"}, append([]string{"--model", "claude-sonnet-5-5"}, claudeHook...)},
 		{"codex", []string{"--effort", "low"}, []string{"--no-daemon", "-c", `model_reasoning_effort="low"`}},
 	} {
 		var got []string

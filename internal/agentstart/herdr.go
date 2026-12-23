@@ -270,9 +270,14 @@ func envArgs(in StartInput, starter *string) []string {
 	return append(args, "--env", StarterEnv(starter), "--no-focus")
 }
 
+// claudeTurnEnd are the Claude settings of every start: a Stop hook that
+// runs ply agent-status turn-end when a turn ends.
+const claudeTurnEnd = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"ply agent-status turn-end --provider claude","timeout":10}]}]}}`
+
 // AgentFlags are the agent CLI flags for a model and an effort, each left
-// out when nil: Claude --model and --effort; Codex --model, --no-daemon and
-// -c model_reasoning_effort with the effort as a quoted TOML string. Every
+// out when nil: Claude --model and --effort, then --settings with the Stop
+// hook of claudeTurnEnd; Codex --model, --no-daemon and -c
+// model_reasoning_effort with the effort as a quoted TOML string. Every
 // start of Claude or Codex builds them here.
 func AgentFlags(provider string, model, effort *string) []string {
 	var flags []string
@@ -283,7 +288,7 @@ func AgentFlags(provider string, model, effort *string) []string {
 		if effort != nil {
 			flags = append(flags, "--effort", *effort)
 		}
-		return flags
+		return append(flags, "--settings", claudeTurnEnd)
 	}
 	// Codex's shared daemon keeps the Herdr pane of the session that started
 	// it, so this session would report to the wrong pane.

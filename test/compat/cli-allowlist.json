@@ -23063,6 +23063,89 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for turn-end"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "provider",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "the provider of the session; only claude has the hook (required)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": true,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "The Stop hook ply agent start gives Claude runs this when a turn ends. It reads the hook input on stdin (session_id, stop_hook_active) and finds the post of <provider>:<session_id> in the Project. While that post is a valid working post, it prints a Stop hook answer that blocks the end of the turn once and names the ply agent-status set command for waiting_background, needs_answer or done. The second stop of the same turn (stop_hook_active), no post, another state, no Project or input it cannot read print nothing, so the turn ends.",
+        "path": "ply agent-status turn-end",
+        "runnable": true,
+        "short": "Ask an agent to report its state when its turn ends while its post says working",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "turn-end --provider claude"
+      },
+      "kind": "command_added",
+      "path": "ply agent-status turn-end"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for update"
           },
           {

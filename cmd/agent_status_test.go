@@ -594,3 +594,97 @@ func TestAgentStatusSetLeavesThePlanOfTheRegisterPost(t *testing.T) {
 		t.Fatalf("post %+v %v", records, err)
 	}
 }
+
+func runAgentStatusTurnEnd(t *testing.T, cwd, stdin string, args ...string) (string, error) {
+	t.Helper()
+	command := newAgentStatusCommand(agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependenciesAt(cwd), herdr: &fakeAgentHerdr{}, now: func() time.Time { return registerNow }})
+	command.SilenceUsage, command.SilenceErrors = true, true
+	var stdout bytes.Buffer
+	command.SetOut(&stdout)
+	command.SetErr(&bytes.Buffer{})
+	command.SetIn(strings.NewReader(stdin))
+	command.SetArgs(append([]string{"turn-end"}, args...))
+	err := command.Execute()
+	return stdout.String(), err
+}
+
+func TestAgentStatusTurnEndAsksForAReportWhileThePostSaysWorking(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	if _, err := runAgentStatus(t, root, "set", "--project", "a", "--actor", "claude:aa24", "--pane", "w7:pCY",
+		"--state", "working", "--ref", "ASSIGNMENT-61", "--for", "4h"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runAgentStatusTurnEnd(t, root, `{"session_id":"aa24","stop_hook_active":false}`, "--project", "a", "--provider", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer struct{ Decision, Reason string }
+	if err := json.Unmarshal([]byte(out), &answer); err != nil || answer.Decision != "block" {
+		t.Fatalf("answer %q %v", out, err)
+	}
+	for _, want := range []string{"working", "waiting_background", "needs_answer", "done",
+		"ply agent-status set --project a --actor claude:aa24 --pane w7:pCY --state "} {
+		if !strings.Contains(answer.Reason, want) {
+			t.Errorf("reason %q lacks %q", answer.Reason, want)
+		}
+	}
+}
+
+func TestAgentStatusTurnEndLetsTheTurnEnd(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	for actor, state := range map[string]string{"claude:dd01": "done", "claude:ww01": "working", "codex:cc01": "working"} {
+		if _, err := runAgentStatus(t, root, "set", "--project", "a", "--actor", actor, "--pane", "w7:pCY",
+			"--state", state, "--for", "4h"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name, cwd, stdin string
+		args             []string
+	}{
+		{"post done", root, `{"session_id":"dd01","stop_hook_active":false}`, []string{"--project", "a"}},
+		{"no post", root, `{"session_id":"nn01","stop_hook_active":false}`, []string{"--project", "a"}},
+		{"second stop of the turn", root, `{"session_id":"ww01","stop_hook_active":true}`, []string{"--project", "a"}},
+		{"post in another Project", root, `{"session_id":"ww01","stop_hook_active":false}`, []string{"--project", "b"}},
+		{"no Project", t.TempDir(), `{"session_id":"ww01","stop_hook_active":false}`, nil},
+		{"unreadable input", root, `not json`, []string{"--project", "a"}},
+		{"no session", root, `{"stop_hook_active":false}`, []string{"--project", "a"}},
+		{"working post of another provider", root, `{"session_id":"cc01","stop_hook_active":false}`, []string{"--project", "a"}},
+	} {
+		out, err := runAgentStatusTurnEnd(t, c.cwd, c.stdin, append(c.args, "--provider", "claude")...)
+		if err != nil || out != "" {
+			t.Errorf("%s: %q %v", c.name, out, err)
+		}
+	}
+}
+
+func TestAgentStatusTurnEndWithoutRefNamesNoRef(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	if _, err := runAgentStatus(t, root, "set", "--project", "a", "--actor", "claude:nr01", "--pane", "w7:pCY", "--state", "working", "--for", "4h"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runAgentStatusTurnEnd(t, root, `{"session_id":"nr01","stop_hook_active":false}`, "--project", "a", "--provider", "claude")
+	if err != nil || !strings.Contains(out, `"block"`) || strings.Contains(out, "(ref") {
+		t.Fatalf("%q %v", out, err)
+	}
+}
+
+func TestAgentStatusTurnEndRefusesAnotherProvider(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	if _, err := runAgentStatusTurnEnd(t, root, `{"session_id":"x","stop_hook_active":false}`, "--project", "a", "--provider", "codex"); err == nil {
+		t.Fatal("codex accepted")
+	}
+}
+
+func TestAgentStatusTurnEndSkipsTheRootInitializer(t *testing.T) {
+	t.Parallel()
+	command := newAgentStatusCommand(agentRegisterDependencies{})
+	turnEnd, _, err := command.Find([]string{"turn-end"})
+	if err != nil || turnEnd.Name() != "turn-end" || turnEnd.PersistentPreRunE == nil || turnEnd.PersistentPreRunE(turnEnd, nil) != nil {
+		t.Fatalf("%v %v", turnEnd, err)
+	}
+}

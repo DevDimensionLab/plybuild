@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -52,7 +53,7 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		return agentStatusInvalidArguments("invalid flag")
 	})
 
-	var project, format, actor, pane, state, ref, duration string
+	var project, format, actor, pane, state, ref, duration, provider string
 	addFlags := func(c *cobra.Command) *cobra.Command {
 		c.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
 		c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
@@ -173,6 +174,51 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 	})
 	clearCommand.Flags().StringVar(&actor, "actor", "", "your agent label, <provider>:<id> (required)")
 
+	turnEndCommand := addFlags(&cobra.Command{
+		Use:   "turn-end --provider claude",
+		Short: "Ask an agent to report its state when its turn ends while its post says working",
+		Long:  "The Stop hook ply agent start gives Claude runs this when a turn ends. It reads the hook input on stdin (session_id, stop_hook_active) and finds the post of <provider>:<session_id> in the Project. While that post is a valid working post, it prints a Stop hook answer that blocks the end of the turn once and names the ply agent-status set command for waiting_background, needs_answer or done. The second stop of the same turn (stop_hook_active), no post, another state, no Project or input it cannot read print nothing, so the turn ends.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := validate("provider")(cmd, args); err != nil {
+				return err
+			}
+			if provider != "claude" {
+				return agentStatusInvalidArguments("--provider must be claude")
+			}
+			return nil
+		},
+		// A hook writes nothing: the root initializer may install profiles.
+		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var input struct {
+				SessionID      string `json:"session_id"`
+				StopHookActive bool   `json:"stop_hook_active"`
+			}
+			if err := json.NewDecoder(cmd.InOrStdin()).Decode(&input); err != nil || input.SessionID == "" || input.StopHookActive {
+				return nil
+			}
+			s, err := open()
+			if err != nil {
+				return nil
+			}
+			result, err := s.List()
+			if err != nil {
+				return nil
+			}
+			actor := provider + ":" + input.SessionID
+			for _, item := range result.Items {
+				if item.Actor == actor && item.State == agentstatus.StateWorking && !item.Expired {
+					return writeAssignmentJSON(cmd.OutOrStdout(), struct {
+						Decision string `json:"decision"`
+						Reason   string `json:"reason"`
+					}{"block", turnEndReason(resolved.ID, item)})
+				}
+			}
+			return nil
+		},
+	})
+	turnEndCommand.Flags().StringVar(&provider, "provider", "", "the provider of the session; only claude has the hook (required)")
+
 	addFlags(&cobra.Command{
 		Use:   "list",
 		Short: "List every post of the Project by actor, with expiry computed now",
@@ -207,6 +253,16 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		},
 	})
 	return command
+}
+
+// turnEndReason asks the agent of item to report its state before its turn
+// ends and names the command.
+func turnEndReason(project workspace.ProjectID, item agentstatus.Item) string {
+	ref := ""
+	if item.Ref != "" {
+		ref = " (ref " + item.Ref + ")"
+	}
+	return fmt.Sprintf("Your Ply status is still working%s. Before your turn ends, report where you stand: waiting_background while your own background job, delegate or plan runs, needs_answer when you wait for the human, done when nothing is left. Run: ply agent-status set --project %s --actor %s --pane %s --state <state> --for <duration> --ref <id> (skill ply-agent-status).", ref, project, item.Actor, item.Pane)
 }
 
 func openAgentStatus(project workspace.ProjectRecord) (agentstatus.Store, error) {

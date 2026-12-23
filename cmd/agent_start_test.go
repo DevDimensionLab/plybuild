@@ -219,6 +219,9 @@ func TestAgentHereArgumentsKeepPromptAsOneArgument(t *testing.T) {
 		if args[len(args)-1] != "prompt\nwith $shell and 'quotes'" || args[0] != provider {
 			t.Fatalf("args %q", args)
 		}
+		if provider == "claude" && !slices.Contains(args, "--settings") {
+			t.Fatalf("claude without the Stop hook %q", args)
+		}
 		if provider == "codex" && !strings.Contains(strings.Join(args, " "), `--no-daemon -c model_reasoning_effort="high"`) {
 			t.Fatalf("codex %q", args)
 		}
