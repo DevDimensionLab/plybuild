@@ -82,7 +82,7 @@ type questionDraftFlags struct {
 	ids, labels, consequences []string
 }
 
-var questionFlagNames = []string{"activity-id", "activity-title", "text", "reason", "option", "label", "consequence"}
+var questionFlagNames = []string{"activity-id", "activity-title", "text", "reason", "option", "label", "consequence", "backlog-item"}
 
 func (f *questionDraftFlags) bind(c *cobra.Command) {
 	c.Flags().StringVar(&f.draft.ActivityID, "activity-id", "", "stable lowercase activity ID")
@@ -92,6 +92,7 @@ func (f *questionDraftFlags) bind(c *cobra.Command) {
 	c.Flags().StringArrayVar(&f.ids, "option", nil, "choice ID (repeatable)")
 	c.Flags().StringArrayVar(&f.labels, "label", nil, "choice label in option order (repeatable)")
 	c.Flags().StringArrayVar(&f.consequences, "consequence", nil, "choice consequence in option order (repeatable)")
+	c.Flags().StringArrayVar(&f.draft.BacklogItems, "backlog-item", nil, "backlog item ID (repeatable)")
 }
 
 func (f questionDraftFlags) prepare(requirePublication bool) (humaninput.QuestionDraft, error) {
@@ -146,7 +147,7 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 				if e := f.check(true); e != nil {
 					return e
 				}
-				for _, name := range append([]string{"publication", "task", "backlog-item", "project", "repo"}, questionFlagNames...) {
+				for _, name := range append([]string{"publication", "task", "project", "repo"}, questionFlagNames...) {
 					if c.Flags().Changed(name) {
 						return inputInvalid("--file cannot be combined with --" + name)
 					}
@@ -209,7 +210,6 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 	ask.Flags().StringVar(&repo, "repo", "", "repository ID of the selected Project (default: the whole Project with --project)")
 	question.bind(ask)
 	ask.Flags().StringVar(&task, "task", "", "existing Task ID")
-	ask.Flags().StringArrayVar(&question.draft.BacklogItems, "backlog-item", nil, "backlog item ID (repeatable)")
 	return ask
 }
 

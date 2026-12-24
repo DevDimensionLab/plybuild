@@ -74,6 +74,9 @@ func (q publicationQuestion) recoveryCommand() string {
 		add("label", option.Label)
 		add("consequence", option.Consequence)
 	}
+	for _, item := range q.draft.BacklogItems {
+		add("backlog-item", item)
+	}
 	return command.String()
 }
 

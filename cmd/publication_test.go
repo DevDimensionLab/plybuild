@@ -15,6 +15,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -275,6 +276,47 @@ func TestPublicationPublishReviewReportsStoredRunAndRecoverableQuestion(t *testi
 	var inputErr *humaninput.Error
 	if !errors.As(err, &inputErr) || inputErr.Code != humaninput.CodeOutcomeUnknown {
 		t.Fatalf("partial publish error lost the human-input class: %v", err)
+	}
+}
+
+func TestPublicationPublishReviewQuestionCarriesBacklogItems(t *testing.T) {
+	registerSession(t, "", "review-publisher")
+	root := createWorkspaceWithQuestionRepos(t)
+	origin := filepath.Join(root, "a", "app")
+	t.Chdir(origin)
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependencies(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backlogDir, err := project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := backlog.Open(backlogDir).Add("Review the export", "Waits on the owner", "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := producerDir(t, root, "review", map[string]string{
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
+	out, err := runPublication(t, origin, "publish", "--project", "a", "--repo", "a-lib", "--category", "review",
+		"--dir", dir, "--entry", "review.json", "--title", "Review", "--format", "json",
+		"--activity-id", "review", "--activity-title", "Review", "--text", "Godta?", "--reason", "Saken venter.",
+		"--backlog-item", item.ID)
+	var published struct {
+		QuestionID string `json:"question_id"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &published) != nil || published.QuestionID == "" {
+		t.Fatalf("publish review: %s, %v", out, err)
+	}
+	q, err := humaninput.Show(humaninput.SystemDependencies(), root, published.QuestionID)
+	if err != nil || len(q.BacklogItems) != 1 || q.BacklogItems[0] != item.ID {
+		t.Fatalf("question backlog items %+v, %v", q.BacklogItems, err)
+	}
+	recovery := publicationQuestion{root: root, draft: humaninput.QuestionDraft{ProjectID: "a", PublicationKey: q.PublicationKey,
+		ActivityID: "review", ActivityTitle: "Review", Text: "Godta?", Reason: "Saken venter.", BacklogItems: q.BacklogItems}}.recoveryCommand()
+	if !strings.Contains(recovery, " --backlog-item='"+item.ID+"'") {
+		t.Fatalf("recovery command lacks the backlog item: %s", recovery)
 	}
 }
 
