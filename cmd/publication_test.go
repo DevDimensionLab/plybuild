@@ -320,6 +320,35 @@ func TestPublicationPublishReviewQuestionCarriesBacklogItems(t *testing.T) {
 	}
 }
 
+func TestPublicationPublishReviewQuestionWaitsOnThePlan(t *testing.T) {
+	registerSession(t, "", "review-publisher")
+	root := createWorkspaceWithQuestionRepos(t)
+	origin := filepath.Join(root, "a", "app")
+	t.Chdir(origin)
+	addTestPlan(t, root)
+	dir := producerDir(t, root, "review", map[string]string{
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
+	out, err := runPublication(t, origin, "publish", "--project", "a", "--repo", "a-lib", "--category", "review",
+		"--plan", "PLAN-1", "--dir", dir, "--entry", "review.json", "--title", "Review", "--format", "json",
+		"--activity-id", "review", "--activity-title", "Review", "--text", "Godta?", "--reason", "Planen venter.")
+	var published struct {
+		QuestionID string `json:"question_id"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &published) != nil || published.QuestionID == "" {
+		t.Fatalf("publish review: %s, %v", out, err)
+	}
+	q, err := humaninput.Show(humaninput.SystemDependencies(), root, published.QuestionID)
+	if err != nil || len(q.Plans) != 1 || q.Plans[0] != "PLAN-1" {
+		t.Fatalf("question plans %+v, %v", q.Plans, err)
+	}
+	recovery := publicationQuestion{root: root, draft: humaninput.QuestionDraft{ProjectID: "a", PublicationKey: q.PublicationKey,
+		ActivityID: "review", ActivityTitle: "Review", Text: "Godta?", Reason: "Planen venter.", Plans: q.Plans}}.recoveryCommand()
+	if !strings.Contains(recovery, " --plan='PLAN-1'") {
+		t.Fatalf("recovery command lacks the plan: %s", recovery)
+	}
+}
+
 func TestPublicationPublishListShowRoundTrip(t *testing.T) {
 	t.Parallel()
 	root := createAssignmentWorkspace(t)

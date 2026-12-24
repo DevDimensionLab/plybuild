@@ -35,6 +35,9 @@ func preparePublicationQuestion(d humaninput.Dependencies, r publication.Request
 	if r.Repo != "" {
 		draft.RepoID = &r.Repo
 	}
+	if r.Plan != "" {
+		draft.Plans = []string{r.Plan}
+	}
 	// The actual run key is assigned by Publish. Validate the shape and
 	// scope with a key in the same namespace before writing either result.
 	draft.PublicationKey = publication.ReviewKey("pending")
@@ -76,6 +79,9 @@ func (q publicationQuestion) recoveryCommand() string {
 	}
 	for _, item := range q.draft.BacklogItems {
 		add("backlog-item", item)
+	}
+	for _, plan := range q.draft.Plans {
+		add("plan", plan)
 	}
 	return command.String()
 }
