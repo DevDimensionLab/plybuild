@@ -2,6 +2,7 @@ package agentmessage
 
 import (
 	"strings"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentinput"
 )
@@ -12,7 +13,7 @@ func (d Delivery) queueCodex(pane, mark, line string) (string, string) {
 	if err := d.Herdr.SendText(pane, line); err != nil {
 		return OutcomeUnknown, ReasonPromptFailed
 	}
-	if reason := d.waitForCodexScreen(pane, func(screen string, field agentinput.Reading) string {
+	if reason := d.waitForCodexScreen(pane, fieldSettle, func(screen string, field agentinput.Reading) string {
 		plain := style.ReplaceAllString(screen, "")
 		if agentinput.CodexSubmitted(screen, mark) || codexQueueContains(plain, line) {
 			return ReasonAlreadyOnScreen
@@ -27,7 +28,7 @@ func (d Delivery) queueCodex(pane, mark, line string) (string, string) {
 	if err := d.Herdr.SendKey(pane, "tab"); err != nil {
 		return OutcomeUnknown, ReasonTabFailed
 	}
-	if reason := d.waitForCodexScreen(pane, func(screen string, field agentinput.Reading) string {
+	if reason := d.waitForCodexScreen(pane, queueSettle, func(screen string, field agentinput.Reading) string {
 		plain := style.ReplaceAllString(screen, "")
 		if field == agentinput.Typed {
 			if codexFieldContains(plain, line) {
@@ -47,8 +48,8 @@ func (d Delivery) queueCodex(pane, mark, line string) (string, string) {
 
 // waitForCodexScreen returns the last reason when the display does not reach
 // the expected state. A failed or unreadable read never confirms an action.
-func (d Delivery) waitForCodexScreen(pane string, check func(string, agentinput.Reading) string) string {
-	deadline := d.Now().Add(fieldSettle)
+func (d Delivery) waitForCodexScreen(pane string, settle time.Duration, check func(string, agentinput.Reading) string) string {
+	deadline := d.Now().Add(settle)
 	for {
 		reason := ReasonInputUnreadable
 		if screen, err := d.Herdr.PaneText(pane, fieldLines, true); err == nil {

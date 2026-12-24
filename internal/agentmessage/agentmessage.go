@@ -139,6 +139,10 @@ const (
 	// fieldSettle bounds how long the field is read again, every fieldPoll,
 	// for the sent line to appear in it or leave it.
 	fieldSettle = 2 * time.Second
+	// queueSettle bounds how long a working Codex is read after Tab for the
+	// line to stand queued or submitted. Codex 0.177 drew a submitted line
+	// 2–3 s after Tab (ASSIGNMENT-6343 and -6349, 24.12.2026).
+	queueSettle = 10 * time.Second
 	fieldPoll   = 250 * time.Millisecond
 )
 

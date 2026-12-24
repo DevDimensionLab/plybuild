@@ -226,6 +226,7 @@ func TestDeliverToAWorkingCodexQueuesOnlyAfterTheMessageAppearsInTheField(t *tes
 	}{
 		"queued after the field and queue draw":       {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{codexTyped, wrapped + codexEmpty}, OutcomeDelivered, "", 2},
 		"submitted when Codex finishes before Tab":    {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{submittedWrapped + codexEmpty}, OutcomeDelivered, "", 2},
+		"submitted seconds after Tab":                 {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, append(slices.Repeat([]string{codexEmpty}, 12), submitted+codexEmpty), OutcomeDelivered, "", 2},
 		"line already submitted before typing":        {submitted + codexEmpty, nil, nil, OutcomeUnknown, ReasonAlreadyOnScreen, 0},
 		"earlier submission scrolls into view":        {codexEmpty, []string{codexEmpty, codexEmpty, submitted + codexTyped}, nil, OutcomeUnknown, ReasonAlreadyOnScreen, 1},
 		"line never appears in the field":             {codexEmpty, []string{codexEmpty}, nil, OutcomeUnknown, ReasonInputMessageNotObserved, 1},
