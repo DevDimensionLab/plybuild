@@ -335,14 +335,18 @@ var states = map[string]bool{StateWaiting: true, StateAnswered: true, StateRecei
 // WaitingQuestionActors reads the resolved Project's question inventory once.
 // A failed read returns no actor set, since absence could not be established.
 func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) {
-	st := store{work}
-	ids, err := questionIDs(st)
+	inv, err := openQuestionInventory(store{work})
+	if err != nil {
+		return nil, err
+	}
+	defer inv.close()
+	ids, err := inv.ids()
 	if err != nil {
 		return nil, err
 	}
 	actors := make(map[string]bool)
 	for _, id := range ids {
-		q, err := view(st, id)
+		q, err := inv.view(id)
 		if err != nil {
 			return nil, err
 		}
@@ -405,20 +409,24 @@ func BacklogQuestionPeriods(work workspace.ProjectWork) (backlog.Periods, error)
 func hasBacklogItems(r questionRecord) bool { return len(r.BacklogItems) > 0 }
 
 func eachLinkedQuestion(work workspace.ProjectWork, linked func(questionRecord) bool, visit func(Question) error) error {
-	st := store{work}
-	ids, err := questionIDs(st)
+	inv, err := openQuestionInventory(store{work})
+	if err != nil {
+		return err
+	}
+	defer inv.close()
+	ids, err := inv.ids()
 	if err != nil {
 		return err
 	}
 	for _, id := range ids {
-		record, err := readQuestionRecord(st, id)
+		record, err := inv.record(id)
 		if err != nil {
 			return err
 		}
 		if !linked(record) {
 			continue
 		}
-		q, err := view(st, id)
+		q, err := viewRecord(inv.store, record)
 		if err != nil {
 			return err
 		}
@@ -481,8 +489,14 @@ func List(d Dependencies, root string, in ListQuery) (ListResult, error) {
 		return out, e
 	}
 	ids := []string{}
+	var inv questionInventory
 	if found {
-		if ids, e = questionIDs(st); e != nil {
+		inv, e = openQuestionInventory(st)
+		if e != nil {
+			return out, e
+		}
+		defer inv.close()
+		if ids, e = inv.ids(); e != nil {
 			return out, e
 		}
 	}
@@ -490,7 +504,7 @@ func List(d Dependencies, root string, in ListQuery) (ListResult, error) {
 		if in.Cursor != nil && id <= *in.Cursor {
 			continue
 		}
-		q, e := view(st, id)
+		q, e := inv.view(id)
 		if e != nil {
 			return out, e
 		}

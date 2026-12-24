@@ -3,6 +3,7 @@ package humaninput
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -175,6 +176,10 @@ func invalidState(detail string) error {
 // a symlink, wrong type, public mode or malformed content is an error.
 func readFact(path string, out any) (bool, error) {
 	raw, e := privatestore.PrivateRead(path, maxFactBytes)
+	return decodeFact(path, out, raw, e)
+}
+
+func decodeFact(path string, out any, raw []byte, e error) (bool, error) {
 	if os.IsNotExist(e) {
 		return false, nil
 	}
@@ -188,9 +193,14 @@ func readFact(path string, out any) (bool, error) {
 }
 
 func readQuestionRecord(s store, id string) (questionRecord, error) {
+	raw, err := privatestore.PrivateRead(questionPath(s, id), maxFactBytes)
+	return decodeQuestionRecord(s, id, raw, err)
+}
+
+func decodeQuestionRecord(s store, id string, raw []byte, err error) (questionRecord, error) {
 	root := s.root()
 	var r questionRecord
-	found, e := readFact(questionPath(s, id), &r)
+	found, e := decodeFact(questionPath(s, id), &r, raw, err)
 	if e != nil {
 		return r, e
 	}
@@ -207,11 +217,15 @@ func readQuestionRecord(s store, id string) (questionRecord, error) {
 // view derives the current public question from its immutable facts. Reads
 // take no lock and create nothing.
 func view(s store, id string) (Question, error) {
-	root := s.root()
 	r, e := readQuestionRecord(s, id)
 	if e != nil {
 		return Question{}, e
 	}
+	return viewRecord(s, r)
+}
+
+func viewRecord(s store, r questionRecord) (Question, error) {
+	root, id := s.root(), r.QuestionID
 	q := Question{Kind: QuestionKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, QuestionID: id, QuestionSHA256: r.QuestionSHA256, PublicationKey: r.PublicationKey, Scope: r.Scope, Source: r.Source, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options, Plans: r.Plans, BacklogItems: r.BacklogItems, CreatedAtUTC: r.CreatedAtUTC, State: StateWaiting}
 	if q.BacklogItems == nil {
 		q.BacklogItems = []string{}
@@ -299,15 +313,36 @@ func nextAction(q Question) NextAction {
 
 var inventoryName = regexp.MustCompile(`^hiq_[a-f0-9]{32}\.json$`)
 
-// questionIDs lists question IDs in their immutable sort order. Interrupted
-// publication temporaries are not questions; any other entry is unsafe state.
-func questionIDs(s store) ([]string, error) {
-	entries, err := questionEntries(s)
-	if err != nil {
-		return nil, err
+// The same verified directory is used for enumeration and all question reads.
+type questionInventory struct {
+	store   store
+	root    *os.Root
+	entries []os.DirEntry
+}
+
+func (inv questionInventory) close() {
+	if inv.root != nil {
+		_ = inv.root.Close()
 	}
-	ids := make([]string, 0, len(entries))
-	for _, entry := range entries {
+}
+
+func (inv questionInventory) record(id string) (questionRecord, error) {
+	raw, err := privatestore.PrivateReadAt(inv.root, id+".json", maxFactBytes)
+	return decodeQuestionRecord(inv.store, id, raw, err)
+}
+
+func (inv questionInventory) view(id string) (Question, error) {
+	r, err := inv.record(id)
+	if err != nil {
+		return Question{}, err
+	}
+	return viewRecord(inv.store, r)
+}
+
+// Validate the whole inventory before a caller starts paginating it.
+func (inv questionInventory) ids() ([]string, error) {
+	ids := make([]string, 0, len(inv.entries))
+	for _, entry := range inv.entries {
 		if !isQuestionFile(entry) {
 			return nil, invalidState("unexpected entry in the question inventory: " + entry.Name())
 		}
@@ -321,24 +356,37 @@ func isQuestionFile(entry os.DirEntry) bool {
 }
 
 // ReadDir orders names. Incomplete publications are invisible to inventory readers.
-func questionEntries(s store) ([]os.DirEntry, error) {
+func openQuestionInventory(s store) (questionInventory, error) {
+	inv := questionInventory{store: s}
 	dir := filepath.Join(s.dir(), "questions")
 	e := privatestore.PhysicalPath(dir)
 	if os.IsNotExist(e) {
-		return nil, nil
+		return inv, nil
 	}
 	if e != nil {
-		return nil, invalidState("unsafe question inventory: " + e.Error())
+		return inv, invalidState("unsafe question inventory: " + e.Error())
 	}
-	info, e := os.Lstat(dir)
-	if e != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return nil, invalidState("the question inventory is not a private directory")
+	before, e := os.Lstat(dir)
+	if e != nil || !before.IsDir() || before.Mode().Perm()&0077 != 0 {
+		return inv, invalidState("the question inventory is not a private directory")
 	}
-	entries, e := os.ReadDir(dir)
+	root, e := privatestore.OpenPhysicalDir(dir)
 	if e != nil {
-		return nil, invalidState("the question inventory cannot be read")
+		return inv, invalidState("the question inventory cannot be read")
 	}
-	return slices.DeleteFunc(entries, func(entry os.DirEntry) bool { return strings.HasPrefix(entry.Name(), ".publish-") }), nil
+	info, e := root.Stat(".")
+	if e != nil || !os.SameFile(before, info) || info.Mode().Perm()&0077 != 0 {
+		_ = root.Close()
+		return inv, invalidState("the question inventory is not a private directory")
+	}
+	entries, e := fs.ReadDir(root.FS(), ".")
+	if e != nil {
+		_ = root.Close()
+		return inv, invalidState("the question inventory cannot be read")
+	}
+	inv.root = root
+	inv.entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool { return strings.HasPrefix(entry.Name(), ".publish-") })
+	return inv, nil
 }
 
 // publish writes one immutable fact under the held store lock.

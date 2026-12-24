@@ -124,3 +124,101 @@ func TestCanonicalSortsMembers(t *testing.T) {
 		t.Fatalf("canonical = %s %v", raw, err)
 	}
 }
+
+func TestPrivateReadAtRequiresPrivateRegularChild(t *testing.T) {
+	dir := physicalTempDir(t)
+	root, err := OpenPhysicalDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	file := filepath.Join(dir, "card")
+	if err := os.WriteFile(file, []byte("1234"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := PrivateReadAt(root, "card", 4); err != nil || string(got) != "1234" {
+		t.Fatalf("read at limit = %q, %v", got, err)
+	}
+	reject := func(name string, limit int, detail string) {
+		t.Helper()
+		if got, err := PrivateReadAt(root, name, limit); err == nil || !strings.Contains(err.Error(), detail) || got != nil {
+			t.Errorf("read %q = %q, %v; want refusal containing %q", name, got, err, detail)
+		}
+	}
+	reject("card", 3, "at most 3 bytes")
+	if err := os.Chmod(file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reject("card", 4, "owner-only")
+	if err := os.Rename(file, file+".target"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file+".target", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("card.target", file); err != nil {
+		t.Fatal(err)
+	}
+	reject("card", 4, "symlink")
+	if err := os.Mkdir(filepath.Join(dir, "subdir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reject("subdir", 4, "regular file")
+	nested := filepath.Join("subdir", "card")
+	if err := os.WriteFile(filepath.Join(dir, nested), []byte("1234"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reject(nested, 4, "expected a single file name")
+}
+
+func TestPrivateReadAtRefusesReplacedDirectory(t *testing.T) {
+	dir := filepath.Join(physicalTempDir(t), "cards")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := OpenPhysicalDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.WriteFile(filepath.Join(dir, "card"), []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, dir+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "card"), []byte("replacement"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := PrivateReadAt(root, "card", 16); err == nil || got != nil {
+		t.Fatalf("read after directory replacement = %q, %v; want refusal", got, err)
+	}
+}
+
+func TestPrivateReadAtRejectsFileReplacedBySymlinkDuringRead(t *testing.T) {
+	dir := physicalTempDir(t)
+	path := filepath.Join(dir, "card")
+	if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := OpenPhysicalDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	got, err := readCheckedFile(path, "private file", 16, ownerOnlyAccess, func(r io.Reader) ([]byte, error) {
+		if err := os.Rename(path, path+".original"); err != nil {
+			return nil, err
+		}
+		if err := os.Symlink("card.original", path); err != nil {
+			return nil, err
+		}
+		return io.ReadAll(r)
+	}, root, "card")
+	if err == nil || !strings.Contains(err.Error(), "file changed while reading") || got != nil {
+		t.Fatalf("read after replacement with symlink = %q, %v; want identity error", got, err)
+	}
+}

@@ -40,17 +40,17 @@ func checkPlans(project workspace.ProjectRecord, refs []string) error {
 // WaitingPlanQuestions indexes readable unanswered cards by plan and step.
 // Files that cannot contribute a trustworthy result are reported separately.
 func WaitingPlanQuestions(work workspace.ProjectWork) (map[string][]string, []plan.InvalidFile) {
-	st := store{work}
-	entries, err := questionEntries(st)
+	inv, err := openQuestionInventory(store{work})
 	if err != nil {
 		return nil, []plan.InvalidFile{{File: "questions", Error: "cannot read question inventory"}}
 	}
+	defer inv.close()
 	questions := make(map[string][]string)
 	var invalid []plan.InvalidFile
-	for _, entry := range entries {
+	for _, entry := range inv.entries {
 		name := entry.Name()
 		card := strings.TrimSuffix(name, ".json")
-		refs, problem := waitingPlanRefs(st, entry, card)
+		refs, problem := waitingPlanRefs(inv, entry, card)
 		if problem != "" {
 			invalid = append(invalid, plan.InvalidFile{File: "questions/" + name, Error: problem})
 			continue
@@ -70,13 +70,13 @@ func WaitingPlanQuestions(work workspace.ProjectWork) (map[string][]string, []pl
 	return questions, invalid
 }
 
-func waitingPlanRefs(st store, entry os.DirEntry, id string) ([]string, string) {
+func waitingPlanRefs(inv questionInventory, entry os.DirEntry, id string) ([]string, string) {
 	if !isQuestionFile(entry) {
 		return nil, "invalid question file name or type"
 	}
 	// Old and unlinked question records omit plans. Read only their envelope;
 	// a record with links goes through the full card and state checks.
-	raw, err := privatestore.PrivateRead(questionPath(st, id), maxFactBytes)
+	raw, err := privatestore.PrivateReadAt(inv.root, entry.Name(), maxFactBytes)
 	if err != nil {
 		return nil, "unreadable question record"
 	}
@@ -90,7 +90,11 @@ func waitingPlanRefs(st store, entry os.DirEntry, id string) ([]string, string) 
 	if envelope.Plans == nil {
 		return nil, ""
 	}
-	q, err := view(st, id)
+	r, err := decodeQuestionRecord(inv.store, id, raw, nil)
+	if err != nil {
+		return nil, "invalid or unreadable question record or state"
+	}
+	q, err := viewRecord(inv.store, r)
 	if err != nil {
 		return nil, "invalid or unreadable question record or state"
 	}

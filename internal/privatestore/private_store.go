@@ -1,6 +1,11 @@
 package privatestore
 
-import "path/filepath"
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
 
 // PrivateWriteOnce publishes complete synced bytes once; identical bytes are a
 // no-op and different bytes conflict. Missing parents are created private.
@@ -33,4 +38,17 @@ func WithPrivateLock(dir string, fn func() error) (err error) {
 		}
 	}()
 	return fn()
+}
+
+// OpenPhysicalDir opens each physical component and pins the directory for a scan.
+// The caller closes the root after listing and reading its children.
+func OpenPhysicalDir(path string) (*os.Root, error) { return physicalRoot(path, false) }
+
+// PrivateReadAt reads one direct child from the verified scan directory.
+func PrivateReadAt(root *os.Root, name string, max int) ([]byte, error) {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." || strings.ContainsRune(name, 0) {
+		return nil, invalid("expected a single file name")
+	}
+	path := filepath.Join(root.Name(), name)
+	return readCheckedFile(path, "private file", max, ownerOnlyAccess, io.ReadAll, root, name)
 }

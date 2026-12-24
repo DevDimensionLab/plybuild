@@ -78,7 +78,10 @@ func physicalOpenFile(path string, flags int, mode os.FileMode) (*os.File, error
 		return nil, e
 	}
 	defer func() { _ = root.Close() }()
-	name := filepath.Base(path)
+	return physicalOpenFileAt(root, filepath.Base(path), flags, mode)
+}
+
+func physicalOpenFileAt(root *os.Root, name string, flags int, mode os.FileMode) (*os.File, error) {
 	before, be := root.Lstat(name)
 	if be != nil && !(os.IsNotExist(be) && flags&os.O_CREATE != 0) {
 		return nil, be

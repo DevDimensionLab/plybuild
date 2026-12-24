@@ -179,7 +179,15 @@ func readFileAsWithRead(path, role string, max int, access fileAccess, read func
 		}
 		return nil, e
 	}
-	before, e := os.Lstat(path)
+	return readCheckedFile(path, role, max, access, read, nil, path)
+}
+
+func readCheckedFile(path, role string, max int, access fileAccess, read func(io.Reader) ([]byte, error), root *os.Root, name string) ([]byte, error) {
+	lstat := os.Lstat
+	if root != nil {
+		lstat = root.Lstat
+	}
+	before, e := lstat(name)
 	if e != nil {
 		return nil, e
 	}
@@ -188,6 +196,8 @@ func readFileAsWithRead(path, role string, max int, access fileAccess, read func
 	}
 	perm := before.Mode().Perm()
 	switch {
+	case before.Mode()&os.ModeSymlink != 0:
+		return nil, conflict(role + " " + path + ": symlink path rejected; use the absolute physical path of a regular file, without symlinks")
 	case !before.Mode().IsRegular():
 		return nil, refuse("requires a regular file", "submit a regular file at this path")
 	case before.Size() > int64(max):
@@ -197,7 +207,12 @@ func readFileAsWithRead(path, role string, max int, access fileAccess, read func
 	case access == noSharedWriteAccess && perm&0022 != 0:
 		return nil, refuse("must not be writable by group or other users, who could change it at any time before Ply reads it", "remove that write access (chmod go-w) and submit the same path again; read access for others is accepted")
 	}
-	f, e := openRead(path)
+	var f *os.File
+	if root == nil {
+		f, e = physicalOpenFile(path, readFlags, 0)
+	} else {
+		f, e = physicalOpenFileAt(root, name, readFlags, 0)
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -210,7 +225,12 @@ func readFileAsWithRead(path, role string, max int, access fileAccess, read func
 	if e != nil {
 		return nil, e
 	}
-	after, e := os.Lstat(path)
+	after, e := lstat(name)
+	if e == nil && root != nil && os.SameFile(actual, after) {
+		// Keep the original path binding as well as the one inside the pinned
+		// directory. A renamed directory must not yield a stale card.
+		after, e = os.Lstat(path)
+	}
 	if e != nil || !os.SameFile(actual, after) || len(b) > max {
 		return nil, conflict(role + " " + path + ": file changed while reading; submit it again once its writer has finished")
 	}

@@ -219,3 +219,18 @@ func TestDraftPlanLinksMustBeUniqueAndAtMost32(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitingIndexesRejectSymlinkedQuestionDirectory(t *testing.T) {
+	f := newFixture(t)
+	f.ask(f.choice("inventory/symlink"))
+	st := f.store("ply")
+	dir := filepath.Join(st.dir(), "questions")
+	mustDo(t, os.Rename(dir, dir+".moved"))
+	mustDo(t, os.Symlink(dir+".moved", dir))
+	if items, err := WaitingBacklogItems(st.work); err == nil || items != nil {
+		t.Fatalf("backlog index = %v, %v; want inventory error", items, err)
+	}
+	if items, invalid := WaitingPlanQuestions(st.work); items != nil || len(invalid) != 1 || invalid[0].File != "questions" {
+		t.Fatalf("plan index = %v, %v; want inventory error", items, invalid)
+	}
+}
