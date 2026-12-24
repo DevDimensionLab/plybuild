@@ -21,8 +21,7 @@ type inputFlags struct {
 	workspace, format string
 }
 
-// configureInput keeps every consumer command explicit: --workspace is never
-// inferred from cwd and the JSON contract is identical in text and json.
+// configureInput sets the defaults for explicit-workspace consumer commands.
 func configureInput(c *cobra.Command, f *inputFlags, workspace bool) {
 	c.SilenceUsage = true
 	c.PersistentPreRunE = func(_ *cobra.Command, _ []string) error { return nil }
@@ -78,12 +77,120 @@ func writeInput(c *cobra.Command, workspace string, value any, err error) error 
 	return err
 }
 
+func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
+	var f inputFlags
+	draft := humaninput.QuestionDraft{Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion}
+	var file, task string
+	var ids, labels, consequences []string
+	ask := &cobra.Command{
+		Use:   "ask",
+		Short: "Publish, or find again, one question from a stable publication key",
+		Long: "Publish a question with --publication, --activity-id, --activity-title, --text and --reason. " +
+			"For a choice question, repeat --option, --label and --consequence 2–6 times each. The first ID, label and consequence form the first option, and so on. Omit all three for an exact text answer. " +
+			"The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. " +
+			"Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. " +
+			"Repeating the same key and content returns the original question. Changed content needs a new key. " +
+			"Use --format text for one question_id line, or --format json for the full result. " +
+			"An explicit --file requires --workspace and takes a schema 1 JSON draft instead of the question flags. Both output formats print the full JSON result with --file.",
+		Example: "  ply workflow input ask --publication review/export --activity-id export --activity-title 'Document export' --text 'Which section should we write?' --reason 'The format needs documentation.' --option short --label 'Short note' --consequence 'One paragraph.' --option full --label 'Full reference' --consequence 'One section.' --format text",
+		Args:    exactArgs(0, "ask takes no positional arguments"),
+		RunE: func(c *cobra.Command, _ []string) error {
+			if e := f.check(false); e != nil {
+				return e
+			}
+			if c.Flags().Changed("file") {
+				if e := f.check(true); e != nil {
+					return e
+				}
+				for _, name := range []string{"publication", "activity-id", "activity-title", "text", "reason", "option", "label", "consequence", "task", "backlog-item"} {
+					if c.Flags().Changed(name) {
+						return inputInvalid("--file cannot be combined with --" + name)
+					}
+				}
+				if file == "" {
+					return inputInvalid("--file must name a question draft")
+				}
+				fromFile, e := humaninput.ReadDraft(file)
+				if e != nil {
+					return writeInput(c, f.workspace, nil, e)
+				}
+				q, e := humaninput.AskDraft(d, f.workspace, fromFile)
+				return writeInput(c, f.workspace, q, e)
+			}
+			if draft.PublicationKey == "" || draft.ActivityID == "" || draft.ActivityTitle == "" || draft.Text == "" || draft.Reason == "" {
+				return inputInvalid("--publication, --activity-id, --activity-title, --text and --reason are required")
+			}
+			if len(ids) != len(labels) || len(ids) != len(consequences) {
+				return inputInvalid("each --option needs a corresponding --label and --consequence")
+			}
+			draft.AnswerKind = humaninput.AnswerText
+			draft.Options = make([]humaninput.Option, len(ids))
+			for i, id := range ids {
+				draft.AnswerKind = humaninput.AnswerChoice
+				draft.Options[i] = humaninput.Option{ID: id, Label: labels[i], Consequence: consequences[i]}
+			}
+			if c.Flags().Changed("task") {
+				draft.TaskID = &task
+			}
+			provider, session, e := agentSession()
+			if e != nil {
+				return inputInvalid("set exactly one of CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID to identify the asking session")
+			}
+			draft.Provider, draft.SessionID = provider, &session
+			if c.Flags().Changed("workspace") && f.workspace == "" {
+				return inputInvalid("--workspace must name a Ply workspace root")
+			}
+			root, cwd, e := inputWorkspace(d, f.workspace)
+			if e != nil {
+				return e
+			}
+			draft.OriginCWD = cwd
+			q, e := humaninput.AskFromOrigin(d, root, draft)
+			if e == nil && f.format == "text" {
+				_, e = fmt.Fprintln(c.OutOrStdout(), "question_id", q.QuestionID)
+				return e
+			}
+			return writeInput(c, root, q, e)
+		},
+	}
+	configureInput(ask, &f, true)
+	ask.Flags().Lookup("workspace").Usage = "physical absolute Ply workspace root (inferred from cwd unless using --file)"
+	ask.Flags().Lookup("format").Usage = "result format (json or text; text prints question_id for flag-based questions)"
+	ask.Flags().StringVar(&file, "file", "", "absolute physical regular file with the question draft (maximum 256 KiB)")
+	ask.Flags().StringVar(&draft.PublicationKey, "publication", "", "stable lowercase publication key")
+	ask.Flags().StringVar(&draft.ActivityID, "activity-id", "", "stable lowercase activity ID")
+	ask.Flags().StringVar(&draft.ActivityTitle, "activity-title", "", "activity title")
+	ask.Flags().StringVar(&draft.Text, "text", "", "question text")
+	ask.Flags().StringVar(&draft.Reason, "reason", "", "why the answer is needed")
+	ask.Flags().StringArrayVar(&ids, "option", nil, "choice ID (repeatable)")
+	ask.Flags().StringArrayVar(&labels, "label", nil, "choice label in option order (repeatable)")
+	ask.Flags().StringArrayVar(&consequences, "consequence", nil, "choice consequence in option order (repeatable)")
+	ask.Flags().StringVar(&task, "task", "", "existing Task ID")
+	ask.Flags().StringArrayVar(&draft.BacklogItems, "backlog-item", nil, "backlog item ID (repeatable)")
+	return ask
+}
+
+func inputWorkspace(d humaninput.Dependencies, override string) (root, cwd string, err error) {
+	cwd, err = workspace.ProjectPhysicalWorkingDirectory(d.Workspace.Files)
+	if err != nil {
+		return "", "", inputInvalid(err.Error())
+	}
+	if override != "" {
+		return override, cwd, nil
+	}
+	root, err = d.Workspace.LocateContainingWorkspace(cwd)
+	if err != nil {
+		return "", "", inputInvalid(err.Error())
+	}
+	return root, cwd, nil
+}
+
 func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 	input := &cobra.Command{
 		Use:   "input",
 		Short: "Publish and answer necessary human input for an ordinary cooperative agent",
 		Long:  "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-6 fixed choices or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Answer apply can request a wake job for linked backlog items. These commands start no agent and create no Task. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
-		Example: "  ply workflow input ask --workspace /physical/workspace --file /absolute/question.json\n" +
+		Example: "  ply workflow input ask --publication review/export --activity-id export --activity-title 'Document export' --text 'What should the section be called?' --reason 'The section needs a name.' --format text\n" +
 			"  ply workflow input list --workspace /physical/workspace --project ply\n" +
 			"  ply workflow input wait QUESTION_ID --workspace /physical/workspace --timeout-seconds 300",
 		PersistentPreRunE: func(_ *cobra.Command, _ []string) error { return nil },
@@ -95,32 +202,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 	}
 	input.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return inputInvalid(err.Error()) })
 
-	var askFlags inputFlags
-	var askFile string
-	ask := &cobra.Command{
-		Use:     "ask",
-		Short:   "Publish, or find again, one question from a stable publication key",
-		Long:    "Read one closed ply.workflow.human-input-question-draft (schema 1) from an absolute physical file and publish it in the explicit workspace. The same publication_key with the same content returns the original question, also after a lost reply or from a resumed agent with another session; changed content under the same key is refused (publish a changed question under a new key). The draft's project, optional repository and optional existing Task are checked against the registers and origin_cwd must belong to the project. The optional backlog_items names up to 32 unique IDs of items in the project's backlog that wait on the answer; an unknown ID is refused and nothing is published. While the question waits, a ply loop wake job does not count those items as work for their agent. No transport, provider start, Task or registration change occurs.",
-		Example: "  ply workflow input ask --workspace /physical/workspace --file /absolute/question.json --format json",
-		Args:    exactArgs(0, "ask takes no positional arguments"),
-		RunE: func(c *cobra.Command, _ []string) error {
-			if e := askFlags.check(true); e != nil {
-				return e
-			}
-			if askFile == "" {
-				return inputInvalid("--file is required")
-			}
-			draft, e := humaninput.ReadDraft(askFile)
-			if e != nil {
-				return writeInput(c, askFlags.workspace, nil, e)
-			}
-			q, e := humaninput.AskDraft(d, askFlags.workspace, draft)
-			return writeInput(c, askFlags.workspace, q, e)
-		},
-	}
-	configureInput(ask, &askFlags, true)
-	ask.Flags().StringVar(&askFile, "file", "", "absolute physical regular file with the question draft (maximum 256 KiB)")
-	input.AddCommand(ask)
+	input.AddCommand(newWorkflowInputAskCommand(d))
 
 	var listFlags inputFlags
 	var project, state, changedSince, cursor string
@@ -325,39 +407,48 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 			Use: use + " QUESTION_ID", Short: short, Long: long, Example: example,
 			Args: exactArgs(1, use+" requires one question ID"),
 			RunE: func(c *cobra.Command, args []string) error {
-				if e := f.check(true); e != nil {
+				if e := f.check(c.Flags().Changed("workspace")); e != nil {
 					return e
 				}
-				if rid == "" || sha == "" {
-					return inputInvalid("--request-id and --request-sha256 of the recorded answer are required")
+				if (c.Flags().Changed("request-id") || c.Flags().Changed("request-sha256")) && (rid == "" || sha == "") {
+					return inputInvalid("--request-id and --request-sha256 must be supplied together and non-empty")
+				}
+				if summary && !c.Flags().Changed("summary") {
+					return inputInvalid("--summary is required")
+				}
+				root := f.workspace
+				if root == "" {
+					var e error
+					root, _, e = inputWorkspace(d, "")
+					if e != nil {
+						return e
+					}
 				}
 				var q humaninput.Question
 				var e error
 				if summary {
-					if !c.Flags().Changed("summary") {
-						return inputInvalid("--summary is required")
-					}
-					q, e = humaninput.Continue(d, f.workspace, args[0], rid, sha, text)
+					q, e = humaninput.Continue(d, root, args[0], rid, sha, text)
 				} else {
-					q, e = humaninput.Acknowledge(d, f.workspace, args[0], rid, sha)
+					q, e = humaninput.Acknowledge(d, root, args[0], rid, sha)
 				}
-				return writeInputOrArgs(c, f.workspace, q, e)
+				return writeInputOrArgs(c, root, q, e)
 			},
 		}
 		configureInput(c, &f, true)
-		c.Flags().StringVar(&rid, "request-id", "", "request_id of the recorded answer")
-		c.Flags().StringVar(&sha, "request-sha256", "", "request_sha256 of the recorded answer")
+		c.Flags().Lookup("workspace").Usage = "physical absolute Ply workspace root (inferred from cwd when omitted)"
+		c.Flags().StringVar(&rid, "request-id", "", "explicit request_id of the recorded answer (requires --request-sha256)")
+		c.Flags().StringVar(&sha, "request-sha256", "", "explicit request_sha256 of the recorded answer (requires --request-id)")
 		if summary {
 			c.Flags().StringVar(&text, "summary", "", "what the agent did with the answer, at most 1000 codepoints")
 		}
 		return c
 	}
 	input.AddCommand(report("acknowledge", "Report that the agent received exactly the recorded answer",
-		"The agent reports receipt of the recorded answer (state agent_received, provenance reported_by_agent). The request ID and digest must be the recorded winner's. This attests no new model turn, process or delivery. Repeating the same acknowledgement is idempotent.",
-		"  ply workflow input acknowledge QUESTION_ID --workspace /physical/workspace --request-id ID --request-sha256 DIGEST", false))
+		"Report receipt of the recorded answer (state agent_received, provenance reported_by_agent). By default the workspace comes from the working directory and the answer identity comes from the recorded answer. Explicit request ID and digest flags must match that answer. Repeating the same acknowledgement is idempotent.",
+		"  ply workflow input acknowledge QUESTION_ID", false))
 	input.AddCommand(report("continue", "Report how the agent used the answer after doing the work",
-		"After actually continuing its work with the answer, the agent reports what it did (state agent_reported_continued, provenance reported_by_agent). A prior acknowledge is optional; the recorded answer identity must match. This is not native process observation and not Task, Epic or main delivery. The same summary again is idempotent; another summary is refused.",
-		"  ply workflow input continue QUESTION_ID --workspace /physical/workspace --request-id ID --request-sha256 DIGEST --summary 'Wrote the full version into README.md.'", true))
+		"After continuing work with the answer, report what the agent did (state agent_reported_continued, provenance reported_by_agent). By default the workspace comes from the working directory. When the request ID and digest are omitted, use the recorded answer and acknowledge it as part of this call. Explicit request ID and digest flags must match that answer and record only the continuation. The same summary again is idempotent; another summary is refused.",
+		"  ply workflow input continue QUESTION_ID --summary 'Wrote the full version into README.md.'", true))
 
 	var withdrawFlags inputFlags
 	var reason string

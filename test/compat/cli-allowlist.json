@@ -3342,7 +3342,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workflow input acknowledge QUESTION_ID --workspace /physical/workspace --request-id ID --request-sha256 DIGEST",
+        "example": "  ply workflow input acknowledge QUESTION_ID",
         "flags": [
           {
             "annotations": {},
@@ -3385,7 +3385,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "request_id of the recorded answer"
+            "usage": "explicit request_id of the recorded answer (requires --request-sha256)"
           },
           {
             "annotations": {},
@@ -3398,7 +3398,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "request_sha256 of the recorded answer"
+            "usage": "explicit request_sha256 of the recorded answer (requires --request-id)"
           },
           {
             "annotations": {},
@@ -3411,7 +3411,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "physical absolute Ply workspace root (required; never inferred from cwd)"
+            "usage": "physical absolute Ply workspace root (inferred from cwd when omitted)"
           }
         ],
         "has_args_validator": true,
@@ -3420,7 +3420,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The agent reports receipt of the recorded answer (state agent_received, provenance reported_by_agent). The request ID and digest must be the recorded winner's. This attests no new model turn, process or delivery. Repeating the same acknowledgement is idempotent.",
+        "long": "Report receipt of the recorded answer (state agent_received, provenance reported_by_agent). By default the workspace comes from the working directory and the answer identity comes from the recorded answer. Explicit request ID and digest flags must match that answer. Repeating the same acknowledgement is idempotent.",
         "path": "ply workflow input acknowledge",
         "runnable": true,
         "short": "Report that the agent received exactly the recorded answer",
@@ -3713,90 +3713,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workflow input ask --workspace /physical/workspace --file /absolute/question.json --format json",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "file",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "absolute physical regular file with the question draft (maximum 256 KiB)"
-          },
-          {
-            "annotations": {},
-            "default": "json",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (json or text; both print the complete JSON contract)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for ask"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "workspace",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "physical absolute Ply workspace root (required; never inferred from cwd)"
-          }
-        ],
-        "has_args_validator": true,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": true,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "Read one closed ply.workflow.human-input-question-draft (schema 1) from an absolute physical file and publish it in the explicit workspace. The same publication_key with the same content returns the original question, also after a lost reply or from a resumed agent with another session; changed content under the same key is refused (publish a changed question under a new key). The draft's project, optional repository and optional existing Task are checked against the registers and origin_cwd must belong to the project. The optional backlog_items names up to 32 unique IDs of items in the project's backlog that wait on the answer; an unknown ID is refused and nothing is published. While the question waits, a ply loop wake job does not count those items as work for their agent. No transport, provider start, Task or registration change occurs.",
-        "path": "ply workflow input ask",
-        "runnable": true,
-        "short": "Publish, or find again, one question from a stable publication key",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "ask"
-      },
-      "kind": "command_added",
-      "path": "ply workflow input ask"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "  ply workflow input ask --workspace /physical/workspace --file /absolute/question.json\n  ply workflow input list --workspace /physical/workspace --project ply\n  ply workflow input wait QUESTION_ID --workspace /physical/workspace --timeout-seconds 300",
+        "example": "  ply workflow input ask --publication review/export --activity-id export --activity-title 'Document export' --text 'What should the section be called?' --reason 'The section needs a name.' --format text\n  ply workflow input list --workspace /physical/workspace --project ply\n  ply workflow input wait QUESTION_ID --workspace /physical/workspace --timeout-seconds 300",
         "flags": [
           {
             "annotations": {
@@ -3840,7 +3757,220 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workflow input continue QUESTION_ID --workspace /physical/workspace --request-id ID --request-sha256 DIGEST --summary 'Wrote the full version into README.md.'",
+        "example": "  ply workflow input ask --publication review/export --activity-id export --activity-title 'Document export' --text 'Which section should we write?' --reason 'The format needs documentation.' --option short --label 'Short note' --consequence 'One paragraph.' --option full --label 'Full reference' --consequence 'One section.' --format text",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "activity-id",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "stable lowercase activity ID"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "activity-title",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "activity title"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "backlog-item",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "backlog item ID (repeatable)"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "consequence",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "choice consequence in option order (repeatable)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "file",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "absolute physical regular file with the question draft (maximum 256 KiB)"
+          },
+          {
+            "annotations": {},
+            "default": "json",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "result format (json or text; text prints question_id for flag-based questions)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for ask"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "label",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "choice label in option order (repeatable)"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "option",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "choice ID (repeatable)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "publication",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "stable lowercase publication key"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "reason",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "why the answer is needed"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "task",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "existing Task ID"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "text",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "question text"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "workspace",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "physical absolute Ply workspace root (inferred from cwd unless using --file)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": true,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Publish a question with --publication, --activity-id, --activity-title, --text and --reason. For a choice question, repeat --option, --label and --consequence 2\u20136 times each. The first ID, label and consequence form the first option, and so on. Omit all three for an exact text answer. The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. Repeating the same key and content returns the original question. Changed content needs a new key. Use --format text for one question_id line, or --format json for the full result. An explicit --file requires --workspace and takes a schema 1 JSON draft instead of the question flags. Both output formats print the full JSON result with --file.",
+        "path": "ply workflow input ask",
+        "runnable": true,
+        "short": "Publish, or find again, one question from a stable publication key",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "ask"
+      },
+      "kind": "command_added",
+      "path": "ply workflow input ask"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply workflow input continue QUESTION_ID --summary 'Wrote the full version into README.md.'",
         "flags": [
           {
             "annotations": {},
@@ -3883,7 +4013,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "request_id of the recorded answer"
+            "usage": "explicit request_id of the recorded answer (requires --request-sha256)"
           },
           {
             "annotations": {},
@@ -3896,7 +4026,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "request_sha256 of the recorded answer"
+            "usage": "explicit request_sha256 of the recorded answer (requires --request-id)"
           },
           {
             "annotations": {},
@@ -3922,7 +4052,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "physical absolute Ply workspace root (required; never inferred from cwd)"
+            "usage": "physical absolute Ply workspace root (inferred from cwd when omitted)"
           }
         ],
         "has_args_validator": true,
@@ -3931,7 +4061,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "After actually continuing its work with the answer, the agent reports what it did (state agent_reported_continued, provenance reported_by_agent). A prior acknowledge is optional; the recorded answer identity must match. This is not native process observation and not Task, Epic or main delivery. The same summary again is idempotent; another summary is refused.",
+        "long": "After continuing work with the answer, report what the agent did (state agent_reported_continued, provenance reported_by_agent). By default the workspace comes from the working directory. When the request ID and digest are omitted, use the recorded answer and acknowledge it as part of this call. Explicit request ID and digest flags must match that answer and record only the continuation. The same summary again is idempotent; another summary is refused.",
         "path": "ply workflow input continue",
         "runnable": true,
         "short": "Report how the agent used the answer after doing the work",

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -378,7 +379,7 @@ print(len(items),'checked')
 // of the same definitions.
 func TestHI07ContractBundleIsLockedAndMatchesActualOutput(t *testing.T) {
 	locked := map[string]string{
-		"README.md":                           "03e4697d947cbe755ad8fee031eff40d712b618936d7ea789d54b7e4e3b1ac41",
+		"README.md":                           "cdc3c5f849472b7102cd2f05c63ad6a8defff1d13e18e9af5295ca9508c10dfa",
 		"workflow-human-input-v1.schema.json": "d0ba4231d8d2af2f33a41e550947018fcce6da0af4ce99e589548bfc8d53f1ec",
 		"examples.json":                       "b3ece8923ffc17b6b31d014a7a93560b4864c15b1dfb1bab67daccf01cb45425",
 	}
@@ -571,6 +572,9 @@ func TestHI07ArgumentErrorsPrintNoResult(t *testing.T) {
 		{"answer", "status", "app-0000001", "--workspace", root},
 		{"continue", id, "--workspace", root, "--request-id", "app-0000001", "--request-sha256", "sha256:" + strings.Repeat("a", 64)},
 		{"ask", "--workspace", root},
+		{"ask", "--workspace", root, "--file", filepath.Join(root, "draft.json"), "--text", ""},
+		{"continue", id, "--request-id", "app-0000001", "--summary", "Used the answer."},
+		{"acknowledge", id, "--request-id=", "--request-sha256="},
 		{"answer", "apply"},
 		{"answer", "apply", "--file", filepath.Join(root, "request.json")},
 		{"unknown"},
@@ -584,6 +588,133 @@ func TestHI07ArgumentErrorsPrintNoResult(t *testing.T) {
 		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("argument errors created human-input state")
 		}
+	}
+}
+
+func TestWorkflowInputAskPublishesFromFlagsAndSession(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, repo := hiWorkspace(t, root)
+	worktree := filepath.Join(root, "export-worktree")
+	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-b", "export", worktree).CombinedOutput(); err != nil {
+		t.Fatalf("add worktree: %v %s", err, out)
+	}
+	head, err := exec.Command("git", "-C", worktree, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := taskwork.AdoptEpic(d.Workspace, taskwork.EpicAdoptInput{
+		EpicID: "export", Title: "Export", ProjectID: "ply", RepoID: "ply", Worktree: worktree,
+		Ref: "refs/heads/export", ExpectedOID: strings.TrimSpace(string(head)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	origin := filepath.Join(worktree, "docs")
+	if err := os.Mkdir(origin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(origin)
+	project, err := workspace.ResolveDefinedProject(d.Workspace.Dependencies, "ply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backlogDir, err := project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := backlog.Open(backlogDir).Add("Document the export", "Pick a section", "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "3087ad01-0000-4000-8000-000000000001")
+	args := []string{
+		"ask", "--publication", "review/export", "--activity-id", "export",
+		"--activity-title", "Document export", "--text", "Which section should we write?",
+		"--reason", "The report needs an export section.",
+		"--option", "short", "--label", "Short note, with example", "--consequence", "One paragraph.",
+		"--option", "full", "--label", "Full reference", "--consequence", "One section.",
+		"--backlog-item", item.ID,
+	}
+	out, err := hiRun(t, d, append(args, "--format", "text")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, ok := strings.CutPrefix(string(out), "question_id ")
+	if !ok || !strings.HasPrefix(id, "hiq_") {
+		t.Fatalf("ask text output = %q", out)
+	}
+	raw, err := hiRun(t, d, append(args, "--format", "json")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var question humaninput.Question
+	if err := json.Unmarshal(raw, &question); err != nil {
+		t.Fatal(err)
+	}
+	if question.QuestionID != id || question.Workspace != root ||
+		question.Scope.ProjectID != "ply" || question.Scope.RepoID == nil || *question.Scope.RepoID != "ply" ||
+		question.Source.OriginCWD != origin || question.Source.Provider != "codex" ||
+		question.Source.SessionID == nil || *question.Source.SessionID != os.Getenv("CODEX_THREAD_ID") {
+		t.Fatalf("unexpected question context: %s", raw)
+	}
+	want := []humaninput.Option{
+		{ID: "short", Label: "Short note, with example", Consequence: "One paragraph."},
+		{ID: "full", Label: "Full reference", Consequence: "One section."},
+	}
+	if !slices.Equal(question.Options, want) || question.State != humaninput.StateWaiting ||
+		!slices.Equal(question.BacklogItems, []string{item.ID}) {
+		t.Fatalf("unexpected published question: %s", raw)
+	}
+}
+
+func TestWorkflowInputReportsUseRecordedAnswer(t *testing.T) {
+	for _, operation := range []string{"acknowledge", "continue"} {
+		t.Run(operation, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, repo := hiWorkspace(t, root)
+			t.Chdir(repo)
+			q, err := humaninput.AskDraft(d, root, humaninput.QuestionDraft{
+				Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion,
+				PublicationKey: "review/export", ProjectID: "ply", ActivityID: "export",
+				ActivityTitle: "Document export", Provider: "codex", OriginCWD: repo,
+				Text: "What should the section be called?", Reason: "The section needs a name.",
+				AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := humaninput.PreviewAnswer(d, root, q.QuestionID, "answer-export", humaninput.AnswerValue{
+				AnswerKind: humaninput.AnswerText, Text: ptrTo("Export formats"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := humaninput.Apply(d, root, p.Request); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{operation, q.QuestionID}
+			want := humaninput.StateReceived
+			if operation == "continue" {
+				args = append(args, "--summary", "Named the section Export formats.")
+				want = humaninput.StateContinued
+			}
+			for range 2 {
+				out, err := hiRun(t, d, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if hiField(t, out, "state") != want || hiField(t, out, "receipt", "request_id") != p.Request.RequestID ||
+					hiField(t, out, "receipt", "request_sha256") != p.RequestSHA256 {
+					t.Fatalf("%s reported unexpected state: %s", operation, out)
+				}
+			}
+		})
 	}
 }
 

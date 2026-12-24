@@ -23,14 +23,18 @@ physical passkey; local CLI use keeps the OS user's existing authority.
 
 ## Operations
 
-Every consumer command takes the explicit physical `--workspace`, never
-inferred from cwd. For `answer apply` it must also equal the request's immutable
-`workspace`; a mismatch is refused (`not_recorded`, `human_input_request_mismatch`)
-before anything is read or changed. Use `--format json` (`text` prints the same
-JSON).
+Flag-based `ask`, `acknowledge` and `continue` use the physical working
+directory to find the workspace when `--workspace` is omitted. Other forms
+require an explicit physical `--workspace`. For `answer apply` it must also
+equal the request's immutable `workspace`; a mismatch is refused
+(`not_recorded`, `human_input_request_mismatch`) before anything is read or
+changed. Output defaults to JSON. For flag-based `ask`, `--format text`
+prints `question_id QUESTION_ID` on one line on success. Other results use
+the same JSON in both formats.
 
 | Command | Effect | Result |
 | --- | --- | --- |
+| `ask --publication KEY --activity-id ID --activity-title TITLE --text TEXT --reason REASON` | `human_input_question_publication` | `question` |
 | `ask --workspace WS --file ABS_DRAFT` | `human_input_question_publication` | `question` |
 | `list --workspace WS --project ID [--state S] [--changed-since TIMESTAMP] [--limit 1-20] [--cursor C]` | `read` | `list` |
 | `show QUESTION_ID --workspace WS` | `read` | `question` |
@@ -38,8 +42,8 @@ JSON).
 | `answer apply --workspace WS --file ABS_REQUEST` | `human_input_answer_record` | `status` |
 | `answer status REQUEST_ID --question-id QUESTION_ID --workspace WS` | `read` | `status` |
 | `wait QUESTION_ID --workspace WS --timeout-seconds 1-600` | `read` | `wait` |
-| `acknowledge QUESTION_ID --workspace WS --request-id ID --request-sha256 D` | `agent_reported_receipt` | `question` |
-| `continue QUESTION_ID --workspace WS --request-id ID --request-sha256 D --summary TEXT` | `agent_reported_continuation` | `question` |
+| `acknowledge QUESTION_ID [--workspace WS] [--request-id ID --request-sha256 D]` | `agent_reported_receipt` | `question` |
+| `continue QUESTION_ID --summary TEXT [--workspace WS] [--request-id ID --request-sha256 D]` | `agent_reported_continuation` | `question` |
 | `withdraw QUESTION_ID --workspace WS --reason TEXT` | `human_input_question_withdrawal` | `question` |
 
 Exit and output:
@@ -57,8 +61,17 @@ Reads (`list`, `show`, `answer preview`, `answer status`, `wait`) create no
 file, directory or lock. Writes hold one store lock only while deciding, never
 while waiting.
 
-An agent may report use of the recorded answer without first writing a receipt.
-Receipt and continuation remain separate observations; no receipt is fabricated.
+For a choice question, flag-based `ask` takes a matching `--option ID`,
+`--label LABEL` and `--consequence TEXT` for each choice. Their occurrence
+order determines the displayed option order. Omit all three for a text
+answer. Flag-based `ask` derives the Project and repository from registered
+paths and the provider and session from the agent environment. It also
+accepts `--task ID` and repeatable `--backlog-item ID`.
+
+`acknowledge` and `continue` use the recorded answer when the request flags
+are omitted. In this form `continue` records receipt as well as how the
+agent used the answer. With explicit request flags, `continue` reports use
+without writing a separate receipt.
 
 ## Identity and digests
 

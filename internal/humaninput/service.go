@@ -126,35 +126,78 @@ func (r registrations) checkOrigin(project *workspace.ProjectRecord, origin stri
 	if info, e := os.Lstat(origin); e != nil || !info.IsDir() {
 		return "origin_cwd must be an existing directory"
 	}
-	bases := []string{project.Wrapper}
+	if _, matches := r.matchOrigin(*project, origin); matches {
+		return ""
+	}
+	return "origin_cwd does not belong to project " + string(project.ID) + "'s wrapper, repositories, companions or worktrees"
+}
+
+func (r registrations) matchOrigin(project workspace.ProjectRecord, origin string) (*string, bool) {
+	var repoID *string
+	var repoPath string
+	matchRepo := func(path string, id workspace.RepoID) {
+		if within(origin, path) && len(path) > len(repoPath) {
+			value := string(id)
+			repoID, repoPath = &value, path
+		}
+	}
 	for _, repo := range r.repos {
 		for _, id := range project.RepoIDs {
 			if repo.ID == id {
-				bases = append(bases, repo.Locator)
+				matchRepo(repo.Locator, id)
 			}
 		}
-	}
-	for _, c := range project.Companions {
-		bases = append(bases, c.Locator)
 	}
 	for _, epic := range r.registry.Epics {
 		if epic.ProjectID == project.ID {
 			for _, b := range epic.RepoBindings {
-				bases = append(bases, b.Worktree.Locator)
+				matchRepo(b.Worktree.Locator, b.RepoID)
 			}
 		}
 	}
 	for _, t := range r.registry.Tasks {
 		if t.ProjectID == project.ID && t.Worktree != nil {
-			bases = append(bases, t.Worktree.Locator)
+			matchRepo(t.Worktree.Locator, t.RepoID)
 		}
 	}
-	for _, base := range bases {
-		if within(origin, base) {
-			return ""
+	if repoID != nil || within(origin, project.Wrapper) {
+		return repoID, true
+	}
+	for _, c := range project.Companions {
+		if within(origin, c.Locator) {
+			return nil, true
 		}
 	}
-	return "origin_cwd does not belong to project " + string(project.ID) + "'s wrapper, repositories, companions or worktrees"
+	return nil, false
+}
+
+// AskFromOrigin resolves the publication scope from the agent's physical cwd
+// using the same registered paths that authorize an explicit draft.
+func AskFromOrigin(d Dependencies, root string, draft QuestionDraft) (Question, error) {
+	if e := observe(d, root); e != nil {
+		return Question{}, e
+	}
+	regs, e := readRegistrations(d, root)
+	if e != nil {
+		return Question{}, e
+	}
+	for _, project := range regs.projects {
+		repo, matches := regs.matchOrigin(project, draft.OriginCWD)
+		if !matches {
+			continue
+		}
+		if draft.ProjectID != "" {
+			return Question{}, fail(CodeScopeInvalid, "the current directory matches more than one registered project")
+		}
+		draft.ProjectID, draft.RepoID = string(project.ID), repo
+	}
+	if draft.ProjectID == "" {
+		return Question{}, fail(CodeScopeInvalid, "the current directory does not belong to a registered project")
+	}
+	if e := validateDraft(draft); e != nil {
+		return Question{}, e
+	}
+	return askRegisteredDraft(d, root, draft, regs)
 }
 
 // AskDraft creates, or finds again, the one question for this publication key.
@@ -170,6 +213,10 @@ func AskDraft(d Dependencies, root string, draft QuestionDraft) (Question, error
 	if e != nil {
 		return Question{}, e
 	}
+	return askRegisteredDraft(d, root, draft, regs)
+}
+
+func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs registrations) (Question, error) {
 	scope := Scope{ProjectID: draft.ProjectID, RepoID: draft.RepoID, TaskID: draft.TaskID, ActivityID: draft.ActivityID, ActivityTitle: draft.ActivityTitle}
 	project, problem := regs.checkScope(scope)
 	if problem == "" {
@@ -178,7 +225,7 @@ func AskDraft(d Dependencies, root string, draft QuestionDraft) (Question, error
 	if problem != "" {
 		return Question{}, fail(CodeScopeInvalid, problem)
 	}
-	if e = checkBacklogItems(*project, draft.BacklogItems); e != nil {
+	if e := checkBacklogItems(*project, draft.BacklogItems); e != nil {
 		return Question{}, e
 	}
 	record := questionRecord{Workspace: root, QuestionID: questionIDFor(root, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Source: Source{draft.Provider, draft.SessionID, draft.OriginCWD, ProvenanceAgent}, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: draft.Options, BacklogItems: draft.BacklogItems}
@@ -783,13 +830,16 @@ func matchesWinner(q Question, requestID, sha string) error {
 		return failOn(q, CodeWithdrawn, "the agent withdrew this question")
 	case q.Answer == nil:
 		return failOn(q, CodeNotAnswered, "this question has no recorded answer yet; wait for it")
-	case q.Answer.RequestID != requestID || q.Answer.RequestSHA256 != sha:
+	case requestID != "" && (q.Answer.RequestID != requestID || q.Answer.RequestSHA256 != sha):
 		return failOn(q, CodeAnswerMismatch, "the request ID and digest must be those of the recorded answer")
 	}
 	return nil
 }
 
 func checkReportArgs(requestID, sha string) error {
+	if requestID == "" && sha == "" {
+		return nil
+	}
 	if !requestIDPattern.MatchString(requestID) || !digestPattern.MatchString(sha) {
 		return fail(CodeInvalidArguments, "expected the recorded answer's --request-id and --request-sha256")
 	}
@@ -806,12 +856,12 @@ func Acknowledge(d Dependencies, root, id, requestID, sha string) (Question, err
 		if e := matchesWinner(q, requestID, sha); e != nil || q.Receipt != nil {
 			return nil, "", e
 		}
-		return Receipt{requestID, sha, d.now(), ProvenanceAgent}, receiptPath(st, id), nil
+		return Receipt{q.Answer.RequestID, q.Answer.RequestSHA256, d.now(), ProvenanceAgent}, receiptPath(st, id), nil
 	})
 }
 
-// Continue records the agent's report of how it used the answer after doing
-// the work. Provenance stays reported_by_agent.
+// Continue records how the agent used the answer. When the caller leaves the
+// answer identity implicit, a successful continuation also records its receipt.
 func Continue(d Dependencies, root, id, requestID, sha, summary string) (Question, error) {
 	if e := checkReportArgs(requestID, sha); e != nil {
 		return Question{}, e
@@ -819,7 +869,7 @@ func Continue(d Dependencies, root, id, requestID, sha, summary string) (Questio
 	if !ValidReport(summary) {
 		return Question{}, fail(CodeInvalidArguments, "--summary must be non-blank text of at most 1000 codepoints without control characters other than tab and newline")
 	}
-	return transition(d, root, id, func(st store, q Question) (any, string, error) {
+	q, e := transition(d, root, id, func(st store, q Question) (any, string, error) {
 		if e := matchesWinner(q, requestID, sha); e != nil {
 			return nil, "", e
 		}
@@ -829,8 +879,12 @@ func Continue(d Dependencies, root, id, requestID, sha, summary string) (Questio
 			}
 			return nil, "", nil
 		}
-		return Continuation{requestID, sha, summary, d.now(), ProvenanceAgent}, continuationPath(st, id), nil
+		return Continuation{q.Answer.RequestID, q.Answer.RequestSHA256, summary, d.now(), ProvenanceAgent}, continuationPath(st, id), nil
 	})
+	if e != nil || requestID != "" || q.Receipt != nil {
+		return q, e
+	}
+	return Acknowledge(d, root, id, q.Answer.RequestID, q.Answer.RequestSHA256)
 }
 
 // Withdraw ends an unanswered question without deleting it.
