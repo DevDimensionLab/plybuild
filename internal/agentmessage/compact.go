@@ -82,6 +82,7 @@ type InvalidLog struct {
 type Compaction struct {
 	Dir         string
 	Delivery    Delivery
+	Register    agentregister.Store
 	RequestedBy string
 	LoopRunID   string
 }
@@ -138,7 +139,9 @@ func (c Compaction) compactLocked(attempt CompactAttempt) (CompactAttempt, error
 		reason = ReasonRecipientWorking
 	}
 	if reason == "" {
-		if before, ok := Context(target.Provider, screen); ok {
+		if target.Provider == agentregister.Providers[0] {
+			attempt.ContextBefore, _ = c.Register.ClaudeContext(session, d.Now())
+		} else if before, ok := agentinput.CodexContext(screen); ok {
 			attempt.ContextBefore = &before
 		}
 		// The attempt stands as unknown while /compact is sent, so a crash
@@ -147,7 +150,7 @@ func (c Compaction) compactLocked(attempt CompactAttempt) (CompactAttempt, error
 		if err := save(attempt); err != nil {
 			return CompactAttempt{}, err
 		}
-		attempt.Outcome, attempt.Reason, attempt.ContextAfter = c.send(target, attempt.ContextBefore)
+		attempt.Outcome, attempt.Reason, attempt.ContextAfter = c.send(target, session, attempt.ContextBefore)
 	} else {
 		attempt.Outcome, attempt.Reason = OutcomeNotCompacted, reason
 	}
@@ -161,11 +164,12 @@ func (c Compaction) compactLocked(attempt CompactAttempt) (CompactAttempt, error
 // send submits /compact, waits until Herdr no longer sees the agent working
 // and reads its context. It returns the outcome, its reason and the context
 // after when it could be read.
-func (c Compaction) send(target agentwork.Identity, before *int) (string, string, *int) {
+func (c Compaction) send(target agentwork.Identity, session string, before *int) (string, string, *int) {
 	d := c.Delivery
 	if reason := c.recheck(target); reason != "" {
 		return OutcomeNotCompacted, reason, nil
 	}
+	submittedAt := d.Now()
 	switch err := d.Herdr.PromptUntilWorking(target, compactCommand); {
 	case errors.Is(err, agentwork.ErrAgentBlocked):
 		return OutcomeNotCompacted, ReasonRecipientBlocked, nil
@@ -184,7 +188,7 @@ func (c Compaction) send(target agentwork.Identity, before *int) (string, string
 		}
 		switch {
 		case reason == "":
-			return c.after(target, before)
+			return c.after(target, session, submittedAt, before)
 		case err == nil && reason != ReasonRecipientWorking:
 			return OutcomeUnknown, reason, nil
 		case !d.Now().Before(deadline):
@@ -197,26 +201,43 @@ func (c Compaction) send(target agentwork.Identity, before *int) (string, string
 // after reads the context of an agent Herdr just showed finished, and Herdr
 // once more: the reading counts only when the same session and terminal are
 // still idle or done.
-func (c Compaction) after(target agentwork.Identity, before *int) (string, string, *int) {
+func (c Compaction) after(target agentwork.Identity, session string, submittedAt time.Time, before *int) (string, string, *int) {
 	d := c.Delivery
-	screen, err := d.Herdr.PaneText(target.Pane, fieldLines, false)
-	seen, again := d.Herdr.Get(target)
-	if again != nil {
+	var after *int
+	if target.Provider == agentregister.Providers[0] {
+		read := func() *int {
+			percent, at := c.Register.ClaudeContext(session, d.Now())
+			if !at.After(submittedAt) {
+				return nil
+			}
+			return percent
+		}
+		after = read()
+		if after == nil || (before != nil && *after >= *before) {
+			// Claude's status line update is debounced and may follow Herdr's
+			// transition to idle. Give it one poll to publish the new value.
+			d.Sleep(compactPoll)
+			after = read()
+		}
+	} else if screen, err := d.Herdr.PaneText(target.Pane, fieldLines, false); err == nil {
+		if used, ok := agentinput.CodexContext(screen); ok {
+			after = &used
+		}
+	}
+	seen, err := d.Herdr.Get(target)
+	if err != nil {
 		return OutcomeUnknown, ReasonHerdrUnavailable, nil
 	}
 	if reason := finished(target, seen); reason != "" {
 		return OutcomeUnknown, reason, nil
 	}
-	after, ok := Context(target.Provider, screen)
 	switch {
-	case err != nil || !ok:
-		return OutcomeUnknown, ReasonContextUnreadable, nil
-	case before == nil:
-		return OutcomeUnknown, ReasonContextUnreadable, &after
-	case after >= *before:
-		return OutcomeUnknown, ReasonContextNotReduced, &after
+	case after == nil || before == nil:
+		return OutcomeUnknown, ReasonContextUnreadable, after
+	case *after >= *before:
+		return OutcomeUnknown, ReasonContextNotReduced, after
 	}
-	return OutcomeCompacted, "", &after
+	return OutcomeCompacted, "", after
 }
 
 // recheck reads the agent and its field once more right before /compact is
@@ -259,14 +280,6 @@ func finished(target agentwork.Identity, seen agentwork.Observation) string {
 		return ReasonRecipientBlocked
 	}
 	return ReasonRecipientStateUnknown
-}
-
-// Context reads the context use in percent from a pane of the provider.
-func Context(provider, screen string) (int, bool) {
-	if provider == agentregister.Providers[1] {
-		return agentinput.CodexContext(screen)
-	}
-	return agentinput.ClaudeContext(screen)
 }
 
 // CompactLog returns the logged compactions in dir, of one name or of all

@@ -14,39 +14,40 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const (
-	compactBefore = messageFieldEmpty + "\r\n  Opus 5.5 · ~/b · ctx 10%"
-	compactAfter  = "────────────────────\n❯ \n────────────────────\n  Opus 5.5 · ~/b · ctx 0%\n"
-)
-
-// fakeCompactHerdr is Herdr with the agent's pane: its state, the screen read
-// with styles before /compact, the screen read without them after it, and the
-// states Get answers once something was sent, one per call.
+// fakeCompactHerdr shows the input field and the states after a prompt.
+// When /compact finishes, afterCompact publishes the relay observation.
 type fakeCompactHerdr struct {
 	agents        []agentwork.Observation
-	screen, after string
+	screen        string
+	compactResult int
+	clockOffset   time.Duration
+	afterCompact  func(int)
+	onGet         func()
 	states        []string
 	sent          []string
 }
 
 func (f *fakeCompactHerdr) List() ([]agentwork.Observation, error) { return f.agents, nil }
 func (f *fakeCompactHerdr) Get(i agentwork.Identity) (agentwork.Observation, error) {
+	if f.onGet != nil {
+		f.onGet()
+	}
 	for _, a := range f.agents {
 		if a.Pane == i.Pane {
 			if len(f.sent) > 0 && len(f.states) > 0 {
 				a.Status = f.states[0]
 				f.states = f.states[1:]
+				if a.Status == "done" && f.sent[len(f.sent)-1] == "/compact" && f.afterCompact != nil {
+					f.afterCompact(f.compactResult)
+				}
 			}
 			return a, nil
 		}
 	}
 	return agentwork.Observation{}, errors.New("agent_not_found")
 }
-func (f *fakeCompactHerdr) PaneText(_ string, _ int, ansi bool) (string, error) {
-	if ansi {
-		return f.screen, nil
-	}
-	return f.after, nil
+func (f *fakeCompactHerdr) PaneText(string, int, bool) (string, error) {
+	return f.screen, nil
 }
 func (f *fakeCompactHerdr) Tabs() ([]agentwork.Tab, error)   { return nil, nil }
 func (f *fakeCompactHerdr) RenameTab(string, string) error   { return nil }
@@ -67,16 +68,19 @@ func (f *fakeCompactHerdr) SendKey(string, string) error  { panic("unexpected pa
 func compactWorld(t *testing.T) (string, *fakeCompactHerdr) {
 	t.Helper()
 	root, message := messageWorld(t)
-	return root, &fakeCompactHerdr{agents: message.agents, screen: compactBefore, after: compactAfter, states: []string{"working", "done"}}
+	return root, &fakeCompactHerdr{agents: message.agents, screen: messageFieldEmpty, states: []string{"working", "done"}}
 }
 
 func runCompact(t *testing.T, herdr *fakeCompactHerdr, cwd string, args ...string) (string, error) {
 	t.Helper()
-	clock := registerNow
+	clock := registerNow.Add(herdr.clockOffset)
 	agent := &cobra.Command{Use: "agent"}
 	agent.AddCommand(newAgentCompactCommand(agentMessageDependencies{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependenciesAt(cwd)}, herdr: herdr,
 		now: func() time.Time { return clock }, sleep: func(d time.Duration) { clock = clock.Add(d) }}))
 	agent.SilenceUsage, agent.SilenceErrors = true, true // as RootCmd under ExecuteE
+	before := 10
+	recordTestClaudeContext(t, messageRecipientID, &before, clock)
+	herdr.afterCompact = func(percent int) { recordTestClaudeContext(t, messageRecipientID, &percent, clock) }
 	var stdout bytes.Buffer
 	agent.SetOut(&stdout)
 	agent.SetErr(&bytes.Buffer{})
@@ -134,7 +138,8 @@ func TestAgentCompactRunCompactsAndLogsWhoAsked(t *testing.T) {
 		t.Fatalf("log text %q, %v", out, err)
 	}
 	// Context that is not lower is no proof; the answer still names it.
-	herdr.after = strings.ReplaceAll(compactAfter, "ctx 0%", "ctx 10%")
+	herdr.sent, herdr.states = nil, []string{"working", "done"}
+	herdr.clockOffset, herdr.compactResult = time.Minute, 10
 	out, err = runCompact(t, herdr, root, "compact", "run", "b-plan", "--format", "json")
 	requireAssignmentError(t, err, "agent_not_compacted: b-plan unknown context_not_reduced context 10% -> 10%")
 	var ran struct {

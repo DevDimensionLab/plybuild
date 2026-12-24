@@ -131,6 +131,11 @@ func Open(directory string, now func() time.Time) Store {
 	return Store{dir: directory, now: now}
 }
 
+// OpenState opens the machine register below the XDG state root.
+func OpenState(root string, now func() time.Time) Store {
+	return Open(filepath.Join(root, "ply", "agents"), now)
+}
+
 const (
 	fileSuffix    = ".json"
 	schemaVersion = 1

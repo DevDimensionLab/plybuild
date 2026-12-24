@@ -1066,16 +1066,17 @@ or Homebrew). From a Ply checkout, build it to a stable absolute path you choose
 go build -o /absolute/stable/path/claude-statusline-relay ./cmd/claude-statusline-relay
 ```
 
-Then edit `statusLine` in `~/.claude/settings.json`. Keep any previous command
-by passing it, POSIX single-quoted (each `'` written as `'\''`), to `--then`:
+Then set `statusLine` in `~/.claude/settings.json`:
 
 ```json
-{"statusLine": {"type": "command", "command": "'/absolute/stable/path/claude-statusline-relay' --then '~/.claude/statusline.sh'"}}
+{"statusLine": {"type": "command", "command": "'/absolute/stable/path/claude-statusline-relay'"}}
 ```
 
-Without a previous command use only the quoted relay path. To undo, restore the
-previous `statusLine` (or remove it) and delete the snapshot file. An already
-configured compatible AI Usage relay with the same name is recognized as is.
+The relay renders the model, current directory and context percentage. It
+records the context per Claude session for `ply agent list` and compaction.
+To undo, restore the previous `statusLine` (or remove it) and delete the snapshot
+file. An already configured compatible AI Usage relay with the same name is
+recognized for quota.
 `ply agent` inspects only `~/.claude/settings.json`; project-level status line
 overrides and `CLAUDE_CONFIG_DIR` are not detected and can keep the snapshot
 from updating.

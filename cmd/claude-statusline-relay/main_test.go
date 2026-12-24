@@ -4,12 +4,16 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 )
@@ -48,25 +52,16 @@ func snapshotPath(home string) string {
 	return filepath.Join(home, ".local", "state", "ai-usage", "claude-rate-limits.json")
 }
 
-func TestRelayPassesThroughOriginalCommand(t *testing.T) {
+func TestRelayRendersStatusLineAndRecordsQuota(t *testing.T) {
 	binary := buildRelay(t)
 	home := t.TempDir()
-	copied := filepath.Join(home, "stdin.copy")
-	stdout, stderr, exit := runRelay(t, binary, home, "--then", "cat > '"+copied+"'; printf X; printf E >&2")
-	if stdout != "X" || stderr != "E" || exit != 0 {
+	stdout, stderr, exit := runRelay(t, binary, home)
+	if stdout != "? · /tmp/'q' é ø · ctx –" || stderr != "" || exit != 0 {
 		t.Fatalf("stdout %q stderr %q exit %d", stdout, stderr, exit)
-	}
-	if got, _ := os.ReadFile(copied); string(got) != input {
-		t.Fatalf("original command stdin = %q", got)
 	}
 	snapshot, err := os.ReadFile(snapshotPath(home))
 	if err != nil || !strings.Contains(string(snapshot), `"used_percentage":14`) || strings.Contains(string(snapshot), "CANARY") {
 		t.Fatalf("snapshot %s, %v", snapshot, err)
-	}
-	for command, want := range map[string]int{"exit 3": 3, "definitely-not-a-command-aq01": 127, "kill -TERM $$": 128 + 15} {
-		if _, _, exit := runRelay(t, binary, home, "--then", command); exit != want {
-			t.Fatalf("%s: exit %d, want %d", command, exit, want)
-		}
 	}
 }
 
@@ -76,17 +71,14 @@ func TestRelayRecordingFailureKeepsStatusLine(t *testing.T) {
 	if err := os.WriteFile(home, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if stdout, stderr, exit := runRelay(t, binary, home, "--then", "cat >/dev/null; printf X"); stdout != "X" || stderr != "" || exit != 0 {
+	if stdout, stderr, exit := runRelay(t, binary, home); stdout != "? · /tmp/'q' é ø · ctx –" || stderr != "" || exit != 0 {
 		t.Fatalf("stdout %q stderr %q exit %d", stdout, stderr, exit)
-	}
-	if stdout, stderr, exit := runRelay(t, binary, home); stdout != "" || stderr != "" || exit != 0 {
-		t.Fatalf("without --then: stdout %q stderr %q exit %d", stdout, stderr, exit)
 	}
 }
 
 func TestRelayRejectsInvalidArguments(t *testing.T) {
 	binary := buildRelay(t)
-	for _, args := range [][]string{{"--then"}, {"--bogus"}, {"--then", "x", "extra"}} {
+	for _, args := range [][]string{{"--then"}, {"--then", "exit 0"}, {"--bogus"}, {"--then", "x", "extra"}} {
 		if _, stderr, exit := runRelay(t, binary, t.TempDir(), args...); exit != 2 || !strings.Contains(stderr, "usage") {
 			t.Fatalf("%v: exit %d stderr %q", args, exit, stderr)
 		}
@@ -124,5 +116,59 @@ func TestReadmeRelaySetupBuildsAndIsRecognized(t *testing.T) {
 	snapshot, err := quota.ReadClaude(quota.ClaudeOptions{SettingsPath: settingsPath, SnapshotPath: filepath.Join(dir, "none.json")})
 	if snapshot != nil || err != nil {
 		t.Fatalf("README settings not recognized as configured relay: %v, %v", snapshot, err)
+	}
+}
+
+func TestRelayRendersAndStoresContextForItsSession(t *testing.T) {
+	home := t.TempDir()
+	state := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", state)
+	transcript := filepath.Join(home, "transcript.jsonl")
+	lines := `{"type":"assistant","message":{"usage":{"input_tokens":40000}}}
+{"type":"assistant","message":{"usage":{"input_tokens":5000,"cache_read_input_tokens":50000,"cache_creation_input_tokens":3000}}}
+{"type":"user","message":{"usage":{"input_tokens":999999}}}
+{"type":"assistant"`
+	if err := os.WriteFile(transcript, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	largeTranscript := filepath.Join(home, "large.jsonl")
+	if err := os.WriteFile(largeTranscript, []byte(`{"type":"assistant","message":{"usage":{"input_tokens":260000}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := agentregister.OpenState(state, time.Now)
+	for _, tc := range []struct {
+		session, modelID, transcript, context, suffix string
+		want                                          int
+	}{
+		{"reported", "opus", transcript, `{"used_percentage":42.8}`, "42%", 42},
+		{"compacted", "opus", transcript, `{"used_percentage":0}`, "0%", 0},
+		{"fallback", "opus", transcript, `{}`, "29%", 29},
+		{"specified-size", "opus", transcript, `{"context_window_size":100000}`, "58%", 58},
+		{"large-model", "opus[1m]", transcript, `{}`, "5%", 5},
+		{"large-usage", "opus", largeTranscript, `{}`, "26%", 26},
+		{"unknown", "opus", "", `{}`, "–", -1},
+	} {
+		t.Run(tc.session, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"session_id":%q,"model":{"id":%q},"cwd":"/wrong","workspace":{"current_dir":%q},"transcript_path":%q,"context_window":%s}`,
+				tc.session, tc.modelID, filepath.Join(home, "work"), tc.transcript, tc.context)
+			var stdout, stderr bytes.Buffer
+			exit := run(nil, strings.NewReader(raw), &stdout, &stderr)
+			if want := tc.modelID + " · ~/work · ctx " + tc.suffix; stdout.String() != want || stderr.Len() != 0 || exit != 0 {
+				t.Fatalf("stdout %q stderr %q exit %d, want %q", &stdout, &stderr, exit, want)
+			}
+			if got, _ := store.ClaudeContext(tc.session, time.Now()); tc.want < 0 && got != nil || tc.want >= 0 && (got == nil || *got != tc.want) {
+				t.Fatalf("stored context %v, want %d", got, tc.want)
+			}
+		})
+	}
+
+	var stdout, stderr bytes.Buffer
+	run(nil, strings.NewReader(`{"session_id":"reported","model":{"id":"opus","display_name":"Opus"},"context_window":{}}`), &stdout, &stderr)
+	if got, _ := store.ClaudeContext("reported", time.Now()); got != nil || stdout.String() != "Opus ·  · ctx –" {
+		t.Fatalf("unknown update = %q, stored %v", &stdout, got)
+	}
+	if got, _ := store.ClaudeContext("compacted", time.Now()); got == nil || *got != 0 {
+		t.Fatalf("compacted session context = %v", got)
 	}
 }

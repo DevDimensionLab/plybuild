@@ -39,14 +39,15 @@ type fakeHerdr struct {
 	screen, after    string
 	// afterSend are the screens read with styles after a line was sent,
 	// one per read; the last one stays.
-	afterSend  []string
-	afterTab   []string
-	beforeTab  func()
-	sent       []string
-	reads      [][2]any
-	tabs       []agentwork.Tab
-	tabsErr    error
-	beforeSend func()
+	afterSend   []string
+	afterTab    []string
+	beforeTab   func()
+	sent        []string
+	reads       [][2]any
+	tabs        []agentwork.Tab
+	tabsErr     error
+	beforeSend  func()
+	compactDone func()
 	// getAs is what Get answers instead of the listed agent.
 	getAs *agentwork.Observation
 	// states are the states Get answers after a line was sent, one per
@@ -67,6 +68,9 @@ func (f *fakeHerdr) Get(i agentwork.Identity) (agentwork.Observation, error) {
 		if a.Pane == i.Pane {
 			if len(f.sent) > 0 && len(f.states) > 0 {
 				a.Status = f.states[0]
+				if a.Status == "done" && f.compactDone != nil {
+					f.compactDone()
+				}
 				if len(f.states) > 1 {
 					f.states = f.states[1:]
 				}

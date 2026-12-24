@@ -166,28 +166,7 @@ func CodexSubmitted(screen, mark string) bool {
 	return false
 }
 
-var (
-	claudeContext = regexp.MustCompile(`(?:^|\s)ctx (\d{1,3})%(?:\s|$)`)
-	codexContext  = regexp.MustCompile(`(?:^|\s)Context (\d{1,3})% left(?:\s|$)`)
-)
-
-// ClaudeContext reads how much of its context a Claude Code pane uses, in
-// percent, from «ctx <n>%» in the owner's status line below the field
-// (~/.agents/claude/statusline.sh). The screen may be read with or without
-// styles. «ctx –», a missing field and every other screen are unknown.
-// Right after /compact Claude shows 0 until its next request (Claude Code
-// 2.1.332, observed 10.12.2026).
-func ClaudeContext(screen string) (int, bool) {
-	lines, ok := cells(screen)
-	if !ok {
-		return 0, false
-	}
-	closing := lastRule(lines)
-	if closing < 0 {
-		return 0, false
-	}
-	return percent(lines[closing+1:], claudeContext)
-}
+var codexContext = regexp.MustCompile(`(?:^|\s)Context (\d{1,3})% left(?:\s|$)`)
 
 // CodexContext reads how much of its context a Codex pane uses, in percent,
 // as 100 less «Context <n>% left» in the status line below the composer

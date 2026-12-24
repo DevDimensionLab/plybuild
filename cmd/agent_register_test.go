@@ -553,8 +553,18 @@ func TestAgentListWhenAQuestionInventoryIsUnreadableRenamesNothing(t *testing.T)
 	}
 }
 
-// The context use is read from each live Claude or Codex pane when list runs
-// and left out when it cannot be read; hello reads no pane.
+func recordTestClaudeContext(t *testing.T, session string, percent *int, at time.Time) {
+	t.Helper()
+	root, err := systemAbsoluteStateDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agentregister.OpenState(root, time.Now).RecordClaudeContext(session, percent, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Each Claude context belongs to a session; only Codex needs a pane read.
 func TestAgentListShowsTheContextUseOfEachPane(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	cwd := filepath.Join(root, "a", "app")
@@ -566,9 +576,9 @@ func TestAgentListShowsTheContextUseOfEachPane(t *testing.T) {
 			herdrAgent("claude", "s-4", "w1:p4", "w1:t4", cwd),
 		},
 		screens: map[string]string{
-			"w1:p1": messageFieldEmpty + "\r\n  Opus 5.5 · ~/a/app · ctx 42%",
+			"w1:p1": messageFieldEmpty + "\r\n  Opus 5.5 · ~/a/app · ctx 15%",
 			"w1:p2": "› Ask Codex to do anything\n\n  Context 88% left · GPT · ~/a/app\n",
-			"w1:p3": messageFieldEmpty + "\r\n  Opus 5.5 · ~/a/app · ctx –",
+			"w1:p3": messageFieldEmpty + "\r\n  Opus 5.5 · ~/a/app · ctx 91%",
 		},
 	}
 	registerSession(t, "s-1", "")
@@ -577,6 +587,9 @@ func TestAgentListShowsTheContextUseOfEachPane(t *testing.T) {
 	if herdr.reads != 4 {
 		t.Fatalf("hello read Herdr %d times", herdr.reads)
 	}
+	fresh, stale := 42, 91
+	recordTestClaudeContext(t, "s-1", &fresh, registerNow)
+	recordTestClaudeContext(t, "s-3", &stale, registerNow.Add(-agentregister.ClaudeContextMaxAge-time.Second))
 	list := agentListJSON(t, herdr, root)
 	var got []string
 	for _, a := range list.Agents {
@@ -606,17 +619,19 @@ func TestAgentListDoesNotWaitForAPaneThatHangs(t *testing.T) {
 	herdr := &fakeAgentHerdr{
 		agents: []agentwork.Observation{
 			herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd),
-			herdrAgent("claude", "s-2", "w1:p2", "w1:t2", cwd),
+			herdrAgent("codex", "t-2", "w1:p2", "w1:t2", cwd),
 			herdrAgent("codex", "t-3", "w1:p3", "w1:t3", cwd),
 		},
 		screens: map[string]string{
 			"w1:p1": messageFieldEmpty + "\r\n  Opus 5.5 · ~/a/app · ctx 42%",
-			"w1:p2": messageFieldEmpty + "\r\n  Opus 5.5 · ~/a/app · ctx 7%",
+
 			"w1:p3": "› Ask Codex to do anything\n\n  Context 88% left · GPT · ~/a/app\n",
 		},
 		hang: map[string]chan struct{}{"w1:p2": stuck},
 	}
 	registerSession(t, "s-1", "")
+	fresh := 42
+	recordTestClaudeContext(t, "s-1", &fresh, registerNow)
 	list := agentListJSON(t, herdr, root)
 	got := map[string]string{}
 	for _, a := range list.Agents {
@@ -1223,6 +1238,21 @@ func TestAgentHelloInAPaneWhereHerdrShowsAnOlderSessionTakesThePane(t *testing.T
 	out, err := runAgentRegister(t, herdr, cwd, "hello", "--name", "planner", "--role", "planner")
 	if err != nil || !strings.Contains(out, "deviation herdr_session_stale: "+agentDeviationText[agentregister.DeviationHerdrSessionStale]) || agentDeviationText[agentregister.DeviationHerdrSessionStale] == "" {
 		t.Fatalf("text %q %v", out, err)
+	}
+	older, current := 81, 0
+	recordTestClaudeContext(t, "s-old", &older, registerNow)
+	recordTestClaudeContext(t, "s-new", &current, registerNow)
+	for _, agent := range agentListJSON(t, herdr, cwd).Agents {
+		switch agent.Actor {
+		case "claude:s-new":
+			if got := agent.Observed.ContextUsedPercent; got == nil || *got != current {
+				t.Fatalf("new session context = %v, want 0%%", got)
+			}
+		case "claude:s-old":
+			if agent.Observed.ContextUsedPercent != nil {
+				t.Fatalf("gone session shows context: %+v", agent)
+			}
+		}
 	}
 }
 

@@ -56,7 +56,7 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 		}
 		result.Messages = &mail.observed
 		if skip == "" {
-			err := d.wakeCompact(stderr, records, h, owner, job, runID, &result)
+			err := d.wakeCompact(stderr, store, records, h, owner, job, runID, &result)
 			if err != nil || result.Outcome != "" || result.Skip != "" {
 				return result, err
 			}
@@ -121,7 +121,7 @@ func warnWakeRequest(stderr io.Writer, project string, err error) {
 	}
 }
 
-func (d agentMessageDependencies) wakeCompact(stderr io.Writer, records []agentregister.Record, reading agentHerdrReading, owner agentregister.Agent, job loop.Job, runID string, result *loop.WakeResult) error {
+func (d agentMessageDependencies) wakeCompact(stderr io.Writer, store agentregister.Store, records []agentregister.Record, reading agentHerdrReading, owner agentregister.Agent, job loop.Job, runID string, result *loop.WakeResult) error {
 	started := d.now()
 	oslo, err := time.LoadLocation("Europe/Oslo")
 	if err != nil {
@@ -133,7 +133,7 @@ func (d agentMessageDependencies) wakeCompact(stderr io.Writer, records []agentr
 	if history.err != nil {
 		return history.err
 	}
-	owner.Observed.ContextUsedPercent = reading.readPaneContext(d.register.herdr, owner.Observed.Pane)
+	owner.Observed.ContextUsedPercent = reading.readPaneContext(d.register.herdr, store, started, owner.Actor, owner.Observed.Pane)
 	if _, found := history.messages[owner.Name]; !found {
 		if context := owner.Observed.ContextUsedPercent; context != nil && *context >= eveningLow && *context < eveningThreshold {
 			statuses, err := d.register.readEveningStatuses([]agentregister.Record{owner.Record})
@@ -154,7 +154,7 @@ func (d agentMessageDependencies) wakeCompact(stderr io.Writer, records []agentr
 		return err
 	}
 	if result.Delivery != nil {
-		if err := errors.Join(d.waitEveningPreparations(records, by, started, map[string]eveningHistory{owner.Project: history}, &reading, rows)...); err != nil {
+		if err := errors.Join(d.waitEveningPreparations(store, records, by, started, map[string]eveningHistory{owner.Project: history}, &reading, rows)...); err != nil {
 			return err
 		}
 	}

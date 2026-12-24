@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -1247,15 +1248,22 @@ func TestLoopWakeCompaction(t *testing.T) {
 						h.sent, h.states = nil, []string{"working", "done"}
 					}
 				}
-				h.after = strings.Replace(compactAfter, "ctx 0%", "ctx "+tc.context+"%", 1)
-				if tc.history == "done" && tc.context == "20" {
-					h.screen = strings.Replace(compactBefore, "ctx 10%", "ctx 40%", 1)
+				percent, err := strconv.Atoi(tc.context)
+				if err == nil {
+					recordTestClaudeContext(t, messageRecipientID, &percent, clock().Add(time.Nanosecond))
+					time.Sleep(time.Nanosecond)
+				} else {
+					// The first relay observation arrives during /compact's
+					// preflight, after the wake decision saw unknown context.
+					h.onGet = func() {
+						before := 40
+						recordTestClaudeContext(t, messageRecipientID, &before, clock())
+						h.onGet = nil
+					}
 				}
+				h.afterCompact = func(percent int) { recordTestClaudeContext(t, messageRecipientID, &percent, clock()) }
 				preparationDone := false
 				sleep := func(delay time.Duration) {
-					if tc.history == "done" && tc.context == "" && len(h.sent) > 0 {
-						h.after = compactAfter
-					}
 					if tc.finish && !preparationDone {
 						list, err := store.ListView(assignment.ViewAll, eveningRef)
 						if err != nil || len(list.Items) != 1 || len(h.sent) != 1 {
@@ -1263,7 +1271,6 @@ func TestLoopWakeCompaction(t *testing.T) {
 						}
 						finishWakePreparation(t, store, list.Items[0].ID)
 						preparationDone = true
-						h.screen = strings.Replace(compactBefore, "ctx 10%", "ctx 50%", 1)
 						h.states = append([]string{"done", "done"}, h.states...)
 					}
 					time.Sleep(delay)

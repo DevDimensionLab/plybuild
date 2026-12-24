@@ -204,9 +204,9 @@ releases or Homebrew): build it from a Ply checkout to a stable absolute path,
   go build -o /stable/path/claude-statusline-relay ./cmd/claude-statusline-relay
 
 then set statusLine.command in ~/.claude/settings.json to
-'/stable/path/claude-statusline-relay' --then '<previous command>' (POSIX
-single quotes) or just the quoted relay path. Undo by restoring the previous
-command. See README "Agent quota" for details.
+'/stable/path/claude-statusline-relay' (POSIX single quotes). The relay renders
+the status line and records context for ply agent list. Undo by restoring the
+previous command. See README "Agent quota" for details.
 
 Each read snapshot also adds its shared 5-hour and 7-day windows to this
 machine's quota history (see ply quota history); that never changes the output.

@@ -40,7 +40,7 @@ At each scheduled or manual run, Ply checks these conditions in order:
      compaction is still due, Ply tries to compact the owner. If no preparation
      exists today and the owner has a registered repo, Ply sends one at 40%
      context use, or at 20% after 30 minutes with the same Ply status post.
-     A new preparation is checked for up to four minutes in the same run.
+     Context is read as in ply agent list. A new preparation is checked for up to four minutes in the same run.
      The run outcome is compact_prepared if it is still pending, or compacted
      if compaction succeeded. These runs send no backlog message.
   4. No unfinished work message from this job remains in the owner's Project.

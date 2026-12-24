@@ -44,7 +44,7 @@ type eveningAgentResult struct {
 	Message            string `json:"message,omitempty"`
 	ContextUsedPercent *int   `json:"context_used_percent,omitempty"`
 	StillMinutes       *int   `json:"still_minutes,omitempty"`
-	pane               string
+	pane, actor        string
 	preparation        *loop.Delivery
 }
 
@@ -101,6 +101,7 @@ func newAgentCompactEveningCommand(d agentMessageDependencies) *cobra.Command {
 			"Count the latest compaction preparation sent today (Europe/Oslo), including preparations sent by wake jobs. A stored message counts even if delivery did not succeed.\n" +
 			"When that message is done, try to compact the agent within the first four minutes of this command. An earlier attempt since the message allows a retry only if it logged not_compacted.\n" +
 			"Requires a running Ply loop job through PLY_LOOP_RUN_ID. --dry-run can also run outside a loop, using loop:compact-evening for history and making no changes.\n" +
+			"Context is read as in ply agent list.\n" +
 			"An agent with a completed preparation and known context below 20 percent is skipped as already_compacted.\n" +
 			"Agents without one registered repo are skipped as no_repo. Text prints one outcome per agent and totals. JSON contains agents and counts. A skipped agent or a stored message awaiting delivery does not fail the run.",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -175,7 +176,7 @@ func (d agentMessageDependencies) compactEvening(stdout, stderr io.Writer, rule 
 		return fmt.Errorf("list Herdr agents: %s", reading.err)
 	}
 	reading.readContexts(d.register.herdr)
-	herdr := reading.register()
+	herdr := reading.registerWithClaudeContext(store, records, started)
 	bindings := agentregister.Bind(records, herdr.Agents)
 	report := eveningReport{Agents: []eveningAgentResult{}, Counts: map[string]int{
 		"sent": 0, "stored": 0, "compacted": 0, "skipped": 0, "would_send": 0, "would_compact": 0, "error": 0,
@@ -210,7 +211,7 @@ func (d agentMessageDependencies) compactEvening(stdout, stderr io.Writer, rule 
 		report.Agents = append(report.Agents, row)
 	}
 	if !dryRun {
-		failures = append(failures, d.waitEveningPreparations(records, by, started, history, reading, report.Agents)...)
+		failures = append(failures, d.waitEveningPreparations(store, records, by, started, history, reading, report.Agents)...)
 	}
 	for _, row := range report.Agents {
 		report.Counts[row.Outcome]++
@@ -218,7 +219,7 @@ func (d agentMessageDependencies) compactEvening(stdout, stderr io.Writer, rule 
 	return errors.Join(report.write(stdout, format), errors.Join(failures...))
 }
 
-func (d agentMessageDependencies) waitEveningPreparations(records []agentregister.Record, by agentRequester, started time.Time, history map[string]eveningHistory, reading *agentHerdrReading, rows []eveningAgentResult) []error {
+func (d agentMessageDependencies) waitEveningPreparations(store agentregister.Store, records []agentregister.Record, by agentRequester, started time.Time, history map[string]eveningHistory, reading *agentHerdrReading, rows []eveningAgentResult) []error {
 	deadline := started.Add(eveningStartWindow)
 	var failures []error
 	for {
@@ -236,7 +237,7 @@ func (d agentMessageDependencies) waitEveningPreparations(records []agentregiste
 				var message assignment.Assignment
 				message, err = project.store.Read(row.Message)
 				if err == nil {
-					row.ContextUsedPercent = reading.readPaneContext(d.register.herdr, row.pane)
+					row.ContextUsedPercent = reading.readPaneContext(d.register.herdr, store, d.now(), row.actor, row.pane)
 					err = d.compactPreparedEveningAgent(project, records, by, started, false, message.CreatedAt, row)
 				}
 			case err == nil && d.now().Before(deadline):
@@ -337,7 +338,7 @@ func (d agentMessageDependencies) readEveningHistory(projectID, sender string, t
 func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records []agentregister.Record, by agentRequester, started time.Time, rule eveningRule, dryRun bool, history eveningHistory, agent agentregister.Agent, row *eveningAgentResult, refs ...string) error {
 	row.Outcome = "skipped"
 	observed := agent.Observed
-	row.pane = observed.Pane
+	row.pane, row.actor = observed.Pane, agent.Actor
 	message, found := history.messages[row.Name]
 	if !found {
 		still, err := stillFor(agent, started)

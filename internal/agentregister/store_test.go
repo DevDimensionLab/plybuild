@@ -428,3 +428,23 @@ func TestParsePlanReadsABareOrAProjectPrefixedID(t *testing.T) {
 		t.Fatal("bare ID without a project")
 	}
 }
+
+func TestClaudeContextKeepsTheLatestObservationUntilItExpires(t *testing.T) {
+	s := testStore(t)
+	zero, old := 0, 61
+	if err := s.RecordClaudeContext("s-1", &zero, storeNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordClaudeContext("s-1", &old, storeNow.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got, at := s.ClaudeContext("s-1", storeNow.Add(ClaudeContextMaxAge)); got == nil || *got != 0 || !at.Equal(storeNow) {
+		t.Fatalf("context %v at %s, want 0%% at %s", got, at, storeNow)
+	}
+	if got, _ := s.ClaudeContext("s-1", storeNow.Add(ClaudeContextMaxAge+time.Nanosecond)); got != nil {
+		t.Fatalf("expired observation = %d%%", *got)
+	}
+	if posts, invalid, err := s.List(); err != nil || len(posts) != 0 || len(invalid) != 0 {
+		t.Fatalf("posts %v, invalid %v, err %v", posts, invalid, err)
+	}
+}

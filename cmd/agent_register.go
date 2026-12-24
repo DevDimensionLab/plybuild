@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/devdimensionlab/plybuild/internal/agentmessage"
+	"github.com/devdimensionlab/plybuild/internal/agentinput"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
@@ -213,8 +213,8 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"the agent changes it.\n" +
 			"observed (workspace, pane, tab_id, tab_label, tab_name (the label without Ply's status prefix), foreground_cwd and state from Herdr, left\n" +
 			"out when unknown; error when a Herdr read failed;\n" +
-			"context_used_percent, read from the status line of the pane of a Claude («ctx <n>%») or Codex («Context <n>% left»), left out\n" +
-			"when it cannot be read within half a second), status\n" +
+			"context_used_percent, read from the Claude relay's session observation (at most one hour old) or the Codex pane\n" +
+			"(«Context <n>% left», read within half a second), left out when unknown), status\n" +
 			"(its own ply agent-status post, or null) and deviations. An unknown state\n" +
 			"is not a deviation, and readers must accept\n" +
 			"deviations they do not know:\n" +
@@ -303,7 +303,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 				d.correctTabs(cmd.ErrOrStderr(), herdr, records, statuses, waiting, inRepo)
 			}
 			agents := []agentregister.Agent{}
-			for _, agent := range agentregister.Merge(records, herdr.register(), statuses, inRepo) {
+			for _, agent := range agentregister.Merge(records, herdr.registerWithClaudeContext(store, records, d.now()), statuses, inRepo) {
 				if !cmd.Flags().Changed("project") || (agent.Name != "" && agent.Project == project) {
 					if status := agent.Status; status != nil && activeNeedsAnswer(status.Item) {
 						if waiting, ok := waitingByProject[status.Project]; ok && !waiting[status.Actor] {
@@ -413,11 +413,11 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 
 // store is the register of this machine, $XDG_STATE_HOME/ply/agents.
 func (d agentRegisterDependencies) store() (agentregister.Store, error) {
-	state, err := d.state.plyDir()
+	state, err := d.state()
 	if err != nil {
 		return agentregister.Store{}, &agentregister.Error{Class: agentregister.ClassIOError, Detail: "could not resolve the state directory"}
 	}
-	return agentregister.Open(filepath.Join(state, "agents"), d.now), nil
+	return agentregister.OpenState(state, d.now), nil
 }
 
 // agentHello is the answer of hello: the post, what Herdr shows and the
@@ -715,7 +715,11 @@ const (
 	agentContextReaders = 8
 )
 
-func (r *agentHerdrReading) readPaneContext(herdr agentHerdr, pane string) *int {
+func (r *agentHerdrReading) readPaneContext(herdr agentHerdr, store agentregister.Store, now time.Time, actor, pane string) *int {
+	if provider, session, _ := strings.Cut(actor, ":"); provider == agentregister.Providers[0] {
+		used, _ := store.ClaudeContext(session, now)
+		return used
+	}
 	for i, agent := range r.agents {
 		if agent.Pane == pane {
 			single := agentHerdrReading{agents: r.agents[i : i+1]}
@@ -729,7 +733,7 @@ func (r *agentHerdrReading) readPaneContext(herdr agentHerdr, pane string) *int 
 	return nil
 }
 
-// readContexts reads the context use of each Claude and Codex pane. A pane
+// readContexts reads the context use of each Codex pane. A pane
 // that cannot be read within agentContextWait, or shows none, is left out.
 func (r *agentHerdrReading) readContexts(herdr agentHerdr) {
 	r.context = map[string]int{}
@@ -737,11 +741,11 @@ func (r *agentHerdrReading) readContexts(herdr agentHerdr) {
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, agentContextReaders)
 	for _, agent := range r.agents {
-		if !slices.Contains(agentregister.Providers, agent.Provider) {
+		if agent.Provider != agentregister.Providers[1] {
 			continue
 		}
 		wg.Add(1)
-		go func(provider, pane string) {
+		go func(pane string) {
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
@@ -756,14 +760,14 @@ func (r *agentHerdrReading) readContexts(herdr agentHerdr) {
 			defer timer.Stop()
 			select {
 			case screen, ok := <-read:
-				if used, known := agentmessage.Context(provider, screen); ok && known {
+				if used, known := agentinput.CodexContext(screen); ok && known {
 					mu.Lock()
 					r.context[pane] = used
 					mu.Unlock()
 				}
 			case <-timer.C:
 			}
-		}(agent.Provider, agent.Pane)
+		}(agent.Pane)
 	}
 	wg.Wait()
 }
@@ -786,6 +790,28 @@ func (r *agentHerdrReading) readTabs(herdr agentHerdr) {
 	if err != nil {
 		r.tabs, r.err = nil, err.Error()
 	}
+}
+
+func (r *agentHerdrReading) registerWithClaudeContext(store agentregister.Store, records []agentregister.Record, now time.Time) agentregister.Herdr {
+	herdr := r.register()
+	sessions := make(map[int]string)
+	for actor, binding := range agentregister.Bind(records, herdr.Agents) {
+		if binding.Stale {
+			_, session, _ := strings.Cut(actor, ":")
+			sessions[binding.Indexes[0]] = session
+		}
+	}
+	for i := range herdr.Agents {
+		agent := &herdr.Agents[i]
+		if agent.Provider == agentregister.Providers[0] {
+			session := agent.Session
+			if bound, ok := sessions[i]; ok {
+				session = bound
+			}
+			agent.ContextUsedPercent, _ = store.ClaudeContext(session, now)
+		}
+	}
+	return herdr
 }
 
 func (r *agentHerdrReading) register() agentregister.Herdr {

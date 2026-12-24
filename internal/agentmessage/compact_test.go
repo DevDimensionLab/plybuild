@@ -13,9 +13,6 @@ import (
 )
 
 const (
-	claudeCtx10    = rule + "\r\n❯ \r\n" + rule + "\r\n  Opus 5.5 · ~/work · ctx 10%"
-	claudeCtx0     = "────────────────────\n❯ \n────────────────────\n  Opus 5.5 · ~/work · ctx 0%\n"
-	claudeCtxNone  = "────────────────────\n❯ \n────────────────────\n  Opus 5.5 · ~/work · ctx –\n"
 	codexCtx90Left = codexEmpty + "\r\n\r\n  Context 90% left · GPT · ~/work"
 	codexCtx95Left = "› Ask Codex to do anything\n\n  Context 95% left · GPT · ~/work\n"
 )
@@ -28,12 +25,22 @@ func intp(n int) *int { return &n }
 func compactFixture(t *testing.T) (Compaction, *fakeHerdr) {
 	t.Helper()
 	root := t.TempDir()
-	herdr := &fakeHerdr{agents: []agentwork.Observation{live("claude", "s1", "w1:p1", "idle")}, screen: claudeCtx10, after: claudeCtx0, states: []string{"working", "working", "done"}}
+	herdr := &fakeHerdr{agents: []agentwork.Observation{live("claude", "s1", "w1:p1", "idle")}, screen: claudeEmpty, after: claudeEmpty, states: []string{"working", "working", "done"}}
 	clock := now
-	return Compaction{Dir: filepath.Join(root, "agent-compact"), RequestedBy: "plyloop-plan", Delivery: Delivery{
+	c := Compaction{Dir: filepath.Join(root, "agent-compact"), Register: agentregister.Open(filepath.Join(root, "agents"), func() time.Time { return clock }), RequestedBy: "plyloop-plan", Delivery: Delivery{
 		Dir: filepath.Join(root, "assignments"), Project: "ply", Records: []agentregister.Record{post("claude", "s1", recipientName), post("claude", "s9", "other")},
 		Herdr: herdr, Now: func() time.Time { return clock }, Sleep: func(d time.Duration) { clock = clock.Add(d) },
-	}}, herdr
+	}}
+	setCompactContext(t, c, "s1", intp(10))
+	herdr.compactDone = func() { setCompactContext(t, c, "s1", intp(0)) }
+	return c, herdr
+}
+
+func setCompactContext(t *testing.T, c Compaction, session string, percent *int) {
+	t.Helper()
+	if err := c.Register.RecordClaudeContext(session, percent, c.Delivery.Now()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func compact(t *testing.T, c Compaction) CompactAttempt {
@@ -124,22 +131,22 @@ func TestCompactRefusesWithoutSending(t *testing.T) {
 
 func TestCompactWithoutProofIsUnknown(t *testing.T) {
 	for name, tc := range map[string]struct {
-		change   func(*fakeHerdr)
+		change   func(Compaction, *fakeHerdr)
 		reason   string
 		after    *int
 		finished string
 	}{
-		"context not reduced":   {func(h *fakeHerdr) { h.after = claudeCtx10 }, ReasonContextNotReduced, intp(10), "2026-12-07T19:30:04Z"},
-		"context unreadable":    {func(h *fakeHerdr) { h.after = claudeCtxNone }, ReasonContextUnreadable, nil, "2026-12-07T19:30:04Z"},
-		"before unreadable":     {func(h *fakeHerdr) { h.screen = claudeEmpty[:len(claudeEmpty)-len("  Opus 5.5 · ctx 5%")] }, ReasonContextUnreadable, intp(0), "2026-12-07T19:30:04Z"},
-		"working not observed":  {func(h *fakeHerdr) { h.waitErr = errors.New("herdr_source_unavailable") }, ReasonWorkingNotObserved, nil, "2026-12-07T19:30:00Z"},
-		"still working":         {func(h *fakeHerdr) { h.states = []string{"working"} }, ReasonTimeout, nil, "2026-12-07T19:40:00Z"},
-		"blocked while working": {func(h *fakeHerdr) { h.states = []string{"working", "blocked"} }, ReasonRecipientBlocked, nil, "2026-12-07T19:30:02Z"},
-		"field kept the line":   {func(h *fakeHerdr) { h.afterSend = []string{rule + "\r\n❯ /compact\r\n" + rule} }, ReasonInputStillHasMessage, nil, "2026-12-07T19:30:02Z"},
+		"context not reduced":   {func(c Compaction, h *fakeHerdr) { h.compactDone = func() { setCompactContext(t, c, "s1", intp(10)) } }, ReasonContextNotReduced, intp(10), "2026-12-07T19:30:06Z"},
+		"context unreadable":    {func(_ Compaction, h *fakeHerdr) { h.compactDone = nil }, ReasonContextUnreadable, nil, "2026-12-07T19:30:06Z"},
+		"before unreadable":     {func(c Compaction, _ *fakeHerdr) { setCompactContext(t, c, "s1", nil) }, ReasonContextUnreadable, intp(0), "2026-12-07T19:30:04Z"},
+		"working not observed":  {func(_ Compaction, h *fakeHerdr) { h.waitErr = errors.New("herdr_source_unavailable") }, ReasonWorkingNotObserved, nil, "2026-12-07T19:30:00Z"},
+		"still working":         {func(_ Compaction, h *fakeHerdr) { h.states = []string{"working"} }, ReasonTimeout, nil, "2026-12-07T19:40:00Z"},
+		"blocked while working": {func(_ Compaction, h *fakeHerdr) { h.states = []string{"working", "blocked"} }, ReasonRecipientBlocked, nil, "2026-12-07T19:30:02Z"},
+		"field kept the line":   {func(_ Compaction, h *fakeHerdr) { h.afterSend = []string{rule + "\r\n❯ /compact\r\n" + rule} }, ReasonInputStillHasMessage, nil, "2026-12-07T19:30:02Z"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, herdr := compactFixture(t)
-			tc.change(herdr)
+			tc.change(c, herdr)
 			got := compact(t, c)
 			if got.Outcome != OutcomeUnknown || got.Reason != tc.reason || !reflect.DeepEqual(got.ContextAfter, tc.after) || got.FinishedAt != tc.finished {
 				t.Fatalf("got %+v", got)
@@ -353,8 +360,11 @@ func TestCompactLogsTheSessionOfThePostThatTookThePane(t *testing.T) {
 	old.RegisteredAt = "2026-12-07T19:00:00Z"
 	taken.RegisteredPane, taken.RegisteredAt = "w1:p1", "2026-12-07T19:05:00Z"
 	c.Delivery.Records = []agentregister.Record{old, taken}
+	setCompactContext(t, c, "n", intp(35))
+	setCompactContext(t, c, "o", intp(72))
+	herdr.compactDone = func() { setCompactContext(t, c, "n", intp(0)) }
 	got := compact(t, c)
-	if got.Outcome != OutcomeCompacted || got.Provider != "claude" || got.Session != "n" || got.Pane != "w1:p1" {
+	if got.Outcome != OutcomeCompacted || got.Provider != "claude" || got.Session != "n" || got.Pane != "w1:p1" || !reflect.DeepEqual(got.ContextBefore, intp(35)) {
 		t.Fatalf("attempt %+v", got)
 	}
 }

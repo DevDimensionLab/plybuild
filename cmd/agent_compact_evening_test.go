@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -32,6 +33,7 @@ func runEvening(t *testing.T, herdr *fakeCompactHerdr, now func() time.Time, arg
 
 func runEveningWithClock(t *testing.T, herdr *fakeCompactHerdr, now func() time.Time, sleep func(time.Duration), args ...string) (string, error) {
 	t.Helper()
+	herdr.afterCompact = func(percent int) { recordTestClaudeContext(t, messageRecipientID, &percent, now()) }
 	command := newAgentCompactCommand(agentMessageDependencies{
 		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: herdr},
 		herdr:    herdr, now: now, sleep: sleep,
@@ -106,11 +108,12 @@ func TestEveningPreparation(t *testing.T) {
 			if context == "" {
 				context = "40"
 			}
-			herdr.after = strings.Replace(compactAfter, "ctx 0%", "ctx "+context+"%", 1)
+			percent, _ := strconv.Atoi(context)
 			now := registerNow
 			if tc.still > 0 {
 				now = setEveningStatus(t, "claude:"+messageRecipientID, "w1:p2").Add(tc.still)
 			}
+			recordTestClaudeContext(t, messageRecipientID, &percent, now)
 			if tc.storedOnly {
 				herdr.screen = messageFieldTyped
 			}
@@ -170,7 +173,8 @@ func TestEveningSkipsAgentWithoutRepo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, herdr := compactWorld(t)
 			herdr.agents[0].Status = tc.state
-			herdr.after = strings.Replace(compactAfter, "ctx 0%", "ctx 40%", 1)
+			percent := 40
+			recordTestClaudeContext(t, messageRecipientID, &percent, registerNow)
 			record := agentregister.Record{Actor: "claude:" + messageRecipientID, Name: "b-plan", Project: "b", Repo: "b-app"}
 			registerPost(t, record)
 			state, err := stateDirectory(systemAbsoluteStateDirectory).plyDir()
@@ -297,12 +301,14 @@ func TestEveningUsesPreparationHistory(t *testing.T) {
 					herdr.screen = messageFieldTyped
 				}
 				recordPriorEveningAttempt(t, herdr, start, tc.prior)
-				herdr.sent, herdr.screen, herdr.states = nil, compactBefore, []string{"working", "done"}
+				herdr.sent, herdr.screen, herdr.states = nil, messageFieldEmpty, []string{"working", "done"}
 			}
+			percent := 0
 			if !tc.alreadyCompacted {
-				herdr.after = strings.Replace(compactAfter, "ctx 0%", "ctx 40%", 1)
-				herdr.screen = strings.Replace(herdr.screen, "ctx 10%", "ctx 50%", 1)
+				percent = 40
 			}
+			recordTestClaudeContext(t, messageRecipientID, &percent, start.Add(time.Minute))
+			start = start.Add(time.Minute)
 			if !tc.dry {
 				eveningLoop(t)
 			}
@@ -351,7 +357,6 @@ func TestEveningWaitsForNewPreparation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, herdr := compactWorld(t)
 			herdr.agents[0].Status = "idle"
-			herdr.after = strings.Replace(compactAfter, "ctx 0%", "ctx 40%", 1)
 			preparationPrompts := 1
 			if tc.stored {
 				herdr.screen = messageFieldTyped
@@ -361,6 +366,8 @@ func TestEveningWaitsForNewPreparation(t *testing.T) {
 			store := eveningStore(t)
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
+				percent := 40
+				recordTestClaudeContext(t, messageRecipientID, &percent, start)
 				var preparedID string
 				sleep := func(delay time.Duration) {
 					if tc.ready && preparedID == "" {
@@ -376,11 +383,10 @@ func TestEveningWaitsForNewPreparation(t *testing.T) {
 						if _, err := store.Done(preparedID, taken.Holder.Claim); err != nil {
 							t.Fatal(err)
 						}
-						herdr.screen = compactBefore
+						herdr.screen = messageFieldEmpty
 						if tc.alreadyCompacted {
-							herdr.after = compactAfter
-						} else {
-							herdr.screen = strings.Replace(compactBefore, "ctx 10%", "ctx 50%", 1)
+							zero := 0
+							recordTestClaudeContext(t, messageRecipientID, &zero, time.Now())
 						}
 						if !tc.stored {
 							// The fake starts returning scripted states after any prompt.
@@ -412,9 +418,12 @@ func TestEveningWaitsForNewPreparation(t *testing.T) {
 
 func recordPriorEveningAttempt(t *testing.T, herdr *fakeCompactHerdr, now time.Time, outcome string) {
 	t.Helper()
+	percent := 40
+	recordTestClaudeContext(t, messageRecipientID, &percent, now)
+	herdr.afterCompact = func(percent int) { recordTestClaudeContext(t, messageRecipientID, &percent, now) }
 	d := agentMessageDependencies{
 		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies()},
-		herdr:    herdr, now: func() time.Time { return now }, sleep: func(time.Duration) {},
+		herdr:    herdr, now: func() time.Time { return now }, sleep: func(delay time.Duration) { now = now.Add(delay) },
 	}
 	records, err := d.records()
 	if err != nil {

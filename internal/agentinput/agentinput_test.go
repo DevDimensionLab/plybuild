@@ -161,10 +161,6 @@ func TestContextFixtures(t *testing.T) {
 		want    int
 		ok      bool
 	}{
-		{"claude-working-empty", ClaudeContext, 5, true},
-		{"claude-done-typed", ClaudeContext, 5, true},
-		{"claude-done-empty", ClaudeContext, 0, false},
-		{"claude-dialog", ClaudeContext, 0, false},
 		{"codex-done-empty", CodexContext, 6, true},
 		{"codex-idle-placeholder", CodexContext, 0, true},
 		{"codex-update-menu", CodexContext, 0, false},
@@ -191,12 +187,6 @@ func TestContextIsReadBelowTheField(t *testing.T) {
 		want   int
 		ok     bool
 	}{
-		{"claude status line", screen("● svar", claudeRule, "❯ ", claudeRule, "  Opus 5.5 · ~/work · ctx 42%"), ClaudeContext, 42, true},
-		{"claude plain read", screen("● svar", "────────────────────", "❯ ", "────────────────────", "  Opus 5.5 · ~/work · ctx 0%", "  ⏵⏵ auto mode on"), ClaudeContext, 0, true},
-		{"claude transcript only", screen("● ctx 50% sto i svaret", claudeRule, "❯ ", claudeRule, "  Opus 5.5 · ~/work"), ClaudeContext, 0, false},
-		{"claude no field", screen("● ctx 50%"), ClaudeContext, 0, false},
-		{"claude over 100", screen(claudeRule, "❯ ", claudeRule, "  ctx 101%"), ClaudeContext, 0, false},
-		{"claude in a word", screen(claudeRule, "❯ ", claudeRule, "  xctx 12%"), ClaudeContext, 0, false},
 		{"codex status line", screen("› tidligere spørsmål", "", codexPad, "› Ask Codex to do anything", codexPad, "", "  Context 88% left · GPT · ~/work"), CodexContext, 12, true},
 		{"codex transcript only", screen("  Context 88% left", codexPad, "› Ask Codex to do anything", codexPad, "", "  GPT · ~/work"), CodexContext, 0, false},
 		{"codex unknown control", screen(codexPad, "› x", codexPad, "\x07  Context 88% left"), CodexContext, 0, false},

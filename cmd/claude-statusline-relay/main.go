@@ -1,62 +1,147 @@
-// Command claude-statusline-relay records Claude Code's rate_limits for
-// `ply agent` and then runs the original status line command unchanged:
-//
-//	claude-statusline-relay [--then '<original status line command>']
-//
-// Recording failures never change the status line output or exit status.
+// Command claude-statusline-relay renders the Claude Code status line and
+// records its context and subscription quota for Ply.
 package main
 
 import (
 	"bytes"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"syscall"
+	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/procenv"
 )
 
-const (
-	exitCommandNotStarted = 127
-	// exitSignalBase follows the shell convention 128+signal.
-	exitSignalBase = 128
-)
+type statusLine struct {
+	Session    string `json:"session_id"`
+	Cwd        string `json:"cwd"`
+	Transcript string `json:"transcript_path"`
+	Model      struct {
+		DisplayName string `json:"display_name"`
+		ID          string `json:"id"`
+	}
+	Workspace struct {
+		CurrentDir string `json:"current_dir"`
+	}
+	Context struct {
+		Used *float64 `json:"used_percentage"`
+		Size int64    `json:"context_window_size"`
+	} `json:"context_window"`
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	var then string
-	switch {
-	case len(args) == 0:
-	case len(args) == 2 && args[0] == "--then":
-		then = args[1]
-	default:
-		// Exit 2 reports the argument error even if stderr cannot be written.
-		_, _ = fmt.Fprintln(stderr, "usage: claude-statusline-relay [--then '<original status line command>']")
+	if len(args) != 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: claude-statusline-relay (set statusLine.command to the relay path alone)")
 		return 2
 	}
+	now := time.Now()
 	input, _ := io.ReadAll(stdin)
-	_, _ = quota.RecordClaudeStatusLine(input, quota.DefaultClaudeSnapshotPath(), time.Now())
-	if then == "" {
-		return 0
+	_, _ = quota.RecordClaudeStatusLine(input, quota.DefaultClaudeSnapshotPath(), now)
+
+	var line statusLine
+	if json.Unmarshal(input, &line) != nil {
+		line = statusLine{}
 	}
-	original := exec.Command("/bin/sh", "-c", then)
-	original.Stdin, original.Stdout, original.Stderr = bytes.NewReader(input), stdout, stderr
-	err := original.Run()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			return exitSignalBase + int(status.Signal())
+	used := line.contextPercent()
+	if root, err := procenv.StateRoot(os.Getenv, os.UserHomeDir, true); err == nil && line.Session != "" {
+		_ = agentregister.OpenState(root, time.Now).RecordClaudeContext(line.Session, used, now)
+	}
+
+	model := line.Model.DisplayName
+	if model == "" {
+		model = line.Model.ID
+	}
+	if model == "" {
+		model = "?"
+	}
+	cwd := line.Workspace.CurrentDir
+	if cwd == "" {
+		cwd = line.Cwd
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		home = filepath.Clean(home)
+		if cwd == home || strings.HasPrefix(cwd, home+string(filepath.Separator)) {
+			cwd = "~" + strings.TrimPrefix(cwd, home)
 		}
-		return exit.ExitCode()
 	}
-	if err != nil {
-		return exitCommandNotStarted
+	context := "ctx –"
+	if used != nil {
+		context = fmt.Sprintf("ctx %d%%", *used)
 	}
+	_, _ = fmt.Fprintf(stdout, "%s · %s · %s", model, cwd, context)
 	return 0
+}
+
+func (line statusLine) contextPercent() *int {
+	if line.Context.Used != nil {
+		if used := *line.Context.Used; used >= 0 && used < 1<<31 {
+			percent := int(used)
+			return &percent
+		}
+		return nil
+	}
+	used, ok := transcriptUsage(line.Transcript)
+	if !ok {
+		return nil
+	}
+	size := line.Context.Size
+	if size <= 0 {
+		size = 200_000
+		if strings.Contains(line.Model.ID, "1m") {
+			size = 1_000_000
+		}
+	}
+	if size <= 200_000 && used > 200_000 {
+		size = 1_000_000
+	}
+	percent := int(used * 100 / float64(size))
+	return &percent
+}
+
+// transcriptUsage reads the same last 400 lines as the previous status line.
+// The latest assistant usage may precede user, tool or unfinished JSON lines.
+func transcriptUsage(path string) (float64, bool) {
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return 0, false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer file.Close()
+	tail := exec.Command("tail", "-n", "400")
+	tail.Stdin = file
+	data, err := tail.Output()
+	if err != nil {
+		return 0, false
+	}
+	for end := len(data); end > 0; {
+		start := bytes.LastIndexByte(data[:end], '\n')
+		var row struct {
+			Type    string
+			Message struct {
+				Usage *struct {
+					Input    int64 `json:"input_tokens"`
+					Read     int64 `json:"cache_read_input_tokens"`
+					Creation int64 `json:"cache_creation_input_tokens"`
+				}
+			}
+		}
+		if json.Unmarshal(data[start+1:end], &row) == nil && row.Type == "assistant" && row.Message.Usage != nil {
+			u := row.Message.Usage
+			return float64(u.Input) + float64(u.Read) + float64(u.Creation), u.Input >= 0 && u.Read >= 0 && u.Creation >= 0
+		}
+		end = start
+	}
+	return 0, false
 }
