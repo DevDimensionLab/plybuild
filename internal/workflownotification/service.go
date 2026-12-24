@@ -38,6 +38,18 @@ func sourceError(e error, existing, apply bool) error {
 }
 func noEffects() []string { return []string{} }
 
+// registeredSender is the caller's registered session, or nil outside one.
+func registeredSender(d Dependencies) (*Sender, error) {
+	if d.Sender == nil {
+		return nil, nil
+	}
+	sender, err := d.Sender()
+	if err != nil {
+		return nil, fail(2, "invalid_sender", err.Error())
+	}
+	return sender, nil
+}
+
 func bindSender(in Input, prior *record, d Dependencies, req Request, raw []byte) (Request, *Sender, []byte, error) {
 	originalName := req.Sender.Name
 	var sender *Sender
@@ -47,11 +59,11 @@ func bindSender(in Input, prior *record, d Dependencies, req Request, raw []byte
 		if prior != nil && prior.Request.Sender.Name != "" {
 			req.Sender.Name = prior.Request.Sender.Name
 			sender = prior.Sender
-		} else if prior == nil && d.Sender != nil {
+		} else if prior == nil {
 			var err error
-			sender, err = d.Sender()
+			sender, err = registeredSender(d)
 			if err != nil {
-				return req, nil, nil, fail(2, "invalid_sender", err.Error())
+				return req, nil, nil, err
 			}
 			if sender != nil {
 				req.Sender.Name = sender.Name

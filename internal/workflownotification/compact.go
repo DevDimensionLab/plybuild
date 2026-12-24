@@ -51,59 +51,60 @@ func compactText(s string, max int) bool {
 	return true
 }
 
-func validCompact(r Request, fresh bool) bool {
+// statusEvents maps each public status to the event type that reports it.
+var statusEvents = map[string]string{
+	"ready_for_review": "agent_finished", "ready_for_your_check": "agent_finished", "done": "agent_finished",
+	"stopped": "agent_stopped", "needs_answer": "feedback_required",
+}
+
+func checkCompact(r Request, fresh bool) error {
 	p := r.Presentation
-	if p == nil || (p.Provider != "codex" && p.Provider != "claude" &&
-		(p.Provider != quotaAlertProvider || !nativePlyAlert(r))) ||
-		!validPath(p.OriginCWD) || !validPath(p.ContextRoot) ||
-		r.SchemaVersion != appLinkSchema && (r.SchemaVersion == herdrSchema) != (p.Herdr != nil) ||
-		(r.SchemaVersion == appLinkSchema) != (p.AppLink != "") || p.AppLink != "" && (len(p.AppLink) > 200 || !appLink.MatchString(p.AppLink)) || p.Herdr != nil && (!compactText(p.Herdr.Workspace, 32) || !compactText(p.Herdr.Tab, 32)) ||
-		!zoneName.MatchString(p.Timezone) || p.Timezone == "Local" || len(p.Timezone) > 128 ||
-		!compactText(r.Public.TaskTitle, 60) || !compactText(r.Public.Summary, 100) || !compactText(r.Public.NextAction, 140) {
-		return false
+	if p == nil {
+		return invalid()
 	}
-	rel, err := filepath.Rel(p.ContextRoot, p.OriginCWD)
-	if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.ToSlash(rel) != p.Context {
-		return false
-	}
-	switch r.Event.Type {
-	case "agent_finished":
-		if r.Public.Status != "ready_for_review" && r.Public.Status != "ready_for_your_check" && r.Public.Status != "done" {
-			return false
-		}
-	case "agent_stopped":
-		if r.Public.Status != "stopped" {
-			return false
-		}
-	case "feedback_required":
-		if r.Public.Status != "needs_answer" {
-			return false
-		}
-	default:
-		return false
-	}
-	utc, err := time.Parse(time.RFC3339, r.Event.OccurredAt)
-	if err != nil {
-		return false
-	}
-	local, err := time.Parse(time.RFC3339, p.LocalOccurredAt)
-	if err != nil || local.Format(time.RFC3339) != p.LocalOccurredAt || !local.Equal(utc) {
-		return false
+	rel, relErr := filepath.Rel(p.ContextRoot, p.OriginCWD)
+	event, known := statusEvents[r.Public.Status]
+	utc, utcErr := time.Parse(time.RFC3339, r.Event.OccurredAt)
+	local, localErr := time.Parse(time.RFC3339, p.LocalOccurredAt)
+	if err := firstInvalid([]fieldRule{
+		{"presentation.provider", p.Provider == "codex" || p.Provider == "claude" || p.Provider == quotaAlertProvider && nativePlyAlert(r)},
+		{"presentation.origin_cwd", validPath(p.OriginCWD)},
+		{"presentation.context_root", validPath(p.ContextRoot)},
+		{"", r.SchemaVersion == appLinkSchema || (r.SchemaVersion == herdrSchema) == (p.Herdr != nil)},
+		{"", (r.SchemaVersion == appLinkSchema) == (p.AppLink != "")},
+		{"presentation.app_link", p.AppLink == "" || len(p.AppLink) <= 200 && appLink.MatchString(p.AppLink)},
+		{"presentation.herdr", p.Herdr == nil || compactText(p.Herdr.Workspace, 32) && compactText(p.Herdr.Tab, 32)},
+		{"presentation.timezone", zoneName.MatchString(p.Timezone) && p.Timezone != "Local" && len(p.Timezone) <= 128},
+		{"public.task_title", compactText(r.Public.TaskTitle, 60)},
+		{"public.summary", compactText(r.Public.Summary, 100)},
+		{"public.next_action", compactText(r.Public.NextAction, 140)},
+		{"presentation.context_root", relErr == nil && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && filepath.ToSlash(rel) == p.Context},
+		{"public.status", known && event == r.Event.Type},
+		{"event.occurred_at", utcErr == nil},
+		{"presentation.local_occurred_at", localErr == nil && local.Format(time.RFC3339) == p.LocalOccurredAt && local.Equal(utc)},
+	}); err != nil {
+		return err
 	}
 	if fresh {
 		zone, err := time.LoadLocation(p.Timezone)
-		if err != nil || utc.In(zone).Format(time.RFC3339) != p.LocalOccurredAt {
-			return false
+		if err != nil {
+			return invalidField("presentation.timezone")
 		}
-		for _, path := range []string{p.ContextRoot, p.OriginCWD} {
-			dir, err := openDirectory(path)
+		if utc.In(zone).Format(time.RFC3339) != p.LocalOccurredAt {
+			return invalidField("presentation.local_occurred_at")
+		}
+		for _, path := range []struct{ field, dir string }{{"presentation.context_root", p.ContextRoot}, {"presentation.origin_cwd", p.OriginCWD}} {
+			dir, err := openDirectory(path.dir)
 			if err != nil {
-				return false
+				return invalidField(path.field)
 			}
 			_ = dir.Close()
 		}
 	}
-	return utf8.RuneCountInString(compactMessage(r).Text) <= 480
+	if utf8.RuneCountInString(compactMessage(r).Text) > 480 {
+		return invalid()
+	}
+	return nil
 }
 
 func compactMessage(r Request) Payload {

@@ -33,6 +33,10 @@ func notificationConfigDir(home string) string {
 	return filepath.Join(home, ".config", "ply", "notifications", defaultRouteName)
 }
 
+func notificationStateRoot(home string) string {
+	return filepath.Join(home, ".local", "state", "ply", "agent-notifications", defaultRouteName)
+}
+
 func resolveRoute(d Dependencies, requested string) (resolvedRoute, error) {
 	var resolved resolvedRoute
 	var home string
@@ -49,7 +53,7 @@ func resolveRoute(d Dependencies, requested string) (resolvedRoute, error) {
 	raw, err := readFile(resolved.path, 16<<10, false)
 	if requested == "" && errors.Is(err, os.ErrNotExist) {
 		resolved.Route = Route{Kind: "ply.workflow.notification-route", SchemaVersion: 1, Name: defaultRouteName, Transport: localTransport,
-			StateRoot: filepath.Join(home, ".local", "state", "ply", "agent-notifications", defaultRouteName)}
+			StateRoot: notificationStateRoot(home)}
 		resolved.sha = digestValue(resolved.Route)
 		return resolved, nil
 	}

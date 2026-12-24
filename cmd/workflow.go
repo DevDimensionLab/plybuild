@@ -22,6 +22,8 @@ func newWorkflowCommand() *cobra.Command {
 	command.AddCommand(newWorkflowTraceCommand(taskwork.SystemDependencies()))
 	notifications := workflownotification.SystemDependencies()
 	notifications.Sender = notificationSender
+	notifications.HerdrLabels = notificationHerdrLabels
+	notifications.HiddenInput = notificationHiddenInput
 	command.AddCommand(NewWorkflowNotificationCommand(notifications))
 	command.AddCommand(newWorkflowInputCommand(humaninput.SystemDependencies()))
 	return command

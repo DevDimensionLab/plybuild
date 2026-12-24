@@ -448,3 +448,26 @@ func TestClaudeContextKeepsTheLatestObservationUntilItExpires(t *testing.T) {
 		t.Fatalf("posts %v, invalid %v, err %v", posts, invalid, err)
 	}
 }
+
+func TestFindTellsAMissingPostFromAnUnreadableOne(t *testing.T) {
+	s := testStore(t)
+	if _, found, err := s.Find("claude:s-1"); found || err != nil {
+		t.Fatalf("empty register: found %v, %v", found, err)
+	}
+	if _, err := s.Put(planner()); err != nil {
+		t.Fatal(err)
+	}
+	if r, found, err := s.Find("claude:s-1"); !found || err != nil || r.Name != "ply-planner" {
+		t.Fatalf("stored post: %+v, found %v, %v", r, found, err)
+	}
+	if _, found, err := s.Find("codex:t-2"); found || err != nil {
+		t.Fatalf("another session: found %v, %v", found, err)
+	}
+	if err := os.WriteFile(s.path("claude:s-1"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var typed *Error
+	if _, found, err := s.Find("claude:s-1"); found || !errors.As(err, &typed) || typed.Class != ClassIOError {
+		t.Fatalf("unreadable post: found %v, %v", found, err)
+	}
+}

@@ -54,7 +54,22 @@ func privateInfo(info os.FileInfo) bool {
 	s, ok := info.Sys().(*syscall.Stat_t)
 	return ok && s.Uid == uint32(os.Getuid()) && info.Mode().Perm()&0o077 == 0
 }
+
+// credentialInfo is the contract of a stored secret: owned by the current
+// user, exactly 0600 also in the setuid, setgid and sticky bits, and reachable
+// through one name only.
+func credentialInfo(info os.FileInfo) bool {
+	s, ok := info.Sys().(*syscall.Stat_t)
+	return ok && s.Uid == uint32(os.Getuid()) && uint32(s.Mode)&0o7777 == 0o600 && s.Nlink == 1
+}
 func readAt(dir *os.File, name string, limit int64, private bool) ([]byte, error) {
+	var accept func(os.FileInfo) bool
+	if private {
+		accept = privateInfo
+	}
+	return readAccepted(dir, name, limit, private, accept)
+}
+func readAccepted(dir *os.File, name string, limit int64, private bool, accept func(os.FileInfo) bool) ([]byte, error) {
 	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -65,7 +80,7 @@ func readAt(dir *os.File, name string, limit int64, private bool) ([]byte, error
 	if e != nil {
 		return nil, e
 	}
-	if !before.Mode().IsRegular() || before.Size() > limit || (private && !privateInfo(before)) {
+	if !before.Mode().IsRegular() || before.Size() > limit || (accept != nil && !accept(before)) {
 		return nil, invalid()
 	}
 	data, e := io.ReadAll(io.LimitReader(f, limit+1))
@@ -93,6 +108,18 @@ func readAt(dir *os.File, name string, limit int64, private bool) ([]byte, error
 	return data, nil
 }
 func readFile(path string, limit int64, private bool) ([]byte, error) {
+	var accept func(os.FileInfo) bool
+	if private {
+		accept = privateInfo
+	}
+	return readFileAccepted(path, limit, private, accept)
+}
+
+// readCredentialFile reads a secret that must satisfy credentialInfo.
+func readCredentialFile(path string, limit int64) ([]byte, error) {
+	return readFileAccepted(path, limit, true, credentialInfo)
+}
+func readFileAccepted(path string, limit int64, private bool, accept func(os.FileInfo) bool) ([]byte, error) {
 	if !validPath(path) {
 		return nil, invalid()
 	}
@@ -101,7 +128,7 @@ func readFile(path string, limit int64, private bool) ([]byte, error) {
 		return nil, e
 	}
 	defer func() { _ = parent.Close() }()
-	b, e := readAt(parent, filepath.Base(path), limit, private)
+	b, e := readAccepted(parent, filepath.Base(path), limit, private, accept)
 	if e != nil {
 		return nil, e
 	}
@@ -197,22 +224,27 @@ func writePrivateStateFile(dir *os.File, leaf string, data []byte) error {
 // bindRoot is a separate durable tombstone: deleting the database must not make
 // an already used root look like a new empty destination for another attempt.
 func bindRoot(dir *os.File, name, sha string) error {
-	data := []byte(name + "\n" + sha + "\n")
-	fd, e := unix.Openat(int(dir.Fd()), "binding", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	return createPrivateFile(dir, "binding", []byte(name+"\n"+sha+"\n"), fail(1, "state_corrupt", "The state root binding does not match."))
+}
+
+// createPrivateFile creates leaf with data and never replaces it: an existing
+// leaf must hold the same bytes, otherwise mismatch is returned.
+func createPrivateFile(dir *os.File, leaf string, data []byte, mismatch error) error {
+	fd, e := unix.Openat(int(dir.Fd()), leaf, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if errors.Is(e, syscall.EEXIST) {
-		b, err := readAt(dir, "binding", 1024, true)
+		b, err := readAt(dir, leaf, max(int64(len(data)), 1024), true)
 		if err != nil {
 			return err
 		}
 		if string(b) != string(data) {
-			return fail(1, "state_corrupt", "The state root binding does not match.")
+			return mismatch
 		}
 		return nil
 	}
 	if e != nil {
 		return e
 	}
-	f := os.NewFile(uintptr(fd), "binding")
+	f := os.NewFile(uintptr(fd), leaf)
 	if _, e = f.Write(data); e == nil {
 		e = f.Sync()
 	}

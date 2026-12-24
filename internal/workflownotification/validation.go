@@ -20,8 +20,26 @@ var webhookPath = regexp.MustCompile(`^/services/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/[
 var webhookText = regexp.MustCompile(`(?i)https?://hooks\.(slack\.com|slack-gov\.com)(/|\b)`)
 var idPattern = regexp.MustCompile(`^ntf_[0-9a-f]{64}$`)
 
-func invalid() error {
-	return fail(2, "invalid_input", "Invalid notification input or source binding.")
+func invalid() error { return invalidField("") }
+
+// invalidField is invalid with the request field at fault, such as public.summary.
+func invalidField(field string) error {
+	return &Error{Exit: 2, Code: "invalid_input", Message: "Invalid notification input or source binding.", Field: field}
+}
+
+// fieldRule is one validation rule of a request and the field it reads.
+type fieldRule struct {
+	field string
+	valid bool
+}
+
+func firstInvalid(rules []fieldRule) error {
+	for _, rule := range rules {
+		if !rule.valid {
+			return invalidField(rule.field)
+		}
+	}
+	return nil
 }
 func strict(raw []byte, out any) (map[string]any, error) {
 	if _, err := canonicaljson.DecodeStrict(raw); err != nil {

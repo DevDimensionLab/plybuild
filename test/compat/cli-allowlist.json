@@ -4585,8 +4585,21 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workflow notification send --file ./agent-event.json --check --format json\n  ply workflow notification send --file ./agent-event.json --apply --confirm 'sha256:<confirmation-from-preview>' --format json",
+        "example": "  ply workflow notification send --activity my-task --run 2026-12-24 --event-id finished --status done --title 'Varsler' --summary 'Ferdig.' --next-action 'No action required.' --provider claude --format json\n  ply workflow notification send --file ./agent-event.json --check --format json\n  ply workflow notification send --file ./agent-event.json --apply --confirm 'sha256:<confirmation-from-preview>' --format json",
         "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "activity",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Stable job identity, at most 200 characters"
+          },
           {
             "annotations": {},
             "default": "false",
@@ -4625,6 +4638,32 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "Exact confirmation digest from the corresponding preview"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "context-root",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Directory above the working directory that the shown context is relative to (default: its parent)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "event-id",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Stable ID of this event, at most 80 characters; a repeat reads, never resends"
           },
           {
             "annotations": {},
@@ -4674,6 +4713,58 @@
             "default": "",
             "deprecated": "",
             "hidden": false,
+            "name": "next-action",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Public next action, at most 140 characters"
+          },
+          {
+            "annotations": {},
+            "default": "user",
+            "deprecated": "",
+            "hidden": false,
+            "name": "next-actor",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "user or coordinator; user with needs_answer"
+          },
+          {
+            "annotations": {},
+            "default": "after_start",
+            "deprecated": "",
+            "hidden": false,
+            "name": "phase",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "after_start, or before_start with stopped"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "provider",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Agent runtime: codex or claude (required)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
             "name": "route",
             "no_opt_default": "",
             "scope": "local",
@@ -4681,6 +4772,71 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "Explicit non-secret route JSON file"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "run",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Stable run identity, at most 200 characters; never changed on continuation"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "status",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "done, ready_for_review, ready_for_your_check, stopped or needs_answer"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "summary",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Public summary, at most 100 characters; with needs_answer it holds the question and its question mark"
+          },
+          {
+            "annotations": {},
+            "default": "Europe/Oslo",
+            "deprecated": "",
+            "hidden": false,
+            "name": "timezone",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Recipient IANA time zone"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "title",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Public title, at most 60 characters"
           }
         ],
         "has_args_validator": true,
@@ -4689,7 +4845,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Preview or send one agent-event notification. Send records the registered session sender (name and actor), or null outside an agent session. Read-only preview is the default. --apply requires the exact --confirm digest from preview and stores the notification. If forwarding is configured, it performs at most one Slack POST after durable reservation. A stored notification succeeds even when Slack does not acknowledge it. Exact duplicate sends read the preserved result without another POST. Recheck that the event is current and the route is authorized before apply. Feedback requires a necessary answer; optional questions and internal corrections do not trigger notifications.",
+        "long": "Preview or send one agent-event notification. Send records the registered session sender (name and actor), or null outside an agent session. With event flags instead of --file, one call stores the event on the default route and forwards it when the route is configured; the output is the notification as show prints it, and the exit status is 0 when it is stored, also when Slack did not acknowledge it. --activity, --run and --event-id are the event: the first call freezes the time, working directory, Herdr labels and app link, a repeat with the same status, title, summary, next action and next actor returns the stored notification without sending, and a repeat with other text fails with event_changed. busy means another call holds the event or the store; nothing was reserved and the call can be repeated. The flag form takes no --route, --check, --apply or --confirm. The webhook is PLY_SLACK_WEBHOOK_URL when set, otherwise the private webhook file beside the route. With --file, read-only preview is the default. --apply requires the exact --confirm digest from preview and stores the notification. If forwarding is configured, it performs at most one Slack POST after durable reservation. A stored notification succeeds even when Slack does not acknowledge it. Exact duplicate sends read the preserved result without another POST. Recheck that the event is current and the route is authorized before apply. Feedback requires a necessary answer; optional questions and internal corrections do not trigger notifications.",
         "path": "ply workflow notification send",
         "runnable": true,
         "short": "Preview or send one agent-event notification",
@@ -4707,7 +4863,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workflow notification send --file ./agent-event.json --check\n  ply workflow notification show NOTIFICATION_ID",
+        "example": "  ply workflow notification send --activity my-task --run 2026-12-24 --event-id finished --status done --title 'Varsler' --summary 'Ferdig.' --next-action 'No action required.' --provider claude\n  ply workflow notification send --file ./agent-event.json --check\n  ply workflow notification show NOTIFICATION_ID",
         "flags": [
           {
             "annotations": {
@@ -4733,7 +4889,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Store an agent_finished, agent_stopped, or feedback_required event in the local notification queue. Without --route, use ~/.config/ply/notifications/ply-log/route.json when present. Without that file, keep events locally under ~/.local/state/ply/agent-notifications/ply-log. A configured route forwards to its Slack channel. A v4 request binds an explicit codex/claude provider, physical origin/context root, IANA timezone and frozen local event time, without source documents. A native quota reserve alert uses ply as its origin. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer, matched to the event; before_start is only valid for agent_stopped. Title/summary/action limits are 60/100/140 Unicode characters; the plain-text message has three lines and at most 480 characters. When present, the request's sender name starts the first line followed by HH:MM; otherwise the line uses local HH:MM:SS and provider, with v5 Herdr workspace and tab labels appended. A v5 request is v4 plus the proven Herdr workspace and tab display labels, at most 32 characters each. A v6 request is v4, optionally with the v5 Herdr labels, plus one owner-selected https app link; Slack blocks show the text as plain text with a separate Ply-built \u00c5pne plyapp link. v4, v5 and v6 share the event identity. Requests v1-v3 of the removed delivery process are refused; their stored records are read as history and never sent again. Source, sender, event and channel are claims; transport acknowledgement does not attest product correctness or human QA. No automatic detection or retry occurs.",
+        "long": "Store an agent_finished, agent_stopped, or feedback_required event in the local notification queue. Without --route, use ~/.config/ply/notifications/ply-log/route.json when present. Without that file, keep events locally under ~/.local/state/ply/agent-notifications/ply-log. A configured route forwards to its Slack channel; setup writes that route. send takes the event as flags, in one call, or as a request file with preview and confirmation. A v4 request binds an explicit codex/claude provider, physical origin/context root, IANA timezone and frozen local event time, without source documents. A native quota reserve alert uses ply as its origin. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer, matched to the event; before_start is only valid for agent_stopped. Title/summary/action limits are 60/100/140 Unicode characters; the plain-text message has three lines and at most 480 characters. When present, the request's sender name starts the first line followed by HH:MM; otherwise the line uses local HH:MM:SS and provider, with v5 Herdr workspace and tab labels appended. A v5 request is v4 plus the proven Herdr workspace and tab display labels, at most 32 characters each. A v6 request is v4, optionally with the v5 Herdr labels, plus one owner-selected https app link; Slack blocks show the text as plain text with a separate Ply-built \u00c5pne plyapp link. v4, v5 and v6 share the event identity. Requests v1-v3 of the removed delivery process are refused; their stored records are read as history and never sent again. Source, sender, event and channel are claims; transport acknowledgement does not attest product correctness or human QA. No automatic detection or retry occurs.",
         "path": "ply workflow notification",
         "runnable": true,
         "short": "Preview and deliver agent events",
@@ -4743,6 +4899,63 @@
       },
       "kind": "command_added",
       "path": "ply workflow notification"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply workflow notification setup",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Output format: text or json"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for setup"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Write ~/.config/ply/notifications/ply-log/route.json and the private webhook file beside it, and create the route's state root. The webhook is PLY_SLACK_WEBHOOK_URL when set, otherwise an existing webhook file, otherwise hidden terminal input; it is never read from arguments or piped input. Setup changes nothing and fails with setup_conflict when route.json or webhook already holds other content. Running it again with the same webhook is harmless. No message is sent.",
+        "path": "ply workflow notification setup",
+        "runnable": true,
+        "short": "Set up Slack forwarding on the default route",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "setup"
+      },
+      "kind": "command_added",
+      "path": "ply workflow notification setup"
     },
     {
       "after": {

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -17,6 +18,8 @@ type Reason struct {
 type Error struct {
 	Exit          int
 	Code, Message string
+	// Field is the request field that failed validation, when one is known.
+	Field string
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -128,6 +131,10 @@ type Sender struct {
 	Actor string `json:"actor"`
 }
 
+// ErrSenderNotRegistered is the error of Dependencies.Sender for a running
+// agent session without a register post.
+var ErrSenderNotRegistered = errors.New("the session is not in the agent register")
+
 type Forwarding struct {
 	State  string  `json:"state"`
 	Reason *string `json:"reason"`
@@ -185,6 +192,12 @@ type Dependencies struct {
 	LookupEnv func(string) (string, bool)
 	Transport func(context.Context, string, []byte) Observation
 	Fault     func(string) error
+	// HerdrLabels returns the workspace and tab labels of the caller's proven
+	// Herdr pane, or empty labels. Nil means no Herdr.
+	HerdrLabels func(provider string) (workspace, tab string)
+	// HiddenInput reads one line from the terminal without echo. Nil means
+	// no terminal.
+	HiddenInput func(label string) (string, error)
 }
 type Observation struct {
 	Status     int

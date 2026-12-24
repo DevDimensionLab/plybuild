@@ -33,47 +33,31 @@ func parseAgentRequest(r Request, m map[string]any, secret string, fresh bool) (
 		!keys(m["source"], "kind", "activity", "run", "worktree") || r.Event == nil {
 		return r, invalid()
 	}
-	e := r.Event
-	if r.Kind != "ply.workflow.notification-request" || r.Source.Kind != "external" || !routePattern.MatchString(r.Route) ||
-		!cleanText(r.Source.Activity, 200) || !cleanText(r.Source.Run, 200) || !validPath(r.Source.Worktree) ||
-		!cleanText(e.ID, 80) || !cleanText(r.Sender.ActorClaim, 100) || !cleanText(r.Public.TaskTitle, 100) ||
-		!cleanText(r.Public.Summary, 300) || !cleanText(r.Public.NextAction, 300) ||
-		(r.Public.NextActor != "user" && r.Public.NextActor != "coordinator") {
-		return r, invalid()
-	}
-	if sender, _ := m["sender"].(map[string]any); sender != nil {
-		if _, exists := sender["name"]; exists && !agentregister.NamePattern.MatchString(r.Sender.Name) {
-			return r, invalid()
-		}
-	}
-	t, err := time.Parse("2006-01-02T15:04:05Z", e.OccurredAt)
-	if err != nil || t.Format("2006-01-02T15:04:05Z") != e.OccurredAt {
-		return r, invalid()
-	}
-	if e.Phase != "before_start" && e.Phase != "after_start" {
-		return r, invalid()
-	}
-	if e.Phase == "before_start" && e.Type != "agent_stopped" {
-		return r, invalid()
-	}
-	switch e.Type {
-	case "agent_finished", "agent_stopped":
-	case "feedback_required":
-		// Whether the answer is necessary is a caller claim. Require an explicit
-		// question as well as the user continuation, without inferring product state.
-		if e.Phase != "after_start" || r.Public.NextActor != "user" || !strings.Contains(r.Public.Summary, "?") {
-			return r, invalid()
-		}
-	default:
-		return r, invalid()
-	}
-	for _, s := range []string{r.Public.TaskTitle, r.Public.Summary, r.Public.NextAction, r.Source.Run, e.ID, e.OccurredAt} {
-		if !publicText(s) {
-			return r, invalid()
-		}
-	}
-	if !privateSafe(m, secret) {
-		return r, invalid()
+	e, public := r.Event, r.Public
+	_, named := m["sender"].(map[string]any)["name"]
+	occurred, err := time.Parse("2006-01-02T15:04:05Z", e.OccurredAt)
+	// Whether the answer is necessary is a caller claim. Require an explicit
+	// question as well as the user continuation, without inferring product state.
+	question := e.Type == "feedback_required"
+	if err := firstInvalid([]fieldRule{
+		{"", r.Kind == "ply.workflow.notification-request" && r.Source.Kind == "external" && routePattern.MatchString(r.Route) && validPath(r.Source.Worktree)},
+		{"source.activity", cleanText(r.Source.Activity, 200)},
+		{"source.run", cleanText(r.Source.Run, 200) && publicText(r.Source.Run)},
+		{"event.id", cleanText(e.ID, 80) && publicText(e.ID)},
+		{"sender.actor_claim", cleanText(r.Sender.ActorClaim, 100)},
+		{"public.task_title", cleanText(public.TaskTitle, 100) && publicText(public.TaskTitle)},
+		{"public.summary", cleanText(public.Summary, 300) && publicText(public.Summary)},
+		{"public.next_action", cleanText(public.NextAction, 300) && publicText(public.NextAction)},
+		{"public.next_actor", public.NextActor == "user" || public.NextActor == "coordinator"},
+		{"sender.name", !named || agentregister.NamePattern.MatchString(r.Sender.Name)},
+		{"event.occurred_at", err == nil && occurred.Format("2006-01-02T15:04:05Z") == e.OccurredAt && publicText(e.OccurredAt)},
+		{"event.type", e.Type == "agent_finished" || e.Type == "agent_stopped" || question},
+		{"event.phase", e.Phase == "after_start" || e.Phase == "before_start" && e.Type == "agent_stopped"},
+		{"public.next_actor", !question || public.NextActor == "user"},
+		{"public.summary", !question || strings.Contains(public.Summary, "?")},
+		{"", privateSafe(m, secret)},
+	}); err != nil {
+		return r, err
 	}
 	presentationFields := []string{"provider", "origin_cwd", "context_root", "context", "timezone", "local_occurred_at"}
 	presentation, _ := m["presentation"].(map[string]any)
@@ -86,8 +70,8 @@ func parseAgentRequest(r Request, m map[string]any, secret string, fresh bool) (
 	if r.SchemaVersion == appLinkSchema {
 		presentationFields = append(presentationFields, "app_link")
 	}
-	if !keys(m["presentation"], presentationFields...) || !validCompact(r, fresh) {
+	if !keys(m["presentation"], presentationFields...) {
 		return r, invalid()
 	}
-	return r, nil
+	return r, checkCompact(r, fresh)
 }

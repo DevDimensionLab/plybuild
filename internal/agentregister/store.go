@@ -369,6 +369,21 @@ func (s Store) List() ([]Record, []InvalidFile, error) {
 	return records, invalid, nil
 }
 
+// Find reads the post of actor. found is false when the session has no post;
+// an error means it has one that cannot be read, which is not the same.
+func (s Store) Find(actor string) (r Record, found bool, err error) {
+	if _, err := os.Lstat(s.path(actor)); errors.Is(err, fs.ErrNotExist) {
+		return Record{}, false, nil
+	} else if err != nil {
+		return Record{}, false, ioError("read post", err)
+	}
+	r, detail := s.read(fileName(actor))
+	if detail != "" {
+		return Record{}, false, ioError("read post", errors.New(detail))
+	}
+	return r, true, nil
+}
+
 // read decodes one post. Fields this version does not know are kept out, not
 // refused: a later version may write more.
 func (s Store) read(name string) (Record, string) {

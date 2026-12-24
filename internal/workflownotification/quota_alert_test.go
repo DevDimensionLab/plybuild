@@ -176,3 +176,46 @@ func TestQuotaAlertStoredWithoutRoute(t *testing.T) {
 		}
 	}
 }
+
+// The webhook file is a credential: exactly 0600, owned by the user and
+// without a second hard link.
+func TestQuotaAlertCredentialFileMustBeExactlyPrivate(t *testing.T) {
+	for name, spoil := range map[string]func(*testing.T, string){
+		"not writable by the owner": func(t *testing.T, path string) {
+			if err := os.Chmod(path, 0400); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a setuid bit": func(t *testing.T, path string) {
+			if err := os.Chmod(path, 0600|os.ModeSetuid); err != nil {
+				t.Fatal(err)
+			}
+			if info, err := os.Stat(path); err != nil || info.Mode()&os.ModeSetuid == 0 {
+				t.Skipf("the file system did not keep the setuid bit: %v, %v", info, err)
+			}
+		},
+		"a second hard link": func(t *testing.T, path string) {
+			if err := os.Link(path, path+"-link"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			t.Setenv("HOME", f.root)
+			dir := filepath.Join(f.root, ".config", "ply", "notifications", "ply-log")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "webhook"), []byte(syntheticSecret), 0600); err != nil {
+				t.Fatal(err)
+			}
+			spoil(t, filepath.Join(dir, "webhook"))
+			f.route.WebhookEnv = "PLY_SLACK_WEBHOOK_URL"
+			f.deps.LookupEnv = func(string) (string, bool) { return "", false }
+			if got, err := quotaAlertCredential(f.deps, f.route); exitOf(err) != 2 || got != "" {
+				t.Fatalf("credential file was read: %v", err)
+			}
+		})
+	}
+}
