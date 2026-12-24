@@ -19,6 +19,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
@@ -96,7 +97,7 @@ func TestAgentPrintPromptNeedsNeitherHerdrNorQuota(t *testing.T) {
 			d.quota.claude = func() (*quota.Snapshot, error) { t.Fatal("quota read"); return nil, nil }
 			h.listErr = errors.New("offline")
 			out, err := runPlanAgent(t, d, "planner", "--project", "a", "--print-prompt")
-			if err != nil || out != tc.want+"\n" {
+			if err != nil || !strings.HasPrefix(out, tc.want+"\n") {
 				t.Fatalf("prompt %q %v", out, err)
 			}
 			if h.reads != 0 {
@@ -145,7 +146,7 @@ func TestAgentHandoffStillRequiresOneValidState(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || out != "/ply-agent-start planner --project a\n" {
+		if err != nil || !strings.HasPrefix(out, "/ply-agent-start planner --project a\n") {
 			t.Fatalf("prompt %s %v", out, err)
 		}
 	}
@@ -190,7 +191,7 @@ func TestAgentHereWarnsAndExecutesWhenHerdrIsOffline(t *testing.T) {
 	called := false
 	d.here = func(cwd, provider, model, effort, prompt, name string, _ []string) error {
 		called = true
-		if cwd != filepath.Join(root, "a/app") || provider != "claude" || model != "claude-fable-5-2" || effort != "high" || name != "planner" || prompt != "/ply-agent-start planner --project a" {
+		if cwd != filepath.Join(root, "a/app") || provider != "claude" || model != "claude-fable-5-2" || effort != "high" || name != "planner" || !strings.HasPrefix(prompt, "/ply-agent-start planner --project a\n") {
 			t.Fatalf("here args: %s %s %s %s %s %s", cwd, provider, model, effort, name, prompt)
 		}
 		return nil
@@ -274,7 +275,7 @@ func TestAgentTabStartsBothProvidersAndRestartsAfterTheyLeave(t *testing.T) {
 			if !strings.Contains(calls, "--label planner --env PLY_ACTOR=planner") || !strings.Contains(calls, "--kind "+provider) {
 				t.Fatalf("calls %s", calls)
 			}
-			if !strings.Contains(calls, "agent prompt w1:p2 "+mention+" planner --project a --wait --until working --timeout 10000\n") {
+			if !strings.Contains(calls, "agent prompt w1:p2 "+mention+" planner --project a\n") {
 				t.Fatalf("start prompt calls: %s", calls)
 			}
 			store, _ := d.register.store()
@@ -321,7 +322,7 @@ func TestAgentResumeKeepsReceiptAndDoesNotCreateAnotherTab(t *testing.T) {
 			if err != nil || !strings.Contains(out, `"reached": "prompt_submitted"`) || strings.Count(planAgentCalls(t, log), "tab create") != 1 {
 				t.Fatalf("resume %s %v, calls %s", out, err, planAgentCalls(t, log))
 			}
-			if calls := planAgentCalls(t, log); !strings.Contains(calls, "agent prompt w1:p2 "+mention+" planner --project a --wait --until working --timeout 10000\n") {
+			if calls := planAgentCalls(t, log); !strings.Contains(calls, "agent prompt w1:p2 "+mention+" planner --project a\n") {
 				t.Fatalf("resume prompt calls: %s", calls)
 			}
 		})
@@ -461,7 +462,7 @@ func TestAgentUnknownStartWithoutPaneWarnsAndStarts(t *testing.T) {
 						want = "$ply-agent-start planner --project a --earlier-start-unknown"
 					}
 				}
-				if prompt != want {
+				if line, _, _ := strings.Cut(prompt, "\n"); line != want {
 					t.Fatalf("prompt %q; want %q", prompt, want)
 				}
 				if tc.mode == "start" {
@@ -531,8 +532,8 @@ func TestAgentTabWithoutSessionRegistersLaunchMetadataThroughHello(t *testing.T)
 	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
 	var model, effort string
 	d.start = func(_ context.Context, in agentstart.StartInput) (agentstart.Receipt, error) {
-		if in.Prompt != "$ply-agent-start planner --project a" {
-			t.Fatalf("input %+v", in)
+		if !strings.Contains(in.SessionlessPrompt, "ply agent hello --name planner --role planner --project a --repo a-app") {
+			t.Fatalf("sessionless prompt %q", in.SessionlessPrompt)
 		}
 		model, effort = *in.Model, *in.Effort
 		for _, entry := range in.Env {
@@ -900,7 +901,7 @@ func TestAgentHerePassesSelectedMetadataToHello(t *testing.T) {
 					wantPrompt += " --earlier-start-unknown"
 				}
 				d.here = func(_, _, model, effort, prompt, name string, set []string) error {
-					if prompt != wantPrompt {
+					if !strings.HasPrefix(prompt, wantPrompt+"\n") {
 						t.Errorf("prompt %q; want %q", prompt, wantPrompt)
 					}
 					env := agentHereEnv([]string{"PLY_AGENT_MODEL=old", "PLY_AGENT_EFFORT=old", "PLY_AGENT_QUOTA_OVERRIDE=old"}, name, set)
@@ -1261,7 +1262,7 @@ func TestAgentStartWithoutNameStartsTheAgentOfTheFolderHere(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if started.cwd != filepath.Join(root, "a/app") || started.name != "planner" || started.prompt != "/ply-agent-start planner --project a" {
+			if started.cwd != filepath.Join(root, "a/app") || started.name != "planner" || !strings.HasPrefix(started.prompt, "/ply-agent-start planner --project a\n") {
 				t.Fatalf("started %+v", started)
 			}
 			if !strings.Contains(stderr, "Agent planner, Project a, working directory "+filepath.Join(root, "a/app")+"\n") {
@@ -1431,7 +1432,7 @@ func TestAgentCheckAndPrintPromptWithoutNameShowTheAgentOfTheFolder(t *testing.T
 	root, d, h := folderAgentFixture(t)
 	t.Chdir(filepath.Join(root, "a/app"))
 	out, stderr, err := runPlanAgentWithStderr(t, d, "--print-prompt")
-	if err != nil || out != "/ply-agent-start planner --project a\n" || !strings.Contains(stderr, "Agent planner, Project a") {
+	if err != nil || !strings.HasPrefix(out, "/ply-agent-start planner --project a\n") || !strings.Contains(stderr, "Agent planner, Project a") {
 		t.Fatalf("prompt %s %s %v", out, stderr, err)
 	}
 	if h.reads != 0 {
@@ -1523,7 +1524,7 @@ func TestAgentStartWithoutNameSeparatesSameNameInTwoProjectsByFolder(t *testing.
 		t.Chdir(filepath.Join(root, dir))
 		started := captureFolderAgentStart(&d)
 		_, stderr, err := runPlanAgentWithStderr(t, d)
-		if err != nil || started.cwd != filepath.Join(root, dir) || !strings.HasSuffix(started.prompt, " planner --project "+project) || !strings.Contains(stderr, "Agent planner, Project "+project+",") {
+		if err != nil || started.cwd != filepath.Join(root, dir) || !strings.HasPrefix(started.prompt, "/ply-agent-start planner --project "+project+"\n") || !strings.Contains(stderr, "Agent planner, Project "+project+",") {
 			t.Fatalf("%s: started %+v, stderr %q, error %v", dir, started, stderr, err)
 		}
 	}
@@ -1558,7 +1559,7 @@ func TestAgentStartWithoutNameIsRefusedInsideAnAgentSession(t *testing.T) {
 					t.Fatalf("%v: %v", args, err)
 				}
 			}
-			if out, err := runPlanAgent(t, d, "--print-prompt"); err != nil || out != "/ply-agent-start planner --project a\n" {
+			if out, err := runPlanAgent(t, d, "--print-prompt"); err != nil || !strings.HasPrefix(out, "/ply-agent-start planner --project a\n") {
 				t.Fatalf("print-prompt: %s %v", out, err)
 			}
 		})
@@ -1772,5 +1773,160 @@ func TestAgentCheckMeasuresClaudeModelsWithRefresh(t *testing.T) {
 	}
 	if len(fakes.measures) != 1 || fakes.measures[0] != quota.ClaudeMeasureUnpaced {
 		t.Fatalf("measures %v, want one unpaced", fakes.measures)
+	}
+}
+
+func TestAgentStartSuppliesDefinitionLearningPlanAndWake(t *testing.T) {
+	root, d, _ := planAgentFixture(t)
+	if _, err := runPlan(t, root, planV1Snapshot, "add", "--project", "a", "--actor", "planner", "--reason", "role"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := workspacedef.Apply(root, func(defs *workspacedef.Definitions) (bool, error) {
+		defs.Projects[0].Agents[0].Prompt = "Check open work. Role plan: PLAN-1."
+		return true, nil
+	}, func(workspacedef.Definitions) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runAgentLearning(t, "add", "planner", "--what", "One observation", "--evidence", "Its evidence", "--next", "Check the result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, log := fakeHerdrBinary(t)
+	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
+	d.start, d.resume = agentstart.StartAgent, agentstart.ResumeAgent
+	if _, err := runPlanAgent(t, d, "planner", "--project", "a"); err != nil {
+		t.Fatal(err)
+	}
+	calls := planAgentCalls(t, log)
+	for _, want := range []string{"Check open work.", "next.md", "One observation", "Its evidence", "Check the result", "PLY_AGENT_PLAN=a:PLAN-1"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("launch lacks %q", want)
+		}
+	}
+	if strings.Contains(calls, "ply agent hello") {
+		t.Error("bound session was asked to register")
+	}
+	reg, err := d.register.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	post, err := agentPost(reg, "claude:s1")
+	if err != nil || post.Plan == nil || post.Plan.String() != "a:PLAN-1" {
+		t.Errorf("plan %v, err %v", post.Plan, err)
+	}
+	job, err := executeLoop(t, "", "job", "show", "backlog-round-planner", "--project", "a", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wake loop.Job
+	decodeAssignmentJSON(t, job, &wake)
+	if wake.Owner != "planner" || wake.Type != loop.WakeJob || !wake.Enabled || wake.Schedule != "0 * * * *" {
+		t.Fatal(job)
+	}
+	// A completed receipt remains readable after the agent records more learning.
+	if _, err := runAgentLearning(t, "add", "planner", "--what", "New learning", "--evidence", "Checked", "--next", "Use it"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runPlanAgent(t, d, "planner", "--project", "a", "--resume"); err != nil {
+		t.Fatal(err)
+	}
+	editFolderAgentDefinitions(t, root, func(defs *workspacedef.Definitions) {
+		defs.Projects[0].Agents[0].Prompt += " Different work."
+	})
+	if _, err := runPlanAgent(t, d, "planner", "--project", "a", "--resume"); err == nil || !strings.Contains(err.Error(), "input_mismatch") {
+		t.Fatalf("changed definition must not resume: %v", err)
+	}
+	if calls != planAgentCalls(t, log) {
+		t.Fatal("a read-only resume sent more Herdr calls")
+	}
+}
+
+func TestAgentStartHereProvidesHelloAndKeepsExistingWakeSchedule(t *testing.T) {
+	_, d, _ := planAgentFixture(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	if _, err := executeLoop(t, `{"id":"my-job","owner":"planner","type":"wake","schedule":"15 * * * *","enabled":false}`, "job", "add", "--project", "a"); err != nil {
+		t.Fatal(err)
+	}
+	d.here = func(_, _, _, _, prompt, _ string, _ []string) error {
+		if !strings.Contains(prompt, "ply agent hello --name planner --role planner --project a --repo a-app") {
+			t.Errorf("missing hello: %s", prompt)
+		}
+		return nil
+	}
+	if _, err := runPlanAgent(t, d, "planner", "--project", "a", "--here"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := executeLoop(t, "", "job", "list", "--project", "a", "--owner", "planner", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed loopJobList
+	decodeAssignmentJSON(t, out, &listed)
+	if len(listed.Jobs) != 1 || listed.Jobs[0].ID != "my-job" || listed.Jobs[0].Enabled || listed.Jobs[0].Schedule != "15 * * * *" {
+		t.Fatal(out)
+	}
+}
+
+func TestAgentStartWakeFailureLeavesNoTabOrAgent(t *testing.T) {
+	_, d, _ := planAgentFixture(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	_, err := executeLoop(t, `{"id":"backlog-round-planner","owner":"other","type":"wake","schedule":"15 * * * *","enabled":true}`, "job", "add", "--project", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, log := fakeHerdrBinary(t)
+	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
+	d.start = agentstart.StartAgent
+	if _, err := runPlanAgent(t, d, "planner", "--project", "a"); err == nil || !strings.Contains(err.Error(), "job_exists") {
+		t.Fatalf("want wake job conflict, got %v", err)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(calls), "tab create") || strings.Contains(string(calls), "agent start") {
+		t.Fatalf("Herdr launched before the wake job check: %s", calls)
+	}
+}
+
+func TestAgentStartPassesLargeLearningPromptAsOneArgument(t *testing.T) {
+	for _, provider := range []string{"claude", "codex"} {
+		t.Run(provider, func(t *testing.T) {
+			root, d, _ := planAgentFixture(t)
+			pinPlanAgentProvider(t, root, provider)
+			const line = "Måling med 'sitat' og mellomrom.\n"
+			body := strings.Repeat(line, (16<<10)/len(line))
+			for i := range 4 {
+				_, err := runAgentLearning(t, "add", "planner", "--what", fmt.Sprintf("Record %d", i), "--evidence", body, "--next", "Check the observation")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			preview, err := runPlanAgent(t, d, "planner", "--project", "a", "--print-prompt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := strings.TrimSuffix(preview, "\n")
+			if len(want) < 64<<10 || strings.Count(want, body) != 4 {
+				t.Fatalf("expected four complete learning records, prompt length %d", len(want))
+			}
+			binary, _ := fakeHerdrBinary(t)
+			d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
+			d.start = agentstart.StartAgent
+			if _, err := runPlanAgent(t, d, "planner", "--project", "a"); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(filepath.Join(filepath.Dir(binary.Path), "prompt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != want {
+				t.Fatalf("received prompt differs: %d bytes, expected %d", len(got), len(want))
+			}
+			t.Logf("received all %d bytes in the prompt argument", len(got))
+		})
 	}
 }

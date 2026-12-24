@@ -597,3 +597,17 @@ func TestAssignmentDoneWithoutClaimIsForTheSessionThatHoldsIt(t *testing.T) {
 		t.Fatalf("done with claim %q", out)
 	}
 }
+
+func TestAssignmentTakeInfersOnlyAnUnambiguousSession(t *testing.T) {
+	_, cwd := lifecycleWorkspace(t)
+	t.Setenv("CODEX_THREAD_ID", "thread-1")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "session-2")
+	if _, err := runAssignment(t, cwd, "", "take", "ASSIGNMENT-1", "--revision", "0"); err == nil || !strings.Contains(err.Error(), "--as") {
+		t.Fatalf("ambiguous session: %v", err)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	out := mustRun(t, cwd, "take", "ASSIGNMENT-1", "--revision", "0", "--format", "json")
+	if !strings.Contains(out, `"actor": "codex:thread-1"`) {
+		t.Fatal(out)
+	}
+}

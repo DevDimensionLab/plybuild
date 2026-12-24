@@ -321,6 +321,9 @@ case "$1 $2" in
 "agent start")
   if [ -L "$state/provider-config" ]; then cp "$state/provider-config" "$state/config-at-start" || exit 1; fi
   echo "$3" > $state/name; echo "$5" > $state/kind; [ -f $state/fail-start ] && exit 1; echo '{"result":{"ok":true}}';;
+"agent prompt")
+  [ "$#" = 9 ] && printf '%s' "$4" > "$state/prompt" || exit 1
+  echo '{"result":{"ok":true}}';;
 "agent get")
   n=$(cat $state/name); k=$(cat $state/kind); c=$(cat $state/cwd)
   session=

@@ -249,7 +249,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	}
 
 	takeCommand := addFlags(&cobra.Command{
-		Use:   "take <ASSIGNMENT-n> --revision <r> --as <actor>",
+		Use:   "take <ASSIGNMENT-n> --revision <r> [--as <actor>]",
 		Short: "Take an available Assignment before working on it",
 		Long: "Take an available Assignment for one agent. --revision is the lifecycle revision just read with show; a take with an older revision is refused, so of two simultaneous takes exactly one succeeds. --as is a one-line display label of at most 100 characters, such as claude:<session-id>.\n" +
 			"It prints the new claim, which release and done need. If the answer is lost, run show: the holder label says whether the take succeeded.",
@@ -257,7 +257,10 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			if err := validate(1)(cmd, args); err != nil {
 				return err
 			}
-			return required(cmd, "revision", "as")
+			if err := required(cmd, "revision"); err != nil {
+				return err
+			}
+			return sessionFlag(cmd, "as", &actor, assignmentInvalidArguments)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return transition(cmd, args[0], func(store assignment.Store) (assignment.Lifecycle, error) {
@@ -266,7 +269,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 		},
 	})
 	takeCommand.Flags().IntVar(&revision, "revision", 0, "lifecycle revision shown by show (required)")
-	takeCommand.Flags().StringVar(&actor, "as", "", "display label of the agent taking it (required)")
+	takeCommand.Flags().StringVar(&actor, "as", "", "display label of the agent taking it (default: this provider:session)")
 
 	releaseCommand := addFlags(&cobra.Command{
 		Use:   "release <ASSIGNMENT-n> (--claim <claim> | --revoke --revision <r> --as <actor> --reason <text>)",

@@ -86,13 +86,30 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 	}
 
 	setCommand := addFlags(&cobra.Command{
-		Use:   "set --actor <provider:id> --pane <wX:pY> --state <state> [--ref <id>] --for <duration>",
+		Use:   "set [--actor <provider:id>] [--pane <wX:pY>] --state <state> [--ref <id>] --for <duration>",
 		Short: "Replace your own post and print it",
 		Long: "States: " + strings.Join(agentstatus.States, ", ") + ". --ref is an ID such as ASSIGNMENT-61, PLAN-36/arch or a backlog ID, never free text. --for is a Go duration such as 30m or 2h.\n" +
 			"Ply sets reported_at and expires_at. Set again to renew; clear when you continue, finish or restart.\n" +
 			"For needs_answer, set warns on stderr if no question waits for the actor in the Project or if questions could not be checked.",
-		Args: validate("actor", "pane", "state", "for"),
+		Args: validate("state", "for"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := sessionFlag(cmd, "actor", &actor, agentStatusInvalidArguments); err != nil {
+				return err
+			}
+			if !cmd.Flags().Changed("pane") {
+				store, err := d.store()
+				if err != nil {
+					return fmt.Errorf("resolve --pane: %w", err)
+				}
+				post, err := agentPost(store, actor)
+				if err != nil {
+					return fmt.Errorf("supply --pane or register the actor: %w", err)
+				}
+				pane = post.RegisteredPane
+				if pane == "" {
+					return agentStatusInvalidArguments("--pane is required when the actor has no registered pane")
+				}
+			}
 			parsed, err := time.ParseDuration(duration)
 			if err != nil {
 				return agentStatusInvalidArguments("--for must be a duration such as 30m or 2h")
@@ -134,18 +151,21 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 			return err
 		},
 	})
-	setCommand.Flags().StringVar(&actor, "actor", "", "your agent label, <provider>:<id> (required)")
-	setCommand.Flags().StringVar(&pane, "pane", "", "your Herdr pane, such as w7:pT (required)")
+	setCommand.Flags().StringVar(&actor, "actor", "", "your agent label, <provider>:<id> (default: this session)")
+	setCommand.Flags().StringVar(&pane, "pane", "", "your Herdr pane, such as w7:pT (default: the actor's registered pane)")
 	setCommand.Flags().StringVar(&state, "state", "", "one of "+strings.Join(agentstatus.States, ", ")+" (required)")
 	setCommand.Flags().StringVar(&ref, "ref", "", "optional ID of what you wait for or work on")
 	setCommand.Flags().StringVar(&duration, "for", "", "how long the post holds, at most 4h or 24h for needs_answer, restart_ready and failed (required)")
 
 	clearCommand := addFlags(&cobra.Command{
-		Use:   "clear --actor <provider:id>",
+		Use:   "clear [--actor <provider:id>]",
 		Short: "Remove your own post",
 		Long:  "Clearing a missing post is not an error; removed says whether a post was removed.",
-		Args:  validate("actor"),
+		Args:  validate(),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := sessionFlag(cmd, "actor", &actor, agentStatusInvalidArguments); err != nil {
+				return err
+			}
 			s, err := open()
 			if err != nil {
 				return err
@@ -172,14 +192,17 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 			return err
 		},
 	})
-	clearCommand.Flags().StringVar(&actor, "actor", "", "your agent label, <provider>:<id> (required)")
+	clearCommand.Flags().StringVar(&actor, "actor", "", "your agent label, <provider>:<id> (default: this session)")
 
 	turnEndCommand := addFlags(&cobra.Command{
-		Use:   "turn-end --provider claude",
+		Use:   "turn-end [--provider claude]",
 		Short: "Ask an agent to report its state when its turn ends while its post says working",
 		Long:  "The Stop hook ply agent start gives Claude runs this when a turn ends. It reads the hook input on stdin (session_id, stop_hook_active) and finds the post of <provider>:<session_id> in the Project. While that post is a valid working post, it prints a Stop hook answer that blocks the end of the turn once and names the ply agent-status set command for waiting_background, needs_answer or done. The second stop of the same turn (stop_hook_active), no post, another state, no Project or input it cannot read print nothing, so the turn ends.",
 		Args: func(cmd *cobra.Command, args []string) error {
-			if err := validate("provider")(cmd, args); err != nil {
+			if err := validate()(cmd, args); err != nil {
+				return err
+			}
+			if err := sessionFlag(cmd, "provider", &provider, agentStatusInvalidArguments); err != nil {
 				return err
 			}
 			if provider != "claude" {
@@ -217,7 +240,7 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 			return nil
 		},
 	})
-	turnEndCommand.Flags().StringVar(&provider, "provider", "", "the provider of the session; only claude has the hook (required)")
+	turnEndCommand.Flags().StringVar(&provider, "provider", "", "the provider of the session; only claude has the hook (default: this session's provider)")
 
 	addFlags(&cobra.Command{
 		Use:   "list",

@@ -112,9 +112,7 @@ func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, state state
 			if err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s gives the agent no plan: %v\n", args[0], err)
 			}
-			if plan != nil {
-				env = append(env, agentPlanEnv+"="+plan.String())
-			}
+			env = launchPlanEnv(env, plan)
 			ensureFolderTrust(cmd.Context(), cmd.ErrOrStderr(), state, config, provider, physical, env)
 			result, startErr := start(cmd.Context(), agentlaunch.Request{Agent: provider, Herdr: runtime, Executable: executable, Args: launchArgs, Cwd: physical, Workspace: herdrWorkspace, Label: label, Env: env, InitialPrompt: mention + " " + args[0] + " --project " + project + " --workspace " + observed.Root + " --name " + name, Timeout: timeout, WaitForSession: true})
 			bindTemp(result.Terminal)
@@ -126,12 +124,12 @@ func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, state state
 				} else {
 					store, err := register.store()
 					if err == nil {
-						_, _, err = store.Hello(agentregister.Record{
-							Actor: provider + ":" + result.Session, Name: name, Role: "delegate",
+						_, _, err = store.Hello(launchedAgent(result.Session, result.Pane, agentregister.Record{
+							Name: name, Role: "delegate",
 							Project: project, Repo: repo, Cwd: physical, Provider: provider,
-							Model: model, Effort: effort, StartedBy: agentregister.StartedByPly,
-							StartedByAgent: starter, Plan: plan, RegisteredPane: result.Pane,
-						}, nil)
+							Model: model, Effort: effort,
+							StartedByAgent: starter, Plan: plan,
+						}), nil)
 					}
 					if err != nil {
 						fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not register delegate %s: %v\n", name, err)

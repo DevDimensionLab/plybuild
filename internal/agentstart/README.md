@@ -68,7 +68,10 @@ model, profile or sandbox.
 `InputSHA256` is the SHA-256 of canonical JSON of `Provider`, `Model`,
 `Permission`, `CodexProfile`, `Cwd`, `Workspace`, `Label`, `Env`, `Prompt`,
 `Herdr.Path` and `Herdr.SHA256`. `Key`, `ReceiptPath` and `Precondition` are
-not part of it. The receipt stores the digest, not the prompt.
+not part of it. A named agent start also binds the alternative prompt used
+when the provider is ready without a session ID. Learning is read from the
+named agent's store on each start or resume and appended on submission.
+The receipt stores the digest without any prompt or learning text.
 
 ## Receipt
 

@@ -54,11 +54,49 @@ func (s Store) Add(job Job) (Job, error) {
 		if exists {
 			return Job{}, fail("job_exists", job.ID)
 		}
-		job.Kind, job.SchemaVersion, job.Project = JobKind, 1, s.project
-		job.CreatedAt = time.Now().UTC()
-		job.RequestedRunAt = nil
-		return job, nil
+		return s.newJob(job), nil
 	})
+}
+
+func (s Store) newJob(job Job) Job {
+	job.Kind, job.SchemaVersion, job.Project = JobKind, 1, s.project
+	job.CreatedAt = time.Now().UTC()
+	job.RequestedRunAt = nil
+	return job
+}
+
+// EnsurePlannerWake checks the owner and inserts under the same lock as Add
+// and Update, so a concurrent edit or second start cannot replace a schedule.
+func (s Store) EnsurePlannerWake(owner string) (err error) {
+	lock, err := s.lock(".jobs", false)
+	if err != nil {
+		return err
+	}
+	defer release(lock, &err)
+	jobs, err := s.readJobs()
+	if err != nil {
+		return err
+	}
+	id := "backlog-round-" + owner
+	id = id[:min(len(id), 40)]
+	for _, job := range jobs {
+		if job.Type == WakeJob && job.Owner == owner {
+			return nil
+		}
+	}
+	job := Job{ID: id, Type: WakeJob, Owner: owner, Schedule: "0 * * * *", Enabled: true}
+	if err := s.validateInput(job); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(s.jobPath(id)); !errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return fail("job_exists", id)
+	}
+	job = s.newJob(job)
+	job.UpdatedAt = job.CreatedAt
+	return s.writeJob(job)
 }
 
 func (s Store) Update(id string, job Job) (Job, error) {

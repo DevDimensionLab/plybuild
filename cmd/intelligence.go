@@ -101,12 +101,15 @@ func newIntelligenceCommand(d workspace.Dependencies) *cobra.Command {
 	}
 
 	draftCommand := addFlags(&cobra.Command{
-		Use:   "draft --kind <kind> --repo <repo-id> --activity <case> --role <role> --provider <codex|claude|other> [--session <id>]",
+		Use:   "draft --kind <kind> --repo <repo-id> --activity <case> --role <role> [--provider <codex|claude|other>] [--session <id>]",
 		Short: "Print a new post of a kind to fill in",
 		Long: "The ID and recorded_at stay on every retry of the same post. --repo must be a repository of the Project. --activity is the stable logical case, such as PLAN-77/spec or <repo>:<base7>..<head7>.\n" +
 			intelligenceSessionHelp + " Without --session draft takes it from the provider's variable, and leaves it null when that is unset.",
-		Args: validate(0, "kind", "repo", "activity", "role", "provider"),
+		Args: validate(0, "kind", "repo", "activity", "role"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := sessionFlag(cmd, "provider", &provider, intelligenceInvalidArguments); err != nil {
+				return err
+			}
 			if _, err := open(); err != nil {
 				return err
 			}
@@ -136,7 +139,7 @@ func newIntelligenceCommand(d workspace.Dependencies) *cobra.Command {
 	draftCommand.Flags().StringVar(&repo, "repo", "", "repository ID the post concerns (required)")
 	draftCommand.Flags().StringVar(&activity, "activity", "", "stable logical case (required)")
 	draftCommand.Flags().StringVar(&role, "role", "", "your actual role, such as author or reviewer (required)")
-	draftCommand.Flags().StringVar(&provider, "provider", "", "codex, claude or other (required)")
+	draftCommand.Flags().StringVar(&provider, "provider", "", "codex, claude or other (default: this session's provider)")
 	draftCommand.Flags().StringVar(&session, "session", "", "the provider's own session ID (default: CODEX_THREAD_ID for codex, CLAUDE_CODE_SESSION_ID for claude)")
 
 	observeCommand := addFlags(&cobra.Command{

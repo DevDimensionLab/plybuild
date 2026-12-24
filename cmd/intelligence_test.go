@@ -125,6 +125,8 @@ func TestIntelligenceDraftSessionFromProviderEnvironment(t *testing.T) {
 		args                []string
 		want                any
 	}{
+		{"inferred claude", "claude-session", "", nil, "claude-session"},
+		{"inferred codex", "", "codex-thread", nil, "codex-thread"},
 		{"claude", "claude-session", "codex-thread", []string{"--provider", "claude"}, "claude-session"},
 		{"codex", "claude-session", "codex-thread", []string{"--provider", "codex"}, "codex-thread"},
 		{"other", "claude-session", "codex-thread", []string{"--provider", "other"}, nil},

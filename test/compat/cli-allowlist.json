@@ -13767,7 +13767,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "codex, claude or other (required)"
+            "usage": "codex, claude or other (default: this session's provider)"
           },
           {
             "annotations": {},
@@ -13821,7 +13821,7 @@
         "short": "Print a new post of a kind to fill in",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "draft --kind <kind> --repo <repo-id> --activity <case> --role <role> --provider <codex|claude|other> [--session <id>]"
+        "use": "draft --kind <kind> --repo <repo-id> --activity <case> --role <role> [--provider <codex|claude|other>] [--session <id>]"
       },
       "kind": "command_added",
       "path": "ply intelligence draft"
@@ -14804,7 +14804,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "your agent label, <provider>:<id> (required)"
+            "usage": "your agent label, <provider>:<id> (default: this session)"
           },
           {
             "annotations": {},
@@ -14860,7 +14860,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "your Herdr pane, such as w7:pT (required)"
+            "usage": "your Herdr pane, such as w7:pT (default: the actor's registered pane)"
           },
           {
             "annotations": {},
@@ -14914,7 +14914,7 @@
         "short": "Replace your own post and print it",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "set --actor <provider:id> --pane <wX:pY> --state <state> [--ref <id>] --for <duration>"
+        "use": "set [--actor <provider:id>] [--pane <wX:pY>] --state <state> [--ref <id>] --for <duration>"
       },
       "kind": "command_added",
       "path": "ply agent-status set"
@@ -14939,7 +14939,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "your agent label, <provider>:<id> (required)"
+            "usage": "your agent label, <provider>:<id> (default: this session)"
           },
           {
             "annotations": {},
@@ -14997,7 +14997,7 @@
         "short": "Remove your own post",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "clear --actor <provider:id>"
+        "use": "clear [--actor <provider:id>]"
       },
       "kind": "command_added",
       "path": "ply agent-status clear"
@@ -16289,7 +16289,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "display label of the agent taking it (required)"
+            "usage": "display label of the agent taking it (default: this provider:session)"
           },
           {
             "annotations": {},
@@ -16360,7 +16360,7 @@
         "short": "Take an available Assignment before working on it",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "take <ASSIGNMENT-n> --revision <r> --as <actor>"
+        "use": "take <ASSIGNMENT-n> --revision <r> [--as <actor>]"
       },
       "kind": "command_added",
       "path": "ply assignment take"
@@ -19010,7 +19010,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "bool",
-            "usage": "print the skill call without Herdr or quota reads (Claude form if the provider is unpinned)"
+            "usage": "print the startup prompt without Herdr or quota reads (Claude form if the provider is unpinned)"
           },
           {
             "annotations": {},
@@ -19058,7 +19058,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "With a name the agent starts in a new Herdr tab. With --new-herdr-workspace it starts in the first tab of a new Herdr workspace labelled with its name, or in a new tab of the one workspace that already has that label; --resume continues in the workspace the start created. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt invokes the ply-agent-start skill with the agent name and Project. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed.\n\nBefore launch, Ply registers folder trust in ~/.claude.json (or $CLAUDE_CONFIG_DIR/.claude.json) for Claude and ~/.codex/config.toml (or $CODEX_HOME/config.toml) for Codex. On stderr it prints 'folder trust: present <path>', 'folder trust: written <path> (<file>)', or a warning with the file and reason. A warning allows launch to continue. If Ply reports trust_prompt during Codex startup, answer the folder trust question in the tab, then rerun the command with --resume.",
+        "long": "With a name the agent starts in a new Herdr tab. With --new-herdr-workspace it starts in the first tab of a new Herdr workspace labelled with its name, or in a new tab of the one workspace that already has that label; --resume continues in the workspace the start created. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt contains the definition, files to read and the agent's learning. Ply registers an observed session and supplies its Role plan. With --here or without an observed session ID, the prompt gives the hello command. A planner gets an hourly wake job if it has none. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed.\n\nBefore launch, Ply registers folder trust in ~/.claude.json (or $CLAUDE_CONFIG_DIR/.claude.json) for Claude and ~/.codex/config.toml (or $CODEX_HOME/config.toml) for Codex. On stderr it prints 'folder trust: present <path>', 'folder trust: written <path> (<file>)', or a warning with the file and reason. A warning allows launch to continue. If Ply reports trust_prompt during Codex startup, answer the folder trust question in the tab, then rerun the command with --resume.",
         "path": "ply agent start",
         "runnable": true,
         "short": "Start a defined agent with quota and workspace checks",
@@ -22975,7 +22975,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "the provider of the session; only claude has the hook (required)"
+            "usage": "the provider of the session; only claude has the hook (default: this session's provider)"
           }
         ],
         "has_args_validator": true,
@@ -22990,7 +22990,7 @@
         "short": "Ask an agent to report its state when its turn ends while its post says working",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "turn-end --provider claude"
+        "use": "turn-end [--provider claude]"
       },
       "kind": "command_added",
       "path": "ply agent-status turn-end"

@@ -561,6 +561,27 @@ func agentCheckRegistered(projects []workspace.ProjectRecord, project, repo stri
 	return nil
 }
 
+// sessionFlag supplies a command's provider or provider:session default.
+// Explicit flags also work outside a session and in an ambiguous environment.
+func sessionFlag(cmd *cobra.Command, name string, value *string, invalid func(string) error) error {
+	if cmd.Flags().Changed(name) {
+		return nil
+	}
+	provider, session, err := optionalAgentSession()
+	if err != nil {
+		return invalid("both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set; pass --" + name)
+	}
+	if session == "" {
+		return invalid("--" + name + " is required")
+	}
+	if name == "provider" {
+		*value = provider
+	} else {
+		*value = provider + ":" + session
+	}
+	return nil
+}
+
 // agentSession reads the provider and its session ID from the environment.
 func agentSession() (provider, session string, err error) {
 	provider, session, err = optionalAgentSession()

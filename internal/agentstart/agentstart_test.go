@@ -596,18 +596,19 @@ func TestAgentStartSameInputTwiceSendsNothingAgain(t *testing.T) {
 
 func TestAgentStartChangedInputMismatchesBeforeEffect(t *testing.T) {
 	fields := map[string]func(*StartInput){
-		"provider":      func(in *StartInput) { in.Provider = ProviderClaude },
-		"model":         func(in *StartInput) { in.Model = str("m") },
-		"effort":        func(in *StartInput) { in.Effort = str("e") },
-		"permission":    func(in *StartInput) { in.Permission = str("p") },
-		"codex profile": func(in *StartInput) { in.CodexProfile = str("p") },
-		"cwd":           func(in *StartInput) { in.Cwd = in.Cwd + "-other" },
-		"workspace":     func(in *StartInput) { in.Workspace = "w2" },
-		"label":         func(in *StartInput) { in.Label = "other" },
-		"env":           func(in *StartInput) { in.Env = []string{"A=1"} },
-		"prompt":        func(in *StartInput) { in.Prompt = "changed" },
-		"herdr sha":     func(in *StartInput) { in.Herdr.SHA256 = strings.Repeat("b", 64) },
-		"herdr path":    func(in *StartInput) { in.Herdr.Path = "/opt/herdr" },
+		"provider":           func(in *StartInput) { in.Provider = ProviderClaude },
+		"model":              func(in *StartInput) { in.Model = str("m") },
+		"effort":             func(in *StartInput) { in.Effort = str("e") },
+		"permission":         func(in *StartInput) { in.Permission = str("p") },
+		"codex profile":      func(in *StartInput) { in.CodexProfile = str("p") },
+		"cwd":                func(in *StartInput) { in.Cwd = in.Cwd + "-other" },
+		"workspace":          func(in *StartInput) { in.Workspace = "w2" },
+		"label":              func(in *StartInput) { in.Label = "other" },
+		"env":                func(in *StartInput) { in.Env = []string{"A=1"} },
+		"prompt":             func(in *StartInput) { in.Prompt = "changed" },
+		"sessionless prompt": func(in *StartInput) { in.SessionlessPrompt = "register first" },
+		"herdr sha":          func(in *StartInput) { in.Herdr.SHA256 = strings.Repeat("b", 64) },
+		"herdr path":         func(in *StartInput) { in.Herdr.Path = "/opt/herdr" },
 	}
 	for name, mutate := range fields {
 		t.Run(name, func(t *testing.T) {
@@ -686,6 +687,8 @@ func TestAgentStartRecordsPendingBeforeEveryMutatingCallAndPreconditionBeforeEac
 
 func TestAgentStartPromptsSettledCodexWithoutNativeSession(t *testing.T) {
 	in := testInput(t)
+	in.SessionlessPrompt = "register first"
+	in.Learning = "\nobserved result"
 	var log []string
 	f := newFake(t, in)
 	f.log, f.never = &log, true
@@ -701,7 +704,7 @@ func TestAgentStartPromptsSettledCodexWithoutNativeSession(t *testing.T) {
 	if got, want := strings.Join(log, " "), "tab_create pane process-info agent_start agent get prompt"; got != want {
 		t.Fatalf("order\n got %s\nwant %s", got, want)
 	}
-	if f.count("agent", "prompt") != 1 || f.count("agent", "prompt", "w1:p2", "do the bounded work") != 1 {
+	if f.count("agent", "prompt") != 1 || f.count("agent", "prompt", "w1:p2", "register first\nobserved result") != 1 {
 		t.Fatalf("want exactly the task prompt: %q", f.calls)
 	}
 	raw, err := os.ReadFile(in.ReceiptPath)

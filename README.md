@@ -883,12 +883,13 @@ An agent takes an Assignment before working on it and marks it done when finishe
 
 ```sh
 ply assignment show ASSIGNMENT-7 --format json       # lifecycle.revision, e.g. 0
-ply assignment take ASSIGNMENT-7 --revision 0 --as claude:<session-id>
+ply assignment take ASSIGNMENT-7 --revision 0
 ply assignment done ASSIGNMENT-7                     # or: release --claim <claim>
 ply assignment list --view archive                   # available (default), taken, archive, all
 ```
 
-`take` prints a claim; `release` needs it. `done` without `--claim` is for the
+`take` uses the current Claude or Codex session label. Pass `--as` to supply a label explicitly.
+`take` prints the claim used by `release`. `done` without `--claim` is for the
 session that took the Assignment `--as <provider>:<session-id>`; with `--claim` the
 claim decides, whoever runs the command. `--revision` is the revision
 `show` just printed, so of two simultaneous takes exactly one succeeds and the other
@@ -928,7 +929,7 @@ revokes the claim as above.
 
 Codex finds the same skill under `~/.agents/skills` and invokes it explicitly with `$skill-name`:
 `codex '$ply-assignment ASSIGNMENT-7 --project ply'`. Single quotes keep the shell
-from expanding `$`. Its take is labelled `codex:<random hex>`.
+from expanding `$`. Its default take label is `codex:<CODEX_THREAD_ID>`.
 
 From inside Herdr, `ply agent assignment` starts one agent in a new visible tab with
 that initial prompt; `--provider` is `claude` (default) or `codex`, with
@@ -999,12 +1000,14 @@ Agents record what they learn in a Project as immutable posts, and read them bac
 through `ply intelligence`:
 
 ```shell script
-ply intelligence draft --kind observation --repo ply --activity PLAN-77/spec --role author --provider claude > draft.json
+ply intelligence draft --kind observation --repo ply --activity PLAN-77/spec --role author > draft.json
 # fill in the empty fields of draft.json
 ply intelligence observe --file draft.json
 ply intelligence observations --after obs-<uuid> --format json
 ply intelligence show obs-<uuid>
 ```
+
+`draft` takes its provider from the current session. Pass `--provider` to override it or to draft outside a session.
 
 A post's `schema` is its kind: `ply.observation/v1` (`observation`) or
 `ply.code-health-review/v1` (`code-health-review`). `draft` sets the ID, `recorded_at`
@@ -1270,6 +1273,9 @@ do. `restart_ready` is a planner's state: `ply agent-status set` refuses it for
 an agent registered with another role. `failed` means the agent has stopped on
 an error it cannot resolve itself.
 
+`ply agent-status set --state working --for 4h` uses the current session and its registered pane.
+`clear` uses the same session. Explicit `--actor` and `--pane` values take precedence.
+
 - `ply agent-status set` and `clear`, `ply agent hello` and `ply agent forget`
   sync the agent's tab. `ply agent list` corrects every tab Herdr shows an
   agent in whose prefix no longer matches, such as one of an expired post.
@@ -1353,8 +1359,13 @@ A job finds its messages again with the ref it sent them with:
 `ply agent start` sends `/ply-agent-start <name> --project <project>` to Claude
 or `$ply-agent-start <name> --project <project>` to Codex. If an earlier start
 may have left a tab behind, Ply adds `--earlier-start-unknown` and warns on stderr.
-Ply passes the selected model, reasoning effort and any quota override to
-`ply agent hello` through the launch environment.
+The prompt includes the definition's instructions, files to read and current learning.
+Ply registers the observed session and sets the role plan named by `Role plan: PLAN-n`.
+For `--here` and tabs without an observed session ID, the prompt includes a filled-in
+`ply agent hello` command. The launch environment supplies its model, effort, plan
+and any quota override. A planner without a wake job gets an hourly one.
+On `--resume`, Ply reads learning again. Changes to the bound instructions or launch
+environment give `input_mismatch`.
 `--print-prompt` uses the pinned provider, or the Claude form for an unpinned
 definition, without reading Herdr or quota.
 

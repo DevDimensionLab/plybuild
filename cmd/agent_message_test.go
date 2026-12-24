@@ -793,7 +793,7 @@ func TestOwnerSendsAndAgentRepliesToTakenMessage(t *testing.T) {
 	}
 	id := sent.Assignment.ID
 	t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
-	run("", "assignment", "take", id, "--revision", "0", "--as", "claude:"+messageRecipientID)
+	run("", "assignment", "take", id, "--revision", "0")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", messageSenderID)
 	if _, err := runMessage(t, herdr, root+"/b/app", "wrong", "agent", "message", "reply", id); err == nil {
 		t.Fatal("another holder replied")

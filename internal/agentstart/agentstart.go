@@ -92,10 +92,18 @@ type StartInput struct {
 	Label        string
 	Env          []string
 	Prompt       string
+	// SessionlessPrompt replaces Prompt only for a ready agent without a native
+	// session ID. Both instructions are bound to the receipt.
+	SessionlessPrompt string
+	// Learning is current context from the named agent's learning store. It
+	// follows the bound instructions and is never persisted in a receipt.
+	Learning     string
 	Herdr        HerdrBinary
 	Precondition func() error
 	// BeforeAgentStart runs once, after reservation and checks, when this call actually launches a provider.
 	BeforeAgentStart func()
+	// BeforePrompt completes registration before the agent can receive work.
+	BeforePrompt func(Receipt) error
 }
 
 type StartFailure struct {
@@ -202,7 +210,7 @@ func validate(in StartInput) error {
 		return invalid("a start in a new workspace takes no workspace")
 	case !in.NewWorkspace && !plain(in.Workspace) || !plain(in.Label):
 		return invalid("workspace and label must be plain non-empty strings")
-	case in.Prompt == "" || !utf8.ValidString(in.Prompt):
+	case in.Prompt == "" || !utf8.ValidString(in.Prompt) || !utf8.ValidString(in.SessionlessPrompt) || !utf8.ValidString(in.Learning):
 		return invalid("prompt must be non-empty UTF-8")
 	case !sha256Hex.MatchString(in.Herdr.SHA256):
 		return invalid("herdr digest must be 64 lowercase hex characters")
@@ -248,6 +256,9 @@ func inputDigest(in StartInput) (string, error) {
 		{Name: "prompt", Value: in.Prompt},
 		{Name: "herdr_path", Value: in.Herdr.Path},
 		{Name: "herdr_sha256", Value: in.Herdr.SHA256},
+	}
+	if in.SessionlessPrompt != "" {
+		fields = append(fields, canonicaljson.Member{Name: "sessionless_prompt", Value: in.SessionlessPrompt})
 	}
 	// Only a start in a new workspace names it, so earlier digests still hold.
 	if in.NewWorkspace {
@@ -621,7 +632,16 @@ func (s *session) prompt() error {
 	if s.codexTrustPrompt() {
 		return s.trustPromptError()
 	}
-	if _, err := s.effect(StagePrompt, ClassPromptResponse, promptArgs(s.r.Pane, s.in.Prompt)); err != nil {
+	if s.in.BeforePrompt != nil {
+		if err := s.in.BeforePrompt(s.r); err != nil {
+			return s.fail(StagePrompt, ClassPrecondition, false, err)
+		}
+	}
+	prompt := s.in.Prompt
+	if s.r.Session == "" && s.in.SessionlessPrompt != "" {
+		prompt = s.in.SessionlessPrompt
+	}
+	if _, err := s.effect(StagePrompt, ClassPromptResponse, promptArgs(s.r.Pane, prompt+s.in.Learning)); err != nil {
 		return err
 	}
 	s.r.Reached = ReachedPromptSubmitted

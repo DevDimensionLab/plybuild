@@ -205,7 +205,8 @@ func TestAgentStatusSetListClearPerProject(t *testing.T) {
 }
 
 func TestAgentStatusRefusesInvalidInput(t *testing.T) {
-	t.Parallel()
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	root := createAssignmentWorkspace(t)
 	for _, args := range [][]string{
 		{"set", "--project", "a", "--actor", "claude:a", "--pane", "w1:p1", "--state", "working"},
@@ -686,5 +687,51 @@ func TestAgentStatusTurnEndSkipsTheRootInitializer(t *testing.T) {
 	turnEnd, _, err := command.Find([]string{"turn-end"})
 	if err != nil || turnEnd.Name() != "turn-end" || turnEnd.PersistentPreRunE == nil || turnEnd.PersistentPreRunE(turnEnd, nil) != nil {
 		t.Fatalf("%v %v", turnEnd, err)
+	}
+}
+
+func TestAgentStatusUsesSessionAndRegisteredPane(t *testing.T) {
+	root, herdr := tabFixture(t, "developer", "dev")
+	t.Setenv("HERDR_PANE_ID", "w9:p9")
+	out, err := runAgentStatusIn(t, herdr, root, "set", "--project", "a", "--state", "working", "--for", "1h", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer agentStatusTabAnswer
+	decodeAssignmentJSON(t, out, &answer)
+	if answer.Item.Actor != "claude:s-1" || answer.Item.Pane != "w1:p1" {
+		t.Fatal(out)
+	}
+	out, err = runAgentStatusIn(t, herdr, root, "clear", "--project", "a")
+	if err != nil || !strings.Contains(out, "claude:s-1 removed: true") {
+		t.Fatal(out, err)
+	}
+}
+
+func TestAgentStatusTurnEndInfersClaudeProvider(t *testing.T) {
+	root := createAssignmentWorkspace(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "session")
+	t.Setenv("CODEX_THREAD_ID", "")
+	out, err := runAgentStatusTurnEnd(t, root, `{"session_id":"session"}`, "--project", "a")
+	if err != nil || out != "" {
+		t.Fatal(out, err)
+	}
+}
+
+func TestAgentStatusExplicitActorAndPaneOverrideSession(t *testing.T) {
+	root, h := tabFixture(t, "developer", "dev")
+	t.Setenv("CODEX_THREAD_ID", "ambiguous")
+	out, err := runAgentStatusIn(t, h, root, "set", "--project", "a", "--actor", "codex:other", "--pane", "w2:p2", "--state", "done", "--for", "1h", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result agentStatusTabAnswer
+	decodeAssignmentJSON(t, out, &result)
+	if result.Item.Actor != "codex:other" || result.Item.Pane != "w2:p2" {
+		t.Fatal(out)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	if _, err := runAgentStatusIn(t, h, root, "set", "--project", "a", "--state", "done", "--for", "1h"); err == nil || !strings.Contains(err.Error(), "--pane") {
+		t.Fatalf("missing registered pane: %v", err)
 	}
 }

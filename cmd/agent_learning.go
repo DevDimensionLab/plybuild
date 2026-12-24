@@ -43,15 +43,12 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time) *co
 		if err != nil {
 			return agentlearning.Store{}, err
 		}
-		if err := validateAgentLearningProjectID(p.ID); err != nil {
-			return agentlearning.Store{}, err
-		}
 		if writing {
 			if _, err := findAgentDefinition(p, name); err != nil {
 				return agentlearning.Store{}, err
 			}
 		}
-		return agentlearning.Open(filepath.Join(root, "agent-data", p.ID, name, "learning"), now), nil
+		return openAgentLearning(root, p.ID, name, now)
 	}
 	add := &cobra.Command{Use: "add <name>", Short: "Record learning for a defined agent", Args: validate, RunE: func(c *cobra.Command, args []string) error {
 		s, err := store(args[0], true)
@@ -100,17 +97,7 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time) *co
 		if format == "json" {
 			return writeAssignmentJSON(c.OutOrStdout(), result)
 		}
-		for _, record := range result.Items {
-			if err := writeAgentLearningText(c.OutOrStdout(), record); err != nil {
-				return err
-			}
-		}
-		for _, invalid := range result.Invalid {
-			if _, err := fmt.Fprintf(c.OutOrStdout(), "Invalid %s: %s\n", invalid.File, invalid.Error); err != nil {
-				return err
-			}
-		}
-		return nil
+		return writeAgentLearningList(c.OutOrStdout(), result)
 	}}
 	list.Flags().IntVar(&limit, "limit", 20, "maximum number of records, newest first")
 	command.AddCommand(add, list, remove)
@@ -158,6 +145,27 @@ func selectAgentLearningProject(root string, defs *workspacedef.Definitions, pro
 func validateAgentLearningProjectID(id string) error {
 	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
 		return fmt.Errorf("project ID must be a single path segment: %q", id)
+	}
+	return nil
+}
+
+func openAgentLearning(root, project, name string, now func() time.Time) (agentlearning.Store, error) {
+	if err := validateAgentLearningProjectID(project); err != nil {
+		return agentlearning.Store{}, err
+	}
+	return agentlearning.Open(filepath.Join(root, "agent-data", project, name, "learning"), now), nil
+}
+
+func writeAgentLearningList(w io.Writer, result agentlearning.ListResult) error {
+	for _, record := range result.Items {
+		if err := writeAgentLearningText(w, record); err != nil {
+			return err
+		}
+	}
+	for _, invalid := range result.Invalid {
+		if _, err := fmt.Fprintf(w, "Invalid %s: %s\n", invalid.File, invalid.Error); err != nil {
+			return err
+		}
 	}
 	return nil
 }

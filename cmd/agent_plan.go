@@ -168,13 +168,25 @@ func assignmentLaunchDetails(d workspace.Dependencies, project, id string) (repo
 	if len(a.Repos) == 1 {
 		repo = a.Repos[0]
 	}
-	for _, ref := range a.Refs {
+	chosen, err := launchPlan(d, project, a.Refs)
+	return repo, chosen, err
+}
+
+func launchPlan(d workspace.Dependencies, project string, refs []string) (*agentregister.Plan, error) {
+	for _, ref := range refs {
 		if p, ok := agentregister.ParsePlan(ref, project); ok {
 			if err := agentPlanExists(d, p); err != nil {
-				return repo, nil, err
+				return nil, err
 			}
-			return repo, &p, nil
+			return &p, nil
 		}
 	}
-	return repo, nil, nil
+	return nil, nil
+}
+
+func launchPlanEnv(env []string, plan *agentregister.Plan) []string {
+	if plan != nil {
+		return append(env, agentPlanEnv+"="+plan.String())
+	}
+	return env
 }
