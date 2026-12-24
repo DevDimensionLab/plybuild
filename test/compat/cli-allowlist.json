@@ -743,7 +743,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (ready, owner_choice, unknown_cause, other_owner, close) and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; waiting_on_item when the item set by ply backlog wait is open; new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent\u2019s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
+        "long": "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. add --topic sets topics at creation. search finds items containing every search word in the title or text. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (ready, owner_choice, unknown_cause, other_owner, close) and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; waiting_on_item when the item set by ply backlog wait is open; new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent\u2019s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
         "path": "ply backlog",
         "runnable": true,
         "short": "Read, append to and set status in a project backlog",
@@ -15887,6 +15887,19 @@
           },
           {
             "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "topic",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "topic label (repeatable)"
+          },
+          {
+            "annotations": {},
             "default": "",
             "deprecated": "",
             "hidden": false,
@@ -15905,7 +15918,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "",
+        "long": "Add a backlog item with text from stdin or a copy of --file. Repeat --topic to set the item's topics when it is created.",
         "path": "ply backlog add",
         "runnable": true,
         "short": "Add a backlog item with text from stdin or a copy of --file",
@@ -22294,6 +22307,89 @@
       },
       "kind": "command_added",
       "path": "ply loop runs"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for search"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          },
+          {
+            "annotations": {},
+            "default": "all",
+            "deprecated": "",
+            "hidden": false,
+            "name": "status",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "which item statuses to search (open, done or all)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "List backlog items whose title or text contains every search word, ignoring case. By default, search includes both open and done items. Output uses the same format as backlog list.",
+        "path": "ply backlog search",
+        "runnable": true,
+        "short": "Search backlog titles and text",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "search <word>..."
+      },
+      "kind": "command_added",
+      "path": "ply backlog search"
     },
     {
       "after": {

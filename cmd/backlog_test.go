@@ -1627,3 +1627,81 @@ func TestBacklogWritesRequestWake(t *testing.T) {
 		})
 	}
 }
+
+func TestBacklogSearchMatchesEveryWordAcrossTitleAndText(t *testing.T) {
+	f := newBacklogFixture(t, "ply", "other")
+	add := func(project, title, text string) backlog.Item {
+		return decodeBacklogItem(t, f.success(t, text, "add", "--project", project, "--agent", backlogTestAgent, "--no-repo", "--title", title, "--format", "json"))
+	}
+	open := add("ply", "Blå plan", "Revider indeksen")
+	done := add("ply", "Indeks", "blå rapport")
+	f.success(t, "", "status", "--project", "ply", "--value", "done", done.ID)
+	partial := add("ply", "Blå", "annet")
+	f.success(t, "indeks", "note", "--project", "ply", partial.ID)
+	add("other", "Blå indeks", "annet")
+	for _, tc := range []struct {
+		status string
+		want   []string
+	}{
+		{"", []string{open.ID, done.ID}},
+		{"all", []string{open.ID, done.ID}},
+		{"open", []string{open.ID}},
+		{"done", []string{done.ID}},
+	} {
+		args := []string{"search", "BLÅ", "INDEKS", "--project", "ply", "--format", "json"}
+		if tc.status != "" {
+			args = append(args, "--status", tc.status)
+		}
+		result := decodeBacklogList(t, f.success(t, "", args...))
+		ids := map[string]bool{}
+		for _, item := range result.Items {
+			ids[item.ID] = true
+		}
+		if result.Project != "ply" || len(result.Items) != len(tc.want) {
+			t.Fatalf("status %q: got %#v, want %v", tc.status, result, tc.want)
+		}
+		for _, id := range tc.want {
+			if !ids[id] {
+				t.Fatalf("status %q: missing %s", tc.status, id)
+			}
+		}
+	}
+	got := f.success(t, "", "search", "indeks", "blå", "--project", "ply", "--status", "done")
+	want := f.success(t, "", "list", "--project", "ply", "--status", "done")
+	if got != want {
+		t.Fatalf("search text = %q, want %q", got, want)
+	}
+}
+
+func TestBacklogAddStoresTopicsOnCreation(t *testing.T) {
+	for _, mode := range []string{"stdin", "file"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newBacklogFixture(t, "ply")
+			args := []string{"add", "--project", "ply", "--agent", backlogTestAgent, "--repo", "code", "--title", "t", "--format", "json"}
+			if mode == "file" {
+				source := filepath.Join(t.TempDir(), "spec.md")
+				if err := os.WriteFile(source, []byte("spec"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--file", source)
+			}
+			item := decodeBacklogItem(t, f.success(t, "tekst", append(args, "--topic", " Web app ", "--topic", "web APP", "--topic", "API, v2")...))
+			stored, err := backlog.Open(filepath.Join(f.roots["ply"], "data", "backlog")).Read(item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"Web app", "API, v2"}
+			if !reflect.DeepEqual(item.Topics, want) || !reflect.DeepEqual(stored.Topics, want) {
+				t.Fatalf("topics in output %v, stored %v, want %v", item.Topics, stored.Topics, want)
+			}
+			before := snapshotTree(t, f.roots)
+			_, err = f.run("tekst", append(args, "--topic", "line\nbreak")...)
+			if err == nil || !strings.Contains(err.Error(), "topics must be") {
+				t.Fatalf("invalid topic: %v", err)
+			}
+			if after := snapshotTree(t, f.roots); !reflect.DeepEqual(before, after) {
+				t.Fatal("invalid topic changed backlog files")
+			}
+		})
+	}
+}

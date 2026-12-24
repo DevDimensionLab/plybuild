@@ -193,21 +193,21 @@ func TestParallelNotesAndTagsAreNotLost(t *testing.T) {
 
 func TestAddStoresNormalizedReposAndRejectsInvalidOnes(t *testing.T) {
 	store := testStore(t, 0x47, 0x53, 0x0e, 0x79, 0x47, 0x53, 0x0e, 0x7a)
-	item, err := store.AddWithAgentAndPriority("t", "x", fixtureAgent, "", "", []string{" code ", "web", "code"})
+	item, err := store.AddWithAgentAndPriority("t", "x", fixtureAgent, "", "", []string{" code ", "web", "code"}, nil)
 	if err != nil || !reflect.DeepEqual(item.Repos, []string{"code", "web"}) {
 		t.Fatalf("add = %+v, %v", item, err)
 	}
 	if read, err := store.Read(item.ID); err != nil || !reflect.DeepEqual(read.Repos, item.Repos) {
 		t.Fatalf("read = %+v, %v", read, err)
 	}
-	filed, err := store.AddFileWithAgentAndPriority("t", sourceFile(t, "spec.md", []byte("spec")), fixtureAgent, "", "", []string{"web"})
+	filed, err := store.AddFileWithAgentAndPriority("t", sourceFile(t, "spec.md", []byte("spec")), fixtureAgent, "", "", []string{"web"}, nil)
 	if err != nil || !reflect.DeepEqual(filed.Repos, []string{"web"}) {
 		t.Fatalf("add file = %+v, %v", filed, err)
 	}
 	before := backlogTree(t, store)
-	_, err = store.AddWithAgentAndPriority("t", "x", fixtureAgent, "", "", []string{"Not A Slug"})
+	_, err = store.AddWithAgentAndPriority("t", "x", fixtureAgent, "", "", []string{"Not A Slug"}, nil)
 	requireClass(t, err, ClassInvalidArguments)
-	_, err = store.AddFileWithAgentAndPriority("t", sourceFile(t, "spec.md", []byte("spec")), fixtureAgent, "", "", []string{"Not A Slug"})
+	_, err = store.AddFileWithAgentAndPriority("t", sourceFile(t, "spec.md", []byte("spec")), fixtureAgent, "", "", []string{"Not A Slug"}, nil)
 	requireClass(t, err, ClassInvalidArguments)
 	if after := backlogTree(t, store); !reflect.DeepEqual(after, before) {
 		t.Fatalf("rejected repos changed the backlog:\nbefore %v\nafter  %v", before, after)

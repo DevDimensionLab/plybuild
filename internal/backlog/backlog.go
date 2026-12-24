@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -173,6 +174,12 @@ func ValidID(id string) bool { return itemID.MatchString(id) }
 
 // List returns all readable items, newest first, and every unreadable *.json file.
 func (s Store) List() (ListResult, error) {
+	return s.ListMatching(nil, nil, nil)
+}
+
+// ListMatching returns summaries whose title or text contains every word,
+// ignoring case. Phases also account for items outside the matches.
+func (s Store) ListMatching(words []string, waiting, inWork map[string]bool) (ListResult, error) {
 	result := ListResult{Items: []Summary{}, Invalid: []InvalidFile{}}
 	items, invalid, err := s.ReadAll()
 	if err != nil {
@@ -191,7 +198,23 @@ func (s Store) List() (ListResult, error) {
 		}
 		result.Items = append(result.Items, summary)
 	}
-	result.SetPhases(nil, nil)
+	result.SetPhases(waiting, inWork)
+	if len(words) > 0 {
+		terms := make([]string, len(words))
+		for i, word := range words {
+			terms[i] = strings.ToLower(word)
+		}
+		matches := result.Items[:0]
+		for i, item := range items {
+			title, text := strings.ToLower(item.Title), strings.ToLower(item.Text)
+			if !slices.ContainsFunc(terms, func(term string) bool {
+				return !strings.Contains(title, term) && !strings.Contains(text, term)
+			}) {
+				matches = append(matches, result.Items[i])
+			}
+		}
+		result.Items = matches
+	}
 	return result, nil
 }
 
@@ -244,11 +267,11 @@ func (s Store) Read(id string) (Item, error) {
 
 // Add creates a new item with a trimmed one-line title and verbatim text.
 func (s Store) Add(title, text, agent string) (Item, error) {
-	return s.AddWithAgentAndPriority(title, text, agent, "", "", nil)
+	return s.AddWithAgentAndPriority(title, text, agent, "", "", nil, nil)
 }
 
-// AddWithAgentAndPriority creates an item with an agent and optional priority, type and repo IDs.
-func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Priority, itemType Type, repos []string) (Item, error) {
+// AddWithAgentAndPriority creates an item with an agent and optional priority, type, repo IDs and topics.
+func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Priority, itemType Type, repos, topics []string) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
 	}
@@ -268,7 +291,7 @@ func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Prior
 	if err := itemType.Validate(); err != nil {
 		return Item{}, err
 	}
-	repos, _, err = checkTags(repos, nil)
+	repos, topics, err = checkTags(repos, topics)
 	if err != nil {
 		return Item{}, err
 	}
@@ -289,7 +312,7 @@ func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Prior
 		if taken {
 			continue
 		}
-		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, Repos: repos, Agent: agent, Priority: priority, Type: itemType}
+		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, Repos: repos, Topics: topics, Agent: agent, Priority: priority, Type: itemType}
 		return item, s.write(item)
 	}
 	return Item{}, errNoUniqueID
