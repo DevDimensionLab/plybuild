@@ -355,6 +355,23 @@ func TestAgentCloseChecksTheForegroundWorktree(t *testing.T) {
 	requireAgentCloseRefusal(t, herdr, cwd, "uncommitted changes")
 }
 
+func TestAgentCloseInTempDirDoesNotCheckTheWorkspaceRepo(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	loopGit(t, cwd, "init")
+	root := filepath.Dir(filepath.Dir(cwd))
+	loopGit(t, root, "init")
+	if err := os.WriteFile(filepath.Join(root, "untracked"), []byte("work"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	temp := filepath.Join(root, ".build", "tmp", "agent-test")
+	if err := os.MkdirAll(temp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	herdr.agents[0].Status = "done"
+	herdr.agents[0].ForegroundCwd = temp
+	requireAgentCloseRefusal(t, herdr, cwd, "could not check the agent's Git worktree")
+}
+
 func TestAgentCloseRefusesAnAmbiguousBindingEvenWithForce(t *testing.T) {
 	t.Run("one session in two panes", func(t *testing.T) {
 		herdr, cwd := registerAgentWithTab(t)

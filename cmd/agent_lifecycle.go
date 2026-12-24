@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/process"
@@ -10,6 +11,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/gitrepo"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
@@ -54,11 +56,15 @@ func (d agentRegisterDependencies) closeAgentTab(ctx context.Context, record age
 		return fmt.Errorf("Herdr did not report the agent's tab")
 	}
 	if !force {
-		if err := checkAgentWorktree(ctx, record.Cwd); err != nil {
+		ceiling, err := d.agentTempCeiling()
+		if err != nil {
+			return err
+		}
+		if err := checkAgentWorktree(ctx, record.Cwd, ceiling); err != nil {
 			return err
 		}
 		if agent.ForegroundCwd != "" && agent.ForegroundCwd != record.Cwd {
-			if err := checkAgentWorktree(ctx, agent.ForegroundCwd); err != nil {
+			if err := checkAgentWorktree(ctx, agent.ForegroundCwd, ceiling); err != nil {
 				return err
 			}
 		}
@@ -113,8 +119,28 @@ func (d agentRegisterDependencies) checkOtherPanes(target agentwork.Identity) er
 	return nil
 }
 
-func checkAgentWorktree(ctx context.Context, cwd string) error {
-	status, _, code, err := gitrepo.Read(ctx, process.SystemRunner().Runner, cwd, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+// agentTempCeiling is the GIT_CEILING_DIRECTORIES ply agent start gives an
+// agent: <workspace>/.build/tmp. Ply's own Git calls drop the caller's GIT_
+// variables, so close passes it again; without it a cwd in a temp dir would be
+// checked as the workspace repository above it.
+func (d agentRegisterDependencies) agentTempCeiling() (string, error) {
+	observed, err := workspace.ObserveContaining(d.workspace)
+	if err != nil {
+		return "", fmt.Errorf("could not find the workspace root: %w", err)
+	}
+	physical, err := filepath.EvalSymlinks(observed.Root)
+	if err != nil {
+		return "", fmt.Errorf("could not resolve the workspace root: %w", err)
+	}
+	return agentTempRoot(physical), nil
+}
+
+func checkAgentWorktree(ctx context.Context, cwd, ceiling string) error {
+	runner := process.SystemRunner().Runner
+	if id, err := gitrepo.IdentifyWithin(ctx, runner, cwd, ceiling); err != nil || !id.Worktree {
+		return fmt.Errorf("could not check the agent's Git worktree; check it or use --force")
+	}
+	status, _, code, err := gitrepo.Read(ctx, runner, cwd, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 	if err != nil || code != 0 {
 		return fmt.Errorf("could not check the agent's Git worktree; check it or use --force")
 	}
