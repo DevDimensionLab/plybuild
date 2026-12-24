@@ -98,6 +98,24 @@ func TestPublishStoresReviewWithMedia(t *testing.T) {
 	}
 }
 
+func TestPublishRejectsEpicChangesWhenReviewAlreadyNamesChanges(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "review.json"), []byte(`{"format_version":2,"title":"Review","changes":null}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "publications")
+	run, err := Open(root).Publish(Request{
+		Project: "a", Category: ReviewCategory, Dir: dir, Entry: "review.json", Title: "Review",
+		ReviewChanges: []ReviewChange{{Repo: "a-app"}},
+	})
+	if err == nil || err.Error() != ClassInvalidArguments+": review.json changes cannot be combined with --epic" || run.Run != "" {
+		t.Fatalf("publish run = %q, error = %v", run.Run, err)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refusal created the publication store or it cannot be checked: %v", err)
+	}
+}
+
 func TestPublishStoresOtherCategoryWithoutReviewManifest(t *testing.T) {
 	dir := t.TempDir()
 	const contents = "![Diagram](diagram.svg)"

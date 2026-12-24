@@ -133,6 +133,7 @@ func DisplayModule(module string) string {
 type Request struct {
 	Project, Repo, Module, Category, Agent, Plan, Dir, Entry, Title, Source, Actor string
 	ConversationID                                                                 string
+	ReviewChanges                                                                  []ReviewChange
 }
 
 // Filter selects runs for List; empty fields match everything. Without
@@ -309,6 +310,7 @@ func checkLine(kind, value string, max int, required bool) error {
 // sourceFile is one regular file found under the producer directory.
 type sourceFile struct {
 	name, path string
+	contents   []byte
 }
 
 // collect lists the regular files under dir, refusing anything else before any copy.
@@ -369,10 +371,12 @@ func (s Store) Publish(r Request) (View, error) {
 	if !containsFile(files, r.Entry) {
 		return View{}, invalid("--entry must name a file in --dir")
 	}
-	if r.Category == reviewCategory {
-		if err := validateReview(r, files); err != nil {
+	if r.Category == ReviewCategory {
+		if err := prepareReview(r, files); err != nil {
 			return View{}, err
 		}
+	} else if r.ReviewChanges != nil {
+		return View{}, invalid("review changes require --category review")
 	}
 	if err := os.MkdirAll(filepath.Join(s.root, relative), 0o755); err != nil {
 		return View{}, ioError("create publication directory", err)
@@ -445,7 +449,7 @@ func copyRun(temp string, files []sourceFile) ([]File, error) {
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return nil, ioError("create run", err)
 		}
-		size, sum, err := copyFile(f.path, target)
+		size, sum, err := copyFile(f, target)
 		if err != nil {
 			return nil, err
 		}
@@ -454,12 +458,16 @@ func copyRun(temp string, files []sourceFile) ([]File, error) {
 	return result, nil
 }
 
-func copyFile(source, target string) (int64, string, error) {
-	in, err := os.Open(source)
-	if err != nil {
-		return 0, "", ioError("read --dir", err)
+func copyFile(source sourceFile, target string) (int64, string, error) {
+	var in io.Reader = bytes.NewReader(source.contents)
+	if source.contents == nil {
+		file, err := os.Open(source.path)
+		if err != nil {
+			return 0, "", ioError("read --dir", err)
+		}
+		defer func() { _ = file.Close() }()
+		in = file
 	}
-	defer func() { _ = in.Close() }()
 	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return 0, "", ioError("write run", err)

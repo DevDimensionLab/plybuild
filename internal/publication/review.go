@@ -17,11 +17,24 @@ import (
 )
 
 const (
-	reviewCategory = "review"
+	ReviewCategory = "review"
 	reviewManifest = "review.json"
 )
 
-func validateReview(r Request, files []sourceFile) error {
+// ReviewKey links a review run to a human-input question.
+func ReviewKey(run string) string {
+	return ReviewCategory + "/" + strings.ToLower(run)
+}
+
+type ReviewChange struct {
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
+	Base   string `json:"base"`
+	Head   string `json:"head"`
+	Files  int    `json:"files"`
+}
+
+func prepareReview(r Request, files []sourceFile) error {
 	if !containsFile(files, reviewManifest) {
 		return invalid(reviewManifest + " is required for --category review")
 	}
@@ -29,6 +42,37 @@ func validateReview(r Request, files []sourceFile) error {
 	if err != nil {
 		return ioError("read "+reviewManifest, err)
 	}
+	if err := validateReview(r, files, raw); err != nil || r.ReviewChanges == nil {
+		return err
+	}
+	var manifest map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return invalid(reviewManifest + " must contain a valid JSON object")
+	}
+	for field := range manifest {
+		if strings.EqualFold(field, "changes") {
+			return invalid(reviewManifest + " changes cannot be combined with --epic")
+		}
+	}
+	changes, err := json.Marshal(r.ReviewChanges)
+	if err != nil {
+		return ioError("encode review changes", err)
+	}
+	manifest["changes"] = changes
+	updated, err := json.Marshal(manifest)
+	if err != nil {
+		return ioError("encode "+reviewManifest, err)
+	}
+	for i := range files {
+		if files[i].name == reviewManifest {
+			files[i].contents = append(updated, '\n')
+			break
+		}
+	}
+	return nil
+}
+
+func validateReview(r Request, files []sourceFile, raw []byte) error {
 	var manifest *struct {
 		Title, Images, Video, Poster json.RawMessage
 		FormatVersion                json.RawMessage `json:"format_version"`
@@ -148,17 +192,17 @@ func checkVideoLength(file, name string, steps int) error {
 // Changes are optional at publication time. Only an exact row can approve
 // integration, regardless of other fields or unrelated rows in the package.
 func (s Store) ReviewHasChange(project, key, repo, head string) (bool, error) {
-	run, ok := strings.CutPrefix(key, reviewCategory+"/")
+	run, ok := strings.CutPrefix(key, ReviewCategory+"/")
 	if !ok || run == "" {
 		return false, fmt.Errorf("%q is not a review publication key", key)
 	}
-	runs, err := s.List(Filter{Category: reviewCategory, All: true, Modules: true})
+	runs, err := s.List(Filter{Category: ReviewCategory, All: true, Modules: true})
 	if err != nil {
 		return false, err
 	}
 	var review *View
 	for _, v := range runs.Items {
-		if v.Project == project && v.Category == reviewCategory && strings.ToLower(v.Run) == run {
+		if v.Project == project && v.Category == ReviewCategory && ReviewKey(v.Run) == key {
 			if review != nil {
 				return false, fmt.Errorf("more than one review matches %s in Project %s", key, project)
 			}

@@ -2,9 +2,12 @@ package cmd
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,7 +15,9 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/publication"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
@@ -85,6 +90,191 @@ func addTestPlan(t *testing.T, root string) {
 	t.Helper()
 	if _, err := runPlan(t, root, planV1Snapshot, "add", "--project", "a", "--actor", "ply-epic", "--reason", "test"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPublicationPublishReviewCreatesQuestionAndEpicChanges(t *testing.T) {
+	registerSession(t, "", "review-publisher")
+	f := newDeliveryFixture(t)
+	const manifest = `{"format_version":2,"title":"Review","details":"details.md"}`
+	dir := producerDir(t, f.root, "review", map[string]string{
+		"slides.md": "# Review", "details.md": "Details", "review.json": manifest,
+	})
+	out, err := runPublication(t, f.root, "publish", "--project", "project", "--repo", "repo",
+		"--category", "review", "--epic", "epic", "--dir", dir, "--entry", "slides.md", "--title", "Review",
+		"--activity-id", "review", "--activity-title", "Review", "--text", "Godta endringen?", "--reason", "Godkjenning av Epic.",
+		"--format", "json")
+	var published struct {
+		publication.View
+		QuestionID string `json:"question_id"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &published) != nil || published.QuestionID == "" {
+		t.Fatalf("publish review: %s, %v", out, err)
+	}
+	q, err := humaninput.Show(humaninput.SystemDependencies(), f.root, published.QuestionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "review/" + strings.ToLower(published.Run)
+	if q.PublicationKey != key || q.Scope.ProjectID != "project" || q.Scope.RepoID == nil || *q.Scope.RepoID != "repo" ||
+		q.Text != "Godta endringen?" || len(q.Options) != 2 || q.Options[0].ID != "godta" ||
+		q.Options[0].Label != "Godta (anbefalt)" || q.Options[1].ID != "avvis" {
+		t.Fatalf("question %+v", q)
+	}
+	stored, err := os.ReadFile(filepath.Join(published.Path, "review.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var review struct {
+		Details string
+		Changes []struct {
+			Repo, Branch, Base, Head string
+			Files                    int
+		}
+	}
+	if err := json.Unmarshal(stored, &review); err != nil || review.Details != "details.md" || len(review.Changes) != 1 {
+		t.Fatalf("stored manifest %s, %v", stored, err)
+	}
+	if row := review.Changes[0]; row.Repo != "repo" || row.Branch != "refs/heads/epic" ||
+		row.Base != f.base || row.Head != f.head || row.Files != 1 {
+		t.Fatalf("change %+v", row)
+	}
+	for _, file := range published.Files {
+		if file.Name == "review.json" && (file.Size != int64(len(stored)) || file.SHA256 != fmt.Sprintf("%x", sha256.Sum256(stored))) {
+			t.Fatalf("manifest metadata %+v", file)
+		}
+	}
+	if match, err := f.publications.ReviewHasChange("project", key, "repo", f.head); err != nil || !match {
+		t.Fatalf("approval lookup: %t, %v", match, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "review.json"))
+	if err != nil || string(raw) != manifest {
+		t.Fatalf("source manifest %s, %v", raw, err)
+	}
+}
+
+func TestPublicationPublishRejectsReviewArgumentsBeforeStoring(t *testing.T) {
+	for _, tc := range []struct {
+		name, category, session, detail string
+		extra                           []string
+	}{
+		{"category for epic", "code-map", "", "--category review", []string{"--epic", "epic"}},
+		{"category for question", "code-map", "", "--category review", []string{"--text", "Review?"}},
+		{"missing session", "review", "", "CODEX_THREAD_ID", []string{"--text", "Review?", "--reason", "Reason", "--activity-id", "review", "--activity-title", "Review"}},
+		{"invalid options", "review", "review-publisher", "corresponding", []string{"--text", "Review?", "--reason", "Reason", "--activity-id", "review", "--activity-title", "Review", "--option", "yes"}},
+		{"missing epic", "review", "", "not registered", []string{"--epic", "absent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registerSession(t, "", tc.session)
+			root := createAssignmentWorkspace(t)
+			dir := producerDir(t, root, "review", map[string]string{
+				"slides.md": "# Review", "review.json": `{"format_version":2,"title":"Review"}`,
+			})
+			args := []string{"publish", "--project", "a", "--category", tc.category, "--dir", dir, "--entry", "slides.md", "--title", "Review"}
+			out, err := runPublication(t, filepath.Join(root, "a"), append(args, tc.extra...)...)
+			if err == nil || !strings.Contains(err.Error(), tc.detail) || out != "" {
+				t.Fatalf("publish: %q, %v, want %q", out, err, tc.detail)
+			}
+			if _, err := os.Stat(filepath.Join(root, "a", "data", "publications")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("refusal left a publication store or it cannot be checked: %v", err)
+			}
+		})
+	}
+}
+
+func TestPublicationPublishReviewDiffsFromDeliveryBranch(t *testing.T) {
+	f := newDeliveryFixture(t)
+	input := taskwork.EpicBaseInput{EpicID: "epic", RepoID: "repo"}
+	preview, err := taskwork.UpdateEpicBase(f.d, input)
+	if err != nil || preview.Confirmation == nil {
+		t.Fatalf("preview Epic base update: %+v, %v", preview, err)
+	}
+	input.Apply, input.Confirmation = true, *preview.Confirmation
+	if _, err := taskwork.UpdateEpicBase(f.d, input); err != nil {
+		t.Fatal(err)
+	}
+	// Advance the delivery branch independently so the merge base differs
+	// from both the registered Task base and the delivery branch tip.
+	loopGit(t, f.repo, "commit", "--allow-empty", "-m", "advance target")
+	loopGit(t, f.repo, "push", f.remote, "refs/heads/main")
+	dir := producerDir(t, f.root, "review", map[string]string{
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
+	out, err := runPublication(t, f.root, "publish", "--project", "project", "--category", "review",
+		"--epic", "epic", "--dir", dir, "--entry", "review.json", "--title", "Review", "--format", "json")
+	var run publication.View
+	if err != nil || json.Unmarshal([]byte(out), &run) != nil {
+		t.Fatalf("publish review: %s, %v", out, err)
+	}
+	stored, err := os.ReadFile(filepath.Join(run.Path, "review.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var review struct{ Changes []publication.ReviewChange }
+	if err := json.Unmarshal(stored, &review); err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Changes) != 1 || review.Changes[0].Base != f.base ||
+		review.Changes[0].Head != f.head || review.Changes[0].Files != 1 {
+		t.Fatalf("changes %+v, want base %s, head %s and one changed file", review.Changes, f.base, f.head)
+	}
+}
+
+func TestPublicationPublishReviewReportsStoredRunAndRecoverableQuestion(t *testing.T) {
+	registerSession(t, "", "review-publisher")
+	root := createWorkspaceWithQuestionRepos(t)
+	origin := filepath.Join(root, "a", "app")
+	t.Chdir(origin)
+	lock := filepath.Join(hiStoreDirs(t, root)["a"], "store.lock")
+	if err := os.MkdirAll(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := producerDir(t, root, "review", map[string]string{
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
+	const questionText = "Use the owner's \"draft\" containing $HOME?"
+	out, err := runPublication(t, origin, "publish", "--project", "a", "--repo", "a-lib", "--category", "review",
+		"--dir", dir, "--entry", "review.json", "--title", "Review", "--format", "json",
+		"--activity-id", "review", "--activity-title", "Review", "--text", questionText, "--reason", "Choose a draft.",
+		"--option", "yes", "--label", "Yes (anbefalt)", "--consequence", "Proceed.",
+		"--option", "no", "--label", "No", "--consequence", "Wait.")
+	var run struct {
+		publication.View
+		QuestionID string `json:"question_id"`
+	}
+	if err == nil || json.Unmarshal([]byte(out), &run) != nil || run.Run == "" || run.QuestionID != "" {
+		t.Fatalf("partial publish: %s, %v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(run.Path, "review.json")); err != nil {
+		t.Fatal(err)
+	}
+	before, recovery, ok := strings.Cut(err.Error(), "\nply workflow input ask ")
+	if !ok || !strings.Contains(before, "run "+run.Run+" was stored") {
+		t.Fatalf("partial publish error: %v", err)
+	}
+	if err := os.Rename(lock, lock+"-blocked"); err != nil {
+		t.Fatal(err)
+	}
+	// Let the shell parse the printed command and pass its exact arguments
+	// to the in-process CLI. No installed Ply is involved.
+	argv, parseErr := exec.Command("sh", "-c", "ply() { printf '%s\\0' \"$@\"; }\nply workflow input ask "+recovery).Output()
+	if parseErr != nil {
+		t.Fatal(parseErr)
+	}
+	args := strings.Split(strings.TrimSuffix(string(argv), "\x00"), "\x00")
+	if len(args) < 3 || args[0] != "workflow" || args[1] != "input" || args[2] != "ask" {
+		t.Fatalf("recovery arguments: %q", args)
+	}
+	raw, retryErr := hiRun(t, humaninput.SystemDependencies(), args[2:]...)
+	var q humaninput.Question
+	if retryErr != nil || json.Unmarshal(raw, &q) != nil || q.PublicationKey != publication.ReviewKey(run.Run) ||
+		q.Scope.ProjectID != "a" || q.Scope.RepoID == nil || *q.Scope.RepoID != "a-lib" || q.Text != questionText ||
+		len(q.Options) != 2 || q.Options[0].ID != "yes" || q.Options[1].ID != "no" {
+		t.Fatalf("recovery: %s, %v", raw, retryErr)
+	}
+	var inputErr *humaninput.Error
+	if !errors.As(err, &inputErr) || inputErr.Code != humaninput.CodeOutcomeUnknown {
+		t.Fatalf("partial publish error lost the human-input class: %v", err)
 	}
 }
 

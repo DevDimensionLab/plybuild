@@ -11,6 +11,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -85,6 +86,8 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 	var request publication.Request
 	var filter publication.Filter
 	var run string
+	var epic string
+	var questionFlags questionDraftFlags
 	addFlags := func(c *cobra.Command) *cobra.Command {
 		c.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
 		c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
@@ -130,8 +133,15 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 		Long: "Copy every regular file under --dir as a new run of the repo (--repo) or the whole Project (no --repo), the category and optionally the agent.\n" +
 			"--entry names the file to open; --plan links the run to a plan of the Project, which must exist; --source is a short producer ID such as a commit.\n" +
 			"--category review requires review.json with format_version 2 and a non-empty title. Optional images must list .png or .svg files at the root of --dir and include every inline image in a Markdown entry. Optional video and poster must name files at the root of --dir. A video must be a readable mp4 of at least 6 seconds; optional video_steps (a positive integer, requires video) raises that to 6 seconds per step.\n" +
+			"With --category review, --epic fills changes in the stored review.json from every repository bound to that Epic. The source review.json must omit changes.\n" +
+			"With --category review, --text, --reason, --activity-id and --activity-title ask a question scoped to the publication's Project and repository. Repeat --option, --label and --consequence for 2–6 custom choices, or omit them for Godta and Avvis. The question requires CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID and adds question_id to the result.\n" +
 			"Symlinks, publication.json at the top, and more than 1000 files are refused before anything is stored. The actor is --actor or PLY_ACTOR.",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			ask := slices.ContainsFunc(questionFlagNames, cmd.Flags().Changed)
+			useEpic := cmd.Flags().Changed("epic")
+			if (ask || useEpic) && request.Category != publication.ReviewCategory {
+				return publicationInvalidArguments("--epic and question flags require --category review")
+			}
 			s, err := open()
 			if err != nil {
 				return err
@@ -145,6 +155,21 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 					return err
 				}
 			}
+			deps := humaninput.SystemDependencies()
+			deps.Workspace.Dependencies = d
+			var question publicationQuestion
+			if ask {
+				question, err = preparePublicationQuestion(deps, request, questionFlags)
+				if err != nil {
+					return err
+				}
+			}
+			if useEpic {
+				request.ReviewChanges, err = publicationEpicChanges(deps.Workspace, request.Project, epic)
+				if err != nil {
+					return err
+				}
+			}
 			if request.Actor == "" {
 				request.Actor = os.Getenv("PLY_ACTOR")
 			}
@@ -153,7 +178,13 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			if v.Run == "" {
 				return err
 			}
-			if writeErr := readback(cmd, v); writeErr != nil && err == nil {
+			var questionID string
+			if ask {
+				var askErr error
+				questionID, askErr = question.ask(deps, v.Run)
+				err = errors.Join(err, askErr)
+			}
+			if writeErr := writePublicationPublish(cmd.OutOrStdout(), format, v, questionID); writeErr != nil && err == nil {
 				err = &publication.Error{Class: publication.ClassIOError, Detail: fmt.Sprintf("run %s was stored; writing its readback failed", v.Run)}
 			}
 			return err
@@ -169,6 +200,8 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 	publishCommand.Flags().StringVar(&request.Title, "title", "", "one line (required)")
 	publishCommand.Flags().StringVar(&request.Source, "source", "", "short producer ID such as a commit")
 	publishCommand.Flags().StringVar(&request.Actor, "actor", "", "who publishes (default: PLY_ACTOR)")
+	publishCommand.Flags().StringVar(&epic, "epic", "", "Epic whose repository changes fill the stored review.json")
+	questionFlags.bind(publishCommand)
 
 	listCommand := addFlags(&cobra.Command{
 		Use:   "list",
@@ -266,6 +299,21 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 	withdrawCommand.Flags().StringVar(&withdrawActor, "actor", "", "who withdraws (default: PLY_ACTOR)")
 	addShareCommands(command, addFlags, open, func() workspace.ProjectRecord { return resolved }, d, state, config, start, &format)
 	return command
+}
+
+func writePublicationPublish(out io.Writer, format string, v publication.View, questionID string) error {
+	if format == "json" {
+		return writeAssignmentJSON(out, struct {
+			publication.View
+			QuestionID string `json:"question_id,omitempty"`
+		}{v, questionID})
+	}
+	body := publicationText(v)
+	if questionID != "" {
+		body += "question_id " + questionID + "\n"
+	}
+	_, err := io.WriteString(out, body)
+	return err
 }
 
 // resolvePublicationProject maps Project lookup failures to fixed details

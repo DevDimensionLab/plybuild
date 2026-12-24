@@ -379,7 +379,7 @@ print(len(items),'checked')
 // of the same definitions.
 func TestHI07ContractBundleIsLockedAndMatchesActualOutput(t *testing.T) {
 	locked := map[string]string{
-		"README.md":                           "cdc3c5f849472b7102cd2f05c63ad6a8defff1d13e18e9af5295ca9508c10dfa",
+		"README.md":                           "41b3c6f61313d5f118f28006e0ac28fd89c142bd28dad1d68901ab84a9069df4",
 		"workflow-human-input-v1.schema.json": "d0ba4231d8d2af2f33a41e550947018fcce6da0af4ce99e589548bfc8d53f1ec",
 		"examples.json":                       "b3ece8923ffc17b6b31d014a7a93560b4864c15b1dfb1bab67daccf01cb45425",
 	}
@@ -667,6 +667,41 @@ func TestWorkflowInputAskPublishesFromFlagsAndSession(t *testing.T) {
 	if !slices.Equal(question.Options, want) || question.State != humaninput.StateWaiting ||
 		!slices.Equal(question.BacklogItems, []string{item.ID}) {
 		t.Fatalf("unexpected published question: %s", raw)
+	}
+}
+
+func createWorkspaceWithQuestionRepos(t *testing.T) string {
+	t.Helper()
+	root := createAssignmentWorkspace(t)
+	for _, path := range []string{"a/app", "a/lib", "b/app"} {
+		loopGit(t, filepath.Join(root, filepath.FromSlash(path)), "init", "-b", "main")
+	}
+	return root
+}
+
+func TestWorkflowInputAskSelectsExplicitProjectAndRepository(t *testing.T) {
+	root := createWorkspaceWithQuestionRepos(t)
+	registerSession(t, "", "ask-with-scope")
+	d := humaninput.SystemDependencies()
+	origin := filepath.Join(root, "a", "app")
+	t.Chdir(origin)
+	args := []string{"ask", "--publication", "review/explicit", "--activity-id", "review",
+		"--activity-title", "Review", "--text", "Which draft?", "--reason", "There are two drafts."}
+	raw, err := hiRun(t, d, append(args, "--project", "a", "--repo", "a-lib")...)
+	var q humaninput.Question
+	if err != nil || json.Unmarshal(raw, &q) != nil || q.Scope.ProjectID != "a" ||
+		q.Scope.RepoID == nil || *q.Scope.RepoID != "a-lib" || q.Source.OriginCWD != origin {
+		t.Fatalf("explicit ask: %s, %v", raw, err)
+	}
+	if _, err := hiRun(t, d, append(args, "--project", "b", "--repo", "b-app")...); err == nil ||
+		!strings.HasPrefix(err.Error(), humaninput.CodeScopeInvalid+":") {
+		t.Fatalf("ask from outside selected project: %v", err)
+	}
+	t.Chdir(root)
+	raw, err = hiRun(t, d, append(args, "--repo", "a-lib")...)
+	var projectErr *workspace.ProjectError
+	if len(raw) != 0 || !errors.As(err, &projectErr) || projectErr.Class != workspace.ErrorProjectInvalidArguments {
+		t.Fatalf("ask without a project from outside all wrappers: %s, %v", raw, err)
 	}
 }
 

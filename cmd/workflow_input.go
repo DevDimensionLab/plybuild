@@ -77,17 +77,61 @@ func writeInput(c *cobra.Command, workspace string, value any, err error) error 
 	return err
 }
 
+type questionDraftFlags struct {
+	draft                     humaninput.QuestionDraft
+	ids, labels, consequences []string
+}
+
+var questionFlagNames = []string{"activity-id", "activity-title", "text", "reason", "option", "label", "consequence"}
+
+func (f *questionDraftFlags) bind(c *cobra.Command) {
+	c.Flags().StringVar(&f.draft.ActivityID, "activity-id", "", "stable lowercase activity ID")
+	c.Flags().StringVar(&f.draft.ActivityTitle, "activity-title", "", "activity title")
+	c.Flags().StringVar(&f.draft.Text, "text", "", "question text")
+	c.Flags().StringVar(&f.draft.Reason, "reason", "", "why the answer is needed")
+	c.Flags().StringArrayVar(&f.ids, "option", nil, "choice ID (repeatable)")
+	c.Flags().StringArrayVar(&f.labels, "label", nil, "choice label in option order (repeatable)")
+	c.Flags().StringArrayVar(&f.consequences, "consequence", nil, "choice consequence in option order (repeatable)")
+}
+
+func (f questionDraftFlags) prepare(requirePublication bool) (humaninput.QuestionDraft, error) {
+	draft := f.draft
+	if (requirePublication && draft.PublicationKey == "") ||
+		draft.ActivityID == "" || draft.ActivityTitle == "" || draft.Text == "" || draft.Reason == "" {
+		if requirePublication {
+			return draft, inputInvalid("--publication, --activity-id, --activity-title, --text and --reason are required")
+		}
+		return draft, inputInvalid("--activity-id, --activity-title, --text and --reason are required")
+	}
+	if len(f.ids) != len(f.labels) || len(f.ids) != len(f.consequences) {
+		return draft, inputInvalid("each --option needs a corresponding --label and --consequence")
+	}
+	draft.Kind, draft.SchemaVersion = humaninput.DraftKind, humaninput.SchemaVersion
+	draft.AnswerKind = humaninput.AnswerText
+	draft.Options = make([]humaninput.Option, len(f.ids))
+	for i, id := range f.ids {
+		draft.AnswerKind = humaninput.AnswerChoice
+		draft.Options[i] = humaninput.Option{ID: id, Label: f.labels[i], Consequence: f.consequences[i]}
+	}
+	provider, session, err := agentSession()
+	if err != nil {
+		return draft, inputInvalid("set exactly one of CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID to identify the asking session")
+	}
+	draft.Provider, draft.SessionID = provider, &session
+	return draft, nil
+}
+
 func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 	var f inputFlags
-	draft := humaninput.QuestionDraft{Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion}
-	var file, task string
-	var ids, labels, consequences []string
+	var question questionDraftFlags
+	var file, task, project, repo string
 	ask := &cobra.Command{
 		Use:   "ask",
 		Short: "Publish, or find again, one question from a stable publication key",
 		Long: "Publish a question with --publication, --activity-id, --activity-title, --text and --reason. " +
 			"For a choice question, repeat --option, --label and --consequence 2–6 times each. The first ID, label and consequence form the first option, and so on. Omit all three for an exact text answer. " +
 			"The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. " +
+			"With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. " +
 			"Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. " +
 			"Repeating the same key and content returns the original question. Changed content needs a new key. " +
 			"Use --format text for one question_id line, or --format json for the full result. " +
@@ -102,7 +146,7 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 				if e := f.check(true); e != nil {
 					return e
 				}
-				for _, name := range []string{"publication", "activity-id", "activity-title", "text", "reason", "option", "label", "consequence", "task", "backlog-item"} {
+				for _, name := range append([]string{"publication", "task", "backlog-item", "project", "repo"}, questionFlagNames...) {
 					if c.Flags().Changed(name) {
 						return inputInvalid("--file cannot be combined with --" + name)
 					}
@@ -117,26 +161,13 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 				q, e := humaninput.AskDraft(d, f.workspace, fromFile)
 				return writeInput(c, f.workspace, q, e)
 			}
-			if draft.PublicationKey == "" || draft.ActivityID == "" || draft.ActivityTitle == "" || draft.Text == "" || draft.Reason == "" {
-				return inputInvalid("--publication, --activity-id, --activity-title, --text and --reason are required")
-			}
-			if len(ids) != len(labels) || len(ids) != len(consequences) {
-				return inputInvalid("each --option needs a corresponding --label and --consequence")
-			}
-			draft.AnswerKind = humaninput.AnswerText
-			draft.Options = make([]humaninput.Option, len(ids))
-			for i, id := range ids {
-				draft.AnswerKind = humaninput.AnswerChoice
-				draft.Options[i] = humaninput.Option{ID: id, Label: labels[i], Consequence: consequences[i]}
+			draft, e := question.prepare(true)
+			if e != nil {
+				return e
 			}
 			if c.Flags().Changed("task") {
 				draft.TaskID = &task
 			}
-			provider, session, e := agentSession()
-			if e != nil {
-				return inputInvalid("set exactly one of CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID to identify the asking session")
-			}
-			draft.Provider, draft.SessionID = provider, &session
 			if c.Flags().Changed("workspace") && f.workspace == "" {
 				return inputInvalid("--workspace must name a Ply workspace root")
 			}
@@ -145,7 +176,23 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 				return e
 			}
 			draft.OriginCWD = cwd
-			q, e := humaninput.AskFromOrigin(d, root, draft)
+			var q humaninput.Question
+			if c.Flags().Changed("project") || c.Flags().Changed("repo") {
+				if project == "" {
+					resolved, e := workspace.ResolveDefinedProject(d.Workspace.Dependencies, "")
+					if e != nil {
+						return e
+					}
+					project = string(resolved.ID)
+				}
+				draft.ProjectID = project
+				if repo != "" {
+					draft.RepoID = &repo
+				}
+				q, e = humaninput.AskDraft(d, root, draft)
+			} else {
+				q, e = humaninput.AskFromOrigin(d, root, draft)
+			}
 			if e == nil && f.format == "text" {
 				_, e = fmt.Fprintln(c.OutOrStdout(), "question_id", q.QuestionID)
 				return e
@@ -157,16 +204,12 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 	ask.Flags().Lookup("workspace").Usage = "physical absolute Ply workspace root (inferred from cwd unless using --file)"
 	ask.Flags().Lookup("format").Usage = "result format (json or text; text prints question_id for flag-based questions)"
 	ask.Flags().StringVar(&file, "file", "", "absolute physical regular file with the question draft (maximum 256 KiB)")
-	ask.Flags().StringVar(&draft.PublicationKey, "publication", "", "stable lowercase publication key")
-	ask.Flags().StringVar(&draft.ActivityID, "activity-id", "", "stable lowercase activity ID")
-	ask.Flags().StringVar(&draft.ActivityTitle, "activity-title", "", "activity title")
-	ask.Flags().StringVar(&draft.Text, "text", "", "question text")
-	ask.Flags().StringVar(&draft.Reason, "reason", "", "why the answer is needed")
-	ask.Flags().StringArrayVar(&ids, "option", nil, "choice ID (repeatable)")
-	ask.Flags().StringArrayVar(&labels, "label", nil, "choice label in option order (repeatable)")
-	ask.Flags().StringArrayVar(&consequences, "consequence", nil, "choice consequence in option order (repeatable)")
+	ask.Flags().StringVar(&question.draft.PublicationKey, "publication", "", "stable lowercase publication key")
+	ask.Flags().StringVar(&project, "project", "", "Project ID for an explicitly scoped question")
+	ask.Flags().StringVar(&repo, "repo", "", "repository ID of the selected Project (default: the whole Project with --project)")
+	question.bind(ask)
 	ask.Flags().StringVar(&task, "task", "", "existing Task ID")
-	ask.Flags().StringArrayVar(&draft.BacklogItems, "backlog-item", nil, "backlog item ID (repeatable)")
+	ask.Flags().StringArrayVar(&question.draft.BacklogItems, "backlog-item", nil, "backlog item ID (repeatable)")
 	return ask
 }
 

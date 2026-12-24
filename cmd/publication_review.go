@@ -1,0 +1,115 @@
+package cmd
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/devdimensionlab/plybuild/internal/delivery"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/publication"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+)
+
+type publicationQuestion struct {
+	root  string
+	draft humaninput.QuestionDraft
+}
+
+func preparePublicationQuestion(d humaninput.Dependencies, r publication.Request, flags questionDraftFlags) (publicationQuestion, error) {
+	if len(flags.ids) == 0 && len(flags.labels) == 0 && len(flags.consequences) == 0 {
+		flags.ids = []string{"godta", "avvis"}
+		flags.labels = []string{"Godta (anbefalt)", "Avvis"}
+		flags.consequences = []string{"Pakken godkjennes.", "Pakken avvises."}
+	}
+	draft, err := flags.prepare(false)
+	if err != nil {
+		return publicationQuestion{}, err
+	}
+	root, origin, err := inputWorkspace(d, "")
+	if err != nil {
+		return publicationQuestion{}, err
+	}
+	draft.ProjectID, draft.OriginCWD = r.Project, origin
+	if r.Repo != "" {
+		draft.RepoID = &r.Repo
+	}
+	// The actual run key is assigned by Publish. Validate the shape and
+	// scope with a key in the same namespace before writing either result.
+	draft.PublicationKey = publication.ReviewKey("pending")
+	if err := humaninput.CheckDraft(d, root, draft); err != nil {
+		return publicationQuestion{}, err
+	}
+	return publicationQuestion{root: root, draft: draft}, nil
+}
+
+func (q publicationQuestion) ask(d humaninput.Dependencies, run string) (string, error) {
+	q.draft.PublicationKey = publication.ReviewKey(run)
+	result, err := humaninput.AskDraft(d, q.root, q.draft)
+	if err != nil {
+		return "", fmt.Errorf("%w\nrun %s was stored; complete its question with:\n%s", err, run, q.recoveryCommand())
+	}
+	return result.QuestionID, nil
+}
+
+func (q publicationQuestion) recoveryCommand() string {
+	var command strings.Builder
+	command.WriteString("ply workflow input ask")
+	add := func(flag, value string) {
+		fmt.Fprintf(&command, " --%s='%s'", flag, strings.ReplaceAll(value, "'", "'\"'\"'"))
+	}
+	add("workspace", q.root)
+	add("project", q.draft.ProjectID)
+	if q.draft.RepoID != nil {
+		add("repo", *q.draft.RepoID)
+	}
+	add("publication", q.draft.PublicationKey)
+	add("activity-id", q.draft.ActivityID)
+	add("activity-title", q.draft.ActivityTitle)
+	add("text", q.draft.Text)
+	add("reason", q.draft.Reason)
+	for _, option := range q.draft.Options {
+		add("option", option.ID)
+		add("label", option.Label)
+		add("consequence", option.Consequence)
+	}
+	return command.String()
+}
+
+func publicationEpicChanges(d taskwork.Dependencies, project, id string) ([]publication.ReviewChange, error) {
+	epic, err := taskwork.ShowEpic(d, taskwork.EpicID(id))
+	if err != nil {
+		return nil, err
+	}
+	if epic.Epic.ID == "" {
+		return nil, publicationInvalidArguments("--epic must name a registered Epic")
+	}
+	if string(epic.Epic.ProjectID) != project {
+		return nil, publicationInvalidArguments("--epic must belong to project " + project)
+	}
+	_, repos, err := d.Projects.Snapshot(epic.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	changes := make([]publication.ReviewChange, 0, len(epic.Epic.RepoBindings))
+	// ShowEpic returns the observed worktree and freshness in binding order.
+	for i, binding := range epic.Epic.RepoBindings {
+		worktree := epic.Observed[i]
+		fresh := epic.Freshness[i]
+		if worktree.OID == nil || fresh.Ref != "fresh" || fresh.GitCommonDir != "fresh" || fresh.Locator != "fresh" || fresh.InventoryMatch != "fresh" {
+			return nil, publicationInvalidArguments(fmt.Sprintf("cannot observe the worktree at %s for Epic %s in repo %s", binding.Worktree.Ref, id, binding.RepoID))
+		}
+		repo := slices.IndexFunc(repos, func(repo workspace.RepoRecord) bool { return repo.ID == binding.RepoID })
+		if repo < 0 || repos[repo].GitCommonDir != binding.GitCommonDir {
+			return nil, publicationInvalidArguments(fmt.Sprintf("repo %s no longer matches its binding in Epic %s", binding.RepoID, id))
+		}
+		head := *worktree.OID
+		base, files, err := delivery.ReviewDiff(repos[repo].Locator, repos[repo].Remote, head)
+		if err != nil {
+			return nil, fmt.Errorf("Epic %s repo %s: %w", id, binding.RepoID, err)
+		}
+		changes = append(changes, publication.ReviewChange{Repo: string(binding.RepoID), Branch: binding.Worktree.Ref, Base: base, Head: head, Files: files})
+	}
+	return changes, nil
+}

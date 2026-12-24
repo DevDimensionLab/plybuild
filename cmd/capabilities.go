@@ -161,7 +161,7 @@ func coreCapabilities(build capabilityBuild) capabilityCatalog {
 		selectors    []string
 		kinds        []string
 	}{
-		{"ask", "human_input_question_publication", []string{"--workspace", "--file", "--publication", "--activity-id", "--activity-title", "--text", "--reason", "--option", "--label", "--consequence", "--task", "--backlog-item"}, []string{humaninput.QuestionKind, humaninput.ErrorKind}},
+		{"ask", "human_input_question_publication", []string{"--workspace", "--file", "--publication", "--project", "--repo", "--activity-id", "--activity-title", "--text", "--reason", "--option", "--label", "--consequence", "--task", "--backlog-item"}, []string{humaninput.QuestionKind, humaninput.ErrorKind}},
 		{"list", "read", []string{"--workspace", "--project", "--state", "--changed-since", "--limit", "--cursor"}, []string{humaninput.ListKind, humaninput.ErrorKind}},
 		{"show", "read", []string{"--workspace"}, []string{humaninput.QuestionKind, humaninput.ErrorKind}},
 		{"answer preview", "read", []string{"--workspace", "--request-id", "--option-id", "--text-file"}, []string{humaninput.PreviewKind, humaninput.RequestKind, humaninput.ErrorKind}},

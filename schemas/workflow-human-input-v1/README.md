@@ -34,7 +34,7 @@ the same JSON in both formats.
 
 | Command | Effect | Result |
 | --- | --- | --- |
-| `ask --publication KEY --activity-id ID --activity-title TITLE --text TEXT --reason REASON` | `human_input_question_publication` | `question` |
+| `ask --publication KEY --activity-id ID --activity-title TITLE --text TEXT --reason REASON [--project ID] [--repo ID]` | `human_input_question_publication` | `question` |
 | `ask --workspace WS --file ABS_DRAFT` | `human_input_question_publication` | `question` |
 | `list --workspace WS --project ID [--state S] [--changed-since TIMESTAMP] [--limit 1-20] [--cursor C]` | `read` | `list` |
 | `show QUESTION_ID --workspace WS` | `read` | `question` |
@@ -65,7 +65,11 @@ For a choice question, flag-based `ask` takes a matching `--option ID`,
 `--label LABEL` and `--consequence TEXT` for each choice. Their occurrence
 order determines the displayed option order. Omit all three for a text
 answer. Flag-based `ask` derives the Project and repository from registered
-paths and the provider and session from the agent environment. It also
+paths and the provider and session from the agent environment. With
+`--project` or `--repo`, scope follows `publication publish`. The Project
+is inferred from its wrapper when `--project` is omitted, and the whole
+Project is selected when `--repo` is omitted. The physical working
+directory must belong to the selected Project. Flag-based `ask` also
 accepts `--task ID` and repeatable `--backlog-item ID`.
 
 `acknowledge` and `continue` use the recorded answer when the request flags

@@ -203,29 +203,48 @@ func AskFromOrigin(d Dependencies, root string, draft QuestionDraft) (Question, 
 // AskDraft creates, or finds again, the one question for this publication key.
 // The same key with the same content is idempotent; other content conflicts.
 func AskDraft(d Dependencies, root string, draft QuestionDraft) (Question, error) {
-	if e := observe(d, root); e != nil {
-		return Question{}, e
-	}
-	if e := validateDraft(draft); e != nil {
-		return Question{}, e
-	}
-	regs, e := readRegistrations(d, root)
+	regs, e := readDraftRegistrations(d, root, draft)
 	if e != nil {
 		return Question{}, e
 	}
 	return askRegisteredDraft(d, root, draft, regs)
 }
 
-func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs registrations) (Question, error) {
+// CheckDraft validates a scoped question without publishing it.
+func CheckDraft(d Dependencies, root string, draft QuestionDraft) error {
+	regs, e := readDraftRegistrations(d, root, draft)
+	if e != nil {
+		return e
+	}
+	_, e = regs.draftScope(draft)
+	return e
+}
+
+func readDraftRegistrations(d Dependencies, root string, draft QuestionDraft) (registrations, error) {
+	if e := observe(d, root); e != nil {
+		return registrations{}, e
+	}
+	if e := validateDraft(draft); e != nil {
+		return registrations{}, e
+	}
+	return readRegistrations(d, root)
+}
+
+func (regs registrations) draftScope(draft QuestionDraft) (Scope, error) {
 	scope := Scope{ProjectID: draft.ProjectID, RepoID: draft.RepoID, TaskID: draft.TaskID, ActivityID: draft.ActivityID, ActivityTitle: draft.ActivityTitle}
 	project, problem := regs.checkScope(scope)
 	if problem == "" {
 		problem = regs.checkOrigin(project, draft.OriginCWD)
 	}
 	if problem != "" {
-		return Question{}, fail(CodeScopeInvalid, problem)
+		return Scope{}, fail(CodeScopeInvalid, problem)
 	}
-	if e := checkBacklogItems(*project, draft.BacklogItems); e != nil {
+	return scope, checkBacklogItems(*project, draft.BacklogItems)
+}
+
+func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs registrations) (Question, error) {
+	scope, e := regs.draftScope(draft)
+	if e != nil {
 		return Question{}, e
 	}
 	record := questionRecord{Workspace: root, QuestionID: questionIDFor(root, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Source: Source{draft.Provider, draft.SessionID, draft.OriginCWD, ProvenanceAgent}, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: draft.Options, BacklogItems: draft.BacklogItems}

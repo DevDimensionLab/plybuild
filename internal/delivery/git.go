@@ -77,6 +77,23 @@ func remoteHead(dir, remote string) (string, error) {
 	return "", fail(ClassState, "the remote %s names no default branch", remote)
 }
 
+// ReviewDiff compares an Epic commit with the local branch that Accept targets.
+func ReviewDiff(dir, remote, head string) (base string, files int, err error) {
+	targetRef, err := remoteHead(dir, remote)
+	if err != nil {
+		return "", 0, err
+	}
+	base, err = git(dir, "merge-base", targetRef, head)
+	if err != nil {
+		return "", 0, err
+	}
+	paths, err := git(dir, "diff-tree", "-r", "-z", "--no-commit-id", "--name-only", base, head, "--")
+	if err != nil {
+		return "", 0, err
+	}
+	return base, strings.Count(paths, "\x00"), nil
+}
+
 // mergeTree merges ours and theirs over base without a worktree: the tree,
 // or clean false on a conflict.
 func mergeTree(dir, base, ours, theirs string) (string, bool, error) {
