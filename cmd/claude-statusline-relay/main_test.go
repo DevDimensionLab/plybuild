@@ -56,7 +56,7 @@ func TestRelayRendersStatusLineAndRecordsQuota(t *testing.T) {
 	binary := buildRelay(t)
 	home := t.TempDir()
 	stdout, stderr, exit := runRelay(t, binary, home)
-	if stdout != "? · /tmp/'q' é ø · ctx –" || stderr != "" || exit != 0 {
+	if stdout != "? · ctx – │ /tmp/'q' é ø" || stderr != "" || exit != 0 {
 		t.Fatalf("stdout %q stderr %q exit %d", stdout, stderr, exit)
 	}
 	snapshot, err := os.ReadFile(snapshotPath(home))
@@ -71,8 +71,18 @@ func TestRelayRecordingFailureKeepsStatusLine(t *testing.T) {
 	if err := os.WriteFile(home, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if stdout, stderr, exit := runRelay(t, binary, home); stdout != "? · /tmp/'q' é ø · ctx –" || stderr != "" || exit != 0 {
+	if stdout, stderr, exit := runRelay(t, binary, home); stdout != "? · ctx – │ /tmp/'q' é ø" || stderr != "" || exit != 0 {
 		t.Fatalf("stdout %q stderr %q exit %d", stdout, stderr, exit)
+	}
+}
+
+func TestRelayRendersEffortBetweenModelAndContext(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	raw := `{"model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"workspace":{"current_dir":"/w"},"effort":{"level":"medium"},"context_window":{"used_percentage":15}}`
+	var stdout, stderr bytes.Buffer
+	if exit := run(nil, strings.NewReader(raw), &stdout, &stderr); stdout.String() != "Opus 5.5 · medium · ctx 15% │ /w" || stderr.Len() != 0 || exit != 0 {
+		t.Fatalf("stdout %q stderr %q exit %d", &stdout, &stderr, exit)
 	}
 }
 
@@ -154,7 +164,7 @@ func TestRelayRendersAndStoresContextForItsSession(t *testing.T) {
 				tc.session, tc.modelID, filepath.Join(home, "work"), tc.transcript, tc.context)
 			var stdout, stderr bytes.Buffer
 			exit := run(nil, strings.NewReader(raw), &stdout, &stderr)
-			if want := tc.modelID + " · ~/work · ctx " + tc.suffix; stdout.String() != want || stderr.Len() != 0 || exit != 0 {
+			if want := tc.modelID + " · ctx " + tc.suffix + " │ ~/work"; stdout.String() != want || stderr.Len() != 0 || exit != 0 {
 				t.Fatalf("stdout %q stderr %q exit %d, want %q", &stdout, &stderr, exit, want)
 			}
 			if got, _ := store.ClaudeContext(tc.session, time.Now()); tc.want < 0 && got != nil || tc.want >= 0 && (got == nil || *got != tc.want) {
@@ -165,7 +175,7 @@ func TestRelayRendersAndStoresContextForItsSession(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	run(nil, strings.NewReader(`{"session_id":"reported","model":{"id":"opus","display_name":"Opus"},"context_window":{}}`), &stdout, &stderr)
-	if got, _ := store.ClaudeContext("reported", time.Now()); got != nil || stdout.String() != "Opus ·  · ctx –" {
+	if got, _ := store.ClaudeContext("reported", time.Now()); got != nil || stdout.String() != "Opus · ctx –" {
 		t.Fatalf("unknown update = %q, stored %v", &stdout, got)
 	}
 	if got, _ := store.ClaudeContext("compacted", time.Now()); got == nil || *got != 0 {

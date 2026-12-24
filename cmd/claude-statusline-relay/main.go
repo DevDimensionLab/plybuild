@@ -29,6 +29,9 @@ type statusLine struct {
 	Workspace struct {
 		CurrentDir string `json:"current_dir"`
 	}
+	Effort struct {
+		Level string `json:"level"`
+	}
 	Context struct {
 		Used *float64 `json:"used_percentage"`
 		Size int64    `json:"context_window_size"`
@@ -78,7 +81,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if used != nil {
 		context = fmt.Sprintf("ctx %d%%", *used)
 	}
-	_, _ = fmt.Fprintf(stdout, "%s · %s · %s", model, cwd, context)
+	// Model, effort and context stand together, the folder apart (owner 2026-12-25).
+	fields := []string{model}
+	if line.Effort.Level != "" {
+		fields = append(fields, line.Effort.Level)
+	}
+	text := strings.Join(append(fields, context), " · ")
+	if cwd != "" {
+		text += " │ " + cwd
+	}
+	_, _ = fmt.Fprint(stdout, text)
 	return 0
 }
 

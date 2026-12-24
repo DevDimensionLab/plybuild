@@ -1076,7 +1076,8 @@ Then set `statusLine` in `~/.claude/settings.json`:
 {"statusLine": {"type": "command", "command": "'/absolute/stable/path/claude-statusline-relay'"}}
 ```
 
-The relay renders the model, current directory and context percentage. It
+The relay renders the model, effort (when the model has one), context
+percentage and, apart from them, the current directory. It
 records the context per Claude session for `ply agent list` and compaction.
 To undo, restore the previous `statusLine` (or remove it) and delete the snapshot
 file. An already configured compatible AI Usage relay with the same name is
