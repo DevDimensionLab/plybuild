@@ -605,10 +605,12 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	send.Flags().StringVar(&approval, "approval", "", "the owner's answer the order rests on: <hiq_id>=<option-id>")
 	send.Flags().StringArrayVar(&repos, "repo", nil, "repo ID of the recipient's Project the message concerns (repeatable; default: the repo of the recipient's register post)")
 
+	var question string
+	var choices []string
 	reply := add(&cobra.Command{
-		Use:   "reply <ASSIGNMENT-n> [--project <project>] [--title <title>]",
+		Use:   "reply <ASSIGNMENT-n> [--project <project>] [--title <title>] [--question <text> --choice <text> --choice <text> ...]",
 		Short: "Answer a message held by this session and mark it done",
-		Long:  "Read the answer from stdin under the same text rules as send. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. Store the reply in the original Project with the original ID as its ref. When the original's sender is registered in another Project, store the reply there, as send stores a message to the sender, with <original Project>:<original ID> as its ref and the sender's repos. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
+		Long:  "Read the answer from stdin under the same text rules as send, or use --question with two to four distinct --choice values to build a PLYAPP_REPLY_V1 answer for plyapp. Both flags must be used together. With these flags stdin is ignored. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. Store the reply in the original Project with the original ID as its ref. When the original's sender is registered in another Project, store the reply there, as send stores a message to the sender, with <original Project>:<original ID> as its ref and the sender's repos. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
 		Args:  validate,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			records, err := d.records()
@@ -619,12 +621,27 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			if cmd.Flags().Changed("title") {
 				requestedTitle = &title
 			}
-			sent, err := d.replyMessage(cmd.ErrOrStderr(), records, project, args[0], requestedTitle, cmd.InOrStdin())
+			body := cmd.InOrStdin()
+			hasQuestion, hasChoices := cmd.Flags().Changed("question"), cmd.Flags().Changed("choice")
+			if hasQuestion != hasChoices {
+				return assignmentInvalidArguments("--question and --choice must be used together")
+			}
+			if hasQuestion {
+				text, err := agentmessage.ChoiceReply(question, choices)
+				if err != nil {
+					return err
+				}
+				body = strings.NewReader(text)
+			}
+			sent, err := d.replyMessage(cmd.ErrOrStderr(), records, project, args[0], requestedTitle, body)
 			return writeSentMessage(cmd, format, sent, err)
 		},
 	})
 	reply.Flags().StringVar(&project, "project", "", "Project containing the original message")
 	reply.Flags().StringVar(&title, "title", "", "one-line reply title (default: Svar: <original title>)")
+
+	reply.Flags().StringVar(&question, "question", "", "question to display with reply choices")
+	reply.Flags().StringArrayVar(&choices, "choice", nil, "reply choice (repeat two to four times)")
 
 	deliver := add(&cobra.Command{
 		Use:   "deliver (<ASSIGNMENT-n> | --pending)",

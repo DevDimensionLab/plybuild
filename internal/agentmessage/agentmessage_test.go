@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -776,4 +777,47 @@ func TestDeliverFollowsThePostThatTookAPaneWhereHerdrShowsAnOlderSession(t *test
 			t.Fatalf("sent %q", herdr.sent)
 		}
 	})
+}
+
+func TestChoiceReplyCanonicalJSON(t *testing.T) {
+	question := "Bruk <server> & \"frontend\"? \\u2028\u2028\u2029 slutt"
+	choices := []string{"Ja, bruk server", "Nei, bruk frontend", "ja", "Ja"}
+	first, err := ChoiceReply(question, choices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ChoiceReply(question, choices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("questions share an ID")
+	}
+	lines := strings.Split(first, "\n")
+	if len(lines) != 3 || lines[0] != "PLYAPP_REPLY_V1" || lines[2] != "END_PLYAPP_REPLY_V1" {
+		t.Fatalf("unexpected envelope %q", first)
+	}
+	want := `^\{"id":"[a-z][a-z0-9-]{0,31}","question":` +
+		regexp.QuoteMeta(`"Bruk <server> & \"frontend\"? \\u2028`+"\u2028\u2029"+` slutt","options":["Ja, bruk server","Nei, bruk frontend","ja","Ja"]}`) + "$"
+	if !regexp.MustCompile(want).MatchString(lines[1]) {
+		t.Fatalf("unexpected canonical JSON %q", lines[1])
+	}
+}
+
+func TestChoiceReplyUTF8ByteLimit(t *testing.T) {
+	question := strings.Repeat("😀", 240)
+	choices := []string{strings.Repeat("😀", 120), "b"}
+	reply, err := ChoiceReply(question, choices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	choices[1] = strings.Repeat("b", 1600-len(reply)+1)
+	reply, err = ChoiceReply(question, choices)
+	if err != nil || len(reply) != 1600 {
+		t.Fatalf("reply at limit: length %d, error %v", len(reply), err)
+	}
+	choices[1] += "b"
+	if _, err := ChoiceReply(question, choices); err == nil || !strings.Contains(err.Error(), "1600 UTF-8 bytes") {
+		t.Fatalf("reply above limit: %v", err)
+	}
 }

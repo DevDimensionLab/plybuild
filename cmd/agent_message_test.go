@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -858,6 +859,61 @@ func TestAgentReplyWithTitle(t *testing.T) {
 	var reply sentMessage
 	decodeAssignmentJSON(t, out, &reply)
 	if reply.Assignment.Title != "An explicit title" || reply.Assignment.ID != "ASSIGNMENT-2" {
+		t.Fatal(out)
+	}
+}
+
+func TestAgentReplyWithChoices(t *testing.T) {
+	root, herdr := messageWorld(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	var sent sentMessage
+	out, err := runMessage(t, herdr, root, "question", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodeAssignmentJSON(t, out, &sent)
+	id := sent.Assignment.ID
+	t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
+	if _, err := runMessage(t, herdr, root, "", "assignment", "take", id, "--project", "b", "--as", "claude:"+messageRecipientID, "--revision", "0"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, flags := range [][]string{
+		{"--question", "x"},
+		{"--choice", "a", "--choice", "b"},
+		{"--question", "", "--choice", "a", "--choice", "b"},
+		{"--question", " x", "--choice", "a", "--choice", "b"},
+		{"--question", "x", "--choice", "same", "--choice", "same"},
+		{"--question", "x", "--choice", "only"},
+		{"--question", "x", "--choice", "a", "--choice", "b", "--choice", "c", "--choice", "d", "--choice", "e"},
+		{"--question", strings.Repeat("x", 241), "--choice", "a", "--choice", "b"},
+		{"--question", "x", "--choice", strings.Repeat("x", 121), "--choice", "b"},
+		{"--question", strings.Repeat("😀", 240), "--choice", strings.Repeat("😀", 120), "--choice", strings.Repeat("b", 120)},
+		{"--question", "x", "--choice", "a", "--choice", "a\ufeff"},
+	} {
+		_, err := runMessage(t, herdr, root, "unused stdin", append([]string{"agent", "message", "reply", id, "--project", "b"}, flags...)...)
+		if err == nil || !strings.HasPrefix(err.Error(), "assignment_invalid_arguments: ") {
+			t.Fatalf("reply with %q: %v", flags, err)
+		}
+	}
+	for _, character := range []string{"\x00", "\u0085", "\ufffd", "\xed\xa0\x80", "\n"} {
+		_, err := runMessage(t, herdr, root, "unused stdin", "agent", "message", "reply", id, "--project", "b", "--question", "a"+character+"b", "--choice", "a", "--choice", "b")
+		if err == nil || !strings.HasPrefix(err.Error(), "assignment_invalid_arguments: ") {
+			t.Fatalf("reply with %q: %v", character, err)
+		}
+	}
+
+	out, err = runMessage(t, herdr, root, "unused stdin", "agent", "message", "reply", id, "--project", "b", "--format", "json",
+		"--question", "Use the server workspace?", "--choice", "Yes, use server", "--choice", "No, use frontend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply sentMessage
+	decodeAssignmentJSON(t, out, &reply)
+	want := "^PLYAPP_REPLY_V1\n" + regexp.QuoteMeta(`{"id":"`) + "[a-z][a-z0-9-]{0,31}" +
+		regexp.QuoteMeta(`","question":"Use the server workspace?","options":["Yes, use server","No, use frontend"]}`) +
+		"\nEND_PLYAPP_REPLY_V1$"
+	if reply.Assignment.ID != "ASSIGNMENT-2" || !regexp.MustCompile(want).MatchString(reply.Assignment.Text) {
 		t.Fatal(out)
 	}
 }
