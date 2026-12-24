@@ -9,10 +9,11 @@ import (
 // EpicDeliveryTarget is what a delivery of one Epic repository binding acts
 // on: the Project, the registered repository and the binding's worktree.
 type EpicDeliveryTarget struct {
-	Title   string
-	Project workspace.ProjectRecord
-	Repo    workspace.RepoRecord
-	Binding EpicRepoBinding
+	Title        string
+	Project      workspace.ProjectRecord
+	Repo         workspace.RepoRecord
+	Binding      EpicRepoBinding
+	BacklogItems []string
 }
 
 // LocateEpicDelivery reads the Project, repository and binding of an Epic
@@ -41,6 +42,7 @@ func LocateEpicDelivery(d Dependencies, epicID EpicID, repoID workspace.RepoID) 
 		}
 		out.Project, out.Repo, err = projectAndRepo(projects, work.Project, repoID)
 		out.Title, out.Binding = epic.Title, *binding
+		out.BacklogItems = epic.BacklogItems
 		return err
 	})
 	if err != nil {

@@ -347,6 +347,20 @@ func (s Store) AddNoteAs(id, text, author string) (Item, error) {
 // to the item's status changes and returns the whole item.
 // When the item already has that status, no item file is written.
 func (s Store) SetStatus(id string, status Status) (Item, error) {
+	return s.setStatus(id, status, "", "")
+}
+
+// SetStatusWithNote changes the status and appends the note in one write.
+// A note already recorded for this change makes a retry a no-op. If
+// previousNote is given, only the status change that wrote it can be undone.
+func (s Store) SetStatusWithNote(id string, status Status, note, previousNote string) (Item, error) {
+	if err := checkText(note); err != nil {
+		return Item{}, err
+	}
+	return s.setStatus(id, status, note, previousNote)
+}
+
+func (s Store) setStatus(id string, status Status, note, previousNote string) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
 	}
@@ -368,8 +382,26 @@ func (s Store) SetStatus(id string, status Status) (Item, error) {
 	if err != nil || item.Status == status {
 		return item, err
 	}
+	now := s.now().UTC()
+	at := now.Format(timestampStyle)
+	if note != "" {
+		if slices.ContainsFunc(item.Notes, func(n Note) bool { return n.Text == note }) {
+			return item, nil
+		}
+		if previousNote != "" {
+			changes := item.StatusChanges
+			if len(changes) == 0 || !slices.ContainsFunc(item.Notes, func(n Note) bool {
+				return n.Text == previousNote && n.At == changes[len(changes)-1].At
+			}) {
+				return item, nil
+			}
+		}
+		// Identify the change and its note even among updates in the same second.
+		at = now.Format(time.RFC3339Nano)
+		item.appendNote(Note{At: at, Text: note})
+	}
 	item.Status = status
-	item.StatusChanges = append(item.StatusChanges, StatusChange{At: s.now().UTC().Format(timestampStyle), Value: status})
+	item.StatusChanges = append(item.StatusChanges, StatusChange{At: at, Value: status})
 	return item, s.write(item)
 }
 

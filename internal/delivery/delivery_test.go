@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/testutil"
@@ -320,6 +322,82 @@ func TestAcceptRecordsOnlyAfterPush(t *testing.T) {
 	if run(t, f.remote, "rev-parse", "main") != rec.IntegratedOID {
 		t.Fatal("retry not pushed")
 	}
+}
+
+func TestDeliveryAcceptResumesAfterAPartialBacklogUpdateAndRevertWarns(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, false)
+	dir := filepath.Join(f.root, "backlog")
+	store := backlog.Open(dir)
+	add := func(title string) backlog.Item {
+		t.Helper()
+		item, err := store.Add(title, "Epic work", "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	first, second := add("First"), add("Second")
+	path := filepath.Join(dir, second.ID+".json")
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports := f.ports(t)
+	ports.Backlog = func() (backlog.Store, error) { return store, nil }
+	var log bytes.Buffer
+	ports.Log = &log
+	accept := func() (Record, error) {
+		return Accept(AcceptInput{
+			Dir: f.dir, ProjectID: "project", RepoID: "repo", EpicID: "epic",
+			EpicWorktree: f.epic, EpicRef: "refs/heads/epic", Target: f.repo, Remote: f.remote,
+			Squashes: f.squashes, BacklogItems: []string{first.ID, second.ID}, Mandate: true, Message: "Deliver epic",
+		}, ports)
+	}
+	check := func(id string, status backlog.Status, notes int) {
+		t.Helper()
+		item, err := store.Read(id)
+		if err != nil || item.Status != status || len(item.Notes) != notes {
+			t.Fatalf("backlog item %s: %+v, %v", id, item, err)
+		}
+	}
+
+	f.pushFailures = 1
+	if _, err := accept(); err == nil {
+		t.Fatal("push failure not reported")
+	}
+	check(first.ID, backlog.StatusOpen, 0)
+	check(second.ID, backlog.StatusOpen, 0)
+
+	write(t, path, "invalid JSON")
+	partial, err := accept()
+	if err == nil || !strings.Contains(err.Error(), second.ID) || run(t, f.remote, "rev-parse", "main") != partial.IntegratedOID {
+		t.Fatalf("accept should report the failed backlog write after push: %+v, %v", partial, err)
+	}
+	check(first.ID, backlog.StatusDone, 1)
+	write(t, path, string(saved))
+	rec, err := accept()
+	if err != nil || rec.Status != StatusIntegrated || f.integrations != 1 {
+		t.Fatalf("accept retry: %+v, %v, integrations %d", rec, err, f.integrations)
+	}
+	check(first.ID, backlog.StatusDone, 1)
+	check(second.ID, backlog.StatusDone, 1)
+
+	saved, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revert := func() (Record, error) {
+		return Revert(RevertInput{Dir: f.dir, ID: rec.ID, Target: f.repo, Remote: f.remote}, ports)
+	}
+	write(t, path, "invalid JSON")
+	reverted, err := revert()
+	if err != nil || reverted.Status != StatusReverted || reverted.RevertOID == nil || run(t, f.remote, "rev-parse", "main") != *reverted.RevertOID || !strings.Contains(log.String(), second.ID) {
+		t.Fatalf("revert should push and warn about the failed backlog update: %+v, %v, log %q", reverted, err, log.String())
+	}
+	check(first.ID, backlog.StatusOpen, 2)
+	write(t, path, string(saved))
+	check(second.ID, backlog.StatusDone, 1)
 }
 
 func TestRevertAddsRevertCommitInstallsAndPushes(t *testing.T) {

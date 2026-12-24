@@ -1,11 +1,14 @@
 package delivery
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
@@ -21,10 +24,12 @@ type Ports struct {
 	Integrate func(targetRef, targetOID, epicOID, message string) (string, error)
 	// Journal records the integration in the journals of the Tasks it
 	// delivers; a repeated call records nothing twice.
-	Journal func(targetRef, baseOID, epicOID, squashOID string) error
-	Push    func(ref, expected, result string) (string, error)
-	Now     func() time.Time
-	Log     io.Writer // output of the recipe commands
+	Journal             func(targetRef, baseOID, epicOID, squashOID string) error
+	Push                func(ref, expected, result string) (string, error)
+	Backlog             func() (backlog.Store, error)
+	ArchivedBacklogItem func(id string) (backlog.ArchivedItem, error)
+	Now                 func() time.Time
+	Log                 io.Writer // output of the recipe commands and delivery warnings
 }
 
 // Squash is one squash integration the Epic binding recorded before its
@@ -44,6 +49,7 @@ type AcceptInput struct {
 	Target       string
 	Remote       string
 	Squashes     []Squash
+	BacklogItems []string
 	Approval     string
 	Mandate      bool
 	Message      string
@@ -82,7 +88,7 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 		if err != nil {
 			return rec, err
 		}
-		if err := remoteAt(in.Target, in.Remote, rec.TargetRef, rec.IntegratedOID+"^"); err != nil {
+		if err := remoteAt(in.Target, in.Remote, rec.TargetRef, rec.IntegratedOID+"^", rec.IntegratedOID); err != nil {
 			return rec, err
 		}
 		return complete(in.Dir, in.Target, &rec, rec.IntegratedOID+"^", StatusInstalled, reapproved, p)
@@ -111,7 +117,7 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 	if target.ref == epic.ref {
 		return Record{}, fail(ClassState, "target %s is the Epic branch itself", target.ref)
 	}
-	rec = Record{ID: id, ProjectID: in.ProjectID, RepoID: in.RepoID, EpicID: in.EpicID, TargetRef: targetRef, BacklogItems: []string{}}
+	rec = Record{ID: id, ProjectID: in.ProjectID, RepoID: in.RepoID, EpicID: in.EpicID, TargetRef: targetRef, BacklogItems: append([]string{}, in.BacklogItems...)}
 	squash, resumed, err := integratedBefore(in, target, epic.oid)
 	if err != nil {
 		return Record{}, err
@@ -132,7 +138,7 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 	if _, err := authorize(&rec, in, p); err != nil {
 		return Record{}, err
 	}
-	if err := remoteAt(in.Target, in.Remote, targetRef, base); err != nil {
+	if err := remoteAt(in.Target, in.Remote, targetRef, base, squash); err != nil {
 		return Record{}, err
 	}
 	if !resumed {
@@ -178,9 +184,9 @@ func integratedBefore(in AcceptInput, target checkout, epicOID string) (string, 
 	return "", false, nil
 }
 
-// remoteAt stops unless the remote target is at base, the commit the
-// delivery starts from.
-func remoteAt(dir, remote, ref, base string) error {
+// remoteAt accepts the starting commit and, on resume, this delivery's squash
+// in case the push succeeded before the backlog updates and final record.
+func remoteAt(dir, remote, ref, base, squash string) error {
 	tip, err := remoteTip(dir, remote, ref)
 	if err != nil {
 		return err
@@ -188,7 +194,7 @@ func remoteAt(dir, remote, ref, base string) error {
 	if base, err = git(dir, "rev-parse", "--verify", base); err != nil {
 		return err
 	}
-	if tip != base {
+	if tip != base && tip != squash {
 		return fail(ClassTargetMoved, "target moved: the remote %s is at %s, not at %s; update the checkout and the Epic and propose again", ref, tip, base)
 	}
 	return nil
@@ -221,9 +227,9 @@ func checkApproval(p Ports, id, project, repo, oid string) (string, error) {
 // complete installs the delivered commit (the revert commit for a revert)
 // with the recipe in the target checkout, requires installed_commit to report
 // it and pushes the target branch over expected, the remote tip this
-// operation started from. Only then is the record saved with the done
-// status; a failed install is saved as install_failed, and nothing is saved
-// when the push fails.
+// operation started from. It then updates the backlog and saves the record
+// with the done status. A failed install is saved as install_failed, and a
+// failed push leaves the backlog untouched.
 func complete(dir, targetDir string, rec *Record, expected string, done Status, reapproved bool, p Ports) (Record, error) {
 	commit := rec.IntegratedOID
 	if done == StatusReverted {
@@ -250,7 +256,60 @@ func complete(dir, targetDir string, rec *Record, expected string, done Status, 
 	default:
 		rec.Status = StatusIntegrated
 	}
+	if err := updateBacklog(p, *rec); err != nil {
+		return *rec, err
+	}
 	return *rec, save(dir, rec, p.Now())
+}
+
+func updateBacklog(p Ports, rec Record) error {
+	if len(rec.BacklogItems) == 0 {
+		return nil
+	}
+	note := fmt.Sprintf("Delivered in Epic %s at commit %s.", rec.EpicID, rec.IntegratedOID)
+	status, previousNote := backlog.StatusDone, ""
+	if rec.Status == StatusReverted {
+		status, previousNote = backlog.StatusOpen, note
+		note = fmt.Sprintf("Reverted delivery of Epic %s at commit %s.", rec.EpicID, *rec.RevertOID)
+	}
+	store, err := p.Backlog()
+	if err != nil {
+		return backlogUpdateError(p, rec, fmt.Errorf("update backlog items %s for delivery %s: %w", strings.Join(rec.BacklogItems, ", "), rec.ID, err))
+	}
+	for _, id := range rec.BacklogItems {
+		_, err := store.SetStatusWithNote(id, status, note, previousNote)
+		if e, ok := errors.AsType[*backlog.Error](err); ok && e.Class == backlog.ClassItemNotFound {
+			archived, archiveErr := p.ArchivedBacklogItem(id)
+			err = archiveErr
+			if err == nil && rec.Status == StatusReverted && archivedWithClosure(archived, previousNote) {
+				err = errors.New("item is archived and was not reopened")
+			}
+		}
+		if err != nil {
+			err = backlogUpdateError(p, rec, fmt.Errorf("update backlog item %s for delivery %s: %w", id, rec.ID, err))
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func backlogUpdateError(p Ports, rec Record, err error) error {
+	if rec.Status != StatusReverted {
+		return err
+	}
+	if p.Log != nil {
+		fmt.Fprintln(p.Log, "Warning:", err)
+	}
+	return nil
+}
+
+func archivedWithClosure(item backlog.ArchivedItem, closure string) bool {
+	changes := item.StatusChanges
+	return len(changes) > 0 && slices.ContainsFunc(item.Notes, func(note backlog.ArchivedNote) bool {
+		return note.Text == closure && note.At == changes[len(changes)-1].At
+	})
 }
 
 // install reports whether the recipe has an install. The installation is

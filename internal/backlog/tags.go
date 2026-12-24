@@ -77,8 +77,12 @@ func (s Store) AddNoteTagged(id, text, author string, repos, topics []string) (I
 	if err != nil {
 		return Item{}, err
 	}
-	item.Notes = append(item.Notes, Note{At: s.now().UTC().Format(timestampStyle), Text: text, Author: author, Repos: repos, Topics: topics})
+	item.appendNote(Note{At: s.now().UTC().Format(timestampStyle), Text: text, Author: author, Repos: repos, Topics: topics})
 	return item, s.write(item)
+}
+
+func (item *Item) appendNote(note Note) {
+	item.Notes = append(item.Notes, note)
 }
 
 // SetNoteTags replaces the repo IDs and topics of the note at index (0-based, stored order);

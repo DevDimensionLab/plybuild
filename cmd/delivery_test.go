@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/delivery"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -23,6 +25,8 @@ type deliveryFixture struct {
 	d                              taskwork.Dependencies
 	root, repo, remote, base, head string
 	publications                   publication.Store
+	backlog                        backlog.Store
+	archive                        backlog.Archive
 }
 
 func newDeliveryFixture(t *testing.T) deliveryFixture {
@@ -46,6 +50,16 @@ func newDeliveryFixture(t *testing.T) deliveryFixture {
 		t.Fatal(err)
 	}
 	f.publications = publication.Open(dir)
+	dir, err = project.Project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.backlog = backlog.Open(dir)
+	dir, err = project.Project.Data().BacklogArchive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.archive = backlog.OpenArchive(dir, root)
 	loopGit(t, f.repo, "remote", "remove", "origin")
 	epic := filepath.Join(root, "epic")
 	loopGit(t, f.repo, "worktree", "add", "-b", "epic", epic)
@@ -59,6 +73,104 @@ func newDeliveryFixture(t *testing.T) deliveryFixture {
 	loopGit(t, epic, "commit", "-m", "work")
 	f.head = loopGit(t, epic, "rev-parse", "HEAD")
 	return f
+}
+
+func TestDeliveryAcceptAndRevertUpdateLinkedBacklogItems(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	open, err := f.backlog.Add("Open", "Work delivered by the Epic", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := f.backlog.Add("Done", "Work already complete", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err = f.backlog.SetStatus(done.ID, backlog.StatusDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{open.ID, done.ID}
+	if _, err := taskwork.SetEpicBacklogItems(f.d, "epic", ids); err != nil {
+		t.Fatal(err)
+	}
+	check := func(id string, status backlog.Status, commits ...string) {
+		t.Helper()
+		item, err := f.backlog.Read(id)
+		if err != nil || item.Status != status || len(item.Notes) != len(commits) {
+			t.Fatalf("backlog item %s: %+v, %v", id, item, err)
+		}
+		for i, commit := range commits {
+			if !strings.Contains(item.Notes[i].Text, commit) || !strings.Contains(item.Notes[i].Text, "Epic epic") {
+				t.Fatalf("backlog item %s note %d: %q", id, i, item.Notes[i].Text)
+			}
+		}
+	}
+
+	args := []string{"accept", "epic", "--repo", "repo", "--mandate", "--keep-worktree", "--format", "json"}
+	out, err := f.delivery(t, args...)
+	var rec delivery.Record
+	if err != nil || json.Unmarshal([]byte(out), &rec) != nil || !slices.Equal(rec.BacklogItems, ids) {
+		t.Fatalf("accept: %s %v", out, err)
+	}
+	check(open.ID, backlog.StatusDone, rec.IntegratedOID)
+	check(done.ID, backlog.StatusDone)
+	if _, err := f.delivery(t, args...); err != nil {
+		t.Fatal(err)
+	}
+	check(open.ID, backlog.StatusDone, rec.IntegratedOID)
+
+	out, err = f.delivery(t, "revert", rec.ID, "--project", "project", "--format", "json")
+	var reverted delivery.Record
+	if err != nil || json.Unmarshal([]byte(out), &reverted) != nil || reverted.RevertOID == nil {
+		t.Fatalf("revert: %s %v", out, err)
+	}
+	check(open.ID, backlog.StatusOpen, rec.IntegratedOID, *reverted.RevertOID)
+	check(done.ID, backlog.StatusDone)
+}
+
+func TestDeliveryLeavesArchivedBacklogItemsInTheArchive(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	prior, err := f.backlog.Add("Prior", "Work already complete", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := f.backlog.Add("Current", "Work delivered by the Epic", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := taskwork.SetEpicBacklogItems(f.d, "epic", []string{prior.ID, current.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.backlog.SetStatus(prior.ID, backlog.StatusDone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.backlog.Archive(prior.ID, f.archive, "work", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.delivery(t, "accept", "epic", "--repo", "repo", "--mandate", "--keep-worktree"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.backlog.Archive(current.ID, f.archive, "work", false); err != nil {
+		t.Fatal(err)
+	}
+	c := newDeliveryCommand(f.d)
+	var out, log bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&log)
+	c.SetArgs([]string{"revert", "epic.repo", "--project", "project"})
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "epic.repo reverted") || !strings.Contains(log.String(), current.ID) || !strings.Contains(log.String(), "archived") || strings.Contains(log.String(), prior.ID) {
+		t.Fatalf("revert output %q, stderr %q", out.String(), log.String())
+	}
+	for _, id := range []string{prior.ID, current.ID} {
+		if _, _, err := f.archive.FindItem(id); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func (f deliveryFixture) delivery(t *testing.T, args ...string) (string, error) {

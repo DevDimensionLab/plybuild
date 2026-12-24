@@ -5,6 +5,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/delivery"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/publication"
@@ -33,7 +34,8 @@ func newDeliveryAcceptCommand(d taskwork.Dependencies) *cobra.Command {
 		Short: "Squash-integrate, install and push an approved Epic",
 		Long: "The target is the default branch of the repository's registered remote, which the repository's own checkout must have checked out. With --approval the question must have the answer godta and its review package the Epic's current commit; --mandate records basis mandate, which Ply does not check.\n" +
 			"The target must be contained in the Epic commit; when it has moved on, accept stops with nothing changed: update the Epic and propose again.\n" +
-			"Then the Epic is squashed onto the target with --message (default: the Epic title), the recipe installs it in the repository's checkout, installed_commit must report the integrated commit, and the target branch is pushed to the registered remote; only then is the delivery recorded as installed. A failed install is recorded as install_failed and nothing is pushed; an install counts only when it exits 0 and installed_commit then reports the commit. accept again continues an interrupted or failed delivery; it checks the card it is given against the approved commit, and a new godta card after a stopped install is passed to the recipe as PLY_DELIVERY_REAPPROVED=1. After a delivery the Epic worktree and branch are retired as with epic retire, unless --keep-worktree is given.",
+			"Then the Epic is squashed onto the target with --message (default: the Epic title), the recipe installs it in the repository's checkout, installed_commit must report the integrated commit, and the target branch is pushed to the registered remote; only then is the delivery recorded as installed. A failed install is recorded as install_failed and nothing is pushed; an install counts only when it exits 0 and installed_commit then reports the commit. accept again continues an interrupted or failed delivery; it checks the card it is given against the approved commit, and a new godta card after a stopped install is passed to the recipe as PLY_DELIVERY_REAPPROVED=1. After a delivery the Epic worktree and branch are retired as with epic retire, unless --keep-worktree is given.\n" +
+			"After the push, accept closes the Epic's open backlog items with a note naming the Epic and delivered commit. The delivery record lists the linked items.",
 		Example: "  ply delivery accept b2-delivery --repo ply --approval hiq_0123\n  ply delivery accept b2-delivery --repo ply --mandate --message 'Fix the backlog list order'",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -76,7 +78,7 @@ func newDeliveryAcceptCommand(d taskwork.Dependencies) *cobra.Command {
 			for _, s := range target.Binding.SquashIntegrations {
 				squashes = append(squashes, delivery.Squash{EpicOID: s.EpicOID, SquashOID: s.SquashOID, TargetRef: s.TargetRef})
 			}
-			rec, err := delivery.Accept(delivery.AcceptInput{Dir: dir, ProjectID: string(target.Project.ID), RepoID: string(target.Repo.ID), EpicID: args[0], EpicWorktree: target.Binding.Worktree.Locator, EpicRef: target.Binding.Worktree.Ref, Target: target.Repo.Locator, Remote: target.Repo.Remote, Squashes: squashes, Approval: approval, Mandate: mandate, Message: message}, ports)
+			rec, err := delivery.Accept(delivery.AcceptInput{Dir: dir, ProjectID: string(target.Project.ID), RepoID: string(target.Repo.ID), EpicID: args[0], EpicWorktree: target.Binding.Worktree.Locator, EpicRef: target.Binding.Worktree.Ref, Target: target.Repo.Locator, Remote: target.Repo.Remote, Squashes: squashes, BacklogItems: target.BacklogItems, Approval: approval, Mandate: mandate, Message: message}, ports)
 			if err != nil {
 				return err
 			}
@@ -103,9 +105,10 @@ func newDeliveryAcceptCommand(d taskwork.Dependencies) *cobra.Command {
 func newDeliveryRevertCommand(d taskwork.Dependencies) *cobra.Command {
 	var project, format string
 	c := &cobra.Command{
-		Use:     "revert <delivery-id>",
-		Short:   "Revert a delivery with a revert commit, install and push",
-		Long:    "Add a revert commit of the delivered commit on the target branch in the repository's checkout (never a reset), install it with the recipe, require installed_commit to report the revert commit, and push the target branch over the remote tip observed before the revert; only then is the delivery recorded as reverted. The revert records its intent first; revert again continues with its own commit. A delivery that added " + delivery.RecipeFile + " after something was installed cannot be reverted by Ply, since the revert removes the install.",
+		Use:   "revert <delivery-id>",
+		Short: "Revert a delivery with a revert commit, install and push",
+		Long: "Add a revert commit of the delivered commit on the target branch in the repository's checkout (never a reset), install it with the recipe, require installed_commit to report the revert commit, and push the target branch over the remote tip observed before the revert; only then is the delivery recorded as reverted. The revert records its intent first; revert again continues with its own commit. A delivery that added " + delivery.RecipeFile + " after something was installed cannot be reverted by Ply, since the revert removes the install.\n" +
+			"After the push, revert reopens active backlog items still closed by this delivery, with a note naming the Epic and revert commit. Revert reports any backlog items it could not reopen on stderr.",
 		Example: "  ply delivery revert b2-delivery.ply",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -209,6 +212,18 @@ func deliveryPorts(d taskwork.Dependencies, project workspace.ProjectRecord, rep
 		},
 		Push: func(ref, expected, result string) (string, error) {
 			return d.WorkGit.PushIntegratedRef(repo, ref, expected, result)
+		},
+		Backlog: func() (backlog.Store, error) {
+			dir, err := project.Data().Backlog()
+			return backlog.Open(dir), err
+		},
+		ArchivedBacklogItem: func(id string) (backlog.ArchivedItem, error) {
+			dir, err := project.Data().BacklogArchive()
+			if err != nil {
+				return backlog.ArchivedItem{}, err
+			}
+			item, _, err := backlog.OpenArchive(dir, project.Wrapper).FindItem(id)
+			return item, err
 		},
 		Now: time.Now,
 		Log: log,
