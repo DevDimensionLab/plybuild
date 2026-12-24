@@ -16,6 +16,10 @@ import (
 // Open every component relative to a pinned directory descriptor. O_NOFOLLOW on
 // the leaf alone would still allow a parent symlink to redirect an effect.
 func openDirectory(path string) (*os.File, error) {
+	return walkDirectory(path, false)
+}
+
+func walkDirectory(path string, create bool) (*os.File, error) {
 	if !validPath(path) {
 		return nil, invalid()
 	}
@@ -27,7 +31,17 @@ func openDirectory(path string) (*os.File, error) {
 		if part == "" {
 			continue
 		}
-		next, e := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+		next, e := unix.Openat(fd, part, flags, 0)
+		if create && errors.Is(e, os.ErrNotExist) {
+			e = unix.Mkdirat(fd, part, 0700)
+			if e == nil || errors.Is(e, syscall.EEXIST) {
+				e = unix.Fsync(fd)
+			}
+			if e == nil {
+				next, e = unix.Openat(fd, part, flags, 0)
+			}
+		}
 		_ = unix.Close(fd)
 		if e != nil {
 			return nil, e

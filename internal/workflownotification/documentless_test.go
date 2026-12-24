@@ -89,10 +89,10 @@ func TestDocumentlessUsedIDConflictsAndUnknownOnlyReads(t *testing.T) {
 	f, m := documentlessFixture(t)
 	unknownTransport(f)
 	p := f.preview(t)
-	if out, _ := f.apply(t, p); out.(Result).State != "unknown" || f.posts != 1 {
+	if out, _ := f.apply(t, p); out.(Result).Forwarding.State != "unknown" || f.posts != 1 {
 		t.Fatal(out)
 	}
-	if out, err := f.apply(t, p); out.(Result).State != "unknown" || f.posts != 1 {
+	if out, err := f.apply(t, p); out.(Result).Forwarding.State != "unknown" || f.posts != 1 {
 		t.Fatal("exact replay must only read", out, err)
 	}
 	retry := Input{Operation: "retry", ID: p.ID, Route: f.input.Route}
@@ -101,7 +101,7 @@ func TestDocumentlessUsedIDConflictsAndUnknownOnlyReads(t *testing.T) {
 	}
 	m["public"].(map[string]any)["summary"] = "Endret tekst."
 	writeJSON(t, f.input.File, m)
-	if out, err := Execute(f.deps, f.input); exitOf(err) != 4 || out.(Result).State != "unknown" || f.posts != 1 {
+	if out, err := Execute(f.deps, f.input); exitOf(err) != 4 || out.(Result).Forwarding.State != "unknown" || f.posts != 1 {
 		t.Fatal("changed text on a used ID", out, err)
 	}
 }

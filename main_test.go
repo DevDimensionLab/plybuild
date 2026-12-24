@@ -60,7 +60,7 @@ func TestMainProcessExitCodes(t *testing.T) {
 				t.Fatalf("exit = %d, want %d; stdout=%q stderr=%q", got, tc.want, stdout.String(), stderr.String())
 			}
 			if tc.name == "command" {
-				if want := "Error: Provide the required route, request file or notification ID.\n"; stderr.String() != want {
+				if want := "Error: Provide the required request file or notification ID.\n"; stderr.String() != want {
 					t.Fatalf("diagnostic = %q, want exactly %q", stderr.String(), want)
 				}
 			} else if stderr.Len() != 0 {

@@ -66,6 +66,8 @@ func driverMain() {
 	if !fixturePath(root, cfg.Log) {
 		die()
 	}
+	// Only explicit fixture routes have their state and source paths checked below.
+	hasFixtureRoute := false
 	for i, arg := range args {
 		var path string
 		if (arg == "--route" || arg == "--file") && i+1 < len(args) {
@@ -78,6 +80,9 @@ func driverMain() {
 			path = strings.TrimPrefix(arg, "--file=")
 		}
 		if path != "" {
+			if arg == "--route" || strings.HasPrefix(arg, "--route=") {
+				hasFixtureRoute = true
+			}
 			absolute, err := filepath.Abs(path)
 			if err != nil || !fixturePath(root, absolute) {
 				die()
@@ -90,6 +95,9 @@ func driverMain() {
 				}
 			}
 		}
+	}
+	if !hasFixtureRoute {
+		die()
 	}
 	now, e := time.Parse(time.RFC3339, cfg.Now)
 	if e != nil {

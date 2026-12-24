@@ -123,11 +123,11 @@ func TestAgentUnknownConflictAndFreshness(t *testing.T) {
 	}
 	p := f.preview(t)
 	out, e := f.apply(t, p)
-	if exitOf(e) != 5 || out.(Result).State != "unknown" {
+	if e != nil || out.(Result).Forwarding.State != "unknown" {
 		t.Fatal(out, e)
 	}
 	out, e = f.apply(t, p)
-	if e != nil || out.(Result).State != "unknown" || f.posts != 1 {
+	if e != nil || out.(Result).Forwarding.State != "unknown" || f.posts != 1 {
 		t.Fatal("unknown replay")
 	}
 	_, e = Execute(f.deps, Input{Operation: "retry", Route: f.input.Route, ID: p.ID})
@@ -141,7 +141,7 @@ func TestAgentUnknownConflictAndFreshness(t *testing.T) {
 		t.Fatal("changed bytes dispatched", e)
 	}
 	out, e = Execute(f.deps, Input{Operation: "show", Route: f.input.Route, ID: p.ID})
-	if e != nil || out.(Result).Freshness != "changed" || out.(Result).State != "unknown" {
+	if e != nil || out.(Result).Freshness != "changed" || out.(Result).Forwarding.State != "unknown" {
 		t.Fatal(out, e)
 	}
 }

@@ -164,3 +164,15 @@ func TestQuotaAlertDefaultCredentialUsesPrivateFileOnlyWhenEnvironmentIsAbsent(t
 		t.Fatal("explicit empty environment entry was ignored", err)
 	}
 }
+
+func TestQuotaAlertStoredWithoutRoute(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("HOME", f.root)
+	alert := QuotaAlert{ReserveID: "reserve-1", EventID: "reserve-1-6h", Title: "Kvote går ut", Summary: "6h igjen", NextAction: "Bruk kvoten."}
+	for _, want := range []string{QuotaAlertSent, QuotaAlertExisting} {
+		status, err := SendQuotaAlert(f.deps, "", alert)
+		if err != nil || status != want || f.posts != 0 {
+			t.Fatalf("status %q, want %q, posts=%d: %v", status, want, f.posts, err)
+		}
+	}
+}

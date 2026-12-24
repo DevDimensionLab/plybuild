@@ -1493,8 +1493,12 @@ ply
 
 ## Agent Slack notifications
 
-`ply workflow notification` previews and sends an agent event (`agent_finished`,
-`agent_stopped`, `feedback_required`) to one fixed Slack channel, as request v4–v6.
+`ply workflow notification` previews and stores an agent event (`agent_finished`,
+`agent_stopped`, `feedback_required`) as request v4–v6. Without `--route`, Ply uses
+the default `ply-log` route when configured and otherwise keeps events in the local queue.
+`list --format json` includes `state` and `forwarding_state` for every item.
+`show ID --format json` includes the forwarding outcome and attempt history.
+A confirmed send succeeds once stored, including when Slack rejects the message.
 When separately authorized, create an Incoming Webhook for that channel, put its URL in a
 named environment variable such as `PLY_SLACK_WEBHOOK` using your usual secret practice,
 and create a route JSON containing the variable name and a private state root, without the

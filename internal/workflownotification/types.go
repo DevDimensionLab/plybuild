@@ -128,25 +128,31 @@ type Sender struct {
 	Actor string `json:"actor"`
 }
 
+type Forwarding struct {
+	State  string  `json:"state"`
+	Reason *string `json:"reason"`
+}
+
 type Result struct {
-	Sender         *Sender   `json:"sender"`
-	Kind           string    `json:"kind"`
-	SchemaVersion  int       `json:"schema_version"`
-	ID             string    `json:"notification_id"`
-	RequestSHA     string    `json:"request_sha256"`
-	Source         Source    `json:"source_binding"`
-	Route          RouteView `json:"route"`
-	Knowledge      string    `json:"knowledge"`
-	State          string    `json:"state"`
-	Freshness      string    `json:"freshness"`
-	PayloadSHA     string    `json:"payload_sha256"`
-	Attempts       []Attempt `json:"attempts"`
-	RetryNotBefore *string   `json:"retry_not_before"`
-	Reasons        []Reason  `json:"reasons"`
-	NextAction     string    `json:"next_action"`
-	Summary        *string   `json:"summary"`
-	Persistence    string    `json:"persistence"`
-	Event          *Event    `json:"event,omitempty"`
+	Sender         *Sender    `json:"sender"`
+	Kind           string     `json:"kind"`
+	SchemaVersion  int        `json:"schema_version"`
+	ID             string     `json:"notification_id"`
+	RequestSHA     string     `json:"request_sha256"`
+	Source         Source     `json:"source_binding"`
+	Route          RouteView  `json:"route"`
+	Knowledge      string     `json:"knowledge"`
+	State          string     `json:"state"`
+	Forwarding     Forwarding `json:"forwarding"`
+	Freshness      string     `json:"freshness"`
+	PayloadSHA     string     `json:"payload_sha256"`
+	Attempts       []Attempt  `json:"attempts"`
+	RetryNotBefore *string    `json:"retry_not_before"`
+	Reasons        []Reason   `json:"reasons"`
+	NextAction     string     `json:"next_action"`
+	Summary        *string    `json:"summary"`
+	Persistence    string     `json:"persistence"`
+	Event          *Event     `json:"event,omitempty"`
 }
 type ErrorResult struct {
 	Kind          string   `json:"kind"`

@@ -98,7 +98,7 @@ func readOnlyHistory(t *testing.T, version int) {
 		return Observation{Status: 404, Body: []byte("channel_not_found"), Dispatch: "started"}
 	}
 	p := f.preview(t)
-	if out, _ := f.apply(t, p); out.(Result).State != "rejected" || f.posts != 1 {
+	if out, _ := f.apply(t, p); out.(Result).Forwarding.State != "rejected" || f.posts != 1 {
 		t.Fatal(out)
 	}
 	legacy := legacyRequest(t, f, m, version)
@@ -126,7 +126,7 @@ func readOnlyHistory(t *testing.T, version int) {
 
 	show := Input{Operation: "show", Route: f.input.Route, ID: p.ID}
 	out, err := Execute(f.deps, show)
-	if res, ok := out.(Result); err != nil || !ok || res.Sender != nil || res.ID != p.ID || res.State != "rejected" || res.RequestSHA != Digest(legacy) || (version > 1) != (res.Event != nil) {
+	if res, ok := out.(Result); err != nil || !ok || res.Sender != nil || res.ID != p.ID || res.Forwarding.State != "rejected" || res.RequestSHA != Digest(legacy) || (version > 1) != (res.Event != nil) {
 		t.Fatal("historical record does not read back", out, err)
 	}
 	if res := out.(Result); len(res.Reasons) != 1 || res.Reasons[0].Code != "historical_request" {

@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -349,14 +351,14 @@ func TestReservationAndReceiptFilesystemFailure(t *testing.T) {
 			}
 			if point == "receipt_commit" {
 				r := v.(Result)
-				if r.State != "unknown" || r.Persistence != "reservation_only" || f.posts != 1 {
+				if r.Forwarding.State != "unknown" || r.Persistence != "reservation_only" || f.posts != 1 {
 					t.Fatalf("wrong uncertain outcome %+v", r)
 				}
 				in := f.input
 				in.Operation = "show"
 				in.ID = p.ID
 				v, e = Execute(f.deps, in)
-				if e != nil || v.(Result).State != "unknown" {
+				if e != nil || v.(Result).Forwarding.State != "unknown" {
 					t.Fatal("restart did not preserve uncertainty")
 				}
 			}
@@ -463,11 +465,11 @@ func TestActualProcessDeathBoundaries(t *testing.T) {
 				}
 				return
 			}
-			if e != nil || v.(Result).State != "unknown" {
+			if e != nil || v.(Result).Forwarding.State != "unknown" {
 				t.Fatal("crash appeared retryable", v, e)
 			}
 			v, e = f.apply(t, p)
-			if e != nil || v.(Result).State != "unknown" || f.posts != 0 {
+			if e != nil || v.(Result).Forwarding.State != "unknown" || f.posts != 0 {
 				t.Fatal("crash resend", v, e)
 			}
 			log, _ := os.ReadFile(filepath.Join(f.root, "posts"))
@@ -512,7 +514,7 @@ func TestSourceChangeAfterReservationNeverDispatches(t *testing.T) {
 	if e == nil || f.posts != 0 {
 		t.Fatal("changed source dispatched", value, e)
 	}
-	if value.(Result).State != "unknown" {
+	if value.(Result).Forwarding.State != "unknown" {
 		t.Fatal("reservation must remain uncertain")
 	}
 }
@@ -554,7 +556,7 @@ func TestStateRootReplacementAfterReservationNeverDispatches(t *testing.T) {
 		return nil
 	}
 	value, e := f.apply(t, p)
-	if e == nil || f.posts != 0 || value.(Result).State != "unknown" {
+	if e == nil || f.posts != 0 || value.(Result).Forwarding.State != "unknown" {
 		t.Fatal("root swap dispatched")
 	}
 }
@@ -645,5 +647,125 @@ func TestNotificationListReadsStoredEventsWithoutCredentials(t *testing.T) {
 	}
 	if !bytes.Equal(before, stateBytes(t, f)) || f.posts != 2 {
 		t.Fatal("list changed the store or sent a notification")
+	}
+}
+
+func TestNotificationStoredWithoutConfiguredRoute(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("HOME", f.root)
+	f.request.Route = "ply-log"
+	writeJSON(t, f.input.File, f.request)
+	f.input.Route = ""
+	f.deps.LookupEnv = func(string) (string, bool) {
+		t.Fatal("local storage looked up a credential")
+		return "", false
+	}
+	preview := f.preview(t)
+	stateRoot := filepath.Join(f.root, ".local", "state", "ply", "agent-notifications", "ply-log")
+	if preview.StateRoot != stateRoot {
+		t.Fatalf("state root %q", preview.StateRoot)
+	}
+	if _, err := os.Stat(filepath.Dir(stateRoot)); !os.IsNotExist(err) {
+		t.Fatalf("preview created state directories: %v", err)
+	}
+	first, err := f.apply(t, preview)
+	if err != nil || first.(Result).State != "stored" {
+		t.Fatalf("local apply: %+v, %v", first, err)
+	}
+	want, _ := json.Marshal(first)
+	if !bytes.Contains(want, []byte(`"forwarding":{"state":"not_configured","reason":null}`)) {
+		t.Fatal(string(want))
+	}
+	duplicate, err := f.apply(t, preview)
+	if err != nil || !reflect.DeepEqual(first, duplicate) {
+		t.Fatalf("duplicate: %+v, %v", duplicate, err)
+	}
+	show, err := Execute(f.deps, Input{Operation: "show", ID: preview.ID})
+	if err != nil || !reflect.DeepEqual(first, show) {
+		t.Fatalf("show: %+v, %v", show, err)
+	}
+	list, err := Execute(f.deps, Input{Operation: "list"})
+	encoded, _ := json.Marshal(list)
+	if err != nil || !bytes.Contains(encoded, []byte(`"state":"stored"`)) || !bytes.Contains(encoded, []byte(`"forwarding_state":"not_configured"`)) || f.posts != 0 {
+		t.Fatalf("list: %s, %v, posts=%d", encoded, err, f.posts)
+	}
+	if _, err := Execute(f.deps, Input{Operation: "retry", ID: preview.ID}); exitOf(err) != 4 {
+		t.Fatalf("local retry: %v", err)
+	}
+	dir := filepath.Join(f.root, ".config", "ply", "notifications", "ply-log")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.route.Name, f.route.StateRoot = "ply-log", stateRoot
+	writeJSON(t, filepath.Join(dir, "route.json"), f.route)
+	if _, err := Execute(f.deps, Input{Operation: "list"}); exitOf(err) != 4 || ErrorOutput(err).Reasons[0].Code != "route_changed" {
+		t.Fatalf("list after route replacement: %v", err)
+	}
+}
+
+func TestExplicitMissingNotificationRoute(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("HOME", f.root)
+	f.input.Route = filepath.Join(f.root, "missing.json")
+	if _, err := Execute(f.deps, f.input); exitOf(err) != 2 || f.posts != 0 {
+		t.Fatalf("missing explicit route: %v, posts=%d", err, f.posts)
+	}
+}
+
+func TestRejectedNotificationIsStoredAndCanRetry(t *testing.T) {
+	f := newFixture(t)
+	f.deps.Transport = func(context.Context, string, []byte) Observation {
+		f.posts++
+		return Observation{Status: 403, Body: []byte("action_prohibited"), Dispatch: "started"}
+	}
+	p := f.preview(t)
+	out, err := f.apply(t, p)
+	encoded, _ := json.Marshal(out)
+	if err != nil || out.(Result).State != "stored" || !bytes.Contains(encoded, []byte(`"forwarding":{"state":"rejected","reason":"action_prohibited"}`)) {
+		t.Fatalf("rejection: %s, %v", encoded, err)
+	}
+	show, err := Execute(f.deps, Input{Operation: "show", ID: p.ID, Route: f.input.Route})
+	if err != nil || !reflect.DeepEqual(out, show) {
+		t.Fatalf("show: %+v, %v", show, err)
+	}
+	list, err := Execute(f.deps, Input{Operation: "list", Route: f.input.Route})
+	encoded, _ = json.Marshal(list)
+	if err != nil || !bytes.Contains(encoded, []byte(`"forwarding_state":"rejected"`)) {
+		t.Fatalf("list: %s, %v", encoded, err)
+	}
+	f.input.Operation, f.input.ID = "retry", p.ID
+	out, err = f.apply(t, f.preview(t))
+	if err != nil || len(out.(Result).Attempts) != 2 || f.posts != 2 {
+		t.Fatalf("retry: %+v, %v", out, err)
+	}
+}
+
+func TestConfiguredRouteRejectsSelectedCredential(t *testing.T) {
+	// Isolate the exact-credential check from the independent webhook URL pattern.
+	// This test runs serially and restores the package pattern before parallel tests resume.
+	original := webhookText
+	t.Cleanup(func() { webhookText = original })
+	webhookText = regexp.MustCompile("different-synthetic-webhook")
+
+	for _, operation := range []string{"send", "quota alert"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newFixture(t)
+			f.route.ChannelLabel = syntheticSecret
+			f.save(t)
+			var err error
+			if operation == "send" {
+				_, err = Execute(f.deps, f.input)
+			} else {
+				alert := QuotaAlert{ReserveID: "reserve-1", EventID: "reserve-1-6h", Title: "Kvotereserve", Summary: "6h igjen", NextAction: "Bruk kvoten."}
+				_, err = SendQuotaAlert(f.deps, f.input.Route, alert)
+				bindings, globErr := filepath.Glob(filepath.Join(f.root, "notification-events", "*", "binding.json"))
+				if globErr != nil || len(bindings) != 0 {
+					t.Error("quota alert bound the rejected route")
+				}
+			}
+			if exitOf(err) != 2 || ErrorOutput(err).Reasons[0].Code != "invalid_input" || f.posts != 0 {
+				t.Errorf("expected invalid_input before dispatch, got exit %d and %d posts", exitOf(err), f.posts)
+			}
+		})
 	}
 }

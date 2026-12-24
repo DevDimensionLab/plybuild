@@ -15,3 +15,5 @@ func lockState(*os.File) (func(), error)                   { return nil, unsuppo
 func writePrivateStateFile(*os.File, string, []byte) error { return unsupported() }
 
 func bindRoot(*os.File, string, string) error { return unsupported() }
+
+func walkDirectory(string, bool) (*os.File, error) { return nil, unsupported() }

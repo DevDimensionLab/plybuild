@@ -76,25 +76,20 @@ func bindSender(in Input, prior *record, d Dependencies, req Request, raw []byte
 
 func prepare(d Dependencies, in Input) (*prepared, error) {
 	p := &prepared{input: in, getwd: d.Getwd}
-	routePath, e := filesystem.Abs(d.Getwd, in.Route)
-	if e != nil {
-		return p, invalid()
-	}
-	routeBytes, e := readFile(routePath, 16<<10, false)
-	if e != nil {
-		return p, sourceError(e, false, false)
-	}
-	p.route, e = parseRoute(routeBytes, "")
+	resolved, e := resolveRoute(d, in.Route)
 	if e != nil {
 		return p, e
 	}
-	p.routeSHA = Digest(routeBytes)
+	p.route, p.routeSHA = resolved.Route, resolved.sha
 	p.db, e = loadDatabase(p.route)
 	if e != nil {
 		if typed, ok := localError(e).(*Error); ok && typed.Code != "invalid_state_parent" {
 			p.uncertain = true
 		}
 		return p, localError(e)
+	}
+	if p.db != nil && p.db.RouteSHA != p.routeSHA {
+		return p, conflict("route_changed", "Route bytes differ from the original state binding.")
 	}
 	if in.Operation == "list" {
 		return p, nil
@@ -142,12 +137,11 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 			return p, e
 		}
 	}
-	p.secret, _ = d.LookupEnv(p.route.WebhookEnv)
-	if !credential(p.secret) {
-		return p, fail(2, "invalid_credential", "The named webhook credential is missing or invalid.")
-	}
-	if _, e = parseRoute(routeBytes, p.secret); e != nil {
-		return p, e
+	if p.route.Transport != localTransport {
+		p.secret, _ = d.LookupEnv(p.route.WebhookEnv)
+		if e := resolved.validateCredential(p.secret); e != nil {
+			return p, e
+		}
 	}
 	if _, e = parseRequestMode(raw, p.secret, p.prior == nil); e != nil {
 		return p, e
@@ -159,7 +153,7 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 	if req.Source.Worktree == p.route.StateRoot {
 		return p, invalid()
 	}
-	for _, path := range []string{requestPath, routePath, req.Source.Worktree} {
+	for _, path := range []string{requestPath, resolved.path, req.Source.Worktree} {
 		if strings.HasPrefix(path, p.route.StateRoot+string(filepath.Separator)) {
 			return p, invalid()
 		}
@@ -184,9 +178,6 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 	p.current.Sender = sender
 	p.current.SenderBytes, _ = json.Marshal(sender)
 	payload = p.current.Payload
-	if p.db != nil && p.db.RouteSHA != p.routeSHA {
-		return p, conflict("route_changed", "Route bytes differ from the original state binding.")
-	}
 	if p.prior != nil && p.prior.Basis != p.current.Basis {
 		return p, conflict("binding_changed", "The immutable notification or credential binding has changed.")
 	}
@@ -195,7 +186,10 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 	if in.Operation == "send" && req.Sender.Name != "" {
 		requestSHABytes = requestBytes
 	}
-	p.preview = Preview{Kind: "ply.workflow.notification-preview", SchemaVersion: 1, ID: id, RequestSHA: Digest(requestSHABytes), Operation: in.Operation, Allowed: true, Reasons: []Reason{}, Route: RouteView{p.route.Name, p.route.ChannelLabel, "claimed", p.routeSHA}, StateRoot: p.route.StateRoot, NextAttempt: 1, Payload: payload, PayloadSHA: digestValue(payload), Effects: []string{"Preserve a private durable attempt reservation and receipt.", "Perform at most one Slack POST."}, SourceKind: req.Source.Kind}
+	p.preview = Preview{Kind: "ply.workflow.notification-preview", SchemaVersion: 1, ID: id, RequestSHA: Digest(requestSHABytes), Operation: in.Operation, Allowed: true, Reasons: []Reason{}, Route: p.route.view(p.routeSHA), StateRoot: p.route.StateRoot, NextAttempt: 1, Payload: payload, PayloadSHA: digestValue(payload), Effects: []string{"Preserve a private durable attempt reservation and receipt.", "Perform at most one Slack POST."}, SourceKind: req.Source.Kind}
+	if p.route.Transport == localTransport {
+		p.preview.Effects = []string{"Store the notification locally."}
+	}
 	if p.prior != nil {
 		s := observedState(p.prior)
 		p.preview.ExistingState = &s
@@ -293,7 +287,7 @@ func failureOutput(p *prepared, err error) any {
 				}
 			}
 		}
-		out := map[string]any{"kind": "ply.workflow.notification", "schema_version": 1, "notification_id": id, "request_sha256": requestSHA, "source_binding": source, "route": RouteView{p.route.Name, p.route.ChannelLabel, "claimed", p.routeSHA}, "event": event, "knowledge": "reported", "state": "unknown", "freshness": "unavailable", "payload_sha256": nil, "attempts": []Attempt{}, "retry_not_before": nil, "reasons": []Reason{{"state_unavailable", "Existing attempt state cannot be established. No new receipt was created; do not resend."}}, "next_action": "Preserve the local return and inspect the existing state.", "persistence": "not_created"}
+		out := map[string]any{"kind": "ply.workflow.notification", "schema_version": 1, "notification_id": id, "request_sha256": requestSHA, "source_binding": source, "route": p.route.view(p.routeSHA), "event": event, "knowledge": "reported", "state": "unknown", "forwarding": Forwarding{State: "unknown", Reason: new("state_unavailable")}, "freshness": "unavailable", "payload_sha256": nil, "attempts": []Attempt{}, "retry_not_before": nil, "reasons": []Reason{{"state_unavailable", "Existing attempt state cannot be established. No new receipt was created; do not resend."}}, "next_action": "Preserve the local return and inspect the existing state.", "persistence": "not_created"}
 		return out
 	}
 
@@ -334,7 +328,7 @@ func Execute(d Dependencies, in Input) (output any, err error) {
 	if len(p.preview.Effects) == 0 {
 		return result(p.preview.ID, p.prior, "current"), nil
 	}
-	dir, e := stateDirectory(p.route.StateRoot, true)
+	dir, e := p.route.openState(true)
 	if e != nil {
 		return failureOutput(p, localError(e)), localError(e)
 	}
@@ -384,7 +378,13 @@ func Execute(d Dependencies, in Input) (output any, err error) {
 	if in.Operation == "send" {
 		r.SenderBytes, _ = json.Marshal(r.Sender)
 	}
-	r.Attempts = append(append([]Attempt(nil), r.Attempts...), Attempt{Number: p.preview.NextAttempt, State: "reserved", ReservedAt: stamp(d.Now()), Confirmation: in.Confirm, Dispatch: "not_started"})
+	attempt := Attempt{Number: p.preview.NextAttempt, State: "reserved", ReservedAt: stamp(d.Now()), Confirmation: in.Confirm, Dispatch: "not_started"}
+	if p.route.Transport == localTransport {
+		attempt.State = "not_configured"
+		completed := attempt.ReservedAt
+		attempt.CompletedAt = &completed
+	}
+	r.Attempts = append(r.Attempts, attempt)
 	p.db.Records[p.preview.ID] = r
 	if e = writeDatabase(dir, p.db); e != nil {
 		// A failed directory sync may follow a successful rename. Inspect that fact
@@ -400,6 +400,9 @@ func Execute(d Dependencies, in Input) (output any, err error) {
 	}
 	if e = bindRoot(dir, p.route.Name, p.routeSHA); e != nil {
 		return result(p.preview.ID, r, "current"), localError(e)
+	}
+	if p.route.Transport == localTransport {
+		return result(p.preview.ID, r, "current"), nil
 	}
 	if d.Fault != nil {
 		if e = d.Fault("after_reservation"); e != nil {
@@ -451,9 +454,5 @@ func Execute(d Dependencies, in Input) (output any, err error) {
 		out := result(p.preview.ID, r, "current")
 		return out, fail(1, "receipt_not_stored", "Delivery is unknown because the completed receipt could not be durably preserved.")
 	}
-	out := result(p.preview.ID, r, "current")
-	if out.State != "transport_acknowledged" {
-		return out, fail(5, "transport_incomplete", "The attempt is preserved; transport was not acknowledged.")
-	}
-	return out, nil
+	return result(p.preview.ID, r, "current"), nil
 }

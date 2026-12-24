@@ -96,7 +96,11 @@ func readDatabase(dir *os.File) (*database, error) {
 			return nil, fail(1, "state_corrupt", "Notification state is incomplete or corrupt.")
 		}
 		for i, a := range r.Attempts {
-			if a.Number != i+1 || !digestPattern.MatchString(a.Confirmation) || a.ReservedAt == "" || !validState(a.State) || a.Dispatch != "not_started" && a.Dispatch != "started" && a.Dispatch != "unknown" || a.State == "reserved" && a.CompletedAt != nil || a.State != "reserved" && a.CompletedAt == nil {
+			stateValid := validState(a.State)
+			if r.Route.Transport == localTransport {
+				stateValid = len(r.Attempts) == 1 && a.State == "not_configured" && a.Dispatch == "not_started"
+			}
+			if a.Number != i+1 || !digestPattern.MatchString(a.Confirmation) || a.ReservedAt == "" || !stateValid || a.Dispatch != "not_started" && a.Dispatch != "started" && a.Dispatch != "unknown" || a.State == "reserved" && a.CompletedAt != nil || a.State != "reserved" && a.CompletedAt == nil {
 				return nil, fail(1, "state_corrupt", "Notification state is incomplete or corrupt.")
 			}
 		}
@@ -132,7 +136,7 @@ func validState(s string) bool {
 	return false
 }
 func loadDatabase(route Route) (*database, error) {
-	dir, e := stateDirectory(route.StateRoot, false)
+	dir, e := route.openState(false)
 	if errors.Is(e, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -166,6 +170,13 @@ func observedState(r *record) string {
 	return s
 }
 
+func storedState(forwarding string) string {
+	if forwarding == "transport_acknowledged" {
+		return forwarding
+	}
+	return "stored"
+}
+
 // historicalReason tells a reader that a record older than request-v4 is never sent again.
 var historicalReason = Reason{"historical_request", "This notification predates request-v4; it is history and is never sent again or retried."}
 
@@ -174,11 +185,13 @@ func result(id string, r *record, freshness string) Result {
 	last := &attempts[len(attempts)-1]
 	reasons := []Reason{}
 	persistence := "stored"
+	forwarding := Forwarding{State: observedState(r), Reason: last.ResponseCode}
 	if last.State == "reserved" {
 		last.State = "unknown"
 		last.Dispatch = "unknown"
 		reasons = append(reasons, Reason{"attempt_incomplete", "A durable reservation has no completed receipt; delivery is unknown. Do not resend."})
 		persistence = "reservation_only"
+		forwarding.Reason = new("attempt_incomplete")
 	}
 	if last.State == "unknown" && len(reasons) == 0 {
 		reasons = append(reasons, Reason{"transport_unconfirmed", "Delivery is unknown. Preserve the local return and check Slack separately; do not resend."})
@@ -191,16 +204,18 @@ func result(id string, r *record, freshness string) Result {
 		value := r.Request.Public.Summary
 		summary = &value
 	}
-	return Result{r.Sender, "ply.workflow.notification", 1, id, Digest(r.RequestBytes), r.Request.Source, RouteView{r.Route.Name, r.Route.ChannelLabel, "claimed", r.RouteSHA}, "reported", last.State, freshness, digestValue(r.Payload), attempts, last.RetryNotBefore, reasons, r.Request.Public.NextAction, summary, persistence, r.Request.Event}
+	return Result{r.Sender, "ply.workflow.notification", 1, id, Digest(r.RequestBytes), r.Request.Source, r.Route.view(r.RouteSHA), "reported", storedState(last.State), forwarding, freshness, digestValue(r.Payload), attempts, last.RetryNotBefore, reasons, r.Request.Public.NextAction, summary, persistence, r.Request.Event}
 }
 
 type ListItem struct {
-	ID      string    `json:"id"`
-	Time    time.Time `json:"time"`
-	Sender  *Sender   `json:"sender"`
-	Status  string    `json:"status"`
-	Title   string    `json:"title"`
-	Summary *string   `json:"summary"`
+	ID              string    `json:"id"`
+	State           string    `json:"state"`
+	ForwardingState string    `json:"forwarding_state"`
+	Time            time.Time `json:"time"`
+	Sender          *Sender   `json:"sender"`
+	Status          string    `json:"status"`
+	Title           string    `json:"title"`
+	Summary         *string   `json:"summary"`
 }
 
 type ListResult struct {
@@ -225,7 +240,8 @@ func listRecords(db *database, since time.Time) (any, error) {
 				value := r.Request.Public.Summary
 				summary = &value
 			}
-			out.Items = append(out.Items, ListItem{id, at.UTC(), r.Sender, r.Request.Public.Status, r.Request.Public.TaskTitle, summary})
+			state := observedState(r)
+			out.Items = append(out.Items, ListItem{id, storedState(state), state, at.UTC(), r.Sender, r.Request.Public.Status, r.Request.Public.TaskTitle, summary})
 		}
 	}
 	slices.SortFunc(out.Items, func(a, b ListItem) int {

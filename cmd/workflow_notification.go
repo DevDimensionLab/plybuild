@@ -14,7 +14,7 @@ import (
 // NewWorkflowNotificationCommand is the production command graph with an internal
 // effect boundary for native tests and the separate, network-free fixture driver.
 func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command {
-	parent := &cobra.Command{Use: "notification", Short: "Preview and deliver agent events", Long: "Notify one fixed Slack channel about an agent_finished, agent_stopped, or feedback_required event. A v4 request binds an explicit codex/claude provider, physical origin/context root, IANA timezone and frozen local event time, without source documents. A native quota reserve alert uses ply as its origin. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer, matched to the event; before_start is only valid for agent_stopped. Title/summary/action limits are 60/100/140 Unicode characters; the plain-text message has three lines and at most 480 characters. When present, the request's sender name starts the first line followed by HH:MM; otherwise the line uses local HH:MM:SS and provider, with v5 Herdr workspace and tab labels appended. A v5 request is v4 plus the proven Herdr workspace and tab display labels, at most 32 characters each. A v6 request is v4, optionally with the v5 Herdr labels, plus one owner-selected https app link; Slack blocks show the text as plain text with a separate Ply-built Åpne plyapp link. v4, v5 and v6 share the event identity. Requests v1-v3 of the removed delivery process are refused; their stored records are read as history and never sent again. Source, sender, event and channel are claims; transport acknowledgement does not attest product correctness or human QA. No automatic detection or retry occurs.", Example: "  ply workflow notification send --file ./agent-event.json --route ./slack-route.json --check\n  ply workflow notification show NOTIFICATION_ID --route ./slack-route.json", PersistentPreRunE: func(*cobra.Command, []string) error { return nil }}
+	parent := &cobra.Command{Use: "notification", Short: "Preview and deliver agent events", Long: "Store an agent_finished, agent_stopped, or feedback_required event in the local notification queue. Without --route, use ~/.config/ply/notifications/ply-log/route.json when present. Without that file, keep events locally under ~/.local/state/ply/agent-notifications/ply-log. A configured route forwards to its Slack channel. A v4 request binds an explicit codex/claude provider, physical origin/context root, IANA timezone and frozen local event time, without source documents. A native quota reserve alert uses ply as its origin. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer, matched to the event; before_start is only valid for agent_stopped. Title/summary/action limits are 60/100/140 Unicode characters; the plain-text message has three lines and at most 480 characters. When present, the request's sender name starts the first line followed by HH:MM; otherwise the line uses local HH:MM:SS and provider, with v5 Herdr workspace and tab labels appended. A v5 request is v4 plus the proven Herdr workspace and tab display labels, at most 32 characters each. A v6 request is v4, optionally with the v5 Herdr labels, plus one owner-selected https app link; Slack blocks show the text as plain text with a separate Ply-built Åpne plyapp link. v4, v5 and v6 share the event identity. Requests v1-v3 of the removed delivery process are refused; their stored records are read as history and never sent again. Source, sender, event and channel are claims; transport acknowledgement does not attest product correctness or human QA. No automatic detection or retry occurs.", Example: "  ply workflow notification send --file ./agent-event.json --check\n  ply workflow notification show NOTIFICATION_ID", PersistentPreRunE: func(*cobra.Command, []string) error { return nil }}
 	parent.Args = func(c *cobra.Command, a []string) error {
 		if len(a) != 0 {
 			return notificationUsage(c, "Expected a notification subcommand.")
@@ -30,12 +30,12 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 	parent.SetFlagErrorFunc(func(c *cobra.Command, e error) error { return notificationUsage(c, "Invalid notification flags.") })
 	var listRoute, since, listFormat string
 	list := &cobra.Command{
-		Use:   "list --route FILE [--since <RFC3339>]",
+		Use:   "list [--route FILE] [--since <RFC3339>]",
 		Short: "List stored notifications newest first",
-		Long:  "Read the route's notification store without credentials. Time is the first attempt's reserved_at, status is public.status, title is public.task_title, and summary is public.summary. --since selects times strictly after the given instant.",
+		Long:  "Read the route's notification store without credentials. Each item includes state and forwarding_state. Time is the first attempt's reserved_at, status is public.status, title is public.task_title, and summary is public.summary. --since selects times strictly after the given instant.",
 		Args: func(c *cobra.Command, args []string) error {
-			if len(args) != 0 || listRoute == "" || (listFormat != "json" && listFormat != "text") {
-				return notificationUsage(c, "Provide a route and a text or json output format.")
+			if len(args) != 0 || c.Flags().Changed("route") && listRoute == "" || (listFormat != "json" && listFormat != "text") {
+				return notificationUsage(c, "Use text or json output and supply a file when specifying --route.")
 			}
 			return nil
 		},
@@ -71,18 +71,18 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 		long := short + ". "
 		switch operation {
 		case "send":
-			long += "Send records the registered session sender (name and actor), or null outside an agent session. Read-only preview is the default. --apply requires the exact --confirm digest from preview and performs at most one Slack POST after durable reservation. Exact duplicate sends read the preserved result without another POST. Recheck that the event is current and the route is authorized before apply. Feedback requires a necessary answer; optional questions and internal corrections do not trigger notifications."
+			long += "Send records the registered session sender (name and actor), or null outside an agent session. Read-only preview is the default. --apply requires the exact --confirm digest from preview and stores the notification. If forwarding is configured, it performs at most one Slack POST after durable reservation. A stored notification succeeds even when Slack does not acknowledge it. Exact duplicate sends read the preserved result without another POST. Recheck that the event is current and the route is authorized before apply. Feedback requires a necessary answer; optional questions and internal corrections do not trigger notifications."
 		case "show":
 			long += "Show includes the stored sender and separates transport state from source freshness. Unknown is a successful readback, never permission to resend. No locks, credentials, recovery writes or Slack calls are used."
 		case "retry":
 			long += "A fresh preview and its new --confirm digest are required for a new attempt. Only rejected, not_sent, or rate_limited after its deadline can retry. Acknowledged or unknown delivery cannot retry. No automatic retries, sleeping or force exist. A request retains the original local event timestamp and offset even if timezone data changes. Records older than v4 are history and cannot retry. Recheck the event before apply; never change event identity or route to bypass unknown."
 		}
-		example := "  ply workflow notification " + operation + " ID --route ./slack-route.json --format json"
+		example := "  ply workflow notification " + operation + " ID --format json"
 		if operation == "send" {
-			example = "  ply workflow notification send --file ./agent-event.json --route ./slack-route.json --check --format json\n  ply workflow notification send --file ./agent-event.json --route ./slack-route.json --apply --confirm 'sha256:<confirmation-from-preview>' --format json"
+			example = "  ply workflow notification send --file ./agent-event.json --check --format json\n  ply workflow notification send --file ./agent-event.json --apply --confirm 'sha256:<confirmation-from-preview>' --format json"
 		}
 		if operation == "retry" {
-			example = "  ply workflow notification retry ID --route ./slack-route.json --check --format json\n  ply workflow notification retry ID --route ./slack-route.json --apply --confirm 'sha256:<new-retry-confirmation>' --format json"
+			example = "  ply workflow notification retry ID --check --format json\n  ply workflow notification retry ID --apply --confirm 'sha256:<new-retry-confirmation>' --format json"
 		}
 		c := &cobra.Command{Use: use, Short: short, Long: long, Example: example}
 		c.Args = func(c *cobra.Command, args []string) error {
@@ -90,8 +90,11 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 			if operation == "send" {
 				count = 0
 			}
-			if len(args) != count || route == "" || operation == "send" && file == "" {
-				return notificationUsage(c, "Provide the required route, request file or notification ID.")
+			if len(args) != count || operation == "send" && file == "" {
+				return notificationUsage(c, "Provide the required request file or notification ID.")
+			}
+			if c.Flags().Changed("route") && route == "" {
+				return notificationUsage(c, "--route requires a file.")
 			}
 			if format != "text" && format != "json" {
 				return notificationUsage(c, "--format must be text or json.")
@@ -146,7 +149,11 @@ func renderNotification(c *cobra.Command, format string, value any) error {
 	}
 	switch v := value.(type) {
 	case notification.Preview:
-		fmt.Fprintf(c.OutOrStdout(), "Route: %s (%s; channel identity claimed)\nSource: %s\nAllowed: %t\nState root: %s\nPayload: mrkdwn=false parse=none unfurl_links=false unfurl_media=false\n%s\n", v.Route.Name, v.Route.ChannelLabel, v.SourceKind, v.Allowed, v.StateRoot, v.Payload.Text)
+		channel := v.Route.ChannelVerification
+		if v.Route.ChannelLabel != "" {
+			channel = v.Route.ChannelLabel + "; channel identity " + channel
+		}
+		fmt.Fprintf(c.OutOrStdout(), "Route: %s (%s)\nSource: %s\nAllowed: %t\nState root: %s\nPayload: mrkdwn=false parse=none unfurl_links=false unfurl_media=false\n%s\n", v.Route.Name, channel, v.SourceKind, v.Allowed, v.StateRoot, v.Payload.Text)
 		for _, effect := range v.Effects {
 			fmt.Fprintln(c.OutOrStdout(), "Effect:", effect)
 		}
@@ -172,7 +179,7 @@ func renderNotification(c *cobra.Command, format string, value any) error {
 			if item.Summary != nil {
 				summary = *item.Summary
 			}
-			if _, err := fmt.Fprintln(c.OutOrStdout(), item.ID, item.Time.Format(time.RFC3339Nano), sender, item.Status, item.Title, summary); err != nil {
+			if _, err := fmt.Fprintln(c.OutOrStdout(), item.ID, item.Time.Format(time.RFC3339Nano), sender, item.Status, item.Title, summary, item.State, item.ForwardingState); err != nil {
 				return err
 			}
 		}
@@ -186,7 +193,7 @@ func renderNotification(c *cobra.Command, format string, value any) error {
 		if v.Summary != nil {
 			summary = *v.Summary
 		}
-		fmt.Fprintf(c.OutOrStdout(), "Notification: %s\nTransport: %s\nSource freshness: %s\nPersistence: %s\nKnowledge: reported; not controlled; human QA is not attested.\nSummary: %s\nNext: %s\n", v.ID, v.State, v.Freshness, v.Persistence, summary, v.NextAction)
+		fmt.Fprintf(c.OutOrStdout(), "Notification: %s\nState: %s\nForwarding: %s\nSource freshness: %s\nPersistence: %s\nKnowledge: reported; not controlled; human QA is not attested.\nSummary: %s\nNext: %s\n", v.ID, v.State, v.Forwarding.State, v.Freshness, v.Persistence, summary, v.NextAction)
 		for _, reason := range v.Reasons {
 			fmt.Fprintln(c.OutOrStdout(), reason.Message)
 		}
