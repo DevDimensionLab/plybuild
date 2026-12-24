@@ -98,6 +98,7 @@ type agentRegisterDependencies struct {
 	quota     *agentQuotaReaders
 	workspace workspace.Dependencies
 	herdr     agentHerdr
+	lifecycle agentLifecycleHerdr
 	now       func() time.Time
 	// syncHerdr is Herdr for the tab sync, with a short time limit; nil
 	// means herdr. beforeTabLock runs before the sync takes its lock (tests).
@@ -107,7 +108,8 @@ type agentRegisterDependencies struct {
 
 func systemAgentRegisterDependencies() agentRegisterDependencies {
 	readers := systemAgentQuotaReaders()
-	return agentRegisterDependencies{state: systemAbsoluteStateDirectory, quota: &readers, workspace: workspace.SystemDependencies(), herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now,
+	herdr := agentwork.HerdrRuntime{Executable: "herdr"}
+	return agentRegisterDependencies{state: systemAbsoluteStateDirectory, quota: &readers, workspace: workspace.SystemDependencies(), herdr: herdr, lifecycle: herdr, now: time.Now,
 		syncHerdr: agentwork.HerdrRuntime{Executable: "herdr", Timeout: agentTabHerdrTimeout}}
 }
 
@@ -120,7 +122,7 @@ var agentDeviationText = map[string]string{
 	agentregister.DeviationHerdrSessionStale: "Herdr shows an older session in this pane; this session has taken the pane",
 }
 
-// newAgentRegisterCommands are hello, list and forget of ply agent.
+// newAgentRegisterCommands are the commands that operate on registered agents.
 func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 	var format, name, role, project, repo, actor, model, effort string
 	var advice bool
@@ -408,7 +410,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 	})
 	forget.Flags().StringVar(&actor, "actor", "", "the session to forget, <provider>:<session> as ply agent list shows it (required)")
 
-	return []*cobra.Command{hello, list, forget, newAgentPlanCommand(d)}
+	return []*cobra.Command{hello, list, forget, newAgentPlanCommand(d), newAgentCloseCommand(d), newAgentWaitCommand(d)}
 }
 
 // store is the register of this machine, $XDG_STATE_HOME/ply/agents.

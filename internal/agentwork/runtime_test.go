@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,29 @@ func TestHerdrRuntimeListReadsReadiness(t *testing.T) {
 	agents, e := h.List()
 	if e != nil || len(agents) != 1 || agents[0].LaunchPending || agents[0].Ready == nil || !*agents[0].Ready {
 		t.Fatal(agents, e)
+	}
+}
+
+func TestHerdrRuntimeWaitDecodesHerdrErrorsFromStderr(t *testing.T) {
+	for _, tc := range []struct{ code, want string }{
+		{"agent_not_found", "agent is gone"},
+		{"timeout", "timed out waiting for agent state"},
+		{"unavailable", "herdr_source_unavailable"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			h := HerdrRuntime{run: func(_ context.Context, _, stderr io.Writer, args ...string) error {
+				want := []string{"agent", "wait", "w1:p1", "--until", "idle", "--until", "done", "--timeout", "1500"}
+				if !slices.Equal(args, want) {
+					t.Fatalf("args %v, want %v", args, want)
+				}
+				fmt.Fprintf(stderr, `{"error":{"code":%q,"message":"synthetic-private"}}`, tc.code)
+				return fmt.Errorf("exit status 1")
+			}}
+			timeout := uint64(1500)
+			if _, err := h.Wait(t.Context(), Identity{Pane: "w1:p1"}, []string{"idle", "done"}, &timeout); err == nil || err.Error() != tc.want {
+				t.Fatalf("wait returned %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 func TestHerdrRuntimePaneTextReadsThePaneAsIs(t *testing.T) {

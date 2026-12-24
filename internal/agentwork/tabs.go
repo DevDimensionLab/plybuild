@@ -35,6 +35,12 @@ func (h HerdrRuntime) RenameTab(tab, label string) error {
 	return e
 }
 
+// CloseTab asks Herdr to close a tab. The caller verifies it with Tabs.
+func (h HerdrRuntime) CloseTab(tab string) error {
+	_, err := h.call("tab", "close", tab)
+	return err
+}
+
 // Pane is one Herdr pane, its terminal and its tab as pane list reports them.
 type Pane struct {
 	ID       string `json:"pane_id"`

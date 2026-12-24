@@ -42,7 +42,36 @@ type fakeAgentHerdr struct {
 	renames   [][2]string
 	renameErr error
 	// panes answer Panes.
-	panes []agentwork.Pane
+	panes         []agentwork.Pane
+	freshAgent    *agentwork.Observation
+	closedTabs    []string
+	keepClosedTab bool
+	waitForAgent  func(agentwork.Identity, []string, *uint64) (agentwork.Observation, error)
+}
+
+func (f *fakeAgentHerdr) Get(target agentwork.Identity) (agentwork.Observation, error) {
+	if f.freshAgent != nil {
+		return *f.freshAgent, nil
+	}
+	for _, agent := range f.agents {
+		if agent.Pane == target.Pane {
+			return agent, nil
+		}
+	}
+	return agentwork.Observation{}, errors.New("pane_not_found")
+}
+
+func (f *fakeAgentHerdr) CloseTab(tab string) error {
+	f.closedTabs = append(f.closedTabs, tab)
+	if !f.keepClosedTab {
+		f.tabs = slices.DeleteFunc(f.tabs, func(t agentwork.Tab) bool { return t.ID == tab })
+		f.agents = slices.DeleteFunc(f.agents, func(a agentwork.Observation) bool { return a.Tab == tab })
+	}
+	return nil
+}
+
+func (f *fakeAgentHerdr) Wait(_ context.Context, target agentwork.Identity, until []string, timeout *uint64) (agentwork.Observation, error) {
+	return f.waitForAgent(target, until, timeout)
 }
 
 func (f *fakeAgentHerdr) Panes() ([]agentwork.Pane, error) {
@@ -123,7 +152,7 @@ func runAgentRegisterWithStderr(t *testing.T, herdr *fakeAgentHerdr, cwd string,
 	t.Helper()
 	parent := &cobra.Command{Use: "agent"}
 	parent.AddCommand(newAgentRegisterCommands(agentRegisterDependencies{state: systemAbsoluteStateDirectory,
-		workspace: workspace.SystemDependenciesAt(cwd), herdr: herdr, now: func() time.Time { return registerNow },
+		workspace: workspace.SystemDependenciesAt(cwd), herdr: herdr, lifecycle: herdr, now: func() time.Time { return registerNow },
 	})...)
 	parent.SilenceUsage, parent.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout, stderr bytes.Buffer
@@ -210,6 +239,181 @@ func requireRegisterClass(t *testing.T, err error, class string) {
 	var typed *agentregister.Error
 	if !errors.As(err, &typed) || typed.Class != class {
 		t.Fatalf("error %v, want class %s", err, class)
+	}
+}
+
+func registerAgentWithTab(t *testing.T) (*fakeAgentHerdr, string) {
+	t.Helper()
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "s-1", "")
+	cwd := filepath.Join(root, "a", "app")
+	herdr := &fakeAgentHerdr{
+		agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd)},
+		tabs:   []agentwork.Tab{{Workspace: "w1", ID: "w1:t1"}, {Workspace: "w1", ID: "w1:t2"}},
+		panes:  []agentwork.Pane{{ID: "w1:p1", Tab: "w1:t1"}, {ID: "w1:p2", Tab: "w1:t2"}},
+	}
+	agentHelloJSON(t, herdr, cwd, "--name", "delegate", "--role", "delegate", "--project", "a", "--repo", "a-app")
+	return herdr, cwd
+}
+
+func TestAgentCloseChecksWorkAndKeepsTheGoneRegistration(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	loopGit(t, cwd, "init")
+	closeAgent := func(wantError string, extra ...string) {
+		t.Helper()
+		out, err := runAgentRegister(t, herdr, cwd, append([]string{"close", "delegate", "--project", "a"}, extra...)...)
+		if wantError == "" {
+			if err != nil || out != "delegate closed\n" {
+				t.Fatalf("close returned %q, %v", out, err)
+			}
+			return
+		}
+		if err == nil || !strings.Contains(err.Error(), wantError) || len(herdr.closedTabs) != 0 {
+			t.Fatalf("close returned %q, %v and closed %v, want error containing %q and no close", out, err, herdr.closedTabs, wantError)
+		}
+	}
+	closeAgent("working")
+	herdr.agents[0].Status = "idle"
+	if err := os.WriteFile(filepath.Join(cwd, "untracked"), []byte("work"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	closeAgent("uncommitted changes")
+	herdr.agents[0].Status = "working"
+	closeAgent("", "--force")
+	if !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) || len(herdr.tabs) != 1 || herdr.tabs[0].ID != "w1:t2" {
+		t.Fatalf("closed %v, remaining tabs %v", herdr.closedTabs, herdr.tabs)
+	}
+	list := agentListJSON(t, herdr, cwd, "--project", "a")
+	if len(list.Agents) != 1 || list.Agents[0].Name != "delegate" || !slices.Contains(list.Agents[0].Deviations, agentregister.DeviationGone) {
+		t.Fatalf("remaining agents %+v", list.Agents)
+	}
+}
+
+func TestAgentCloseRequiresTheTabToBeGone(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	loopGit(t, cwd, "init")
+	herdr.agents[0].Status = "done"
+	herdr.keepClosedTab = true
+	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate")
+	if out != "" || err == nil || !strings.Contains(err.Error(), "still present") || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
+		t.Fatalf("close returned %q, %v and called close for %v", out, err, herdr.closedTabs)
+	}
+}
+
+func requireAgentCloseRefusal(t *testing.T, herdr *fakeAgentHerdr, cwd, reason string, options ...string) {
+	t.Helper()
+	out, err := runAgentRegister(t, herdr, cwd, append([]string{"close", "delegate"}, options...)...)
+	if out != "" || err == nil || !strings.Contains(err.Error(), reason) || len(herdr.closedTabs) != 0 {
+		t.Fatalf("close returned %q, %v and closed %v, want refusal mentioning %q", out, err, herdr.closedTabs, reason)
+	}
+}
+
+func TestAgentCloseRefusesOtherPanesUnlessForced(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	loopGit(t, cwd, "init")
+	herdr.agents[0].Status = "idle"
+	herdr.panes = append(herdr.panes, agentwork.Pane{ID: "w1:p3", Tab: "w1:t1"})
+	requireAgentCloseRefusal(t, herdr, cwd, "other panes")
+	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate", "--force")
+	if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
+		t.Fatalf("forced close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+	}
+}
+
+func TestAgentCloseRechecksTheAgentBeforeClosing(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, session, reason string
+		options                       []string
+	}{
+		{name: "working", status: "working", session: "s-1", reason: "working"},
+		{name: "blocked", status: "blocked", session: "s-1", reason: "blocked"},
+		{name: "unknown", status: "unknown", session: "s-1", reason: "unknown"},
+		{name: "session changed", status: "idle", session: "replacement", reason: "identity changed", options: []string{"--force"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			herdr, cwd := registerAgentWithTab(t)
+			loopGit(t, cwd, "init")
+			herdr.agents[0].Status = "idle"
+			current := herdr.agents[0]
+			current.Status, current.Session = tc.status, tc.session
+			herdr.freshAgent = &current
+			requireAgentCloseRefusal(t, herdr, cwd, tc.reason, tc.options...)
+		})
+	}
+}
+
+func TestAgentCloseChecksTheForegroundWorktree(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	loopGit(t, cwd, "init")
+	foreground := filepath.Join(filepath.Dir(cwd), "lib")
+	loopGit(t, foreground, "init")
+	if err := os.WriteFile(filepath.Join(foreground, "untracked"), []byte("work"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	herdr.agents[0].Status = "done"
+	herdr.agents[0].ForegroundCwd = foreground
+	requireAgentCloseRefusal(t, herdr, cwd, "uncommitted changes")
+}
+
+func TestAgentCloseRefusesAnAmbiguousBindingEvenWithForce(t *testing.T) {
+	t.Run("one session in two panes", func(t *testing.T) {
+		herdr, cwd := registerAgentWithTab(t)
+		herdr.agents = append(herdr.agents, herdrAgent("claude", "s-1", "w1:p2", "w1:t2", cwd))
+		requireAgentCloseRefusal(t, herdr, cwd, "more than one Herdr agent", "--force")
+	})
+	t.Run("two sessions with the same name", func(t *testing.T) {
+		herdr, cwd := registerAgentWithTab(t)
+		herdr.agents = append(herdr.agents, herdrAgent("claude", "s-2", "w1:p2", "w1:t2", cwd))
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "s-2")
+		agentHelloJSON(t, herdr, cwd, "--name", "delegate", "--role", "delegate", "--project", "a", "--repo", "a-app")
+		requireAgentCloseRefusal(t, herdr, cwd, "more than one Herdr agent", "--force")
+	})
+}
+
+func TestAgentWaitCanFollowTheStalePaneThatCloseRefuses(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	herdr.agents[0].Session = "older-session"
+	t.Setenv("HERDR_PANE_ID", herdr.agents[0].Pane)
+	agentHelloJSON(t, herdr, cwd, "--name", "delegate", "--role", "delegate", "--project", "a", "--repo", "a-app")
+	requireAgentCloseRefusal(t, herdr, cwd, "current session", "--force")
+
+	target := herdr.agents[0]
+	target.Status = "done"
+	herdr.waitForAgent = func(identity agentwork.Identity, until []string, timeout *uint64) (agentwork.Observation, error) {
+		if identity != target.Identity || len(until) != 0 || timeout != nil {
+			t.Fatalf("wait for %+v until %v with timeout %v", identity, until, timeout)
+		}
+		return target, nil
+	}
+	if out, err := runAgentRegister(t, herdr, cwd, "wait", "delegate"); err != nil || out != "delegate done\n" {
+		t.Fatalf("wait on the stale pane returned %q, %v", out, err)
+	}
+}
+
+func TestAgentWaitUsesTheRegisteredAgentAndRejectsAReplacement(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	target := herdr.agents[0]
+	matched := target
+	matched.Status = "done"
+	herdr.waitForAgent = func(identity agentwork.Identity, until []string, timeout *uint64) (agentwork.Observation, error) {
+		if identity != target.Identity || !slices.Equal(until, []string{"idle", "done"}) || timeout == nil || *timeout != 1500 {
+			t.Fatalf("wait for %+v until %v with timeout %v", identity, until, timeout)
+		}
+		return matched, nil
+	}
+	wait := func() (string, error) {
+		return runAgentRegister(t, herdr, cwd, "wait", "delegate", "--until", "idle", "--until", "done", "--timeout", "1500")
+	}
+	if out, err := wait(); err != nil || out != "delegate done\n" {
+		t.Fatalf("wait returned %q, %v", out, err)
+	}
+	matched.Session = "replacement"
+	if out, err := wait(); out != "" || err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("wait on a replacement returned %q, %v", out, err)
+	}
+	herdr.waitForAgent = nil // invalid arguments must fail before any wait
+	if _, err := runAgentRegister(t, herdr, cwd, "wait", "delegate", "--until", "idle,done"); err == nil || !strings.Contains(err.Error(), "one --until") {
+		t.Fatalf("comma-separated states returned %v", err)
 	}
 }
 
@@ -872,7 +1076,7 @@ func TestAgentWithoutSubcommandIsStillTheQuotaView(t *testing.T) {
 	for _, sub := range command.Commands() {
 		names = append(names, sub.Name())
 	}
-	if !reflect.DeepEqual(names, []string{"assignment", "choose", "compact", "define", "definition", "forget", "hello", "learning", "list", "message", "plan", "policy", "start"}) {
+	if !reflect.DeepEqual(names, []string{"assignment", "choose", "close", "compact", "define", "definition", "forget", "hello", "learning", "list", "message", "plan", "policy", "start", "wait"}) {
 		t.Fatalf("subcommands %v", names)
 	}
 	out, _, err := runAgent(t, fakes, "agent")

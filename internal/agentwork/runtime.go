@@ -137,7 +137,10 @@ func (h HerdrRuntime) List() ([]Observation, error) {
 	return o, nil
 }
 func (h HerdrRuntime) Get(i Identity) (Observation, error) {
-	raw, e := h.call("agent", "get", i.Pane)
+	return decodeAgent(h.call("agent", "get", i.Pane))
+}
+
+func decodeAgent(raw json.RawMessage, e error) (Observation, error) {
 	if e != nil {
 		return Observation{}, e
 	}
@@ -149,6 +152,40 @@ func (h HerdrRuntime) Get(i Identity) (Observation, error) {
 	}
 	return v.Agent.observation(), nil
 }
+
+// Wait delegates state matching and the optional millisecond timeout to Herdr.
+func (h HerdrRuntime) Wait(ctx context.Context, i Identity, until []string, timeout *uint64) (Observation, error) {
+	args := []string{"agent", "wait", i.Pane}
+	for _, state := range until {
+		args = append(args, "--until", state)
+	}
+	if timeout != nil {
+		args = append(args, "--timeout", strconv.FormatUint(*timeout, 10))
+	}
+	var out, errout limitedOutput
+	err := h.start(ctx, time.Second, false, &out, &errout, args...)
+	if ctx.Err() != nil {
+		return Observation{}, ctx.Err()
+	}
+	if err != nil || out.overflow || errout.overflow {
+		var reply struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if !errout.overflow && json.Unmarshal(errout.data, &reply) == nil {
+			switch reply.Error.Code {
+			case "timeout":
+				return Observation{}, errors.New("timed out waiting for agent state")
+			case "agent_not_found":
+				return Observation{}, errors.New("agent is gone")
+			}
+		}
+		return Observation{}, errors.New("herdr_source_unavailable")
+	}
+	return decodeAgent(result(out.data, nil))
+}
+
 func (h HerdrRuntime) Prompt(i Identity, message string) error {
 	raw, e := h.call("agent", "prompt", i.Pane, message)
 	if e != nil {

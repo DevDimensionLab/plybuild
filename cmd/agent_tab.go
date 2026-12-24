@@ -235,7 +235,7 @@ func (v agentTabView) rename(herdr agentHerdr, tab string) agentTab {
 // tab has is not known.
 var errTabRegisterInvalid = errors.New("agent_register_invalid_files")
 
-// readTabRegister reads the register under the tab lock.
+// readTabRegister requires a readable and complete register for tab operations.
 func (d agentRegisterDependencies) readTabRegister() (agentTabView, error) {
 	store, err := d.store()
 	if err != nil {
