@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/knowledge"
 	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/plantrace"
@@ -86,6 +87,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	}
 	var resolved workspace.ProjectRecord
 	var rooted workspace.Dependencies
+	var workspaceRoot string
 	open := func() (plan.Store, error) {
 		var err error
 		rooted = d
@@ -94,7 +96,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 				return plan.Store{}, planInvalidArguments("workspace must be its physical root")
 			}
 		}
-		if resolved, err = resolvePlanProject(rooted, project); err != nil {
+		if resolved, workspaceRoot, err = resolvePlanProject(rooted, project); err != nil {
 			return plan.Store{}, err
 		}
 		directory, err := resolved.Data().Plans()
@@ -103,20 +105,38 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 		}
 		return plan.Open(directory), nil
 	}
+	waitingQuestions := func() (map[string][]string, []plan.InvalidFile) {
+		dir, err := resolved.Data().Work()
+		if err != nil {
+			return nil, []plan.InvalidFile{{File: "questions", Error: "cannot resolve question inventory"}}
+		}
+		return humaninput.WaitingPlanQuestions(workspace.ProjectWork{Workspace: workspaceRoot, Project: resolved.ID, Dir: dir})
+	}
 	// readback writes v; shared is the shared experience that only show gives.
 	readback := func(cmd *cobra.Command, v plan.View, shared []knowledge.Item) error {
+		waiting, invalid := waitingQuestions()
+		if ids := waiting[v.ID]; len(ids) > 0 {
+			v.WaitingQuestions, v.NeedsHuman = ids, true
+			for _, step := range v.Plan.Steps {
+				if ids := waiting[v.ID+"/"+step.ID]; len(ids) > 0 {
+					v.StepWaitingQuestions[step.ID] = ids
+				}
+			}
+		}
 		if format == "json" {
 			return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 				Kind          string              `json:"kind"`
 				SchemaVersion int                 `json:"schema_version"`
 				Project       workspace.ProjectID `json:"project"`
 				plan.View
-				Knowledge []knowledge.Item `json:"knowledge,omitempty"`
-			}{planReadbackKind, planSchemaVersion, resolved.ID, v, shared})
+				Knowledge []knowledge.Item   `json:"knowledge,omitempty"`
+				Invalid   []plan.InvalidFile `json:"invalid,omitempty"`
+			}{planReadbackKind, planSchemaVersion, resolved.ID, v, shared, invalid})
 		}
 		text := planText(v, details)
 		var b strings.Builder
 		writeSharedExperience(&b, shared)
+		writeInvalidQuestions(&b, invalid)
 		_, err := io.WriteString(cmd.OutOrStdout(), text+b.String())
 		return err
 	}
@@ -172,17 +192,17 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	updateCommand.Flags().StringVar(&reason, "reason", "", "why, one line (required)")
 
 	var stepStatus, stepNext, resultAppend, attentionReason, attentionWho string
-	var needsHuman, clearAttention bool
+	var clearAttention bool
 	stepCommand := &cobra.Command{Use: "step", Short: "Change one step of a plan"}
 	command.AddCommand(stepCommand)
 	stepSetCommand := &cobra.Command{
-		Use:   "set <PLAN-n> <step-id> --actor <actor> --reason <reason> [--status <status>] [--next <text>] [--result-append <text>] [--attention-reason <text> --attention-who <text> [--needs-human]] [--clear-attention]",
+		Use:   "set <PLAN-n> <step-id> --actor <actor> --reason <reason> [--status <status>] [--next <text>] [--result-append <text>] [--attention-reason <text> --attention-who <text>] [--clear-attention]",
 		Short: "Change the status, next action, result or attention of one step as the next revision",
 		Long: "Read the latest plan, change only the named step and store the plan as the next revision with the same checks as update; waiting, blocked and unknown still require attention. No --revision is needed: reading, changing and writing happen under the plans lock, so changes to other steps made at the same time are kept.\n" +
-			"At least one change is required. --result-append adds its text to the step's result on a new line and creates the result when there is none. --attention-reason and --attention-who replace the step's attention; --clear-attention removes it.\n" +
+			"At least one change is required. --result-append adds its text to the step's result on a new line and creates the result when there is none. --attention-reason and --attention-who replace the step's attention; --clear-attention removes it. To request a human answer for this step, use workflow input ask --plan PLAN-n/step.\n" +
 			"The answer is the plan as show gives it, with the new revision. If the result is unknown, run show before writing again.",
 		Example: "  ply plan step set PLAN-1 implement --project ply --actor ply-planner --reason 'Tester grønne' --status done --result-append 'Levert i abc1234'\n" +
-			"  ply plan step set PLAN-1 review --project ply --actor ply-planner --reason 'Venter på eier' --status waiting --attention-reason 'Godkjenn review' --attention-who eier --needs-human",
+			"  ply plan step set PLAN-1 review --project ply --actor ply-planner --reason 'Venter på review' --status waiting --attention-reason 'Kontroller endringen' --attention-who reviewer",
 		Args: validate(2, "actor", "reason"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			change := plan.StepChange{ResultAppend: resultAppend, ClearAttention: clearAttention}
@@ -196,10 +216,8 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 			switch {
 			case setReason != setWho:
 				return planInvalidArguments("--attention-reason and --attention-who go together")
-			case needsHuman && !setReason:
-				return planInvalidArguments("--needs-human requires --attention-reason and --attention-who")
 			case setReason:
-				change.Attention = &plan.Attention{Reason: attentionReason, Who: attentionWho, NeedsHuman: needsHuman}
+				change.Attention = &plan.Attention{Reason: attentionReason, Who: attentionWho}
 			}
 			s, err := open()
 			if err != nil {
@@ -224,7 +242,6 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	stepSetCommand.Flags().StringVar(&resultAppend, "result-append", "", "text added to the step's result on a new line")
 	stepSetCommand.Flags().StringVar(&attentionReason, "attention-reason", "", "why someone must act (with --attention-who)")
 	stepSetCommand.Flags().StringVar(&attentionWho, "attention-who", "", "who must act (with --attention-reason)")
-	stepSetCommand.Flags().BoolVar(&needsHuman, "needs-human", false, "the attention needs a human")
 	stepSetCommand.Flags().BoolVar(&clearAttention, "clear-attention", false, "remove the step's attention")
 	stepCommand.AddCommand(stepSetCommand)
 
@@ -232,7 +249,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 		Use:   "show <PLAN-n> [--revision <r>] [--details]",
 		Short: "Show the latest revision of a plan",
 		Long: "The text view is short: title, status, goal, summary, owner, next action, attention and the ordered steps with their next action and attention. --details adds scope, details, results, decisions, learning, dependencies and refs.\n" +
-			"JSON holds the complete latest plan. Only the latest revision can be shown.",
+			"JSON holds the complete latest plan. waiting_questions lists unanswered cards linked to the plan or its steps. step_waiting_questions groups those linked to specific steps by step ID. A card linked to a removed step still counts toward the plan and is omitted from step_waiting_questions. Unreadable question files are listed under invalid. needs_human is true while at least one card waits. Only the latest revision can be shown.",
 		Args: validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := open()
@@ -252,8 +269,8 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	listCommand := addFlags(&cobra.Command{
 		Use:   "list [--status <status>] [--ref <text>]...",
 		Short: "List the latest revision of every plan, most recently updated first",
-		Long: "Files that cannot be read are always listed under invalid, also with --status and --ref. --ref matches refs on the plan or any step exactly; repeated values match when any one is present.\n" +
-			"Text lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a human answer is needed.",
+		Long: "Unreadable plans and question files are listed under invalid, also with --status and --ref. --ref matches refs on the plan or any step exactly; repeated values match when any one is present.\n" +
+			"Text lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a linked card waits for an answer. Each JSON item lists these card IDs in waiting_questions.",
 		Args: validate(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := open()
@@ -264,7 +281,15 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			waiting, invalid := waitingQuestions()
+			for i := range result.Items {
+				item := &result.Items[i]
+				if ids := waiting[item.ID]; len(ids) > 0 {
+					item.WaitingQuestions, item.NeedsHuman = ids, true
+				}
+			}
 			if format == "json" {
+				result.Invalid = append(result.Invalid, invalid...)
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Kind          string              `json:"kind"`
 					SchemaVersion int                 `json:"schema_version"`
@@ -272,7 +297,10 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 					plan.ListResult
 				}{planListKind, planSchemaVersion, resolved.ID, result})
 			}
-			_, err = io.WriteString(cmd.OutOrStdout(), planListText(result))
+			var out strings.Builder
+			out.WriteString(planListText(result))
+			writeInvalidQuestions(&out, invalid)
+			_, err = io.WriteString(cmd.OutOrStdout(), out.String())
 			return err
 		},
 	})
@@ -352,13 +380,16 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 
 // resolvePlanProject maps Project lookup failures to fixed details without
 // paths, as resolveAssignmentProject does.
-func resolvePlanProject(d workspace.Dependencies, value string) (workspace.ProjectRecord, error) {
-	project, err := resolveAssignmentProject(d, value)
-	var projectError *workspace.ProjectError
-	if err != nil && !errors.As(err, &projectError) {
-		return workspace.ProjectRecord{}, &plan.Error{Class: plan.ClassIOError, Detail: "could not resolve the project"}
+func resolvePlanProject(d workspace.Dependencies, value string) (workspace.ProjectRecord, string, error) {
+	project, root, err := workspace.ResolveDefinedProjectWithRoot(d, workspace.ProjectID(value))
+	if err == nil {
+		return project, root, nil
 	}
-	return project, err
+	var projectError *workspace.ProjectError
+	if !errors.As(err, &projectError) {
+		return workspace.ProjectRecord{}, "", &plan.Error{Class: plan.ClassIOError, Detail: "could not resolve the project"}
+	}
+	return workspace.ProjectRecord{}, "", assignmentProjectError(value, err)
 }
 
 // planWords is the text of p that shared experience is looked up from: the
@@ -432,11 +463,7 @@ func writeAttention(out *strings.Builder, indent string, a *plan.Attention) {
 	if a == nil {
 		return
 	}
-	needs := "no"
-	if a.NeedsHuman {
-		needs = "yes"
-	}
-	writeField(out, indent, "attention", fmt.Sprintf("%s (who: %s, needs human: %s)", a.Reason, a.Who, needs))
+	writeField(out, indent, "attention", fmt.Sprintf("%s (who: %s)", a.Reason, a.Who))
 }
 
 func planListText(result plan.ListResult) string {
@@ -456,6 +483,12 @@ func planListText(result plan.ListResult) string {
 		fmt.Fprintf(&out, "warning: invalid plan file %s: %s\n", invalid.File, invalid.Error)
 	}
 	return out.String()
+}
+
+func writeInvalidQuestions(out *strings.Builder, invalid []plan.InvalidFile) {
+	for _, f := range invalid {
+		fmt.Fprintf(out, "warning: invalid question file %s: %s\n", f.File, f.Error)
+	}
 }
 
 // at is the first of the times that is known.

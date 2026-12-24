@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/privatestore"
 )
 
@@ -145,6 +146,8 @@ func validateDraft(q QuestionDraft) error {
 		return bad("reason must be non-blank UTF-8 of at most 1000 codepoints without control characters other than tab and newline")
 	case q.Options == nil:
 		return bad("options must be an array")
+	case len(q.Plans) > MaxPlanLinks:
+		return bad("plans has at most 32 references")
 	case len(q.BacklogItems) > MaxBacklogItems:
 		return bad("backlog_items has at most 32 IDs")
 	}
@@ -154,6 +157,16 @@ func validateDraft(q QuestionDraft) error {
 			return bad("backlog_items must be unique backlog item IDs such as 20261218-9f916047")
 		}
 		seen[id] = true
+	}
+	seenPlans := make(map[string]bool)
+	for _, ref := range q.Plans {
+		if seenPlans[ref] {
+			return bad("plans must contain unique references")
+		}
+		seenPlans[ref] = true
+		if !plan.ValidReference(ref) {
+			return bad("plans must contain plan IDs or plan/step IDs such as PLAN-1/review")
+		}
 	}
 	switch q.AnswerKind {
 	case AnswerText:

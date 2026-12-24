@@ -90,6 +90,7 @@
             "label": "Full reference"
           }
         ],
+        "plans": [],
         "publication_key": "docs-export/format",
         "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
         "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -145,6 +146,7 @@
             "label": "Full reference"
           }
         ],
+        "plans": [],
         "publication_key": "docs-export/format",
         "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
         "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -189,6 +191,7 @@
           "message": "Write one short text answer to this question."
         },
         "options": [],
+        "plans": [],
         "publication_key": "docs-export/heading",
         "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
         "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
@@ -250,6 +253,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -310,6 +314,7 @@
               "message": "Write one short text answer to this question."
             },
             "options": [],
+            "plans": [],
             "publication_key": "docs-export/heading",
             "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
             "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
@@ -382,6 +387,7 @@
                 "label": "Full reference"
               }
             ],
+            "plans": [],
             "publication_key": "docs-export/format",
             "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
             "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -447,6 +453,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -511,6 +518,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -581,6 +589,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -644,6 +653,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -759,6 +769,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -852,6 +863,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -930,6 +942,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -1008,6 +1021,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -1116,6 +1130,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -1199,6 +1214,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -1277,6 +1293,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -1357,6 +1374,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -1428,6 +1446,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -1495,6 +1514,7 @@
             "label": "Full reference"
           }
         ],
+        "plans": [],
         "publication_key": "docs-export/format",
         "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
         "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -1568,6 +1588,7 @@
             "label": "Full reference"
           }
         ],
+        "plans": [],
         "publication_key": "docs-export/format",
         "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
         "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -1621,6 +1642,7 @@
             "message": "Write one short text answer to this question."
           },
           "options": [],
+          "plans": [],
           "publication_key": "docs-export/heading",
           "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
           "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
@@ -1725,6 +1747,7 @@
             "message": "Write one short text answer to this question."
           },
           "options": [],
+          "plans": [],
           "publication_key": "docs-export/heading",
           "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
           "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
@@ -1824,6 +1847,7 @@
             "message": "The answer is recorded. The agent has not reported receiving it; an interrupted agent must be resumed before it can use the answer."
           },
           "options": [],
+          "plans": [],
           "publication_key": "docs-export/heading",
           "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
           "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
@@ -1887,6 +1911,7 @@
           "message": "The answer is recorded. The agent has not reported receiving it; an interrupted agent must be resumed before it can use the answer."
         },
         "options": [],
+        "plans": [],
         "publication_key": "docs-export/heading",
         "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
         "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
@@ -1944,6 +1969,7 @@
           "message": "The agent reported that it continued its work with this answer. Progress of the whole assignment and any later human steps are not tracked here."
         },
         "options": [],
+        "plans": [],
         "publication_key": "docs-export/heading",
         "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
         "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
@@ -1999,6 +2025,7 @@
             "label": "Full reference"
           }
         ],
+        "plans": [],
         "publication_key": "docs-export/obsolete",
         "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
         "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
@@ -2058,6 +2085,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/obsolete",
           "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
           "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
@@ -2140,6 +2168,7 @@
             "label": "Full reference"
           }
         ],
+        "plans": [],
         "publication_key": "docs-export/obsolete",
         "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
         "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
@@ -2203,6 +2232,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/obsolete",
           "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
           "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
@@ -2281,6 +2311,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/obsolete",
           "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
           "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
@@ -2359,6 +2390,7 @@
               "message": "The agent reported that it continued its work with this answer. Progress of the whole assignment and any later human steps are not tracked here."
             },
             "options": [],
+            "plans": [],
             "publication_key": "docs-export/heading",
             "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
             "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
@@ -2408,6 +2440,7 @@
                 "label": "Full reference"
               }
             ],
+            "plans": [],
             "publication_key": "docs-export/obsolete",
             "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
             "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
@@ -2474,6 +2507,7 @@
                 "label": "Full reference"
               }
             ],
+            "plans": [],
             "publication_key": "docs-export/format",
             "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
             "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -2654,6 +2688,7 @@
             "label": "Full reference"
           }
         ],
+        "plans": [],
         "publication_key": "docs-export/format",
         "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
         "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -2709,6 +2744,7 @@
             "label": "Full reference"
           }
         ],
+        "plans": [],
         "publication_key": "docs-export/format",
         "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
         "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -2764,6 +2800,7 @@
             "label": "Full reference"
           }
         ],
+        "plans": [],
         "publication_key": "docs-export/format",
         "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
         "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -2830,6 +2867,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -3111,6 +3149,7 @@
               "message": "The agent reported that it continued its work with this answer. Progress of the whole assignment and any later human steps are not tracked here."
             },
             "options": [],
+            "plans": [],
             "publication_key": "docs-export/heading",
             "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
             "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
@@ -3160,6 +3199,7 @@
                 "label": "Full reference"
               }
             ],
+            "plans": [],
             "publication_key": "docs-export/obsolete",
             "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
             "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
@@ -3226,6 +3266,7 @@
                 "label": "Full reference"
               }
             ],
+            "plans": [],
             "publication_key": "docs-export/format",
             "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
             "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
@@ -3303,6 +3344,7 @@
               "label": "Full reference"
             }
           ],
+          "plans": [],
           "publication_key": "docs-export/format",
           "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
           "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",

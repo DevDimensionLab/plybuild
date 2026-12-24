@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -95,6 +95,7 @@ type questionRecord struct {
 	AnswerKind     string   `json:"answer_kind"`
 	Options        []Option `json:"options"`
 	BacklogItems   []string `json:"backlog_items,omitempty"`
+	Plans          []string `json:"plans,omitempty"`
 	CreatedAtUTC   string   `json:"created_at_utc"`
 }
 
@@ -139,7 +140,8 @@ func questionDigest(r questionRecord) string {
 		AnswerKind     string   `json:"answer_kind"`
 		Options        []Option `json:"options"`
 		BacklogItems   []string `json:"backlog_items,omitempty"`
-	}{"human_input_question_v1", r.Workspace, r.QuestionID, r.PublicationKey, r.Scope, r.Text, r.Reason, r.AnswerKind, r.Options, r.BacklogItems})
+		Plans          []string `json:"plans,omitempty"`
+	}{"human_input_question_v1", r.Workspace, r.QuestionID, r.PublicationKey, r.Scope, r.Text, r.Reason, r.AnswerKind, r.Options, r.BacklogItems, r.Plans})
 }
 
 func bindingOf(r AnswerRequest) string {
@@ -195,7 +197,7 @@ func readQuestionRecord(s store, id string) (questionRecord, error) {
 	if !found {
 		return r, fail(CodeNotFound, "no question "+id+" exists in this workspace")
 	}
-	draft := QuestionDraft{Kind: DraftKind, SchemaVersion: SchemaVersion, PublicationKey: r.PublicationKey, ProjectID: r.Scope.ProjectID, RepoID: r.Scope.RepoID, TaskID: r.Scope.TaskID, ActivityID: r.Scope.ActivityID, ActivityTitle: r.Scope.ActivityTitle, Provider: r.Source.Provider, SessionID: r.Source.SessionID, OriginCWD: r.Source.OriginCWD, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options, BacklogItems: r.BacklogItems}
+	draft := QuestionDraft{Kind: DraftKind, SchemaVersion: SchemaVersion, PublicationKey: r.PublicationKey, ProjectID: r.Scope.ProjectID, RepoID: r.Scope.RepoID, TaskID: r.Scope.TaskID, ActivityID: r.Scope.ActivityID, ActivityTitle: r.Scope.ActivityTitle, Provider: r.Source.Provider, SessionID: r.Source.SessionID, OriginCWD: r.Source.OriginCWD, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options, Plans: r.Plans, BacklogItems: r.BacklogItems}
 	if r.Workspace != root || r.QuestionID != id || r.Scope.ProjectID != string(s.work.Project) || questionIDFor(root, r.Scope.ProjectID, r.PublicationKey) != id || r.QuestionSHA256 != questionDigest(r) || r.Source.Provenance != ProvenanceAgent || validateDraft(draft) != nil {
 		return r, invalidState("question " + id + " does not match its immutable identity or digest")
 	}
@@ -210,9 +212,12 @@ func view(s store, id string) (Question, error) {
 	if e != nil {
 		return Question{}, e
 	}
-	q := Question{Kind: QuestionKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, QuestionID: id, QuestionSHA256: r.QuestionSHA256, PublicationKey: r.PublicationKey, Scope: r.Scope, Source: r.Source, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options, BacklogItems: r.BacklogItems, CreatedAtUTC: r.CreatedAtUTC, State: StateWaiting}
+	q := Question{Kind: QuestionKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, QuestionID: id, QuestionSHA256: r.QuestionSHA256, PublicationKey: r.PublicationKey, Scope: r.Scope, Source: r.Source, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options, Plans: r.Plans, BacklogItems: r.BacklogItems, CreatedAtUTC: r.CreatedAtUTC, State: StateWaiting}
 	if q.BacklogItems == nil {
 		q.BacklogItems = []string{}
+	}
+	if q.Plans == nil {
+		q.Plans = []string{}
 	}
 	timestamps := []string{r.CreatedAtUTC}
 	var a answerRecord
@@ -297,10 +302,30 @@ var inventoryName = regexp.MustCompile(`^hiq_[a-f0-9]{32}\.json$`)
 // questionIDs lists question IDs in their immutable sort order. Interrupted
 // publication temporaries are not questions; any other entry is unsafe state.
 func questionIDs(s store) ([]string, error) {
+	entries, err := questionEntries(s)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !isQuestionFile(entry) {
+			return nil, invalidState("unexpected entry in the question inventory: " + entry.Name())
+		}
+		ids = append(ids, strings.TrimSuffix(entry.Name(), ".json"))
+	}
+	return ids, nil
+}
+
+func isQuestionFile(entry os.DirEntry) bool {
+	return inventoryName.MatchString(entry.Name()) && entry.Type().IsRegular()
+}
+
+// ReadDir orders names. Incomplete publications are invisible to inventory readers.
+func questionEntries(s store) ([]os.DirEntry, error) {
 	dir := filepath.Join(s.dir(), "questions")
 	e := privatestore.PhysicalPath(dir)
 	if os.IsNotExist(e) {
-		return []string{}, nil
+		return nil, nil
 	}
 	if e != nil {
 		return nil, invalidState("unsafe question inventory: " + e.Error())
@@ -313,19 +338,7 @@ func questionIDs(s store) ([]string, error) {
 	if e != nil {
 		return nil, invalidState("the question inventory cannot be read")
 	}
-	ids := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		name := entry.Name()
-		if strings.HasPrefix(name, ".publish-") {
-			continue
-		}
-		if !inventoryName.MatchString(name) || !entry.Type().IsRegular() {
-			return nil, invalidState("unexpected entry in the question inventory: " + name)
-		}
-		ids = append(ids, strings.TrimSuffix(name, ".json"))
-	}
-	sort.Strings(ids)
-	return ids, nil
+	return slices.DeleteFunc(entries, func(entry os.DirEntry) bool { return strings.HasPrefix(entry.Name(), ".publish-") }), nil
 }
 
 // publish writes one immutable fact under the held store lock.

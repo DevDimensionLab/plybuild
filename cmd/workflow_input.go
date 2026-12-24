@@ -133,7 +133,7 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 			"For a choice question, repeat --option, --label and --consequence 2–6 times each. The first ID, label and consequence form the first option, and so on. Omit all three for an exact text answer. " +
 			"The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. " +
 			"With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. " +
-			"Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. " +
+			"Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. Repeat --plan PLAN-n or --plan PLAN-n/step for up to 32 distinct plan or step references in the Project that wait on this question (plans in a JSON draft). " +
 			"Repeating the same key and content returns the original question. Changed content needs a new key. " +
 			"Use --format text for one question_id line, or --format json for the full result. " +
 			"An explicit --file requires --workspace and takes a schema 1 JSON draft instead of the question flags. Both output formats print the full JSON result with --file.",
@@ -147,7 +147,7 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 				if e := f.check(true); e != nil {
 					return e
 				}
-				for _, name := range append([]string{"publication", "task", "project", "repo"}, questionFlagNames...) {
+				for _, name := range append([]string{"publication", "task", "plan", "project", "repo"}, questionFlagNames...) {
 					if c.Flags().Changed(name) {
 						return inputInvalid("--file cannot be combined with --" + name)
 					}
@@ -210,6 +210,7 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 	ask.Flags().StringVar(&repo, "repo", "", "repository ID of the selected Project (default: the whole Project with --project)")
 	question.bind(ask)
 	ask.Flags().StringVar(&task, "task", "", "existing Task ID")
+	ask.Flags().StringArrayVar(&question.draft.Plans, "plan", nil, "plan or plan/step ID (repeatable)")
 	return ask
 }
 

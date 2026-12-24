@@ -55,6 +55,7 @@ const (
 	MaxOutputBytes   = 4 << 20
 	MaxWaitSeconds   = 600
 	MaxBacklogItems  = 32
+	MaxPlanLinks     = 32
 )
 
 type Option struct {
@@ -83,6 +84,7 @@ type QuestionDraft struct {
 	Options        []Option `json:"options"`
 	// BacklogItems are optional IDs in the Project's backlog that wait on this question.
 	BacklogItems []string `json:"backlog_items,omitempty"`
+	Plans        []string `json:"plans,omitempty"`
 }
 
 type Scope struct {
@@ -152,6 +154,7 @@ type Question struct {
 	AnswerKind     string        `json:"answer_kind"`
 	Options        []Option      `json:"options"`
 	BacklogItems   []string      `json:"backlog_items"`
+	Plans          []string      `json:"plans"`
 	CreatedAtUTC   string        `json:"created_at_utc"`
 	ChangedAtUTC   string        `json:"changed_at_utc"`
 	State          string        `json:"state"`

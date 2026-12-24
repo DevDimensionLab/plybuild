@@ -185,3 +185,37 @@ func TestWaitingBacklogItemsReadsNoStateOfQuestionsWithoutItems(t *testing.T) {
 		t.Fatalf("a broken answer of a question with items gave %v", items)
 	}
 }
+
+func TestReadDraftAcceptsPlanLinks(t *testing.T) {
+	f := newFixture(t)
+	draft := f.text("linked/plan")
+	draft.Plans = []string{"PLAN-2", "PLAN-1/review"}
+	path := filepath.Join(f.root, "draft.json")
+	if err := os.WriteFile(path, mustJSON(t, draft), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read, err := ReadDraft(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(read.Plans, draft.Plans) {
+		t.Fatal("missing links in draft")
+	}
+}
+
+func TestDraftPlanLinksMustBeUniqueAndAtMost32(t *testing.T) {
+	f := newFixture(t)
+	draft := f.text("linked/plans")
+	for i := 1; i <= 32; i++ {
+		draft.Plans = append(draft.Plans, fmt.Sprintf("PLAN-%d", i))
+	}
+	if err := validateDraft(draft); err != nil {
+		t.Fatal(err)
+	}
+	for name, refs := range map[string][]string{"too many": append(draft.Plans, "PLAN-33"), "duplicate": {"PLAN-1/review", "PLAN-1/review"}} {
+		t.Run(name, func(t *testing.T) {
+			draft.Plans = refs
+			wantCode(t, validateDraft(draft), CodeInvalidDraft)
+		})
+	}
+}

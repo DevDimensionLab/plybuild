@@ -70,7 +70,7 @@ paths and the provider and session from the agent environment. With
 is inferred from its wrapper when `--project` is omitted, and the whole
 Project is selected when `--repo` is omitted. The physical working
 directory must belong to the selected Project. Flag-based `ask` also
-accepts `--task ID` and repeatable `--backlog-item ID`.
+accepts `--task ID`, repeatable `--backlog-item ID` and repeatable `--plan PLAN-n[/step-id]`.
 
 `acknowledge` and `continue` use the recorded answer when the request flags
 are omitted. In this form `continue` records receipt as well as how the
@@ -84,7 +84,7 @@ without writing a separate receipt.
   and resumed agents.
 - `question_sha256` binds the workspace, ID, key, `scope`
   (project/repo/Task/activity ID and title), `text`, `reason`, `answer_kind`,
-  `options` and, when not empty, `backlog_items`. Source facts (`provider`, `session_id`, `origin_cwd`) and status
+  `options` and each nonempty link array (`backlog_items`, `plans`). Source facts (`provider`, `session_id`, `origin_cwd`) and status
   observations are outside it and never change it.
 - `ask` with the same key and the same content returns the original question,
   including its original source and `created_at_utc`. Other content under the
@@ -120,6 +120,11 @@ in that backlog (`human_input_scope_invalid`). A question always carries
 `backlog_items`, an empty array when the draft named none. While a question is
 `waiting_for_answer`, a `ply loop` wake job does not count its items as work
 for their agent.
+
+A draft can link up to 32 unique plan or step references with `"plans":["PLAN-1","PLAN-2/review"]`.
+Each reference must exist in the question’s Project when published. The question
+returns the links in order, or an empty array. Plan readbacks list the card ID
+in `waiting_questions` while the question is in `waiting_for_answer`.
 
 - Blank means empty or only Unicode whitespace, and is rejected. Invalid UTF-8,
   lone surrogate escapes, duplicate or unknown JSON members, and NUL are also

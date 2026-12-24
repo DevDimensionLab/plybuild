@@ -2443,7 +2443,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply plan step set PLAN-1 implement --project ply --actor ply-planner --reason 'Tester gr\u00f8nne' --status done --result-append 'Levert i abc1234'\n  ply plan step set PLAN-1 review --project ply --actor ply-planner --reason 'Venter p\u00e5 eier' --status waiting --attention-reason 'Godkjenn review' --attention-who eier --needs-human",
+        "example": "  ply plan step set PLAN-1 implement --project ply --actor ply-planner --reason 'Tester gr\u00f8nne' --status done --result-append 'Levert i abc1234'\n  ply plan step set PLAN-1 review --project ply --actor ply-planner --reason 'Venter p\u00e5 review' --status waiting --attention-reason 'Kontroller endringen' --attention-who reviewer",
         "flags": [
           {
             "annotations": {},
@@ -2529,19 +2529,6 @@
           },
           {
             "annotations": {},
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "needs-human",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "the attention needs a human"
-          },
-          {
-            "annotations": {},
             "default": "",
             "deprecated": "",
             "hidden": false,
@@ -2612,13 +2599,13 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read the latest plan, change only the named step and store the plan as the next revision with the same checks as update; waiting, blocked and unknown still require attention. No --revision is needed: reading, changing and writing happen under the plans lock, so changes to other steps made at the same time are kept.\nAt least one change is required. --result-append adds its text to the step's result on a new line and creates the result when there is none. --attention-reason and --attention-who replace the step's attention; --clear-attention removes it.\nThe answer is the plan as show gives it, with the new revision. If the result is unknown, run show before writing again.",
+        "long": "Read the latest plan, change only the named step and store the plan as the next revision with the same checks as update; waiting, blocked and unknown still require attention. No --revision is needed: reading, changing and writing happen under the plans lock, so changes to other steps made at the same time are kept.\nAt least one change is required. --result-append adds its text to the step's result on a new line and creates the result when there is none. --attention-reason and --attention-who replace the step's attention; --clear-attention removes it. To request a human answer for this step, use workflow input ask --plan PLAN-n/step.\nThe answer is the plan as show gives it, with the new revision. If the result is unknown, run show before writing again.",
         "path": "ply plan step set",
         "runnable": true,
         "short": "Change the status, next action, result or attention of one step as the next revision",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "set <PLAN-n> <step-id> --actor <actor> --reason <reason> [--status <status>] [--next <text>] [--result-append <text>] [--attention-reason <text> --attention-who <text> [--needs-human]] [--clear-attention]"
+        "use": "set <PLAN-n> <step-id> --actor <actor> --reason <reason> [--status <status>] [--next <text>] [--result-append <text>] [--attention-reason <text> --attention-who <text>] [--clear-attention]"
       },
       "kind": "command_added",
       "path": "ply plan step set"
@@ -3882,6 +3869,19 @@
           },
           {
             "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "plan",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "plan or plan/step ID (repeatable)"
+          },
+          {
+            "annotations": {},
             "default": "",
             "deprecated": "",
             "hidden": false,
@@ -3978,7 +3978,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Publish a question with --publication, --activity-id, --activity-title, --text and --reason. For a choice question, repeat --option, --label and --consequence 2\u20136 times each. The first ID, label and consequence form the first option, and so on. Omit all three for an exact text answer. The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. Repeating the same key and content returns the original question. Changed content needs a new key. Use --format text for one question_id line, or --format json for the full result. An explicit --file requires --workspace and takes a schema 1 JSON draft instead of the question flags. Both output formats print the full JSON result with --file.",
+        "long": "Publish a question with --publication, --activity-id, --activity-title, --text and --reason. For a choice question, repeat --option, --label and --consequence 2\u20136 times each. The first ID, label and consequence form the first option, and so on. Omit all three for an exact text answer. The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. Repeat --plan PLAN-n or --plan PLAN-n/step for up to 32 distinct plan or step references in the Project that wait on this question (plans in a JSON draft). Repeating the same key and content returns the original question. Changed content needs a new key. Use --format text for one question_id line, or --format json for the full result. An explicit --file requires --workspace and takes a schema 1 JSON draft instead of the question flags. Both output formats print the full JSON result with --file.",
         "path": "ply workflow input ask",
         "runnable": true,
         "short": "Publish, or find again, one question from a stable publication key",
@@ -20099,7 +20099,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "The text view is short: title, status, goal, summary, owner, next action, attention and the ordered steps with their next action and attention. --details adds scope, details, results, decisions, learning, dependencies and refs.\nJSON holds the complete latest plan. Only the latest revision can be shown.",
+        "long": "The text view is short: title, status, goal, summary, owner, next action, attention and the ordered steps with their next action and attention. --details adds scope, details, results, decisions, learning, dependencies and refs.\nJSON holds the complete latest plan. waiting_questions lists unanswered cards linked to the plan or its steps. step_waiting_questions groups those linked to specific steps by step ID. A card linked to a removed step still counts toward the plan and is omitted from step_waiting_questions. Unreadable question files are listed under invalid. needs_human is true while at least one card waits. Only the latest revision can be shown.",
         "path": "ply plan show",
         "runnable": true,
         "short": "Show the latest revision of a plan",
@@ -21616,7 +21616,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Files that cannot be read are always listed under invalid, also with --status and --ref. --ref matches refs on the plan or any step exactly; repeated values match when any one is present.\nText lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a human answer is needed.",
+        "long": "Unreadable plans and question files are listed under invalid, also with --status and --ref. --ref matches refs on the plan or any step exactly; repeated values match when any one is present.\nText lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a linked card waits for an answer. Each JSON item lists these card IDs in waiting_questions.",
         "path": "ply plan list",
         "runnable": true,
         "short": "List the latest revision of every plan, most recently updated first",

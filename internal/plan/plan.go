@@ -50,9 +50,8 @@ var Statuses = []string{"planned", "active", "waiting", "blocked", StatusDone, "
 
 // Attention is a stated need for someone's action.
 type Attention struct {
-	Reason     string `json:"reason"`
-	Who        string `json:"who"`
-	NeedsHuman bool   `json:"needs_human"`
+	Reason string `json:"reason"`
+	Who    string `json:"who"`
 }
 
 // Step is one ordered main step of a plan.
@@ -100,15 +99,17 @@ type Progress struct {
 
 // View is one stored revision with the values derived from it.
 type View struct {
-	ID         string   `json:"id"`
-	Revision   int      `json:"revision"`
-	CreatedAt  string   `json:"created_at"`
-	UpdatedAt  string   `json:"updated_at"`
-	Actor      string   `json:"actor"`
-	Reason     string   `json:"reason"`
-	NeedsHuman bool     `json:"needs_human"`
-	Plan       Plan     `json:"plan"`
-	Progress   Progress `json:"progress"`
+	ID                   string              `json:"id"`
+	Revision             int                 `json:"revision"`
+	CreatedAt            string              `json:"created_at"`
+	UpdatedAt            string              `json:"updated_at"`
+	Actor                string              `json:"actor"`
+	Reason               string              `json:"reason"`
+	NeedsHuman           bool                `json:"needs_human"`
+	WaitingQuestions     []string            `json:"waiting_questions"`
+	StepWaitingQuestions map[string][]string `json:"step_waiting_questions"`
+	Plan                 Plan                `json:"plan"`
+	Progress             Progress            `json:"progress"`
 }
 
 // HistoryEntry is the metadata of one revision.
@@ -121,18 +122,19 @@ type HistoryEntry struct {
 
 // ListItem is the latest revision of one plan as shown by List.
 type ListItem struct {
-	ID         string     `json:"id"`
-	Title      string     `json:"title"`
-	Selection  string     `json:"selection"`
-	Status     string     `json:"status"`
-	Owner      string     `json:"owner"`
-	Summary    string     `json:"summary"`
-	UpdatedAt  string     `json:"updated_at"`
-	Revision   int        `json:"revision"`
-	NextAction string     `json:"next_action"`
-	Attention  *Attention `json:"attention"`
-	NeedsHuman bool       `json:"needs_human"`
-	Progress   Progress   `json:"progress"`
+	ID               string     `json:"id"`
+	Title            string     `json:"title"`
+	Selection        string     `json:"selection"`
+	Status           string     `json:"status"`
+	Owner            string     `json:"owner"`
+	Summary          string     `json:"summary"`
+	UpdatedAt        string     `json:"updated_at"`
+	Revision         int        `json:"revision"`
+	NextAction       string     `json:"next_action"`
+	Attention        *Attention `json:"attention"`
+	NeedsHuman       bool       `json:"needs_human"`
+	WaitingQuestions []string   `json:"waiting_questions"`
+	Progress         Progress   `json:"progress"`
 }
 
 // InvalidFile is a plan file that cannot be read; File is only its name.
@@ -193,6 +195,12 @@ var (
 
 // ValidID reports whether id is a plan ID, PLAN-<n>.
 func ValidID(id string) bool { return idPattern.MatchString(id) }
+
+// ValidReference accepts a plan ID or a plan ID followed by a slash and step ID.
+func ValidReference(ref string) bool {
+	id, step, hasStep := strings.Cut(ref, "/")
+	return ValidID(id) && (!hasStep || stepIDPattern.MatchString(step))
+}
 
 // Add validates the snapshot, actor and reason before any effect, then stores
 // revision 1 of a new plan numbered one above the highest PLAN-<n>.json name.
@@ -314,7 +322,7 @@ func (s Store) List(status string, refs []string) (ListResult, error) {
 		result.Items = append(result.Items, ListItem{
 			ID: v.ID, Title: v.Plan.Title, Selection: v.Plan.Selection, Status: v.Plan.Status, Owner: v.Plan.Owner,
 			Summary: v.Plan.Summary, UpdatedAt: v.UpdatedAt, Revision: v.Revision, NextAction: v.Plan.NextAction,
-			Attention: v.Plan.Attention, NeedsHuman: v.NeedsHuman, Progress: v.Progress,
+			Attention: v.Plan.Attention, WaitingQuestions: v.WaitingQuestions, Progress: v.Progress,
 		})
 	}
 	sort.Slice(result.Items, func(i, j int) bool {
@@ -364,15 +372,13 @@ type document struct {
 func (d document) view() View {
 	r := d.Revisions[len(d.Revisions)-1]
 	v := View{ID: d.ID, Revision: r.Revision, CreatedAt: d.Revisions[0].At, UpdatedAt: r.At, Actor: r.Actor, Reason: r.Reason, Plan: d.Plan}
-	v.NeedsHuman = d.Plan.Attention != nil && d.Plan.Attention.NeedsHuman
+	v.WaitingQuestions = []string{}
+	v.StepWaitingQuestions = map[string][]string{}
 	v.Progress.Total = len(d.Plan.Steps)
 	counts := map[string]*int{"planned": &v.Progress.Planned, "active": &v.Progress.Active, "waiting": &v.Progress.Waiting,
 		"blocked": &v.Progress.Blocked, "done": &v.Progress.Done, "unknown": &v.Progress.Unknown}
 	for _, step := range d.Plan.Steps {
 		*counts[step.Status]++
-		if step.Attention != nil && step.Attention.NeedsHuman {
-			v.NeedsHuman = true
-		}
 	}
 	return v
 }
@@ -582,7 +588,7 @@ type field struct {
 var (
 	leaf           = &shape{}
 	attentionShape = &shape{fields: map[string]field{
-		"reason": {leaf, true}, "who": {leaf, true}, "needs_human": {leaf, true},
+		"reason": {leaf, true}, "who": {leaf, true},
 	}}
 	stepShape = &shape{fields: map[string]field{
 		"id": {leaf, true}, "title": {leaf, true}, "outcome": {leaf, true}, "owner": {leaf, true},
@@ -669,6 +675,9 @@ func checkObject(decoder *json.Decoder, s *shape) string {
 		f, known := s.fields[key]
 		switch {
 		case !known:
+			if s == attentionShape && key == "needs_human" {
+				return "attention.needs_human is no longer supported"
+			}
 			return "unknown field"
 		case seen[key]:
 			return "duplicate field"

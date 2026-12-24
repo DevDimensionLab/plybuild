@@ -17,6 +17,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
@@ -379,9 +380,9 @@ print(len(items),'checked')
 // of the same definitions.
 func TestHI07ContractBundleIsLockedAndMatchesActualOutput(t *testing.T) {
 	locked := map[string]string{
-		"README.md":                           "41b3c6f61313d5f118f28006e0ac28fd89c142bd28dad1d68901ab84a9069df4",
-		"workflow-human-input-v1.schema.json": "d0ba4231d8d2af2f33a41e550947018fcce6da0af4ce99e589548bfc8d53f1ec",
-		"examples.json":                       "b3ece8923ffc17b6b31d014a7a93560b4864c15b1dfb1bab67daccf01cb45425",
+		"README.md":                           "516450926f9ab06e0a2f1b4ae44adfd2efe6cb6db8e1139e4c43f9f906c5bb40",
+		"workflow-human-input-v1.schema.json": "88dfa190c531342821cee0ce4145184f9b096a827566e3dde4c1545ec6da6c1a",
+		"examples.json":                       "02e6e11b3552a4e0c4771a38f4c7a2406c38276e1e81f4fdeaab6553e0dc5458",
 	}
 	for name, want := range locked {
 		b, err := os.ReadFile(filepath.Join(hiBundle, name))
@@ -961,4 +962,123 @@ func TestAnswerRequestsBacklogWake(t *testing.T) {
 		t.Fatalf("repeat answer: %s, %v", out, err)
 	}
 	assertWakeRequested(t, "b", false)
+}
+
+func TestWorkflowInputPlanLinksFollowUnansweredQuestions(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, repo := hiWorkspace(t, root)
+	t.Chdir(repo)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "3087ad01-0000-4000-8000-000000000001")
+	if _, err := runPlan(t, repo, planV1Snapshot, "add", "--actor", "planner", "--reason", "Selected"); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(key string, refs ...string) (json.RawMessage, error) {
+		args := []string{"ask", "--publication", key, "--activity-id", "review", "--activity-title", "Review", "--text", "Which format?", "--reason", "Choose a format."}
+		for _, ref := range refs {
+			args = append(args, "--plan", ref)
+		}
+		return hiRun(t, d, args...)
+	}
+	first, err := ask("direct", "PLAN-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := hiField(t, first, "question_id")
+	second, err := ask("review", "PLAN-1/review", "PLAN-1/spec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := hiField(t, second, "question_id")
+	shown, err := hiRun(t, d, "show", review, "--workspace", root)
+	var q struct{ Plans []string }
+	if err != nil || json.Unmarshal(shown, &q) != nil || !slices.Equal(q.Plans, []string{"PLAN-1/review", "PLAN-1/spec"}) {
+		t.Fatalf("stored links: %s, %v", shown, err)
+	}
+	if _, err := ask("review", "PLAN-1"); err == nil || !strings.Contains(err.Error(), humaninput.CodePublicationConflict) {
+		t.Fatalf("changed links on replay: %v", err)
+	}
+	for _, ref := range []string{"PLAN-2", "PLAN-1/unknown", "PLAN-1/"} {
+		if _, err := ask("invalid", ref); err == nil {
+			t.Fatalf("accepted %q", ref)
+		}
+	}
+	type waiting struct {
+		NeedsHuman bool     `json:"needs_human"`
+		Questions  []string `json:"waiting_questions"`
+	}
+	check := func(all, step []string) {
+		t.Helper()
+		out, err := runPlan(t, repo, "", "show", "PLAN-1", "--format", "json")
+		var view struct {
+			waiting
+			Revision      int
+			StepQuestions map[string][]string `json:"step_waiting_questions"`
+			Plan          json.RawMessage
+		}
+		if err != nil || json.Unmarshal([]byte(out), &view) != nil || view.Revision != 1 || view.Questions == nil || !slices.Equal(view.Questions, all) || view.NeedsHuman != (len(all) > 0) {
+			t.Fatalf("show: %s %v", out, err)
+		}
+		if view.StepQuestions == nil || strings.Contains(string(view.Plan), "waiting_questions") {
+			t.Fatalf("invalid projection: %s", out)
+		}
+		wantSteps := 0
+		if len(step) != 0 {
+			wantSteps = 2
+		}
+		if len(view.StepQuestions) != wantSteps || !slices.Equal(view.StepQuestions["review"], step) || !slices.Equal(view.StepQuestions["spec"], step) {
+			t.Fatalf("step questions: %v", view.StepQuestions)
+		}
+		out, err = runPlan(t, repo, "", "list", "--format", "json")
+		var list struct{ Items []waiting }
+		if err != nil || json.Unmarshal([]byte(out), &list) != nil || len(list.Items) != 1 || list.Items[0].Questions == nil || !slices.Equal(list.Items[0].Questions, all) || list.Items[0].NeedsHuman != view.NeedsHuman {
+			t.Fatalf("list: %s %v", out, err)
+		}
+	}
+	both := []string{direct, review}
+	slices.Sort(both)
+	check(both, []string{review})
+	p, err := humaninput.PreviewAnswer(d, root, direct, "answer-direct", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: ptrTo("Short")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := humaninput.Apply(d, root, p.Request); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{review}, []string{review})
+	if _, err := humaninput.Withdraw(d, root, review, "Resolved."); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{}, []string{})
+
+	// Publishing the same key again reads the original card even if a linked step was removed.
+	snapshot := strings.Replace(planV1Snapshot, `"id":"review"`, `"id":"verify"`, 1)
+	if _, err := runPlan(t, repo, snapshot, "update", "PLAN-1", "--revision", "1", "--actor", "planner", "--reason", "Review renamed"); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := ask("review", "PLAN-1/review", "PLAN-1/spec")
+	if err != nil || hiField(t, replay, "question_id") != review || hiField(t, replay, "state") != humaninput.StateWithdrawn {
+		t.Fatalf("replay after step removal: %s, %v", replay, err)
+	}
+
+	t.Run("plan show reports a linked card with a broken answer", func(t *testing.T) {
+		answer := filepath.Join(hiStoreDirs(t, root)["ply"], "answers", direct+".json")
+		if err := os.WriteFile(answer, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runPlan(t, repo, "", "show", "PLAN-1", "--format", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct{ Invalid []plan.InvalidFile }
+		if err := json.Unmarshal([]byte(out), &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Invalid) != 1 || result.Invalid[0].File != "questions/"+direct+".json" || result.Invalid[0].Error == "" {
+			t.Fatalf("expected the linked card %s in invalid, got %+v", direct, result.Invalid)
+		}
+	})
 }

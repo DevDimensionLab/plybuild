@@ -329,7 +329,7 @@ func TestRejectsInvalidSnapshotsBeforeAnyEffect(t *testing.T) {
 		"metadata field":     edit(t, func(d map[string]any) { d["id"] = "PLAN-1" }),
 		"unknown step field": edit(t, func(d map[string]any) { step(d, 0)["estimate"] = "2d" }),
 		"unknown attention field": edit(t, func(d map[string]any) {
-			d["attention"] = map[string]any{"reason": "r", "who": "w", "needs_human": true, "since": "x"}
+			d["attention"] = map[string]any{"reason": "r", "who": "w", "since": "x"}
 		}),
 		"null value":                    edit(t, func(d map[string]any) { d["details"] = nil }),
 		"missing title":                 edit(t, func(d map[string]any) { delete(d, "title") }),
@@ -348,8 +348,8 @@ func TestRejectsInvalidSnapshotsBeforeAnyEffect(t *testing.T) {
 		"waiting plan, no attention":    edit(t, func(d map[string]any) { d["status"] = "waiting" }),
 		"blocked step, no attention":    edit(t, func(d map[string]any) { step(d, 1)["status"] = "blocked" }),
 		"unknown step, no attention":    edit(t, func(d map[string]any) { step(d, 1)["status"] = "unknown" }),
-		"attention without who":         edit(t, func(d map[string]any) { d["attention"] = map[string]any{"reason": "r", "who": "", "needs_human": true} }),
-		"attention without needs_human": edit(t, func(d map[string]any) { d["attention"] = map[string]any{"reason": "r", "who": "w"} }),
+		"attention without who":         edit(t, func(d map[string]any) { d["attention"] = map[string]any{"reason": "r", "who": ""} }),
+		"attention with missing reason": edit(t, func(d map[string]any) { d["attention"] = map[string]any{"who": "w"} }),
 		"done plan, open step":          edit(t, func(d map[string]any) { d["status"] = "done" }),
 		"no steps":                      edit(t, func(d map[string]any) { d["steps"] = []any{} }),
 		"too many steps":                edit(t, func(d map[string]any) { d["steps"] = manySteps(129) }),
@@ -402,9 +402,9 @@ func TestAcceptsOptionalFieldsAndAttentionOnAnyStatus(t *testing.T) {
 		d["decisions"] = []any{"Kun Ply først"}
 		d["learning"] = "Les spec helt"
 		d["next_action"] = ""
-		d["attention"] = map[string]any{"reason": "Åpent produktvalg", "who": "bruker", "needs_human": false}
+		d["attention"] = map[string]any{"reason": "Åpent produktvalg", "who": "bruker"}
 		step(d, 0)["refs"] = []any{"commit:abc123"}
-		step(d, 0)["attention"] = map[string]any{"reason": "Review venter", "who": "ply-epic", "needs_human": false}
+		step(d, 0)["attention"] = map[string]any{"reason": "Review venter", "who": "ply-epic"}
 		step(d, 0)["next_action"] = ""
 	})
 	v, err := store.Add(snapshot, "a", "r")
@@ -425,39 +425,6 @@ func TestAcceptsOptionalFieldsAndAttentionOnAnyStatus(t *testing.T) {
 	}
 	if _, err := store.Add(edit(t, func(d map[string]any) { d["steps"] = manySteps(128) }), "a", "r"); err != nil {
 		t.Fatalf("128 steps: %v", err)
-	}
-}
-
-func TestNeedsHumanIsDerivedFromPlanOrAnyStep(t *testing.T) {
-	store, _ := testStore(t)
-	stepAsks := edit(t, func(d map[string]any) {
-		step(d, 1)["status"] = "waiting"
-		step(d, 1)["attention"] = map[string]any{"reason": "Velg lagringsmodell", "who": "bruker", "needs_human": true}
-	})
-	v, err := store.Add(stepAsks, "a", "r")
-	if err != nil || !v.NeedsHuman || v.Plan.Status != "active" || v.Plan.Attention != nil || v.Progress != (Progress{Total: 4, Planned: 2, Active: 1, Waiting: 1}) {
-		t.Fatalf("step attention %+v %v", v, err)
-	}
-	planAsks := edit(t, func(d map[string]any) {
-		d["status"] = "blocked"
-		d["attention"] = map[string]any{"reason": "Mangler tilgang", "who": "ply-master", "needs_human": true}
-	})
-	if v, err := store.Add(planAsks, "a", "r"); err != nil || !v.NeedsHuman {
-		t.Fatalf("plan attention %+v %v", v, err)
-	}
-	if v, err := store.Add([]byte(specExample), "a", "r"); err != nil || v.NeedsHuman {
-		t.Fatalf("no attention %+v %v", v, err)
-	}
-	list, err := store.List("", nil)
-	if err != nil || len(list.Items) != 3 {
-		t.Fatalf("list %+v %v", list, err)
-	}
-	needs := map[string]bool{}
-	for _, item := range list.Items {
-		needs[item.ID] = item.NeedsHuman
-	}
-	if !reflect.DeepEqual(needs, map[string]bool{"PLAN-1": true, "PLAN-2": true, "PLAN-3": false}) {
-		t.Fatalf("list needs_human %v", needs)
 	}
 }
 
@@ -1032,6 +999,19 @@ func TestValidIDAcceptsOnlyPlanIDs(t *testing.T) {
 	for id, want := range map[string]bool{"PLAN-1": true, "PLAN-999999999": true, "PLAN-0": false, "PLAN-1000000000": false, "PLAN-1/impl": false, "plan-1": false, "PLAN-1.json": false} {
 		if ValidID(id) != want {
 			t.Errorf("ValidID(%q) = %t", id, !want)
+		}
+	}
+}
+
+func TestSnapshotRejectsStoredHumanAttentionFlag(t *testing.T) {
+	store, _ := testStore(t)
+	for _, value := range []bool{false, true} {
+		snapshot := edit(t, func(d map[string]any) {
+			step(d, 0)["attention"] = map[string]any{"reason": "Review", "who": "planner", "needs_human": value}
+		})
+		_, err := store.Add(snapshot, "a", "r")
+		if detail := requireClass(t, err, ClassInvalidArguments).Detail; !strings.Contains(detail, "needs_human") {
+			t.Fatalf("missing field name in %q", detail)
 		}
 	}
 }

@@ -216,8 +216,11 @@ func CheckDraft(d Dependencies, root string, draft QuestionDraft) error {
 	if e != nil {
 		return e
 	}
-	_, e = regs.draftScope(draft)
-	return e
+	_, project, e := regs.draftScope(draft)
+	if e != nil {
+		return e
+	}
+	return checkPlans(*project, draft.Plans)
 }
 
 func readDraftRegistrations(d Dependencies, root string, draft QuestionDraft) (registrations, error) {
@@ -230,24 +233,24 @@ func readDraftRegistrations(d Dependencies, root string, draft QuestionDraft) (r
 	return readRegistrations(d, root)
 }
 
-func (regs registrations) draftScope(draft QuestionDraft) (Scope, error) {
+func (regs registrations) draftScope(draft QuestionDraft) (Scope, *workspace.ProjectRecord, error) {
 	scope := Scope{ProjectID: draft.ProjectID, RepoID: draft.RepoID, TaskID: draft.TaskID, ActivityID: draft.ActivityID, ActivityTitle: draft.ActivityTitle}
 	project, problem := regs.checkScope(scope)
 	if problem == "" {
 		problem = regs.checkOrigin(project, draft.OriginCWD)
 	}
 	if problem != "" {
-		return Scope{}, fail(CodeScopeInvalid, problem)
+		return Scope{}, nil, fail(CodeScopeInvalid, problem)
 	}
-	return scope, checkBacklogItems(*project, draft.BacklogItems)
+	return scope, project, checkBacklogItems(*project, draft.BacklogItems)
 }
 
 func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs registrations) (Question, error) {
-	scope, e := regs.draftScope(draft)
+	scope, project, e := regs.draftScope(draft)
 	if e != nil {
 		return Question{}, e
 	}
-	record := questionRecord{Workspace: root, QuestionID: questionIDFor(root, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Source: Source{draft.Provider, draft.SessionID, draft.OriginCWD, ProvenanceAgent}, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: draft.Options, BacklogItems: draft.BacklogItems}
+	record := questionRecord{Workspace: root, QuestionID: questionIDFor(root, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Source: Source{draft.Provider, draft.SessionID, draft.OriginCWD, ProvenanceAgent}, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: draft.Options, Plans: draft.Plans, BacklogItems: draft.BacklogItems}
 	record.QuestionSHA256 = questionDigest(record)
 	st, found, e := projectStore(root, draft.ProjectID)
 	if e != nil {
@@ -271,6 +274,9 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 	}
 	if q, found, e := existing(); found {
 		return q, e
+	}
+	if e := checkPlans(*project, draft.Plans); e != nil {
+		return Question{}, e
 	}
 	var out Question
 	e = withLock(st, func() error {
@@ -353,7 +359,7 @@ func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) 
 // others is one read each: ply backlog list and show call this every time.
 func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
 	items := make(map[string]bool)
-	err := eachBacklogQuestion(work, func(q Question) error {
+	err := eachLinkedQuestion(work, hasBacklogItems, func(q Question) error {
 		if q.State == StateWaiting {
 			for _, id := range q.BacklogItems {
 				items[id] = true
@@ -370,7 +376,7 @@ func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
 // BacklogQuestionPeriods reads the time each linked question spent waiting.
 func BacklogQuestionPeriods(work workspace.ProjectWork) (backlog.Periods, error) {
 	periods := backlog.Periods{}
-	err := eachBacklogQuestion(work, func(q Question) error {
+	err := eachLinkedQuestion(work, hasBacklogItems, func(q Question) error {
 		start, err := time.Parse(time.RFC3339Nano, q.CreatedAtUTC)
 		if err != nil {
 			return err
@@ -396,7 +402,9 @@ func BacklogQuestionPeriods(work workspace.ProjectWork) (backlog.Periods, error)
 	return periods, nil
 }
 
-func eachBacklogQuestion(work workspace.ProjectWork, visit func(Question) error) error {
+func hasBacklogItems(r questionRecord) bool { return len(r.BacklogItems) > 0 }
+
+func eachLinkedQuestion(work workspace.ProjectWork, linked func(questionRecord) bool, visit func(Question) error) error {
 	st := store{work}
 	ids, err := questionIDs(st)
 	if err != nil {
@@ -407,7 +415,7 @@ func eachBacklogQuestion(work workspace.ProjectWork, visit func(Question) error)
 		if err != nil {
 			return err
 		}
-		if len(record.BacklogItems) == 0 {
+		if !linked(record) {
 			continue
 		}
 		q, err := view(st, id)

@@ -520,6 +520,10 @@ func resolveAssignmentProject(d workspace.Dependencies, value string) (workspace
 	if err == nil {
 		return project, nil
 	}
+	return workspace.ProjectRecord{}, assignmentProjectError(value, err)
+}
+
+func assignmentProjectError(value string, err error) error {
 	subject := "project " + value
 	if value == "" {
 		subject = "the project of the current directory"
@@ -527,14 +531,14 @@ func resolveAssignmentProject(d workspace.Dependencies, value string) (workspace
 	var projectError *workspace.ProjectError
 	switch {
 	case errors.As(err, &projectError) && projectError.Class == workspace.ErrorProjectNotFound:
-		return workspace.ProjectRecord{}, &workspace.ProjectError{Class: workspace.ErrorProjectNotFound, Detail: subject + " is not registered"}
+		return &workspace.ProjectError{Class: workspace.ErrorProjectNotFound, Detail: subject + " is not registered"}
 	case errors.As(err, &projectError) && projectError.Class == workspace.ErrorProjectInvalidArguments && value == "":
 		// The selection detail only counts Projects; it carries no path.
-		return workspace.ProjectRecord{}, &workspace.ProjectError{Class: projectError.Class, Detail: projectError.Detail}
+		return &workspace.ProjectError{Class: projectError.Class, Detail: projectError.Detail}
 	case errors.As(err, &projectError):
-		return workspace.ProjectRecord{}, &workspace.ProjectError{Class: projectError.Class, Detail: "could not resolve " + subject}
+		return &workspace.ProjectError{Class: projectError.Class, Detail: "could not resolve " + subject}
 	}
-	return workspace.ProjectRecord{}, &assignment.Error{Class: assignment.ClassIOError, Detail: "could not resolve " + subject}
+	return &assignment.Error{Class: assignment.ClassIOError, Detail: "could not resolve " + subject}
 }
 
 // writeAssignmentText writes a with its text and, after a blank line, any

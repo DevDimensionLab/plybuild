@@ -66,9 +66,9 @@ func TestSetStepKeepsTheAttentionRuleOfUpdate(t *testing.T) {
 		t.Fatal("a refused change wrote")
 	}
 
-	attention := &Attention{Reason: "Velg lagring", Who: "eier", NeedsHuman: true}
+	attention := &Attention{Reason: "Velg lagring", Who: "eier"}
 	waiting, err := store.SetStep("PLAN-1", "implement", StepChange{Status: stringPointer("waiting"), Attention: attention}, "a", "r")
-	if err != nil || !reflect.DeepEqual(waiting.Plan.Steps[1].Attention, attention) || !waiting.NeedsHuman {
+	if err != nil || !reflect.DeepEqual(waiting.Plan.Steps[1].Attention, attention) || waiting.NeedsHuman {
 		t.Fatalf("waiting %+v %v", waiting, err)
 	}
 	_, err = store.SetStep("PLAN-1", "implement", StepChange{ClearAttention: true}, "a", "r")

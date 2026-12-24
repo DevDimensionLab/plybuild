@@ -958,7 +958,7 @@ means only that Herdr saw that agent start; the skill's take and done are read w
 A plan describes one larger piece of work so an agent and a human read the same thing:
 `PLAN-<n>` with title, goal, scope, owner, `selection` (`proposal` or `selected`),
 `status` (`planned`, `active`, `waiting`, `blocked`, `done` or `unknown`), summary, next
-action, optional attention `{reason, who, needs_human}`, details, decisions, learning,
+action, optional attention `{reason, who}`, details, decisions, learning,
 refs, and 1 to 128 ordered steps with stable ids and optional `depends_on`. A plan
 grants no mandate, starts nothing, and is never derived from Task, Assignment, Git or
 agent status; refs are stored as plain data and never resolved.
@@ -977,12 +977,16 @@ unknown, case-folded or duplicate keys, `null` and trailing data are refused. To
 a plan, read it with `show --format json`, edit `.plan` and write it back with the
 revision you read; a stale revision gets `plan_conflict` and writes nothing. `step set`
 changes one step (`--status`, `--next`, `--result-append`, `--attention-reason` with
-`--attention-who` and `--needs-human`, or `--clear-attention`) without a revision: it
+`--attention-who`, or `--clear-attention`) without a revision: it
 reads, changes and writes under the plans lock with the checks of `update`, so changes
 to other steps at the same time are kept. `waiting`,
 `blocked` and `unknown` need attention, and a `done` plan needs every step done.
-`needs_human` and `progress` (counts per status, no percentage) are derived from the
-shown revision and never stored. JSON readbacks are `PlyPlanReadback@1`,
+Use `ply workflow input ask --plan PLAN-1` or `--plan PLAN-1/review` to link a question
+to plans or steps in the same Project. Repeat the flag for more links, or set the
+`plans` array in a question draft. Show and list derive `waiting_questions` and
+`needs_human` from the linked cards that still wait for an answer. Show also returns
+`step_waiting_questions`, keyed by step ID for steps with waiting cards.
+`progress` counts the steps per status in the shown revision. JSON readbacks are `PlyPlanReadback@1`,
 `PlyPlanList@1` and `PlyPlanHistory@1`.
 
 Each `PLAN-<n>.json` in `<project wrapper>/data/plans/` holds the latest plan and the

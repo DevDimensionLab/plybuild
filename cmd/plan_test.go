@@ -26,7 +26,7 @@ const planV1Snapshot = `{
   "steps": [
     {"id":"spec", "title":"Avklar kontrakt", "outcome":"Implementerbar spec", "owner":"ply-epic", "status":"done", "next_action":"", "result":"Spec peerreviewet"},
     {"id":"implement", "title":"Implementer", "outcome":"Testet kandidat", "owner":"Claude", "status":"waiting", "next_action":"Svar på lagringsvalg",
-     "attention": {"reason":"Velg lagringsmodell", "who":"bruker", "needs_human":true}, "depends_on":["spec"]},
+     "attention": {"reason":"Velg lagringsmodell", "who":"bruker"}, "depends_on":["spec"]},
     {"id":"review", "title":"Kontroller", "outcome":"Review og CLI-pilot grønne", "owner":"ply-epic", "status":"planned", "next_action":"Review kandidat", "depends_on":["implement"]}
   ]
 }`
@@ -77,7 +77,7 @@ func TestPlanAddShowUpdateListHistoryInJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantKeys := []string{"kind", "schema_version", "project", "id", "revision", "created_at", "updated_at", "actor", "reason", "needs_human", "plan", "progress"}
+	wantKeys := []string{"kind", "schema_version", "project", "id", "revision", "created_at", "updated_at", "actor", "reason", "needs_human", "waiting_questions", "step_waiting_questions", "plan", "progress"}
 	if keys := planKeys(t, added); !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("readback keys %v", keys)
 	}
@@ -95,7 +95,7 @@ func TestPlanAddShowUpdateListHistoryInJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	if readback.Kind != "PlyPlanReadback@1" || readback.SchemaVersion != 1 || readback.Project != "a" || readback.ID != "PLAN-1" ||
-		readback.Revision != 1 || !readback.NeedsHuman || readback.Plan.Steps[1].Attention == nil ||
+		readback.Revision != 1 || readback.NeedsHuman || readback.Plan.Steps[1].Attention == nil ||
 		readback.Progress != (plan.Progress{Total: 3, Planned: 1, Waiting: 1, Done: 1}) {
 		t.Fatalf("readback %+v", readback)
 	}
@@ -130,7 +130,7 @@ func TestPlanAddShowUpdateListHistoryInJSON(t *testing.T) {
 		Kind  string          `json:"kind"`
 		Items []plan.ListItem `json:"items"`
 	}
-	if err := json.Unmarshal([]byte(listed), &list); err != nil || list.Kind != "PlyPlanList@1" || len(list.Items) != 1 || !list.Items[0].NeedsHuman || list.Items[0].Revision != 2 {
+	if err := json.Unmarshal([]byte(listed), &list); err != nil || list.Kind != "PlyPlanList@1" || len(list.Items) != 1 || list.Items[0].NeedsHuman || list.Items[0].Revision != 2 {
 		t.Fatalf("list %+v %v", list, err)
 	}
 	filtered, err := runPlan(t, root, "", "list", "--project", "a", "--status", "done", "--format", "json")
@@ -158,7 +158,7 @@ func TestPlanStepSetChangesOneStepAndPrintsTheReadback(t *testing.T) {
 		t.Fatal(err)
 	}
 	set, err := runPlan(t, root, "", "step", "set", "PLAN-1", "review", "--project", "a", "--actor", "plan-step-set", "--reason", "Review venter",
-		"--status", "waiting", "--next", "Svar på review", "--result-append", "Første runde", "--attention-reason", "Godkjenn", "--attention-who", "eier", "--needs-human", "--format", "json")
+		"--status", "waiting", "--next", "Svar på review", "--result-append", "Første runde", "--attention-reason", "Godkjenn", "--attention-who", "eier", "--format", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestPlanStepSetChangesOneStepAndPrintsTheReadback(t *testing.T) {
 	}
 	review := readback.Plan.Steps[2]
 	if readback.Revision != 2 || readback.Actor != "plan-step-set" || review.Status != "waiting" || review.NextAction != "Svar på review" ||
-		review.Result != "Første runde" || review.Attention == nil || *review.Attention != (plan.Attention{Reason: "Godkjenn", Who: "eier", NeedsHuman: true}) {
+		review.Result != "Første runde" || review.Attention == nil || *review.Attention != (plan.Attention{Reason: "Godkjenn", Who: "eier"}) {
 		t.Fatalf("readback %+v", readback)
 	}
 
@@ -218,7 +218,7 @@ func TestPlanStepSetChangesOneStepAndPrintsTheReadback(t *testing.T) {
 func TestPlanShortTextShowsEveryNeededHumanAction(t *testing.T) {
 	t.Parallel()
 	root := createAssignmentWorkspace(t)
-	// The plan is active and has no attention of its own; only a step asks.
+	// The plan is active and has no attention of its own; only a step has attention.
 	if _, err := runPlan(t, root, planV1Snapshot, "add", "--project", "a", "--actor", "ply-epic", "--reason", "r"); err != nil {
 		t.Fatal(err)
 	}
@@ -229,10 +229,9 @@ func TestPlanShortTextShowsEveryNeededHumanAction(t *testing.T) {
 	for _, want := range []string{
 		"PLAN-1 Planverk i Ply", "status: active (selected)", "goal: Agent og menneske leser samme plan",
 		"summary: Behov samlet; spec skrives", "owner: ply-epic", "revision 1", "next: Ferdigstill spec",
-		"needs human: yes",
 		"1. [done] spec: Avklar kontrakt (owner ply-epic)",
 		"2. [waiting] implement: Implementer (owner Claude)", "next: Svar på lagringsvalg",
-		"attention: Velg lagringsmodell (who: bruker, needs human: yes)",
+		"attention: Velg lagringsmodell (who: bruker)",
 		"3. [planned] review: Kontroller (owner ply-epic)", "next: Review kandidat",
 	} {
 		if !strings.Contains(short, want) {
@@ -260,7 +259,7 @@ func TestPlanShortTextShowsEveryNeededHumanAction(t *testing.T) {
 	}
 
 	listed, err := runPlan(t, root, "", "list", "--project", "a")
-	if err != nil || !strings.Contains(listed, "PLAN-1") || !strings.Contains(listed, "needs human") {
+	if err != nil || !strings.Contains(listed, "PLAN-1") || strings.Contains(listed, "needs human") {
 		t.Fatalf("list text %q %v", listed, err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "a", "data", "plans", "PLAN-2.json"), []byte("{"), 0o644); err != nil {
@@ -483,5 +482,70 @@ func TestPlanWriteReadbackFailureReportsTheStoredRevision(t *testing.T) {
 	history, err := runPlan(t, root, "", "history", "PLAN-1", "--project", "a", "--format", "json")
 	if err != nil || strings.Count(history, `"revision":`) != 3 {
 		t.Fatalf("history %q %v", history, err)
+	}
+}
+
+func TestPlanReadbacksReportBrokenQuestionsAndKeepValidLinks(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, repo := hiWorkspace(t, root)
+	t.Chdir(repo)
+	t.Setenv("CODEX_THREAD_ID", "3087ad01-0000-4000-8000-000000000001")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	if _, err := runPlan(t, repo, planV1Snapshot, "add", "--actor", "a", "--reason", "r"); err != nil {
+		t.Fatal(err)
+	}
+	card, err := hiRun(t, d, "ask", "--publication", "review", "--activity-id", "review", "--activity-title", "Review", "--text", "Which format?", "--reason", "Choose format", "--plan", "PLAN-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := hiField(t, card, "question_id")
+	dir := filepath.Join(hiStoreDirs(t, root)["ply"], "questions")
+	broken := "hiq_" + strings.Repeat("0", 32) + ".json"
+	for _, name := range []string{broken, "unexpected"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{
+		{"show", "PLAN-1"}, {"list"},
+		{"add", "--actor", "a", "--reason", "r"},
+		{"update", "PLAN-1", "--actor", "a", "--reason", "r", "--revision", "1"},
+		{"step", "set", "PLAN-1", "review", "--status", "active", "--actor", "a", "--reason", "r"},
+	} {
+		out, err := runPlan(t, repo, planV1Snapshot, append(args, "--format", "json")...)
+		if err != nil {
+			t.Fatalf("%s: %v", args[0], err)
+		}
+		var result struct {
+			Invalid []plan.InvalidFile
+			ID      string
+			Items   []plan.ListItem
+			Waiting []string `json:"waiting_questions"`
+		}
+		if err := json.Unmarshal([]byte(out), &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Invalid) != 2 || result.Invalid[0].File != "questions/"+broken || result.Invalid[1].File != "questions/unexpected" ||
+			result.Invalid[0].Error == "" || result.Invalid[1].Error == "" {
+			t.Fatalf("%s invalid: %+v", args[0], result.Invalid)
+		}
+		if args[0] == "list" {
+			if len(result.Items) != 1 || result.Items[0].ID != "PLAN-1" {
+				t.Fatalf("list: %s", out)
+			}
+			result.Waiting = result.Items[0].WaitingQuestions
+		}
+		if args[0] != "add" && !reflect.DeepEqual(result.Waiting, []string{id}) {
+			t.Fatalf("%s links: %v", args[0], result.Waiting)
+		}
+	}
+	for _, args := range [][]string{{"list"}, {"show", "PLAN-1"}} {
+		out, err := runPlan(t, repo, "", args...)
+		if err != nil || !strings.Contains(out, "questions/"+broken) || !strings.Contains(out, "questions/unexpected") {
+			t.Fatalf("%v: %v %s", args, err, out)
+		}
 	}
 }

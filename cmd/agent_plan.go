@@ -138,7 +138,7 @@ func agentPost(store agentregister.Store, actor string) (agentregister.Record, e
 
 // agentPlanExists reports an error when p is not a plan of its Project.
 func agentPlanExists(d workspace.Dependencies, p agentregister.Plan) error {
-	project, err := resolvePlanProject(d, p.Project)
+	project, _, err := resolvePlanProject(d, p.Project)
 	if err != nil {
 		return err
 	}
