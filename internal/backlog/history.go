@@ -27,7 +27,6 @@ type HistoryItem struct {
 	Archived  bool          `json:"archived"`
 	Phases    []PhaseChange `json:"phases"`
 	WaitsOn   *Wait         `json:"waits_on,omitempty"`
-	Summary   Summary       `json:"-"`
 }
 type HistoryResult struct {
 	From    string        `json:"from"`
@@ -43,17 +42,11 @@ func (s Store) History(archive Archive, waiting, inWork Periods, now time.Time) 
 		return HistoryResult{}, err
 	}
 	from, _ := time.Parse(time.RFC3339, HistoryFrom)
-	return active.History(archive, waiting, inWork, from, now)
-}
-
-// History reconstructs phases from this active snapshot and the archive.
-// A zero cutoff includes all recorded history back to item creation.
-func (active ListResult) History(archive Archive, waiting, inWork Periods, from, now time.Time) (HistoryResult, error) {
 	groups, invalid, err := archive.readAll()
 	if err != nil {
 		return HistoryResult{}, err
 	}
-	result := HistoryResult{From: from.UTC().Format(time.RFC3339Nano), Items: []HistoryItem{}, Invalid: append(active.Invalid, invalid...)}
+	result := HistoryResult{From: HistoryFrom, Items: []HistoryItem{}, Invalid: append(active.Invalid, invalid...)}
 	items := make(map[string]Summary, len(active.Items))
 	for _, item := range active.Items {
 		items[item.ID] = item
@@ -73,7 +66,7 @@ func (active ListResult) History(archive Archive, waiting, inWork Periods, from,
 			result.Invalid = append(result.Invalid, InvalidFile{File: file, Error: item.ID + ": " + err.Error()})
 			return
 		}
-		result.Items = append(result.Items, HistoryItem{item.ID, item.CreatedAt, append([]string{}, item.Repos...), item.Agent, archived, changes, item.WaitsOn, item})
+		result.Items = append(result.Items, HistoryItem{item.ID, item.CreatedAt, append([]string{}, item.Repos...), item.Agent, archived, changes, item.WaitsOn})
 	}
 	archived := map[string]bool{}
 	for _, group := range groups {

@@ -919,7 +919,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			return writeBacklogArchivedItemsText(cmd.OutOrStdout(), archive, read.Items, "")
 		},
 	})
-	backlogCommand.AddCommand(listCommand, exportCommand, historyCommand, newBacklogFlowCommand(resolve, time.Now), showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, waitCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand)
+	backlogCommand.AddCommand(listCommand, exportCommand, historyCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, waitCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand)
 	return backlogCommand
 }
 

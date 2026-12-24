@@ -196,21 +196,6 @@ func (s Store) Jobs() ([]JobView, error) {
 	return jobs, nil
 }
 
-// ObserveWakeJobs reads wake job definitions without opening run histories.
-func (s Store) ObserveWakeJobs() ([]Job, error) {
-	views, err := s.readJobs()
-	if err != nil {
-		return nil, err
-	}
-	jobs := []Job{}
-	for _, view := range views {
-		if view.Type == WakeJob {
-			jobs = append(jobs, view.Job)
-		}
-	}
-	return jobs, nil
-}
-
 // readJobs reads job definitions without consulting or modifying run history.
 func (s Store) readJobs() ([]JobView, error) {
 	entries, err := readDir(filepath.Join(s.root, "jobs"))

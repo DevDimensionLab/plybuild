@@ -287,7 +287,7 @@ func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) 
 // others is one read each: ply backlog list and show call this every time.
 func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
 	items := make(map[string]bool)
-	err := eachQuestion(work, true, func(q Question) error {
+	err := eachBacklogQuestion(work, func(q Question) error {
 		if q.State == StateWaiting {
 			for _, id := range q.BacklogItems {
 				items[id] = true
@@ -303,28 +303,13 @@ func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
 
 // BacklogQuestionPeriods reads the time each linked question spent waiting.
 func BacklogQuestionPeriods(work workspace.ProjectWork) (backlog.Periods, error) {
-	periods, _, err := backlogQuestionHistory(work, true)
-	return periods, err
-}
-
-// BacklogQuestionHistory reads waiting periods and the questions still open
-// from the same view of the project questions.
-func BacklogQuestionHistory(work workspace.ProjectWork) (backlog.Periods, []Question, error) {
-	return backlogQuestionHistory(work, false)
-}
-
-func backlogQuestionHistory(work workspace.ProjectWork, onlyLinked bool) (backlog.Periods, []Question, error) {
-	waiting := []Question{}
 	periods := backlog.Periods{}
-	err := eachQuestion(work, onlyLinked, func(q Question) error {
+	err := eachBacklogQuestion(work, func(q Question) error {
 		start, err := time.Parse(time.RFC3339Nano, q.CreatedAtUTC)
 		if err != nil {
 			return err
 		}
 		p := backlog.Period{Start: start}
-		if q.State == StateWaiting {
-			waiting = append(waiting, q)
-		}
 		switch {
 		case q.Answer != nil:
 			p.End, err = time.Parse(time.RFC3339Nano, q.Answer.RecordedAtUTC)
@@ -340,26 +325,24 @@ func backlogQuestionHistory(work workspace.ProjectWork, onlyLinked bool) (backlo
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return periods, waiting, nil
+	return periods, nil
 }
 
-func eachQuestion(work workspace.ProjectWork, onlyLinked bool, visit func(Question) error) error {
+func eachBacklogQuestion(work workspace.ProjectWork, visit func(Question) error) error {
 	st := store{work}
 	ids, err := questionIDs(st)
 	if err != nil {
 		return err
 	}
 	for _, id := range ids {
-		if onlyLinked {
-			record, err := readQuestionRecord(st, id)
-			if err != nil {
-				return err
-			}
-			if len(record.BacklogItems) == 0 {
-				continue
-			}
+		record, err := readQuestionRecord(st, id)
+		if err != nil {
+			return err
+		}
+		if len(record.BacklogItems) == 0 {
+			continue
 		}
 		q, err := view(st, id)
 		if err != nil {

@@ -98,14 +98,6 @@ func (s Store) Runs(id string, limit int) ([]Run, error) {
 	return runs[:min(len(runs), limit)], nil
 }
 
-// ObserveRuns reads the recorded runs of a job, newest first, without recovery.
-func (s Store) ObserveRuns(id string) ([]Run, error) {
-	if err := ValidateJobID(id); err != nil {
-		return nil, err
-	}
-	return s.readRuns(id)
-}
-
 // jobRuns recovers abandoned records only while holding the run lock.
 func (s Store) jobRuns(id string) (runs []Run, err error) {
 	runs, err = s.readRuns(id)

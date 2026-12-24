@@ -10,33 +10,6 @@ import (
 
 // EpicBacklogPeriods returns the intervals in which an active Epic named an item.
 func EpicBacklogPeriods(work workspace.ProjectWork) (backlog.Periods, error) {
-	bindings, err := ReadEpicBacklogBindings(work)
-	if err != nil {
-		return nil, err
-	}
-	return bindings.Periods(), nil
-}
-
-// EpicBacklogBinding is an interval in which an active Epic names an item.
-type EpicBacklogBinding struct {
-	Epic EpicID
-	backlog.Period
-}
-
-type EpicBacklogBindings map[string][]EpicBacklogBinding
-
-func (bindings EpicBacklogBindings) Periods() backlog.Periods {
-	periods := backlog.Periods{}
-	for item, byEpic := range bindings {
-		for _, p := range byEpic {
-			periods[item] = append(periods[item], p.Period)
-		}
-	}
-	return periods
-}
-
-// ReadEpicBacklogBindings includes the Epic associated with each interval.
-func ReadEpicBacklogBindings(work workspace.ProjectWork) (EpicBacklogBindings, error) {
 	registry, err := newSystemWorkItemStore().SnapshotRegistrations(work)
 	if err != nil {
 		return nil, err
@@ -52,7 +25,7 @@ func ReadEpicBacklogBindings(work workspace.ProjectWork) (EpicBacklogBindings, e
 			events[id] = append(events[id], event)
 		}
 	}
-	periods := EpicBacklogBindings{}
+	periods := backlog.Periods{}
 	for _, epic := range registry.Epics {
 		if epic.ProjectID != work.Project {
 			continue
@@ -60,7 +33,7 @@ func ReadEpicBacklogBindings(work workspace.ProjectWork) (EpicBacklogBindings, e
 		if len(epic.BacklogItemChanges) == 0 {
 			if lifecycle.Epic(epic.ID) == LifecycleActive {
 				for _, id := range epic.BacklogItems {
-					periods[id] = append(periods[id], EpicBacklogBinding{Epic: epic.ID})
+					periods[id] = append(periods[id], backlog.Period{})
 				}
 			}
 			continue
@@ -72,7 +45,7 @@ func ReadEpicBacklogBindings(work workspace.ProjectWork) (EpicBacklogBindings, e
 
 // Each binding or lifecycle change starts a new interval. Between events the
 // membership and the Epic's lifecycle are both constant.
-func addEpicPeriods(periods EpicBacklogBindings, epic EpicRecord, lifecycle []WorkItemLifecycleEvent) {
+func addEpicPeriods(periods backlog.Periods, epic EpicRecord, lifecycle []WorkItemLifecycleEvent) {
 	type change struct {
 		at    time.Time
 		items []string
@@ -104,7 +77,7 @@ func addEpicPeriods(periods EpicBacklogBindings, epic EpicRecord, lifecycle []Wo
 			p.End = changes[i+1].at
 		}
 		for _, id := range items {
-			periods[id] = append(periods[id], EpicBacklogBinding{Epic: epic.ID, Period: p})
+			periods[id] = append(periods[id], p)
 		}
 	}
 }

@@ -541,7 +541,7 @@ func TestPlyJobKeepsItsNewestRuns(t *testing.T) {
 	if err != nil || run.Status != OK {
 		t.Fatalf("run = %+v, %v", run, err)
 	}
-	runs, err := store.ObserveRuns(job.ID)
+	runs, err := store.readRuns(job.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
