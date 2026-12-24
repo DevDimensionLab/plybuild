@@ -19,7 +19,7 @@ import (
 // NewWorkflowNotificationCommand is the production command graph with an internal
 // effect boundary for native tests and the separate, network-free fixture driver.
 func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command {
-	parent := &cobra.Command{Use: "notification", Short: "Preview and deliver agent events", Long: "Store an agent_finished, agent_stopped, or feedback_required event in the local notification queue. Without --route, use ~/.config/ply/notifications/ply-log/route.json when present. Without that file, keep events locally under ~/.local/state/ply/agent-notifications/ply-log. A configured route forwards to its Slack channel; setup writes that route. send takes the event as flags, in one call, or as a request file with preview and confirmation. A v4 request binds an explicit codex/claude provider, physical origin/context root, IANA timezone and frozen local event time, without source documents. A native quota reserve alert uses ply as its origin. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer, matched to the event; before_start is only valid for agent_stopped. Title/summary/action limits are 60/100/140 Unicode characters; the plain-text message has three lines and at most 480 characters. When present, the request's sender name starts the first line followed by HH:MM; otherwise the line uses local HH:MM:SS and provider, with v5 Herdr workspace and tab labels appended. A v5 request is v4 plus the proven Herdr workspace and tab display labels, at most 32 characters each. A v6 request is v4, optionally with the v5 Herdr labels, plus one owner-selected https app link; Slack blocks show the text as plain text with a separate Ply-built Åpne plyapp link. v4, v5 and v6 share the event identity. Requests v1-v3 of the removed delivery process are refused; their stored records are read as history and never sent again. Source, sender, event and channel are claims; transport acknowledgement does not attest product correctness or human QA. No automatic detection or retry occurs.", Example: "  ply workflow notification send --activity my-task --run 2026-12-24 --event-id finished --status done --title 'Varsler' --summary 'Ferdig.' --next-action 'No action required.' --provider claude\n  ply workflow notification send --file ./agent-event.json --check\n  ply workflow notification show NOTIFICATION_ID", PersistentPreRunE: func(*cobra.Command, []string) error { return nil }}
+	parent := &cobra.Command{Use: "notification", Short: "Send and read agent-event notifications", Long: "Store an agent_finished, agent_stopped, or feedback_required event in the local notification queue. Without --route, use ~/.config/ply/notifications/ply-log/route.json when present. Without that file, keep events locally under ~/.local/state/ply/agent-notifications/ply-log. A configured route forwards to its Slack channel; setup writes that route. send takes the event as flags, in one call. A v4 request binds an explicit codex/claude provider, physical origin/context root, IANA timezone and frozen local event time, without source documents. A native quota reserve alert uses ply as its origin. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer, matched to the event; before_start is only valid for agent_stopped. Title/summary/action limits are 60/100/140 Unicode characters; the plain-text message has three lines and at most 480 characters. When present, the request's sender name starts the first line followed by HH:MM; otherwise the line uses local HH:MM:SS and provider, with v5 Herdr workspace and tab labels appended. A v5 request is v4 plus the proven Herdr workspace and tab display labels, at most 32 characters each. A v6 request is v4, optionally with the v5 Herdr labels, plus one owner-selected https app link; Slack blocks show the text as plain text with a separate Ply-built Åpne plyapp link. v4, v5 and v6 share the event identity. Requests v1-v3 of the removed delivery process are refused; their stored records are read as history and never sent again. Source, sender, event and channel are claims; transport acknowledgement does not attest product correctness or human QA. No automatic detection or retry occurs.", Example: "  ply workflow notification send --activity my-task --run 2026-12-24 --event-id finished --status done --title 'Varsler' --summary 'Ferdig.' --next-action 'No action required.' --provider claude\n  ply workflow notification show NOTIFICATION_ID", PersistentPreRunE: func(*cobra.Command, []string) error { return nil }}
 	parent.Args = func(c *cobra.Command, a []string) error {
 		if len(a) != 0 {
 			return notificationUsage(c, "Expected a notification subcommand.")
@@ -92,22 +92,18 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 	parent.AddCommand(setup)
 	for _, operation := range []string{"send", "show", "retry"} {
 		operation := operation
-		var file, route, format, confirm string
+		var route, format, confirm string
 		var check, apply bool
 		var event notification.AgentEvent
-		// flagForm is send without a request file: the event is given as flags.
-		flagForm := func(c *cobra.Command) bool {
-			return operation == "send" && slices.ContainsFunc(agentEventFlags, c.Flags().Changed)
-		}
 		use := operation
 		if operation != "send" {
 			use += " ID"
 		}
-		short := map[string]string{"send": "Preview or send one agent-event notification", "show": "Read a preserved notification without credentials or writes", "retry": "Preview or explicitly retry proven non-delivery"}[operation]
+		short := map[string]string{"send": "Send one agent-event notification", "show": "Read a preserved notification without credentials or writes", "retry": "Preview or explicitly retry proven non-delivery"}[operation]
 		long := short + ". "
 		switch operation {
 		case "send":
-			long += "Send records the registered session sender (name and actor), or null outside an agent session. With event flags instead of --file, one call stores the event on the default route and forwards it when the route is configured; the output is the notification as show prints it, and the exit status is 0 when it is stored, also when Slack did not acknowledge it. --activity, --run and --event-id are the event: the first call freezes the time, working directory, Herdr labels and app link, a repeat with the same status, title, summary, next action and next actor returns the stored notification without sending, and a repeat with other text fails with event_changed. busy means another call holds the event or the store; nothing was reserved and the call can be repeated. The flag form takes no --route, --check, --apply or --confirm. The webhook is PLY_SLACK_WEBHOOK_URL when set, otherwise the private webhook file beside the route. With --file, read-only preview is the default. --apply requires the exact --confirm digest from preview and stores the notification. If forwarding is configured, it performs at most one Slack POST after durable reservation. A stored notification succeeds even when Slack does not acknowledge it. Exact duplicate sends read the preserved result without another POST. Recheck that the event is current and the route is authorized before apply. Feedback requires a necessary answer; optional questions and internal corrections do not trigger notifications."
+			long += "Send records the registered session sender (name and actor), or null outside an agent session. One call stores the event on the default route and forwards it when the route is configured; the output is the notification as show prints it, and the exit status is 0 when it is stored, also when Slack did not acknowledge it. --activity, --run and --event-id are the event: the first call freezes the time, working directory, Herdr labels and app link, a repeat with the same status, title, summary, next action and next actor returns the stored notification without sending, and a repeat with other text fails with event_changed. busy means another call holds the event or the store; nothing was reserved and the call can be repeated. The webhook is PLY_SLACK_WEBHOOK_URL when set, otherwise the private webhook file beside the route. If forwarding is configured, it performs at most one Slack POST after durable reservation. A stored notification succeeds even when Slack does not acknowledge it. Feedback requires a necessary answer; optional questions and internal corrections do not trigger notifications."
 		case "show":
 			long += "Show includes the stored sender and separates transport state from source freshness. Unknown is a successful readback, never permission to resend. No locks, credentials, recovery writes or Slack calls are used."
 		case "retry":
@@ -115,7 +111,7 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 		}
 		example := "  ply workflow notification " + operation + " ID --format json"
 		if operation == "send" {
-			example = "  ply workflow notification send --activity my-task --run 2026-12-24 --event-id finished --status done --title 'Varsler' --summary 'Ferdig.' --next-action 'No action required.' --provider claude --format json\n  ply workflow notification send --file ./agent-event.json --check --format json\n  ply workflow notification send --file ./agent-event.json --apply --confirm 'sha256:<confirmation-from-preview>' --format json"
+			example = "  ply workflow notification send --activity my-task --run 2026-12-24 --event-id finished --status done --title 'Varsler' --summary 'Ferdig.' --next-action 'No action required.' --provider claude --format json"
 		}
 		if operation == "retry" {
 			example = "  ply workflow notification retry ID --check --format json\n  ply workflow notification retry ID --apply --confirm 'sha256:<new-retry-confirmation>' --format json"
@@ -126,12 +122,11 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 			if operation == "send" {
 				count = 0
 			}
-			if flagForm(c) {
-				if len(args) != 0 || slices.ContainsFunc([]string{"file", "route", "check", "apply", "confirm"}, c.Flags().Changed) {
-					return notificationUsage(c, "Event flags take no --file, --route, --check, --apply or --confirm.")
-				}
-			} else if len(args) != count || operation == "send" && file == "" {
-				return notificationUsage(c, "Provide the required request file or notification ID.")
+			if operation == "send" && !slices.ContainsFunc(agentEventFlags, c.Flags().Changed) {
+				return notificationUsage(c, "Give the event as flags: --activity, --run, --event-id, --status, --title, --summary, --next-action and --provider.")
+			}
+			if len(args) != count {
+				return notificationUsage(c, "Provide the required notification ID.")
 			}
 			if c.Flags().Changed("route") && route == "" {
 				return notificationUsage(c, "--route requires a file.")
@@ -148,13 +143,13 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 			return nil
 		}
 		c.RunE = func(c *cobra.Command, args []string) error {
-			in := notification.Input{Operation: operation, File: file, Route: route, Confirm: confirm, Apply: apply}
+			in := notification.Input{Operation: operation, Route: route, Confirm: confirm, Apply: apply}
 			if len(args) > 0 {
 				in.ID = args[0]
 			}
 			var out any
 			var err error
-			if flagForm(c) {
+			if operation == "send" {
 				out, err = notification.SendAgentEvent(d, event)
 			} else {
 				out, err = notification.Execute(d, in)
@@ -164,10 +159,11 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 			}
 			return err
 		}
-		c.Flags().StringVar(&route, "route", "", "Explicit non-secret route JSON file")
 		c.Flags().StringVar(&format, "format", "text", "Output format: text or json")
+		if operation != "send" {
+			c.Flags().StringVar(&route, "route", "", "Explicit non-secret route JSON file")
+		}
 		if operation == "send" {
-			c.Flags().StringVar(&file, "file", "", "Strict v4-v6 agent-event request JSON file")
 			c.Flags().StringVar(&event.Activity, "activity", "", "Stable job identity, at most 200 characters")
 			c.Flags().StringVar(&event.Run, "run", "", "Stable run identity, at most 200 characters; never changed on continuation")
 			c.Flags().StringVar(&event.EventID, "event-id", "", "Stable ID of this event, at most 80 characters; a repeat reads, never resends")
@@ -181,7 +177,7 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 			c.Flags().StringVar(&event.ContextRoot, "context-root", "", "Directory above the working directory that the shown context is relative to (default: its parent)")
 			c.Flags().StringVar(&event.Timezone, "timezone", "Europe/Oslo", "Recipient IANA time zone")
 		}
-		if operation != "show" {
+		if operation == "retry" {
 			c.Flags().BoolVar(&check, "check", false, "Read-only preview (the default)")
 			c.Flags().BoolVar(&apply, "apply", false, "Apply one confirmed attempt or read an exact duplicate")
 			c.Flags().StringVar(&confirm, "confirm", "", "Exact confirmation digest from the corresponding preview")
@@ -192,7 +188,7 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 	return parent
 }
 
-// agentEventFlags are the send flags that give an event without a request file.
+// agentEventFlags are the send flags that give the event.
 var agentEventFlags = []string{"activity", "run", "event-id", "status", "title", "summary", "next-action", "next-actor", "provider", "phase", "context-root", "timezone"}
 
 func notificationUsage(c *cobra.Command, message string) error {
@@ -318,7 +314,7 @@ func notificationSender() (*notification.Sender, error) {
 }
 
 // unregisteredSender is the register's refusal of a session without a post.
-// send --file reports it; the flag form sends without a sender.
+// send then sends without a sender; any other register error stops it.
 type unregisteredSender struct{ error }
 
 func (unregisteredSender) Is(target error) bool {

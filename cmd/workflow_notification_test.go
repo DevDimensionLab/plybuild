@@ -224,15 +224,31 @@ func flagFormWorld(t *testing.T) (notification.Dependencies, []string) {
 		"--title", "Varsler", "--summary", "Ferdig.", "--next-action", "No action required.", "--provider", "claude", "--format", "json"}
 }
 
-// A shell variable that expands to nothing must not turn --file into the flag form.
-func TestNotificationSendRefusesAnEmptyFileWithEventFlags(t *testing.T) {
-	d, event := flagFormWorld(t)
-	out, err := runNotification(t, d, append(event, "--file=")...)
-	if ExitCode(err) != 2 || out["kind"] != "ply.workflow.notification-error" {
-		t.Fatalf("event flags with --file=: %v, %v", out, err)
+// The request file form is removed: send takes the event as flags only.
+func TestNotificationSendRefusesTheRemovedFileForm(t *testing.T) {
+	d, _ := flagFormWorld(t)
+	for _, args := range [][]string{
+		{"send", "--file", "request.json", "--format", "json"},
+		{"send", "--file", "request.json", "--apply", "--confirm", "sha256:x", "--format", "json"},
+		{"send", "--format", "json"},
+	} {
+		out, err := runNotification(t, d, args...)
+		if ExitCode(err) != 2 || out["kind"] != "ply.workflow.notification-error" {
+			t.Fatalf("%v: %v, %v", args, out, err)
+		}
 	}
 	if list, err := runNotification(t, d, "list", "--format", "json"); err != nil || len(list["items"].([]any)) != 0 {
-		t.Fatalf("the refused call stored a notification: %v, %v", list, err)
+		t.Fatalf("a refused call stored a notification: %v, %v", list, err)
+	}
+	c := NewWorkflowNotificationCommand(notification.Dependencies{})
+	send, _, err := c.Find([]string{"send"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"file", "route", "check", "apply", "confirm"} {
+		if send.Flags().Lookup(name) != nil {
+			t.Errorf("send still has --%s", name)
+		}
 	}
 }
 
