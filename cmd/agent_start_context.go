@@ -66,27 +66,6 @@ func (p agentStartPlan) startupPrompt(needsHello bool) string {
 	return prompt.String()
 }
 
-// Learning is read afresh for a start or resume, independently of the
-// definition and role plan to which the receipt binds.
-func (p agentStartPlan) readLearning() (string, error) {
-	var prompt strings.Builder
-	store, err := openAgentLearning(p.root, p.Project, p.Name, nil)
-	if err != nil {
-		return "", err
-	}
-	learning, err := store.List(500)
-	if err != nil {
-		return "", err
-	}
-	if len(learning.Items)+len(learning.Invalid) > 0 {
-		prompt.WriteString("\nLearning:\n")
-		if err := writeAgentLearningList(&prompt, learning); err != nil {
-			return "", err
-		}
-	}
-	return prompt.String(), nil
-}
-
 func (d agentStartDependencies) registerStarted(p agentStartPlan, receipt agentstart.Receipt, resume bool) error {
 	store, err := d.register.store()
 	if err != nil {

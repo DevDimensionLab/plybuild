@@ -688,7 +688,6 @@ func TestAgentStartRecordsPendingBeforeEveryMutatingCallAndPreconditionBeforeEac
 func TestAgentStartPromptsSettledCodexWithoutNativeSession(t *testing.T) {
 	in := testInput(t)
 	in.SessionlessPrompt = "register first"
-	in.Learning = "\nobserved result"
 	var log []string
 	f := newFake(t, in)
 	f.log, f.never = &log, true
@@ -704,7 +703,7 @@ func TestAgentStartPromptsSettledCodexWithoutNativeSession(t *testing.T) {
 	if got, want := strings.Join(log, " "), "tab_create pane process-info agent_start agent get prompt"; got != want {
 		t.Fatalf("order\n got %s\nwant %s", got, want)
 	}
-	if f.count("agent", "prompt") != 1 || f.count("agent", "prompt", "w1:p2", "register first\nobserved result") != 1 {
+	if f.count("agent", "prompt") != 1 || f.count("agent", "prompt", "w1:p2", "register first") != 1 {
 		t.Fatalf("want exactly the task prompt: %q", f.calls)
 	}
 	raw, err := os.ReadFile(in.ReceiptPath)

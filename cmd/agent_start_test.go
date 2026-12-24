@@ -1776,7 +1776,7 @@ func TestAgentCheckMeasuresClaudeModelsWithRefresh(t *testing.T) {
 	}
 }
 
-func TestAgentStartSuppliesDefinitionLearningPlanAndWake(t *testing.T) {
+func TestAgentStartSuppliesDefinitionPlanAndWakeWithoutLearning(t *testing.T) {
 	root, d, _ := planAgentFixture(t)
 	if _, err := runPlan(t, root, planV1Snapshot, "add", "--project", "a", "--actor", "planner", "--reason", "role"); err != nil {
 		t.Fatal(err)
@@ -1799,9 +1799,15 @@ func TestAgentStartSuppliesDefinitionLearningPlanAndWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := planAgentCalls(t, log)
-	for _, want := range []string{"Check open work.", "next.md", "One observation", "Its evidence", "Check the result", "PLY_AGENT_PLAN=a:PLAN-1"} {
+	for _, want := range []string{"Check open work.", "next.md", "PLY_AGENT_PLAN=a:PLAN-1"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("launch lacks %q", want)
+		}
+	}
+	// The agent reads its learning when it chooses to; the prompt does not carry it.
+	for _, unwanted := range []string{"Learning:", "One observation", "Its evidence"} {
+		if strings.Contains(calls, unwanted) {
+			t.Errorf("launch carries learning %q", unwanted)
 		}
 	}
 	if strings.Contains(calls, "ply agent hello") {
@@ -1889,44 +1895,5 @@ func TestAgentStartWakeFailureLeavesNoTabOrAgent(t *testing.T) {
 	}
 	if strings.Contains(string(calls), "tab create") || strings.Contains(string(calls), "agent start") {
 		t.Fatalf("Herdr launched before the wake job check: %s", calls)
-	}
-}
-
-func TestAgentStartPassesLargeLearningPromptAsOneArgument(t *testing.T) {
-	for _, provider := range []string{"claude", "codex"} {
-		t.Run(provider, func(t *testing.T) {
-			root, d, _ := planAgentFixture(t)
-			pinPlanAgentProvider(t, root, provider)
-			const line = "Måling med 'sitat' og mellomrom.\n"
-			body := strings.Repeat(line, (16<<10)/len(line))
-			for i := range 4 {
-				_, err := runAgentLearning(t, "add", "planner", "--what", fmt.Sprintf("Record %d", i), "--evidence", body, "--next", "Check the observation")
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			preview, err := runPlanAgent(t, d, "planner", "--project", "a", "--print-prompt")
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := strings.TrimSuffix(preview, "\n")
-			if len(want) < 64<<10 || strings.Count(want, body) != 4 {
-				t.Fatalf("expected four complete learning records, prompt length %d", len(want))
-			}
-			binary, _ := fakeHerdrBinary(t)
-			d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
-			d.start = agentstart.StartAgent
-			if _, err := runPlanAgent(t, d, "planner", "--project", "a"); err != nil {
-				t.Fatal(err)
-			}
-			got, err := os.ReadFile(filepath.Join(filepath.Dir(binary.Path), "prompt"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != want {
-				t.Fatalf("received prompt differs: %d bytes, expected %d", len(got), len(want))
-			}
-			t.Logf("received all %d bytes in the prompt argument", len(got))
-		})
 	}
 }

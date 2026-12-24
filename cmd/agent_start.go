@@ -62,7 +62,6 @@ type agentStartPlan struct {
 	Guard        goalQuotaGuardView `json:"quota_guard"`
 	definition   workspacedef.Agent
 	rolePlan     *agentregister.Plan
-	learning     string
 	// root is the workspace root.
 	root                string
 	receipt             string
@@ -386,7 +385,7 @@ func readAgentStartReceipt(path string) (agentstart.Receipt, error) {
 func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 	var project, herdrWorkspace, override string
 	var check, printPrompt, here, resume, newWorkspace bool
-	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. With --new-herdr-workspace it starts in the first tab of a new Herdr workspace labelled with its name, or in a new tab of the one workspace that already has that label; --resume continues in the workspace the start created. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt contains the definition, files to read and the agent's learning. Ply registers an observed session and supplies its Role plan. With --here or without an observed session ID, the prompt gives the hello command. A planner gets an hourly wake job if it has none. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed." + folderTrustHelp + folderTrustResumeHelp, Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "start [name]", Short: "Start a defined agent with quota and workspace checks", Long: "With a name the agent starts in a new Herdr tab. With --new-herdr-workspace it starts in the first tab of a new Herdr workspace labelled with its name, or in a new tab of the one workspace that already has that label; --resume continues in the workspace the start created. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt contains the definition and the files to read. Ply registers an observed session and supplies its Role plan. With --here or without an observed session ID, the prompt gives the hello command. A planner gets an hourly wake job if it has none. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed." + folderTrustHelp + folderTrustResumeHelp, Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		begun := time.Now()
 		fromFolder := len(args) == 0
 		if (check && printPrompt) || (here && (check || printPrompt || resume)) || (printPrompt && resume) {
@@ -418,13 +417,8 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 		if fromFolder {
 			fmt.Fprintf(c.ErrOrStderr(), "Agent %s, Project %s, working directory %s\n", p.Name, p.Project, p.Cwd)
 		}
-		if !check {
-			if p.learning, err = p.readLearning(); err != nil {
-				return err
-			}
-		}
 		if printPrompt {
-			_, err = fmt.Fprintln(c.OutOrStdout(), p.startupPrompt(fromFolder)+p.learning)
+			_, err = fmt.Fprintln(c.OutOrStdout(), p.startupPrompt(fromFolder))
 			return err
 		}
 		if marker := rolePlanMarker.FindStringSubmatch(p.definition.Prompt); marker != nil {
@@ -518,7 +512,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			// The agent replaces this process, so the start is logged first.
 			d.logStart(p, c.ErrOrStderr())
 			ensureFolderTrust(c.Context(), c.ErrOrStderr(), d.register.state, d.trustConfig, string(p.Choice.Provider), p.Cwd, env)
-			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.startupPrompt(true)+p.learning, p.Name, env)
+			return d.here(p.Cwd, string(p.Choice.Provider), p.Choice.Model, p.Choice.Effort, p.startupPrompt(true), p.Name, env)
 		}
 		// A resume continues in the workspace its start created.
 		p.NewWorkspace = newWorkspace || p.before != nil && p.before.NewWorkspace
@@ -643,7 +637,7 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 	if err != nil {
 		return agentstart.Receipt{}, err
 	}
-	in := agentstart.StartInput{Key: agentStartKey(p.Name), ReceiptPath: p.receipt, Provider: string(p.Choice.Provider), Model: &p.Choice.Model, Effort: &p.Choice.Effort, Cwd: p.Cwd, Workspace: p.Workspace, NewWorkspace: p.NewWorkspace, Label: p.Name, Prompt: p.startupPrompt(false), SessionlessPrompt: p.startupPrompt(true), Learning: p.learning, Herdr: herdr}
+	in := agentstart.StartInput{Key: agentStartKey(p.Name), ReceiptPath: p.receipt, Provider: string(p.Choice.Provider), Model: &p.Choice.Model, Effort: &p.Choice.Effort, Cwd: p.Cwd, Workspace: p.Workspace, NewWorkspace: p.NewWorkspace, Label: p.Name, Prompt: p.startupPrompt(false), SessionlessPrompt: p.startupPrompt(true), Herdr: herdr}
 	// A workspace already labelled with the name gets the new tab; only a
 	// resume of a start that created its workspace skips the lookup.
 	if p.NewWorkspace && (p.before == nil || !p.before.NewWorkspace) {

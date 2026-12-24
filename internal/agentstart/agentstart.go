@@ -95,11 +95,8 @@ type StartInput struct {
 	// SessionlessPrompt replaces Prompt only for a ready agent without a native
 	// session ID. Both instructions are bound to the receipt.
 	SessionlessPrompt string
-	// Learning is current context from the named agent's learning store. It
-	// follows the bound instructions and is never persisted in a receipt.
-	Learning     string
-	Herdr        HerdrBinary
-	Precondition func() error
+	Herdr             HerdrBinary
+	Precondition      func() error
 	// BeforeAgentStart runs once, after reservation and checks, when this call actually launches a provider.
 	BeforeAgentStart func()
 	// BeforePrompt completes registration before the agent can receive work.
@@ -210,7 +207,7 @@ func validate(in StartInput) error {
 		return invalid("a start in a new workspace takes no workspace")
 	case !in.NewWorkspace && !plain(in.Workspace) || !plain(in.Label):
 		return invalid("workspace and label must be plain non-empty strings")
-	case in.Prompt == "" || !utf8.ValidString(in.Prompt) || !utf8.ValidString(in.SessionlessPrompt) || !utf8.ValidString(in.Learning):
+	case in.Prompt == "" || !utf8.ValidString(in.Prompt) || !utf8.ValidString(in.SessionlessPrompt):
 		return invalid("prompt must be non-empty UTF-8")
 	case !sha256Hex.MatchString(in.Herdr.SHA256):
 		return invalid("herdr digest must be 64 lowercase hex characters")
@@ -641,7 +638,7 @@ func (s *session) prompt() error {
 	if s.r.Session == "" && s.in.SessionlessPrompt != "" {
 		prompt = s.in.SessionlessPrompt
 	}
-	if _, err := s.effect(StagePrompt, ClassPromptResponse, promptArgs(s.r.Pane, prompt+s.in.Learning)); err != nil {
+	if _, err := s.effect(StagePrompt, ClassPromptResponse, promptArgs(s.r.Pane, prompt)); err != nil {
 		return err
 	}
 	s.r.Reached = ReachedPromptSubmitted
