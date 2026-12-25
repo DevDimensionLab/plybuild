@@ -119,7 +119,13 @@ func ValidAnswerText(s string) bool {
 // ValidReport checks an agent-reported continue summary or withdraw reason.
 func ValidReport(s string) bool { return prose(s, 1000) }
 
-func validateDraft(q QuestionDraft) error {
+func validateDraft(q QuestionDraft) error { return checkDraft(q, false) }
+
+// validateStored checks a stored question in draft form: 2 to 6 options,
+// whether or not the last one is OtherOption.
+func validateStored(q QuestionDraft) error { return checkDraft(q, true) }
+
+func checkDraft(q QuestionDraft, stored bool) error {
 	bad := func(detail string) error { return fail(CodeInvalidDraft, detail) }
 	switch {
 	case q.Kind != DraftKind || q.SchemaVersion != SchemaVersion:
@@ -174,11 +180,17 @@ func validateDraft(q QuestionDraft) error {
 			return bad("a text question has an empty options array")
 		}
 	case AnswerChoice:
-		if len(q.Options) < 2 || len(q.Options) > 6 {
-			return bad("a choice question has 2 to 6 options")
+		switch {
+		case stored && (len(q.Options) < 2 || len(q.Options) > 6):
+			return bad("a stored choice question has 2 to 6 options")
+		case !stored && (len(q.Options) < 2 || len(q.Options) > 5):
+			return bad("a choice question has 2 to 5 options of its own; Ply adds «Annet» as the last one")
 		}
 		ids, labels := map[string]bool{}, map[string]bool{}
 		for _, o := range q.Options {
+			if !stored && (o.ID == OtherOption.ID || o.Label == OtherOption.Label) {
+				return fail(CodeInvalidArguments, "option ID "+OtherOption.ID+" and label «"+OtherOption.Label+"» are reserved; Ply adds that option itself")
+			}
 			if !optionIDPattern.MatchString(o.ID) || ids[o.ID] {
 				return bad("option IDs must be unique lowercase IDs of at most 64 characters")
 			}

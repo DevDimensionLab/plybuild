@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -245,12 +246,20 @@ func (regs registrations) draftScope(draft QuestionDraft) (Scope, *workspace.Pro
 	return scope, project, checkBacklogItems(*project, draft.BacklogItems)
 }
 
+// storedOptions are the agent's choices followed by OtherOption.
+func storedOptions(draft QuestionDraft) []Option {
+	if draft.AnswerKind != AnswerChoice {
+		return draft.Options
+	}
+	return append(slices.Clip(draft.Options), OtherOption)
+}
+
 func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs registrations) (Question, error) {
 	scope, project, e := regs.draftScope(draft)
 	if e != nil {
 		return Question{}, e
 	}
-	record := questionRecord{Workspace: root, QuestionID: questionIDFor(root, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Source: Source{draft.Provider, draft.SessionID, draft.OriginCWD, ProvenanceAgent}, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: draft.Options, Plans: draft.Plans, BacklogItems: draft.BacklogItems}
+	record := questionRecord{Workspace: root, QuestionID: questionIDFor(root, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Source: Source{draft.Provider, draft.SessionID, draft.OriginCWD, ProvenanceAgent}, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: storedOptions(draft), Plans: draft.Plans, BacklogItems: draft.BacklogItems}
 	record.QuestionSHA256 = questionDigest(record)
 	st, found, e := projectStore(root, draft.ProjectID)
 	if e != nil {
@@ -562,12 +571,22 @@ func validateAnswer(q Question, v AnswerValue) error {
 		if v.OptionID == nil {
 			return bad("a choice answer requires option_id")
 		}
-		for _, o := range q.Options {
-			if o.ID == *v.OptionID {
-				return nil
-			}
+		if !slices.ContainsFunc(q.Options, func(o Option) bool { return o.ID == *v.OptionID }) {
+			return bad("option " + *v.OptionID + " is not one of this question's options")
 		}
-		return bad("option " + *v.OptionID + " is not one of this question's options")
+	}
+	return nil
+}
+
+// validateNewAnswer is validateAnswer for an answer not yet recorded: when
+// the chosen option is Ply's OtherOption, the answer needs text. A recorded
+// answer is never checked against this rule.
+func validateNewAnswer(q Question, v AnswerValue) error {
+	if e := validateAnswer(q, v); e != nil {
+		return e
+	}
+	if v.Text == nil && slices.ContainsFunc(q.Options, func(o Option) bool { return o == OtherOption && o.ID == *v.OptionID }) {
+		return failOn(q, CodeInvalidAnswer, "option "+OtherOption.ID+" needs text that says what you mean")
 	}
 	return nil
 }
@@ -614,7 +633,7 @@ func PreviewAnswer(d Dependencies, root, id, requestID string, v AnswerValue) (P
 	if e = openForAnswer(q); e != nil {
 		return Preview{}, e
 	}
-	if e = validateAnswer(q, v); e != nil {
+	if e = validateNewAnswer(q, v); e != nil {
 		return Preview{}, e
 	}
 	if e = scopeAvailable(d, root, q); e != nil {
@@ -743,7 +762,7 @@ func Apply(d Dependencies, root string, r AnswerRequest) (AnswerStatus, error) {
 		if r.QuestionSHA256 != q.QuestionSHA256 || !sameScope(r.Scope, q.Scope) {
 			return refuse(failOn(q, CodeRequestMismatch, "the request was prepared for different question content or scope"))
 		}
-		if e := validateAnswer(q, r.Answer); e != nil {
+		if e := validateNewAnswer(q, r.Answer); e != nil {
 			return refuse(e)
 		}
 		if e := scopeAvailable(d, root, q); e != nil {

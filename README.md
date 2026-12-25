@@ -1549,7 +1549,7 @@ No webhook belongs in a prompt, argv, repository, report or ordinary log.
 ### Human input from an ordinary agent
 
 `ply workflow input` lets an ordinary Claude or Codex agent publish one necessary
-question (2-6 fixed choices or one exact short text) for a named activity, with an
+question (2-5 fixed choices plus Ply's `annet` («Annet»), or one exact short text) for a named activity, with an
 optional existing Task, and read back one immutable answer. A configured app
 discovers questions with `list`/`show` and records the answer with
 `answer preview`/`apply`/`status`; the agent waits, acknowledges and reports its

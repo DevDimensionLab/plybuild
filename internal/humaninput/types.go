@@ -64,6 +64,10 @@ type Option struct {
 	Consequence string `json:"consequence"`
 }
 
+// OtherOption ends every choice question Ply stores. Its ID and label are
+// reserved, and an answer with it needs text.
+var OtherOption = Option{ID: "annet", Label: "Annet", Consequence: "Du skriver hva du mener; agenten leser kommentaren."}
+
 // QuestionDraft is what the agent writes for ask. The workspace comes from the
 // explicit --workspace flag; provider and session are agent-reported facts.
 type QuestionDraft struct {

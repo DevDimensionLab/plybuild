@@ -208,7 +208,7 @@ func decodeQuestionRecord(s store, id string, raw []byte, err error) (questionRe
 		return r, fail(CodeNotFound, "no question "+id+" exists in this workspace")
 	}
 	draft := QuestionDraft{Kind: DraftKind, SchemaVersion: SchemaVersion, PublicationKey: r.PublicationKey, ProjectID: r.Scope.ProjectID, RepoID: r.Scope.RepoID, TaskID: r.Scope.TaskID, ActivityID: r.Scope.ActivityID, ActivityTitle: r.Scope.ActivityTitle, Provider: r.Source.Provider, SessionID: r.Source.SessionID, OriginCWD: r.Source.OriginCWD, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options, Plans: r.Plans, BacklogItems: r.BacklogItems}
-	if r.Workspace != root || r.QuestionID != id || r.Scope.ProjectID != string(s.work.Project) || questionIDFor(root, r.Scope.ProjectID, r.PublicationKey) != id || r.QuestionSHA256 != questionDigest(r) || r.Source.Provenance != ProvenanceAgent || validateDraft(draft) != nil {
+	if r.Workspace != root || r.QuestionID != id || r.Scope.ProjectID != string(s.work.Project) || questionIDFor(root, r.Scope.ProjectID, r.PublicationKey) != id || r.QuestionSHA256 != questionDigest(r) || r.Source.Provenance != ProvenanceAgent || validateStored(draft) != nil {
 		return r, invalidState("question " + id + " does not match its immutable identity or digest")
 	}
 	return r, nil

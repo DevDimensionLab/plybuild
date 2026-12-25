@@ -664,6 +664,7 @@ func TestWorkflowInputAskPublishesFromFlagsAndSession(t *testing.T) {
 	want := []humaninput.Option{
 		{ID: "short", Label: "Short note, with example", Consequence: "One paragraph."},
 		{ID: "full", Label: "Full reference", Consequence: "One section."},
+		{ID: "annet", Label: "Annet", Consequence: "Du skriver hva du mener; agenten leser kommentaren."},
 	}
 	if !slices.Equal(question.Options, want) || question.State != humaninput.StateWaiting ||
 		!slices.Equal(question.BacklogItems, []string{item.ID}) {

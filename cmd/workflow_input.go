@@ -130,7 +130,7 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 		Use:   "ask",
 		Short: "Publish, or find again, one question from a stable publication key",
 		Long: "Publish a question with --publication, --activity-id, --activity-title, --text and --reason. " +
-			"For a choice question, repeat --option, --label and --consequence 2–6 times each. The first ID, label and consequence form the first option, and so on. Omit all three for an exact text answer. " +
+			"For a choice question, repeat --option, --label and --consequence 2–5 times each. The first ID, label and consequence form the first option, and so on. Ply adds the option annet (Annet) last; its answer carries the human's text. The ID annet and the label Annet are reserved. Omit all three for an exact text answer. " +
 			"The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. " +
 			"With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. " +
 			"Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. Repeat --plan PLAN-n or --plan PLAN-n/step for up to 32 distinct plan or step references in the Project that wait on this question (plans in a JSON draft). " +
@@ -233,7 +233,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 	input := &cobra.Command{
 		Use:   "input",
 		Short: "Publish and answer necessary human input for an ordinary cooperative agent",
-		Long:  "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-6 fixed choices or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Answer apply can request a wake job for linked backlog items. These commands start no agent and create no Task. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
+		Long:  "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-5 fixed choices plus Ply's Annet, or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Answer apply can request a wake job for linked backlog items. These commands start no agent and create no Task. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
 		Example: "  ply workflow input ask --publication review/export --activity-id export --activity-title 'Document export' --text 'What should the section be called?' --reason 'The section needs a name.' --format text\n" +
 			"  ply workflow input list --workspace /physical/workspace --project ply\n" +
 			"  ply workflow input wait QUESTION_ID --workspace /physical/workspace --timeout-seconds 300",

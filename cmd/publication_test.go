@@ -118,8 +118,8 @@ func TestPublicationPublishReviewCreatesQuestionAndEpicChanges(t *testing.T) {
 	}
 	key := "review/" + strings.ToLower(published.Run)
 	if q.PublicationKey != key || q.Scope.ProjectID != "project" || q.Scope.RepoID == nil || *q.Scope.RepoID != "repo" ||
-		q.Text != "Godta endringen?" || len(q.Options) != 2 || q.Options[0].ID != "godta" ||
-		q.Options[0].Label != "Godta (anbefalt)" || q.Options[1].ID != "avvis" {
+		q.Text != "Godta endringen?" || len(q.Options) != 3 || q.Options[0].ID != "godta" ||
+		q.Options[0].Label != "Godta (anbefalt)" || q.Options[1].ID != "avvis" || q.Options[2] != humaninput.OtherOption {
 		t.Fatalf("question %+v", q)
 	}
 	stored, err := os.ReadFile(filepath.Join(published.Path, "review.json"))
@@ -270,7 +270,7 @@ func TestPublicationPublishReviewReportsStoredRunAndRecoverableQuestion(t *testi
 	var q humaninput.Question
 	if retryErr != nil || json.Unmarshal(raw, &q) != nil || q.PublicationKey != publication.ReviewKey(run.Run) ||
 		q.Scope.ProjectID != "a" || q.Scope.RepoID == nil || *q.Scope.RepoID != "a-lib" || q.Text != questionText ||
-		len(q.Options) != 2 || q.Options[0].ID != "yes" || q.Options[1].ID != "no" {
+		len(q.Options) != 3 || q.Options[0].ID != "yes" || q.Options[1].ID != "no" || q.Options[2] != humaninput.OtherOption {
 		t.Fatalf("recovery: %s, %v", raw, retryErr)
 	}
 	var inputErr *humaninput.Error

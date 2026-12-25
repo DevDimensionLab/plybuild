@@ -164,6 +164,7 @@ func TestHI01DraftValidationRejectsBeforeAnyStoreIsCreated(t *testing.T) {
 		"reason long":       func(q *QuestionDraft) { q.Reason = long(1001) },
 		"kind unknown":      func(q *QuestionDraft) { q.AnswerKind = "number" },
 		"one option":        func(q *QuestionDraft) { q.Options = q.Options[:1] },
+		"six options":       func(q *QuestionDraft) { q.Options = append(q.Options, sevenMore()[:4]...) },
 		"seven options":     func(q *QuestionDraft) { q.Options = append(q.Options, sevenMore()...) },
 		"duplicate id":      func(q *QuestionDraft) { q.Options[1].ID = q.Options[0].ID },
 		"duplicate label":   func(q *QuestionDraft) { q.Options[1].Label = q.Options[0].Label },
@@ -364,7 +365,7 @@ func TestHI02MaximalPageFitsConsumerOutputLimit(t *testing.T) {
 		q := f.choice(fmt.Sprintf("max/%02d", i))
 		q.Text, q.Reason, q.ActivityTitle = strings.Repeat("\U0001F600", 2000), strings.Repeat("\"", 1000), strings.Repeat(worst, 160)
 		q.Options = nil
-		for o := 0; o < 6; o++ {
+		for o := 0; o < 5; o++ {
 			q.Options = append(q.Options, Option{ID: fmt.Sprintf("o%d", o), Label: strings.Repeat(string(rune('a'+o)), 120), Consequence: strings.Repeat("\\", 1000)})
 		}
 		if i%2 == 1 {
