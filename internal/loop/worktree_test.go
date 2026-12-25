@@ -124,8 +124,17 @@ func TestWorktreeJobValidation(t *testing.T) {
 		t.Fatalf("add worktree job = %+v, %v", stored, err)
 	}
 	body, err := json.Marshal(plain)
-	if err != nil || strings.Contains(string(body), "repo") || strings.Contains(string(body), "base_ref") || strings.Contains(string(body), "worktree_parent") {
-		t.Fatalf("a job without worktree changed shape: %s, %v", body, err)
+	var fields map[string]any
+	if err == nil {
+		err = json.Unmarshal(body, &fields)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"repo", "base_ref", "worktree_parent"} {
+		if _, ok := fields[key]; ok {
+			t.Fatalf("a job without worktree changed shape: %s", body)
+		}
 	}
 }
 

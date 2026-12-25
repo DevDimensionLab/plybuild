@@ -133,7 +133,7 @@ grep -F 'Register and inspect projects owned by the containing Ply workspace.' \
 	"$temp_root/workspace-project-help.stdout" >/dev/null || fail 'project help lost its long description' "$temp_root/workspace-project-help.stdout"
 grep -F 'ply workspace project [command]' "$temp_root/workspace-project-help.stdout" >/dev/null ||
 	fail 'project help usage changed' "$temp_root/workspace-project-help.stdout"
-grep -E '^  add +Register a project and its explicit repository members$' \
+grep -E '^  add +Register a project and any explicit repository members$' \
 	"$temp_root/workspace-project-help.stdout" >/dev/null || fail 'project help does not expose add' "$temp_root/workspace-project-help.stdout"
 grep -E '^  list +List registered projects$' "$temp_root/workspace-project-help.stdout" >/dev/null ||
 	fail 'project help does not expose list' "$temp_root/workspace-project-help.stdout"
@@ -213,21 +213,25 @@ printf '%s\n' \
 	'This also writes `ply-workspace.json` with one Project whose ID is the directory name (or' \
 	'`--project <id>`) and whose wrapper is `.`. Each child directory holding a Git worktree root,' \
 	'as `<name>` or `<name>/main`, becomes repository `<name>` with the URL of its `origin` as' \
-	'`remote`. The output lists what was found and what was left out. Re-running with the same' \
+	'`remote`. The output lists what was found and what was left out, and for each repository' \
+	'without a category the command that sets it. Re-running with the same' \
 	'repositories changes nothing; other repositories are a conflict. A workspace whose Projects' \
 	'exist only in `.ply` is refused, because the new file would hide them.' \
 	'' \
 	'From an initialized workspace, or any directory below it, register a project with an explicit' \
-	'wrapper and one or more Git worktree roots:' \
+	'wrapper and any Git worktree roots; without `--repo` the project has no repositories. Each' \
+	'repository needs its category as `--category <repo-id>=<category>`: `ui`, `service`, `batch`,' \
+	'`library`, `contract`, `cli`, `infra`, `docs` or `other`:' \
 	'' \
 	'```shell script' \
 	'ply workspace project add ply \' \
 	'  --name Ply \' \
 	'  --wrapper ../ply \' \
-	'  --repo ply=../ply/main' \
+	'  --repo ply=../ply/main \' \
+	'  --category ply=cli' \
 	'```' \
 	'' \
-	'Repeat `--repo` to register a multi-repository project:' \
+	'Repeat `--repo` and `--category` to register a multi-repository project:' \
 	'' \
 	'```shell script' \
 	'ply workspace project add trip \' \
@@ -235,7 +239,10 @@ printf '%s\n' \
 	'  --wrapper ../trip \' \
 	'  --repo trip-frontend=../trip/trip-frontend/main \' \
 	'  --repo trip-openapi=../trip/trip-openapi/main \' \
-	'  --repo trip-service=../trip/trip-service/main' \
+	'  --repo trip-service=../trip/trip-service/main \' \
+	'  --category trip-frontend=ui \' \
+	'  --category trip-openapi=contract \' \
+	'  --category trip-service=service' \
 	'```' \
 	'' \
 	'The wrapper and repository members are explicit and may be outside the workspace. Ply validates' \
@@ -556,8 +563,6 @@ cmp -s "$temp_root/project-list.expected" "$temp_root/project-list.stdout" ||
 run_project_error missing-workspace workspace_not_found "$non_git" workspace project list
 run_project_error invalid-project workspace_project_invalid_arguments "$work" \
 	workspace project add Trip --name Trip --wrapper "$single_wrapper_root" --repo "single=$single_repo_root" --category single=cli
-run_project_error empty-repositories workspace_project_invalid_arguments "$work" \
-	workspace project add empty --name Empty --wrapper "$single_wrapper_root"
 run_project_error non-git workspace_project_repo_invalid "$work" \
 	workspace project add nongit --name NonGit --wrapper "$non_git" --repo "nongit=$non_git" --category nongit=other
 run_project_error duplicate-common workspace_project_duplicate_repo "$work" \

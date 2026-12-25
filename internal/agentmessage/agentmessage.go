@@ -137,9 +137,10 @@ const (
 	// fieldSettle bounds how long the field is read again, every fieldPoll,
 	// for the sent line to appear in it or leave it.
 	fieldSettle = 2 * time.Second
-	// queueSettle bounds how long a working Codex is read after Tab for the
-	// line to stand queued or submitted. Codex 0.177 drew a submitted line
-	// 2–3 s after Tab (ASSIGNMENT-6343 and -6349, 24.12.2026).
+	// queueSettle bounds how long a working agent is read for the line to
+	// stand queued or submitted: Codex after Tab, Claude after Prompt.
+	// Codex 0.177 drew a submitted line 2–3 s after Tab (ASSIGNMENT-6343
+	// and -6349, 24.12.2026).
 	queueSettle = 10 * time.Second
 	fieldPoll   = 250 * time.Millisecond
 )
@@ -507,10 +508,18 @@ func (d Delivery) send(target agentwork.Identity, attempt *Attempt, screen, mark
 	if d.Herdr.Prompt(target, line) != nil {
 		return OutcomeUnknown, ReasonPromptFailed
 	}
-	if after, err := d.Herdr.PaneText(target.Pane, fieldLines, false); err == nil && strings.Contains(after, mark) {
-		return OutcomeDelivered, ""
+	// Claude draws the queued line a moment after Prompt (ASSIGNMENT-6695,
+	// 25.12.2026), so the pane is read until it stands there.
+	deadline := d.Now().Add(queueSettle)
+	for {
+		if after, err := d.Herdr.PaneText(target.Pane, fieldLines, false); err == nil && strings.Contains(after, mark) {
+			return OutcomeDelivered, ""
+		}
+		if !d.Now().Before(deadline) {
+			return OutcomeUnknown, ReasonNotInQueue
+		}
+		d.Sleep(fieldPoll)
 	}
-	return OutcomeUnknown, ReasonNotInQueue
 }
 
 // submitted reads the field of an agent Herdr saw working after the line was

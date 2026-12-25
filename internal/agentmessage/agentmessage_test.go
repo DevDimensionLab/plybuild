@@ -40,7 +40,10 @@ type fakeHerdr struct {
 	screen, after    string
 	// afterSend are the screens read with styles after a line was sent,
 	// one per read; the last one stays.
-	afterSend   []string
+	afterSend []string
+	// afterPlain are the screens read without styles after a line was
+	// sent, one per read; the last one stays. Without them, after is read.
+	afterPlain  []string
 	afterTab    []string
 	beforeTab   func()
 	sent        []string
@@ -91,6 +94,12 @@ func (f *fakeHerdr) PaneText(pane string, lines int, ansi bool) (string, error) 
 		defer change(f)
 	}
 	switch {
+	case !ansi && len(f.sent) > 0 && len(f.afterPlain) > 0:
+		screen := f.afterPlain[0]
+		if len(f.afterPlain) > 1 {
+			f.afterPlain = f.afterPlain[1:]
+		}
+		return screen, f.readErr
 	case !ansi:
 		return f.after, f.readErr
 	case len(f.sent) > 0 && len(f.afterSend) > 0:
@@ -274,7 +283,41 @@ func TestDeliverToAWorkingClaudeQueuesAndLooksForTheMessage(t *testing.T) {
 			if len(herdr.sent) != tc.sends || tc.sends == 1 && herdr.sent[0] != "queue w1:p1 "+messageLine {
 				t.Fatalf("sent %q", herdr.sent)
 			}
-			requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: "working", Outcome: tc.outcome, Reason: tc.reason})
+			at := "2026-12-07T19:30:00Z"
+			if tc.reason == ReasonNotInQueue {
+				at = "2026-12-07T19:30:10Z" // after queueSettle
+			}
+			requireLog(t, d, Attempt{At: at, Session: "claude:s1", Pane: "w1:p1", State: "working", Outcome: tc.outcome, Reason: tc.reason})
+		})
+	}
+}
+
+// Claude draws the queued line some reads after Prompt (ASSIGNMENT-6695,
+// 25.12.2026); the delivery reads until it stands there or queueSettle ends.
+func TestDeliverToAWorkingClaudeReadsUntilTheQueuedLineIsDrawn(t *testing.T) {
+	queued := "  svar\n❯ " + messageLine + "\n"
+	for name, tc := range map[string]struct {
+		afterPlain      []string
+		outcome, reason string
+		reads           int
+	}{
+		"drawn after three reads": {[]string{"  svar\n", "  svar\n", "  svar\n", queued}, OutcomeDelivered, "", 4},
+		"drawn at the last read":  {append(slices.Repeat([]string{"  svar\n"}, 40), queued), OutcomeDelivered, "", 41},
+		"drawn after queueSettle": {append(slices.Repeat([]string{"  svar\n"}, 41), queued), OutcomeUnknown, ReasonNotInQueue, 41},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, herdr, _ := fixture(t, "working")
+			herdr.afterPlain = tc.afterPlain
+			requireOutcome(t, deliver(t, d), tc.outcome, tc.reason)
+			plain := 0
+			for _, r := range herdr.reads {
+				if r[1] == false {
+					plain++
+				}
+			}
+			if plain != tc.reads {
+				t.Fatalf("read the pane %d times after Prompt, want %d", plain, tc.reads)
+			}
 		})
 	}
 }

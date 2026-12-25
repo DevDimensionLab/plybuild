@@ -66,8 +66,9 @@ task = json.loads(Path(sys.argv[1]).read_text())
 assert task["kind"] == "WorkspaceTaskReadback@3", task
 integration = task["integration"]
 assert integration["kind"] == "WorkspaceTaskIntegrationReadback@6", integration
-assert integration["classification"] == "already_integrated", integration["classification"]
-assert integration["next_action"]["kind"] == "none", integration["next_action"]
+# A new Task without commits is blocked until its work is committed.
+assert integration["classification"] == "blocked", integration["classification"]
+assert integration["next_action"]["kind"] == "resolve_blocker", integration["next_action"]
 assert integration["git_changed"] is False
 assert integration["integration_result"] is None
 PY
