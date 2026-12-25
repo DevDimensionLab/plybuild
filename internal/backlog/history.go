@@ -58,7 +58,8 @@ func (s Store) History(archive Archive, waiting, inWork Periods, now time.Time) 
 	}
 	add := func(item Summary, archived bool, file string) {
 		var dependency []Period
-		if item.WaitsOn != nil {
+		// A dependency on an item in another Project has no periods.
+		if item.WaitsOn != nil && item.WaitsOn.Project == "" {
 			dependency = items[item.WaitsOn.Item].openPeriods(item.WaitsOn.At)
 		}
 		changes, err := item.history(from, now, waiting[item.ID], inWork[item.ID], dependency)

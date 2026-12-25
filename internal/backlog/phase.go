@@ -63,7 +63,8 @@ func (i Item) PhaseWithDependency(waitingOnOwner, inWork, dependencyOpen bool) P
 
 // SetPhases computes the phase of every item again, with waiting as the IDs
 // of the items that a question to the owner waits on and inWork as the IDs of
-// the items an active Epic names.
+// the items an active Epic names. An item in another Project that an item
+// waits on is open as the List that made r read it.
 func (r ListResult) SetPhases(waiting, inWork map[string]bool) {
 	open := make(map[string]bool, len(r.Items))
 	for _, item := range r.Items {
@@ -71,7 +72,7 @@ func (r ListResult) SetPhases(waiting, inWork map[string]bool) {
 	}
 	for i := range r.Items {
 		item := &r.Items[i]
-		item.Phase = phase(item.Status, item.Agent, item.NoteTimes, item.Assessments, waiting[item.ID], inWork[item.ID], item.WaitsOn != nil && open[item.WaitsOn.Item])
+		item.Phase = phase(item.Status, item.Agent, item.NoteTimes, item.Assessments, waiting[item.ID], inWork[item.ID], item.WaitsOn.Open(open, r.elsewhere))
 	}
 }
 

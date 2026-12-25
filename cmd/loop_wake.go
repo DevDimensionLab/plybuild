@@ -263,7 +263,10 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 	if err != nil {
 		return "", err
 	}
-	list, err := backlog.Open(dir).List()
+	others := backlogStores(func(id workspace.ProjectID) (workspace.ProjectResult, error) {
+		return workspace.ShowProject(d.register.workspace, id)
+	})
+	list, err := backlog.Open(dir).WithProjects(others).List()
 	if err != nil {
 		return "", err
 	}

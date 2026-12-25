@@ -521,12 +521,13 @@ func toArchived(item Item, at string) ArchivedItem {
 	return archived
 }
 
-// sameArchived compares everything except archived_at.
+// sameArchived compares everything except archived_at, also the whole waits_on.
 func sameArchived(a, b ArchivedItem) bool {
 	return a.ID == b.ID && a.Title == b.Title && a.Text == b.Text && a.CreatedAt == b.CreatedAt && a.Agent == b.Agent && a.Priority == b.Priority && a.Type == b.Type &&
 		slices.EqualFunc(a.Notes, b.Notes, sameArchivedNote) && slices.Equal(a.Repos, b.Repos) && slices.Equal(a.Topics, b.Topics) &&
 		slices.Equal(a.StatusChanges, b.StatusChanges) && slices.Equal(a.Assessments, b.Assessments) &&
-		(a.File == nil) == (b.File == nil) && (a.File == nil || *a.File == *b.File)
+		(a.File == nil) == (b.File == nil) && (a.File == nil || *a.File == *b.File) &&
+		(a.WaitsOn == nil) == (b.WaitsOn == nil) && (a.WaitsOn == nil || *a.WaitsOn == *b.WaitsOn)
 }
 
 func sameArchivedNote(a, b ArchivedNote) bool {

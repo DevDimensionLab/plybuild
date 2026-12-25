@@ -666,3 +666,43 @@ func TestArchiveRefusesItemsWithAttachmentsWithoutChangingFiles(t *testing.T) {
 		f.requireUnchanged(t, before)
 	}
 }
+
+func TestArchiveKeepsAWaitOnAnotherProjectAndFinishesOnlyWithTheSameWait(t *testing.T) {
+	f := newArchiveFixture(t)
+	other := testStore(t)
+	target, err := other.Add("Der", "x", fixtureAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store = f.store.WithProjects(func(project string) (Store, error) { return other, nil })
+	item := f.done(t, "")
+	if _, err := f.store.SetWait(item.ID, "other", target.ID); err != nil {
+		t.Fatal(err)
+	}
+	active := backlogTree(t, f.store)
+	archived := f.archiveOK(t, item.ID, "g", true)
+	if archived.WaitsOn == nil || archived.WaitsOn.Project != "other" || archived.WaitsOn.Item != target.ID {
+		t.Fatalf("archived waits_on = %+v", archived.WaitsOn)
+	}
+	if found, _, err := f.archive.FindItem(item.ID); err != nil || !reflect.DeepEqual(found.WaitsOn, archived.WaitsOn) {
+		t.Fatalf("found = %+v, %v", found.WaitsOn, err)
+	}
+	// An interrupted archiving is finished only while the active item waits on the same item in the same project.
+	restore(t, f.store.dir, active)
+	path := f.store.path(item.ID)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), `"project": "other"`, `"project": "third"`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := f.tree(t)
+	_, err = f.store.Archive(item.ID, f.archive, "g", false)
+	requireClass(t, err, ClassArchiveConflict)
+	f.requireUnchanged(t, before)
+	restore(t, f.store.dir, active)
+	if again := f.archiveOK(t, item.ID, "g", false); !reflect.DeepEqual(again, archived) {
+		t.Fatalf("again = %+v", again)
+	}
+}

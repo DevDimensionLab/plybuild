@@ -56,6 +56,8 @@ type backlogPaths struct {
 	members                                []workspace.RepoID
 	work                                   func() (workspace.ProjectWork, error)
 	waitingOnOwner, inWork                 func() (map[string]bool, error)
+	// projects opens the active backlog of another Project in the same workspace.
+	projects func(string) (backlog.Store, error)
 }
 
 // newBacklogCommandWithDirectory builds `ply backlog`; resolve maps a project ID
@@ -64,7 +66,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 	backlogCommand := &cobra.Command{
 		Use:     "backlog",
 		Short:   "Read, append to and set status in a project backlog",
-		Long:    "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. add --topic sets topics at creation. search finds items containing every search word in the title or text. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (" + backlog.OutcomeValues + ") and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; waiting_on_item when the item set by ply backlog wait is open; new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent’s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
+		Long:    "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. add --topic sets topics at creation. search finds items containing every search word in the title or text. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (" + backlog.OutcomeValues + ") and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; waiting_on_item when the item set by ply backlog wait is open, also an item in another project (an item there that cannot be read is not open); new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent’s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
 		Example: "  ply backlog list --project ply\n  ply backlog export --project ply --format json\n  echo 'Text' | ply backlog add --project ply --agent plybuild-plan --repo ply --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog assess --project ply 20261104-47530e79 --outcome ready --why 'Small fix in one function' --agent plybuild-plan --next 'Add a regression test'\n  ply backlog list --project ply --phase ready\n  ply backlog list --project ply --automation yes\n  ply backlog --workspace ~/ws add --project ply --agent plybuild-plan --no-repo --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value done 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			return nil
@@ -117,7 +119,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			return backlog.Store{}, err
 		}
 		members = paths.members
-		return backlog.Open(paths.directory), nil
+		return backlog.Open(paths.directory).WithProjects(paths.projects), nil
 	}
 	openForWrite := func(cmd *cobra.Command) (backlog.Store, error) {
 		store, err := open()
@@ -758,14 +760,15 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 	var target string
 	var clearWait bool
 	waitCommand := addFlags(&cobra.Command{
-		Use:   "wait <item-id> (--on <other-item-id> | --clear)",
+		Use:   "wait <item-id> (--on <other-item-id> | --on <project>:<other-item-id> | --clear)",
 		Short: "Set or clear the open backlog item this item waits on",
+		Long:  "Set or clear the open backlog item this item waits on, in the same project or, as <project>:<other-item-id>, in another project registered in the same workspace. The other project's backlog is only read. While that item is open, list, search, show, export and the backlog wake give this item the phase waiting_on_item; an item that cannot be read, also because its project is gone, is not open. history records no periods for an item in another project.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(1)(cmd, args); err != nil {
 				return err
 			}
 			if (target != "") == clearWait || cmd.Flags().Changed("on") && target == "" {
-				return backlogInvalidArguments("specify --on <other-item-id> or --clear")
+				return backlogInvalidArguments("specify --on <other-item-id>, --on <project>:<other-item-id> or --clear")
 			}
 			return nil
 		},
@@ -774,14 +777,27 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			if err != nil {
 				return err
 			}
-			item, err := store.SetWait(args[0], target)
+			id, otherProject := target, ""
+			if before, after, found := strings.Cut(target, ":"); found {
+				if before == "" {
+					return backlogInvalidArguments("invalid project ID")
+				}
+				if after == "" {
+					return backlogInvalidArguments("invalid item id")
+				}
+				id = after
+				if before != project {
+					otherProject = before
+				}
+			}
+			item, err := store.SetWait(args[0], otherProject, id)
 			if err != nil {
 				return err
 			}
 			return renderItem(cmd, store, item)
 		},
 	})
-	waitCommand.Flags().StringVar(&target, "on", "", "open item in the same project to wait on")
+	waitCommand.Flags().StringVar(&target, "on", "", "open item to wait on: <item-id> in the same project or <project>:<item-id> in another project of the workspace")
 	waitCommand.Flags().BoolVar(&clearWait, "clear", false, "clear the dependency")
 	var group string
 	var newGroup bool
@@ -817,16 +833,19 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			}
 			working := inWork(cmd)
 			openItems := make(map[string]bool, len(items))
+			waits := make([]*backlog.Wait, 0, len(items))
 			for _, item := range items {
 				openItems[item.ID] = item.Status == backlog.StatusOpen
+				waits = append(waits, item.WaitsOn)
 			}
+			elsewhere := store.OpenElsewhere(waits)
 			views := make([]backlogAttachedItemView, 0, len(items))
 			for _, item := range items {
 				attachments, err := store.ItemAttachments(item)
 				if err != nil {
 					return fmt.Errorf("item %s: %w", item.ID, err)
 				}
-				view, err := newBacklogAttachedItemView(store, item, item.PhaseWithDependency(waiting[item.ID], working[item.ID], item.WaitsOn != nil && openItems[item.WaitsOn.Item]), attachments)
+				view, err := newBacklogAttachedItemView(store, item, item.PhaseWithDependency(waiting[item.ID], working[item.ID], item.WaitsOn.Open(openItems, elsewhere)), attachments)
 				if err != nil {
 					return fmt.Errorf("item %s: %w", item.ID, err)
 				}
@@ -844,7 +863,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 	historyCommand := addFlags(&cobra.Command{
 		Use:     "history",
 		Short:   "Show phase changes for active and archived backlog items",
-		Long:    "Show phase changes since " + backlog.HistoryFrom + " or item creation, whichever is later, with today's repos and agent. In JSON, a phase without at has an unknown start time. This occurs for items closed before status changes were recorded and for active Epic bindings without a recorded start.",
+		Long:    "Show phase changes since " + backlog.HistoryFrom + " or item creation, whichever is later, with today's repos and agent. In JSON, a phase without at has an unknown start time. This occurs for items closed before status changes were recorded and for active Epic bindings without a recorded start. An item that waits on an item in another project gets no waiting_on_item periods for it.",
 		Example: "  ply backlog history --project ply --format json",
 		Args:    validate(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -976,7 +995,7 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 		}
 		result, err := show(id)
 		if err == nil {
-			paths := backlogPaths{wrapper: result.Project.Wrapper, members: result.Project.RepoIDs, workspace: result.Workspace}
+			paths := backlogPaths{wrapper: result.Project.Wrapper, members: result.Project.RepoIDs, workspace: result.Workspace, projects: backlogStores(show)}
 			if paths.directory, err = result.Project.Data().Backlog(); err != nil {
 				return backlogPaths{}, err
 			}
@@ -1001,15 +1020,19 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 			paths.archive, err = result.Project.Data().BacklogArchive()
 			return paths, err
 		}
-		var projectError *workspace.ProjectError
-		switch {
-		case errors.As(err, &projectError) && projectError.Class == workspace.ErrorProjectNotFound:
-			return backlogPaths{}, &workspace.ProjectError{Class: workspace.ErrorProjectNotFound, Detail: "project " + value + " is not registered"}
-		case errors.As(err, &projectError):
-			return backlogPaths{}, &workspace.ProjectError{Class: projectError.Class, Detail: "could not resolve project " + value}
-		}
-		return backlogPaths{}, &backlog.Error{Class: backlog.ClassIOError, Detail: "could not resolve project " + value}
+		return backlogPaths{}, backlogProjectError(value, err)
 	}
+}
+
+func backlogProjectError(value string, err error) error {
+	var projectError *workspace.ProjectError
+	switch {
+	case errors.As(err, &projectError) && projectError.Class == workspace.ErrorProjectNotFound:
+		return &workspace.ProjectError{Class: workspace.ErrorProjectNotFound, Detail: "project " + value + " is not registered"}
+	case errors.As(err, &projectError):
+		return &workspace.ProjectError{Class: projectError.Class, Detail: "could not resolve project " + value}
+	}
+	return &backlog.Error{Class: backlog.ClassIOError, Detail: "could not resolve project " + value}
 }
 
 func validBacklogStatus(value string) bool {
@@ -1032,6 +1055,26 @@ func filterBacklogItems(items []backlog.Summary, status backlog.Status, repo, to
 		}
 	}
 	return filtered
+}
+
+// backlogStores opens the active backlog of a Project through show and
+// resolves no other data path of it.
+func backlogStores(show func(workspace.ProjectID) (workspace.ProjectResult, error)) func(string) (backlog.Store, error) {
+	return func(value string) (backlog.Store, error) {
+		id, err := workspace.ParseProjectID(value)
+		if err != nil {
+			return backlog.Store{}, backlogInvalidArguments("invalid project ID")
+		}
+		result, err := show(id)
+		if err != nil {
+			return backlog.Store{}, backlogProjectError(value, err)
+		}
+		directory, err := result.Project.Data().Backlog()
+		if err != nil {
+			return backlog.Store{}, err
+		}
+		return backlog.Open(directory), nil
+	}
 }
 
 func backlogInvalidArguments(detail string) error {
@@ -1194,7 +1237,7 @@ func writeBacklogItemText(out io.Writer, store backlog.Store, item backlog.Item,
 		fmt.Fprintf(&b, "phase: %s\n", phase)
 	}
 	if item.WaitsOn != nil {
-		fmt.Fprintf(&b, "waits on: %s\n", item.WaitsOn.Item)
+		fmt.Fprintf(&b, "waits on: %s\n", item.WaitsOn)
 	}
 	if item.File != nil {
 		path, state, err := store.FileState(item)

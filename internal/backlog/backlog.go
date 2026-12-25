@@ -134,6 +134,8 @@ type InvalidFile struct {
 type ListResult struct {
 	Items   []Summary     `json:"items"`
 	Invalid []InvalidFile `json:"invalid"`
+	// elsewhere tells whether the items in other Projects that items wait on are open.
+	elsewhere map[Dependency]bool
 }
 
 // Store reads and writes the backlog in one directory.
@@ -143,6 +145,8 @@ type Store struct {
 	random  io.Reader
 	replace func(string, []byte, fs.FileMode) error
 	written func(Item)
+	// projects opens the backlog of another Project; see WithProjects.
+	projects func(project string) (Store, error)
 }
 
 // Open returns the store for directory, which must be absolute. Reads never
@@ -186,6 +190,11 @@ func (s Store) ListMatching(words []string, waiting, inWork map[string]bool) (Li
 		return result, err
 	}
 	result.Invalid = invalid
+	waits := make([]*Wait, 0, len(items))
+	for _, item := range items {
+		waits = append(waits, item.WaitsOn)
+	}
+	result.elsewhere = s.OpenElsewhere(waits)
 	for _, item := range items {
 		updated := item.CreatedAt
 		if len(item.Notes) > 0 {
