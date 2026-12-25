@@ -78,8 +78,9 @@ func (r Repo) Equal(other Repo) bool {
 	return r == other
 }
 
-// Companion is a directory that belongs to a Project without being one of
-// its repositories. Role is planning, docs or other.
+// Companion is a directory with a role in a Project: planning, docs or other.
+// It may also be one of the Project's repositories; a planning repository is
+// both a repository and a companion with role planning.
 type Companion struct {
 	extensions
 	Role string `json:"role"`
@@ -245,8 +246,9 @@ func AddRepo(d *Definitions, project, id, path, remote string) (bool, error) {
 	return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("Project %s is not defined", project)}
 }
 
-// RemoveRepo removes the member {id, path} from project's repos. An absent id
-// is no change; the same id with another path is a conflict.
+// RemoveRepo removes the member {id, path} from project's repos; its
+// companions stay. An absent id is no change; the same id with another path is
+// a conflict.
 func RemoveRepo(d *Definitions, project, id, path string) (bool, error) {
 	for i := range d.Projects {
 		p := &d.Projects[i]
@@ -265,6 +267,29 @@ func RemoveRepo(d *Definitions, project, id, path string) (bool, error) {
 		return false, nil
 	}
 	return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("Project %s is not defined", project)}
+}
+
+// RemoveCompanions removes the companions of project with path, whatever their
+// role, into a new slice, and reports whether there were any.
+func RemoveCompanions(d *Definitions, project, path string) bool {
+	for i := range d.Projects {
+		p := &d.Projects[i]
+		if p.ID != project {
+			continue
+		}
+		var kept []Companion
+		for _, c := range p.Companions {
+			if c.Path != path {
+				kept = append(kept, c)
+			}
+		}
+		if len(kept) == len(p.Companions) {
+			return false
+		}
+		p.Companions = kept
+		return true
+	}
+	return false
 }
 
 // MoveRepo gives the member id of project the ID newID, the path and the

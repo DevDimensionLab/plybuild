@@ -244,7 +244,7 @@ func TestRunEstablishesUnderExplicitWorkspaceOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrapper := filepath.Join(f.projects, "code-map")
-	if result.Resolved.Wrapper != wrapper || result.SSHURL != "git@github.com:Org/code-map.git" || len(result.Steps) != 12 {
+	if result.Resolved.Wrapper != wrapper || result.SSHURL != "git@github.com:Org/code-map.git" || len(result.Steps) != 13 {
 		t.Fatalf("result %+v", result)
 	}
 	for _, step := range result.Steps {
@@ -283,6 +283,10 @@ func TestRunEstablishesUnderExplicitWorkspaceOnly(t *testing.T) {
 	}
 	if len(defs.Projects[0].Repos) != 3 || !reflect.DeepEqual(defs.Projects[0].Repos[2], workspacedef.Repo{ID: "code-map-plan", Path: "projects/code-map/code-map-plan", Remote: "git@github.com:Org/code-map-plan.git", Wrapper: "projects/code-map"}) {
 		t.Fatalf("planning repository definition %+v", defs.Projects[0].Repos)
+	}
+	// The planning repository is also a planning companion of the Project.
+	if !reflect.DeepEqual(defs.Projects[0].Companions, []workspacedef.Companion{{Role: "planning", Path: "projects/code-map/code-map-plan"}}) {
+		t.Fatalf("companions %+v", defs.Projects[0].Companions)
 	}
 	if !f.gh.created["Org/code-map"] || !f.gh.created["Org/code-map-plan"] || len(f.gh.created) != 2 {
 		t.Fatalf("GitHub repositories created %v", f.gh.created)

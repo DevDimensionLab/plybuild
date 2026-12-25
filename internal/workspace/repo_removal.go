@@ -27,9 +27,14 @@ func RemoveDefinitionRepo(d Dependencies, root, project, repo, path, expectedBas
 		return DefinitionRepoResult{}, err
 	}
 	removed := false
+	// The repository leaves with its companion registrations; remove-member
+	// keeps them, since it leaves the directory.
 	mutate := func(defs *workspacedef.Definitions) (bool, error) {
 		changed, err := workspacedef.RemoveRepo(defs, project, repo, path)
 		removed = changed
+		if changed {
+			workspacedef.RemoveCompanions(defs, project, path)
+		}
 		return changed, err
 	}
 	check := func(defs workspacedef.Definitions) error {
@@ -117,6 +122,9 @@ func CheckRepoRemoval(d Dependencies, root, project, repo string) error {
 	if err != nil {
 		return definitionUpdateError(err)
 	}
+	if removed {
+		workspacedef.RemoveCompanions(&candidate, project, member)
+	}
 	if err := validateDefinitions(candidate); err != nil {
 		return err
 	}
@@ -155,7 +163,9 @@ func CheckRepoRemoval(d Dependencies, root, project, repo string) error {
 			}
 		}
 	}
-	for _, p := range defs.Projects {
+	// The companions that remain after the removal, as RemoveDefinitionRepo
+	// leaves them.
+	for _, p := range candidate.Projects {
 		for _, companion := range definitionCompanions(root, p) {
 			if found, err := inside(companion.Locator); err != nil || found {
 				return firstErr(err, referenced("companion %s of Project %s is inside wrapper %s", companion.Locator, p.ID, wrapper))

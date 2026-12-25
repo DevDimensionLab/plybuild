@@ -117,9 +117,10 @@ func (f fixture) create(t *testing.T) repoestablish.Result {
 	deps.Check = func(context.Context, repoestablish.Resolved) error { return nil }
 	// These cases start from an unborn repository in a wrapper of its own; the
 	// first README commit and the planning repository, with its remote,
-	// definition and wrapper, are separate cases.
+	// definition, wrapper and companion registration, are separate cases.
 	deps.Commit = func(context.Context, repoestablish.Resolved) (bool, error) { return false, nil }
 	deps.Plan = func(context.Context, repoestablish.Resolved) (bool, error) { return false, nil }
+	deps.Companion = func(context.Context, repoestablish.Resolved) (bool, error) { return false, nil }
 	deps.GitHub = func(context.Context, string, string) (string, bool, error) { return f.url, false, nil }
 	remote, define, setWrapper := deps.Remote, deps.Define, deps.SetWrapper
 	deps.Remote = func(ctx context.Context, dir, name, url string) (bool, error) {
@@ -338,7 +339,7 @@ func TestUnbornWithEmptyRemoteRemovesLocallyWithoutContactingRemoteAndRecreates(
 	if want := map[repoestablish.Step]bool{repoestablish.StepWrapper: true, repoestablish.StepInit: true, repoestablish.StepGitHub: false,
 		repoestablish.StepRemote: true, repoestablish.StepDefine: true, repoestablish.StepMetadata: true,
 		repoestablish.StepCommit: false, repoestablish.StepPlan: false, repoestablish.StepPlanGitHub: false,
-		repoestablish.StepPlanRemote: false, repoestablish.StepPlanDefine: false, repoestablish.StepPlanMetadata: false}; !reflect.DeepEqual(outcomes, want) {
+		repoestablish.StepPlanRemote: false, repoestablish.StepPlanDefine: false, repoestablish.StepPlanMetadata: false, repoestablish.StepPlanCompanion: false}; !reflect.DeepEqual(outcomes, want) {
 		t.Fatalf("recreate %+v", recreated.Steps)
 	}
 }

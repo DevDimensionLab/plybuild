@@ -34,8 +34,8 @@ func newRepoRemoveCommand(env repoRemoveEnv) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "remove <repo-name>",
 		Short: "Remove a Project repository's local wrapper and definition without changing its remote",
-		Long: "Undo the local part of 'ply repo create <repo-name>': remove the repository with its wrapper from\n" +
-			"ply-workspace.json and delete the wrapper directory <Project root>/<repo-name>, only when the checks prove that no\n" +
+		Long: "Undo the local part of 'ply repo create <repo-name>': remove the repository with its wrapper and its companion\n" +
+			"registrations from ply-workspace.json and delete the wrapper directory <Project root>/<repo-name>, only when the checks prove that no\n" +
 			"local data is lost. The remote repository is never changed; it is contacted by one read-only ls-remote only when\n" +
 			"the repository has local history. Without --apply the command previews: it writes nothing and prints the checks,\n" +
 			"the planned effects and a plan digest. --apply --expect <digest> repeats every check and removes only when the\n" +

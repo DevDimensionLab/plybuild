@@ -56,15 +56,16 @@ func ResolveDefinedProjectWithRoot(d Dependencies, id ProjectID) (ProjectRecord,
 // DefinedProjectPaths returns every Project of the workspace that contains the
 // physical working directory, through the project metadata lookup, and the
 // sorted paths that lookup resolves: each Project's wrapper and companions and
-// each repository's path and wrapper. No path is checked to exist.
-func DefinedProjectPaths(d Dependencies) ([]ProjectRecord, []string, error) {
+// each repository's path and wrapper, with the repositories of the same
+// lookup. No path is checked to exist.
+func DefinedProjectPaths(d Dependencies) ([]ProjectRecord, []RepoRecord, []string, error) {
 	root, err := projectWorkspaceRoot(d)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	snapshot, err := metadataProjects(d, root)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var paths []string
 	for _, project := range snapshot.Projects {
@@ -80,7 +81,7 @@ func DefinedProjectPaths(d Dependencies) ([]ProjectRecord, []string, error) {
 		}
 	}
 	sort.Strings(paths)
-	return snapshot.Projects, slices.Compact(paths), nil
+	return snapshot.Projects, snapshot.Repos, slices.Compact(paths), nil
 }
 
 // projectsContainingWorkingDirectory returns the Projects whose physical

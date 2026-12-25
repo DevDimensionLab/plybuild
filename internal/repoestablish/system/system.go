@@ -103,6 +103,7 @@ func newDependencies(runner process.Runner, planTemplate string, h hooks) repoes
 			return define(ctx, runner, r)
 		},
 		SetWrapper: setWrapper,
+		Companion:  addCompanion,
 	}
 }
 
@@ -110,6 +111,28 @@ func newDependencies(runner process.Runner, planTemplate string, h hooks) repoes
 // from planTemplate, filled in for project, as the plan step of ply repo create does.
 func EnsurePlan(ctx context.Context, runner process.Runner, planTemplate, wrapper, repo, project string) (bool, error) {
 	return ensurePlan(ctx, runner, planRequest(planTemplate, wrapper, repo, project, time.Now().Format(time.DateOnly)))
+}
+
+// VerifyPlanRoot requires the registered planning repository dir to be a
+// directory, not a symlink, that is the root of a Git work tree.
+func VerifyPlanRoot(ctx context.Context, runner process.Runner, dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fail(repoestablish.ErrInvalid, "registered planning repository %s: %v", dir, err)
+	}
+	if !info.IsDir() {
+		return fail(repoestablish.ErrInvalid, "%s is not the root of a Git work tree", dir)
+	}
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
+	repo, err := gitrepo.Observe(ctx, runner, dir)
+	if err != nil {
+		return capability(err, gitrepo.ErrInvalid, gitrepo.ErrConflict)
+	}
+	if repo.State != gitrepo.Root {
+		return fail(repoestablish.ErrInvalid, "%s is not the root of a Git work tree", dir)
+	}
+	return nil
 }
 
 func planRequest(planTemplate, wrapper, repo, project, date string) wrapperplan.Request {
@@ -455,6 +478,16 @@ func define(ctx context.Context, runner process.Runner, r repoestablish.Resolved
 	}
 	result, err := workspace.AddDefinitionRepo(fixedDependencies(r.Workspace), r.Project, r.RepoName, stored, strings.TrimSpace(string(url)))
 	return result.Changed, classify(err, defineConflicts, repoestablish.ErrUnknown)
+}
+
+// addCompanion registers the planning repository r as planning companion of
+// its Project; one that is already registered is no change.
+func addCompanion(ctx context.Context, r repoestablish.Resolved) (bool, error) {
+	if err := notStarted(ctx); err != nil {
+		return false, err
+	}
+	changed, err := workspace.AddPlanningCompanionAt(fixedDependencies(r.Workspace), r.Workspace, r.Project, r.RepoDir)
+	return changed, classify(err, defineConflicts, repoestablish.ErrUnknown)
 }
 
 // setWrapper sets the wrapper of the repository in the definitions only when

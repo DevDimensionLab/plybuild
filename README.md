@@ -70,12 +70,17 @@ ply repo plan
 ```
 
 The current directory must be the wrapper of exactly one repository in `ply-workspace.json`, not
-counting its planning repository; its ID names the planning repository. The repository is made from
-the template `~/.agents/ply/templates/plan-repo`, committed once on `main` and has no remote. A rerun
-leaves an existing planning repository unchanged.
+counting a repository registered as planning companion of its Project; its ID names the planning
+repository. The repository is made from the template `~/.agents/ply/templates/plan-repo`, committed
+once on `main` and has no remote, and is registered as planning companion of the Project. A rerun
+leaves an existing planning repository and registration unchanged. A planning companion of the
+Project already registered inside the wrapper is the planning repository, whatever its name, and is
+used as it is. The name `<repo-id>-plan` is only the name a new planning repository gets; Ply knows
+a planning repository from its registration.
 
 `ply repo create <repo>` also gives the planning repository its own private GitHub repository
-`<repo>-plan` and remote, and registers it as a repository of the Project in the same wrapper.
+`<repo>-plan` and remote, and registers it as a repository of the Project in the same wrapper and as
+planning companion of the Project.
 
 ## Workspace
 Initialize the current directory as an explicit Ply workspace:
@@ -1244,6 +1249,15 @@ ply agent forget --actor claude:<session-id>
   | `duplicate_name` | two live sessions are registered with the same name |
   | `duplicate_planner` | two live sessions are registered with role `planner` in the same project and repo |
   | `herdr_session_stale` | Herdr shows an older session in the pane this post registered from: Herdr can keep a stopped agent's session when a new one starts in the pane without its own shell in between. The newest post from the pane whose session Herdr shows nowhere takes the pane when the shown session has a post registered strictly earlier and Herdr shows it in no other pane; that older post is then `gone`. Messages, compaction and `ply agent start` follow the same lookup. Known limit: a nested `claude -p` or `codex exec` that runs `hello` in the pane, or `claude --resume` without `hello`, can take the pane until the parent runs `hello` again (or the post is removed with `ply agent forget`) |
+
+  `hello` with role `planner` and `--project` also gives
+  `planning_companion_missing` when the working directory is in a registered
+  repository of the Project that is no planning companion of it. A planning
+  repository is both a repository and a companion with role `planning`;
+  `fixes` in the answer, and the text line, hold the command that corrects it:
+  `ply workspace project companion add <project> --role planning --path <absolute path>`.
+  `ply workspace repo check` reports the same deviation, with the same command,
+  for each repository an agent definition with role `planner` works in.
 
   With `--project` only agents registered in that Project are listed;
   unregistered agents are listed only without it. A deviation is a warning:

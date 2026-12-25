@@ -164,6 +164,9 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"take precedence. A new post takes its Task from PLY_AGENT_TASK and its plan from PLY_AGENT_PLAN (<project>:PLAN-<n>); an invalid\n" +
 			"plan gives a warning. A hello that replaces a post keeps its Task and plan. Use ply agent plan to change its plan.\n" +
 			"The answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\n" +
+			"With role planner and a Project, hello also gives planning_companion_missing when the working directory is in a registered\n" +
+			"repository of the Project that is no planning companion; fixes holds the command that corrects it,\n" +
+			"ply workspace project companion add <project> --role planning --path <absolute path>.\n" +
 			"A deviation is a warning, never a refusal.",
 		Example: "  ply agent hello --name ply-planner --role planner --project ply --repo ply-planner",
 		Args:    validate("name", "role"),
@@ -191,7 +194,11 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			var out strings.Builder
 			fmt.Fprintf(&out, "%s %s registered\n", agent.Name, agent.Actor)
 			for _, deviation := range agent.Deviations {
-				fmt.Fprintf(&out, "deviation %s: %s\n", deviation, agentDeviationText[deviation])
+				text := agentDeviationText[deviation]
+				if deviation == workspace.PlanningCompanionMissing {
+					text = "the repository of the working directory is not a planning companion of project " + agent.Project + "; fix: " + agent.Fixes[deviation]
+				}
+				fmt.Fprintf(&out, "deviation %s: %s\n", deviation, text)
 			}
 			_, err = io.WriteString(cmd.OutOrStdout(), out.String())
 			return err
@@ -428,6 +435,8 @@ type agentHello struct {
 	agentregister.Record
 	Observed   agentregister.Observed `json:"observed"`
 	Deviations []string               `json:"deviations"`
+	// Fixes holds the command that corrects a deviation, by deviation.
+	Fixes map[string]string `json:"fixes,omitempty"`
 	// tab is what the sync did to the agent's tab, reported on stderr.
 	tab *agentTab
 	// warning is reported on stderr, never as a refusal.
@@ -527,12 +536,46 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	if err != nil {
 		return agentHello{}, err
 	}
+	var fixes map[string]string
+	if r.Role == agentregister.RolePlanner && r.Project != "" {
+		if fix := found.planningCompanionFix(workspace.ProjectID(r.Project), r.Cwd); fix != "" {
+			fixes = map[string]string{workspace.PlanningCompanionMissing: fix}
+		}
+	}
 	for _, agent := range agentregister.Merge(records, herdr, nil, inRepo) {
 		if agent.Actor == r.Actor {
-			return agentHello{agent.Record, agent.Observed, agent.Deviations, tab, warning}, nil
+			for deviation := range fixes {
+				agent.Deviations = append(agent.Deviations, deviation)
+			}
+			return agentHello{agent.Record, agent.Observed, agent.Deviations, fixes, tab, warning}, nil
 		}
 	}
 	return agentHello{}, &agentregister.Error{Class: agentregister.ClassIOError, Detail: "the post was written but could not be read back"}
+}
+
+// planningCompanionFix is the command that makes the registered repository of
+// project that holds cwd a planning companion, or "" when it is one, no
+// repository of project holds cwd or no workspace was read. It uses the same
+// metadata as the registration and reads nothing more.
+func (w agentWorkspace) planningCompanionFix(project workspace.ProjectID, cwd string) string {
+	if w.physical == nil {
+		return ""
+	}
+	i := slices.IndexFunc(w.projects, func(p workspace.ProjectRecord) bool { return p.ID == project })
+	if i < 0 {
+		return ""
+	}
+	cwd = w.physical(cwd)
+	holder := ""
+	for _, repo := range w.repos {
+		if slices.Contains(w.projects[i].RepoIDs, repo.ID) && workspace.PathWithin(w.physical(repo.Locator), cwd) && len(repo.Locator) > len(holder) {
+			holder = repo.Locator
+		}
+	}
+	if holder == "" || w.projects[i].HasPlanningCompanion(w.files, holder) {
+		return ""
+	}
+	return workspace.PlanningCompanionFix(project, holder)
 }
 
 // agentCheckRegistered refuses a Project or repository the workspace does not
@@ -612,25 +655,22 @@ func optionalAgentSession() (provider, session string, err error) {
 // says: its Projects, and whether a directory lies under a registered path.
 type agentWorkspace struct {
 	projects []workspace.ProjectRecord
+	repos    []workspace.RepoRecord
 	inRepo   func(cwd string) bool
+	files    workspace.FileSystem
+	physical func(string) string
 }
 
 func (d agentRegisterDependencies) readWorkspace() (agentWorkspace, error) {
-	files := d.workspace.Files
-	physical := func(path string) string {
-		if resolved, err := files.EvalSymlinks(path); err == nil {
-			return resolved
-		}
-		return filepath.Clean(path)
-	}
-	projects, paths, err := workspace.DefinedProjectPaths(d.workspace)
+	physical := agentPhysicalPath(d.workspace.Files)
+	projects, repos, paths, err := workspace.DefinedProjectPaths(d.workspace)
 	if err != nil {
 		return agentWorkspace{}, err
 	}
 	for i := range paths {
 		paths[i] = physical(paths[i])
 	}
-	return agentWorkspace{projects: projects, inRepo: func(cwd string) bool {
+	return agentWorkspace{projects: projects, repos: repos, files: d.workspace.Files, physical: physical, inRepo: func(cwd string) bool {
 		cwd = physical(cwd)
 		for _, path := range paths {
 			if workspace.PathWithin(path, cwd) {
@@ -639,6 +679,17 @@ func (d agentRegisterDependencies) readWorkspace() (agentWorkspace, error) {
 		}
 		return false
 	}}, nil
+}
+
+// agentPhysicalPath resolves the symbolic links of a path, or cleans a path
+// that cannot be resolved.
+func agentPhysicalPath(files workspace.FileSystem) func(string) string {
+	return func(path string) string {
+		if resolved, err := files.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return filepath.Clean(path)
+	}
 }
 
 // agentWorkspaceError names why the workspace could not be read by its fixed

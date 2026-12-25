@@ -285,6 +285,42 @@ func TestRemoveRepo(t *testing.T) {
 	}
 }
 
+// RemoveRepo removes only the membership: the companions stay, also one at
+// the repository's path (workspace project remove-member leaves the directory).
+func TestRemoveRepoKeepsTheCompanions(t *testing.T) {
+	companions := []Companion{{Role: "planning", Path: "ply/ply-plan"}, {Role: "planning", Path: "notes"}}
+	defs := Definitions{FormatVersion: 1, Projects: []Project{{ID: "ply",
+		Repos: []Repo{{ID: "ply", Path: "ply/main"}, {ID: "ply-plan", Path: "ply/ply-plan"}}, Companions: append([]Companion{}, companions...)}}}
+	if changed, err := RemoveRepo(&defs, "ply", "ply-plan", "ply/ply-plan"); !changed || err != nil {
+		t.Fatalf("remove: %v %v", changed, err)
+	}
+	if !reflect.DeepEqual(defs.Projects[0].Companions, companions) {
+		t.Fatalf("companions %+v", defs.Projects[0].Companions)
+	}
+}
+
+// RemoveCompanions removes the companions of project at path, whatever their
+// role, and leaves other paths and other Projects alone.
+func TestRemoveCompanions(t *testing.T) {
+	other := []Companion{{Role: "planning", Path: "ply/ply-plan"}}
+	defs := Definitions{FormatVersion: 1, Projects: []Project{
+		{ID: "ply", Companions: []Companion{{Role: "planning", Path: "ply/ply-plan"}, {Role: "docs", Path: "ply/ply-plan"}, {Role: "planning", Path: "notes"}}},
+		{ID: "app", Companions: append([]Companion{}, other...)}}}
+	original := defs.Projects[0].Companions
+	if !RemoveCompanions(&defs, "ply", "ply/ply-plan") {
+		t.Fatal("no change")
+	}
+	if want := []Companion{{Role: "planning", Path: "notes"}}; !reflect.DeepEqual(defs.Projects[0].Companions, want) || !reflect.DeepEqual(defs.Projects[1].Companions, other) {
+		t.Fatalf("companions %+v", defs.Projects)
+	}
+	if len(original) != 3 || original[0].Path != "ply/ply-plan" {
+		t.Fatalf("the earlier slice was changed: %+v", original)
+	}
+	if RemoveCompanions(&defs, "ply", "ply/ply-plan") {
+		t.Fatal("a second removal changed")
+	}
+}
+
 func TestMoveRepo(t *testing.T) {
 	defs := Definitions{FormatVersion: 1, Projects: []Project{{ID: "ply", Repos: []Repo{{ID: "ply", Path: "ply/main"}, {ID: "old", Path: "old", Remote: "git@github.com:o/old.git", Wrapper: "ply"}}}}}
 	for _, tc := range []struct {

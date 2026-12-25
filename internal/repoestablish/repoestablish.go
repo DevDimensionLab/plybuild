@@ -63,6 +63,9 @@ const (
 	StepPlanRemote   Step = "plan-remote"
 	StepPlanDefine   Step = "plan-define"
 	StepPlanMetadata Step = "plan-metadata"
+	// StepPlanCompanion registers the planning repository as planning
+	// companion of the Project.
+	StepPlanCompanion Step = "plan-companion"
 )
 
 type StepResult struct {
@@ -102,11 +105,13 @@ type Dependencies struct {
 	Define     func(ctx context.Context, r Resolved) (bool, error)
 	SetWrapper func(ctx context.Context, r Resolved) (bool, error)
 	Plan       func(ctx context.Context, r Resolved) (bool, error)
+	// Companion registers r.RepoDir as planning companion of r.Project.
+	Companion func(ctx context.Context, r Resolved) (bool, error)
 }
 
 func (d Dependencies) complete() bool {
 	return d.Prepare != nil && d.Check != nil && d.Observe != nil && d.Init != nil && d.Commit != nil && d.GitHub != nil &&
-		d.Remote != nil && d.Define != nil && d.SetWrapper != nil && d.Plan != nil
+		d.Remote != nil && d.Define != nil && d.SetWrapper != nil && d.Plan != nil && d.Companion != nil
 }
 
 func invalid(format string, args ...interface{}) error {
@@ -182,6 +187,7 @@ func Run(ctx context.Context, req Request, d Dependencies) (Result, error) {
 		{StepPlanRemote, func() (bool, error) { return d.Remote(ctx, plan.RepoDir, plan.Remote, planURL) }},
 		{StepPlanDefine, func() (bool, error) { return d.Define(ctx, plan) }},
 		{StepPlanMetadata, func() (bool, error) { return d.SetWrapper(ctx, plan) }},
+		{StepPlanCompanion, func() (bool, error) { return d.Companion(ctx, plan) }},
 	}
 	for _, s := range steps {
 		if err := ctx.Err(); err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -159,6 +160,28 @@ func SetRepositoryWrapperAt(d Dependencies, root, project, repo, wrapper string)
 	})
 }
 
+// AddPlanningCompanionAt registers the existing directory path as planning
+// companion of project in the workspace at root, as ply workspace project
+// companion add does. A path that is already one is no change.
+func AddPlanningCompanionAt(d Dependencies, root, project, path string) (bool, error) {
+	in := ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: ProjectID(project), Role: CompanionPlanning, Locator: path}
+	if err := in.Validate(); err != nil {
+		return false, err
+	}
+	physical, err := d.Files.EvalSymlinks(path)
+	if err != nil {
+		return false, projectPathError("resolve planning companion", path, err)
+	}
+	in.Locator = physical
+	observed, err := ObserveRoot(d, root)
+	if err != nil {
+		return false, err
+	}
+	return updateDefinitions(observed.Root, func(defs *workspacedef.Definitions) (bool, error) {
+		return applyProjectMetadata(observed.Root, defs, in, false)
+	})
+}
+
 // applyProjectMetadata applies in, whose locator is physical, to defs. A set
 // replaces another wrapper only when replace is true.
 func applyProjectMetadata(root string, defs *workspacedef.Definitions, in ProjectMetadataInput, replace bool) (bool, error) {
@@ -242,4 +265,39 @@ func projectMetadataPath(files FileSystem, cwd, input string, remove bool) (stri
 		missing = append([]string{filepath.Base(ancestor)}, missing...)
 		ancestor = filepath.Dir(ancestor)
 	}
+}
+
+// PlanningCompanionMissing is the finding for a registered repository an
+// agent with role planner works in, that is no planning companion of the
+// Project.
+const PlanningCompanionMissing = "planning_companion_missing"
+
+// PlanningCompanionFix is the command that makes path a planning companion of
+// project, with path single-quoted for the shell unless it is a plain path.
+func PlanningCompanionFix(project ProjectID, path string) string {
+	if !plainShellPath.MatchString(path) {
+		path = "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	}
+	return "ply workspace project companion add " + string(project) + " --role " + string(CompanionPlanning) + " --path " + path
+}
+
+// plainShellPath matches a path a shell passes on as one word unchanged.
+var plainShellPath = regexp.MustCompile(`^[A-Za-z0-9/._+@:,-]+$`)
+
+// HasPlanningCompanion reports whether locator is a planning companion of p,
+// comparing physical paths; a path whose links cannot be resolved is compared
+// clean.
+func (p ProjectRecord) HasPlanningCompanion(files FileSystem, locator string) bool {
+	resolve := func(path string) string {
+		if resolved, err := files.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return filepath.Clean(path)
+	}
+	for _, c := range p.Companions {
+		if c.Role == CompanionPlanning && resolve(c.Locator) == resolve(locator) {
+			return true
+		}
+	}
+	return false
 }

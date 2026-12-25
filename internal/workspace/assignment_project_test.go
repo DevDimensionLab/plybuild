@@ -151,12 +151,15 @@ func TestDefinedProjectPathsListsEveryPathTheDefinitionsResolve(t *testing.T) {
 	if err := os.MkdirAll(inside, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	projects, paths, err := DefinedProjectPaths(cwdDependencies(inside))
+	projects, repos, paths, err := DefinedProjectPaths(cwdDependencies(inside))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(projects) != 2 || projects[0].ID != "a" || projects[0].Wrapper != filepath.Join(root, "a") || projects[1].ID != "b" {
 		t.Fatalf("projects %+v", projects)
+	}
+	if len(repos) != 3 || repos[0].ID != "a-app" || repos[0].Locator != filepath.Join(root, "a", "app", "main") {
+		t.Fatalf("repos %+v", repos)
 	}
 	want := []string{"a", "a/app", "a/app/main", "b", "b/app", "elsewhere/far", "plans/a-plan"}
 	for i := range want {
@@ -169,6 +172,6 @@ func TestDefinedProjectPathsListsEveryPathTheDefinitionsResolve(t *testing.T) {
 
 func TestDefinedProjectPathsOutsideAWorkspaceIsWorkspaceNotFound(t *testing.T) {
 	t.Parallel()
-	_, _, err := DefinedProjectPaths(cwdDependencies(physicalPath(t, t.TempDir())))
+	_, _, _, err := DefinedProjectPaths(cwdDependencies(physicalPath(t, t.TempDir())))
 	assertProjectErrorClass(t, err, ErrorWorkspaceNotFound)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -150,6 +151,21 @@ func TestCheckRepoRemovalRejectsReferencesWithoutWriting(t *testing.T) {
 				d.Projects[1].Repos = append(d.Projects[1].Repos, workspacedef.Repo{ID: "dangling", Path: "dangling-alias"})
 			})
 		}},
+		"own companion at the repository path": {setup: func(t *testing.T, f definitionFixture, _ *Dependencies) {
+			f.editDefinitions(t, func(d *workspacedef.Definitions) {
+				d.Projects[0].Companions = append(d.Projects[0].Companions, workspacedef.Companion{Role: "planning", Path: "ply/ply-code-map/main"})
+			})
+		}},
+		"own companion at another path inside wrapper": {class: ErrorProjectConflict, reason: "of Project ply is inside", setup: func(t *testing.T, f definitionFixture, _ *Dependencies) {
+			f.editDefinitions(t, func(d *workspacedef.Definitions) {
+				d.Projects[0].Companions = append(d.Projects[0].Companions, workspacedef.Companion{Role: "docs", Path: "ply/ply-code-map/docs"})
+			})
+		}},
+		"companion of another Project at the repository path": {class: ErrorProjectConflict, reason: "of Project app is inside", setup: func(t *testing.T, f definitionFixture, _ *Dependencies) {
+			f.editDefinitions(t, func(d *workspacedef.Definitions) {
+				d.Projects[1].Companions = append(d.Projects[1].Companions, workspacedef.Companion{Role: "planning", Path: "ply/ply-code-map/main"})
+			})
+		}},
 		"companion inside wrapper": {class: ErrorProjectConflict, reason: "of Project app is inside", setup: func(t *testing.T, f definitionFixture, _ *Dependencies) {
 			docs := filepath.Join(f.root, "ply", "ply-code-map", "docs")
 			if err := os.Mkdir(docs, 0o755); err != nil {
@@ -221,6 +237,26 @@ func TestRemoveDefinitionRepoUsesExpectedBasis(t *testing.T) {
 		if r.ID == "ply-code-map" {
 			t.Fatalf("member kept: %+v", f.definitions(t).Projects[0].Repos)
 		}
+	}
+}
+
+// A removed repository takes the companions of its Project at its path along;
+// the definitions keep the others.
+func TestRemoveDefinitionRepoRemovesTheCompanionsAtItsPath(t *testing.T) {
+	t.Parallel()
+	f := newRemovalFixture(t)
+	f.editDefinitions(t, func(d *workspacedef.Definitions) {
+		d.Projects[0].Companions = []workspacedef.Companion{{Role: "planning", Path: "ply/ply-code-map/main"}, {Role: "planning", Path: "ply/main"}}
+	})
+	_, basis, err := workspacedef.Read(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := RemoveDefinitionRepo(f.metadataDependencies(), f.root, "ply", "ply-code-map", "ply/ply-code-map/main", basis); err != nil || !result.Changed {
+		t.Fatalf("remove %+v %v", result, err)
+	}
+	if got, want := f.definitions(t).Projects[0].Companions, []workspacedef.Companion{{Role: "planning", Path: "ply/main"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("companions %+v", got)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
 )
 
@@ -509,6 +511,7 @@ func TestAgentHelloRegistersTheSessionAndPrefixesOnlyItsOwnTab(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	directory := registerSession(t, "s-1", "")
 	cwd := filepath.Join(root, "a", "app")
+	markPlanningCompanion(t, root, "a", cwd)
 	herdr := &fakeAgentHerdr{
 		agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd), herdrAgent("claude", "s-2", "w1:p2", "w1:t2", cwd)},
 		tabs:   []agentwork.Tab{{Workspace: "w1", ID: "w1:t1", Label: "plybuild"}, {Workspace: "w1", ID: "w1:t2", Label: "other"}},
@@ -600,6 +603,93 @@ func TestAgentHelloWarnsAboutAWorkingDirectoryOutsideTheRegisteredPaths(t *testi
 				t.Fatalf("text %q %v", text, err)
 			}
 		})
+	}
+}
+
+// markPlanningCompanion makes dir a planning companion of project in the
+// workspace definitions at root.
+func markPlanningCompanion(t *testing.T, root, project, dir string) {
+	t.Helper()
+	if _, err := workspacedef.Apply(root, func(defs *workspacedef.Definitions) (bool, error) {
+		for i := range defs.Projects {
+			if defs.Projects[i].ID == project {
+				defs.Projects[i].Companions = append(defs.Projects[i].Companions, workspacedef.Companion{Role: string(workspace.CompanionPlanning), Path: dir})
+			}
+		}
+		return true, nil
+	}, func(workspacedef.Definitions) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentHelloWarnsAPlannerInARepoThatIsNoPlanningCompanion(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	repo := filepath.Join(root, "a", "app")
+	cwd := filepath.Join(repo, "docs")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registerSession(t, "s-1", "")
+	// Herdr is unavailable, so the post has no other deviation.
+	herdr := &fakeAgentHerdr{listErr: errors.New("herdr_source_unavailable"), tabsErr: errors.New("herdr_source_unavailable")}
+	fix := "ply workspace project companion add a --role planning --path " + repo
+
+	out, err := runAgentRegister(t, herdr, cwd, "hello", "--name", "plan", "--role", "planner", "--project", "a", "--format", "json")
+	var hello struct {
+		Agent struct {
+			Deviations []string          `json:"deviations"`
+			Fixes      map[string]string `json:"fixes"`
+		} `json:"agent"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &hello) != nil {
+		t.Fatalf("hello %q %v", out, err)
+	}
+	if !reflect.DeepEqual(hello.Agent.Deviations, []string{"planning_companion_missing"}) ||
+		!reflect.DeepEqual(hello.Agent.Fixes, map[string]string{"planning_companion_missing": fix}) {
+		t.Fatalf("hello agent %+v", hello.Agent)
+	}
+	text, err := runAgentRegister(t, herdr, cwd, "hello", "--name", "plan", "--role", "planner", "--project", "a")
+	if want := "plan claude:s-1 registered\ndeviation planning_companion_missing: the repository of the working directory is not a planning companion of project a; fix: " +
+		fix + "\n"; err != nil || text != want {
+		t.Fatalf("text %q %v, want %q", text, err, want)
+	}
+	// Another role, or a planner in another Project, is not judged.
+	for _, args := range [][]string{{"--role", "developer", "--project", "a"}, {"--role", "planner", "--project", "b"}, {"--role", "planner"}} {
+		if hello := agentHelloJSON(t, herdr, cwd, append([]string{"--name", "plan"}, args...)...); len(hello.Agent.Deviations) != 0 {
+			t.Fatalf("hello %v: deviations %v", args, hello.Agent.Deviations)
+		}
+	}
+
+	markPlanningCompanion(t, root, "a", repo)
+	if hello := agentHelloJSON(t, herdr, cwd, "--name", "plan", "--role", "planner", "--project", "a"); len(hello.Agent.Deviations) != 0 {
+		t.Fatalf("planner in a planning companion: deviations %v", hello.Agent.Deviations)
+	}
+}
+
+// The deviation is judged from the same static workspace metadata as the
+// registration, so a live repository lookup that would fail, here two
+// repositories with one Git common directory, neither refuses the written post
+// nor hides the deviation.
+func TestAgentHelloJudgesThePlanningCompanionFromStaticMetadata(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	repo := filepath.Join(root, "a", "app")
+	if out, err := exec.Command("git", "-c", "core.hooksPath=/dev/null", "-C", repo, "init", "-q", "-b", "main").CombinedOutput(); err != nil {
+		t.Fatalf("fixture Git: %v: %s", err, out)
+	}
+	lib := filepath.Join(root, "a", "lib")
+	if err := os.Remove(lib); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(repo, lib); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.ShowProjectMember(workspace.SystemDependenciesAt(root), "a", ""); err == nil {
+		t.Fatal("fixture: the live lookup does not fail")
+	}
+	registerSession(t, "s-1", "")
+	herdr := &fakeAgentHerdr{listErr: errors.New("herdr_source_unavailable"), tabsErr: errors.New("herdr_source_unavailable")}
+	if hello := agentHelloJSON(t, herdr, repo, "--name", "plan", "--role", "planner", "--project", "a"); !reflect.DeepEqual(hello.Agent.Deviations, []string{"planning_companion_missing"}) {
+		t.Fatalf("deviations %v", hello.Agent.Deviations)
 	}
 }
 

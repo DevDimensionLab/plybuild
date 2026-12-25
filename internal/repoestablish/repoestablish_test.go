@@ -15,20 +15,21 @@ import (
 
 // world is a stateful fake of every adapter; the wrapper is a real directory.
 type world struct {
-	t         *testing.T
-	workspace string
-	setup     ProjectSetup
-	calls     []string
-	resolved  []Resolved
-	repos     map[string]gitrepo.Repo
-	created   map[string]bool   // by GitHub owner/name
-	remotes   map[string]string // by repository directory and remote name
-	defined   map[string]bool   // by repository ID
-	wrappers  map[string]string // by repository ID
-	committed bool
-	planned   bool
-	fail      map[string]error
-	before    map[string]func()
+	t          *testing.T
+	workspace  string
+	setup      ProjectSetup
+	calls      []string
+	resolved   []Resolved
+	repos      map[string]gitrepo.Repo
+	created    map[string]bool   // by GitHub owner/name
+	remotes    map[string]string // by repository directory and remote name
+	defined    map[string]bool   // by repository ID
+	wrappers   map[string]string // by repository ID
+	companions map[string]bool   // planning companions by repository directory
+	committed  bool
+	planned    bool
+	fail       map[string]error
+	before     map[string]func()
 }
 
 func newWorld(t *testing.T) *world {
@@ -43,7 +44,7 @@ func newWorld(t *testing.T) *world {
 	}
 	return &world{t: t, workspace: root, setup: ProjectSetup{Root: projectRoot, GitHubOwner: "Org"},
 		repos: map[string]gitrepo.Repo{}, created: map[string]bool{}, remotes: map[string]string{}, defined: map[string]bool{},
-		wrappers: map[string]string{}, fail: map[string]error{}, before: map[string]func(){}}
+		wrappers: map[string]string{}, companions: map[string]bool{}, fail: map[string]error{}, before: map[string]func(){}}
 }
 
 func (w *world) request() Request {
@@ -138,13 +139,22 @@ func (w *world) deps() Dependencies {
 			w.wrappers[r.RepoName] = r.Wrapper
 			return changed, nil
 		},
+		Companion: func(ctx context.Context, r Resolved) (bool, error) {
+			w.resolved = append(w.resolved, r)
+			if err := w.enter("companion " + r.RepoDir); err != nil {
+				return false, err
+			}
+			changed := !w.companions[r.RepoDir]
+			w.companions[r.RepoDir] = true
+			return changed, nil
+		},
 	}
 }
 
 func allSteps(changed bool) []StepResult {
 	steps := []StepResult{}
 	for _, step := range []Step{StepWrapper, StepInit, StepCommit, StepGitHub, StepRemote, StepDefine, StepMetadata, StepPlan,
-		StepPlanGitHub, StepPlanRemote, StepPlanDefine, StepPlanMetadata} {
+		StepPlanGitHub, StepPlanRemote, StepPlanDefine, StepPlanMetadata, StepPlanCompanion} {
 		steps = append(steps, StepResult{step, changed})
 	}
 	return steps
@@ -191,13 +201,13 @@ func TestRunResolvesOnceAndRunsStepsInOrderWithURLFlow(t *testing.T) {
 	if PlanRepo(onDev) != wantPlan {
 		t.Fatalf("planning repository of a repository on dev %+v", PlanRepo(onDev))
 	}
-	// check, commit, define, metadata and plan get the repository; the plan's define and metadata get the planning repository.
-	if !reflect.DeepEqual(w.resolved, []Resolved{want, want, want, want, want, wantPlan, wantPlan}) {
+	// check, commit, define, metadata and plan get the repository; the plan's define, metadata and companion get the planning repository.
+	if !reflect.DeepEqual(w.resolved, []Resolved{want, want, want, want, want, wantPlan, wantPlan, wantPlan}) {
 		t.Fatalf("adapters got %+v", w.resolved)
 	}
 	wantCalls := []string{"prepare", "check", "observe " + wrapper, "init " + repoDir + " main", "commit " + repoDir, "github Org/code-map",
 		"remote " + repoDir + " origin " + url, "define code-map", "metadata code-map", "plan " + wrapper,
-		"github Org/code-map-plan", "remote " + planDir + " origin " + planURL, "define code-map-plan", "metadata code-map-plan"}
+		"github Org/code-map-plan", "remote " + planDir + " origin " + planURL, "define code-map-plan", "metadata code-map-plan", "companion " + planDir}
 	if !reflect.DeepEqual(w.calls, wantCalls) {
 		t.Fatalf("calls\n%q\nwant\n%q", w.calls, wantCalls)
 	}
@@ -300,13 +310,13 @@ func TestRunFullRerunIsUnchangedToTheEnd(t *testing.T) {
 		t.Fatalf("rerun %+v, error %v", result, err)
 	}
 	// The wrapper now exists, so nesting is observed at the repository directory.
-	if w.calls[2] != "observe "+result.Resolved.RepoDir || w.calls[len(w.calls)-1] != "metadata code-map-plan" {
+	if w.calls[2] != "observe "+result.Resolved.RepoDir || w.calls[len(w.calls)-1] != "companion "+PlanRepo(result.Resolved).RepoDir {
 		t.Fatalf("calls %q", w.calls)
 	}
 }
 
 func TestRunWithMissingDependencyMakesNoCallsAndNoDirectory(t *testing.T) {
-	for _, field := range []string{"Prepare", "Check", "Observe", "Init", "GitHub", "Remote", "Define", "SetWrapper"} {
+	for _, field := range []string{"Prepare", "Check", "Observe", "Init", "GitHub", "Remote", "Define", "SetWrapper", "Companion"} {
 		w := newWorld(t)
 		d := w.deps()
 		reflect.ValueOf(&d).Elem().FieldByName(field).Set(reflect.Zero(reflect.ValueOf(d).FieldByName(field).Type()))
@@ -393,7 +403,7 @@ func TestRunPrecheckStopsWithoutEffect(t *testing.T) {
 }
 
 func TestRunStopsAtEachEffectStepWithConfirmedStepsOnly(t *testing.T) {
-	names := []string{"init", "commit", "github", "remote", "define", "metadata", "plan", "plan-github", "plan-remote", "plan-define", "plan-metadata"}
+	names := []string{"init", "commit", "github", "remote", "define", "metadata", "plan", "plan-github", "plan-remote", "plan-define", "plan-metadata", "plan-companion"}
 	for index, name := range names {
 		for _, kind := range []error{ErrConflict, ErrInvalid, ErrUnknown} {
 			t.Run(fmt.Sprintf("%s %v", name, kind), func(t *testing.T) {
@@ -471,6 +481,8 @@ func failAt(d Dependencies, name string, err error) Dependencies {
 			}
 			return define(ctx, r)
 		}
+	case "companion":
+		d.Companion = func(context.Context, Resolved) (bool, error) { return false, err }
 	case "metadata":
 		d.SetWrapper = func(ctx context.Context, r Resolved) (bool, error) {
 			if hit(r.RepoName) {
@@ -483,7 +495,7 @@ func failAt(d Dependencies, name string, err error) Dependencies {
 }
 
 func TestRunRerunAfterEachBoundaryResumes(t *testing.T) {
-	names := []string{"wrapper", "init", "commit", "github", "remote", "define", "metadata", "plan", "plan-github", "plan-remote", "plan-define", "plan-metadata"}
+	names := []string{"wrapper", "init", "commit", "github", "remote", "define", "metadata", "plan", "plan-github", "plan-remote", "plan-define", "plan-metadata", "plan-companion"}
 	for k := 1; k <= len(names); k++ {
 		t.Run(names[k-1], func(t *testing.T) {
 			w := newWorld(t)

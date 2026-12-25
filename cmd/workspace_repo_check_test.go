@@ -5,11 +5,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
 
 // gitInitDir makes dir a Git repository with an empty work tree, and with a
@@ -90,6 +92,57 @@ func TestWorkspaceRepoCheckReportsBuildNotIgnored(t *testing.T) {
 	want := []string{"gone /gone missing", "ignored /ignored ok", "plain /plain build_not_ignored", "- /plan build_not_ignored"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("repo check rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestWorkspaceRepoCheckReportsAPlannerRepoThatIsNoPlanningCompanion(t *testing.T) {
+	t.Parallel()
+	d, root := repoCheckFixture(t, [][2]string{{"app", ".build/\n"}, {"plan", ".build/\n"}, {"marked", ".build/\n"}})
+	if _, err := workspace.UpdateProjectMetadata(d.Dependencies, workspace.ProjectMetadataInput{Operation: workspace.ProjectCompanionAdd, ProjectID: "project", Role: workspace.CompanionPlanning, Locator: filepath.Join(root, "marked")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspacedef.Apply(root, func(defs *workspacedef.Definitions) (bool, error) {
+		defs.Projects[0].Agents = []workspacedef.Agent{
+			{Name: "dev", Role: "developer", Repo: "app", Work: "standard"},
+			{Name: "plan", Role: "planner", Repo: "plan", Work: "standard"},
+			{Name: "marked", Role: "planner", Repo: "marked", Work: "standard"},
+		}
+		return true, nil
+	}, func(workspacedef.Definitions) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	fix := "ply workspace project companion add project --role planning --path " + filepath.Join(root, "plan")
+
+	out, err := runWorkspaceView(t, d, "repo", "check", "--project", "project", "--format", "json")
+	if err == nil || ExitCode(err) != 1 {
+		t.Fatalf("repo check with a planner repo outside the planning companions: err %v", err)
+	}
+	var v struct {
+		Status string `json:"status"`
+		Repos  []struct {
+			Repo       string            `json:"repo"`
+			Status     string            `json:"status"`
+			Deviations []string          `json:"deviations"`
+			Fixes      map[string]string `json:"fixes"`
+		} `json:"repos"`
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil || v.Status != "findings" || len(v.Repos) != 3 {
+		t.Fatalf("repo check output %q: %v", out, err)
+	}
+	for _, r := range v.Repos {
+		var wantDeviations []string
+		var wantFixes map[string]string
+		if r.Repo == "plan" {
+			wantDeviations, wantFixes = []string{"planning_companion_missing"}, map[string]string{"planning_companion_missing": fix}
+		}
+		if r.Status != "ok" || !reflect.DeepEqual(r.Deviations, wantDeviations) || !reflect.DeepEqual(r.Fixes, wantFixes) {
+			t.Fatalf("repo %s: %+v", r.Repo, r)
+		}
+	}
+
+	text, _ := runWorkspaceView(t, d, "repo", "check", "--project", "project")
+	if !strings.Contains(text, "plan: ok; planning_companion_missing: "+fix+"\n") || !strings.Contains(text, "app: ok\n") {
+		t.Fatalf("repo check text %q", text)
 	}
 }
 

@@ -458,3 +458,19 @@ func TestProjectsLockErrorMatchesSnapshotLock(t *testing.T) {
 		t.Fatalf("nil became %v", got)
 	}
 }
+
+// The command is pasted into a shell, so a path that is not a plain path is
+// single-quoted.
+func TestPlanningCompanionFixQuotesThePathForTheShell(t *testing.T) {
+	for path, want := range map[string]string{
+		"/work/ply/ply-plan":     "/work/ply/ply-plan",
+		"/work/my plans/a":       "'/work/my plans/a'",
+		"/work/it's/a":           `'/work/it'\''s/a'`,
+		"/work/$HOME;rm/a*":      "'/work/$HOME;rm/a*'",
+		"/work/v1.2_x+y@z:w,v/a": "/work/v1.2_x+y@z:w,v/a",
+	} {
+		if got := PlanningCompanionFix("ply", path); got != "ply workspace project companion add ply --role planning --path "+want {
+			t.Errorf("%s: %s", path, got)
+		}
+	}
+}

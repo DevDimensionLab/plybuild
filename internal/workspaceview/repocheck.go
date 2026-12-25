@@ -5,8 +5,10 @@ import (
 	"io/fs"
 	"path/filepath"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
 
 const RepoCheckKind = "PlyRepoCheck@1"
@@ -24,11 +26,15 @@ const (
 )
 
 // RepoCheckRepo is one checked work tree. Repo is nil for a planning
-// companion that is no registered repository.
+// companion that is no registered repository. Deviations are findings
+// besides Status, and Fixes holds the command that corrects one, by
+// deviation.
 type RepoCheckRepo struct {
-	Repo    *string `json:"repo"`
-	Locator string  `json:"locator"`
-	Status  string  `json:"status"`
+	Repo       *string           `json:"repo"`
+	Locator    string            `json:"locator"`
+	Status     string            `json:"status"`
+	Deviations []string          `json:"deviations,omitempty"`
+	Fixes      map[string]string `json:"fixes,omitempty"`
 }
 
 type RepoCheckResult struct {
@@ -48,7 +54,9 @@ func (r RepoCheckResult) Failed() bool {
 // registered repository of the Project and each planning companion that is
 // no registered repository, in that order. A work tree that is missing,
 // cannot be read or where Git fails, is a finding of its own and does not
-// stop the others. It changes nothing.
+// stop the others. A registered repository that an agent definition with role
+// planner works in, and that is no planning companion, has the deviation
+// workspace.PlanningCompanionMissing. It changes nothing.
 func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, error) {
 	out := RepoCheckResult{Kind: RepoCheckKind, SchemaVersion: 1, Project: projectID, Status: RepoCheckOK, Repos: []RepoCheckRepo{}}
 	id, err := moduleProject(d, ModuleOptions{ProjectID: projectID})
@@ -59,8 +67,22 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 	if err != nil {
 		return out, err
 	}
+	defs, _, err := workspacedef.Read(shown.Workspace)
+	if err != nil {
+		return out, err
+	}
+	planners := map[string]bool{}
+	if defs != nil {
+		for _, p := range defs.Projects {
+			for _, a := range p.Agents {
+				if p.ID == projectID && a.Role == agentregister.RolePlanner {
+					planners[a.Repo] = true
+				}
+			}
+		}
+	}
 	add := func(row RepoCheckRepo) {
-		if row.Status != RepoBuildIgnored {
+		if row.Status != RepoBuildIgnored || len(row.Deviations) > 0 {
 			out.Status = RepoCheckFindings
 		}
 		out.Repos = append(out.Repos, row)
@@ -77,6 +99,10 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 			row.Status = buildIgnoreStatus(d, repo.Locator)
 		default:
 			row.Status = RepoUnreadable
+		}
+		if planners[repoID] && !shown.Project.HasPlanningCompanion(d.Files, repo.Locator) {
+			row.Deviations = []string{workspace.PlanningCompanionMissing}
+			row.Fixes = map[string]string{workspace.PlanningCompanionMissing: workspace.PlanningCompanionFix(id, repo.Locator)}
 		}
 		add(row)
 	}
