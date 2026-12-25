@@ -13600,7 +13600,7 @@
         "long": "",
         "path": "ply machine",
         "runnable": false,
-        "short": "Read how hard this machine is working",
+        "short": "Read machine load and run heavy jobs in a queue",
         "suggest_for": null,
         "traverse_children": false,
         "use": "machine"
@@ -19162,6 +19162,76 @@
             "default": "",
             "deprecated": "",
             "hidden": false,
+            "name": "estimate",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "how long the command is expected to take, such as 20m; only shown"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for run"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "kind",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "kind of job, such as playwright, go-test or plycq (required)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Wait in the one queue of heavy jobs on this machine, first come first served, until there is a place; then run the command with the stdin, stdout, stderr, working directory and environment of this process, and free the place when the command ends. At most 2 heavy jobs run at once, and at most one of each --kind; a job passes earlier jobs that only wait for their own kind. --kind is a short name of your choice in lower-case letters, digits and hyphens, such as playwright, go-test or plycq. --estimate is how long you expect the command to take, such as 20m; ply machine queue shows it and nothing acts on it. The agent is PLY_ACTOR when it is set. One line on stderr tells who holds the places when the job has to wait, and one tells how long it waited when it starts. The exit code is the command's, or 128 plus the number of the signal the command died of. While the command runs, SIGTERM and SIGHUP are passed on to it; SIGINT and SIGQUIT are not, because Ctrl-C and Ctrl-\\ in a terminal reach the command directly. The place belongs to the process of ply machine run and is free when that process ends, also when it is killed while it waits. SIGKILL on ply machine run therefore frees the place while the command keeps running. The queue is in ~/.local/state/ply/machine-queue ($XDG_STATE_HOME when set). macOS and Linux.",
+        "path": "ply machine run",
+        "runnable": true,
+        "short": "Run a heavy command when this machine has a place for it",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "run --kind <kind> [--estimate <duration>] -- <command> [args...]"
+      },
+      "kind": "command_added",
+      "path": "ply machine run"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
             "name": "evidence",
             "no_opt_default": "",
             "scope": "local",
@@ -22949,6 +23019,63 @@
       },
       "kind": "command_added",
       "path": "ply agent choose preview"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for queue"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Show the jobs of ply machine run on this machine: running, and waiting in the order they came. Each job has its kind, agent (null when only the process is known), pid, estimate_seconds (null without --estimate), queued_at, started_at (null while it waits) and waited_seconds: the time from queued_at until it started, or until now while it waits. The text shows a running job since it started and a waiting job since it was queued. unreadable names the files of live jobs that cannot be read; each of them holds a place. Entries whose process has ended are removed. Without a queue directory nothing is created. macOS and Linux.",
+        "path": "ply machine queue",
+        "runnable": true,
+        "short": "Show the heavy jobs that run and wait on this machine",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "queue"
+      },
+      "kind": "command_added",
+      "path": "ply machine queue"
     },
     {
       "after": {

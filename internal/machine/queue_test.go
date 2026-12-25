@@ -1,0 +1,647 @@
+//go:build !windows
+
+package machine
+
+import (
+	"bufio"
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/filelock"
+)
+
+var queueTime = time.Date(2026, 12, 25, 21, 0, 0, 0, time.UTC)
+
+func joinQueue(t *testing.T, dir, kind string) *QueuePlace {
+	t.Helper()
+	place, _, err := JoinQueue(dir, JobRequest{Kind: kind, PID: 1}, queueTime)
+	if err != nil {
+		t.Fatalf("join %s: %v", kind, err)
+	}
+	t.Cleanup(func() { _ = place.Leave() })
+	return place
+}
+
+func tryStart(t *testing.T, place *QueuePlace) bool {
+	t.Helper()
+	started, err := place.TryStart(queueTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return started
+}
+
+func leaveQueue(t *testing.T, place *QueuePlace) {
+	t.Helper()
+	if err := place.Leave(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readQueue(t *testing.T, dir string) Queue {
+	t.Helper()
+	q, err := ReadQueue(dir, queueTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+// queueKinds is the kinds of the running and the waiting jobs, in queue order.
+func queueKinds(q Queue) string {
+	kinds := func(jobs []QueueJob) string {
+		list := make([]string, len(jobs))
+		for i, j := range jobs {
+			list[i] = j.Kind
+		}
+		return strings.Join(list, ",")
+	}
+	return "running " + kinds(q.Running) + "; waiting " + kinds(q.Waiting)
+}
+
+func jobFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, f := range files {
+		if f.Name() != queueLock {
+			names = append(names, f.Name())
+		}
+	}
+	return names
+}
+
+func TestQueueStartsTwoJobsOfDifferentKindsAndPassesAJobBlockedByItsKind(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	first := joinQueue(t, dir, "playwright")
+	if !first.Started() {
+		t.Fatal("the first job did not start in an empty queue")
+	}
+	second := joinQueue(t, dir, "playwright")
+	if second.Started() {
+		t.Fatal("two jobs of the same kind run at once")
+	}
+	third := joinQueue(t, dir, "go-test")
+	if !third.Started() {
+		t.Fatal("a job of another kind waited behind a job blocked by its own kind")
+	}
+	fourth := joinQueue(t, dir, "plycq")
+	if fourth.Started() {
+		t.Fatal("three jobs run at once")
+	}
+	if got, want := queueKinds(readQueue(t, dir)), "running playwright,go-test; waiting playwright,plycq"; got != want {
+		t.Fatalf("queue %q, want %q", got, want)
+	}
+	if tryStart(t, second) || tryStart(t, fourth) {
+		t.Fatal("a waiting job started while both places were held")
+	}
+
+	leaveQueue(t, first)
+	if tryStart(t, fourth) {
+		t.Fatal("a job started ahead of an earlier job that could start")
+	}
+	if !tryStart(t, second) {
+		t.Fatal("the earliest waiting job did not start when its kind and a place were free")
+	}
+	if tryStart(t, fourth) {
+		t.Fatal("three jobs run at once")
+	}
+	leaveQueue(t, third)
+	if !tryStart(t, fourth) {
+		t.Fatal("the last waiting job did not start when a place was free")
+	}
+	if got, want := queueKinds(readQueue(t, dir)), "running playwright,plycq; waiting "; got != want {
+		t.Fatalf("queue %q, want %q", got, want)
+	}
+}
+
+func TestQueueReportsJobsWithAgentEstimateAndWait(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	running, _, err := JoinQueue(dir, JobRequest{Kind: "playwright", Agent: "plyapp-dev", PID: 41, Estimate: 20 * time.Minute}, queueTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer running.Leave()
+	waiting, joined, err := JoinQueue(dir, JobRequest{Kind: "playwright", PID: 42}, queueTime.Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer waiting.Leave()
+	agent, estimate, startedAt := "plyapp-dev", int64(1200), "2026-12-25T21:00:00Z"
+	want := Queue{Kind: QueueKind, SchemaVersion: 1, ObservedAt: "2026-12-25T21:00:10Z", MaxRunning: 2,
+		Running:    []QueueJob{{Kind: "playwright", Agent: &agent, PID: 41, EstimateSeconds: &estimate, QueuedAt: startedAt, StartedAt: &startedAt}},
+		Waiting:    []QueueJob{{Kind: "playwright", PID: 42, QueuedAt: "2026-12-25T21:00:10Z"}},
+		Unreadable: []string{}}
+	if !reflect.DeepEqual(joined, want) {
+		t.Fatalf("queue at join\n%+v\nwant\n%+v", joined, want)
+	}
+	later, err := ReadQueue(dir, queueTime.Add(55*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.ObservedAt, want.Waiting[0].WaitedSeconds = "2026-12-25T21:00:55Z", 45
+	if !reflect.DeepEqual(later, want) {
+		t.Fatalf("queue later\n%+v\nwant\n%+v", later, want)
+	}
+	wantText := "Heavy jobs: 1 of 2 running, 1 waiting\n" +
+		"  running  playwright  agent plyapp-dev  pid 41  estimate 20m0s  since 2026-12-25T21:00:00Z  waited 0s\n" +
+		"  waiting  playwright  pid 42  since 2026-12-25T21:00:10Z  waited 45s"
+	if got := later.Text(); got != wantText {
+		t.Fatalf("text\n%s\nwant\n%s", got, wantText)
+	}
+
+	if started, err := waiting.TryStart(queueTime.Add(70 * time.Second)); err != nil || started {
+		t.Fatalf("started %v, %v", started, err)
+	}
+	leaveQueue(t, running)
+	if started, err := waiting.TryStart(queueTime.Add(70 * time.Second)); err != nil || !started {
+		t.Fatalf("started %v, %v", started, err)
+	}
+	started := readQueue(t, dir).Running
+	if len(started) != 1 || started[0].StartedAt == nil || *started[0].StartedAt != "2026-12-25T21:01:10Z" || started[0].WaitedSeconds != 60 {
+		t.Fatalf("started job %+v", started)
+	}
+}
+
+func TestQueueLiveUnreadableJobFileHoldsAPlaceAndTheRestIsShown(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := filepath.Join(dir, "000001.json")
+	if err := os.WriteFile(unreadable, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := filelock.Acquire(unreadable, filelock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := joinQueue(t, dir, "playwright")
+	second := joinQueue(t, dir, "go-test")
+	if !first.Started() || second.Started() {
+		t.Fatalf("started %v and %v, want one place beside the unreadable job", first.Started(), second.Started())
+	}
+	q := readQueue(t, dir)
+	if got := queueKinds(q); got != "running playwright; waiting go-test" || !reflect.DeepEqual(q.Unreadable, []string{"000001.json"}) {
+		t.Fatalf("queue %q, unreadable %v", got, q.Unreadable)
+	}
+	if got, want := q.Text(), "Heavy jobs: 2 of 2 running, 1 waiting\n"+
+		"  running  playwright  pid 1  since 2026-12-25T21:00:00Z  waited 0s\n"+
+		"  running  unreadable job file 000001.json\n"+
+		"  waiting  go-test  pid 1  since 2026-12-25T21:00:00Z  waited 0s"; got != want {
+		t.Fatalf("text\n%s\nwant\n%s", got, want)
+	}
+
+	if err := owner.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if !tryStart(t, second) {
+		t.Fatal("the place of a dead owner was not freed")
+	}
+	if got, want := jobFiles(t, dir), []string{"000002.json", "000003.json"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("job files %v, want %v", got, want)
+	}
+}
+
+func TestQueueReadOfAMissingDirectoryCreatesNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	q := readQueue(t, dir)
+	if got, want := q.Text(), "Heavy jobs: 0 of 2 running, 0 waiting"; got != want {
+		t.Fatalf("text %q, want %q", got, want)
+	}
+	if q.Running == nil || q.Waiting == nil || q.Unreadable == nil {
+		t.Fatalf("null lists in %+v", q)
+	}
+	if _, err := os.Stat(dir); err == nil {
+		t.Fatal("reading created the queue directory")
+	}
+}
+
+func TestQueueRejectsAnInvalidKindWithoutCreatingTheQueue(t *testing.T) {
+	for _, kind := range []string{"", "Playwright", "go_test", "-go", "go test", strings.Repeat("a", 33)} {
+		dir := filepath.Join(t.TempDir(), "queue")
+		if _, _, err := JoinQueue(dir, JobRequest{Kind: kind, PID: 1}, queueTime); err == nil || !strings.HasPrefix(err.Error(), "invalid_arguments: --kind ") {
+			t.Fatalf("kind %q: %v", kind, err)
+		}
+		if _, err := os.Stat(dir); err == nil {
+			t.Fatalf("kind %q created the queue directory", kind)
+		}
+	}
+}
+
+// The tests below start ply machine run as processes: this test binary as
+// TestQueueHelper, which runs the queue with a short poll and another helper
+// as its command. They follow each process through its pipes, never by time.
+
+const queueHelperVariable = "PLYTEST_QUEUE_HELPER"
+
+func helperCommand(role ...string) []string {
+	return append([]string{os.Args[0], "-test.run=^TestQueueHelper$", "--"}, role...)
+}
+
+func TestQueueHelper(t *testing.T) {
+	if os.Getenv(queueHelperVariable) == "" {
+		return
+	}
+	os.Exit(queueHelper(flag.Args()))
+}
+
+func queueHelper(args []string) int {
+	switch args[0] {
+	case "run": // run <dir> <kind> <agent> <command>...: ply machine run
+		code, err := RunQueued(QueuedRun{Dir: args[1], Job: JobRequest{Kind: args[2], Agent: args[3], PID: os.Getpid()}, Command: args[4:],
+			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Notice: os.Stderr, Now: time.Now, Poll: 5 * time.Millisecond})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "run failed:", err)
+			return 99
+		}
+		return code
+	case "hold": // hold <file>: fail when another command holds the file, else run until stdin ends
+		lock, err := filelock.Acquire(args[1], filelock.Options{Nonblocking: true})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "collision:", err)
+			return 3
+		}
+		fmt.Println("started")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		_ = lock.Release()
+		return 0
+	case "exit": // exit <code>
+		code, _ := strconv.Atoi(args[1])
+		return code
+	case "trap": // name the first signal and exit 5
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		go func() { // a test that gave up closes stdin
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(4)
+		}()
+		fmt.Println("started")
+		fmt.Println("got", <-signals)
+		return 5
+	case "count": // count <signal number>: count that signal until SIGTERM, then tell the count and exit 23
+		number, _ := strconv.Atoi(args[1])
+		signals := make(chan os.Signal, 8)
+		signal.Notify(signals, syscall.Signal(number), syscall.SIGTERM)
+		go func() { // a test that gave up closes stdin
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(4)
+		}()
+		fmt.Println("started")
+		for count := 0; ; {
+			if <-signals == syscall.SIGTERM {
+				fmt.Println("counted", count)
+				return 23
+			}
+			count++
+			fmt.Println("signal", count)
+		}
+	}
+	return 98
+}
+
+type queuedRun struct {
+	t              *testing.T
+	command        *exec.Cmd
+	stdin          *os.File
+	stdout, stderr *bufio.Reader
+	state          *os.ProcessState
+}
+
+// startRun starts ply machine run for one job. A test that hangs is ended
+// after a minute: the runs are killed and their commands' stdin closed, so
+// every read below returns.
+func startRun(t *testing.T, dir, kind, agent string, command []string) *queuedRun {
+	t.Helper()
+	return startRunIn(t, nil, dir, kind, agent, command)
+}
+
+// startRunInOwnGroup starts the run as the leader of a new process group, as a
+// shell starts a foreground job. The command stays in the group of its run.
+func startRunInOwnGroup(t *testing.T, dir, kind, agent string, command []string) *queuedRun {
+	t.Helper()
+	return startRunIn(t, &syscall.SysProcAttr{Setpgid: true}, dir, kind, agent, command)
+}
+
+func startRunIn(t *testing.T, attr *syscall.SysProcAttr, dir, kind, agent string, command []string) *queuedRun {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	args := append([]string{"run", dir, kind, agent}, command...)
+	c := exec.CommandContext(ctx, os.Args[0], helperCommand(args...)[1:]...)
+	c.Env = append(os.Environ(), queueHelperVariable+"=1")
+	c.SysProcAttr = attr
+	pipes := [3][2]*os.File{}
+	for i := range pipes {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pipes[i] = [2]*os.File{r, w}
+	}
+	c.Stdin, c.Stdout, c.Stderr = pipes[0][0], pipes[1][1], pipes[2][1]
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []*os.File{pipes[0][0], pipes[1][1], pipes[2][1]} {
+		_ = f.Close()
+	}
+	run := &queuedRun{t: t, command: c, stdin: pipes[0][1], stdout: bufio.NewReader(pipes[1][0]), stderr: bufio.NewReader(pipes[2][0])}
+	stop := context.AfterFunc(ctx, func() { _ = run.stdin.Close() })
+	t.Cleanup(func() {
+		cancel()
+		stop()
+		_ = run.stdin.Close()
+		_ = c.Process.Kill()
+		run.wait()
+		_ = pipes[1][0].Close()
+		_ = pipes[2][0].Close()
+	})
+	return run
+}
+
+func (r *queuedRun) wait() *os.ProcessState {
+	if r.state == nil {
+		_ = r.command.Wait()
+		r.state = r.command.ProcessState
+	}
+	return r.state
+}
+
+func (r *queuedRun) line(from *bufio.Reader, stream string) string {
+	r.t.Helper()
+	line, err := from.ReadString('\n')
+	if err != nil {
+		r.t.Fatalf("%s ended after %q: %v", stream, line, err)
+	}
+	return strings.TrimSuffix(line, "\n")
+}
+
+// notice reads the next line ply machine run wrote on stderr.
+func (r *queuedRun) notice(wantPrefix string) string {
+	r.t.Helper()
+	line := r.line(r.stderr, "stderr")
+	if !strings.HasPrefix(line, wantPrefix) {
+		r.t.Fatalf("stderr %q, want it to begin %q", line, wantPrefix)
+	}
+	return line
+}
+
+// output reads the next line the command wrote on stdout.
+func (r *queuedRun) output(want string) {
+	r.t.Helper()
+	if line := r.line(r.stdout, "stdout"); line != want {
+		r.t.Fatalf("stdout %q, want %q", line, want)
+	}
+}
+
+// outputEnds waits until the command, the last holder of stdout, has ended.
+func (r *queuedRun) outputEnds() {
+	r.t.Helper()
+	if rest, err := io.ReadAll(r.stdout); err != nil || len(rest) != 0 {
+		r.t.Fatalf("stdout %q, %v, want it to end", rest, err)
+	}
+}
+
+// release ends a hold command and returns the exit code of its run.
+func (r *queuedRun) release() int {
+	r.t.Helper()
+	if err := r.stdin.Close(); err != nil {
+		r.t.Fatal(err)
+	}
+	return r.wait().ExitCode()
+}
+
+func (r *queuedRun) signal(s syscall.Signal) {
+	r.t.Helper()
+	if err := r.command.Process.Signal(s); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+const (
+	noticeWaiting  = "ply machine run: waiting for a place: "
+	noticeStarting = "ply machine run: starting after waiting "
+)
+
+// startHolding starts a job whose command holds file, and waits until the command runs.
+func startHolding(t *testing.T, dir, kind, file string) *queuedRun {
+	t.Helper()
+	run := startRun(t, dir, kind, "", helperCommand("hold", file))
+	run.notice(noticeStarting)
+	run.output("started")
+	return run
+}
+
+func TestQueuedRunsOfOneKindNeverRunAtOnce(t *testing.T) {
+	dir, file := filepath.Join(t.TempDir(), "queue"), filepath.Join(t.TempDir(), "held")
+	first := startHolding(t, dir, "playwright", file)
+	second := startRun(t, dir, "playwright", "", helperCommand("hold", file))
+	second.notice(noticeWaiting)
+	third := startRun(t, dir, "playwright", "", helperCommand("hold", file))
+	third.notice(noticeWaiting)
+
+	if code := first.release(); code != 0 {
+		t.Fatalf("first exit %d", code)
+	}
+	second.notice(noticeStarting)
+	second.output("started")
+	if got, want := queueKinds(readQueue(t, dir)), "running playwright; waiting playwright"; got != want {
+		t.Fatalf("queue %q, want %q", got, want)
+	}
+	if code := second.release(); code != 0 {
+		t.Fatalf("second exit %d", code)
+	}
+	third.notice(noticeStarting)
+	third.output("started")
+	if code := third.release(); code != 0 {
+		t.Fatalf("third exit %d", code)
+	}
+	if files := jobFiles(t, dir); len(files) != 0 {
+		t.Fatalf("job files left: %v", files)
+	}
+}
+
+func TestThirdQueuedRunWaitsWhileTwoRun(t *testing.T) {
+	dir, tmp := filepath.Join(t.TempDir(), "queue"), t.TempDir()
+	first := startRun(t, dir, "playwright", "plyapp-dev", helperCommand("hold", filepath.Join(tmp, "a")))
+	first.notice(noticeStarting)
+	first.output("started")
+	second := startHolding(t, dir, "go-test", filepath.Join(tmp, "b"))
+	third := startRun(t, dir, "plycq", "", helperCommand("hold", filepath.Join(tmp, "c")))
+	want := fmt.Sprintf("%splaywright (agent plyapp-dev, pid %d) and go-test (pid %d) are running", noticeWaiting, first.command.Process.Pid, second.command.Process.Pid)
+	if got := third.notice(noticeWaiting); got != want {
+		t.Fatalf("notice %q, want %q", got, want)
+	}
+	if got, want := queueKinds(readQueue(t, dir)), "running playwright,go-test; waiting plycq"; got != want {
+		t.Fatalf("queue %q, want %q", got, want)
+	}
+
+	if code := second.release(); code != 0 {
+		t.Fatalf("second exit %d", code)
+	}
+	third.notice(noticeStarting)
+	third.output("started")
+	if got, want := queueKinds(readQueue(t, dir)), "running playwright,plycq; waiting "; got != want {
+		t.Fatalf("queue %q, want %q", got, want)
+	}
+}
+
+func TestKilledRunningJobFreesItsPlace(t *testing.T) {
+	dir, file := filepath.Join(t.TempDir(), "queue"), filepath.Join(t.TempDir(), "held")
+	killed := startHolding(t, dir, "playwright", file)
+	killed.signal(syscall.SIGKILL)
+	killed.wait()
+	// The place is free although the command outlives its killed run.
+	if got, want := queueKinds(readQueue(t, dir)), "running ; waiting "; got != want {
+		t.Fatalf("queue %q, want %q", got, want)
+	}
+	// End the command so the next one can hold the file.
+	killed.release()
+	killed.outputEnds()
+
+	next := startRun(t, dir, "playwright", "", helperCommand("hold", file))
+	next.notice(noticeStarting)
+	next.output("started")
+	if got, want := jobFiles(t, dir), []string{"000001.json"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("job files %v, want %v", got, want)
+	}
+}
+
+func TestKilledWaitingJobDoesNotBlockTheJobsBehindIt(t *testing.T) {
+	dir, file := filepath.Join(t.TempDir(), "queue"), filepath.Join(t.TempDir(), "held")
+	first := startHolding(t, dir, "playwright", file)
+	killed := startRun(t, dir, "playwright", "", helperCommand("hold", file))
+	killed.notice(noticeWaiting)
+	last := startRun(t, dir, "playwright", "", helperCommand("hold", file))
+	last.notice(noticeWaiting)
+
+	killed.signal(syscall.SIGKILL)
+	killed.wait()
+	if code := first.release(); code != 0 {
+		t.Fatalf("first exit %d", code)
+	}
+	last.notice(noticeStarting)
+	last.output("started")
+	if got, want := jobFiles(t, dir), []string{"000003.json"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("job files %v, want %v", got, want)
+	}
+}
+
+func TestSignalToAWaitingRunRemovesItsEntry(t *testing.T) {
+	dir, file := filepath.Join(t.TempDir(), "queue"), filepath.Join(t.TempDir(), "held")
+	startHolding(t, dir, "playwright", file)
+	waiting := startRun(t, dir, "playwright", "", helperCommand("hold", file))
+	waiting.notice(noticeWaiting)
+
+	waiting.signal(syscall.SIGTERM)
+	if state := waiting.wait(); state.Success() {
+		t.Fatalf("the signalled run ended with %v", state)
+	}
+	if got, want := queueKinds(readQueue(t, dir)), "running playwright; waiting "; got != want {
+		t.Fatalf("queue %q, want %q", got, want)
+	}
+	if got, want := jobFiles(t, dir), []string{"000001.json"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("job files %v, want %v", got, want)
+	}
+}
+
+func TestQueuedRunEndsWithTheExitCodeOfItsCommand(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	run := startRun(t, dir, "go-test", "", helperCommand("exit", "7"))
+	run.notice(noticeStarting)
+	if code := run.wait().ExitCode(); code != 7 {
+		t.Fatalf("exit %d, want 7", code)
+	}
+	if files := jobFiles(t, dir); len(files) != 0 {
+		t.Fatalf("job files left: %v", files)
+	}
+}
+
+func TestQueuedRunPassesTerminateAndHangupToItsCommand(t *testing.T) {
+	for _, s := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
+		t.Run(s.String(), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "queue")
+			run := startRun(t, dir, "go-test", "", helperCommand("trap"))
+			run.notice(noticeStarting)
+			run.output("started")
+			run.signal(s)
+			run.output("got " + s.String())
+			if code := run.wait().ExitCode(); code != 5 {
+				t.Fatalf("exit %d, want the 5 of the command", code)
+			}
+			if files := jobFiles(t, dir); len(files) != 0 {
+				t.Fatalf("job files left: %v", files)
+			}
+		})
+	}
+}
+
+// Ctrl-C and Ctrl-\ reach every process of the foreground group, so the
+// command gets them from the terminal; a second one from its run could
+// interrupt the command's own cleanup.
+func TestQueuedRunLeavesInterruptAndQuitToTheTerminal(t *testing.T) {
+	for _, s := range []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT} {
+		t.Run(s.String(), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "queue")
+			run := startRunInOwnGroup(t, dir, "go-test", "", helperCommand("count", strconv.Itoa(int(s))))
+			run.notice(noticeStarting)
+			run.output("started")
+			// As the terminal does: one signal to the group, which is the run and its command.
+			if err := syscall.Kill(-run.command.Process.Pid, s); err != nil {
+				t.Fatal(err)
+			}
+			run.output("signal 1")
+			// One that only the run gets is not for the command either.
+			run.signal(s)
+			// The run handles its signals in order, so the count is final when SIGTERM reaches the command.
+			run.signal(syscall.SIGTERM)
+			run.output("counted 1")
+			if code := run.wait().ExitCode(); code != 23 {
+				t.Fatalf("exit %d, want the 23 of the command", code)
+			}
+			if files := jobFiles(t, dir); len(files) != 0 {
+				t.Fatalf("job files left: %v", files)
+			}
+		})
+	}
+}
+
+func TestQueuedRunWhoseCommandDiesOfASignalEndsWith128PlusTheSignal(t *testing.T) {
+	dir, file := filepath.Join(t.TempDir(), "queue"), filepath.Join(t.TempDir(), "held")
+	run := startHolding(t, dir, "go-test", file)
+	run.signal(syscall.SIGTERM)
+	if code := run.wait().ExitCode(); code != 128+int(syscall.SIGTERM) {
+		t.Fatalf("exit %d, want %d", code, 128+int(syscall.SIGTERM))
+	}
+	if files := jobFiles(t, dir); len(files) != 0 {
+		t.Fatalf("job files left: %v", files)
+	}
+}
+
+func TestQueuedRunOfAMissingCommandFailsAndLeavesTheQueue(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	var notice strings.Builder
+	_, err := RunQueued(QueuedRun{Dir: dir, Job: JobRequest{Kind: "go-test", PID: 1}, Command: []string{filepath.Join(dir, "missing")},
+		Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard, Notice: &notice, Now: func() time.Time { return queueTime }, Poll: time.Millisecond})
+	if err == nil || !strings.HasPrefix(err.Error(), "command_failed: ") {
+		t.Fatalf("error %v", err)
+	}
+	if files := jobFiles(t, dir); len(files) != 0 {
+		t.Fatalf("job files left: %v", files)
+	}
+}

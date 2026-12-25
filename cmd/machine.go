@@ -16,7 +16,7 @@ import (
 )
 
 func newMachineCommand(read func() (machine.Status, error), processes func() ([]machine.Process, error), readHistory func() (machine.History, error), labelsPath func() (string, error)) *cobra.Command {
-	group := &cobra.Command{Use: "machine", Short: "Read how hard this machine is working", Args: cobra.NoArgs,
+	group := &cobra.Command{Use: "machine", Short: "Read machine load and run heavy jobs in a queue", Args: cobra.NoArgs,
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil }}
 	format, withProcesses := "text", false
 	status := &cobra.Command{Use: "status", Short: "Show load per logical core and memory pressure without reading a workspace", Args: cobra.NoArgs,
@@ -290,5 +290,13 @@ func init() {
 			home, err := os.UserHomeDir()
 			return filepath.Join(home, filepath.FromSlash(machine.LabelsFile)), err
 		}))
+	queue := machineQueue{
+		dir:   func() (string, error) { return machine.DefaultQueueDir(os.Getenv, os.UserHomeDir) },
+		now:   time.Now,
+		actor: func() string { return os.Getenv("PLY_ACTOR") },
+		poll:  time.Second,
+		exit:  os.Exit,
+	}
+	group.AddCommand(newMachineRunCommand(queue), newMachineQueueCommand(queue))
 	RootCmd.AddCommand(group)
 }

@@ -102,6 +102,11 @@ type snapshot struct {
 
 // DefaultTimelineDir is $XDG_STATE_HOME/ply/machine-timeline, by default below ~/.local/state.
 func DefaultTimelineDir(getenv func(string) string, home func() (string, error)) (string, error) {
+	return stateDir(getenv, home, TimelineDir)
+}
+
+// stateDir is name below $XDG_STATE_HOME, by default below ~/.local/state.
+func stateDir(getenv func(string) string, home func() (string, error), name string) (string, error) {
 	state := getenv("XDG_STATE_HOME")
 	if !filepath.IsAbs(state) {
 		h, err := home()
@@ -110,7 +115,7 @@ func DefaultTimelineDir(getenv func(string) string, home func() (string, error))
 		}
 		state = filepath.Join(h, ".local", "state")
 	}
-	return filepath.Join(state, filepath.FromSlash(TimelineDir)), nil
+	return filepath.Join(state, filepath.FromSlash(name)), nil
 }
 
 // Record reads the processes at now and stores the CPU time each program used

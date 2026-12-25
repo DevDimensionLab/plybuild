@@ -1,0 +1,415 @@
+package machine
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/filelock"
+)
+
+// QueueKind is the kind of ply machine queue.
+const QueueKind = "MachineQueue@1"
+
+// QueueDir is the directory below $XDG_STATE_HOME. It holds one <sequence>.json
+// per heavy job that runs or waits on this machine, and the lock of the queue.
+//
+// The process of a job holds an exclusive lock on its own file for as long as
+// it lives, so a file that can be locked belongs to a dead process and is
+// removed by whoever reads the queue next. The pid in the file is only shown.
+// Files are created, probed, changed and removed under the lock of the queue,
+// and written in place: a rename would leave the owner's lock on the old file.
+const QueueDir = "ply/machine-queue"
+
+// MaxHeavyJobs is how many heavy jobs run at once on the machine; of one kind, one.
+const MaxHeavyJobs = 2
+
+const (
+	queueLock  = ".lock"
+	jobWaiting = "waiting"
+	jobRunning = "running"
+)
+
+var jobKind = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// QueueJob is one heavy job as ply machine queue shows it. WaitedSeconds is the
+// time from QueuedAt to StartedAt, or until now for a job that still waits.
+type QueueJob struct {
+	Kind            string  `json:"kind"`
+	Agent           *string `json:"agent"`
+	PID             int     `json:"pid"`
+	EstimateSeconds *int64  `json:"estimate_seconds"`
+	QueuedAt        string  `json:"queued_at"`
+	StartedAt       *string `json:"started_at"`
+	WaitedSeconds   int64   `json:"waited_seconds"`
+}
+
+// Queue is the heavy jobs of this machine: those that run, those that wait in
+// the order they came, and the files of live jobs that cannot be read, each of
+// which holds a place.
+type Queue struct {
+	Kind          string     `json:"kind"`
+	SchemaVersion int        `json:"schema_version"`
+	ObservedAt    string     `json:"observed_at"`
+	MaxRunning    int        `json:"max_running"`
+	Running       []QueueJob `json:"running"`
+	Waiting       []QueueJob `json:"waiting"`
+	Unreadable    []string   `json:"unreadable"`
+}
+
+// JobRequest is what a job tells the queue about itself. Agent is empty when
+// only the process is known; Estimate is shown and never acted on.
+type JobRequest struct {
+	Kind     string
+	Agent    string
+	PID      int
+	Estimate time.Duration
+}
+
+// jobFile is the content of a job's file.
+type jobFile struct {
+	State           string  `json:"state"`
+	Kind            string  `json:"kind"`
+	Agent           *string `json:"agent"`
+	PID             int     `json:"pid"`
+	EstimateSeconds *int64  `json:"estimate_seconds"`
+	QueuedAt        string  `json:"queued_at"`
+	StartedAt       *string `json:"started_at"`
+}
+
+// queueEntry is the file of a live job; job is nil when it cannot be read.
+type queueEntry struct {
+	seq  int
+	name string
+	job  *jobFile
+}
+
+// QueuePlace is a job's own entry in the queue. Its process holds it until
+// Leave or until the process ends.
+type QueuePlace struct {
+	dir, path string
+	seq       int
+	own       *filelock.Lock
+	job       jobFile
+}
+
+// DefaultQueueDir is $XDG_STATE_HOME/ply/machine-queue, by default below ~/.local/state.
+func DefaultQueueDir(getenv func(string) string, home func() (string, error)) (string, error) {
+	return stateDir(getenv, home, QueueDir)
+}
+
+// ValidJobKind accepts a short identifier of lower-case letters, digits and hyphens.
+func ValidJobKind(kind string) error {
+	if !jobKind.MatchString(kind) {
+		return fmt.Errorf("%s: --kind must be 1 to 32 lower-case letters, digits and hyphens, and not begin with a hyphen", codeInvalidArgs)
+	}
+	return nil
+}
+
+// ReadQueue shows the queue in dir at now and removes the files of dead jobs.
+// A directory that does not exist is an empty queue and is not created.
+func ReadQueue(dir string, now time.Time) (Queue, error) {
+	if err := queueSupported(); err != nil {
+		return Queue{}, err
+	}
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return queueOf(nil, now), nil
+	}
+	var q Queue
+	err := underQueueLock(dir, func() error {
+		entries, err := liveEntries(dir, 0)
+		q = queueOf(entries, now)
+		return err
+	})
+	return q, err
+}
+
+// JoinQueue adds a job last in the queue of dir and starts it when the queue
+// lets it; Started tells which. The queue returned includes the job.
+func JoinQueue(dir string, r JobRequest, now time.Time) (*QueuePlace, Queue, error) {
+	if err := ValidJobKind(r.Kind); err != nil {
+		return nil, Queue{}, err
+	}
+	if err := queueSupported(); err != nil {
+		return nil, Queue{}, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, Queue{}, err
+	}
+	p := &QueuePlace{dir: dir, job: jobFile{State: jobWaiting, Kind: r.Kind, PID: r.PID, QueuedAt: queueStamp(now)}}
+	if r.Agent != "" {
+		p.job.Agent = &r.Agent
+	}
+	if r.Estimate > 0 {
+		seconds := int64(r.Estimate / time.Second)
+		p.job.EstimateSeconds = &seconds
+	}
+	var q Queue
+	err := underQueueLock(dir, func() error {
+		entries, err := liveEntries(dir, 0)
+		if err != nil {
+			return err
+		}
+		p.seq = 1
+		if len(entries) > 0 {
+			p.seq = entries[len(entries)-1].seq + 1
+		}
+		name := jobFileName(p.seq)
+		p.path = filepath.Join(dir, name)
+		if p.own, err = filelock.Acquire(p.path, filelock.Options{}); err != nil {
+			return err
+		}
+		entries = append(entries, queueEntry{seq: p.seq, name: name, job: &p.job})
+		job := p.job
+		if mayStart(entries, p.seq) {
+			job = startedJob(job, now)
+		}
+		if err := p.write(job); err != nil {
+			_ = os.Remove(p.path)
+			_ = p.own.Release()
+			return err
+		}
+		q = queueOf(entries, now)
+		return nil
+	})
+	if err != nil {
+		return nil, Queue{}, err
+	}
+	return p, q, nil
+}
+
+// Started reports whether the job has got its place to run.
+func (p *QueuePlace) Started() bool { return p.job.State == jobRunning }
+
+// TryStart reads the queue once and starts the job when the queue lets it.
+func (p *QueuePlace) TryStart(now time.Time) (bool, error) {
+	if p.Started() {
+		return true, nil
+	}
+	err := underQueueLock(p.dir, func() error {
+		entries, err := liveEntries(p.dir, p.seq)
+		if err != nil {
+			return err
+		}
+		own := sort.Search(len(entries), func(i int) bool { return entries[i].seq >= p.seq })
+		if own == len(entries) || entries[own].seq != p.seq {
+			return fmt.Errorf("%s: the queue entry %s of this job is gone", ReasonReadFailed, p.path)
+		}
+		entries[own].job = &p.job
+		if !mayStart(entries, p.seq) {
+			return nil
+		}
+		return p.write(startedJob(p.job, now))
+	})
+	return p.Started(), err
+}
+
+// Leave removes the job from the queue. If the queue cannot be locked, the
+// entry is left for the next reader, which finds its owner gone.
+func (p *QueuePlace) Leave() error {
+	err := underQueueLock(p.dir, func() error { return os.Remove(p.path) })
+	if releaseErr := p.own.Release(); releaseErr != nil && err == nil {
+		err = releaseErr
+	}
+	return err
+}
+
+// write stores job in the place's file, in place so that the lock stays on it.
+func (p *QueuePlace) write(job jobFile) error {
+	b, err := json.Marshal(job)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(p.path, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	p.job = job
+	return nil
+}
+
+func startedJob(job jobFile, now time.Time) jobFile {
+	at := queueStamp(now)
+	job.State, job.StartedAt = jobRunning, &at
+	return job
+}
+
+func jobFileName(seq int) string { return fmt.Sprintf("%06d.json", seq) }
+
+// mayStart is the admission rule for the waiting job seq: fewer than
+// MaxHeavyJobs run, none of them has its kind, and no job that came before it
+// could start now. A job so passes those that wait for their own kind.
+// entries are in sequence order; an unreadable one holds a place.
+func mayStart(entries []queueEntry, seq int) bool {
+	running, kinds := 0, map[string]bool{}
+	for _, e := range entries {
+		switch {
+		case e.job == nil:
+			running++
+		case e.job.State == jobRunning:
+			running++
+			kinds[e.job.Kind] = true
+		}
+	}
+	if running >= MaxHeavyJobs {
+		return false
+	}
+	for _, e := range entries {
+		if e.job == nil || e.job.State != jobWaiting {
+			continue
+		}
+		free := !kinds[e.job.Kind]
+		if e.seq == seq {
+			return free
+		}
+		if free {
+			return false // the earlier job starts first
+		}
+	}
+	return false
+}
+
+// liveEntries lists the files of the live jobs in dir in sequence order and
+// removes those whose owner is dead. own is the caller's sequence, which it
+// holds itself; 0 for none. Call it under the lock of the queue.
+func liveEntries(dir string, own int) ([]queueEntry, error) {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var entries []queueEntry
+	for _, f := range files {
+		seq, err := strconv.Atoi(strings.TrimSuffix(f.Name(), ".json"))
+		if err != nil || seq < 1 || f.Name() != jobFileName(seq) || !f.Type().IsRegular() {
+			continue // not a job file
+		}
+		path := filepath.Join(dir, f.Name())
+		if seq != own {
+			probe, err := filelock.Acquire(path, filelock.Options{Nonblocking: true})
+			if err == nil { // nobody holds it: the owner is dead
+				removeErr := os.Remove(path)
+				_ = probe.Release()
+				if removeErr != nil {
+					return nil, removeErr
+				}
+				continue
+			}
+			if !errors.Is(err, filelock.ErrBusy) {
+				return nil, err
+			}
+		}
+		entries = append(entries, queueEntry{seq: seq, name: f.Name(), job: readJob(path)})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].seq < entries[j].seq })
+	return entries, nil
+}
+
+// readJob is the job in the file at path, or nil when it cannot be read.
+func readJob(path string) *jobFile {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var job jobFile
+	if json.Unmarshal(b, &job) != nil || (job.State != jobWaiting && job.State != jobRunning) || ValidJobKind(job.Kind) != nil {
+		return nil
+	}
+	if _, err := time.Parse(time.RFC3339, job.QueuedAt); err != nil {
+		return nil
+	}
+	if job.StartedAt != nil {
+		if _, err := time.Parse(time.RFC3339, *job.StartedAt); err != nil {
+			return nil
+		}
+	}
+	if (job.State == jobRunning) != (job.StartedAt != nil) {
+		return nil
+	}
+	return &job
+}
+
+// queueSupported refuses Windows, where a locked file cannot be read or
+// written in place by others.
+func queueSupported() error {
+	if runtime.GOOS == "windows" {
+		return errors.New("unsupported_os: the machine queue needs Unix file locks")
+	}
+	return nil
+}
+
+func underQueueLock(dir string, do func() error) error {
+	lock, err := filelock.Acquire(filepath.Join(dir, queueLock), filelock.Options{})
+	if err != nil {
+		return err
+	}
+	err = do()
+	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
+		err = releaseErr
+	}
+	return err
+}
+
+func queueOf(entries []queueEntry, now time.Time) Queue {
+	q := Queue{Kind: QueueKind, SchemaVersion: 1, ObservedAt: queueStamp(now), MaxRunning: MaxHeavyJobs,
+		Running: []QueueJob{}, Waiting: []QueueJob{}, Unreadable: []string{}}
+	for _, e := range entries {
+		if e.job == nil {
+			q.Unreadable = append(q.Unreadable, e.name)
+			continue
+		}
+		job := QueueJob{Kind: e.job.Kind, Agent: e.job.Agent, PID: e.job.PID, EstimateSeconds: e.job.EstimateSeconds,
+			QueuedAt: e.job.QueuedAt, StartedAt: e.job.StartedAt}
+		until := now
+		if job.StartedAt != nil {
+			until, _ = time.Parse(time.RFC3339, *job.StartedAt)
+		}
+		queued, _ := time.Parse(time.RFC3339, job.QueuedAt)
+		job.WaitedSeconds = max(0, int64(until.Sub(queued)/time.Second))
+		if job.StartedAt != nil {
+			q.Running = append(q.Running, job)
+		} else {
+			q.Waiting = append(q.Waiting, job)
+		}
+	}
+	return q
+}
+
+func queueStamp(t time.Time) string { return t.UTC().Truncate(time.Second).Format(time.RFC3339) }
+
+// Text is the queue as lines: the jobs that run, then those that wait in order.
+func (q Queue) Text() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Heavy jobs: %d of %d running, %d waiting", len(q.Running)+len(q.Unreadable), q.MaxRunning, len(q.Waiting))
+	line := func(state string, j QueueJob, since string) {
+		fmt.Fprintf(&b, "\n  %s  %s", state, j.who())
+		if j.EstimateSeconds != nil {
+			fmt.Fprintf(&b, "  estimate %s", time.Duration(*j.EstimateSeconds)*time.Second)
+		}
+		fmt.Fprintf(&b, "  since %s  waited %s", since, time.Duration(j.WaitedSeconds)*time.Second)
+	}
+	for _, j := range q.Running {
+		line(jobRunning, j, *j.StartedAt)
+	}
+	for _, name := range q.Unreadable {
+		fmt.Fprintf(&b, "\n  %s  unreadable job file %s", jobRunning, name)
+	}
+	for _, j := range q.Waiting {
+		line(jobWaiting, j, j.QueuedAt)
+	}
+	return b.String()
+}
+
+func (j QueueJob) who() string {
+	if j.Agent == nil {
+		return fmt.Sprintf("%s  pid %d", j.Kind, j.PID)
+	}
+	return fmt.Sprintf("%s  agent %s  pid %d", j.Kind, *j.Agent, j.PID)
+}
