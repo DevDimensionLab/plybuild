@@ -44,6 +44,14 @@ func TestPublishRejectsInvalidReviewBeforeCreatingStore(t *testing.T) {
 		{name: "missing video", manifest: `{"format_version":2,"title":"Review","video":"absent.mp4"}`, detail: `review.json video names "absent.mp4", which must be a file at the root of the package`},
 		{name: "missing poster", manifest: `{"format_version":2,"title":"Review","poster":"absent.png"}`, detail: `review.json poster names "absent.png", which must be a file at the root of the package`},
 		{name: "invalid poster", manifest: `{"format_version":2,"title":"Review","poster":true}`, detail: "review.json poster must be a file name"},
+		{name: "density list", manifest: `{"format_version":2,"title":"Review","images":["shot.PNG"],"image_density":[3]}`, detail: "review.json image_density must be an object from image file name to 1, 2 or 3"},
+		{name: "density null", manifest: `{"format_version":2,"title":"Review","images":["shot.PNG"],"image_density":null}`, detail: "review.json image_density must be an object from image file name to 1, 2 or 3"},
+		{name: "density unlisted image", manifest: `{"format_version":2,"title":"Review","images":["shot.PNG"],"image_density":{"poster.png":2}}`, detail: `review.json image_density names "poster.png", which is not listed in images`},
+		{name: "density svg", manifest: `{"format_version":2,"title":"Review","images":["diagram.svg"],"image_density":{"diagram.svg":2}}`, detail: `review.json image_density names "diagram.svg", which is an .svg and has no density`},
+		{name: "density zero", manifest: `{"format_version":2,"title":"Review","images":["shot.PNG"],"image_density":{"shot.PNG":0}}`, detail: `review.json image_density for "shot.PNG" must be the integer 1, 2 or 3`},
+		{name: "density four", manifest: `{"format_version":2,"title":"Review","images":["shot.PNG"],"image_density":{"shot.PNG":4}}`, detail: `review.json image_density for "shot.PNG" must be the integer 1, 2 or 3`},
+		{name: "density fractional", manifest: `{"format_version":2,"title":"Review","images":["shot.PNG"],"image_density":{"shot.PNG":2.5}}`, detail: `review.json image_density for "shot.PNG" must be the integer 1, 2 or 3`},
+		{name: "density string", manifest: `{"format_version":2,"title":"Review","images":["shot.PNG"],"image_density":{"shot.PNG":"2"}}`, detail: `review.json image_density for "shot.PNG" must be the integer 1, 2 or 3`},
 		{name: "unlisted slide image", manifest: manifest, slides: "![Diagram](diagram.svg)", detail: `"slides.md" references image "diagram.svg", which is not listed in review.json images`},
 	}
 	for _, tt := range tests {
@@ -130,5 +138,23 @@ func TestPublishStoresOtherCategoryWithoutReviewManifest(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(run.Path, "entry.md"))
 	if err != nil || string(got) != contents {
 		t.Errorf("stored entry = %q, %v, want %q", got, err, contents)
+	}
+}
+
+func TestPublishStoresReviewImageDensityUnchanged(t *testing.T) {
+	dir := reviewSource(t)
+	manifest := `{"format_version":2,"title":"Review","images":["diagram.svg","shot.PNG","poster.png"],"image_density":{"shot.PNG":3,"poster.png":2}}`
+	for name, contents := range map[string]string{"slides.md": "# Review", "review.json": manifest} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := Open(filepath.Join(t.TempDir(), "publications")).Publish(Request{Project: "a", Category: "review", Dir: dir, Entry: "slides.md", Title: "Review"})
+	if err != nil || run.Run == "" {
+		t.Fatalf("publish run = %q, error = %v", run.Run, err)
+	}
+	got, err := os.ReadFile(filepath.Join(run.Path, "review.json"))
+	if err != nil || string(got) != manifest {
+		t.Errorf("stored review.json = %q, %v, want %q", got, err, manifest)
 	}
 }

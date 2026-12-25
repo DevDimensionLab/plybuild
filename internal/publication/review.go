@@ -77,6 +77,7 @@ func validateReview(r Request, files []sourceFile, raw []byte) error {
 		Title, Images, Video, Poster json.RawMessage
 		FormatVersion                json.RawMessage `json:"format_version"`
 		VideoSteps                   json.RawMessage `json:"video_steps"`
+		ImageDensity                 json.RawMessage `json:"image_density"`
 	}
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &manifest) != nil || manifest == nil {
 		return invalid(reviewManifest + " must contain a valid JSON object")
@@ -116,6 +117,23 @@ func validateReview(r Request, files []sourceFile, raw []byte) error {
 				images[*name] = true
 			default:
 				return invalid(fmt.Sprintf("%s image names %q, which must have a .png or .svg extension", reviewManifest, *name))
+			}
+		}
+	}
+	if manifest.ImageDensity != nil {
+		var density map[string]json.RawMessage
+		if json.Unmarshal(manifest.ImageDensity, &density) != nil || density == nil {
+			return invalid(reviewManifest + " image_density must be an object from image file name to 1, 2 or 3")
+		}
+		for name, value := range density {
+			if !images[name] {
+				return invalid(fmt.Sprintf("%s image_density names %q, which is not listed in images", reviewManifest, name))
+			}
+			if strings.EqualFold(path.Ext(name), ".svg") {
+				return invalid(fmt.Sprintf("%s image_density names %q, which is an .svg and has no density", reviewManifest, name))
+			}
+			if n := string(value); n != "1" && n != "2" && n != "3" {
+				return invalid(fmt.Sprintf("%s image_density for %q must be the integer 1, 2 or 3", reviewManifest, name))
 			}
 		}
 	}
