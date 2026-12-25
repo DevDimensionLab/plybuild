@@ -49,9 +49,12 @@ func (f *fakeCompactHerdr) Get(i agentwork.Identity) (agentwork.Observation, err
 func (f *fakeCompactHerdr) PaneText(string, int, bool) (string, error) {
 	return f.screen, nil
 }
-func (f *fakeCompactHerdr) Tabs() ([]agentwork.Tab, error)   { return nil, nil }
-func (f *fakeCompactHerdr) RenameTab(string, string) error   { return nil }
-func (f *fakeCompactHerdr) Panes() ([]agentwork.Pane, error) { return nil, nil }
+func (f *fakeCompactHerdr) Tabs() ([]agentwork.Tab, error) { return nil, nil }
+func (f *fakeCompactHerdr) ReportDisplayAgent(string, string, string, time.Duration) error {
+	return nil
+}
+func (f *fakeCompactHerdr) ClearDisplayAgent(string, string) error { return nil }
+func (f *fakeCompactHerdr) Panes() ([]agentwork.Pane, error)       { return nil, nil }
 func (f *fakeCompactHerdr) Prompt(_ agentwork.Identity, message string) error {
 	f.sent = append(f.sent, message)
 	return nil
@@ -75,7 +78,7 @@ func runCompact(t *testing.T, herdr *fakeCompactHerdr, cwd string, args ...strin
 	t.Helper()
 	clock := registerNow.Add(herdr.clockOffset)
 	agent := &cobra.Command{Use: "agent"}
-	agent.AddCommand(newAgentCompactCommand(agentMessageDependencies{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependenciesAt(cwd)}, herdr: herdr,
+	agent.AddCommand(newAgentCompactCommand(agentMessageDependencies{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependenciesAt(cwd), now: func() time.Time { return registerNow }}, herdr: herdr,
 		now: func() time.Time { return clock }, sleep: func(d time.Duration) { clock = clock.Add(d) }}))
 	agent.SilenceUsage, agent.SilenceErrors = true, true // as RootCmd under ExecuteE
 	before := 10

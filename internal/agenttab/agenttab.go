@@ -1,8 +1,7 @@
-// Package agenttab is the status prefix Ply sets in front of a Herdr tab
-// label: an emoji and one space chosen by the agent's role and the state of
-// its status post. The table here is the only list of the emojis; readers get
-// the label without prefix from ply agent list (tab_name). A label is display
-// only and never identifies an agent.
+// Package agenttab is the status emoji Ply shows before an agent's name in
+// Herdr's display agent of its pane: an emoji and one space chosen by the
+// agent's role and the state of its status post. The table here is the only
+// list of the emojis.
 package agenttab
 
 import (
@@ -35,23 +34,6 @@ var emojis = map[bool]map[string]string{
 	},
 }
 
-// known are the prefixes Split removes: each emoji of the table, also
-// without its U+FE0F, followed by one space.
-var known = func() []string {
-	seen := map[string]bool{}
-	for _, byState := range emojis {
-		for _, emoji := range byState {
-			seen[emoji+" "] = true
-			seen[strings.TrimSuffix(emoji, "\uFE0F")+" "] = true
-		}
-	}
-	var prefixes []string
-	for prefix := range seen {
-		prefixes = append(prefixes, prefix)
-	}
-	return prefixes
-}()
-
 // Prefix is the emoji and space for role and state, or "" when the owner has
 // chosen none.
 func Prefix(role, state string) string {
@@ -59,24 +41,6 @@ func Prefix(role, state string) string {
 		return emoji + " "
 	}
 	return ""
-}
-
-// Split separates a known prefix from the rest of label; prefix is "" when
-// label starts with none. At most one known prefix can match, since each ends
-// in a space and none is the start of another.
-func Split(label string) (prefix, bare string) {
-	for _, candidate := range known {
-		if strings.HasPrefix(label, candidate) {
-			return candidate, label[len(candidate):]
-		}
-	}
-	return "", label
-}
-
-// Want is label with its known prefix replaced by prefix.
-func Want(label, prefix string) string {
-	_, bare := Split(label)
-	return prefix + bare
 }
 
 // Legend is the table as one line of text for help: each role, then each

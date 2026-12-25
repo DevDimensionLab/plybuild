@@ -49,10 +49,10 @@ func publisherConversation() string {
 }
 
 func newPublicationCommand(d workspace.Dependencies) *cobra.Command {
-	return newPublicationCommandWith(d, systemAbsoluteStateDirectory, systemFolderTrustConfig, agentlaunch.Start)
+	return newPublicationCommandWith(d, systemAbsoluteStateDirectory, systemFolderTrustConfig, agentlaunch.Start, systemAgentRegisterDependencies().displayQuestion)
 }
 
-func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, config folderTrustConfig, start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error)) *cobra.Command {
+func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, config folderTrustConfig, start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error), display questionDisplay) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "publication",
 		Short: "Publish, list, show and withdraw runs that other applications deliver through Ply",
@@ -181,7 +181,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			var questionID string
 			if ask {
 				var askErr error
-				questionID, askErr = question.ask(deps, v.Run)
+				questionID, askErr = question.ask(displayed(deps, cmd, question.root, display), v.Run)
 				err = errors.Join(err, askErr)
 			}
 			if writeErr := writePublicationPublish(cmd.OutOrStdout(), format, v, questionID); writeErr != nil && err == nil {

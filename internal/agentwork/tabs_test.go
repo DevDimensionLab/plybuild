@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTabsReadsTheLabelOfEveryTab(t *testing.T) {
@@ -110,25 +111,39 @@ func TestListCarriesTheHerdrNameOfEachAgent(t *testing.T) {
 	}
 }
 
-func TestRenameTabSetsTheLabelOfOneTab(t *testing.T) {
+// Ply's display agent is Herdr pane metadata of source ply, limited to the
+// agent's provider; a report with a time limit carries it in milliseconds.
+func TestDisplayAgentIsPaneMetadataOfSourcePly(t *testing.T) {
 	var calls [][]string
 	h := fakeHerdr(func(_ context.Context, args []string) (string, error) {
 		calls = append(calls, args)
-		return `{"id":"cli:tab:rename","result":{"tab":{"label":"🤖 dev","tab_id":"w7:t1","workspace_id":"w7"},"type":"tab_info"}}`, nil
+		return "", nil
 	})
-	if err := h.RenameTab("w7:t1", "🤖 dev"); err != nil {
+	if err := h.ReportDisplayAgent("w1:p1", "claude", "🤖 dev", 90*time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(calls, [][]string{{"tab", "rename", "w7:t1", "🤖 dev"}}) {
-		t.Fatalf("calls %v", calls)
+	if err := h.ReportDisplayAgent("w1:p1", "codex", "🌱 plan", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ClearDisplayAgent("w1:p2", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"pane", "report-metadata", "w1:p1", "--source", "ply", "--agent", "claude", "--display-agent", "🤖 dev", "--ttl-ms", "5400000"},
+		{"pane", "report-metadata", "w1:p1", "--source", "ply", "--agent", "codex", "--display-agent", "🌱 plan"},
+		{"pane", "report-metadata", "w1:p2", "--source", "ply", "--agent", "claude", "--clear-display-agent"},
+	}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls %q, want %q", calls, want)
 	}
 }
 
-func TestRenameTabFailsWithoutSourceTextWhenHerdrRefuses(t *testing.T) {
-	h := fakeHerdr(func(context.Context, []string) (string, error) {
-		return `{"error":{"code":"tab_not_found","message":"synthetic-private"},"id":"cli:tab:rename"}`, nil
-	})
-	if err := h.RenameTab("w7:t9", "x"); err == nil || strings.Contains(err.Error(), "synthetic-private") {
-		t.Fatalf("error %v", err)
+func TestDisplayAgentFailsWithoutSourceTextWhenHerdrRefuses(t *testing.T) {
+	h := fakeHerdr(func(context.Context, []string) (string, error) { return "", fmt.Errorf("synthetic-private-error") })
+	if err := h.ReportDisplayAgent("w1:p1", "claude", "🤖 dev", time.Hour); err == nil || strings.Contains(err.Error(), "synthetic-private") {
+		t.Fatalf("report error %v", err)
+	}
+	if err := h.ClearDisplayAgent("w1:p1", "claude"); err == nil || strings.Contains(err.Error(), "synthetic-private") {
+		t.Fatalf("clear error %v", err)
 	}
 }

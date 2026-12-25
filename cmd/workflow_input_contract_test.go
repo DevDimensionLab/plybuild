@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -75,9 +77,17 @@ func hiStoreDirs(t *testing.T, root string) map[workspace.ProjectID]string {
 	return out
 }
 
+// noQuestionDisplay syncs no display.
+func noQuestionDisplay(io.Writer, string, humaninput.Question) {}
+
 func hiRun(t *testing.T, d humaninput.Dependencies, args ...string) (json.RawMessage, error) {
 	t.Helper()
-	c := newWorkflowInputCommand(d)
+	return hiRunWith(t, d, noQuestionDisplay, args...)
+}
+
+func hiRunWith(t *testing.T, d humaninput.Dependencies, display questionDisplay, args ...string) (json.RawMessage, error) {
+	t.Helper()
+	c := newWorkflowInputCommand(d, display)
 	var out, errout bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&errout)
@@ -963,6 +973,61 @@ func TestAnswerRequestsBacklogWake(t *testing.T) {
 		t.Fatalf("repeat answer: %s, %v", out, err)
 	}
 	assertWakeRequested(t, "b", false)
+}
+
+// Asking, answering and withdrawing a question sync the display of the
+// session that asked it, in the question's workspace; a repeated ask or
+// withdraw that changes nothing does not.
+func TestWorkflowInputQuestionEventsSyncTheDisplayOfTheAsker(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, repo := hiWorkspace(t, root)
+	t.Chdir(repo)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "3087ad01-0000-4000-8000-000000000001")
+	type event struct{ root, question, state, actor string }
+	var events []event
+	display := func(_ io.Writer, at string, q humaninput.Question) {
+		events = append(events, event{at, q.QuestionID, q.State, q.Source.Provider + ":" + *q.Source.SessionID})
+	}
+	run := func(args ...string) json.RawMessage {
+		t.Helper()
+		out, err := hiRunWith(t, d, display, args...)
+		if err != nil {
+			t.Fatalf("%v: %s %v", args, out, err)
+		}
+		return out
+	}
+	ask := func(key string) string {
+		return hiField(t, run("ask", "--publication", key, "--activity-id", "review", "--activity-title", "Review", "--text", "Which format?", "--reason", "Choose a format."), "question_id")
+	}
+	withdrawn := ask("withdrawn")
+	ask("withdrawn")
+	run("withdraw", withdrawn, "--workspace", root, "--reason", "Not needed.")
+	run("withdraw", withdrawn, "--workspace", root, "--reason", "Not needed.")
+	answered := ask("answered")
+	answer := "JSON"
+	preview, err := humaninput.PreviewAnswer(d, root, answered, "answer-display", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: &answer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(request, mustRaw(t, preview.Request), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run("answer", "apply", "--workspace", root, "--file", request)
+	actor := "codex:3087ad01-0000-4000-8000-000000000001"
+	want := []event{
+		{root, withdrawn, humaninput.StateWaiting, actor},
+		{root, withdrawn, humaninput.StateWithdrawn, actor},
+		{root, answered, humaninput.StateWaiting, actor},
+		{root, answered, humaninput.StateAnswered, actor},
+	}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("events %+v, want %+v", events, want)
+	}
 }
 
 func TestWorkflowInputPlanLinksFollowUnansweredQuestions(t *testing.T) {

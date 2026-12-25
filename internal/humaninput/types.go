@@ -287,6 +287,11 @@ type Dependencies struct {
 	Now       func() time.Time
 	// AnswerRecorded observes a newly published answer after releasing the question lock.
 	AnswerRecorded func(Question)
+	// WaitingChanged observes a question that newly started or stopped
+	// waiting for an answer (published, answered or withdrawn), after
+	// releasing the question lock. A repeated ask or withdraw that changes
+	// nothing is not observed.
+	WaitingChanged func(Question)
 	// Fault is an in-process test seam around answer publication.
 	Fault func(string) error
 	// Poll is the read-only wait interval; zero selects 500ms.

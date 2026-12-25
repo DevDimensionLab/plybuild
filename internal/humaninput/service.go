@@ -288,6 +288,7 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 		return Question{}, e
 	}
 	var out Question
+	created := false
 	e = withLock(st, func() error {
 		q, found, e := existing()
 		if found {
@@ -298,11 +299,15 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 		if e = publish(questionPath(st, record.QuestionID), record); e != nil {
 			return e
 		}
+		created = true
 		out, e = view(st, record.QuestionID)
 		return e
 	})
 	if e != nil && errorCode(e) == "" {
 		return out, fail(CodeOutcomeUnknown, "publication did not complete: "+e.Error()+"; ask again with the same publication key")
+	}
+	if created && e == nil {
+		d.waitingChanged(out)
 	}
 	return out, e
 }
@@ -794,8 +799,11 @@ func Apply(d Dependencies, root string, r AnswerRequest) (AnswerStatus, error) {
 	}
 	q, ve := view(st, id)
 	observed := classify(s, q, ve)
-	if published && observed.State == StatusRecorded && d.AnswerRecorded != nil {
-		d.AnswerRecorded(q)
+	if published && observed.State == StatusRecorded {
+		if d.AnswerRecorded != nil {
+			d.AnswerRecorded(q)
+		}
+		d.waitingChanged(q)
 	}
 	// An interrupted write reports only what a fresh read proves.
 	if e == nil || observed.State == StatusRecorded || observed.State == StatusOtherWinner {
@@ -848,21 +856,23 @@ func Wait(d Dependencies, root, id string, timeout time.Duration) (WaitResult, e
 // transition decides on a fresh view, first without and then under the store
 // lock. decide returns the fact to publish, or a nil fact when the current
 // question already holds it (idempotent replay).
-func transition(d Dependencies, root, id string, decide func(store, Question) (any, string, error)) (Question, error) {
+// transition publishes the fact decide gives, if any, under the question
+// lock; published says whether this call wrote it.
+func transition(d Dependencies, root, id string, decide func(store, Question) (any, string, error)) (q Question, published bool, e error) {
 	if e := checkQuestionArgs(d, root, id); e != nil {
-		return Question{}, e
+		return Question{}, false, e
 	}
 	st, e := locate(root, id)
 	if e != nil {
-		return Question{}, e
+		return Question{}, false, e
 	}
-	q, e := view(st, id)
+	q, e = view(st, id)
 	if e != nil {
-		return q, e
+		return q, false, e
 	}
 	fact, _, e := decide(st, q)
 	if e != nil || fact == nil {
-		return q, e
+		return q, false, e
 	}
 	e = withLock(st, func() error {
 		if q, e = view(st, id); e != nil {
@@ -875,13 +885,14 @@ func transition(d Dependencies, root, id string, decide func(store, Question) (a
 		if e = publish(path, fact); e != nil {
 			return e
 		}
+		published = true
 		q, e = view(st, id)
 		return e
 	})
 	if e != nil && errorCode(e) == "" {
-		return q, fail(CodeOutcomeUnknown, "the report did not complete: "+e.Error()+"; show the question before repeating it")
+		return q, published, fail(CodeOutcomeUnknown, "the report did not complete: "+e.Error()+"; show the question before repeating it")
 	}
-	return q, e
+	return q, published, e
 }
 
 func matchesWinner(q Question, requestID, sha string) error {
@@ -912,12 +923,13 @@ func Acknowledge(d Dependencies, root, id, requestID, sha string) (Question, err
 	if e := checkReportArgs(requestID, sha); e != nil {
 		return Question{}, e
 	}
-	return transition(d, root, id, func(st store, q Question) (any, string, error) {
+	q, _, e := transition(d, root, id, func(st store, q Question) (any, string, error) {
 		if e := matchesWinner(q, requestID, sha); e != nil || q.Receipt != nil {
 			return nil, "", e
 		}
 		return Receipt{q.Answer.RequestID, q.Answer.RequestSHA256, d.now(), ProvenanceAgent}, receiptPath(st, id), nil
 	})
+	return q, e
 }
 
 // Continue records how the agent used the answer. When the caller leaves the
@@ -929,7 +941,7 @@ func Continue(d Dependencies, root, id, requestID, sha, summary string) (Questio
 	if !ValidReport(summary) {
 		return Question{}, fail(CodeInvalidArguments, "--summary must be non-blank text of at most 1000 codepoints without control characters other than tab and newline")
 	}
-	q, e := transition(d, root, id, func(st store, q Question) (any, string, error) {
+	q, _, e := transition(d, root, id, func(st store, q Question) (any, string, error) {
 		if e := matchesWinner(q, requestID, sha); e != nil {
 			return nil, "", e
 		}
@@ -952,7 +964,7 @@ func Withdraw(d Dependencies, root, id, reason string) (Question, error) {
 	if !ValidReport(reason) {
 		return Question{}, fail(CodeInvalidArguments, "--reason must be non-blank text of at most 1000 codepoints without control characters other than tab and newline")
 	}
-	return transition(d, root, id, func(st store, q Question) (any, string, error) {
+	q, published, e := transition(d, root, id, func(st store, q Question) (any, string, error) {
 		if q.Answer != nil {
 			return nil, "", failOn(q, CodeAlreadyAnswered, "an answered question cannot be withdrawn")
 		}
@@ -964,6 +976,10 @@ func Withdraw(d Dependencies, root, id, reason string) (Question, error) {
 		}
 		return Withdrawal{reason, d.now(), ProvenanceAgent}, withdrawalPath(st, id), nil
 	})
+	if published && e == nil {
+		d.waitingChanged(q)
+	}
+	return q, e
 }
 
 // Encode returns the canonical public JSON within the consumer output bound.
@@ -976,4 +992,11 @@ func Encode(v any) ([]byte, error) {
 		return nil, fail(CodeOutcomeUnknown, "the public result exceeds 4 MiB")
 	}
 	return b, nil
+}
+
+// waitingChanged calls WaitingChanged with q when it is set.
+func (d Dependencies) waitingChanged(q Question) {
+	if d.WaitingChanged != nil {
+		d.WaitingChanged(q)
+	}
 }

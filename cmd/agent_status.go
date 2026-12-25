@@ -31,8 +31,8 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		Short: "Set, clear and list the status agents report about themselves in a Project",
 		Long: "An agent reports what a terminal cannot show: that it works, waits for its own background job, delegate or plan (waiting_background), waits for a human (needs_answer), is done, is ready for a restart (restart_ready, role planner only: set refuses it for an agent registered with another role), or has stopped on an error it cannot resolve itself (failed). Ply stores one post per actor and never contacts the agent.\n" +
 			"Every post expires: --for is required, at most 4h, or 24h for needs_answer, restart_ready and failed. list shows expired posts with expired: true; set removes other actors' posts expired for over 24 hours.\n" +
-			"ply agent message send and deliver replace the recipient's post with working for 4h after a message is delivered. A waiting ply workflow input question gives its session's tab the needs_answer prefix while leaving the stored post as it is.\n" +
-			"set and clear put a status prefix, an emoji and a space, in front of the label of the agent's Herdr tab and keep the rest of the label, when the agent is registered with ply agent hello from a directory in this workspace. When Herdr no longer shows the agent in the pane it registered from, a known prefix is removed from that pane's tab, unless Herdr shows another agent in that tab. A tab Herdr shows only agents without a register post in is left unchanged; another tool may have named it. The prefix by " + agenttab.Legend() + ". Other states and tabs with more than one registered agent get no prefix. ply agent list corrects a prefix that no longer matches, such as one of an expired post, and gives the label without prefix as tab_name. The answer carries tab (tab_id, label, renamed, error); a Herdr error never stops the command.\n" +
+			"ply agent message send and deliver replace the recipient's post with working for 4h after a message is delivered. A waiting ply workflow input question gives its session the needs_answer emoji while leaving the stored post as it is.\n" +
+			"set and clear show the status emoji and the agent's name as Herdr's display agent of its pane (pane metadata of source ply, only while an agent of its provider is in the pane), when the agent is registered with ply agent hello from a directory in this workspace. The pane is the one ply agent list binds the agent to (where Herdr shows its session, or the pane a newer post took over); a post bound to no pane, such as one another session took over, is not reported. forget clears that pane only when the register still binds the forgotten session to it; otherwise Herdr's time limit and the next Ply event end the display. Herdr ends the display when the post expires; a waiting question and no post have no time limit. Ply reports only on its own events: set, clear, hello, forget, a delivered message, and a question that starts or stops waiting (asked, answered or withdrawn; a repeated ask or withdraw that changes nothing writes nothing). The emoji by " + agenttab.Legend() + ". Other states clear Ply's display. The answer carries display (pane, text, cleared, ttl_ms, error); a Herdr error never stops the command.\n" +
 			"Posts are files in <project wrapper>/data/agent-status/.\n" +
 			"Without --project the single Project whose wrapper contains the current directory is used.",
 		Example: "  ply agent-status set --project ply --actor claude:<session-id> --pane w7:pT --state waiting_background --ref PLAN-40 --for 30m\n" +
@@ -134,19 +134,19 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "warning: needs_answer, but no question in ply workflow input waits for %s in Project %s. Ask with the ply-human-input skill so a card waits for the owner; if a card is not possible, say why in your chat. ply agent list shows %s until a question waits.\n", item.Actor, resolved.ID, agentregister.DeviationNeedsAnswerWithoutQuestion)
 				}
 			}
-			tab := d.syncAgentTab(actor, nil)
+			display := d.syncAgentDisplay(actor)
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Kind          string              `json:"kind"`
 					SchemaVersion int                 `json:"schema_version"`
 					Project       workspace.ProjectID `json:"project"`
 					Item          agentstatus.Item    `json:"item"`
-					Tab           *agentTab           `json:"tab,omitempty"`
-				}{agentStatusReadbackKind, agentStatusSchemaVersion, resolved.ID, item, tab})
+					Display       *agentDisplay       `json:"display,omitempty"`
+				}{agentStatusReadbackKind, agentStatusSchemaVersion, resolved.ID, item, display})
 			}
 			var out strings.Builder
 			out.WriteString(agentStatusLine(item))
-			writeAgentTabFailure(&out, tab)
+			writeAgentDisplayFailure(&out, display)
 			_, err = io.WriteString(cmd.OutOrStdout(), out.String())
 			return err
 		},
@@ -174,7 +174,7 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			tab := d.syncAgentTab(actor, nil)
+			display := d.syncAgentDisplay(actor)
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Kind          string              `json:"kind"`
@@ -182,12 +182,12 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 					Project       workspace.ProjectID `json:"project"`
 					Actor         string              `json:"actor"`
 					Removed       bool                `json:"removed"`
-					Tab           *agentTab           `json:"tab,omitempty"`
-				}{agentStatusClearKind, agentStatusSchemaVersion, resolved.ID, actor, removed, tab})
+					Display       *agentDisplay       `json:"display,omitempty"`
+				}{agentStatusClearKind, agentStatusSchemaVersion, resolved.ID, actor, removed, display})
 			}
 			var out strings.Builder
 			fmt.Fprintf(&out, "%s removed: %t\n", actor, removed)
-			writeAgentTabFailure(&out, tab)
+			writeAgentDisplayFailure(&out, display)
 			_, err = io.WriteString(cmd.OutOrStdout(), out.String())
 			return err
 		},

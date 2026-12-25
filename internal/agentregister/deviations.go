@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
-	"github.com/devdimensionlab/plybuild/internal/agenttab"
 )
 
 // Deviations. The list is open: a reader must accept values it does not know.
@@ -53,12 +52,10 @@ type Herdr struct {
 // Observed is what Herdr shows of an agent; fields Herdr did not give are
 // left out. Error is set when a Herdr read failed.
 type Observed struct {
-	Workspace string `json:"workspace,omitempty"`
-	Pane      string `json:"pane,omitempty"`
-	TabID     string `json:"tab_id,omitempty"`
-	TabLabel  string `json:"tab_label,omitempty"`
-	// TabName is TabLabel without the status prefix Ply sets (agenttab).
-	TabName       string `json:"tab_name,omitempty"`
+	Workspace     string `json:"workspace,omitempty"`
+	Pane          string `json:"pane,omitempty"`
+	TabID         string `json:"tab_id,omitempty"`
+	TabLabel      string `json:"tab_label,omitempty"`
 	ForegroundCwd string `json:"foreground_cwd,omitempty"`
 	State         string `json:"state,omitempty"`
 	// ContextUsedPercent is how much of its context the agent uses, read
@@ -123,8 +120,7 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 		}
 	}
 	observe := func(a LiveAgent) Observed {
-		_, name := agenttab.Split(herdr.Tabs[a.Tab])
-		return Observed{Pane: a.Pane, TabID: a.Tab, TabLabel: herdr.Tabs[a.Tab], TabName: name, ForegroundCwd: a.ForegroundCwd, State: a.State, ContextUsedPercent: a.ContextUsedPercent, Error: herdr.Error}
+		return Observed{Pane: a.Pane, TabID: a.Tab, TabLabel: herdr.Tabs[a.Tab], ForegroundCwd: a.ForegroundCwd, State: a.State, ContextUsedPercent: a.ContextUsedPercent, Error: herdr.Error}
 	}
 	agents := []Agent{}
 	add := func(r Record, observed Observed, deviations ...string) {

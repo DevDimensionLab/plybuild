@@ -35,7 +35,7 @@ func runEveningWithClock(t *testing.T, herdr *fakeCompactHerdr, now func() time.
 	t.Helper()
 	herdr.afterCompact = func(percent int) { recordTestClaudeContext(t, messageRecipientID, &percent, now()) }
 	command := newAgentCompactCommand(agentMessageDependencies{
-		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: herdr},
+		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: herdr, now: func() time.Time { return registerNow }},
 		herdr:    herdr, now: now, sleep: sleep,
 	})
 	var stdout bytes.Buffer
@@ -422,7 +422,7 @@ func recordPriorEveningAttempt(t *testing.T, herdr *fakeCompactHerdr, now time.T
 	recordTestClaudeContext(t, messageRecipientID, &percent, now)
 	herdr.afterCompact = func(percent int) { recordTestClaudeContext(t, messageRecipientID, &percent, now) }
 	d := agentMessageDependencies{
-		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies()},
+		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), now: func() time.Time { return registerNow }},
 		herdr:    herdr, now: func() time.Time { return now }, sleep: func(delay time.Duration) { now = now.Add(delay) },
 	}
 	records, err := d.records()
@@ -448,7 +448,7 @@ func TestEveningRequiresLoopRun(t *testing.T) {
 func TestCompactionPreparationIsSharedAcrossRuns(t *testing.T) {
 	_, h := compactWorld(t)
 	d := agentMessageDependencies{
-		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: h},
+		register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: h, now: func() time.Time { return registerNow }},
 		herdr:    h,
 	}
 	records, err := d.records()

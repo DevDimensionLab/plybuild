@@ -1230,13 +1230,12 @@ ply agent forget --actor claude:<session-id>
   workspace `--project` and `--repo` must be registered there; outside one any
   valid ID is accepted. The answer is the post, `observed` and `deviations`,
   without the status post.
-- The Herdr tab label is display only and never identifies an agent. Ply puts
-  a status prefix in front of it (see [Status prefix in the Herdr tab](#status-prefix-in-the-herdr-tab))
-  and keeps the rest; `observed.tab_label` shows the label and
-  `observed.tab_name` the label without the prefix.
+- The Herdr tab label is display only and never identifies an agent; Ply
+  never writes it. Ply shows the agent's status in Herdr's sidebar instead (see
+  [Status in the Herdr sidebar](#status-in-the-herdr-sidebar)).
 - A post has no expiry and Ply never removes one; `forget` does.
 - `list` gives each agent its post, `observed` (`pane`, `tab_id`, `tab_label`,
-  `tab_name`, `foreground_cwd`, `state`, `context_used_percent`; left out when unknown, and
+  `foreground_cwd`, `state`, `context_used_percent`; left out when unknown, and
   `error` when a Herdr read failed), `status` (its status post, or `null`) and `deviations`. An
   unknown state is not a deviation, and readers must accept deviations they do
   not know:
@@ -1282,49 +1281,52 @@ ply agent forget --actor claude:<session-id>
   be read within half a second are unknown; panes are read in parallel, so a
   pane that hangs does not hold up the list. The text line has it after the pane, as `<n>%` or `-`.
 
-### Status prefix in the Herdr tab
+### Status in the Herdr sidebar
 
-Ply puts an emoji and one space in front of the label of an agent's Herdr tab,
-by the agent's `role` and the state of its own `ply agent-status` post, with
-`herdr tab rename`. `ply agent-status --help` lists the table; it lives only in
-`internal/agenttab`. A reader that needs the name uses `observed.tab_name` of
-`ply agent list`, never its own copy of the emojis. A planner and an agent of
-another role never share an emoji; a test in `internal/agenttab` fails if they
-do. `restart_ready` is a planner's state: `ply agent-status set` refuses it for
-an agent registered with another role. `failed` means the agent has stopped on
-an error it cannot resolve itself.
+Ply shows an emoji and the agent's name as Herdr's display agent of the
+agent's pane (`herdr pane report-metadata <pane> --source ply --agent
+<provider> --display-agent "<emoji> <name>"`), which Herdr's standard sidebar
+shows under the tab. The emoji follows the agent's `role` and the state of its
+own `ply agent-status` post. `ply agent-status --help` lists the table; it
+lives only in `internal/agenttab`. A planner and an agent of another role never
+share an emoji; a test in `internal/agenttab` fails if they do.
+`restart_ready` is a planner's state: `ply agent-status set` refuses it for an
+agent registered with another role. `failed` means the agent has stopped on an
+error it cannot resolve itself.
 
 `ply agent-status set --state working --for 4h` uses the current session and its registered pane.
 `clear` uses the same session. Explicit `--actor` and `--pane` values take precedence.
 
-- `ply agent-status set` and `clear`, `ply agent hello` and `ply agent forget`
-  sync the agent's tab. `ply agent list` corrects every tab Herdr shows an
-  agent in whose prefix no longer matches, such as one of an expired post.
-  Nothing is renamed unless Herdr, the workspace and every status post could be
-  read and no register or status file is invalid: a state not known is no
-  state.
+- Ply reports only on its own events: `ply agent-status set` and `clear`,
+  `ply agent hello` and `forget`, a delivered message, and a question asked
+  (`ply workflow input ask`, `ply publication publish` with a question),
+  answered or withdrawn; a repeated ask or withdraw that changes nothing
+  writes nothing. `ply agent list` writes nothing. Herdr keeps one value
+  per source, so Ply never overwrites another tool's value; Herdr shows the one
+  reported last.
+- A valid post is reported with `--ttl-ms` until it expires; Herdr then ends
+  Ply's value and shows another source's value or its default. A waiting
+  question shows `needs_answer` without a time limit until it is answered or
+  withdrawn. A planner without a valid post shows 🌱 without a time limit.
+  States the table has no emoji for, and `forget`, clear Ply's value.
+- `--agent <provider>` limits the value to an agent of the post's provider in
+  the pane.
+- The pane is the one `ply agent list` binds the post to: where Herdr shows
+  its session, or the pane a newer post registered from took over. A post bound
+  to no pane, such as an older session another post took over, is not
+  reported. `forget` clears the pane only when the register, with the post
+  still in it, binds the session to that pane; otherwise Herdr's time limit
+  and the next Ply event end the display.
 - Only posts of this workspace count: the post's directory is under a path the
-  workspace registry resolves. A tab whose one registered agent belongs to
-  another workspace is left alone, also when that workspace has a Project with
-  the same ID.
-- When Herdr no longer shows the agent of a post of this workspace in the pane
-  it registered from, but the pane is still there, a known prefix is removed
-  from the pane's tab and no new one is set (the process is gone). Only tabs
-  with such a pane are touched; `ply agent forget` of such a post removes the
-  prefix at once. Posts stay in the register until they are forgotten, so
-  `herdr pane list` is read at nearly every sync and `agent list`.
-- Only a known prefix is replaced; the rest of the label stays, also a name
-  the human chose. An unchanged label is not renamed. A label the human starts
-  with one of the emojis and a space loses it.
-- A tab with more than one registered agent, an agent without a register post,
-  and states the table has no emoji for get no prefix; a known one is removed.
-  An emoji is also recognised without its U+FE0F when it is removed.
-- An agent Herdr does not show, and has no registered pane of, is not renamed.
-- A Herdr error never stops the command. `set` and `clear` answer with `tab`
-  (`tab_id`, `label`, `renamed`, `error`); the others write a failure to stderr.
-- Reading the post, reading the label and renaming is one step under
-  `$XDG_STATE_HOME/ply/agent-tab.lock`. Each Herdr call of the sync has a time
-  limit of 2 s.
+  workspace registry resolves. Nothing is reported unless the workspace and
+  every status post and question inventory could be read and no register or
+  status file is invalid: a state not known is no state.
+- A Herdr error never stops the command. `set` and `clear` answer with
+  `display` (`pane`, `text`, `cleared`, `ttl_ms`, `error`); the others write a
+  failure to stderr.
+- Reading the post and reporting is one step under
+  `$XDG_STATE_HOME/ply/agent-display.lock`. Each Herdr call of the sync has a
+  time limit of 2 s.
 
 ### Agent messages and compaction
 

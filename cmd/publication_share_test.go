@@ -39,7 +39,7 @@ func runShare(t *testing.T, cwd string, launch *fakeLaunch, args ...string) (pub
 	if config == nil {
 		config = systemFolderTrustConfig
 	}
-	command := newPublicationCommandWith(workspace.SystemDependenciesAt(cwd), systemAbsoluteStateDirectory, config, launch.start)
+	command := newPublicationCommandWith(workspace.SystemDependenciesAt(cwd), systemAbsoluteStateDirectory, config, launch.start, noQuestionDisplay)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -140,7 +140,7 @@ func TestPublicationShareChecksBeforeAnyEffect(t *testing.T) {
 	requirePublicationClass(t, err, publication.ClassInvalidArguments) // neither --url nor --error
 	dir := producerDir(t, root, "graf", map[string]string{"index.html": "graf"})
 	publishJSON(t, root, "--category", "x", "--dir", dir, "--entry", "index.html", "--title", "graf")
-	command := newPublicationCommandWith(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, systemFolderTrustConfig, launch.start)
+	command := newPublicationCommandWith(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, systemFolderTrustConfig, launch.start, noQuestionDisplay)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	command.SetOut(&bytes.Buffer{})
 	command.SetArgs([]string{"share", "--project", "a", "--category", "x", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe})

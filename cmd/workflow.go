@@ -25,7 +25,7 @@ func newWorkflowCommand() *cobra.Command {
 	notifications.HerdrLabels = notificationHerdrLabels
 	notifications.HiddenInput = notificationHiddenInput
 	command.AddCommand(NewWorkflowNotificationCommand(notifications))
-	command.AddCommand(newWorkflowInputCommand(humaninput.SystemDependencies()))
+	command.AddCommand(newWorkflowInputCommand(humaninput.SystemDependencies(), systemAgentRegisterDependencies().displayQuestion))
 	return command
 }
 

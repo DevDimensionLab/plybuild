@@ -19,7 +19,6 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentinput"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
-	"github.com/devdimensionlab/plybuild/internal/agenttab"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
@@ -86,7 +85,6 @@ type Herdr interface {
 	PromptUntilWorking(agentwork.Identity, string) error
 	SendText(pane, text string) error
 	SendKey(pane, key string) error
-	Tabs() ([]agentwork.Tab, error)
 }
 
 // Attempt is one logged delivery attempt: when its outcome was written, the
@@ -449,19 +447,9 @@ func (d Delivery) prepare(attempt *Attempt, to, messageMark string) (agentwork.I
 }
 
 // unbound is the reason when no live session has the name: session_not_bound
-// when Herdr has agent panes or a tab named like the recipient behind Ply's
-// status prefix. Otherwise the recipient is not running.
+// when Herdr has an agent pane with the name or a pane a post with the name
+// was registered from. Otherwise the recipient is not running.
 func (d Delivery) unbound(attempt *Attempt, to string, agents []agentwork.Observation) string {
-	tabs, err := d.Herdr.Tabs()
-	if err != nil {
-		return ReasonHerdrUnavailable
-	}
-	labels := map[string]string{}
-	namedTab := false
-	for _, t := range tabs {
-		_, labels[t.ID] = agenttab.Split(t.Label)
-		namedTab = namedTab || labels[t.ID] == to
-	}
 	var panes []string
 	for _, r := range d.Records {
 		if r.Name != to || r.RegisteredPane == "" {
@@ -476,11 +464,11 @@ func (d Delivery) unbound(attempt *Attempt, to string, agents []agentwork.Observ
 		}
 	}
 	for _, a := range agents {
-		if a.Name == to || labels[a.Tab] == to {
+		if a.Name == to {
 			panes = append(panes, a.Pane)
 		}
 	}
-	if len(panes) == 0 && !namedTab {
+	if len(panes) == 0 {
 		return ReasonRecipientNotRunning
 	}
 	attempt.Pane = strings.Join(panes, ",")

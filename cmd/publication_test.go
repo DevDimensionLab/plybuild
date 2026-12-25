@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
@@ -24,7 +27,12 @@ import (
 
 func runPublication(t *testing.T, cwd string, args ...string) (string, error) {
 	t.Helper()
-	command := newPublicationCommand(workspace.SystemDependenciesAt(cwd))
+	return runPublicationWith(t, cwd, noQuestionDisplay, args...)
+}
+
+func runPublicationWith(t *testing.T, cwd string, display questionDisplay, args ...string) (string, error) {
+	t.Helper()
+	command := newPublicationCommandWith(workspace.SystemDependenciesAt(cwd), systemAbsoluteStateDirectory, systemFolderTrustConfig, agentlaunch.Start, display)
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -276,6 +284,34 @@ func TestPublicationPublishReviewReportsStoredRunAndRecoverableQuestion(t *testi
 	var inputErr *humaninput.Error
 	if !errors.As(err, &inputErr) || inputErr.Code != humaninput.CodeOutcomeUnknown {
 		t.Fatalf("partial publish error lost the human-input class: %v", err)
+	}
+}
+
+// A review published with a question syncs the display of the session that
+// asked it.
+func TestPublicationPublishReviewQuestionSyncsTheDisplayOfTheAsker(t *testing.T) {
+	registerSession(t, "", "review-publisher")
+	root := createWorkspaceWithQuestionRepos(t)
+	origin := filepath.Join(root, "a", "app")
+	t.Chdir(origin)
+	dir := producerDir(t, root, "review", map[string]string{
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
+	var synced []string
+	display := func(_ io.Writer, at string, q humaninput.Question) {
+		synced = append(synced, at+" "+q.QuestionID+" "+q.Source.Provider+":"+*q.Source.SessionID)
+	}
+	out, err := runPublicationWith(t, origin, display, "publish", "--project", "a", "--category", "review",
+		"--dir", dir, "--entry", "review.json", "--title", "Review", "--format", "json",
+		"--activity-id", "review", "--activity-title", "Review", "--text", "Godta?", "--reason", "Saken venter.")
+	var published struct {
+		QuestionID string `json:"question_id"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &published) != nil || published.QuestionID == "" {
+		t.Fatalf("publish review: %s, %v", out, err)
+	}
+	if want := []string{root + " " + published.QuestionID + " codex:review-publisher"}; !reflect.DeepEqual(synced, want) {
+		t.Fatalf("synced %q, want %q", synced, want)
 	}
 }
 

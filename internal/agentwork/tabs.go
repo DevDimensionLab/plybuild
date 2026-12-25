@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -29,9 +30,24 @@ func (h HerdrRuntime) Tabs() ([]Tab, error) {
 	return *v.Tabs, nil
 }
 
-// RenameTab sets the label of one tab.
-func (h HerdrRuntime) RenameTab(tab, label string) error {
-	_, e := h.call("tab", "rename", tab, label)
+// DisplayAgentSource is the metadata source Ply reports as. Herdr keeps one
+// value per source and shows the last one reported.
+const DisplayAgentSource = "ply"
+
+// ReportDisplayAgent sets Ply's display agent of pane to text while an agent
+// of provider is in the pane. A ttl above zero ends it after that time.
+func (h HerdrRuntime) ReportDisplayAgent(pane, provider, text string, ttl time.Duration) error {
+	args := []string{"pane", "report-metadata", pane, "--source", DisplayAgentSource, "--agent", provider, "--display-agent", text}
+	if ttl > 0 {
+		args = append(args, "--ttl-ms", strconv.FormatInt(ttl.Milliseconds(), 10))
+	}
+	_, e := h.callBytes(args...)
+	return e
+}
+
+// ClearDisplayAgent removes Ply's display agent of pane for provider.
+func (h HerdrRuntime) ClearDisplayAgent(pane, provider string) error {
+	_, e := h.callBytes("pane", "report-metadata", pane, "--source", DisplayAgentSource, "--agent", provider, "--clear-display-agent")
 	return e
 }
 

@@ -122,7 +122,7 @@ func (f questionDraftFlags) prepare(requirePublication bool) (humaninput.Questio
 	return draft, nil
 }
 
-func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
+func newWorkflowInputAskCommand(d humaninput.Dependencies, display questionDisplay) *cobra.Command {
 	var f inputFlags
 	var question questionDraftFlags
 	var file, task, project, repo string
@@ -159,7 +159,7 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 				if e != nil {
 					return writeInput(c, f.workspace, nil, e)
 				}
-				q, e := humaninput.AskDraft(d, f.workspace, fromFile)
+				q, e := humaninput.AskDraft(displayed(d, c, f.workspace, display), f.workspace, fromFile)
 				return writeInput(c, f.workspace, q, e)
 			}
 			draft, e := question.prepare(true)
@@ -178,6 +178,7 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 			}
 			draft.OriginCWD = cwd
 			var q humaninput.Question
+			asking := displayed(d, c, root, display)
 			if c.Flags().Changed("project") || c.Flags().Changed("repo") {
 				if project == "" {
 					resolved, e := workspace.ResolveDefinedProject(d.Workspace.Dependencies, "")
@@ -190,9 +191,9 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 				if repo != "" {
 					draft.RepoID = &repo
 				}
-				q, e = humaninput.AskDraft(d, root, draft)
+				q, e = humaninput.AskDraft(asking, root, draft)
 			} else {
-				q, e = humaninput.AskFromOrigin(d, root, draft)
+				q, e = humaninput.AskFromOrigin(asking, root, draft)
 			}
 			if e == nil && f.format == "text" {
 				_, e = fmt.Fprintln(c.OutOrStdout(), "question_id", q.QuestionID)
@@ -214,6 +215,14 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies) *cobra.Command {
 	return ask
 }
 
+// displayed is d with display of the workspace at root as its
+// WaitingChanged, so only a question that started or stopped waiting syncs
+// the display of its asker.
+func displayed(d humaninput.Dependencies, c *cobra.Command, root string, display questionDisplay) humaninput.Dependencies {
+	d.WaitingChanged = func(q humaninput.Question) { display(c.ErrOrStderr(), root, q) }
+	return d
+}
+
 func inputWorkspace(d humaninput.Dependencies, override string) (root, cwd string, err error) {
 	cwd, err = workspace.ProjectPhysicalWorkingDirectory(d.Workspace.Files)
 	if err != nil {
@@ -229,7 +238,7 @@ func inputWorkspace(d humaninput.Dependencies, override string) (root, cwd strin
 	return root, cwd, nil
 }
 
-func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
+func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay) *cobra.Command {
 	input := &cobra.Command{
 		Use:   "input",
 		Short: "Publish and answer necessary human input for an ordinary cooperative agent",
@@ -246,7 +255,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 	}
 	input.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return inputInvalid(err.Error()) })
 
-	input.AddCommand(newWorkflowInputAskCommand(d))
+	input.AddCommand(newWorkflowInputAskCommand(d, display))
 
 	var listFlags inputFlags
 	var project, state, changedSince, cursor string
@@ -378,7 +387,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 			if e != nil {
 				return writeInput(c, applyFlags.workspace, nil, e)
 			}
-			deps := d
+			deps := displayed(d, c, applyFlags.workspace, display)
 			deps.AnswerRecorded = func(question humaninput.Question) {
 				if len(question.BacklogItems) != 0 {
 					err := requestAnswerWakes(d.Workspace.Dependencies, applyFlags.workspace, question)
@@ -509,7 +518,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies) *cobra.Command {
 			if !c.Flags().Changed("reason") {
 				return inputInvalid("--reason is required")
 			}
-			q, e := humaninput.Withdraw(d, withdrawFlags.workspace, args[0], reason)
+			q, e := humaninput.Withdraw(displayed(d, c, withdrawFlags.workspace, display), withdrawFlags.workspace, args[0], reason)
 			return writeInputOrArgs(c, withdrawFlags.workspace, q, e)
 		},
 	}

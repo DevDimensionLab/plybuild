@@ -45,7 +45,7 @@ func TestHI07InputCapabilitiesMatchActualCommands(t *testing.T) {
 		if op.Command[0] != "workflow" || op.Command[1] != "input" || strings.Join(op.Command[2:], ".") != strings.TrimPrefix(op.ID, "workflow.input.") {
 			t.Fatalf("capability %s command %v", op.ID, op.Command)
 		}
-		found, rest, err := newWorkflowInputCommand(humaninput.Dependencies{}).Find(op.Command[2:])
+		found, rest, err := newWorkflowInputCommand(humaninput.Dependencies{}, noQuestionDisplay).Find(op.Command[2:])
 		if err != nil || len(rest) != 0 || found.Name() != op.Command[len(op.Command)-1] {
 			t.Fatalf("advertised command %v is absent", op.Command)
 		}

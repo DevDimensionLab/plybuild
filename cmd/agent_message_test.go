@@ -197,8 +197,8 @@ func TestAgentMessageDeliveryUpdatesTheRecipientStatus(t *testing.T) {
 				if scenario == "unknown" {
 					outcome = agentmessage.OutcomeUnknown
 				}
-				if (err == nil) != (scenario != "unknown") || !strings.Contains(out, "\n"+outcome+" ") || stderr != "" || len(herdr.renames) != 0 {
-					t.Fatalf("delivery %q, stderr %q, error %v, renames %v", out, stderr, err, herdr.renames)
+				if (err == nil) != (scenario != "unknown") || !strings.Contains(out, "\n"+outcome+" ") || stderr != "" || len(herdr.displays) != 0 {
+					t.Fatalf("delivery %q, stderr %q, error %v, displays %+v", out, stderr, err, herdr.displays)
 				}
 				if posts := messageStatusPosts(t, root, "b"); len(posts) != 1 || posts[0].State != "restart_ready" || posts[0].Pane != "w1:p9" {
 					t.Fatalf("status after %s: %+v", outcome, posts)
@@ -213,8 +213,8 @@ func TestAgentMessageDeliveryUpdatesTheRecipientStatus(t *testing.T) {
 				t.Fatalf("delivery %q, stderr %q, error %v", out, stderr, err)
 			}
 			if scenario == "status write failed" {
-				if !strings.HasPrefix(stderr, "warning: ") || !strings.Contains(stderr, "agent_status_io_error") || len(herdr.renames) != 0 {
-					t.Fatalf("stderr %q, renames %v", stderr, herdr.renames)
+				if !strings.HasPrefix(stderr, "warning: ") || !strings.Contains(stderr, "agent_status_io_error") || len(herdr.displays) != 0 {
+					t.Fatalf("stderr %q, displays %+v", stderr, herdr.displays)
 				}
 				return
 			}
@@ -232,8 +232,8 @@ func TestAgentMessageDeliveryUpdatesTheRecipientStatus(t *testing.T) {
 			if posts := messageStatusPosts(t, root, "a"); len(posts) != 0 {
 				t.Fatalf("sender Project status %+v", posts)
 			}
-			if stderr != "" || !reflect.DeepEqual(herdr.renames, [][2]string{{"w1:t2", gearEmoji + " plan"}}) {
-				t.Fatalf("stderr %q, renames %v", stderr, herdr.renames)
+			if stderr != "" || len(herdr.displays) != 1 || herdr.displays[0].Pane != "w1:p2" || herdr.displays[0].Text != gearEmoji+" b-plan" || herdr.displays[0].TTL <= 0 {
+				t.Fatalf("stderr %q, displays %+v", stderr, herdr.displays)
 			}
 		})
 	}
@@ -653,15 +653,14 @@ func TestAgentMessageSendShowsTheStoredIDWhenTheDeliveryCannotStart(t *testing.T
 	}
 }
 
-func TestAgentMessageDeliveryKeepsWaitingQuestionTabPrefix(t *testing.T) {
+func TestAgentMessageDeliveryKeepsTheEmojiOfAWaitingQuestion(t *testing.T) {
 	root, herdr := messageWorld(t)
-	herdr.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2", Label: "plan"}}
 	askAgentQuestion(t, root, "b", "claude", messageRecipientID)
 	if out, err := runMessage(t, herdr, root+"/a/app", "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil || out != "ASSIGNMENT-1\ndelivered\n" {
 		t.Fatalf("send %q, %v", out, err)
 	}
-	if want := [][2]string{{"w1:t2", raisedHand + " plan"}}; !reflect.DeepEqual(herdr.renames, want) {
-		t.Fatalf("renames %q, want %q", herdr.renames, want)
+	if want := []displayCall{{Pane: "w1:p2", Provider: "claude", Text: raisedHand + " b-plan"}}; !reflect.DeepEqual(herdr.displays, want) {
+		t.Fatalf("displays %+v, want %+v", herdr.displays, want)
 	}
 	if posts := messageStatusPosts(t, root, "b"); len(posts) != 1 || posts[0].State != "working" {
 		t.Fatalf("recipient status %+v", posts)
@@ -670,11 +669,10 @@ func TestAgentMessageDeliveryKeepsWaitingQuestionTabPrefix(t *testing.T) {
 
 func TestAgentMessageDeliveryWithUnreadableQuestionInventoryWarnsAndKeepsDelivered(t *testing.T) {
 	root, herdr := messageWorld(t)
-	herdr.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2", Label: "plan"}}
 	breakAgentQuestionInventory(t, root, "b")
 	out, stderr, err := runMessageWithStderr(t, herdr, root+"/a/app", "tekst\n", "agent", "message", "send", "b-plan", "--title", "T")
-	if err != nil || out != "ASSIGNMENT-1\ndelivered\n" || !strings.Contains(stderr, "workflow-input b") || len(herdr.renames) != 0 {
-		t.Fatalf("send %q, stderr %q, error %v, renames %q", out, stderr, err, herdr.renames)
+	if err != nil || out != "ASSIGNMENT-1\ndelivered\n" || !strings.Contains(stderr, "workflow-input b") || len(herdr.displays) != 0 {
+		t.Fatalf("send %q, stderr %q, error %v, displays %+v", out, stderr, err, herdr.displays)
 	}
 	if posts := messageStatusPosts(t, root, "b"); len(posts) != 1 || posts[0].State != "working" {
 		t.Fatalf("recipient status %+v", posts)
@@ -1552,12 +1550,11 @@ func TestAgentMessageDeliverPendingDoesNotTryAnUnregisteredRecipientAgain(t *tes
 
 func TestAgentMessageDeliverPendingStopsRetryingAnAbsentRecipientWithoutADefinition(t *testing.T) {
 	for _, tc := range []struct {
-		name, reason        string
-		defined, tab, retry bool
+		name, reason   string
+		defined, retry bool
 	}{
 		{name: "delegate has left", reason: "recipient_gone"},
 		{name: "agent can be restarted", defined: true, reason: "recipient_not_running", retry: true},
-		{name: "tab still exists", tab: true, reason: "session_not_bound", retry: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, herdr := messageWorld(t)
@@ -1569,9 +1566,6 @@ func TestAgentMessageDeliverPendingStopsRetryingAnAbsentRecipientWithoutADefinit
 				t.Fatal(err)
 			}
 			herdr.agents = nil
-			if tc.tab {
-				herdr.tabs = []agentwork.Tab{{ID: "w1:t2", Label: "b-plan"}}
-			}
 			out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "b", "--format", "json")
 			if err != nil {
 				t.Fatal(err)

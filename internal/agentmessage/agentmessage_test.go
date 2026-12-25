@@ -45,8 +45,6 @@ type fakeHerdr struct {
 	beforeTab   func()
 	sent        []string
 	reads       [][2]any
-	tabs        []agentwork.Tab
-	tabsErr     error
 	beforeSend  func()
 	compactDone func()
 	// getAs is what Get answers instead of the listed agent.
@@ -81,8 +79,6 @@ func (f *fakeHerdr) Get(i agentwork.Identity) (agentwork.Observation, error) {
 	}
 	return agentwork.Observation{}, errors.New("agent_not_found")
 }
-
-func (f *fakeHerdr) Tabs() ([]agentwork.Tab, error) { return f.tabs, f.tabsErr }
 
 func (f *fakeHerdr) PaneText(pane string, lines int, ansi bool) (string, error) {
 	f.reads = append(f.reads, [2]any{pane, ansi})
@@ -436,53 +432,41 @@ func TestDeliverToAnIdleAgentReadsTheFieldAgainAfterSending(t *testing.T) {
 	}
 }
 
-// A Herdr agent pane with the recipient's name or tab label, whose session
-// does not match the register, is named in the attempt; nothing is typed.
+// A Herdr agent pane with the recipient's name, or the pane its post was
+// registered from, whose session does not match the register, is named in the
+// attempt; nothing is typed.
 func TestDeliverNamesAPaneWithTheNameWhenTheSessionIsNotBound(t *testing.T) {
 	unbound := live("claude", "s2", "w1:p2", "idle")
 	unbound.Tab = "w1:t2"
 	for name, tc := range map[string]struct {
-		change func(*fakeHerdr)
+		change func(*Delivery, *fakeHerdr)
 		reason string
 		logged Attempt
 	}{
-		"agent named like the recipient": {func(h *fakeHerdr) {
+		"agent named like the recipient": {func(_ *Delivery, h *fakeHerdr) {
 			named := unbound
 			named.Name = recipientName
 			h.agents = []agentwork.Observation{named}
 		}, ReasonSessionNotBound, Attempt{Pane: "w1:p2"}},
-		"tab labelled like the recipient": {func(h *fakeHerdr) {
-			h.agents = []agentwork.Observation{unbound}
-			h.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t1", Label: "other"}, {Workspace: "w1", ID: "w1:t2", Label: recipientName}}
-		}, ReasonSessionNotBound, Attempt{Pane: "w1:p2"}},
-		"tab labelled like the recipient behind Ply's status prefix": {func(h *fakeHerdr) {
-			h.agents = []agentwork.Observation{unbound}
-			h.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2", Label: "🤖 " + recipientName}}
-		}, ReasonSessionNotBound, Attempt{Pane: "w1:p2"}},
-		"agent without session in a labelled tab": {func(h *fakeHerdr) {
+		"agent without session in the registered pane": {func(d *Delivery, h *fakeHerdr) {
 			bare := unbound
 			bare.Session = ""
 			h.agents = []agentwork.Observation{bare}
-			h.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2", Label: recipientName}}
+			d.Records[0].RegisteredPane = "w1:p2"
 		}, ReasonSessionNotBound, Attempt{Pane: "w1:p2"}},
-		"two panes with the name": {func(h *fakeHerdr) {
+		"two panes with the name": {func(_ *Delivery, h *fakeHerdr) {
 			named, other := unbound, live("codex", "", "w1:p3", "idle")
 			named.Name, other.Name = recipientName, recipientName
 			h.agents = []agentwork.Observation{named, other}
 		}, ReasonSessionNotBound, Attempt{Pane: "w1:p2,w1:p3"}},
-		"no pane with the name": {func(h *fakeHerdr) {
+		"no pane with the name": {func(_ *Delivery, h *fakeHerdr) {
 			h.agents = []agentwork.Observation{unbound}
-			h.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2", Label: "ply-planner-old"}}
 		}, ReasonRecipientNotRunning, Attempt{}},
-		"no agent at all": {func(h *fakeHerdr) { h.agents = nil }, ReasonRecipientNotRunning, Attempt{}},
-		"herdr gives no tab list": {func(h *fakeHerdr) {
-			h.agents = []agentwork.Observation{unbound}
-			h.tabsErr = errors.New("herdr_source_unavailable")
-		}, ReasonHerdrUnavailable, Attempt{}},
+		"no agent at all": {func(_ *Delivery, h *fakeHerdr) { h.agents = nil }, ReasonRecipientNotRunning, Attempt{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, herdr, _ := fixture(t, "idle")
-			tc.change(herdr)
+			tc.change(&d, herdr)
 			requireOutcome(t, deliver(t, d), OutcomeNotDelivered, tc.reason)
 			if len(herdr.sent) != 0 || len(herdr.reads) != 0 {
 				t.Fatalf("sent %q, reads %v", herdr.sent, herdr.reads)

@@ -82,54 +82,6 @@ func TestEmojisAreWrittenWithVariationSelector(t *testing.T) {
 	}
 }
 
-func TestSplitRemovesEveryKnownPrefixAndKeepsTheName(t *testing.T) {
-	for _, c := range []struct{ label, prefix, bare string }{
-		{hand + " ply-planner", hand + " ", "ply-planner"},
-		{handBare + " ply-planner", handBare + " ", "ply-planner"},
-		{gear + " plan", gear + " ", "plan"},
-		{gearBare + " plan", gearBare + " ", "plan"},
-		{bangs + " plan", bangs + " ", "plan"},
-		{bangsBare + " plan", bangsBare + " ", "plan"},
-		{"📡 plan", "📡 ", "plan"},
-		{"🌱 plan", "🌱 ", "plan"},
-		{"🏁 plan", "🏁 ", "plan"},
-		{"🚨 plan", "🚨 ", "plan"},
-		{"🤖 dev", "🤖 ", "dev"},
-		{"✅ dev", "✅ ", "dev"},
-		{"📣 dev", "📣 ", "dev"},
-		{"❗ dev", "❗ ", "dev"},
-		{"🧭 plan", "", "🧭 plan"},
-		{"my tab", "", "my tab"},
-		{"", "", ""},
-		{"🤖dev", "", "🤖dev"},
-		{"🎉 party", "", "🎉 party"},
-		{"🤖 ✅ dev", "🤖 ", "✅ dev"},
-		{"\U0001F64B ply", "", "\U0001F64B ply"},
-	} {
-		prefix, bare := Split(c.label)
-		if prefix != c.prefix || bare != c.bare {
-			t.Errorf("Split(%q) = %q, %q; want %q, %q", c.label, prefix, bare, c.prefix, c.bare)
-		}
-	}
-}
-
-func TestWantReplacesOnlyAKnownPrefix(t *testing.T) {
-	for _, c := range []struct{ label, prefix, want string }{
-		{"ply-planner", gear + " ", gear + " ply-planner"},
-		{gear + " ply-planner", hand + " ", hand + " ply-planner"},
-		{handBare + " ply-planner", hand + " ", hand + " ply-planner"},
-		{"🤖 renamed by human", "✅ ", "✅ renamed by human"},
-		{"✅ dev", "", "dev"},
-		{"dev", "", "dev"},
-		{"🎉 party", "🤖 ", "🤖 🎉 party"},
-		{"🤖 dev", "🤖 ", "🤖 dev"},
-	} {
-		if got := Want(c.label, c.prefix); got != c.want {
-			t.Errorf("Want(%q, %q) = %q, want %q", c.label, c.prefix, got, c.want)
-		}
-	}
-}
-
 func TestLegendListsTheTableByRole(t *testing.T) {
 	want := "role planner: no post 🌱, done 🏁, failed " + bangs + ", needs_answer " + hand + ", restart_ready 🚨, " +
 		"waiting_background 📡, working " + gear + "; any other role: done ✅, failed ❗, needs_answer 📣, working 🤖"

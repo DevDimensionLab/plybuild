@@ -20,7 +20,6 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
-	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
@@ -39,10 +38,10 @@ type fakeAgentHerdr struct {
 	screens map[string]string
 	hang    map[string]chan struct{}
 	mu      sync.Mutex
-	// renames are the tab renames as tab ID and label; a rename sets the
-	// label of the tab unless renameErr is set.
-	renames   [][2]string
-	renameErr error
+	// displays are the display agent reports and clears, in order; each
+	// fails with displayErr when it is set.
+	displays   []displayCall
+	displayErr error
 	// panes answer Panes.
 	panes         []agentwork.Pane
 	freshAgent    *agentwork.Observation
@@ -83,19 +82,26 @@ func (f *fakeAgentHerdr) Panes() ([]agentwork.Pane, error) {
 	return append([]agentwork.Pane(nil), f.panes...), nil
 }
 
-func (f *fakeAgentHerdr) RenameTab(tab, label string) error {
+// displayCall is one display agent call: a report of text with ttl, or a
+// clear when Cleared.
+type displayCall struct {
+	Pane, Provider, Text string
+	TTL                  time.Duration
+	Cleared              bool
+}
+
+func (f *fakeAgentHerdr) ReportDisplayAgent(pane, provider, text string, ttl time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.renames = append(f.renames, [2]string{tab, label})
-	if f.renameErr != nil {
-		return f.renameErr
-	}
-	for i := range f.tabs {
-		if f.tabs[i].ID == tab {
-			f.tabs[i].Label = label
-		}
-	}
-	return nil
+	f.displays = append(f.displays, displayCall{Pane: pane, Provider: provider, Text: text, TTL: ttl})
+	return f.displayErr
+}
+
+func (f *fakeAgentHerdr) ClearDisplayAgent(pane, provider string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.displays = append(f.displays, displayCall{Pane: pane, Provider: provider, Cleared: true})
+	return f.displayErr
 }
 
 func (f *fakeAgentHerdr) PaneText(pane string, _ int, _ bool) (string, error) {
@@ -505,9 +511,9 @@ func TestAgentWaitUsesTheRegisteredAgentAndRejectsAReplacement(t *testing.T) {
 	}
 }
 
-// The tab label is display only: hello puts the status prefix in front of the
-// label of its own tab and keeps the name; other tabs are left alone.
-func TestAgentHelloRegistersTheSessionAndPrefixesOnlyItsOwnTab(t *testing.T) {
+// hello reports the display of its own pane only and leaves every tab label
+// as it is.
+func TestAgentHelloRegistersTheSessionAndReportsOnlyItsOwnDisplay(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	directory := registerSession(t, "s-1", "")
 	cwd := filepath.Join(root, "a", "app")
@@ -522,12 +528,15 @@ func TestAgentHelloRegistersTheSessionAndPrefixesOnlyItsOwnTab(t *testing.T) {
 	if hello.Agent.Record != want {
 		t.Fatalf("post %+v, want %+v", hello.Agent.Record, want)
 	}
-	observed := agentregister.Observed{Pane: "w1:p1", TabID: "w1:t1", TabLabel: "🌱 plybuild", TabName: "plybuild", ForegroundCwd: cwd, State: "working"}
+	observed := agentregister.Observed{Pane: "w1:p1", TabID: "w1:t1", TabLabel: "plybuild", ForegroundCwd: cwd, State: "working"}
 	if hello.Agent.Observed != observed || len(hello.Agent.Deviations) != 0 || hello.Agent.Status != nil {
 		t.Fatalf("agent %+v", hello.Agent)
 	}
-	if herdr.tabs[0].Label != "🌱 plybuild" || herdr.tabs[1].Label != "other" {
+	if herdr.tabs[0].Label != "plybuild" || herdr.tabs[1].Label != "other" {
 		t.Fatalf("tab labels %+v", herdr.tabs)
+	}
+	if want := []displayCall{{Pane: "w1:p1", Provider: "claude", Text: "🌱 ply-planner"}}; !reflect.DeepEqual(herdr.displays, want) {
+		t.Fatalf("displays %+v, want %+v", herdr.displays, want)
 	}
 	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 1 {
 		t.Fatalf("register files %v %v", entries, err)
@@ -901,38 +910,6 @@ func TestAgentListReadsQuestionsInEveryProject(t *testing.T) {
 	}
 }
 
-func TestAgentListUsesAWaitingQuestionOverTheStatusPost(t *testing.T) {
-	root, herdr := tabFixture(t, "planner", "plan")
-	setStatusTab(t, herdr, root, "done")
-	question := askAgentQuestion(t, root, "b", "claude", "s-1")
-	list := agentListJSON(t, herdr, root)
-	if len(list.Agents) != 1 || list.Agents[0].Observed.TabLabel != raisedHand+" plan" || list.Agents[0].Status == nil || list.Agents[0].Status.State != "done" {
-		t.Fatalf("with question %+v", list.Agents)
-	}
-	d := humaninput.SystemDependencies()
-	answer := "JSON"
-	preview, err := humaninput.PreviewAnswer(d, root, question.QuestionID, "answer-export", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: &answer})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := humaninput.Apply(d, root, preview.Request); err != nil {
-		t.Fatal(err)
-	}
-	list = agentListJSON(t, herdr, root)
-	if len(list.Agents) != 1 || list.Agents[0].Observed.TabLabel != "🏁 plan" {
-		t.Fatalf("after answering %+v", list.Agents)
-	}
-}
-
-func TestAgentListWhenAQuestionInventoryIsUnreadableRenamesNothing(t *testing.T) {
-	root, herdr := tabFixture(t, "planner", "plan")
-	breakAgentQuestionInventory(t, root, "b")
-	list := agentListJSON(t, herdr, root)
-	if len(herdr.renames) != 0 || len(list.Agents) != 1 || list.Agents[0].Observed.TabLabel != "plan" {
-		t.Fatalf("agents %+v, renames %q", list.Agents, herdr.renames)
-	}
-}
-
 func recordTestClaudeContext(t *testing.T, session string, percent *int, at time.Time) {
 	t.Helper()
 	root, err := systemAbsoluteStateDirectory()
@@ -963,8 +940,8 @@ func TestAgentListShowsTheContextUseOfEachPane(t *testing.T) {
 	}
 	registerSession(t, "s-1", "")
 	agentHelloJSON(t, herdr, cwd, "--name", "a-dev", "--role", "developer", "--project", "a")
-	// Two reads for the answer and two for the tab sync; no pane is read.
-	if herdr.reads != 4 {
+	// Two reads for the answer and one for the display sync; no pane is read.
+	if herdr.reads != 3 {
 		t.Fatalf("hello read Herdr %d times", herdr.reads)
 	}
 	fresh, stale := 42, 91
@@ -1656,112 +1633,23 @@ func expireStatusPosts(t *testing.T, root string) {
 	}
 }
 
-// tab_name is the tab label without Ply's prefix, beside tab_label.
-func TestAgentListShowsTheTabNameWithoutThePrefix(t *testing.T) {
-	root, herdr := tabFixture(t, "planner", raisedHand+" plan")
-	setStatusTab(t, herdr, root, "needs_answer")
-	herdr.renames = nil
+// list writes nothing to Herdr, also when a post expired or a question
+// waits: Ply reports the display only on its own events.
+func TestAgentListReportsNoDisplay(t *testing.T) {
+	root, herdr := displayFixture(t, "planner")
+	setStatusDisplay(t, herdr, root, "working")
+	expireStatusPosts(t, root)
+	askAgentQuestion(t, root, "b", "claude", "s-1")
+	herdr.displays = nil
 	list := agentListJSON(t, herdr, root)
-	if len(list.Agents) != 1 || list.Agents[0].Observed.TabLabel != raisedHand+" plan" || list.Agents[0].Observed.TabName != "plan" || len(herdr.renames) != 0 {
-		t.Fatalf("agents %+v renames %q", list.Agents, herdr.renames)
-	}
-	out, err := runAgentRegister(t, herdr, root, "list", "--format", "json")
-	if err != nil || !strings.Contains(out, `"tab_name": "plan"`) {
-		t.Fatalf("list %s %v", out, err)
+	if len(herdr.displays) != 0 || len(list.Agents) != 1 || list.Agents[0].Observed.TabLabel != "my tab" {
+		t.Fatalf("agents %+v displays %+v", list.Agents, herdr.displays)
 	}
 }
 
-// list corrects a prefix that no longer matches, here an expired post, and
-// shows the corrected label; a label that matches is left alone.
-func TestAgentListCorrectsATabWhoseStatusExpired(t *testing.T) {
-	for _, c := range []struct{ role, state, label, want string }{
-		{"planner", "working", gearEmoji + " plan", "🌱 plan"},
-		{"developer", "working", "🤖 dev", "dev"},
-	} {
-		t.Run(c.role, func(t *testing.T) {
-			root, herdr := tabFixture(t, c.role, c.label)
-			setStatusTab(t, herdr, root, c.state)
-			herdr.renames = nil
-			expireStatusPosts(t, root)
-			list := agentListJSON(t, herdr, root)
-			if want := [][2]string{{"w1:t1", c.want}}; !reflect.DeepEqual(herdr.renames, want) {
-				t.Fatalf("renames %q, want %q", herdr.renames, want)
-			}
-			if list.Agents[0].Observed.TabLabel != c.want {
-				t.Fatalf("observed %+v", list.Agents[0].Observed)
-			}
-			agentListJSON(t, herdr, root)
-			if len(herdr.renames) != 1 {
-				t.Fatalf("second list renamed %q", herdr.renames)
-			}
-		})
-	}
-}
-
-// Another tool may name the tabs of agents it starts with emojis Ply also
-// uses; list leaves a tab with only agents without a post as it is.
-func TestAgentListPreservesUnregisteredTabLabels(t *testing.T) {
-	root, herdr := tabFixture(t, "planner", "plan")
-	herdr.tabs[1].Label = "🤖 sak navn"
-	herdr.tabs = append(herdr.tabs, agentwork.Tab{Workspace: "w1", ID: "w1:t3", Label: "✅ sak navn"})
-	herdr.agents = append(herdr.agents,
-		herdrAgent("codex", "x-2", "w1:p2", "w1:t2", root),
-		herdrAgent("codex", "x-3", "w1:p3", "w1:t3", root),
-	)
-
-	agentListJSON(t, herdr, root)
-
-	if want := [][2]string{{"w1:t1", "🌱 plan"}}; !reflect.DeepEqual(herdr.renames, want) {
-		t.Fatalf("renames %q, want %q", herdr.renames, want)
-	}
-	if herdr.tabs[1].Label != "🤖 sak navn" || herdr.tabs[2].Label != "✅ sak navn" {
-		t.Fatalf("tabs %+v", herdr.tabs)
-	}
-}
-
-// An agent without a post that now runs in the pane an old post registered
-// from keeps the label of its tab: the post's agent is not gone from the pane.
-func TestAgentListPreservesTheTabOfAnUnregisteredAgentInAnOldPostsPane(t *testing.T) {
-	root, herdr := tabFixture(t, "developer", "🤖 sak navn")
-	herdr.agents = []agentwork.Observation{herdrAgent("codex", "x-2", "w1:p1", "w1:t1", root)}
-	herdr.panes = []agentwork.Pane{{ID: "w1:p1", Tab: "w1:t1"}, {ID: "w1:p2", Tab: "w1:t2"}}
-
-	agentListJSON(t, herdr, root)
-
-	if len(herdr.renames) != 0 || herdr.tabs[0].Label != "🤖 sak navn" {
-		t.Fatalf("label %q, renames %q", herdr.tabs[0].Label, herdr.renames)
-	}
-}
-
-// A tab with a pane whose post's agent is gone keeps its label when Herdr
-// shows another agent, without a post, in the same tab.
-func TestAgentListPreservesATabWithAnUnregisteredAgentBesideAGonePost(t *testing.T) {
-	root, herdr := tabFixture(t, "developer", "✅ sak navn")
-	herdr.agents = []agentwork.Observation{herdrAgent("codex", "x-2", "w1:p3", "w1:t1", root)}
-	herdr.panes = []agentwork.Pane{{ID: "w1:p1", Tab: "w1:t1"}, {ID: "w1:p3", Tab: "w1:t1"}}
-
-	agentListJSON(t, herdr, root)
-
-	if len(herdr.renames) != 0 || herdr.tabs[0].Label != "✅ sak navn" {
-		t.Fatalf("label %q, renames %q", herdr.tabs[0].Label, herdr.renames)
-	}
-}
-
-// Without every status post read, list cannot know a state and renames nothing.
-func TestAgentListOutsideTheWorkspaceRenamesNothing(t *testing.T) {
-	root, herdr := tabFixture(t, "planner", "plan")
-	if list := agentListJSON(t, herdr, root); list.Agents[0].Observed.TabName != "plan" {
-		t.Fatalf("observed %+v", list.Agents[0].Observed)
-	}
-	herdr.renames = nil
-	agentListJSON(t, herdr, t.TempDir())
-	if len(herdr.renames) != 0 {
-		t.Fatalf("renames %q", herdr.renames)
-	}
-}
-
-// hello sets the prefix of a planner without a post; forget removes it.
-func TestAgentHelloAndForgetSetAndRemoveThePrefix(t *testing.T) {
+// hello shows the emoji of a planner without a post without a time limit;
+// forget clears Ply's display of the pane.
+func TestAgentHelloAndForgetReportAndClearTheDisplay(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	registerSession(t, "s-1", "")
 	t.Setenv("HERDR_PANE_ID", "w1:p1")
@@ -1769,59 +1657,52 @@ func TestAgentHelloAndForgetSetAndRemoveThePrefix(t *testing.T) {
 	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd)},
 		tabs: []agentwork.Tab{{Workspace: "w1", ID: "w1:t1", Label: "plan"}}}
 	agentHelloJSON(t, herdr, cwd, "--name", "a-plan", "--role", "planner", "--project", "a")
-	if want := [][2]string{{"w1:t1", "🌱 plan"}}; !reflect.DeepEqual(herdr.renames, want) {
-		t.Fatalf("renames %q, want %q", herdr.renames, want)
+	if want := []displayCall{{Pane: "w1:p1", Provider: "claude", Text: "🌱 a-plan"}}; !reflect.DeepEqual(herdr.displays, want) {
+		t.Fatalf("displays %+v, want %+v", herdr.displays, want)
 	}
 	if _, err := runAgentRegister(t, herdr, cwd, "forget", "--actor", "claude:s-1"); err != nil {
 		t.Fatal(err)
 	}
-	if want := [][2]string{{"w1:t1", "🌱 plan"}, {"w1:t1", "plan"}}; !reflect.DeepEqual(herdr.renames, want) {
-		t.Fatalf("renames %q, want %q", herdr.renames, want)
+	if want := []displayCall{{Pane: "w1:p1", Provider: "claude", Text: "🌱 a-plan"}, {Pane: "w1:p1", Provider: "claude", Cleared: true}}; !reflect.DeepEqual(herdr.displays, want) {
+		t.Fatalf("displays %+v, want %+v", herdr.displays, want)
+	}
+	if herdr.tabs[0].Label != "plan" {
+		t.Fatalf("tab %+v", herdr.tabs[0])
 	}
 }
 
-// A failed rename never stops hello; it is reported on stderr.
-func TestAgentHelloReportsAFailedRenameAndRegisters(t *testing.T) {
+// A failed report never stops hello; it is reported on stderr.
+func TestAgentHelloReportsAFailedDisplayAndRegisters(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	registerSession(t, "s-1", "")
 	t.Setenv("HERDR_PANE_ID", "w1:p1")
 	cwd := filepath.Join(root, "a", "app")
 	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd)},
-		tabs: []agentwork.Tab{{Workspace: "w1", ID: "w1:t1", Label: "plan"}}, renameErr: errors.New("herdr_response_invalid")}
-	if hello := agentHelloJSON(t, herdr, cwd, "--name", "a-plan", "--role", "planner"); hello.Agent.Actor != "claude:s-1" || len(herdr.renames) != 1 {
-		t.Fatalf("hello %+v renames %q", hello.Agent, herdr.renames)
+		tabs: []agentwork.Tab{{Workspace: "w1", ID: "w1:t1", Label: "plan"}}, displayErr: errors.New("herdr_source_unavailable")}
+	if hello := agentHelloJSON(t, herdr, cwd, "--name", "a-plan", "--role", "planner"); hello.Agent.Actor != "claude:s-1" || len(herdr.displays) != 1 {
+		t.Fatalf("hello %+v displays %+v", hello.Agent, herdr.displays)
 	}
 }
 
-// list removes the prefix of a tab whose registered agent is gone from its
-// pane, as for an agent that ended in working (review P2-3).
-func TestAgentListRemovesThePrefixWhenTheAgentLeftItsPane(t *testing.T) {
-	root, herdr := tabFixture(t, "developer", "dev")
-	setStatusTab(t, herdr, root, "working")
-	herdr.renames = nil
-	herdr.agents = nil
-	herdr.panes = []agentwork.Pane{{ID: "w1:p1", Tab: "w1:t1"}, {ID: "w1:p2", Tab: "w1:t2"}}
-	agentListJSON(t, herdr, root)
-	if want := [][2]string{{"w1:t1", "dev"}}; !reflect.DeepEqual(herdr.renames, want) {
-		t.Fatalf("renames %q, want %q", herdr.renames, want)
-	}
-}
-
-// With a register file that cannot be read, list corrects nothing (P3-1).
-func TestAgentListWithAnInvalidRegisterFileRenamesNothing(t *testing.T) {
-	root, herdr := tabFixture(t, "planner", "plan")
-	if err := os.WriteFile(filepath.Join(registerDirectory(), "broken.json"), []byte("{"), 0o644); err != nil {
+// forget clears the display only when the register, with the post still in
+// it, binds the forgotten session to the pane: not when a newer post took the
+// pane, also while Herdr still shows the older session and the newer post has
+// no herdr_session_at_register.
+func TestAgentForgetLeavesADisplayThatIsNotItsOwn(t *testing.T) {
+	root, herdr := displayFixture(t, "developer")
+	putDisplayAgent(t, registerDirectory(), filepath.Join(root, "a", "app"), "developer", "claude:s-old", "w1:p1", registerNow.Add(-time.Hour))
+	herdr.agents = []agentwork.Observation{herdrAgent("claude", "s-old", "w1:p1", "w1:t1", root)}
+	if _, err := runAgentRegister(t, herdr, root, "forget", "--actor", "claude:s-old"); err != nil {
 		t.Fatal(err)
 	}
-	agentListJSON(t, herdr, root)
-	if len(herdr.renames) != 0 {
-		t.Fatalf("renames %q", herdr.renames)
+	if len(herdr.displays) != 0 {
+		t.Fatalf("displays %+v", herdr.displays)
 	}
 }
 
 // forget removes the post also when the register cannot be listed (P3-8).
 func TestAgentForgetRemovesThePostWhenTheRegisterCannotBeListed(t *testing.T) {
-	root, herdr := tabFixture(t, "developer", "🤖 dev")
+	root, herdr := displayFixture(t, "developer")
 	directory := registerDirectory()
 	if err := os.Chmod(directory, 0o300); err != nil {
 		t.Fatal(err)
@@ -1833,29 +1714,15 @@ func TestAgentForgetRemovesThePostWhenTheRegisterCannotBeListed(t *testing.T) {
 	}
 }
 
-// forget of an agent gone from its pane removes the prefix of the pane's tab
-// at once, since no post points at the tab afterwards.
-func TestAgentForgetRemovesThePrefixWhenTheAgentLeftItsPane(t *testing.T) {
-	root, herdr := tabFixture(t, "developer", "dev")
-	setStatusTab(t, herdr, root, "working")
-	herdr.renames = nil
+// forget of an agent Herdr no longer shows leaves the display: no post is
+// bound to the pane, and Herdr ends the value with its time limit or when no
+// agent of the provider is in the pane.
+func TestAgentForgetLeavesTheDisplayWhenTheAgentLeftItsPane(t *testing.T) {
+	root, herdr := displayFixture(t, "developer")
 	herdr.agents = nil
-	herdr.panes = []agentwork.Pane{{ID: "w1:p1", Tab: "w1:t1"}, {ID: "w1:p2", Tab: "w1:t2"}}
-	if _, err := runAgentRegister(t, herdr, root, "forget", "--actor", "claude:s-1"); err != nil {
-		t.Fatal(err)
-	}
-	if want := [][2]string{{"w1:t1", "dev"}}; !reflect.DeepEqual(herdr.renames, want) {
-		t.Fatalf("renames %q, want %q", herdr.renames, want)
-	}
-}
-
-// With a status file that cannot be read, list corrects nothing (P3-1).
-func TestAgentListWithAnInvalidStatusFileRenamesNothing(t *testing.T) {
-	root, herdr := tabFixture(t, "planner", "plan")
-	writeInvalidStatusFile(t, root)
-	agentListJSON(t, herdr, root)
-	if len(herdr.renames) != 0 {
-		t.Fatalf("renames %q", herdr.renames)
+	out, err := runAgentRegister(t, herdr, root, "forget", "--actor", "claude:s-1", "--format", "json")
+	if err != nil || !strings.Contains(out, `"removed": true`) || len(herdr.displays) != 0 {
+		t.Fatalf("forget %s %v displays %+v", out, err, herdr.displays)
 	}
 }
 

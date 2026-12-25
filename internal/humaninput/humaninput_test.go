@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1033,5 +1034,35 @@ func TestAnswerReadsWorkItemsOnlyForATaskQuestion(t *testing.T) {
 	f.answer(task.QuestionID, "request-task-1", "full")
 	if counter.reads == 0 {
 		t.Fatal("an answer to a Task question did not read the work-item registers")
+	}
+}
+
+// WaitingChanged sees a question when it starts waiting and when an answer or
+// a withdrawal ends the wait; a repeated ask or withdraw that changes nothing
+// is not seen.
+func TestWaitingChangedSeesOnlyNewQuestionsAnswersAndWithdrawals(t *testing.T) {
+	f := newFixture(t)
+	var seen []string
+	f.d.WaitingChanged = func(q Question) { seen = append(seen, q.QuestionID+" "+q.State) }
+	withdrawn := f.ask(f.choice("waiting/withdrawn"))
+	f.ask(f.choice("waiting/withdrawn"))
+	for range 2 {
+		if _, err := Withdraw(f.d, f.root, withdrawn.QuestionID, "Not needed."); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answered := f.ask(f.choice("waiting/answered"))
+	request := f.answer(answered.QuestionID, "request-waiting-1", "short")
+	if s, err := Apply(f.d, f.root, request); err != nil || s.State != StatusRecorded {
+		t.Fatalf("answer replay: %+v %v", s, err)
+	}
+	want := []string{
+		withdrawn.QuestionID + " " + StateWaiting,
+		withdrawn.QuestionID + " " + StateWithdrawn,
+		answered.QuestionID + " " + StateWaiting,
+		answered.QuestionID + " " + StateAnswered,
+	}
+	if !slices.Equal(seen, want) {
+		t.Fatalf("seen %q, want %q", seen, want)
 	}
 }

@@ -250,7 +250,7 @@ func (d agentRegisterDependencies) registeredHerdrAgent(project, name string, al
 	if err != nil {
 		return agentregister.Record{}, agentwork.Observation{}, err
 	}
-	view, err := d.readTabRegister()
+	view, err := d.readCompleteRegister()
 	if err != nil {
 		return agentregister.Record{}, agentwork.Observation{}, err
 	}
