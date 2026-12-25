@@ -2,7 +2,10 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -29,7 +32,7 @@ func newAgentCloseCommand(d agentRegisterDependencies) *cobra.Command {
 		Short: "Close the Herdr tab of a registered agent",
 		Long: "Close the Herdr tab of the named agent in the selected Project (by default the Project of the current directory).\n" +
 			"The name comes from ply agent list. The name and session must identify one live Herdr pane.\n" +
-			"By default, the agent must be idle or done, its Git worktree must be clean, and the tab must contain only its pane.\n" +
+			"By default, the agent must be idle or done, its Git worktree must be clean (a directory that is gone counts as clean), and the tab must contain only its pane.\n" +
 			"--force overrides the state, worktree and other-pane checks. Ply confirms that the tab is gone before reporting success.\n" +
 			"The registration stays visible as gone in ply agent list. Use ply agent forget to remove it.",
 		Args: cobra.ExactArgs(1),
@@ -70,7 +73,7 @@ func (d agentRegisterDependencies) closeAgentTab(ctx context.Context, record age
 			if physical, err := filepath.EvalSymlinks(cwd); err == nil && physical == root {
 				continue
 			}
-			if err := checkAgentWorktree(ctx, cwd, agentTempRoot(root)); err != nil {
+			if err := checkAgentWorktree(ctx, cwd, root); err != nil {
 				return err
 			}
 		}
@@ -141,19 +144,55 @@ func (d agentRegisterDependencies) workspaceRoot() (string, error) {
 	return physical, nil
 }
 
-func checkAgentWorktree(ctx context.Context, cwd, ceiling string) error {
+func checkAgentWorktree(ctx context.Context, cwd, root string) error {
+	unknown := fmt.Errorf("could not check the agent's Git worktree; check it or use --force")
+	ceiling := agentTempRoot(root)
 	runner := process.SystemRunner().Runner
+	if _, err := os.Lstat(cwd); errors.Is(err, fs.ErrNotExist) {
+		// A directory that is gone, such as a worktree ply workspace epic
+		// integrate removed, holds no work to lose, unless a worktree that
+		// still exists contains it: then that worktree is checked.
+		dir, err := nearestExistingDirectory(cwd)
+		if err != nil {
+			return unknown
+		}
+		id, err := gitrepo.IdentifyWithin(ctx, runner, dir, ceiling)
+		switch {
+		case errors.Is(err, gitrepo.ErrNotRepository), err == nil && !id.Worktree:
+			return nil
+		case err != nil:
+			return unknown
+		}
+		if top, err := filepath.EvalSymlinks(id.Toplevel); err == nil && top == root {
+			return nil // the workspace root is no agent's work
+		}
+		cwd = dir
+	}
 	if id, err := gitrepo.IdentifyWithin(ctx, runner, cwd, ceiling); err != nil || !id.Worktree {
-		return fmt.Errorf("could not check the agent's Git worktree; check it or use --force")
+		return unknown
 	}
 	status, _, code, err := gitrepo.Read(ctx, runner, cwd, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 	if err != nil || code != 0 {
-		return fmt.Errorf("could not check the agent's Git worktree; check it or use --force")
+		return unknown
 	}
 	if len(status) != 0 {
 		return fmt.Errorf("the agent's worktree has uncommitted changes; commit them or use --force")
 	}
 	return nil
+}
+
+// nearestExistingDirectory is the closest ancestor of the missing path that
+// exists; it must be a real directory, so a dangling link is not passed over.
+func nearestExistingDirectory(path string) (string, error) {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		info, err := os.Lstat(dir)
+		switch {
+		case err == nil && info.IsDir():
+			return dir, nil
+		case err == nil || !errors.Is(err, fs.ErrNotExist) || dir == filepath.Dir(dir):
+			return "", fmt.Errorf("no real directory above %s", path)
+		}
+	}
 }
 
 func newAgentWaitCommand(d agentRegisterDependencies) *cobra.Command {

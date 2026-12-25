@@ -388,6 +388,59 @@ func TestAgentCloseDoesNotCheckTheWorkspaceRootWhereTheAgentRegistered(t *testin
 	}
 }
 
+// A worktree removed by ply workspace epic integrate holds no work to lose.
+func TestAgentCloseClosesWhenTheAgentsWorktreeIsGone(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	worktree := filepath.Join(filepath.Dir(cwd), "epic")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	loopGit(t, worktree, "init")
+	herdr.agents[0].Status = "done"
+	herdr.agents[0].ForegroundCwd = worktree
+	if err := os.RemoveAll(worktree); err != nil {
+		t.Fatal(err)
+	}
+	loopGit(t, cwd, "init")
+	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate")
+	if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
+		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+	}
+}
+
+// Only the agent's subdirectory is gone; the worktree above it still holds work.
+func TestAgentCloseChecksTheWorktreeAboveARemovedDirectory(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	loopGit(t, cwd, "init")
+	worktree := filepath.Join(filepath.Dir(cwd), "epic")
+	if err := os.MkdirAll(filepath.Join(worktree, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	loopGit(t, worktree, "init")
+	if err := os.WriteFile(filepath.Join(worktree, "untracked"), []byte("work"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(worktree, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	herdr.agents[0].Status = "done"
+	herdr.agents[0].ForegroundCwd = filepath.Join(worktree, "sub")
+	requireAgentCloseRefusal(t, herdr, cwd, "uncommitted changes")
+}
+
+// A removed directory below a dangling symlink cannot be judged.
+func TestAgentCloseRefusesARemovedDirectoryBelowADanglingLink(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	loopGit(t, cwd, "init")
+	link := filepath.Join(filepath.Dir(cwd), "gone-link")
+	if err := os.Symlink(filepath.Join(filepath.Dir(cwd), "missing"), link); err != nil {
+		t.Fatal(err)
+	}
+	herdr.agents[0].Status = "done"
+	herdr.agents[0].ForegroundCwd = filepath.Join(link, "sub")
+	requireAgentCloseRefusal(t, herdr, cwd, "could not check the agent's Git worktree")
+}
+
 func TestAgentCloseRefusesAnAmbiguousBindingEvenWithForce(t *testing.T) {
 	t.Run("one session in two panes", func(t *testing.T) {
 		herdr, cwd := registerAgentWithTab(t)

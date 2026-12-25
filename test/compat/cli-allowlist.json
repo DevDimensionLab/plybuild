@@ -20483,7 +20483,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Close the Herdr tab of the named agent in the selected Project (by default the Project of the current directory).\nThe name comes from ply agent list. The name and session must identify one live Herdr pane.\nBy default, the agent must be idle or done, its Git worktree must be clean, and the tab must contain only its pane.\n--force overrides the state, worktree and other-pane checks. Ply confirms that the tab is gone before reporting success.\nThe registration stays visible as gone in ply agent list. Use ply agent forget to remove it.",
+        "long": "Close the Herdr tab of the named agent in the selected Project (by default the Project of the current directory).\nThe name comes from ply agent list. The name and session must identify one live Herdr pane.\nBy default, the agent must be idle or done, its Git worktree must be clean (a directory that is gone counts as clean), and the tab must contain only its pane.\n--force overrides the state, worktree and other-pane checks. Ply confirms that the tab is gone before reporting success.\nThe registration stays visible as gone in ply agent list. Use ply agent forget to remove it.",
         "path": "ply agent close",
         "runnable": true,
         "short": "Close the Herdr tab of a registered agent",
