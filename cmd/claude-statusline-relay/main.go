@@ -79,7 +79,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	context := "ctx –"
 	if used != nil {
-		context = fmt.Sprintf("ctx %d%%", *used)
+		// Green below 20 %, yellow from 20 %, red from 30 %, with a dot
+		// (owner 2026-12-25); the terminal theme gives the shades.
+		colour := "32"
+		switch {
+		case *used >= 30:
+			colour = "31"
+		case *used >= 20:
+			colour = "33"
+		}
+		context = fmt.Sprintf("\x1b[%sm● ctx %d%%\x1b[0m", colour, *used)
 	}
 	// Model, effort and context stand together, the folder apart (owner 2026-12-25).
 	fields := []string{model}

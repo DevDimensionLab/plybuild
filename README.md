@@ -1077,7 +1077,8 @@ Then set `statusLine` in `~/.claude/settings.json`:
 ```
 
 The relay renders the model, effort (when the model has one), context
-percentage and, apart from them, the current directory. It
+percentage (with a dot, green below 20 %, yellow from 20 %, red from 30 %) and,
+apart from them, the current directory. It
 records the context per Claude session for `ply agent list` and compaction.
 To undo, restore the previous `statusLine` (or remove it) and delete the snapshot
 file. An already configured compatible AI Usage relay with the same name is

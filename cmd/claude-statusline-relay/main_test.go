@@ -81,8 +81,27 @@ func TestRelayRendersEffortBetweenModelAndContext(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	raw := `{"model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"workspace":{"current_dir":"/w"},"effort":{"level":"medium"},"context_window":{"used_percentage":15}}`
 	var stdout, stderr bytes.Buffer
-	if exit := run(nil, strings.NewReader(raw), &stdout, &stderr); stdout.String() != "Opus 5.5 · medium · ctx 15% │ /w" || stderr.Len() != 0 || exit != 0 {
+	if exit := run(nil, strings.NewReader(raw), &stdout, &stderr); stdout.String() != "Opus 5.5 · medium · \x1b[32m● ctx 15%\x1b[0m │ /w" || stderr.Len() != 0 || exit != 0 {
 		t.Fatalf("stdout %q stderr %q exit %d", &stdout, &stderr, exit)
+	}
+}
+
+// The context share is green below 20 %, yellow from 20 % and red from 30 %,
+// with a dot in the same colour (owner 2026-12-25, hiq_ab12022a).
+func TestRelayColoursContextByShare(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for used, want := range map[string]string{
+		"19.9": "\x1b[32m● ctx 19%\x1b[0m",
+		"20":   "\x1b[33m● ctx 20%\x1b[0m",
+		"29.9": "\x1b[33m● ctx 29%\x1b[0m",
+		"30":   "\x1b[31m● ctx 30%\x1b[0m",
+	} {
+		raw := `{"model":{"display_name":"M"},"context_window":{"used_percentage":` + used + `}}`
+		var stdout, stderr bytes.Buffer
+		if exit := run(nil, strings.NewReader(raw), &stdout, &stderr); stdout.String() != "M · "+want || exit != 0 {
+			t.Fatalf("%s: stdout %q exit %d", used, &stdout, exit)
+		}
 	}
 }
 
@@ -129,6 +148,12 @@ func TestReadmeRelaySetupBuildsAndIsRecognized(t *testing.T) {
 	}
 }
 
+// plain drops the colour and dot around the context share, which
+// TestRelayColoursContextByShare covers.
+func plain(line string) string {
+	return strings.NewReplacer("\x1b[31m", "", "\x1b[32m", "", "\x1b[33m", "", "\x1b[0m", "", "● ", "").Replace(line)
+}
+
 func TestRelayRendersAndStoresContextForItsSession(t *testing.T) {
 	home := t.TempDir()
 	state := filepath.Join(home, "state")
@@ -164,7 +189,7 @@ func TestRelayRendersAndStoresContextForItsSession(t *testing.T) {
 				tc.session, tc.modelID, filepath.Join(home, "work"), tc.transcript, tc.context)
 			var stdout, stderr bytes.Buffer
 			exit := run(nil, strings.NewReader(raw), &stdout, &stderr)
-			if want := tc.modelID + " · ctx " + tc.suffix + " │ ~/work"; stdout.String() != want || stderr.Len() != 0 || exit != 0 {
+			if want := tc.modelID + " · ctx " + tc.suffix + " │ ~/work"; plain(stdout.String()) != want || stderr.Len() != 0 || exit != 0 {
 				t.Fatalf("stdout %q stderr %q exit %d, want %q", &stdout, &stderr, exit, want)
 			}
 			if got, _ := store.ClaudeContext(tc.session, time.Now()); tc.want < 0 && got != nil || tc.want >= 0 && (got == nil || *got != tc.want) {
