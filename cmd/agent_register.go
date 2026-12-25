@@ -20,6 +20,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/detached"
 	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -104,13 +105,26 @@ type agentRegisterDependencies struct {
 	// syncHerdr is Herdr for the display sync, with a short time limit; nil
 	// means herdr.
 	syncHerdr agentHerdr
+	// detach starts ply with args from dir as a process that outlives this
+	// one; nil starts nothing.
+	detach func(dir string, args ...string) error
 }
 
 func systemAgentRegisterDependencies() agentRegisterDependencies {
 	readers := systemAgentQuotaReaders()
 	herdr := agentwork.HerdrRuntime{Executable: "herdr"}
 	return agentRegisterDependencies{state: systemAbsoluteStateDirectory, quota: &readers, workspace: workspace.SystemDependencies(), herdr: herdr, lifecycle: herdr, now: time.Now,
-		syncHerdr: agentwork.HerdrRuntime{Executable: "herdr", Timeout: agentDisplayHerdrTimeout}}
+		syncHerdr: agentwork.HerdrRuntime{Executable: "herdr", Timeout: agentDisplayHerdrTimeout}, detach: startDetachedPly}
+}
+
+// startDetachedPly starts this Ply with args from dir as a process of its own
+// session, without input or output.
+func startDetachedPly(dir string, args ...string) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return detached.Start(dir, executable, args...)
 }
 
 // agentDeviationText says what each deviation means in the text of hello.

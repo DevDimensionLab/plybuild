@@ -38,16 +38,17 @@ func (e *Error) Error() string { return e.Class + ": " + e.Detail }
 const (
 	StateWorking     = "working"
 	StateNeedsAnswer = "needs_answer"
+	StateDone        = "done"
 )
 
 // States are the reportable states with the longest duration of each.
-var States = []string{StateWorking, "waiting_background", StateNeedsAnswer, "done", "restart_ready", "failed"}
+var States = []string{StateWorking, "waiting_background", StateNeedsAnswer, StateDone, "restart_ready", "failed"}
 
 var maxDuration = map[string]time.Duration{
 	StateWorking:         4 * time.Hour,
 	"waiting_background": 4 * time.Hour,
 	StateNeedsAnswer:     24 * time.Hour,
-	"done":               4 * time.Hour,
+	StateDone:            4 * time.Hour,
 	"restart_ready":      24 * time.Hour,
 	"failed":             24 * time.Hour,
 }

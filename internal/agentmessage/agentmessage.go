@@ -262,6 +262,20 @@ func (d Delivery) deliver(id string, automatic bool) (Result, error) {
 	return result, err
 }
 
+// LockRecipient takes the lock a delivery to name holds while it sends, and
+// waits for one in progress. While the caller holds it, a delivery to name
+// answers that a delivery is in progress and sends nothing.
+func LockRecipient(dir, name string) (*filelock.Lock, error) {
+	if err := os.MkdirAll(filepath.Join(dir, deliveryDir), 0o755); err != nil {
+		return nil, ioError("create the delivery directory")
+	}
+	lock, err := filelock.Acquire(filepath.Join(dir, deliveryDir, name+".lock"), filelock.Options{})
+	if err != nil {
+		return nil, ioError("lock the delivery to " + name)
+	}
+	return lock, nil
+}
+
 // standing is the message as it stands without a new attempt: its state, its
 // last logged attempt and whether an automatic delivery tries it again, with
 // the attempts logged so far.

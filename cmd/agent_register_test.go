@@ -47,7 +47,9 @@ type fakeAgentHerdr struct {
 	freshAgent    *agentwork.Observation
 	closedTabs    []string
 	keepClosedTab bool
-	waitForAgent  func(agentwork.Identity, []string, *uint64) (agentwork.Observation, error)
+	// beforeCloseTab runs before a tab is closed.
+	beforeCloseTab func()
+	waitForAgent   func(agentwork.Identity, []string, *uint64) (agentwork.Observation, error)
 }
 
 func (f *fakeAgentHerdr) Get(target agentwork.Identity) (agentwork.Observation, error) {
@@ -63,6 +65,9 @@ func (f *fakeAgentHerdr) Get(target agentwork.Identity) (agentwork.Observation, 
 }
 
 func (f *fakeAgentHerdr) CloseTab(tab string) error {
+	if f.beforeCloseTab != nil {
+		f.beforeCloseTab()
+	}
 	f.closedTabs = append(f.closedTabs, tab)
 	if !f.keepClosedTab {
 		f.tabs = slices.DeleteFunc(f.tabs, func(t agentwork.Tab) bool { return t.ID == tab })

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,7 +91,8 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		Short: "Replace your own post and print it",
 		Long: "States: " + strings.Join(agentstatus.States, ", ") + ". --ref is an ID such as ASSIGNMENT-61, PLAN-36/arch or a backlog ID, never free text. --for is a Go duration such as 30m or 2h.\n" +
 			"Ply sets reported_at and expires_at. Set again to renew; clear when you continue, finish or restart.\n" +
-			"For needs_answer, set warns on stderr if no question waits for the actor in the Project or if questions could not be checked.",
+			"For needs_answer, set warns on stderr if no question waits for the actor in the Project or if questions could not be checked.\n" +
+			"done from an agent registered in the Project with role delegate or reviewer also starts ply agent close <name> --when-idle --actor <actor> as a process of its own, which closes the agent's tab when its turn has ended, unless a message delivered to it is not yet taken (see ply agent close). Other roles are never closed by a post.",
 		Args: validate("state", "for"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := sessionFlag(cmd, "actor", &actor, agentStatusInvalidArguments); err != nil {
@@ -135,6 +137,9 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 				}
 			}
 			display := d.syncAgentDisplay(actor)
+			if item.State == agentstatus.StateDone {
+				d.closeWhenDone(cmd.ErrOrStderr(), resolved, actor)
+			}
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Kind          string              `json:"kind"`
@@ -333,6 +338,37 @@ func resolveAgentStatusProject(d workspace.Dependencies, value string) (workspac
 		return workspace.ProjectRecord{}, &agentstatus.Error{Class: agentstatus.ClassIOError, Detail: "could not resolve the project"}
 	}
 	return project, err
+}
+
+// agentCloseWhenDoneRoles are the roles whose done post closes the agent's
+// tab. A planner and every other role are never closed by Ply itself.
+var agentCloseWhenDoneRoles = []string{"delegate", "reviewer"}
+
+// closeWhenDone starts ply agent close --when-idle, detached and from the
+// workspace root, for an actor registered in project with one of
+// agentCloseWhenDoneRoles. The agent runs set inside its turn, so the close
+// itself must wait for the turn to end and cannot run here; it gets the actor
+// and reads the role again when it closes. An actor without a register post
+// starts nothing; a start that fails is a warning.
+func (d agentRegisterDependencies) closeWhenDone(stderr io.Writer, project workspace.ProjectRecord, actor string) {
+	if d.detach == nil {
+		return
+	}
+	store, err := d.store()
+	if err != nil {
+		return
+	}
+	post, err := agentPost(store, actor)
+	if err != nil || post.Project != string(project.ID) || !slices.Contains(agentCloseWhenDoneRoles, post.Role) {
+		return
+	}
+	root, err := d.workspaceRoot()
+	if err == nil {
+		err = d.detach(root, "agent", "close", post.Name, "--when-idle", "--project", post.Project, "--actor", actor)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: could not start the close of %s: %v\n", post.Name, err)
+	}
 }
 
 // checkPlannerState refuses restart_ready for an actor registered with

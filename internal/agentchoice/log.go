@@ -1,6 +1,7 @@
 // Package agentchoice is the log of agent choices and starts: who asked,
 // the level and the agent's reason, what Ply chose and the quota it chose
-// from, and the outcome recorded on a choice or start afterwards. It lives
+// from, the outcome recorded on a choice or start afterwards, and how the
+// close of an agent that reported done ended. It lives
 // in a Project's data category agent-choice, one file per UTC day with one
 // JSON line per entry, appended. The log never decides anything; a caller
 // warns when it cannot write a choice or start.
@@ -34,6 +35,7 @@ const (
 	EventAgentStart      = "agent_start"
 	EventGoalStart       = "goal_start"
 	EventAssignmentStart = "assignment_start"
+	EventAgentClose      = "agent_close"
 	EventOutcome         = "outcome"
 )
 
@@ -81,7 +83,9 @@ type Quota struct {
 // the level, or for an outcome; ChoiceReason is Ply's reason for the
 // provider and model. Code is set, and provider and model are left out, when
 // a choice found no model (no_provider, no_reviewer); an entry without code
-// has a model. Entries written before ids have none and get no outcome.
+// has a model. An agent_close has the agent as Target, how the close ended
+// as Code and why as Reason. Entries written before ids have none and get no
+// outcome.
 // Choice is the choose entry a start was made from. An outcome has Ref, the
 // entry it judges, and LevelFit, ModelFit or both. Outcome is never stored:
 // Read sets it to the latest outcome of the entry.
