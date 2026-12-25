@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -20,6 +21,7 @@ import (
 
 const (
 	workspaceCleanAge   = 48 * time.Hour
+	machineStateAge     = 30 * 24 * time.Hour
 	workspaceDiskLimit  = 80
 	workspaceBuildLimit = 50_000_000_000
 )
@@ -27,10 +29,16 @@ const (
 type workspaceCleanEnv struct {
 	diskUsed func(string) (float64, error)
 	send     func(string, notification.WorkspaceCleanAlert) (string, error)
+	// state is the machine's state root ($XDG_STATE_HOME).
+	state stateDirectory
+	// herdr reads the agents Herdr shows; Error is set when the read failed.
+	herdr func() agentregister.Herdr
 }
 
 func systemWorkspaceCleanEnv() workspaceCleanEnv {
 	return workspaceCleanEnv{
+		state:    systemAbsoluteStateDirectory,
+		herdr:    func() agentregister.Herdr { return systemAgentRegisterDependencies().readHerdr().register() },
 		diskUsed: workspaceDiskUsed,
 		send: func(root string, alert notification.WorkspaceCleanAlert) (string, error) {
 			d := notification.SystemDependencies()
@@ -83,6 +91,8 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 		Use:   "clean",
 		Short: "Remove stale agent temporary files and report disk usage",
 		Long: "Remove entries under each agent's workspace .build/tmp directory when their newest file or directory modification is at least two days old. " +
+			"In the machine state, remove a post in $XDG_STATE_HOME/ply/agents when Herdr does not know its session and the post has not changed for 30 days; " +
+			"when Herdr cannot be read, every post is kept, and a linked directory or post is never followed or removed. " +
 			"Remove symbolic links without following them. Report deletions, errors and the sizes of workspace temp and repository .build directories. " +
 			"Notify once per day for a workspace disk above 80% used or a repository .build directory above 50 GB. Use --dry-run to preview.",
 		Args: viewNoArgs,
@@ -111,6 +121,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 				result.WouldDelete = &workspaceCleanPreview{Paths: []string{}}
 			}
 			result.cleanTemp(dir, d.WorkClock.Now().Add(-workspaceCleanAge))
+			result.cleanMachineState(env, d.WorkClock.Now().Add(-machineStateAge))
 			result.measureBuilds(d, root, projects)
 			result.addAlerts(env, root)
 			return writeWorkspaceClean(c, result)
@@ -202,6 +213,76 @@ func (r *workspaceCleanResult) cleanTemp(root *os.Root, cutoff time.Time) {
 		}
 	}
 	area.Bytes = r.measureArea(tmp, path)
+}
+
+// cleanMachineState removes old posts of gone agents from the machine state.
+// ply and ply/agents must be real directories; a link is not followed.
+func (r *workspaceCleanResult) cleanMachineState(env workspaceCleanEnv, cutoff time.Time) {
+	state, err := env.state()
+	if err != nil {
+		r.failure("$XDG_STATE_HOME", err)
+		return
+	}
+	path := filepath.Join(state, "ply", "agents")
+	for _, directory := range []string{filepath.Dir(path), path} {
+		info, err := os.Lstat(directory)
+		if errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		if err == nil && !info.IsDir() {
+			err = errors.New("not a directory")
+		}
+		if err != nil {
+			r.failure(directory, err)
+			return
+		}
+	}
+	r.cleanAgentPosts(env, agentregister.OpenState(state, time.Now), path, cutoff)
+}
+
+// cleanAgentPosts removes the posts Herdr reports gone that have not changed
+// since cutoff. Herdr is read only when such a post may exist.
+func (r *workspaceCleanResult) cleanAgentPosts(env workspaceCleanEnv, store agentregister.Store, path string, cutoff time.Time) {
+	records, _, err := store.List()
+	if err != nil {
+		r.failure(path, err)
+		return
+	}
+	var old []agentregister.Record
+	for _, record := range records {
+		if changed, err := store.Changed(record.Actor); err != nil {
+			r.failure(path, err)
+		} else if !changed.After(cutoff) {
+			old = append(old, record)
+		}
+	}
+	if len(old) == 0 {
+		return
+	}
+	herdr := env.herdr()
+	if herdr.Error != "" {
+		return // without Herdr no session is known to be gone
+	}
+	for _, agent := range agentregister.Merge(old, herdr, nil, nil) {
+		if !slices.Contains(agent.Deviations, agentregister.DeviationGone) {
+			continue
+		}
+		removed, err := store.ForgetUnchangedSince(agent.Actor, cutoff, !r.DryRun)
+		if err != nil {
+			r.failure(path, err)
+			continue
+		}
+		if removed.Path == "" {
+			continue
+		}
+		count := &r.Deleted
+		if r.DryRun {
+			count = &r.WouldDelete.workspaceCleanCount
+			r.WouldDelete.Paths = append(r.WouldDelete.Paths, removed.Path)
+		}
+		count.Entries++
+		count.Bytes += removed.Bytes
+	}
 }
 
 func (r *workspaceCleanResult) cleanAgent(agent *os.Root, path string, cutoff time.Time) {

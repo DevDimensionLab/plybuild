@@ -47,8 +47,7 @@ var inboxV2Operations = []inboxV2Operation{
 	{[]string{"name", "set"}, "inbox_name_record", inbox.NameResultKindV2, []string{"--conversation", "--name"}},
 	{[]string{"name", "list"}, "read", inbox.NameListKindV2, nil},
 	{[]string{"changes"}, "read", inbox.ChangesKindV2, []string{"--after", "--limit", "--from-end"}},
-	{[]string{"archive"}, "inbox_archive", inbox.ArchiveResultKindV2, []string{"--before", "--answer-source"}},
-	{[]string{"archive", "list"}, "read", inbox.ArchiveListKindV2, []string{"--limit", "--cursor"}},
+	{[]string{"delete"}, "inbox_delete", inbox.DeleteResultKindV2, []string{"--before", "--answer-source"}},
 }
 
 // inboxV2Capabilities is the inbox_v2_extensions array; it is always present.
@@ -66,7 +65,7 @@ func inboxV2Capabilities() []capabilityOperation {
 	return operations
 }
 
-// newInboxV2Commands are message, event, follow, name, changes and archive of ply inbox;
+// newInboxV2Commands are message, event, follow, name, changes and delete of ply inbox;
 // resolve maps a project ID to its Inbox data path.
 func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 	var project, owner, format, file, conversation, message, value, cursor, state, occurredAt, writeKind, name, after, before, answerSource string
@@ -283,14 +282,14 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 		"--from-end gives no changes, only next_cursor after the last complete line (empty without a log). To start, take that cursor,\n" +
 		"read follow list, name list and message list without --conversation, then follow changes from the cursor; a write in between\n" +
 		"can come twice.\n" +
-		"inbox_cursor_invalid means the cursor belongs to another log. An archive run that moved messages replaces the log: the new\n" +
-		"log starts with an archive change (before_utc) and has nothing written before it. Start again as above; changes from the\n" +
+		"inbox_cursor_invalid means the cursor belongs to another log. A delete run that removed messages replaces the log: the new\n" +
+		"log starts with a delete change (before_utc) and has nothing written before it. Start again as above; changes from the\n" +
 		"empty cursor does not give the messages that are still active."
 	changes.Flags().StringVar(&after, "after", "", "next_cursor of an earlier changes call (empty: from the beginning)")
 	changes.Flags().IntVar(&changesLimit, "limit", 100, "most changes in one answer (1-500)")
 	changes.Flags().BoolVar(&fromEnd, "from-end", false, "give no changes, only the next_cursor at the end of the log, to follow changes from now")
 
-	archive := verb("archive", "Move the messages sent before a time to the archive, with their events and read marks (ply-inbox-v2)", func(cmd *cobra.Command, store *inbox.Conversations) error {
+	deleteCommand := verb("delete", "Delete the messages sent before a time, with their events and read marks (ply-inbox-v2)", func(cmd *cobra.Command, store *inbox.Conversations) error {
 		if before == "" {
 			return inboxInvalidArguments("--before is required")
 		}
@@ -298,53 +297,29 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 		if cmd.Flags().Changed("answer-source") {
 			source = &answerSource
 		}
-		result, err := store.Archive(before, source)
+		result, err := store.Delete(before, source)
 		if err != nil {
 			return err
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "archived %d messages sent before %s\n", result.Archived, result.BeforeUTC)
+		fmt.Fprintf(&b, "deleted %d messages sent before %s\n", result.Deleted, result.BeforeUTC)
 		for _, invalid := range result.Invalid {
 			fmt.Fprintf(&b, "invalid: %s: %s\n", invalid.Entry, invalid.Error)
 		}
 		return render(cmd, result, b.String())
 	})
-	archive.Flags().StringVar(&before, "before", "", "archive the messages with sent_at_utc before this time, RFC 3339 UTC with Z")
-	archive.Flags().StringVar(&answerSource, "answer-source", "", "archive only the agent messages with this answer_source, such as ply.loop")
-	archiveList := verb("list", "List the archived messages with their events and read marks, one page at a time", func(cmd *cobra.Command, store *inbox.Conversations) error {
-		result, err := store.ArchiveList(limit, cursor)
-		if err != nil {
-			return err
-		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "Archive %s/%s: %d messages\n", result.ProjectID, result.Owner, len(result.Items))
-		for _, item := range result.Items {
-			fmt.Fprintf(&b, "%s  %s  %s/%s  %d events  archived %s\n", item.Message.SentAtUTC, item.Message.Direction, item.Message.ConversationID,
-				item.Message.MessageID, len(item.Events), item.ArchivedAtUTC)
-		}
-		for _, invalid := range result.Invalid {
-			fmt.Fprintf(&b, "invalid: %s: %s\n", invalid.Entry, invalid.Error)
-		}
-		if result.NextCursor != nil {
-			fmt.Fprintf(&b, "Next cursor: %s\n", *result.NextCursor)
-		}
-		return render(cmd, result, b.String())
-	})
-	archiveList.Flags().IntVar(&limit, "limit", 20, "page size (1-50)")
-	archiveList.Flags().StringVar(&cursor, "cursor", "", "next_cursor of an earlier archive list")
-	archive.AddCommand(archiveList)
+	deleteCommand.Flags().StringVar(&before, "before", "", "delete the messages with sent_at_utc before this time, RFC 3339 UTC with Z")
+	deleteCommand.Flags().StringVar(&answerSource, "answer-source", "", "delete only the agent messages with this answer_source, such as ply.loop")
 
 	long := "Contract ply-inbox-v2 (schemas/ply-inbox-v2): conversations of one owner in a project, in <project wrapper>/data/inbox/<owner>/v2/.\n" +
 		"The Project is found through the workspace's project metadata."
-	archive.Long = long + "\narchive --before moves every message whose sent_at_utc is before the time to <owner>/v2/archive/<YYYY-MM>.jsonl, one line\n" +
-		"per message with its events and read mark; with --answer-source only the agent messages with that answer_source (such as\n" +
-		"ply.loop) move. The conversations' follow list and names stay. An archived message is not in\n" +
-		"message list, message show or changes; event put and message mark for it are inbox_item_not_found, and message put with\n" +
-		"the same key is created and active until the next run. The messages move a batch at a time with the lock free in between,\n" +
-		"so other writes get in. A run that moved messages replaces the log (see changes). Running it again, or after a run that\n" +
-		"stopped, is safe: a message is never lost, but can then be in the archive twice. Ply has no rule about age: the caller\n" +
-		"chooses the time.\n" +
-		"archive list pages through the archive for analysis, month by month and in the order written; apply the lines by key."
+	deleteCommand.Long = long + "\ndelete --before removes every message whose sent_at_utc is before the time, with its events and read mark; nothing\n" +
+		"is kept. With --answer-source only the agent messages with that answer_source (such as ply.loop) go. The conversations'\n" +
+		"follow list and names stay. A deleted message is not in message list, message show or changes; event put and message\n" +
+		"mark for it are inbox_item_not_found, and message put with the same key creates it again. The messages go a batch at a\n" +
+		"time with the lock free in between, so other writes get in. A run that removed messages replaces the log (see changes).\n" +
+		"Running it again, or after a run that stopped, is safe. A message that cannot be read whole is listed under invalid and\n" +
+		"stays. Ply has no rule about age: the caller chooses the time."
 	return []*cobra.Command{
 		group("message", "Store, read and mark the messages of a conversation in both directions (ply-inbox-v2)",
 			long+"\nmessage put stores one InboxMessagePutRequest@2: direction owner or agent; an owner message has null title, answer_source and\n"+
@@ -367,7 +342,7 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 				"ordered by conversation, to read at start. The names are kept in names.json and survive a restart.",
 			nameSet, nameList),
 		changes,
-		archive,
+		deleteCommand,
 	}
 }
 
@@ -436,8 +411,8 @@ func inboxV2ChangesText(changes inbox.Changes) string {
 			fmt.Fprintf(&b, "follow revision %d\n", change.Follow.Revision)
 		case inbox.ChangeName:
 			fmt.Fprintf(&b, "name %s %s\n", change.Name.ConversationID, change.Name.Name)
-		case inbox.ChangeArchive:
-			fmt.Fprintf(&b, "archive before %s\n", change.Archive.BeforeUTC)
+		case inbox.ChangeDelete:
+			fmt.Fprintf(&b, "delete before %s\n", change.Delete.BeforeUTC)
 		}
 	}
 	for _, invalid := range changes.Invalid {

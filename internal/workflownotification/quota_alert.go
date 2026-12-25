@@ -52,20 +52,26 @@ func nativeAlertEventDir(routePath string, req Request) (string, error) {
 
 // preservedQuotaAlert finds what an earlier call left for the event: its
 // stored notification, or an attempt marker without one.
-func preservedQuotaAlert(route Route, routeSHA, eventDir, id string) (string, *record, error) {
+func preservedQuotaAlert(route Route, routeSHA, eventDir, id string) (string, *record, *expiredRecord, error) {
 	db, err := loadDatabase(route)
 	if err != nil {
-		return "", nil, localError(err)
+		return "", nil, nil, localError(err)
 	}
 	if db != nil {
 		if db.RouteSHA != routeSHA {
-			return "", nil, conflict("route_changed", "Route bytes differ from the original state binding.")
+			return "", nil, nil, conflict("route_changed", "Route bytes differ from the original state binding.")
 		}
 		if r := db.Records[id]; r != nil {
 			if state := observedState(r); state == "transport_acknowledged" || state == "not_configured" {
-				return QuotaAlertExisting, r, nil
+				return QuotaAlertExisting, r, nil, nil
 			}
-			return QuotaAlertSkipped, r, nil
+			return QuotaAlertSkipped, r, nil, nil
+		}
+		if x := db.Expired[id]; x != nil {
+			if x.State == "transport_acknowledged" || x.State == "not_configured" {
+				return QuotaAlertExisting, nil, x, nil
+			}
+			return QuotaAlertSkipped, nil, x, nil
 		}
 	}
 
@@ -73,16 +79,16 @@ func preservedQuotaAlert(route Route, routeSHA, eventDir, id string) (string, *r
 	// between leaves no transport record, but still bars a fresh attempt.
 	raw, err := readFile(filepath.Join(eventDir, "apply-started.json"), 4096, true)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", nil, nil
+		return "", nil, nil, nil
 	}
 	if err != nil {
-		return "", nil, localError(err)
+		return "", nil, nil, localError(err)
 	}
 	var marker quotaAlertAttempt
 	if _, err := strict(raw, &marker); err != nil || marker.ID != id || !digestPattern.MatchString(marker.Confirmation) {
-		return "", nil, conflict("legacy_attempt_unavailable", "The preserved quota notification attempt could not be verified.")
+		return "", nil, nil, conflict("legacy_attempt_unavailable", "The preserved quota notification attempt could not be verified.")
 	}
-	return QuotaAlertSkipped, nil, nil
+	return QuotaAlertSkipped, nil, nil, nil
 }
 
 type quotaAlertAttempt struct {
@@ -271,7 +277,16 @@ func sendNativeEvent(d Dependencies, requestedRoute string, event nativeEvent) (
 		return "", nil, invalid()
 	}
 	preserved := func() (string, any, error) {
-		status, prior, err := preservedQuotaAlert(route, sha, eventDir, id)
+		status, prior, expired, err := preservedQuotaAlert(route, sha, eventDir, id)
+		if err == nil && expired != nil && event.repeat != nil {
+			out := expiredResult(id, expired, route, sha)
+			if expired.PublicSHA != digestValue(req.Public) {
+				err := conflict("event_changed", "This event is already stored with other public text. A new event needs a new --event-id.")
+				out.Reasons = append(out.Reasons, ErrorOutput(err).Reasons...)
+				return "", out, err
+			}
+			return status, out, nil
+		}
 		if err != nil || prior == nil || event.repeat == nil {
 			return status, nil, err
 		}

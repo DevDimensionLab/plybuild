@@ -395,10 +395,11 @@ func (s Store) Archive(id string, archive Archive, group string, newGroup bool) 
 		}
 		defer unlock()
 	}
-	if _, err := os.Lstat(s.attachmentsPath(id)); err == nil {
-		return ArchivedItem{}, itemInvalid("item has attachments; archive does not support them yet")
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return ArchivedItem{}, ioError("check attachments", err)
+	// The attachments are deleted after the entry is durable; an unreadable
+	// list, an attachment that is no image or a linked file directory stops
+	// archiving before anything changes.
+	if err := s.checkDeletableAttachments(id); err != nil {
+		return ArchivedItem{}, err
 	}
 	groups, invalid, err := archive.readAll()
 	if err != nil {
@@ -605,7 +606,8 @@ func (s Store) copyToArchive(item Item, archive Archive) error {
 }
 
 // finish makes the archived entry durable (H), then, when the backlog is
-// locked, removes the active item file, syncs the backlog and cleans up (R).
+// locked, removes the active item file, syncs the backlog, deletes the
+// attachments and cleans up (R).
 func (s Store) finish(archive Archive, group string, item ArchivedItem, locked bool) error {
 	paths := []string{archive.groupPath(group)}
 	if item.File != nil {
@@ -633,7 +635,125 @@ func (s Store) finish(archive Archive, group string, item ArchivedItem, locked b
 	if err := archive.sync(s.dir); err != nil {
 		return ioError("sync backlog directory", err)
 	}
-	return s.cleanup(archive, item)
+	if err := s.deleteAttachments(archive, item.ID); err != nil {
+		return err
+	}
+	if err := s.cleanup(archive, item); err != nil {
+		return err
+	}
+	return s.removeEmptyFileDirectory(archive, item.ID)
+}
+
+// imageSuffixes are the file name endings of the attachments archiving deletes.
+var imageSuffixes = []string{".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic"}
+
+func isImage(name string) bool {
+	lower := strings.ToLower(name)
+	return slices.ContainsFunc(imageSuffixes, func(suffix string) bool { return strings.HasSuffix(lower, suffix) })
+}
+
+// checkDeletableAttachments allows archiving only when every attachment of id
+// is an image and files/ and files/<id>/ are real directories.
+func (s Store) checkDeletableAttachments(id string) error {
+	list, err := s.readAttachments(id)
+	if err != nil || len(list) == 0 {
+		return err
+	}
+	for _, attachment := range list {
+		if !isImage(attachment.Name) {
+			return itemInvalid("item has attachments that are not images; archive deletes only images")
+		}
+	}
+	return s.checkFileDirectories(id)
+}
+
+// checkFileDirectories requires files/ and, when present, files/<id>/ to be
+// real directories; a link is never followed to remove a file.
+func (s Store) checkFileDirectories(id string) error {
+	for _, directory := range []string{s.filesDir(), filepath.Join(s.filesDir(), id)} {
+		info, err := os.Lstat(directory)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
+			return ioError("check file directory", err)
+		case !info.IsDir():
+			return itemInvalid("file directory is not a directory")
+		}
+	}
+	return nil
+}
+
+// deleteAttachments removes the listed image attachments of an archived item,
+// syncs files/<id>/ and then removes its attachments file; a repeat removes
+// what is left.
+func (s Store) deleteAttachments(archive Archive, id string) error {
+	if err := s.checkDeletableAttachments(id); err != nil {
+		return err
+	}
+	list, err := s.readAttachments(id)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		if _, err := os.Lstat(s.attachmentsPath(id)); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+	}
+	directory := filepath.Join(s.filesDir(), id)
+	for _, attachment := range list {
+		if err := os.Remove(filepath.Join(directory, attachment.Name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return ioError("remove attachment", err)
+		}
+	}
+	if len(list) > 0 {
+		if err := archive.sync(directory); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return ioError("sync file directory", err)
+		}
+	}
+	if err := os.Remove(s.attachmentsPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return ioError("remove attachments", err)
+	}
+	if err := archive.sync(filepath.Dir(s.attachmentsPath(id))); err != nil {
+		return ioError("sync attachments directory", err)
+	}
+	return nil
+}
+
+// removeEmptyFileDirectory removes files/<id>/ of an archived item when it is
+// an empty real directory in a real files/; anything else stays.
+func (s Store) removeEmptyFileDirectory(archive Archive, id string) error {
+	if err := s.checkFileDirectories(id); err != nil {
+		if typed, ok := errors.AsType[*Error](err); ok && typed.Class == ClassItemInvalid {
+			return nil // a linked directory is left as it is
+		}
+		return err
+	}
+	directory := filepath.Join(s.filesDir(), id)
+	info, err := os.Lstat(directory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return ioError("check file directory", err)
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return ioError("read file directory", err)
+	}
+	if len(entries) != 0 {
+		return nil
+	}
+	if err := os.Remove(directory); err != nil {
+		return ioError("remove file directory", err)
+	}
+	if err := archive.sync(s.filesDir()); err != nil {
+		return ioError("sync files directory", err)
+	}
+	return nil
 }
 
 // cleanup removes the active copy of an archived file item when it is byte-equal to the archive's copy.

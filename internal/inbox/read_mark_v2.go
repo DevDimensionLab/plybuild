@@ -77,7 +77,7 @@ func (c *Conversations) MarkMessage(conversation, message string, value MarkValu
 	case stored.Direction != DirectionAgent:
 		return MarkResult{}, invalidArguments("an owner message has no read mark")
 	}
-	// Only an existing message gets the directory: a mark for an archived
+	// Only an existing message gets the directory: a mark for a deleted
 	// message leaves nothing.
 	if err := ensureDirectory(filepath.Dir(c.markPath(conversation, message))); err != nil {
 		return MarkResult{}, err

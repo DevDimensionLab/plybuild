@@ -137,6 +137,9 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 		}
 		if p.db != nil {
 			p.prior = p.db.Records[identity(req)]
+			if p.db.Expired[identity(req)] != nil {
+				return p, conflict(expiredReason.Code, expiredReason.Message)
+			}
 		}
 	} else {
 		requestPath = p.prior.RequestPath
@@ -397,6 +400,7 @@ func Execute(d Dependencies, in Input) (output any, err error) {
 		attempt.CompletedAt = &completed
 	}
 	r.Attempts = append(r.Attempts, attempt)
+	compactExpired(p.db, d.Now())
 	p.db.Records[p.preview.ID] = r
 	if e = writeDatabase(dir, p.db); e != nil {
 		// A failed directory sync may follow a successful rename. Inspect that fact

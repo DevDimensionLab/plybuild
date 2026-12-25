@@ -40,7 +40,7 @@ const (
 )
 
 // ClassCursorInvalid: the changes cursor belongs to another log, as after an
-// archive run; the consumer starts again as a reader starts.
+// delete run; the consumer starts again as a reader starts.
 const ClassCursorInvalid = "inbox_cursor_invalid"
 
 // Directions of a message.
@@ -251,7 +251,7 @@ type Change struct {
 	ReadMark *ReadMarkChange      `json:"read_mark,omitempty"`
 	Follow   *FollowList          `json:"follow,omitempty"`
 	Name     *ConversationName    `json:"name,omitempty"`
-	Archive  *ArchiveChange       `json:"archive,omitempty"`
+	Delete   *DeleteChange        `json:"delete,omitempty"`
 }
 
 // ChangeInvalid is a log line changes could not use. ConversationID and
@@ -288,14 +288,14 @@ type Conversations struct {
 	syncLog func(*os.File) error
 	// newLogID names a new log; tests fix it.
 	newLogID func() (string, error)
-	// remove deletes one file; tests stop an archive run with it.
+	// remove deletes one file; tests stop a delete run with it.
 	remove func(string) error
 	// lstat is the check that a message file is still there; tests let an
-	// archive run in before it.
+	// delete run in before it.
 	lstat func(string) (fs.FileInfo, error)
-	// archiveBatch is how many messages an archive run moves in one hold of
+	// deleteBatch is how many messages a delete run removes in one hold of
 	// the lock, and betweenBatches is what it does while the lock is free.
-	archiveBatch   int
+	deleteBatch    int
 	betweenBatches func()
 }
 
@@ -325,7 +325,7 @@ func OpenConversations(root, project, owner string) (*Conversations, error) {
 	}
 	return &Conversations{root: root, project: project, owner: owner, now: time.Now, replace: atomicfile.Replace,
 		lockTimeout: defaultLockTimeout, syncLog: (*os.File).Sync, newLogID: randomLogID, remove: os.Remove, lstat: os.Lstat,
-		archiveBatch: defaultArchiveBatch, betweenBatches: func() { time.Sleep(archivePause) }}, nil
+		deleteBatch: defaultDeleteBatch, betweenBatches: func() { time.Sleep(deletePause) }}, nil
 }
 
 // lock takes the exclusive lock on <root>/.lock that every write of every

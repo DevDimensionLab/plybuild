@@ -529,3 +529,43 @@ func TestFlagSendIsAnonymousWhenTheSessionIsNotRegistered(t *testing.T) {
 		t.Fatalf("unreadable register: %+v, %v, %d posts", out, err, f.posts)
 	}
 }
+
+// After 30 days only the identity and final state of a notification are
+// kept; a repeat of the event answers as for a delivered one and never sends.
+func TestFlagSendRepeatAfter30DaysDoesNotResend(t *testing.T) {
+	f, event := flagFixture(t)
+	first, err := SendAgentEvent(f.deps, event)
+	if err != nil || f.posts != 1 {
+		t.Fatalf("first: %+v, %v", first, err)
+	}
+	later := f.deps
+	later.Now = func() time.Time { return f.deps.Now().Add(31 * 24 * time.Hour) }
+	next := event
+	next.EventID = "event-2"
+	if _, err := SendAgentEvent(later, next); err != nil || f.posts != 2 {
+		t.Fatalf("next: %v, %d posts", err, f.posts)
+	}
+	db, err := loadDatabase(f.route)
+	id := first.(Result).ID
+	if err != nil || db.Records[id] != nil || db.Expired[id] == nil || db.Expired[id].State != "transport_acknowledged" {
+		t.Fatalf("state after 30 days: %+v %v", db, err)
+	}
+	again, err := SendAgentEvent(later, event)
+	result, ok := again.(Result)
+	if err != nil || !ok || result.ID != id || result.State != "transport_acknowledged" || f.posts != 2 {
+		t.Fatalf("repeat after 30 days: %+v, %v, %d posts", again, err, f.posts)
+	}
+	if last := result.Reasons[len(result.Reasons)-1]; last.Code != "expired_record" {
+		t.Fatalf("reasons %+v", result.Reasons)
+	}
+	// The answer holds only what is stored, not the time or directory of the new call.
+	if result.Event != nil || result.Source != (Source{}) {
+		t.Fatalf("answer took values from the new call: %+v", result)
+	}
+	changed := event
+	changed.Title = "Annet"
+	out, err := SendAgentEvent(later, changed)
+	if exitOf(err) != 4 || reasonCode(err) != "event_changed" || f.posts != 2 {
+		t.Fatalf("changed text after 30 days: %+v, %v, %d posts", out, err, f.posts)
+	}
+}

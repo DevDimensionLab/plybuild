@@ -769,3 +769,57 @@ func TestConfiguredRouteRejectsSelectedCredential(t *testing.T) {
 		})
 	}
 }
+
+// A send compacts records whose last attempt is more than 30 days old to
+// their identity and final state, except a reservation without receipt, and
+// the state stays readable.
+func TestSendCompactsRecordsOlderThan30Days(t *testing.T) {
+	f := newFixture(t)
+	start := time.Date(2026, 10, 3, 19, 0, 0, 0, time.UTC)
+	now := start
+	f.deps.Now = func() time.Time { return now }
+	send := func(event string, fault string) string {
+		t.Helper()
+		f.request.Event.ID = event
+		f.save(t)
+		p := f.preview(t)
+		f.deps.Fault = func(point string) error {
+			if point == fault {
+				return errors.New("fault")
+			}
+			return nil
+		}
+		_, e := f.apply(t, p)
+		f.deps.Fault = nil
+		if fault == "" && e != nil {
+			t.Fatal(e)
+		}
+		return p.ID
+	}
+	old := send("event-old", "")
+	reserved := send("event-reserved", "after_reservation")
+	now = start.Add(30*24*time.Hour - time.Second)
+	recent := send("event-recent", "")
+	now = start.Add(30*24*time.Hour + time.Second)
+	current := send("event-current", "")
+	dir, e := stateDirectory(f.route.StateRoot, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer dir.Close()
+	db, e := readDatabase(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if db.Records[old] != nil || db.Expired[old] == nil || db.Expired[old].State != "transport_acknowledged" {
+		t.Fatal("record older than 30 days kept whole or forgotten")
+	}
+	if db.Expired[reserved] != nil {
+		t.Fatal("reservation without receipt compacted")
+	}
+	for _, id := range []string{reserved, recent, current} {
+		if db.Records[id] == nil {
+			t.Fatalf("record %s dropped", id)
+		}
+	}
+}

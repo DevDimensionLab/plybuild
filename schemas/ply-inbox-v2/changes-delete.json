@@ -4,12 +4,12 @@
   "project_id": "ply",
   "owner": "owner-1",
   "cursor": "",
-  "next_cursor": "eyJsb2dfaWQiOiJmZWRjYmE5ODc2NTQzMjEwZmVkY2JhOTg3NjU0MzIxMCIsIm9mZnNldCI6MjY4LCJvd25lciI6Im93bmVyLTEiLCJwcm9qZWN0X2lkIjoicGx5IiwidmVyc2lvbiI6Mn0",
+  "next_cursor": "eyJsb2dfaWQiOiJmZWRjYmE5ODc2NTQzMjEwZmVkY2JhOTg3NjU0MzIxMCIsIm9mZnNldCI6MjY3LCJvd25lciI6Im93bmVyLTEiLCJwcm9qZWN0X2lkIjoicGx5IiwidmVyc2lvbiI6Mn0",
   "more": false,
   "changes": [
     {
-      "type": "archive",
-      "archive": {
+      "type": "delete",
+      "delete": {
         "before_utc": "2026-12-10T15:00:00.000000000Z",
         "answer_source": null
       }

@@ -743,7 +743,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. add --topic sets topics at creation. search finds items containing every search word in the title or text. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive refuses items with attachments. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (ready, owner_choice, unknown_cause, other_owner, close) and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; waiting_on_item when the item set by ply backlog wait is open, also an item in another project (an item there that cannot be read is not open); new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent\u2019s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
+        "long": "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. add --topic sets topics at creation. search finds items containing every search word in the title or text. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive deletes the item's image attachments (.jpg, .jpeg, .png, .gif, .webp, .heic) after the archived entry is written and refuses an item with any other attachment; the file of add --file is the item's text and is archived with it. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (ready, owner_choice, unknown_cause, other_owner, close) and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; waiting_on_item when the item set by ply backlog wait is open, also an item in another project (an item there that cannot be read is not open); new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent\u2019s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
         "path": "ply backlog",
         "runnable": true,
         "short": "Read, append to and set status in a project backlog",
@@ -2643,7 +2643,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "A run is a finished result of an application, such as a code map or a workflow view, stored unchanged with publication.json written by Ply.\nRuns live in <project wrapper>/data/publications/,\nas <repo-id or _project>/<category>/[<agent>/]<run>/. A published run is never changed; Ply keeps every run with --plan and the newest five without plan per path.\n--module <path> (with --repo) selects a module of the repo, such as a directory with pom.xml; its runs stand beside the repo's own and are listed only with --module or --modules.\nWithdraw hides the runs of a path from list until the next publish; it removes nothing.\nWithout --project the single Project whose wrapper contains the current directory is used.",
+        "long": "A run is a finished result of an application, such as a code map or a workflow view, stored unchanged with publication.json written by Ply.\nRuns live in <project wrapper>/data/publications/,\nas <repo-id or _project>/<category>/[<agent>/]<run>/. A published run is never changed; Ply keeps every run with --plan whose plan is not done and the newest two other runs per path.\n--module <path> (with --repo) selects a module of the repo, such as a directory with pom.xml; its runs stand beside the repo's own and are listed only with --module or --modules.\nWithdraw hides the runs of a path from list until the next publish; it removes nothing.\nWithout --project the single Project whose wrapper contains the current directory is used.",
         "path": "ply publication",
         "runnable": true,
         "short": "Publish, list, show and withdraw runs that other applications deliver through Ply",
@@ -3726,7 +3726,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-6 fixed choices or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Answer apply can request a wake job for linked backlog items. These commands start no agent and create no Task. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
+        "long": "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-5 fixed choices plus Ply's Annet, or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Answer apply can request a wake job for linked backlog items. These commands start no agent and create no Task. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
         "path": "ply workflow input",
         "runnable": true,
         "short": "Publish and answer necessary human input for an ordinary cooperative agent",
@@ -3978,7 +3978,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Publish a question with --publication, --activity-id, --activity-title, --text and --reason. For a choice question, repeat --option, --label and --consequence 2\u20136 times each. The first ID, label and consequence form the first option, and so on. Omit all three for an exact text answer. The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. Repeat --plan PLAN-n or --plan PLAN-n/step for up to 32 distinct plan or step references in the Project that wait on this question (plans in a JSON draft). Repeating the same key and content returns the original question. Changed content needs a new key. Use --format text for one question_id line, or --format json for the full result. An explicit --file requires --workspace and takes a schema 1 JSON draft instead of the question flags. Both output formats print the full JSON result with --file.",
+        "long": "Publish a question with --publication, --activity-id, --activity-title, --text and --reason. For a choice question, repeat --option, --label and --consequence 2\u20135 times each. The first ID, label and consequence form the first option, and so on. Ply adds the option annet (Annet) last; its answer carries the human's text. The ID annet and the label Annet are reserved. Omit all three for an exact text answer. The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. Repeat --plan PLAN-n or --plan PLAN-n/step for up to 32 distinct plan or step references in the Project that wait on this question (plans in a JSON draft). Repeating the same key and content returns the original question. Changed content needs a new key. Use --format text for one question_id line, or --format json for the full result. An explicit --file requires --workspace and takes a schema 1 JSON draft instead of the question flags. Both output formats print the full JSON result with --file.",
         "path": "ply workflow input ask",
         "runnable": true,
         "short": "Publish, or find again, one question from a stable publication key",
@@ -4824,7 +4824,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Store an agent_finished, agent_stopped, or feedback_required event in the local notification queue. Without --route, use ~/.config/ply/notifications/ply-log/route.json when present. Without that file, keep events locally under ~/.local/state/ply/agent-notifications/ply-log. A configured route forwards to its Slack channel; setup writes that route. send takes the event as flags, in one call. A v4 request binds an explicit codex/claude provider, physical origin/context root, IANA timezone and frozen local event time, without source documents. A native quota reserve alert uses ply as its origin. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer, matched to the event; before_start is only valid for agent_stopped. Title/summary/action limits are 60/100/140 Unicode characters; the plain-text message has three lines and at most 480 characters. When present, the request's sender name starts the first line followed by HH:MM; otherwise the line uses local HH:MM:SS and provider, with v5 Herdr workspace and tab labels appended. A v5 request is v4 plus the proven Herdr workspace and tab display labels, at most 32 characters each. A v6 request is v4, optionally with the v5 Herdr labels, plus one owner-selected https app link; Slack blocks show the text as plain text with a separate Ply-built \u00c5pne plyapp link. v4, v5 and v6 share the event identity. Requests v1-v3 of the removed delivery process are refused; their stored records are read as history and never sent again. Source, sender, event and channel are claims; transport acknowledgement does not attest product correctness or human QA. No automatic detection or retry occurs.",
+        "long": "Store an agent_finished, agent_stopped, or feedback_required event in the local notification queue. Without --route, use ~/.config/ply/notifications/ply-log/route.json when present. Without that file, keep events locally under ~/.local/state/ply/agent-notifications/ply-log. A configured route forwards to its Slack channel; setup writes that route. send takes the event as flags, in one call. A v4 request binds an explicit codex/claude provider, physical origin/context root, IANA timezone and frozen local event time, without source documents. A native quota reserve alert uses ply as its origin. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer, matched to the event; before_start is only valid for agent_stopped. Title/summary/action limits are 60/100/140 Unicode characters; the plain-text message has three lines and at most 480 characters. When present, the request's sender name starts the first line followed by HH:MM; otherwise the line uses local HH:MM:SS and provider, with v5 Herdr workspace and tab labels appended. A v5 request is v4 plus the proven Herdr workspace and tab display labels, at most 32 characters each. A v6 request is v4, optionally with the v5 Herdr labels, plus one owner-selected https app link; Slack blocks show the text as plain text with a separate Ply-built \u00c5pne plyapp link. v4, v5 and v6 share the event identity. Requests v1-v3 of the removed delivery process are refused; their stored records are read as history and never sent again. Source, sender, event and channel are claims; transport acknowledgement does not attest product correctness or human QA. No automatic detection or retry occurs. Each send replaces a stored notification whose last attempt is more than 30 days old, except a reservation without receipt, with its ID and final state in the field expired of state.json; show and list no longer give it, and a repeat of its event answers with that state and is never sent again. An older ply refuses a state.json with expired.",
         "path": "ply workflow notification",
         "runnable": true,
         "short": "Send and read agent-event notifications",
@@ -14519,7 +14519,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Copy every regular file under --dir as a new run of the repo (--repo) or the whole Project (no --repo), the category and optionally the agent.\n--entry names the file to open; --plan links the run to a plan of the Project, which must exist; --source is a short producer ID such as a commit.\n--category review requires review.json with format_version 2 and a non-empty title. Optional images must list .png or .svg files at the root of --dir and include every inline image in a Markdown entry. Optional video and poster must name files at the root of --dir. A video must be a readable mp4 of at least 6 seconds; optional video_steps (a positive integer, requires video) raises that to 6 seconds per step.\nWith --category review, --epic fills changes in the stored review.json from every repository bound to that Epic. The source review.json must omit changes.\nWith --category review, --text, --reason, --activity-id and --activity-title ask a question scoped to the publication's Project and repository. Repeat --option, --label and --consequence for 2\u20136 custom choices, or omit them for Godta and Avvis. Repeat --backlog-item for up to 32 backlog items in the Project that wait on the answer. With --plan the question also waits on that plan, so ply plan show lists it until it is answered. The question requires CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID and adds question_id to the result.\nSymlinks, publication.json at the top, and more than 1000 files are refused before anything is stored. The actor is --actor or PLY_ACTOR.",
+        "long": "Copy every regular file under --dir as a new run of the repo (--repo) or the whole Project (no --repo), the category and optionally the agent.\n--entry names the file to open; --plan links the run to a plan of the Project, which must exist; --source is a short producer ID such as a commit.\n--category review requires review.json with format_version 2 and a non-empty title. Optional images must list .png or .svg files at the root of --dir and include every inline image in a Markdown entry. Optional video and poster must name files at the root of --dir. A video must be a readable mp4 of at least 6 seconds; optional video_steps (a positive integer, requires video) raises that to 6 seconds per step.\nWith --category review, --epic fills changes in the stored review.json from every repository bound to that Epic. The source review.json must omit changes.\nWith --category review, --text, --reason, --activity-id and --activity-title ask a question scoped to the publication's Project and repository. Repeat --option, --label and --consequence for 2\u20135 custom choices, or omit them for Godta and Avvis. Ply adds Annet as the last choice. Repeat --backlog-item for up to 32 backlog items in the Project that wait on the answer. With --plan the question also waits on that plan, so ply plan show lists it until it is answered. The question requires CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID and adds question_id to the result.\nSymlinks, publication.json at the top, and more than 1000 files are refused before anything is stored. The actor is --actor or PLY_ACTOR.",
         "path": "ply publication publish",
         "runnable": true,
         "short": "Store the files of a directory as a new run",
@@ -15617,7 +15617,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Show, in the order they were written, the messages, delivery events, read marks, follow and name changes after --after\n(the next_cursor of an earlier call; empty starts from the beginning). A replayed write is listed again, so apply changes by key.\nA follow change carries the follow list as it is now; a name change carries the name as it was set, and only a new name is one.\nA line that cannot be used is listed under invalid and passed.\n--from-end gives no changes, only next_cursor after the last complete line (empty without a log). To start, take that cursor,\nread follow list, name list and message list without --conversation, then follow changes from the cursor; a write in between\ncan come twice.\ninbox_cursor_invalid means the cursor belongs to another log. An archive run that moved messages replaces the log: the new\nlog starts with an archive change (before_utc) and has nothing written before it. Start again as above; changes from the\nempty cursor does not give the messages that are still active.",
+        "long": "Show, in the order they were written, the messages, delivery events, read marks, follow and name changes after --after\n(the next_cursor of an earlier call; empty starts from the beginning). A replayed write is listed again, so apply changes by key.\nA follow change carries the follow list as it is now; a name change carries the name as it was set, and only a new name is one.\nA line that cannot be used is listed under invalid and passed.\n--from-end gives no changes, only next_cursor after the last complete line (empty without a log). To start, take that cursor,\nread follow list, name list and message list without --conversation, then follow changes from the cursor; a write in between\ncan come twice.\ninbox_cursor_invalid means the cursor belongs to another log. A delete run that removed messages replaces the log: the new\nlog starts with a delete change (before_utc) and has nothing written before it. Start again as above; changes from the\nempty cursor does not give the messages that are still active.",
         "path": "ply inbox changes",
         "runnable": true,
         "short": "Show everything written after a cursor: messages, events, read marks, follow and name changes",
@@ -16453,7 +16453,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "archive only the agent messages with this answer_source, such as ply.loop"
+            "usage": "delete only the agent messages with this answer_source, such as ply.loop"
           },
           {
             "annotations": {},
@@ -16466,7 +16466,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "archive the messages with sent_at_utc before this time, RFC 3339 UTC with Z"
+            "usage": "delete the messages with sent_at_utc before this time, RFC 3339 UTC with Z"
           },
           {
             "annotations": {},
@@ -16496,7 +16496,7 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
-            "usage": "help for archive"
+            "usage": "help for delete"
           },
           {
             "annotations": {},
@@ -16531,16 +16531,16 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Contract ply-inbox-v2 (schemas/ply-inbox-v2): conversations of one owner in a project, in <project wrapper>/data/inbox/<owner>/v2/.\nThe Project is found through the workspace's project metadata.\narchive --before moves every message whose sent_at_utc is before the time to <owner>/v2/archive/<YYYY-MM>.jsonl, one line\nper message with its events and read mark; with --answer-source only the agent messages with that answer_source (such as\nply.loop) move. The conversations' follow list and names stay. An archived message is not in\nmessage list, message show or changes; event put and message mark for it are inbox_item_not_found, and message put with\nthe same key is created and active until the next run. The messages move a batch at a time with the lock free in between,\nso other writes get in. A run that moved messages replaces the log (see changes). Running it again, or after a run that\nstopped, is safe: a message is never lost, but can then be in the archive twice. Ply has no rule about age: the caller\nchooses the time.\narchive list pages through the archive for analysis, month by month and in the order written; apply the lines by key.",
-        "path": "ply inbox archive",
+        "long": "Contract ply-inbox-v2 (schemas/ply-inbox-v2): conversations of one owner in a project, in <project wrapper>/data/inbox/<owner>/v2/.\nThe Project is found through the workspace's project metadata.\ndelete --before removes every message whose sent_at_utc is before the time, with its events and read mark; nothing\nis kept. With --answer-source only the agent messages with that answer_source (such as ply.loop) go. The conversations'\nfollow list and names stay. A deleted message is not in message list, message show or changes; event put and message\nmark for it are inbox_item_not_found, and message put with the same key creates it again. The messages go a batch at a\ntime with the lock free in between, so other writes get in. A run that removed messages replaces the log (see changes).\nRunning it again, or after a run that stopped, is safe. A message that cannot be read whole is listed under invalid and\nstays. Ply has no rule about age: the caller chooses the time.",
+        "path": "ply inbox delete",
         "runnable": true,
-        "short": "Move the messages sent before a time to the archive, with their events and read marks (ply-inbox-v2)",
+        "short": "Delete the messages sent before a time, with their events and read marks (ply-inbox-v2)",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "archive"
+        "use": "delete"
       },
       "kind": "command_added",
-      "path": "ply inbox archive"
+      "path": "ply inbox delete"
     },
     {
       "after": {
@@ -18436,115 +18436,6 @@
       },
       "kind": "command_added",
       "path": "ply inbox message show"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "cursor",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "next_cursor of an earlier archive list"
-          },
-          {
-            "annotations": {},
-            "default": "text",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (text or json)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for list"
-          },
-          {
-            "annotations": {},
-            "default": "20",
-            "deprecated": "",
-            "hidden": false,
-            "name": "limit",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "int",
-            "usage": "page size (1-50)"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "owner",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "owner ID ([A-Za-z0-9_.-]{1,64})"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "project ID"
-          }
-        ],
-        "has_args_validator": false,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "",
-        "path": "ply inbox archive list",
-        "runnable": true,
-        "short": "List the archived messages with their events and read marks, one page at a time",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "list"
-      },
-      "kind": "command_added",
-      "path": "ply inbox archive list"
     },
     {
       "after": {
@@ -20522,7 +20413,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Remove entries under each agent's workspace .build/tmp directory when their newest file or directory modification is at least two days old. Remove symbolic links without following them. Report deletions, errors and the sizes of workspace temp and repository .build directories. Notify once per day for a workspace disk above 80% used or a repository .build directory above 50 GB. Use --dry-run to preview.",
+        "long": "Remove entries under each agent's workspace .build/tmp directory when their newest file or directory modification is at least two days old. In the machine state, remove a post in $XDG_STATE_HOME/ply/agents when Herdr does not know its session and the post has not changed for 30 days; when Herdr cannot be read, every post is kept, and a linked directory or post is never followed or removed. Remove symbolic links without following them. Report deletions, errors and the sizes of workspace temp and repository .build directories. Notify once per day for a workspace disk above 80% used or a repository .build directory above 50 GB. Use --dry-run to preview.",
         "path": "ply workspace clean",
         "runnable": true,
         "short": "Remove stale agent temporary files and report disk usage",

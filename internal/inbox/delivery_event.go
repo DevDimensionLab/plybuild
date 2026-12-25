@@ -66,7 +66,7 @@ func (c *Conversations) PutEvent(req EventRequest) (EventPutResult, error) {
 	} else if !found {
 		return EventPutResult{}, notFound(req.ConversationID, req.MessageID)
 	}
-	// Only an existing message gets the directory: an event for an archived
+	// Only an existing message gets the directory: an event for a deleted
 	// message leaves nothing.
 	if err := ensureDirectory(filepath.Dir(c.eventsPath(req.ConversationID, req.MessageID))); err != nil {
 		return EventPutResult{}, err

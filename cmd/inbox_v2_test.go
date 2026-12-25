@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -298,31 +300,9 @@ func TestInboxV2DataIsCountedUnderInbox(t *testing.T) {
 	}
 }
 
-// The archive lies in the inbox directory too: ply data usage counts its
-// bytes and files under inbox.
-func TestInboxV2ArchiveIsCountedUnderInbox(t *testing.T) {
-	t.Parallel()
-	root := createAssignmentWorkspace(t)
-	var put inbox.MessagePutResult
-	inboxV2JSON(t, root, messageV2Request(1, 1, "owner", "2026-12-10T14:00:00Z", "Hei"), &put, "message", "put", "--file", "-")
-	var result inbox.ArchiveResult
-	inboxV2JSON(t, root, "", &result, "archive", "--before", "2026-12-10T15:00:00Z")
-	archive, err := os.Stat(filepath.Join(root, "a", "data", "inbox", "owner-1", "v2", "archive", "2026-12.jsonl"))
-	if err != nil || result.Archived != 1 {
-		t.Fatalf("archive file %v after %+v", err, result)
-	}
-	report, err := dataUsage(context.Background(), workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Items) != 1 || report.Items[0].Category != "inbox" || report.Items[0].Files != 3 || report.Items[0].Bytes <= archive.Size() {
-		t.Fatalf("usage %+v, want the archive file, the log and the lock under inbox with more than %d bytes", report.Items, archive.Size())
-	}
-}
-
-// archive moves the messages sent before the time: they are then in archive
-// list and nowhere else, and a cursor of changes from before is invalid.
-func TestInboxV2ArchiveCommands(t *testing.T) {
+// delete removes the messages sent before the time with their events and
+// read marks and keeps no copy; a cursor of changes from before is invalid.
+func TestInboxV2DeleteCommand(t *testing.T) {
 	t.Parallel()
 	root := createAssignmentWorkspace(t)
 	conversation, old, later := fmt.Sprintf("conv_%032x", 1), fmt.Sprintf("msg_%032x", 1), fmt.Sprintf("msg_%032x", 2)
@@ -337,28 +317,21 @@ func TestInboxV2ArchiveCommands(t *testing.T) {
 	inboxV2JSON(t, root, "", &changes, "changes")
 	cursor := changes.NextCursor
 
-	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, append([]string{"archive"}, scope...)...)
-	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, append([]string{"archive", "--before", "yesterday"}, scope...)...)
-	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, append([]string{"archive", "--before", "2026-12-10T14:01:00Z", "--answer-source", "has space"}, scope...)...)
-	var result inbox.ArchiveResult
-	inboxV2JSON(t, root, "", &result, "archive", "--before", "2026-12-10T14:01:00Z")
-	if result.Kind != inbox.ArchiveResultKindV2 || result.Archived != 1 || result.BeforeUTC != "2026-12-10T14:01:00.000000000Z" || len(result.Invalid) != 0 {
-		t.Fatalf("archive %+v", result)
+	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, append([]string{"delete"}, scope...)...)
+	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, append([]string{"delete", "--before", "yesterday"}, scope...)...)
+	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, append([]string{"delete", "--before", "2026-12-10T14:01:00Z", "--answer-source", "has space"}, scope...)...)
+	var result inbox.DeleteResult
+	inboxV2JSON(t, root, "", &result, "delete", "--before", "2026-12-10T14:01:00Z")
+	if result.Kind != inbox.DeleteResultKindV2 || result.Deleted != 1 || result.BeforeUTC != "2026-12-10T14:01:00.000000000Z" || len(result.Invalid) != 0 {
+		t.Fatalf("delete %+v", result)
 	}
-	text, err := runInboxV2(t, root, "", append([]string{"archive", "--before", "2026-12-10T14:01:00Z"}, scope...)...)
-	if err != nil || text != "archived 0 messages sent before 2026-12-10T14:01:00.000000000Z\n" {
-		t.Fatalf("archive again %q %v", text, err)
+	text, err := runInboxV2(t, root, "", append([]string{"delete", "--before", "2026-12-10T14:01:00Z"}, scope...)...)
+	if err != nil || text != "deleted 0 messages sent before 2026-12-10T14:01:00.000000000Z\n" {
+		t.Fatalf("delete again %q %v", text, err)
 	}
-
-	var list inbox.ArchiveList
-	inboxV2JSON(t, root, "", &list, "archive", "list")
-	if list.Kind != inbox.ArchiveListKindV2 || list.Limit != 20 || len(list.Items) != 1 || list.Items[0].Message.MessageID != old || len(list.Items[0].Events) != 1 ||
-		list.Items[0].ReadMark != nil || list.NextCursor != nil {
-		t.Fatalf("archive list %+v", list)
-	}
-	text, err = runInboxV2(t, root, "", append([]string{"archive", "list"}, scope...)...)
-	if err != nil || text != "Archive a/owner-1: 1 messages\n2026-12-10T14:00:00.000000000Z  owner  "+conversation+"/"+old+"  1 events  archived "+list.Items[0].ArchivedAtUTC+"\n" {
-		t.Fatalf("archive list text %q %v", text, err)
+	v2 := filepath.Join(root, "a", "data", "inbox", "owner-1", "v2")
+	if _, err := os.Stat(filepath.Join(v2, "archive")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("delete wrote an archive: %v", err)
 	}
 
 	inboxV2Error(t, root, "", inbox.ClassItemNotFound, append([]string{"message", "show", "--conversation", conversation, "--message", old}, scope...)...)
@@ -366,28 +339,20 @@ func TestInboxV2ArchiveCommands(t *testing.T) {
 	var active inbox.ConversationList
 	inboxV2JSON(t, root, "", &active, "message", "list")
 	if active.TotalCount != 1 || active.Items[0].MessageID != later {
-		t.Fatalf("message list after archive %+v", active)
+		t.Fatalf("message list after delete %+v", active)
 	}
 	inboxV2Error(t, root, "", inbox.ClassCursorInvalid, append([]string{"changes", "--after", cursor}, scope...)...)
 	inboxV2JSON(t, root, "", &changes, "changes")
-	if len(changes.Changes) != 1 || changes.Changes[0].Type != inbox.ChangeArchive || changes.Changes[0].Archive.BeforeUTC != result.BeforeUTC {
+	if len(changes.Changes) != 1 || changes.Changes[0].Type != inbox.ChangeDelete || changes.Changes[0].Delete.BeforeUTC != result.BeforeUTC {
 		t.Fatalf("changes of the new log %+v", changes)
 	}
 	text, err = runInboxV2(t, root, "", append([]string{"changes"}, scope...)...)
-	if err != nil || !strings.Contains(text, "archive before 2026-12-10T14:01:00.000000000Z\n") {
+	if err != nil || !strings.Contains(text, "delete before 2026-12-10T14:01:00.000000000Z\n") {
 		t.Fatalf("changes text %q %v", text, err)
 	}
-
-	inboxV2JSON(t, root, "", &result, "archive", "--before", "2026-12-10T15:00:00Z")
-	inboxV2JSON(t, root, "", &list, "archive", "list", "--limit", "1")
-	if result.Archived != 1 || len(list.Items) != 1 || list.NextCursor == nil {
-		t.Fatalf("first page %+v after %+v", list, result)
+	if out, err := runInboxV2(t, root, "", append([]string{"archive", "--before", "2026-12-10T15:00:00Z"}, scope...)...); err == nil {
+		t.Fatalf("archive is still a command: %q", out)
 	}
-	inboxV2JSON(t, root, "", &list, "archive", "list", "--limit", "1", "--cursor", *list.NextCursor)
-	if len(list.Items) != 1 || list.Items[0].Message.MessageID != later || list.NextCursor != nil {
-		t.Fatalf("second page %+v", list)
-	}
-	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, append([]string{"archive", "list", "--cursor", "x"}, scope...)...)
 }
 
 // inbox_v2_extensions is always present and is pinned by the v2 fixture.
@@ -403,7 +368,7 @@ func TestInboxV2CapabilitiesArePinnedByTheFixture(t *testing.T) {
 	}
 	want := []string{"inbox.message.put", "inbox.message.show", "inbox.message.list", "inbox.message.mark", "inbox.event.put",
 		"inbox.follow.list", "inbox.follow.add", "inbox.follow.remove", "inbox.follow.set", "inbox.name.set", "inbox.name.list", "inbox.changes",
-		"inbox.archive", "inbox.archive.list"}
+		"inbox.delete"}
 	if !reflect.DeepEqual(ids, want) {
 		t.Fatalf("ids %v", ids)
 	}

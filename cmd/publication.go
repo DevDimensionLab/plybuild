@@ -58,7 +58,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 		Short: "Publish, list, show and withdraw runs that other applications deliver through Ply",
 		Long: "A run is a finished result of an application, such as a code map or a workflow view, stored unchanged with publication.json written by Ply.\n" +
 			"Runs live in <project wrapper>/data/publications/,\n" +
-			"as <repo-id or _project>/<category>/[<agent>/]<run>/. A published run is never changed; Ply keeps every run with --plan and the newest five without plan per path.\n" +
+			"as <repo-id or _project>/<category>/[<agent>/]<run>/. A published run is never changed; Ply keeps every run with --plan whose plan is not done and the newest two other runs per path.\n" +
 			"--module <path> (with --repo) selects a module of the repo, such as a directory with pom.xml; its runs stand beside the repo's own and are listed only with --module or --modules.\n" +
 			"Withdraw hides the runs of a path from list until the next publish; it removes nothing.\n" +
 			"Without --project the single Project whose wrapper contains the current directory is used.",
@@ -117,7 +117,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 		if err != nil {
 			return publication.Store{}, err
 		}
-		return publication.Open(directory), nil
+		return publication.Open(directory).WithPlanDone(publicationPlanDone(resolved)), nil
 	}
 	readback := func(cmd *cobra.Command, v publication.View) error {
 		if format == "json" {
@@ -325,6 +325,19 @@ func resolvePublicationProject(d workspace.Dependencies, value string) (workspac
 		return workspace.ProjectRecord{}, &publication.Error{Class: publication.ClassIOError, Detail: "could not resolve the project"}
 	}
 	return project, err
+}
+
+// publicationPlanDone reports whether a plan of project has status done; a
+// plan that cannot be read is not done, so its runs are kept.
+func publicationPlanDone(project workspace.ProjectRecord) func(string) bool {
+	return func(id string) bool {
+		directory, err := project.Data().Plans()
+		if err != nil {
+			return false
+		}
+		v, err := plan.Open(directory).Show(id, 0)
+		return err == nil && v.Plan.Status == plan.StatusDone
+	}
 }
 
 func checkPublicationPlan(project workspace.ProjectRecord, id string) error {

@@ -36,7 +36,22 @@ type database struct {
 	Route     string             `json:"route"`
 	RouteSHA  string             `json:"route_sha256"`
 	Records   map[string]*record `json:"records"`
+	// Expired keeps the identity and final state of a record whose last
+	// attempt is older than recordRetention, so the event is never sent
+	// again. An older ply refuses a state with this field.
+	Expired map[string]*expiredRecord `json:"expired,omitempty"`
 }
+
+// expiredRecord is what is kept of a record after recordRetention.
+type expiredRecord struct {
+	State         string `json:"state"`
+	LastAttemptAt string `json:"last_attempt_at"`
+	// PublicSHA is the digest of the public text, which a repeat compares.
+	PublicSHA string `json:"public_sha256"`
+}
+
+// expiredReason tells a reader that only the identity and final state are kept.
+var expiredReason = Reason{"expired_record", "This notification is older than 30 days; only its identity and final state are kept. It is not sent again."}
 
 func timeNonce() int64 { return time.Now().UnixNano() }
 func newDatabase(route Route, sha string) *database {
@@ -82,6 +97,15 @@ func readDatabase(dir *os.File) (*database, error) {
 	}
 	if bindErr == nil && string(binding) != db.Route+"\n"+db.RouteSHA+"\n" {
 		return nil, fail(4, "state_changed", "The state root binding is incomplete or changed.")
+	}
+	for id, x := range db.Expired {
+		if x == nil {
+			return nil, fail(1, "state_corrupt", "Notification state is incomplete or corrupt.")
+		}
+		_, timeErr := time.Parse(time.RFC3339, x.LastAttemptAt)
+		if !idPattern.MatchString(id) || db.Records[id] != nil || timeErr != nil || !digestPattern.MatchString(x.PublicSHA) || x.State == "reserved" || !validState(x.State) && x.State != "not_configured" {
+			return nil, fail(1, "state_corrupt", "Notification state is incomplete or corrupt.")
+		}
 	}
 	for id, r := range db.Records {
 		if r != nil {
@@ -153,6 +177,36 @@ func loadDatabase(route Route) (*database, error) {
 	}
 	return db, nil
 }
+
+// recordRetention is how long a record is kept after its last attempt.
+const recordRetention = 30 * 24 * time.Hour
+
+// compactExpired replaces each record whose last attempt was reserved more
+// than recordRetention before now with its identity and final state. A
+// reservation without receipt stays whole: its delivery is unknown.
+func compactExpired(db *database, now time.Time) {
+	cutoff := now.Add(-recordRetention)
+	for id, r := range db.Records {
+		last := r.Attempts[len(r.Attempts)-1]
+		at, err := time.Parse(time.RFC3339, last.ReservedAt)
+		if err == nil && last.State != "reserved" && at.Before(cutoff) {
+			if db.Expired == nil {
+				db.Expired = map[string]*expiredRecord{}
+			}
+			db.Expired[id] = &expiredRecord{State: last.State, LastAttemptAt: last.ReservedAt, PublicSHA: digestValue(r.Request.Public)}
+			delete(db.Records, id)
+		}
+	}
+}
+
+// expiredResult is the answer to a repeat of an event that only db.Expired
+// still knows: the stored final state and nothing from the new call.
+func expiredResult(id string, x *expiredRecord, route Route, routeSHA string) Result {
+	return Result{Kind: "ply.workflow.notification", SchemaVersion: 1, ID: id, Route: route.view(routeSHA), Knowledge: "reported",
+		State: storedState(x.State), Forwarding: Forwarding{State: x.State}, Freshness: "unavailable", Attempts: []Attempt{}, Reasons: []Reason{expiredReason},
+		NextAction: "No action required.", Persistence: "expired"}
+}
+
 func writeDatabase(dir *os.File, db *database) error {
 	db.Integrity = ""
 	db.Integrity = digestValue(db)

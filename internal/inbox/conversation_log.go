@@ -32,7 +32,7 @@ type logHeader struct {
 
 // logEntry is one line after the header. A message is logged by reference to
 // its file; events, read marks, follow revisions, names and the time of an
-// archive run are logged whole.
+// delete run are logged whole.
 type logEntry struct {
 	Type           string            `json:"type"`
 	ConversationID string            `json:"conversation_id,omitempty"`
@@ -245,7 +245,7 @@ func decodeLogEntry(line []byte) (logEntry, error) {
 	}
 	identity := checkIdentity(entry.ConversationID, entry.MessageID) == nil
 	switch {
-	case entry.Name != nil && entry.Type != ChangeName, entry.BeforeUTC != nil && entry.Type != ChangeArchive:
+	case entry.Name != nil && entry.Type != ChangeName, entry.BeforeUTC != nil && entry.Type != ChangeDelete:
 		return logEntry{}, itemInvalid("log line has an unknown type or members")
 	case entry.Type == ChangeMessage && identity && messageFilePattern.MatchString(entry.File) && entry.Event == nil && entry.Read == nil && entry.Revision == 0:
 		if match := messageFilePattern.FindStringSubmatch(entry.File); match[2] != entry.MessageID {
@@ -263,7 +263,7 @@ func decodeLogEntry(line []byte) (logEntry, error) {
 		if err := checkStoredName(*entry.Name); err != nil {
 			return logEntry{}, err
 		}
-	case entry.Type == ChangeArchive && entry.BeforeUTC != nil && validCanonicalTime(*entry.BeforeUTC) && entry.Revision == 0 && entry.ConversationID == "" &&
+	case entry.Type == ChangeDelete && entry.BeforeUTC != nil && validCanonicalTime(*entry.BeforeUTC) && entry.Revision == 0 && entry.ConversationID == "" &&
 		entry.MessageID == "" && entry.File == "" && entry.Event == nil && entry.Read == nil && entry.MarkedAtUTC == nil:
 	default:
 		return logEntry{}, itemInvalid("log line has an unknown type or members")

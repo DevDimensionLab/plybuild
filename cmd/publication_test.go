@@ -528,8 +528,8 @@ func TestPublicationRetentionKeepsPlanRuns(t *testing.T) {
 		runs = append(runs, publishJSON(t, root, args...).Run)
 	}
 	all := listJSON(t, root, "--project", "a", "--all")
-	if len(all.Items) != 6 {
-		t.Fatalf("want 5 runs without plan and 1 with, got %+v", all.Items)
+	if len(all.Items) != 3 {
+		t.Fatalf("want 2 runs without plan and 1 with, got %+v", all.Items)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(planned.Path), runs[0])); !os.IsNotExist(err) {
 		t.Fatalf("oldest run without plan was kept: %v", err)
@@ -539,6 +539,37 @@ func TestPublicationRetentionKeepsPlanRuns(t *testing.T) {
 	}
 	if list := listJSON(t, root, "--project", "a", "--plan", "PLAN-1"); len(list.Items) != 1 || list.Items[0].Run != planned.Run {
 		t.Fatalf("plan filter %+v", list.Items)
+	}
+}
+
+const donePlanSnapshot = `{"title":"Ferdig","goal":"Mål","scope":"Omfang","owner":"ply-epic","selection":"selected","status":"done",
+  "summary":"Levert","next_action":"","steps":[{"id":"s1","title":"Steg","outcome":"Utfall","owner":"ply-epic","status":"done","next_action":""}]}`
+
+// A run of a done plan is pruned like a run without plan; a run whose plan
+// cannot be read is kept.
+func TestPublicationRetentionPrunesRunsOfDonePlans(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	addTestPlan(t, root) // PLAN-1, active
+	addTestPlan(t, root) // PLAN-2, made unreadable below
+	dir := producerDir(t, root, "flow", map[string]string{"index.html": "x"})
+	args := []string{"--category", "review-like", "--dir", dir, "--entry", "index.html", "--title", "t"}
+	done := publishJSON(t, root, append(args, "--plan", "PLAN-1")...)
+	unreadable := publishJSON(t, root, append(args, "--plan", "PLAN-2")...)
+	if _, err := runPlan(t, root, donePlanSnapshot, "update", "PLAN-1", "--project", "a", "--revision", "1", "--actor", "ply-epic", "--reason", "levert"); err != nil {
+		t.Fatal(err)
+	}
+	plans := filepath.Join(root, "a", "data", "plans")
+	if err := os.WriteFile(filepath.Join(plans, "PLAN-2.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	publishJSON(t, root, args...)
+	publishJSON(t, root, args...)
+	if _, err := os.Stat(done.Path); !os.IsNotExist(err) {
+		t.Fatalf("run of a done plan beyond the newest two was kept: %v", err)
+	}
+	if _, err := os.Stat(unreadable.Path); err != nil {
+		t.Fatalf("run of an unreadable plan removed: %v", err)
 	}
 }
 

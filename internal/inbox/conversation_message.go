@@ -164,11 +164,11 @@ func (c *Conversations) PutMessage(req MessagePutRequest) (MessagePutResult, err
 		if err != nil {
 			return MessagePutResult{}, ioError("encode message", err)
 		}
-		// An archive run that stopped after the message file left the events
-		// and the mark of the archived message; a new message has none.
+		// A delete run that stopped after the message file left the events
+		// and the mark of the deleted message; a new message has none.
 		for _, left := range []string{c.eventsPath(message.ConversationID, message.MessageID), c.markPath(message.ConversationID, message.MessageID)} {
 			if err := c.remove(left); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return MessagePutResult{}, ioError("remove what an archived message left", err)
+				return MessagePutResult{}, ioError("remove what a deleted message left", err)
 			}
 		}
 		name = messageFileName(message)
@@ -232,7 +232,7 @@ func (c *Conversations) messageFiles(conversation string) (map[string][]string, 
 	entries, err := os.ReadDir(c.messagesDir(conversation))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		// An archive run removed the directory with its last message.
+		// A delete run removed the directory with its last message.
 		return byMessage, invalid, nil
 	case err != nil:
 		return nil, nil, ioError("read conversation directory", err)
@@ -344,7 +344,7 @@ func (c *Conversations) ShowMessage(conversation, message string) (ConversationI
 	return item, err
 }
 
-// messageGone reports that the message file is not there. An archive run
+// messageGone reports that the message file is not there. A delete run
 // removes the message file before the events and the mark, so events and a
 // mark read before a file that is still there are the message's own.
 func (c *Conversations) messageGone(conversation, name string) bool {
@@ -353,7 +353,7 @@ func (c *Conversations) messageGone(conversation, name string) bool {
 }
 
 // item adds the read state and last event to a stored message. A message
-// archived meanwhile is errMessageGone, never an item without its events.
+// deleted meanwhile is errMessageGone, never an item without its events.
 func (c *Conversations) item(m ConversationMessage) (ConversationItem, error) {
 	events, err := c.readEvents(m.ConversationID, m.MessageID)
 	if err != nil {
@@ -436,7 +436,7 @@ func (c *Conversations) ListMessages(limit int, cursor string) (ConversationList
 			item, err = c.item(stored)
 		}
 		if errors.Is(err, errMessageGone) {
-			continue // archived since the directory was read
+			continue // deleted since the directory was read
 		}
 		if transient(err) {
 			return ConversationList{}, err
@@ -570,7 +570,7 @@ func (c *Conversations) ListConversation(conversation string, limit int, cursor 
 			item, err = c.item(stored)
 		}
 		if errors.Is(err, errMessageGone) {
-			continue // archived since the directory was read
+			continue // deleted since the directory was read
 		}
 		if transient(err) {
 			return ConversationList{}, err

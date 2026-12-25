@@ -627,44 +627,71 @@ func TestArchiveRejectsBacklogDirectoryAsArchive(t *testing.T) {
 	}
 }
 
-func TestArchiveRefusesItemsWithAttachmentsWithoutChangingFiles(t *testing.T) {
+// Archiving deletes the attachments after the archived entry is durable; the
+// item file of a file item is archived as before, and the entry names no
+// attachment. A repeat after an interruption deletes what is left.
+func TestArchiveDeletesAttachments(t *testing.T) {
 	f := newArchiveFixture(t)
-	f.archiveOK(t, f.done(t, "").ID, "g", true)
 	text := f.done(t, "")
 	file := f.done(t, sourceFile(t, "spec.md", []byte("spec")))
 	interrupted := f.done(t, "")
-	broken := f.done(t, "")
-	active := backlogTree(t, f.store)
-	f.archiveOK(t, interrupted.ID, "g", false)
-	restore(t, f.store.dir, active, interrupted.ID)
 	for _, id := range []string{text.ID, file.ID, interrupted.ID} {
 		attach(t, f.store, id, "trace.png", "png")
 	}
-	if err := os.Remove(f.store.path(interrupted.ID)); err != nil {
+	gone := func(id string) {
+		t.Helper()
+		for _, path := range []string{f.store.attachmentsPath(id), filepath.Join(f.store.dir, "files", id)} {
+			if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("%s remains: %v", path, err)
+			}
+		}
+	}
+	f.archiveOK(t, text.ID, "g", true)
+	gone(text.ID)
+	archived := f.archiveOK(t, file.ID, "g", false)
+	gone(file.ID)
+	if copied, err := os.ReadFile(filepath.Join(f.archive.dir, "files", file.ID, "spec.md")); err != nil || string(copied) != "spec" {
+		t.Fatalf("archived item file %q %v", copied, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(f.archive.dir, "files", file.ID)); len(entries) != 1 {
+		t.Fatalf("archive holds more than the item file: %v", entries)
+	}
+	if archived.File == nil || archived.File.Name != "spec.md" {
+		t.Fatalf("archived = %#v", archived)
+	}
+
+	// Interrupted after the group file: the item is archived, the item
+	// file is gone and the attachments are still there.
+	attachments := backlogTree(t, f.store)
+	f.archiveOK(t, interrupted.ID, "g", false)
+	restore(t, f.store.dir, attachments, "attachments/"+interrupted.ID+".json")
+	restore(t, f.store.dir, attachments, "files/"+interrupted.ID)
+	f.archiveOK(t, interrupted.ID, "g", false)
+	gone(interrupted.ID)
+
+	// An empty file directory left by an earlier archiving goes too.
+	if err := os.MkdirAll(filepath.Join(f.store.dir, "files", text.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.archiveOK(t, text.ID, "g", false)
+	gone(text.ID)
+}
+
+// An unreadable attachments file stops archiving before anything changes.
+func TestArchiveWithUnreadableAttachmentsChangesNoFiles(t *testing.T) {
+	f := newArchiveFixture(t)
+	f.archiveOK(t, f.done(t, "").ID, "g", true)
+	broken := f.done(t, "")
+	if err := os.MkdirAll(filepath.Dir(f.store.attachmentsPath(broken.ID)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(f.store.attachmentsPath(broken.ID), []byte("{"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	before := f.tree(t)
-	for _, test := range []struct {
-		id, group string
-		newGroup  bool
-	}{
-		{text.ID, "ny", true},
-		{text.ID, "g", false},
-		{text.ID, "ukjent", false},
-		{file.ID, "g", false},
-		{interrupted.ID, "g", false},
-		{broken.ID, "g", false},
-	} {
-		_, err := f.store.Archive(test.id, f.archive, test.group, test.newGroup)
-		requireClass(t, err, ClassItemInvalid)
-		if !strings.Contains(err.Error(), "item has attachments") {
-			t.Fatalf("detail = %v", err)
-		}
-		f.requireUnchanged(t, before)
-	}
+	_, err := f.store.Archive(broken.ID, f.archive, "g", false)
+	requireClass(t, err, ClassItemInvalid)
+	f.requireUnchanged(t, before)
 }
 
 func TestArchiveKeepsAWaitOnAnotherProjectAndFinishesOnlyWithTheSameWait(t *testing.T) {
@@ -704,5 +731,82 @@ func TestArchiveKeepsAWaitOnAnotherProjectAndFinishesOnlyWithTheSameWait(t *test
 	restore(t, f.store.dir, active)
 	if again := f.archiveOK(t, item.ID, "g", false); !reflect.DeepEqual(again, archived) {
 		t.Fatalf("again = %+v", again)
+	}
+}
+
+// Only images are deleted: an item with another attachment is refused before
+// anything changes, and the name tells the kind of file, also in upper case.
+func TestArchiveRefusesAttachmentsThatAreNotImages(t *testing.T) {
+	f := newArchiveFixture(t)
+	f.archiveOK(t, f.done(t, "").ID, "g", true)
+	images := f.done(t, "")
+	for _, name := range []string{"a.jpg", "b.JPEG", "c.png", "d.gif", "e.webp", "f.heic"} {
+		attach(t, f.store, images.ID, name, "x")
+	}
+	mixed := f.done(t, "")
+	attach(t, f.store, mixed.ID, "trace.png", "png")
+	attach(t, f.store, mixed.ID, "notat.txt", "tekst")
+	before := f.tree(t)
+	_, err := f.store.Archive(mixed.ID, f.archive, "g", false)
+	requireClass(t, err, ClassItemInvalid)
+	if !strings.Contains(err.Error(), "not images") {
+		t.Fatalf("detail = %v", err)
+	}
+	f.requireUnchanged(t, before)
+	f.archiveOK(t, images.ID, "g", false)
+	if _, err := os.Lstat(filepath.Join(f.store.dir, "files", images.ID)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("images remain: %v", err)
+	}
+}
+
+// A linked files/ or files/<id>/ directory stops archiving before anything
+// changes, so nothing outside the backlog is removed.
+func TestArchiveRefusesLinkedAttachmentDirectories(t *testing.T) {
+	for _, linked := range []string{"files", "item"} {
+		t.Run(linked, func(t *testing.T) {
+			f := newArchiveFixture(t)
+			f.archiveOK(t, f.done(t, "").ID, "g", true)
+			item := f.done(t, "")
+			attach(t, f.store, item.ID, "trace.png", "png")
+			outside := t.TempDir()
+			directory := filepath.Join(f.store.dir, "files")
+			if linked == "item" {
+				directory = filepath.Join(directory, item.ID)
+			}
+			if err := os.Rename(directory, filepath.Join(outside, "moved")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(outside, "moved"), directory); err != nil {
+				t.Fatal(err)
+			}
+			before := f.tree(t)
+			_, err := f.store.Archive(item.ID, f.archive, "g", false)
+			requireClass(t, err, ClassItemInvalid)
+			f.requireUnchanged(t, before)
+			if entries, err := os.ReadDir(filepath.Join(outside, "moved")); err != nil || len(entries) == 0 {
+				t.Fatalf("files behind the link changed: %v %v", entries, err)
+			}
+		})
+	}
+}
+
+// files/<id> is synced after the attachments are removed and before the
+// attachments file goes, so a power failure cannot keep a file without list.
+func TestArchiveSyncsTheFileDirectoryBeforeTheAttachmentsFileGoes(t *testing.T) {
+	f := newArchiveFixture(t)
+	item := f.done(t, "")
+	attach(t, f.store, item.ID, "trace.png", "png")
+	directory := filepath.Join(f.store.dir, "files", item.ID)
+	synced := false
+	f.archive.sync = func(path string) error {
+		if path == directory {
+			_, err := os.Lstat(f.store.attachmentsPath(item.ID))
+			synced = err == nil
+		}
+		return syncDirectory(path)
+	}
+	f.archiveOK(t, item.ID, "g", true)
+	if !synced {
+		t.Fatal("files/<id> was not synced while the attachments file was still there")
 	}
 }

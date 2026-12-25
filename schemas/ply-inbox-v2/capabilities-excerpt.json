@@ -396,10 +396,10 @@
       "effect": "read"
     },
     {
-      "id": "inbox.archive",
+      "id": "inbox.delete",
       "command": [
         "inbox",
-        "archive"
+        "delete"
       ],
       "mode": "inbox_v2",
       "selectors": [
@@ -417,7 +417,7 @@
       "filter_policy": "none",
       "result_schemas": [
         {
-          "kind": "InboxArchiveResult@2",
+          "kind": "InboxDeleteResult@2",
           "schema_version": 2
         },
         {
@@ -425,40 +425,7 @@
           "schema_version": 2
         }
       ],
-      "effect": "inbox_archive"
-    },
-    {
-      "id": "inbox.archive.list",
-      "command": [
-        "inbox",
-        "archive",
-        "list"
-      ],
-      "mode": "inbox_v2",
-      "selectors": [
-        "--workspace",
-        "--project",
-        "--owner",
-        "--limit",
-        "--cursor"
-      ],
-      "formats": [
-        "text",
-        "json"
-      ],
-      "filters": [],
-      "filter_policy": "none",
-      "result_schemas": [
-        {
-          "kind": "InboxArchiveList@2",
-          "schema_version": 2
-        },
-        {
-          "kind": "InboxError@2",
-          "schema_version": 2
-        }
-      ],
-      "effect": "read"
+      "effect": "inbox_delete"
     }
   ]
 }

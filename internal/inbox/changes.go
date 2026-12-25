@@ -16,7 +16,7 @@ const (
 )
 
 // Changes returns what was written after cursor, in log order: messages,
-// events, read marks, follow and name changes, and the archive line of a log
+// events, read marks, follow and name changes, and the delete line of a log
 // that replaced another. The empty cursor starts at the beginning of the log
 // as it is now. A replayed write is logged again, so a reader may get the same
 // change twice and must apply changes by key. A line that can never be used
@@ -132,8 +132,8 @@ func (c *Conversations) change(entry logEntry, follow **FollowList) (Change, err
 		return Change{Type: ChangeReadMark, ReadMark: &ReadMarkChange{entry.ConversationID, entry.MessageID, *entry.Read, entry.MarkedAtUTC}}, nil
 	case ChangeName:
 		return Change{Type: ChangeName, Name: entry.Name}, nil
-	case ChangeArchive:
-		return Change{Type: ChangeArchive, Archive: &ArchiveChange{*entry.BeforeUTC, entry.AnswerSource}}, nil
+	case ChangeDelete:
+		return Change{Type: ChangeDelete, Delete: &DeleteChange{*entry.BeforeUTC, entry.AnswerSource}}, nil
 	}
 	if *follow == nil {
 		list, err := c.readFollow()

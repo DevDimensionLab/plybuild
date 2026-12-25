@@ -341,6 +341,57 @@ func (s Store) Forget(actor string) (bool, error) {
 	return removed && err == nil, err
 }
 
+// Changed is the modification time of the post of actor: the last time it
+// was written.
+func (s Store) Changed(actor string) (time.Time, error) {
+	info, err := os.Lstat(s.path(actor))
+	if err != nil {
+		return time.Time{}, ioError("read post", err)
+	}
+	return info.ModTime(), nil
+}
+
+// Removed is the file of a removed post and its size; Path is empty when
+// nothing was removed.
+type Removed struct {
+	Path  string
+	Bytes int64
+}
+
+// ForgetUnchangedSince removes the post of actor when it is a regular file
+// that has not changed since cutoff, checked under the register lock. With apply false it
+// only reports the post it would remove.
+func (s Store) ForgetUnchangedSince(actor string, cutoff time.Time, apply bool) (Removed, error) {
+	if !actorPattern.MatchString(actor) {
+		return Removed{}, invalidArguments(actorRule)
+	}
+	var removed Removed
+	_, err := s.writeLocked(func() (Record, error) {
+		path := s.path(actor)
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return Record{}, nil
+		}
+		if err != nil {
+			return Record{}, ioError("read post", err)
+		}
+		if !info.Mode().IsRegular() || info.ModTime().After(cutoff) {
+			return Record{}, nil
+		}
+		if apply {
+			if err := os.Remove(path); err != nil {
+				return Record{}, ioError("remove post", err)
+			}
+		}
+		removed = Removed{Path: path, Bytes: info.Size()}
+		return Record{}, nil
+	})
+	if err != nil {
+		return Removed{}, err
+	}
+	return removed, nil
+}
+
 // List returns every readable post sorted by actor, and every file that
 // cannot be read.
 func (s Store) List() ([]Record, []InvalidFile, error) {

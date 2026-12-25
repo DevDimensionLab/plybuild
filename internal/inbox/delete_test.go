@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -22,39 +21,13 @@ func minute(i int) string {
 	return time.Date(2026, 12, 10, 14, i, 0, 0, time.UTC).Format(time.RFC3339)
 }
 
-func mustArchive(t *testing.T, c *Conversations, before string) ArchiveResult {
+func mustDelete(t *testing.T, c *Conversations, before string) DeleteResult {
 	t.Helper()
-	result, err := c.Archive(before, nil)
+	result, err := c.Delete(before, nil)
 	if err != nil {
-		t.Fatalf("archive: %v", err)
+		t.Fatalf("delete: %v", err)
 	}
 	return result
-}
-
-// archived reads the whole archive, page by page.
-func archived(t *testing.T, c *Conversations) []ArchivedMessage {
-	t.Helper()
-	all, cursor := []ArchivedMessage{}, ""
-	for {
-		page, err := c.ArchiveList(50, cursor)
-		if err != nil || len(page.Invalid) != 0 {
-			t.Fatalf("archive list %+v %v", page.Invalid, err)
-		}
-		all = append(all, page.Items...)
-		if page.NextCursor == nil {
-			return all
-		}
-		cursor = *page.NextCursor
-	}
-}
-
-func archivedKeys(t *testing.T, c *Conversations) []string {
-	t.Helper()
-	keys := []string{}
-	for _, item := range archived(t, c) {
-		keys = append(keys, item.Message.ConversationID+"/"+item.Message.MessageID)
-	}
-	return keys
 }
 
 // activeKeys reads message list of every conversation, page by page.
@@ -85,9 +58,9 @@ func v2Path(root string, parts ...string) string {
 }
 
 // The time is compared with sent_at_utc as the file name has it: a message
-// sent at the time stays, and a run that moves nothing reads no file and
+// sent at the time stays, and a run that deletes nothing reads no file and
 // writes nothing.
-func TestArchiveMovesTheMessagesSentBeforeTheTime(t *testing.T) {
+func TestDeleteRemovesTheMessagesSentBeforeTheTime(t *testing.T) {
 	root := storeRoot(t)
 	c := newTestConversations(t, root, "owner-1")
 	for i := 1; i <= 6; i++ {
@@ -95,20 +68,17 @@ func TestArchiveMovesTheMessagesSentBeforeTheTime(t *testing.T) {
 	}
 	log := readFile(t, v2Path(root, "log.jsonl"))
 	c.ops.fileReads = 0
-	if none := mustArchive(t, c, minute(1)); none.Archived != 0 || c.ops.fileReads != 0 {
+	if none := mustDelete(t, c, minute(1)); none.Deleted != 0 || c.ops.fileReads != 0 {
 		t.Fatalf("nothing sent before the first message: %+v after %d file reads", none, c.ops.fileReads)
 	}
-	if _, err := os.Stat(v2Path(root, "archive")); !errors.Is(err, fs.ErrNotExist) || !bytes.Equal(log, readFile(t, v2Path(root, "log.jsonl"))) {
-		t.Fatalf("a run that moved nothing wrote something: %v", err)
+	if !bytes.Equal(log, readFile(t, v2Path(root, "log.jsonl"))) {
+		t.Fatal("a run that deleted nothing wrote the log")
 	}
 
-	result := mustArchive(t, c, minute(4))
-	want := ArchiveResult{ArchiveResultKindV2, SchemaVersionV2, "ply", "owner-1", "2026-12-10T14:04:00.000000000Z", nil, 3, []InvalidEntry{}}
+	result := mustDelete(t, c, minute(4))
+	want := DeleteResult{DeleteResultKindV2, SchemaVersionV2, "ply", "owner-1", "2026-12-10T14:04:00.000000000Z", nil, 3, []InvalidEntry{}}
 	if !reflect.DeepEqual(result, want) {
 		t.Fatalf("result %+v", result)
-	}
-	if got := archivedKeys(t, c); !reflect.DeepEqual(got, []string{key(1, 1), key(0, 2), key(1, 3)}) {
-		t.Fatalf("archived %v", got)
 	}
 	if got := activeKeys(t, c); !reflect.DeepEqual(got, []string{key(0, 6), key(1, 5), key(0, 4)}) {
 		t.Fatalf("active %v", got)
@@ -118,35 +88,28 @@ func TestArchiveMovesTheMessagesSentBeforeTheTime(t *testing.T) {
 		expectClass(t, err, ClassItemNotFound)
 	}
 	for _, before := range []string{"", "yesterday", "2026-12-10"} {
-		_, err := c.Archive(before, nil)
+		_, err := c.Delete(before, nil)
 		expectClass(t, err, ClassInvalidArguments)
 	}
 }
 
-// The events and the read mark follow the message; the conversation's
+// The events and the read mark go with the message; the conversation's
 // directory goes with its last message, and follow and names stand.
-func TestArchivedMessageCarriesItsEventsAndReadMark(t *testing.T) {
+func TestDeleteRemovesTheEventsAndReadMark(t *testing.T) {
 	root := storeRoot(t)
 	c := newTestConversations(t, root, "owner-1")
-	owner := mustPutMessage(t, c, ownerMessage(1, 1)).Message
-	agent := mustPutMessage(t, c, agentMessage(1, 2)).Message
-	first := mustPutEvent(t, c, eventRequest(1, 1, "queued")).Event
-	second := mustPutEvent(t, c, eventRequest(1, 2, "delivered")).Event
+	mustPutMessage(t, c, ownerMessage(1, 1))
+	mustPutMessage(t, c, agentMessage(1, 2))
+	mustPutEvent(t, c, eventRequest(1, 1, "queued"))
+	mustPutEvent(t, c, eventRequest(1, 2, "delivered"))
 	if _, err := c.MarkMessage(conversationID(1), messageID(2), MarkRead); err != nil {
 		t.Fatal(err)
 	}
 	mustFollow(t)(c.FollowAdd(conversationID(1)))
 	mustName(t)(c.NameSet(conversationID(1), "plyapp"))
 
-	c.now = func() time.Time { return fixedNow.Add(time.Hour) }
-	mustArchive(t, c, minute(10))
-	at := "2026-11-11T16:00:00.000000000Z"
-	want := []ArchivedMessage{
-		{ArchivedMessageKindV2, SchemaVersionV2, at, owner, []Event{first, second}, nil},
-		{ArchivedMessageKindV2, SchemaVersionV2, at, agent, []Event{}, &ReadMarkV2{ReadMarkKindV2, SchemaVersionV2, conversationID(1), messageID(2), "2026-11-11T15:00:00.000000000Z"}},
-	}
-	if got := archived(t, c); !reflect.DeepEqual(got, want) {
-		t.Fatalf("archived %+v", got)
+	if result := mustDelete(t, c, minute(10)); result.Deleted != 2 {
+		t.Fatalf("result %+v", result)
 	}
 	if _, err := os.Stat(v2Path(root, "c", conversationID(1))); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the directory of a conversation without messages is still there: %v", err)
@@ -161,52 +124,45 @@ func TestArchivedMessageCarriesItsEventsAndReadMark(t *testing.T) {
 	}
 }
 
-// A second run with the same time moves nothing and leaves the log alone.
-func TestArchiveAgainMovesNothing(t *testing.T) {
+// A second run with the same time deletes nothing and leaves the log alone.
+func TestDeleteAgainRemovesNothing(t *testing.T) {
 	c := newTestConversations(t, storeRoot(t), "owner-1")
 	for i := 1; i <= 3; i++ {
 		mustPutMessage(t, c, agentMessage(1, i))
 	}
-	if first := mustArchive(t, c, minute(3)); first.Archived != 2 {
+	if first := mustDelete(t, c, minute(3)); first.Deleted != 2 {
 		t.Fatalf("first run %+v", first)
 	}
 	cursor := mustChanges(t, c, "", 100).NextCursor
-	if again := mustArchive(t, c, minute(3)); again.Archived != 0 {
+	if again := mustDelete(t, c, minute(3)); again.Deleted != 0 {
 		t.Fatalf("second run %+v", again)
 	}
 	if page := mustChanges(t, c, cursor, 100); len(page.Changes) != 0 {
 		t.Fatalf("the cursor after the first run gives %+v", page)
 	}
-	if got := archivedKeys(t, c); !reflect.DeepEqual(got, []string{key(1, 1), key(1, 2)}) {
-		t.Fatalf("archived %v", got)
+	if got := activeKeys(t, c); !reflect.DeepEqual(got, []string{key(1, 3)}) {
+		t.Fatalf("active %v", got)
 	}
 }
 
 var errStopped = errors.New("stopped")
 
-// A run that stops after the archive line is written leaves the message whole
-// and active. The next run archives it again: twice in the archive, never lost.
-func TestArchiveStoppedBeforeTheRemovalKeepsTheMessageAndTheNextRunDuplicatesIt(t *testing.T) {
+// A run that stops before it removed the message file leaves the message
+// whole and active; the next run deletes it.
+func TestDeleteStoppedBeforeTheRemovalKeepsTheMessage(t *testing.T) {
 	c := newTestConversations(t, storeRoot(t), "owner-1")
 	mustPutMessage(t, c, ownerMessage(1, 1))
 	mustPutEvent(t, c, eventRequest(1, 1, "queued"))
 	c.remove = func(string) error { return errStopped }
-	_, err := c.Archive(minute(10), nil)
+	_, err := c.Delete(minute(10), nil)
 	expectClass(t, err, ClassIOError)
 	if item, err := c.ShowMessage(conversationID(1), messageID(1)); err != nil || item.LastEvent == nil {
 		t.Fatalf("the message after the stopped run %+v %v", item, err)
 	}
-	if got := archivedKeys(t, c); !reflect.DeepEqual(got, []string{key(1, 1)}) {
-		t.Fatalf("archived after the stopped run %v", got)
-	}
 
 	c.remove = os.Remove
-	if again := mustArchive(t, c, minute(10)); again.Archived != 1 {
+	if again := mustDelete(t, c, minute(10)); again.Deleted != 1 {
 		t.Fatalf("next run %+v", again)
-	}
-	items := archived(t, c)
-	if len(items) != 2 || !reflect.DeepEqual(items[0].Message, items[1].Message) || len(items[0].Events) != 1 || len(items[1].Events) != 1 {
-		t.Fatalf("archive after the next run %+v", items)
 	}
 	_, err = c.ShowMessage(conversationID(1), messageID(1))
 	expectClass(t, err, ClassItemNotFound)
@@ -215,7 +171,7 @@ func TestArchiveStoppedBeforeTheRemovalKeepsTheMessageAndTheNextRunDuplicatesIt(
 // The message file is removed first. A run that stops after it leaves the
 // events and the mark behind; a message put again with the same key starts
 // without them.
-func TestArchiveStoppedAfterTheMessageFileLeavesNothingToANewMessage(t *testing.T) {
+func TestDeleteStoppedAfterTheMessageFileLeavesNothingToANewMessage(t *testing.T) {
 	c := newTestConversations(t, storeRoot(t), "owner-1")
 	mustPutMessage(t, c, agentMessage(1, 1))
 	mustPutEvent(t, c, eventRequest(1, 1, "delivered"))
@@ -229,7 +185,7 @@ func TestArchiveStoppedAfterTheMessageFileLeavesNothingToANewMessage(t *testing.
 		}
 		return os.Remove(path)
 	}
-	_, err := c.Archive(minute(10), nil)
+	_, err := c.Delete(minute(10), nil)
 	expectClass(t, err, ClassIOError)
 	_, err = c.ShowMessage(conversationID(1), messageID(1))
 	expectClass(t, err, ClassItemNotFound)
@@ -248,9 +204,9 @@ func TestArchiveStoppedAfterTheMessageFileLeavesNothingToANewMessage(t *testing.
 }
 
 // A run that moved something replaces the log: an earlier cursor is
-// inbox_cursor_invalid, and the new log starts with the archive line and the
+// inbox_cursor_invalid, and the new log starts with the delete line and the
 // follow revision and has no line of an earlier write.
-func TestArchiveReplacesTheLog(t *testing.T) {
+func TestDeleteReplacesTheLog(t *testing.T) {
 	root := storeRoot(t)
 	c := newTestConversations(t, root, "owner-1")
 	ids := []string{strings.Repeat("1", 32), strings.Repeat("2", 32)}
@@ -264,13 +220,13 @@ func TestArchiveReplacesTheLog(t *testing.T) {
 	}
 	mustFollow(t)(c.FollowAdd(conversationID(1)))
 	old := mustChanges(t, c, "", 100)
-	mustArchive(t, c, minute(3))
+	mustDelete(t, c, minute(3))
 
 	_, err := c.Changes(old.NextCursor, 100)
 	expectClass(t, err, ClassCursorInvalid)
 	fresh := mustChanges(t, c, "", 100)
-	if !reflect.DeepEqual(changeTypes(fresh), []string{ChangeArchive, ChangeFollow}) || len(fresh.Invalid) != 0 ||
-		*fresh.Changes[0].Archive != (ArchiveChange{"2026-12-10T14:03:00.000000000Z", nil}) || fresh.Changes[1].Follow.Revision != 1 {
+	if !reflect.DeepEqual(changeTypes(fresh), []string{ChangeDelete, ChangeFollow}) || len(fresh.Invalid) != 0 ||
+		*fresh.Changes[0].Delete != (DeleteChange{"2026-12-10T14:03:00.000000000Z", nil}) || fresh.Changes[1].Follow.Revision != 1 {
 		t.Fatalf("the new log %+v", fresh)
 	}
 	log := string(readFile(t, v2Path(root, "log.jsonl")))
@@ -287,8 +243,8 @@ func TestArchiveReplacesTheLog(t *testing.T) {
 }
 
 // A run that stops before it replaced the log leaves the old log; the next
-// run replaces it although it moves nothing.
-func TestArchiveStoppedBeforeTheLogIsReplacedIsFinishedByTheNextRun(t *testing.T) {
+// run replaces it although it deletes nothing.
+func TestDeleteStoppedBeforeTheLogIsReplacedIsFinishedByTheNextRun(t *testing.T) {
 	c := newTestConversations(t, storeRoot(t), "owner-1")
 	mustPutMessage(t, c, agentMessage(1, 1))
 	cursor := mustChanges(t, c, "", 100).NextCursor
@@ -299,15 +255,15 @@ func TestArchiveStoppedBeforeTheLogIsReplacedIsFinishedByTheNextRun(t *testing.T
 		}
 		return replace(path, contents, mode)
 	}
-	_, err := c.Archive(minute(10), nil)
+	_, err := c.Delete(minute(10), nil)
 	expectClass(t, err, ClassIOError)
-	if got := archivedKeys(t, c); !reflect.DeepEqual(got, []string{key(1, 1)}) {
-		t.Fatalf("archived %v", got)
+	if got := activeKeys(t, c); len(got) != 0 {
+		t.Fatalf("active %v", got)
 	}
 	mustChanges(t, c, cursor, 100)
 
 	c.replace = replace
-	if again := mustArchive(t, c, minute(10)); again.Archived != 0 {
+	if again := mustDelete(t, c, minute(10)); again.Deleted != 0 {
 		t.Fatalf("next run %+v", again)
 	}
 	_, err = c.Changes(cursor, 100)
@@ -316,13 +272,13 @@ func TestArchiveStoppedBeforeTheLogIsReplacedIsFinishedByTheNextRun(t *testing.T
 
 // The new log carries the follow revision, so a set that replaces a broken
 // follow.json after a run never goes back.
-func TestFollowRevisionNeverGoesBackAfterArchive(t *testing.T) {
+func TestFollowRevisionNeverGoesBackAfterDelete(t *testing.T) {
 	root := storeRoot(t)
 	c := newTestConversations(t, root, "owner-1")
 	mustFollow(t)(c.FollowAdd(conversationID(1)))
 	mustFollow(t)(c.FollowAdd(conversationID(2)))
 	mustPutMessage(t, c, agentMessage(1, 1))
-	mustArchive(t, c, minute(10))
+	mustDelete(t, c, minute(10))
 	if err := os.WriteFile(v2Path(root, "follow.json"), []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -331,20 +287,20 @@ func TestFollowRevisionNeverGoesBackAfterArchive(t *testing.T) {
 	}
 }
 
-// An event or a mark for an archived message is inbox_item_not_found and
+// An event or a mark for a deleted message is inbox_item_not_found and
 // leaves no directory; the same key put again is created and active until the
 // next run.
-func TestWritesToAnArchivedMessage(t *testing.T) {
+func TestWritesToADeletedMessage(t *testing.T) {
 	root := storeRoot(t)
 	c := newTestConversations(t, root, "owner-1")
 	mustPutMessage(t, c, agentMessage(1, 1))
-	mustArchive(t, c, minute(10))
+	mustDelete(t, c, minute(10))
 	_, err := c.PutEvent(eventRequest(1, 1, "queued"))
 	expectClass(t, err, ClassItemNotFound)
 	_, err = c.MarkMessage(conversationID(1), messageID(1), MarkRead)
 	expectClass(t, err, ClassItemNotFound)
 	if entries, err := os.ReadDir(v2Path(root, "c")); err != nil || len(entries) != 0 {
-		t.Fatalf("directories after writes to an archived message: %v %v", entries, err)
+		t.Fatalf("directories after writes to a deleted message: %v %v", entries, err)
 	}
 
 	if put := mustPutMessage(t, c, agentMessage(1, 1)); put.Effect != EffectCreated {
@@ -353,113 +309,14 @@ func TestWritesToAnArchivedMessage(t *testing.T) {
 	if got := activeKeys(t, c); !reflect.DeepEqual(got, []string{key(1, 1)}) {
 		t.Fatalf("active %v", got)
 	}
-	if next := mustArchive(t, c, minute(10)); next.Archived != 1 {
+	if next := mustDelete(t, c, minute(10)); next.Deleted != 1 {
 		t.Fatalf("next run %+v", next)
-	}
-	if got := archivedKeys(t, c); !reflect.DeepEqual(got, []string{key(1, 1), key(1, 1)}) {
-		t.Fatalf("archived %v", got)
-	}
-}
-
-// archive list pages through the month files in order with a cursor bound to
-// project and owner, and reads a line of more than 64 KiB.
-func TestArchiveListPagesThroughTheMonthsAndReadsLongLines(t *testing.T) {
-	root := storeRoot(t)
-	c := newTestConversations(t, root, "owner-1")
-	if empty, err := c.ArchiveList(10, ""); err != nil || empty.Kind != ArchiveListKindV2 || empty.Items == nil || len(empty.Items) != 0 || empty.NextCursor != nil {
-		t.Fatalf("no archive %+v %v", empty, err)
-	}
-	long := agentMessage(1, 1)
-	long.Text = strings.Repeat("😀", 32000)
-	earlier := agentMessage(2, 2)
-	earlier.SentAtUTC = "2026-11-30T23:59:59Z"
-	for _, req := range []MessagePutRequest{long, earlier, agentMessage(1, 3), agentMessage(2, 4), agentMessage(1, 5)} {
-		mustPutMessage(t, c, req)
-	}
-	mustArchive(t, c, minute(10))
-	entries, err := os.ReadDir(v2Path(root, "archive"))
-	if err != nil || len(entries) != 2 || entries[0].Name() != "2026-11.jsonl" || entries[1].Name() != "2026-12.jsonl" {
-		t.Fatalf("archive files %v %v", entries, err)
-	}
-	if info, err := os.Stat(v2Path(root, "archive", "2026-12.jsonl")); err != nil || info.Size() < 100<<10 {
-		t.Fatalf("the long line is not long: %v", err)
-	}
-
-	first, err := c.ArchiveList(2, "")
-	if err != nil || first.Limit != 2 || first.Cursor != nil || first.NextCursor == nil || len(first.Items) != 2 ||
-		first.Items[0].Message.MessageID != messageID(2) || first.Items[1].Message.Text != long.Text {
-		t.Fatalf("first page %v", err)
-	}
-	second, err := c.ArchiveList(2, *first.NextCursor)
-	if err != nil || second.Cursor == nil || *second.Cursor != *first.NextCursor || second.NextCursor == nil || len(second.Items) != 2 ||
-		second.Items[0].Message.MessageID != messageID(3) || second.Items[1].Message.MessageID != messageID(4) {
-		t.Fatalf("second page %+v %v", second, err)
-	}
-	third, err := c.ArchiveList(2, *second.NextCursor)
-	if err != nil || third.NextCursor != nil || len(third.Items) != 1 || third.Items[0].Message.MessageID != messageID(5) {
-		t.Fatalf("third page %+v %v", third, err)
-	}
-
-	_, err = newTestConversations(t, root, "owner-2").ArchiveList(2, *first.NextCursor)
-	expectClass(t, err, ClassInvalidArguments)
-	_, err = c.ArchiveList(2, "x")
-	expectClass(t, err, ClassInvalidArguments)
-	for _, limit := range []int{0, 51} {
-		_, err = c.ArchiveList(limit, "")
-		expectClass(t, err, ClassInvalidArguments)
-	}
-}
-
-// A line that is no archived message is listed under invalid and passed. A
-// last line without its line break is a write in progress: the list stops
-// before it and the next run cuts it, also when it is longer than 64 KiB. In
-// an earlier month it ends only that month's part: the list goes on with the
-// next month.
-func TestArchiveListPassesABrokenLineAndStopsBeforeAnUnfinishedOne(t *testing.T) {
-	root := storeRoot(t)
-	c := newTestConversations(t, root, "owner-1")
-	mustPutMessage(t, c, agentMessage(1, 1))
-	mustPutMessage(t, c, agentMessage(1, 2))
-	mustArchive(t, c, minute(10))
-	file := v2Path(root, "archive", "2026-12.jsonl")
-	appendBytes(t, file, "{broken}\n"+strings.Repeat("x", 100<<10))
-
-	page, err := c.ArchiveList(10, "")
-	if err != nil || len(page.Items) != 2 || len(page.Invalid) != 1 || !strings.HasPrefix(page.Invalid[0].Entry, "archive/2026-12.jsonl@") || page.NextCursor != nil {
-		t.Fatalf("page with a broken and an unfinished line: %d items, %+v %v", len(page.Items), page.Invalid, err)
-	}
-	mustPutMessage(t, c, agentMessage(1, 3))
-	mustArchive(t, c, minute(10))
-	page, err = c.ArchiveList(10, "")
-	if err != nil || len(page.Items) != 3 || len(page.Invalid) != 1 || page.Items[2].Message.MessageID != messageID(3) {
-		t.Fatalf("page after the next run: %d items, %+v %v", len(page.Items), page.Invalid, err)
-	}
-	if contents := readFile(t, file); bytes.Count(contents, []byte{'\n'}) != 4 || bytes.Contains(contents, []byte("xxxx")) {
-		t.Fatalf("the unfinished line was not cut: %d bytes", len(contents))
-	}
-
-	earlier := agentMessage(2, 4)
-	earlier.SentAtUTC = "2026-11-30T23:59:59Z"
-	mustPutMessage(t, c, earlier)
-	mustArchive(t, c, minute(10))
-	appendBytes(t, v2Path(root, "archive", "2026-11.jsonl"), `{"kind":"InboxArchivedMessage@2","schema_ver`)
-	page, err = c.ArchiveList(10, "")
-	if err != nil || len(page.Items) != 4 || len(page.Invalid) != 1 || page.Items[0].Message.MessageID != messageID(4) || page.Items[3].Message.MessageID != messageID(3) ||
-		page.NextCursor != nil {
-		t.Fatalf("page with an unfinished line in the earlier month: %d items, %+v %v", len(page.Items), page.Invalid, err)
-	}
-	first, err := c.ArchiveList(1, "")
-	if err != nil || len(first.Items) != 1 || first.NextCursor == nil {
-		t.Fatalf("first page %+v %v", first, err)
-	}
-	if rest, err := c.ArchiveList(10, *first.NextCursor); err != nil || len(rest.Items) != 3 || len(rest.Invalid) != 1 || rest.Items[0].Message.MessageID != messageID(1) {
-		t.Fatalf("the page after the earlier month: %d items, %+v %v", len(rest.Items), rest.Invalid, err)
 	}
 }
 
 // After a run the list of every conversation reads the directory of the
 // conversations and one directory for each conversation with active messages:
-// a conversation with only archived messages costs nothing.
+// a conversation with only deleted messages costs nothing.
 func TestMessageListReadsOnlyConversationsWithActiveMessages(t *testing.T) {
 	c := unsynced(newTestConversations(t, storeRoot(t), "owner-1"))
 	for conversation := 1; conversation <= 20; conversation++ {
@@ -470,8 +327,8 @@ func TestMessageListReadsOnlyConversationsWithActiveMessages(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		mustPutMessage(t, c, agentMessage(21+i%2, 1000+i))
 	}
-	if result := mustArchive(t, c, minute(900)); result.Archived != 60 {
-		t.Fatalf("archived %+v", result)
+	if result := mustDelete(t, c, minute(900)); result.Deleted != 60 {
+		t.Fatalf("deleted %+v", result)
 	}
 	c.ops.dirReads, c.ops.fileReads = 0, 0
 	page, err := c.ListMessages(50, "")
@@ -483,30 +340,30 @@ func TestMessageListReadsOnlyConversationsWithActiveMessages(t *testing.T) {
 	}
 	one, err := c.ListConversation(conversationID(1), 10, "")
 	if err != nil || one.TotalCount != 0 || len(one.Items) != 0 || len(one.Invalid) != 0 {
-		t.Fatalf("a conversation with only archived messages %+v %v", one, err)
+		t.Fatalf("a conversation with only deleted messages %+v %v", one, err)
 	}
 }
 
 // A reader that read a message file before the run removed it gets no item
 // without the events: the message is gone, not a message without events.
-func TestItemOfAMessageArchivedAfterItWasReadIsGone(t *testing.T) {
+func TestItemOfAMessageDeletedAfterItWasReadIsGone(t *testing.T) {
 	c := newTestConversations(t, storeRoot(t), "owner-1")
 	stored := mustPutMessage(t, c, ownerMessage(1, 1)).Message
 	mustPutEvent(t, c, eventRequest(1, 1, "delivered"))
 	if _, err := c.item(stored); err != nil {
 		t.Fatal(err)
 	}
-	mustArchive(t, c, minute(10))
+	mustDelete(t, c, minute(10))
 	if item, err := c.item(stored); !errors.Is(err, errMessageGone) {
-		t.Fatalf("item of an archived message %+v %v", item, err)
+		t.Fatalf("item of a deleted message %+v %v", item, err)
 	}
 }
 
-// A run that archives a message after a reader read its events and before the
+// A run that deletes a message after a reader read its events and before the
 // reader checks its file: the message is gone to that reader. changes lists
 // its line under invalid, show is inbox_item_not_found and the lists leave it
 // out; none gives the message without its events.
-func TestAMessageArchivedBeforeTheReadersCheckIsNeverGivenWithoutItsEvents(t *testing.T) {
+func TestAMessageDeletedBeforeTheReadersCheckIsNeverGivenWithoutItsEvents(t *testing.T) {
 	reads := map[string]func(*Conversations) error{
 		"changes": func(c *Conversations) error {
 			page, err := c.Changes("", 100)
@@ -543,11 +400,11 @@ func TestAMessageArchivedBeforeTheReadersCheckIsNeverGivenWithoutItsEvents(t *te
 			c := newTestConversations(t, root, "owner-1")
 			mustPutMessage(t, c, ownerMessage(1, 1))
 			mustPutEvent(t, c, eventRequest(1, 1, "delivered"))
-			archiver := newTestConversations(t, root, "owner-1")
+			deleter := newTestConversations(t, root, "owner-1")
 			checks := 0
 			c.lstat = func(path string) (fs.FileInfo, error) {
 				if checks++; checks == 1 {
-					mustArchive(t, archiver, minute(10))
+					mustDelete(t, deleter, minute(10))
 				}
 				return os.Lstat(path)
 			}
@@ -558,9 +415,9 @@ func TestAMessageArchivedBeforeTheReadersCheckIsNeverGivenWithoutItsEvents(t *te
 	}
 }
 
-// The run moves a batch at a time and frees the lock in between: another
+// The run deletes a batch at a time and frees the lock in between: another
 // store, as another process has, gets the lock at its first try.
-func TestArchiveFreesTheLockBetweenBatches(t *testing.T) {
+func TestDeleteFreesTheLockBetweenBatches(t *testing.T) {
 	root := storeRoot(t)
 	c := unsynced(newTestConversations(t, root, "owner-1"))
 	for i := 1; i <= 10; i++ {
@@ -569,15 +426,15 @@ func TestArchiveFreesTheLockBetweenBatches(t *testing.T) {
 	mustPutMessage(t, c, ownerMessage(2, 100))
 	other := unsynced(newTestConversations(t, root, "owner-1"))
 	other.lockTimeout = 0
-	c.archiveBatch = 3
+	c.deleteBatch = 3
 	pauses := 0
 	c.betweenBatches = func() {
 		pauses++
 		mustPutMessage(t, other, agentMessage(3, 200+pauses))
 		mustPutEvent(t, other, EventRequest{conversationID(2), messageID(100), int64(pauses), "queued", "2026-12-10T15:00:00Z", WriteKindLive})
 	}
-	if result := mustArchive(t, c, minute(50)); result.Archived != 10 || pauses != 3 {
-		t.Fatalf("archived %+v in %d batches", result, pauses+1)
+	if result := mustDelete(t, c, minute(50)); result.Deleted != 10 || pauses != 3 {
+		t.Fatalf("deleted %+v in %d batches", result, pauses+1)
 	}
 	if got := activeKeys(t, c); !reflect.DeepEqual(got, []string{key(3, 203), key(3, 202), key(3, 201), key(2, 100)}) {
 		t.Fatalf("active %v", got)
@@ -601,11 +458,11 @@ func atomicUnsynced(c *Conversations) *Conversations {
 	return c
 }
 
-// Writers and a reader run freely while a run archives, each with its own
+// Writers and a reader run freely while a run deletes, each with its own
 // store as separate processes have. Every write is stored, every old message
-// is archived once, and the reader never gets an invalid entry or an old
+// is deleted, and the reader never gets an invalid entry or an old
 // message without its event. The test waits for the goroutines, not for time.
-func TestArchiveWhileOthersWriteAndReadLosesNothing(t *testing.T) {
+func TestDeleteWhileOthersWriteAndReadLosesNothing(t *testing.T) {
 	root := storeRoot(t)
 	const old, writers, each = 120, 4, 15
 	seed := unsynced(newTestConversations(t, root, "owner-1"))
@@ -652,7 +509,7 @@ func TestArchiveWhileOthersWriteAndReadLosesNothing(t *testing.T) {
 			for {
 				page, err := c.ListMessages(50, cursor)
 				if err != nil || len(page.Invalid) != 0 {
-					failures <- fmt.Errorf("list while archiving: %+v %v", page.Invalid, err)
+					failures <- fmt.Errorf("list while deleting: %+v %v", page.Invalid, err)
 					return
 				}
 				for _, item := range page.Items {
@@ -669,9 +526,9 @@ func TestArchiveWhileOthersWriteAndReadLosesNothing(t *testing.T) {
 		}
 	}(open())
 
-	archiver := open()
-	archiver.archiveBatch, archiver.betweenBatches = 7, runtime.Gosched
-	result, err := archiver.Archive(minute(500), nil)
+	deleter := open()
+	deleter.deleteBatch, deleter.betweenBatches = 7, runtime.Gosched
+	result, err := deleter.Delete(minute(500), nil)
 	writing.Wait()
 	close(done)
 	reading.Wait()
@@ -679,48 +536,38 @@ func TestArchiveWhileOthersWriteAndReadLosesNothing(t *testing.T) {
 	for failure := range failures {
 		t.Error(failure)
 	}
-	if err != nil || result.Archived != old || len(result.Invalid) != 0 {
-		t.Fatalf("archive %+v %v", result, err)
+	if err != nil || result.Deleted != old || len(result.Invalid) != 0 {
+		t.Fatalf("delete %+v %v", result, err)
 	}
 	c := newTestConversations(t, root, "owner-1")
-	moved := archivedKeys(t, c)
-	sort.Strings(moved)
-	want := []string{}
-	for i := 1; i <= old; i++ {
-		want = append(want, key(i%6, i))
-	}
-	sort.Strings(want)
-	if !reflect.DeepEqual(moved, want) {
-		t.Fatalf("%d archived, want each of %d once", len(moved), old)
-	}
 	if active := activeKeys(t, c); len(active) != writers*each {
 		t.Fatalf("%d active messages, want %d", len(active), writers*each)
 	}
 }
 
-// An archive line needs a canonical before_utc and nothing else, and no other
+// A delete line needs a canonical before_utc and nothing else, and no other
 // line has one.
-func TestChangesListBrokenArchiveLinesUnderInvalid(t *testing.T) {
+func TestChangesListBrokenDeleteLinesUnderInvalid(t *testing.T) {
 	root := storeRoot(t)
 	c := newTestConversations(t, root, "owner-1")
 	mustName(t)(c.NameSet(conversationID(1), "plyapp"))
 	lines := []string{
-		`{"type":"archive","before_utc":"2026-12-10T14:00:00.000000000Z"}`,
-		`{"type":"archive"}`,
-		`{"type":"archive","before_utc":"2026-12-10T14:00:00Z"}`,
-		`{"type":"archive","before_utc":"2026-12-10T14:00:00.000000000Z","revision":1}`,
+		`{"type":"delete","before_utc":"2026-12-10T14:00:00.000000000Z"}`,
+		`{"type":"delete"}`,
+		`{"type":"delete","before_utc":"2026-12-10T14:00:00Z"}`,
+		`{"type":"delete","before_utc":"2026-12-10T14:00:00.000000000Z","revision":1}`,
 		`{"type":"follow","revision":1,"before_utc":"2026-12-10T14:00:00.000000000Z"}`,
 	}
 	appendBytes(t, v2Path(root, "log.jsonl"), strings.Join(lines, "\n")+"\n")
 	changes := mustChanges(t, c, "", 100)
-	if !reflect.DeepEqual(changeTypes(changes), []string{ChangeName, ChangeArchive}) || len(changes.Invalid) != 4 {
+	if !reflect.DeepEqual(changeTypes(changes), []string{ChangeName, ChangeDelete}) || len(changes.Invalid) != 4 {
 		t.Fatalf("changes %+v", changes)
 	}
 }
 
-// The archive fixtures are produced by the real store with a fixed clock and
+// The delete fixtures are produced by the real store with a fixed clock and
 // fixed log IDs and decoded back with the production types.
-func TestArchiveFixturesMatchStoreBehaviour(t *testing.T) {
+func TestDeleteFixturesMatchStoreBehaviour(t *testing.T) {
 	c := newTestConversations(t, storeRoot(t), "owner-1")
 	ids := []string{"0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"}
 	c.newLogID = func() (string, error) {
@@ -740,12 +587,8 @@ func TestArchiveFixturesMatchStoreBehaviour(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustFollow(t)(c.FollowAdd(owner.ConversationID))
-	result := mustArchive(t, c, "2026-12-10T15:00:00Z")
-	list, err := c.ArchiveList(2, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	outputs := map[string]any{"archive-result.json": result, "archive-list.json": list, "changes-archive.json": mustChanges(t, c, "", 100)}
+	result := mustDelete(t, c, "2026-12-10T15:00:00Z")
+	outputs := map[string]any{"delete-result.json": result, "changes-delete.json": mustChanges(t, c, "", 100)}
 	for name, value := range outputs {
 		encoded, err := encodeJSON(value)
 		if err != nil {
@@ -767,9 +610,9 @@ func TestArchiveFixturesMatchStoreBehaviour(t *testing.T) {
 	}
 }
 
-// With an answer source only that source's messages move; the others stay
-// active, and the archive change in the new log names the source.
-func TestArchiveOfOneAnswerSourceLeavesTheOtherMessages(t *testing.T) {
+// With an answer source only that source's messages go; the others stay
+// active, and the delete change in the new log names the source.
+func TestDeleteOfOneAnswerSourceLeavesTheOtherMessages(t *testing.T) {
 	root := storeRoot(t)
 	c := newTestConversations(t, root, "owner-1")
 	loop := func(conversation, i int) MessagePutRequest {
@@ -781,23 +624,48 @@ func TestArchiveOfOneAnswerSourceLeavesTheOtherMessages(t *testing.T) {
 		mustPutMessage(t, c, m)
 	}
 	source := "ply.loop"
-	result, err := c.Archive(minute(5), &source)
-	if err != nil || result.Archived != 2 || result.AnswerSource == nil || *result.AnswerSource != source {
+	result, err := c.Delete(minute(5), &source)
+	if err != nil || result.Deleted != 2 || result.AnswerSource == nil || *result.AnswerSource != source {
 		t.Fatalf("result %+v %v", result, err)
-	}
-	if got := archivedKeys(t, c); !reflect.DeepEqual(got, []string{key(0, 2), key(1, 3)}) {
-		t.Fatalf("archived %v", got)
 	}
 	if got := activeKeys(t, c); !reflect.DeepEqual(got, []string{key(1, 9), key(0, 4), key(0, 1)}) {
 		t.Fatalf("active %v", got)
 	}
 	changes, err := c.Changes("", 10)
-	if err != nil || len(changes.Changes) == 0 || changes.Changes[0].Archive == nil ||
-		changes.Changes[0].Archive.AnswerSource == nil || *changes.Changes[0].Archive.AnswerSource != source {
+	if err != nil || len(changes.Changes) == 0 || changes.Changes[0].Delete == nil ||
+		changes.Changes[0].Delete.AnswerSource == nil || *changes.Changes[0].Delete.AnswerSource != source {
 		t.Fatalf("changes %+v %v", changes, err)
 	}
 	for _, bad := range []string{"", "has space"} {
-		_, err := c.Archive(minute(5), &bad)
+		_, err := c.Delete(minute(5), &bad)
 		expectClass(t, err, ClassInvalidArguments)
+	}
+}
+
+// A linked e/ or r/ directory is not followed: the message is listed under
+// invalid and stays, and the files of the other store the links point to stay.
+func TestDeleteFollowsNoLinkedDirectory(t *testing.T) {
+	otherRoot := storeRoot(t)
+	other := newTestConversations(t, otherRoot, "owner-1")
+	mustPutMessage(t, other, agentMessage(1, 1))
+	mustPutEvent(t, other, eventRequest(1, 1, "delivered"))
+	if _, err := other.MarkMessage(conversationID(1), messageID(1), MarkRead); err != nil {
+		t.Fatal(err)
+	}
+	root := storeRoot(t)
+	c := newTestConversations(t, root, "owner-1")
+	mustPutMessage(t, c, agentMessage(1, 1))
+	for _, dir := range []string{"e", "r"} {
+		if err := os.Symlink(v2Path(otherRoot, "c", conversationID(1), dir), v2Path(root, "c", conversationID(1), dir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result := mustDelete(t, c, minute(10))
+	if result.Deleted != 0 || len(result.Invalid) != 1 {
+		t.Fatalf("result %+v", result)
+	}
+	item, err := other.ShowMessage(conversationID(1), messageID(1))
+	if err != nil || item.LastEvent == nil || item.Read == nil || !*item.Read {
+		t.Fatalf("the files behind the links changed: %+v %v", item, err)
 	}
 }

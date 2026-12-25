@@ -65,7 +65,7 @@ func TestInboxHasOnlyTheV2Commands(t *testing.T) {
 	for _, child := range newInboxCommand(workspace.SystemDependencies()).Commands() {
 		names = append(names, child.Name())
 	}
-	if want := []string{"archive", "changes", "event", "follow", "message", "name"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"changes", "delete", "event", "follow", "message", "name"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("children %v, want %v", names, want)
 	}
 	before := treeSnapshot(t, root)
@@ -158,10 +158,10 @@ func TestInboxV2WorksBesideV1FilesAndLeavesThemAlone(t *testing.T) {
 	if len(changes.Changes) != 1 || len(changes.Invalid) != 0 {
 		t.Fatalf("changes %+v", changes)
 	}
-	var archived inbox.ArchiveResult
-	inboxV2JSON(t, root, "", &archived, "archive", "--before", "2026-12-10T15:00:00Z")
-	if archived.Archived != 1 {
-		t.Fatalf("archive %+v", archived)
+	var deleted inbox.DeleteResult
+	inboxV2JSON(t, root, "", &deleted, "delete", "--before", "2026-12-10T15:00:00Z")
+	if deleted.Deleted != 1 {
+		t.Fatalf("delete %+v", deleted)
 	}
 	for path, contents := range v1 {
 		if after, err := os.ReadFile(path); err != nil || string(after) != contents {

@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -193,7 +195,9 @@ func TestWorkspaceCleanAlertsOncePerDay(t *testing.T) {
 		},
 	}
 	percent := 80.0
-	env := workspaceCleanEnv{
+	env := workspaceCleanTestEnv(t)
+	env = workspaceCleanEnv{
+		state: env.state, herdr: env.herdr,
 		diskUsed: func(string) (float64, error) { return percent, nil },
 		send: func(_ string, alert notification.WorkspaceCleanAlert) (string, error) {
 			return notification.SendWorkspaceCleanAlert(deps, route, alert)
@@ -246,7 +250,13 @@ func executeWorkspaceClean(t *testing.T, d taskwork.Dependencies, env workspaceC
 }
 
 func workspaceCleanTestEnv(t *testing.T) workspaceCleanEnv {
+	state := t.TempDir()
 	return workspaceCleanEnv{
+		state: func() (string, error) { return state, nil },
+		herdr: func() agentregister.Herdr {
+			t.Fatal("unexpected Herdr read")
+			return agentregister.Herdr{}
+		},
 		diskUsed: func(string) (float64, error) { return 0, nil },
 		send: func(string, notification.WorkspaceCleanAlert) (string, error) {
 			t.Fatal("unexpected alert")
@@ -346,5 +356,171 @@ func TestWorkspaceCleanBuildAlertUsesStrictThreshold(t *testing.T) {
 	result.addAlerts(env, root)
 	if sends != 1 {
 		t.Fatalf("sent %d build alerts: %+v", sends, result.Alerts)
+	}
+}
+
+// Clean removes gone agent posts that have not changed for 30 days from the
+// machine state and leaves the notification state alone.
+func TestWorkspaceCleanRemovesOldPostsOfGoneAgents(t *testing.T) {
+	t.Parallel()
+	for _, dry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dry=%v", dry), func(t *testing.T) {
+			d, _ := viewFixture(t)
+			now := time.Date(2026, 12, 25, 4, 0, 0, 0, time.UTC)
+			d.WorkClock = workspaceListClock{now}
+			old, recent := now.Add(-31*24*time.Hour), now.Add(-29*24*time.Hour)
+			state := t.TempDir()
+			notifications := filepath.Join(state, "ply", "agent-notifications")
+			touch := func(path string, at time.Time) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("abc"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			oldActivity := filepath.Join(notifications, "old-activity")
+			touch(filepath.Join(oldActivity, "notification-events", "e.json"), old)
+			for _, dir := range []string{filepath.Join(oldActivity, "notification-events"), oldActivity} {
+				if err := os.Chtimes(dir, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := agentregister.OpenState(state, func() time.Time { return now })
+			post := func(session string, at time.Time) string {
+				t.Helper()
+				before, _ := filepath.Glob(filepath.Join(state, "ply", "agents", "*.json"))
+				if _, err := store.Put(agentregister.Record{Actor: "claude:" + session, Name: session, Role: "delegate", Provider: "claude", Cwd: state, StartedBy: agentregister.StartedByAgent}); err != nil {
+					t.Fatal(err)
+				}
+				after, _ := filepath.Glob(filepath.Join(state, "ply", "agents", "*.json"))
+				for _, m := range after {
+					if !slices.Contains(before, m) {
+						if err := os.Chtimes(m, at, at); err != nil {
+							t.Fatal(err)
+						}
+						return m
+					}
+				}
+				t.Fatalf("no post file for %s", session)
+				return ""
+			}
+			goneOld, goneRecent, liveOld := post("gone-old", old), post("gone-recent", recent), post("live-old", old)
+			env := workspaceCleanTestEnv(t)
+			env.state = func() (string, error) { return state, nil }
+			env.herdr = func() agentregister.Herdr {
+				return agentregister.Herdr{Agents: []agentregister.LiveAgent{{Provider: "claude", Session: "live-old", Pane: "w1:p1"}}}
+			}
+			args := []string{"--format", "json"}
+			if dry {
+				args = append(args, "--dry-run")
+			}
+			out, err := executeWorkspaceClean(t, d, env, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result workspaceCleanResult
+			if err := json.Unmarshal([]byte(out), &result); err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Failures) != 0 {
+				t.Fatalf("failures: %s", out)
+			}
+			if dry {
+				if result.WouldDelete.Entries != 1 || !slices.Contains(result.WouldDelete.Paths, goneOld) {
+					t.Fatalf("dry run: %s", out)
+				}
+			} else if result.Deleted.Entries != 1 {
+				t.Fatalf("deleted: %s", out)
+			}
+			for _, path := range []string{oldActivity, goneRecent, liveOld} {
+				if _, err := os.Stat(path); err != nil {
+					t.Errorf("wanted to keep %s: %v", path, err)
+				}
+			}
+			for _, path := range []string{goneOld} {
+				_, err := os.Stat(path)
+				if dry && err != nil || !dry && !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("unexpected state of %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
+// Clean keeps every agent post when Herdr cannot be read.
+func TestWorkspaceCleanKeepsAgentPostsWithoutHerdr(t *testing.T) {
+	t.Parallel()
+	d, _ := viewFixture(t)
+	now := time.Date(2026, 12, 25, 4, 0, 0, 0, time.UTC)
+	d.WorkClock = workspaceListClock{now}
+	state := t.TempDir()
+	store := agentregister.OpenState(state, func() time.Time { return now })
+	if _, err := store.Put(agentregister.Record{Actor: "claude:gone", Name: "gone", Role: "delegate", Provider: "claude", Cwd: state, StartedBy: agentregister.StartedByAgent}); err != nil {
+		t.Fatal(err)
+	}
+	matches, _ := filepath.Glob(filepath.Join(state, "ply", "agents", "*.json"))
+	old := now.Add(-60 * 24 * time.Hour)
+	if len(matches) != 1 || os.Chtimes(matches[0], old, old) != nil {
+		t.Fatal("post fixture")
+	}
+	env := workspaceCleanTestEnv(t)
+	env.state = func() (string, error) { return state, nil }
+	env.herdr = func() agentregister.Herdr { return agentregister.Herdr{Error: "herdr unavailable"} }
+	if _, err := executeWorkspaceClean(t, d, env, "--format", "json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(matches[0]); err != nil {
+		t.Fatalf("post removed without Herdr: %v", err)
+	}
+}
+
+// Clean neither follows a linked agents directory nor removes a linked post.
+func TestWorkspaceCleanKeepsLinkedAgentPosts(t *testing.T) {
+	t.Parallel()
+	d, _ := viewFixture(t)
+	now := time.Date(2026, 12, 25, 4, 0, 0, 0, time.UTC)
+	d.WorkClock = workspaceListClock{now}
+	old := now.Add(-60 * 24 * time.Hour)
+	outside := t.TempDir()
+	store := agentregister.OpenState(outside, func() time.Time { return now })
+	if _, err := store.Put(agentregister.Record{Actor: "claude:gone", Name: "gone", Role: "delegate", Provider: "claude", Cwd: outside, StartedBy: agentregister.StartedByAgent}); err != nil {
+		t.Fatal(err)
+	}
+	posts, _ := filepath.Glob(filepath.Join(outside, "ply", "agents", "*.json"))
+	if len(posts) != 1 || os.Chtimes(posts[0], old, old) != nil {
+		t.Fatal("post fixture")
+	}
+	linkedDir, linkedPost := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(linkedDir, "ply"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "ply", "agents"), filepath.Join(linkedDir, "ply", "agents")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(linkedPost, "ply", "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(linkedPost, "ply", "agents", filepath.Base(posts[0]))
+	if err := os.Symlink(posts[0], link); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{linkedDir, linkedPost} {
+		env := workspaceCleanTestEnv(t)
+		env.state = func() (string, error) { return state, nil }
+		env.herdr = func() agentregister.Herdr { return agentregister.Herdr{Agents: []agentregister.LiveAgent{}} }
+		if _, err := executeWorkspaceClean(t, d, env, "--format", "json"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(posts[0]); err != nil {
+			t.Fatalf("post behind a link removed: %v", err)
+		}
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("linked post removed: %v", err)
 	}
 }

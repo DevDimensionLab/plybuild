@@ -103,10 +103,8 @@ func TestPublicationRetentionCountsPerModule(t *testing.T) {
 	root := createAssignmentWorkspace(t)
 	dir := producerDir(t, root, "map", map[string]string{"index.html": "x"})
 	args := []string{"--repo", "a-app", "--category", "code-health", "--dir", dir, "--entry", "index.html", "--title", "t"}
+	publishJSON(t, root, args...)
 	for i := 0; i < 3; i++ {
-		publishJSON(t, root, args...)
-	}
-	for i := 0; i < 6; i++ {
 		publishJSON(t, root, append(args, "--module", "dom")...)
 	}
 	all := listJSON(t, root, "--project", "a", "--repo", "a-app", "--modules", "--all").Items
@@ -114,7 +112,7 @@ func TestPublicationRetentionCountsPerModule(t *testing.T) {
 	for _, v := range all {
 		count[v.Module]++
 	}
-	if count["."] != 3 || count["dom"] != 5 {
+	if count["."] != 1 || count["dom"] != 2 {
 		t.Fatalf("kept %v", count)
 	}
 }
