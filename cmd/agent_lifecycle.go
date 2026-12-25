@@ -56,15 +56,21 @@ func (d agentRegisterDependencies) closeAgentTab(ctx context.Context, record age
 		return fmt.Errorf("Herdr did not report the agent's tab")
 	}
 	if !force {
-		ceiling, err := d.agentTempCeiling()
+		root, err := d.workspaceRoot()
 		if err != nil {
 			return err
 		}
-		if err := checkAgentWorktree(ctx, record.Cwd, ceiling); err != nil {
-			return err
-		}
+		// The workspace root is no agent's work: an agent may register
+		// there, and the root can itself be a Git repository.
+		cwds := []string{record.Cwd}
 		if agent.ForegroundCwd != "" && agent.ForegroundCwd != record.Cwd {
-			if err := checkAgentWorktree(ctx, agent.ForegroundCwd, ceiling); err != nil {
+			cwds = append(cwds, agent.ForegroundCwd)
+		}
+		for _, cwd := range cwds {
+			if physical, err := filepath.EvalSymlinks(cwd); err == nil && physical == root {
+				continue
+			}
+			if err := checkAgentWorktree(ctx, cwd, agentTempRoot(root)); err != nil {
 				return err
 			}
 		}
@@ -119,11 +125,11 @@ func (d agentRegisterDependencies) checkOtherPanes(target agentwork.Identity) er
 	return nil
 }
 
-// agentTempCeiling is the GIT_CEILING_DIRECTORIES ply agent start gives an
-// agent: <workspace>/.build/tmp. Ply's own Git calls drop the caller's GIT_
-// variables, so close passes it again; without it a cwd in a temp dir would be
-// checked as the workspace repository above it.
-func (d agentRegisterDependencies) agentTempCeiling() (string, error) {
+// workspaceRoot is the physical root of the workspace. Close passes
+// agentTempRoot of it as the GIT_CEILING_DIRECTORIES ply agent start gives an
+// agent: Ply's own Git calls drop the caller's GIT_ variables, and without it a
+// cwd in a temp dir would be checked as the workspace repository above it.
+func (d agentRegisterDependencies) workspaceRoot() (string, error) {
 	observed, err := workspace.ObserveContaining(d.workspace)
 	if err != nil {
 		return "", fmt.Errorf("could not find the workspace root: %w", err)
@@ -132,7 +138,7 @@ func (d agentRegisterDependencies) agentTempCeiling() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("could not resolve the workspace root: %w", err)
 	}
-	return agentTempRoot(physical), nil
+	return physical, nil
 }
 
 func checkAgentWorktree(ctx context.Context, cwd, ceiling string) error {

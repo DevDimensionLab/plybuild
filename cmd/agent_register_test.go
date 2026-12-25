@@ -372,6 +372,22 @@ func TestAgentCloseInTempDirDoesNotCheckTheWorkspaceRepo(t *testing.T) {
 	requireAgentCloseRefusal(t, herdr, cwd, "could not check the agent's Git worktree")
 }
 
+func TestAgentCloseDoesNotCheckTheWorkspaceRootWhereTheAgentRegistered(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	loopGit(t, cwd, "init")
+	root := filepath.Dir(filepath.Dir(cwd))
+	loopGit(t, root, "init")
+	if err := os.WriteFile(filepath.Join(root, "untracked"), []byte("work"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agentHelloJSON(t, herdr, root, "--name", "delegate", "--role", "delegate", "--project", "a", "--repo", "a-app")
+	herdr.agents[0].Status = "done"
+	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate")
+	if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
+		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+	}
+}
+
 func TestAgentCloseRefusesAnAmbiguousBindingEvenWithForce(t *testing.T) {
 	t.Run("one session in two panes", func(t *testing.T) {
 		herdr, cwd := registerAgentWithTab(t)
