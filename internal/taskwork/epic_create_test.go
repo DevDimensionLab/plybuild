@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -540,5 +541,124 @@ func TestEpicCreateRetryRefusesABacklogItemArchivedAfterTheIntent(t *testing.T) 
 	}
 	if _, statErr := os.Stat(in.Path); !os.IsNotExist(statErr) {
 		t.Fatalf("refused retry made a worktree: %v", statErr)
+	}
+}
+
+// A member whose directory is gone stops only work in that member: an Epic is
+// created in another member while members of its own and of another Project
+// are missing, and an Epic in the missing member is refused by name.
+func TestEpicCreateWithMissingMembers(t *testing.T) {
+	t.Parallel()
+	f, in := epicCreateFixture(t)
+	root := filepath.Dir(f.wrapper)
+	if err := os.Mkdir(filepath.Join(root, "other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, filepath.Join(root, workspace.DefinitionsFile), `{"format_version": 1, "projects": [`+
+		`{"id": "other", "name": "Other", "wrapper": "other", "repos": [{"id": "lost", "path": "other/lost"}]}, `+
+		`{"id": "ply", "name": "Ply", "wrapper": "ply", "repos": [{"id": "gone", "path": "ply/gone"}, {"id": "ply", "path": "ply/main"}]}]}`+"\n")
+
+	created, err := CreateEpic(f.dependencies, in)
+	if err != nil || created.Outcome != "created" {
+		t.Fatalf("Epic in the present member: outcome = %q, error = %v", created.Outcome, err)
+	}
+
+	missing := in
+	missing.EpicID, missing.RepoID, missing.Branch, missing.Path = "gone-epic", "gone", "gone-epic", filepath.Join(f.wrapper, "gone-epic")
+	_, err = CreateEpic(f.dependencies, missing)
+	var workErr *workspace.WorkItemError
+	if !errors.As(err, &workErr) || workErr.Class != workspace.ErrorWorkProjectConflict {
+		t.Fatalf("Epic in the missing member: %v", err)
+	}
+	for _, want := range []string{"repository gone", filepath.Join(f.wrapper, "gone"), "the directory does not exist"} {
+		if !strings.Contains(workErr.Detail, want) {
+			t.Errorf("error %q does not name %q", workErr.Detail, want)
+		}
+	}
+	if _, err := os.Lstat(missing.Path); !os.IsNotExist(err) {
+		t.Fatalf("refused Epic left a worktree: %v", err)
+	}
+
+	// The Epic of the present member reads as before.
+	shown, err := ShowEpic(f.dependencies, in.EpicID)
+	if err != nil || !shown.Ready {
+		t.Fatalf("Epic show with missing members: ready = %v, reasons = %v, error = %v", shown.Ready, shown.Reasons, err)
+	}
+
+	// An Epic and a Task whose own member is gone read as stale, not as an error.
+	if err := os.Rename(filepath.Join(f.wrapper, "main"), filepath.Join(f.wrapper, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := ShowEpic(f.dependencies, in.EpicID)
+	if err != nil || stale.Ready || !slices.Contains(stale.Reasons, "project_binding_stale") {
+		t.Fatalf("Epic show with its member gone: ready = %v, reasons = %v, error = %v", stale.Ready, stale.Reasons, err)
+	}
+	task, err := ShowTask(f.dependencies, "task")
+	if err != nil || !slices.Contains(task.Reasons, "project_binding_stale") {
+		t.Fatalf("Task show with its member gone: reasons = %v, error = %v", task.Reasons, err)
+	}
+}
+
+// A new worktree is refused where it overlaps the registered path of a member
+// without a readable directory: on the path, on a path that holds it, and
+// inside the directory of a member that is no Git worktree root. The member
+// would otherwise come back as a worktree of another repository, or with one
+// inside it. The path is compared as the physical path it would be.
+func TestWorktreeCreateRefusesRegisteredPathOfUnavailableMember(t *testing.T) {
+	t.Parallel()
+	f, in := epicCreateFixture(t)
+	root := filepath.Dir(f.wrapper)
+	if err := os.Symlink(f.wrapper, filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(f.wrapper, "plain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, filepath.Join(root, workspace.DefinitionsFile), `{"format_version": 1, "projects": [{"id": "ply", "name": "Ply", "wrapper": "ply", "repos": [`+
+		`{"id": "gone", "path": "ply/gone"}, {"id": "linked", "path": "alias/lost"}, {"id": "nested", "path": "ply/deep/main"}, {"id": "plain", "path": "ply/plain"}, {"id": "ply", "path": "ply/main"}]}]}`+"\n")
+	refused := func(err error, path, member string) {
+		t.Helper()
+		var workErr *workspace.WorkItemError
+		if !errors.As(err, &workErr) || workErr.Class != workspace.ErrorWorkPathConflict || !strings.Contains(workErr.Detail, "repository "+member) {
+			t.Fatalf("worktree at %s: %v", path, err)
+		}
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("refused worktree at %s exists: %v", path, err)
+		}
+	}
+	for path, member := range map[string]string{
+		filepath.Join(f.wrapper, "gone"):        "gone",   // the registered path itself
+		filepath.Join(f.wrapper, "GONE"):        "gone",   // the same directory on a volume that folds case
+		filepath.Join(root, "alias", "gone"):    "gone",   // through a link to its parent
+		filepath.Join(f.wrapper, "lost"):        "linked", // registered through a link
+		filepath.Join(f.wrapper, "deep"):        "nested", // holds the registered path
+		filepath.Join(root, "alias", "deep"):    "nested",
+		filepath.Join(f.wrapper, "plain", "in"): "plain", // inside a directory that is no Git worktree root
+	} {
+		epic := in
+		epic.Path = path
+		_, err := CreateEpic(f.dependencies, epic)
+		refused(err, path, member)
+		task, err := ParseTaskWorktreeCreateInput("task", "task", path, f.oid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = CreateTaskWorktree(f.dependencies, task)
+		refused(err, path, member)
+	}
+
+	// Nothing was reserved, and the Project still reads.
+	if created, err := CreateEpic(f.dependencies, in); err != nil || created.Outcome != "created" {
+		t.Fatalf("Epic at a free path: outcome = %q, error = %v", created.Outcome, err)
+	}
+	task, err := ParseTaskWorktreeCreateInput("task", "task", filepath.Join(f.wrapper, "task"), f.oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateTaskWorktree(f.dependencies, task); err != nil {
+		t.Fatalf("Task worktree at a free path: %v", err)
+	}
+	if _, _, err := f.dependencies.Projects.Snapshot(root); err != nil {
+		t.Fatalf("Project snapshot: %v", err)
 	}
 }

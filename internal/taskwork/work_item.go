@@ -395,10 +395,25 @@ func projectAndRepo(snapshot workspace.ProjectSnapshot, projectID workspace.Proj
 	}
 	for _, repository := range snapshot.Repos {
 		if repository.ID == repoID {
+			if repository.Unavailable != "" {
+				// Without a Git identity nothing can be bound to or run in the member.
+				return workspace.ProjectRecord{}, workspace.RepoRecord{}, workspace.WorkError(workspace.ErrorWorkProjectConflict, fmt.Sprintf("repository %s of Project %s at %s is %s: %s", repoID, projectID, repository.Locator, repository.Unavailable, repository.Diagnostic), nil)
+			}
 			return project, repository, nil
 		}
 	}
 	return workspace.ProjectRecord{}, workspace.RepoRecord{}, workspace.WorkError(workspace.ErrorWorkProjectConflict, fmt.Sprintf("repository %s is missing from the Project registry", repoID), nil)
+}
+
+// memberPathConflict refuses target, the physical path of a new worktree, when
+// it overlaps the registered path of a member without a readable directory:
+// the member would come back as a worktree of another repository, or with
+// one around or inside it.
+func memberPathConflict(files workspace.FileSystem, projects workspace.ProjectSnapshot, target string) error {
+	if member, found := workspace.UnavailableMemberOnPath(files, projects.Repos, target); found {
+		return workspace.WorkError(workspace.ErrorWorkPathConflict, fmt.Sprintf("target path %s overlaps the registered path %s of repository %s, which is %s; select another path", target, member.Locator, member.ID, member.Unavailable), nil)
+	}
+	return nil
 }
 
 func pathsOverlap(a, b string) bool {
@@ -1075,6 +1090,9 @@ func createTaskWorktreeLocked(dependencies Dependencies, root string, projects w
 		return workspace.WorkError(workspace.ErrorWorkStoreConflict, fmt.Sprintf("Task %s has inconsistent worktree state", task.ID), nil)
 	}
 	if operation == nil {
+		if err := memberPathConflict(dependencies.Files, projects, target); err != nil {
+			return err
+		}
 		if err := nativeReceiptReservation(registry, repository.GitCommonDir, sourceRef, target); err != nil {
 			return err
 		}

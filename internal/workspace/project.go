@@ -68,14 +68,16 @@ type RepoRecord struct {
 	GitCommonDir string `yaml:"git_common_dir"`
 	Remote       string `yaml:"-"` // from ply-workspace.json
 	Wrapper      string `yaml:"-"` // from ply-workspace.json; empty when not set
-	// Unavailable says why a read could not resolve the member, explained by
+	// Unavailable says why the member could not be resolved, explained by
 	// Diagnostic; empty when it is resolved. Locator is then the defined path
-	// and GitCommonDir is empty. Only reads report unavailable members.
+	// and GitCommonDir is empty. Reads and snapshots report unavailable
+	// members; a write refuses one it adds or moves, and work in one is
+	// refused where the member is looked up.
 	Unavailable RepoAvailability `yaml:"-"`
 	Diagnostic  string           `yaml:"-"`
 }
 
-// RepoAvailability is why a read could not resolve a member: its directory
+// RepoAvailability is why a member could not be resolved: its directory
 // does not exist, or the directory or its Git identity cannot be read.
 type RepoAvailability string
 
@@ -275,7 +277,7 @@ func AddProject(dependencies Dependencies, input ProjectAddInput) (ProjectResult
 	}
 	sort.Slice(defined.Repos, func(i, j int) bool { return defined.Repos[i].ID < defined.Repos[j].ID })
 
-	created, err := updateDefinitions(workspaceRoot, defineProject(defined))
+	created, err := updateDefinitions(workspaceRoot, defineProject(defined), definedRepoIDs(defined)...)
 	if err != nil {
 		return ProjectResult{}, err
 	}
@@ -307,6 +309,15 @@ func defineProject(defined workspacedef.Project) func(*workspacedef.Definitions)
 		defs.Projects = append(defs.Projects, defined)
 		return true, nil
 	}
+}
+
+// definedRepoIDs is the IDs of the members of defined.
+func definedRepoIDs(defined workspacedef.Project) []RepoID {
+	ids := make([]RepoID, len(defined.Repos))
+	for i, repo := range defined.Repos {
+		ids[i] = RepoID(repo.ID)
+	}
+	return ids
 }
 
 func ShowProject(dependencies Dependencies, id ProjectID) (ProjectResult, error) {

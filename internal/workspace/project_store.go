@@ -164,7 +164,7 @@ func applyProject(registry projectRegistry, project ProjectRecord, repositories 
 			continue
 		}
 		if existing, found := repoByCommon[repository.GitCommonDir]; found {
-			return registry, ProjectRecord{}, nil, false, projectError(ErrorProjectConflict, fmt.Sprintf("Git common directory %s is already registered as repository %s", repository.GitCommonDir, existing.ID), nil)
+			return registry, ProjectRecord{}, nil, false, projectError(ErrorProjectConflict, fmt.Sprintf("repository %s has Git common directory %s, which is already registered as repository %s", repository.ID, repository.GitCommonDir, existing.ID), nil)
 		}
 		updated.Repos = append(updated.Repos, repository)
 		repoByID[repository.ID] = repository

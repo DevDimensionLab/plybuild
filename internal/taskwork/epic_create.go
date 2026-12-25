@@ -342,6 +342,9 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 		if exists {
 			return workspace.WorkError(workspace.ErrorWorkPathConflict, "target already exists; select a vacant leaf without moving or deleting it", nil)
 		}
+		if e = memberPathConflict(d.Files, projects, target); e != nil {
+			return e
+		}
 		if e = epicCreateReservation(r, repo.GitCommonDir, "refs/heads/"+in.Branch, target, in.EpicID); e != nil {
 			return e
 		}

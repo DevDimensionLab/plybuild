@@ -344,6 +344,25 @@ func TestUnbornWithEmptyRemoteRemovesLocallyWithoutContactingRemoteAndRecreates(
 	}
 }
 
+// Another member whose directory is gone stops neither repo remove nor repo
+// create of a repository that is there.
+func TestRemovesAndRecreatesWhileAnotherMemberIsMissing(t *testing.T) {
+	f := newFixture(t, nil)
+	if err := os.RemoveAll(filepath.Join(f.root, "anchor", "main")); err != nil {
+		t.Fatal(err)
+	}
+	plan := f.preview(t)
+	remote := f.remoteState(t)
+
+	result, err := f.apply(t, hooks{}, plan.Digest)
+
+	f.requireRemoved(t, result, err, remote)
+	f.create(t)
+	if repos := f.definedRepos(t); len(repos) != 2 || repos[0].ID != "anchor" || repos[1].ID != "map" {
+		t.Fatalf("repos after recreate %+v", repos)
+	}
+}
+
 func TestUnbornWithUnreachableRemoteIsRemovable(t *testing.T) {
 	f := newFixture(t, func(f fixture) string { return filepath.Join(f.base, "missing.git") })
 	remote := f.remoteState(t)

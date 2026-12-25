@@ -45,12 +45,7 @@ func brokenMemberFixture(t *testing.T, broken memberBreak) (taskwork.Dependencie
 	t.Helper()
 	d, root := viewFixture(t)
 	for _, repo := range []string{"kept", "gone"} {
-		path := filepath.Join(root, "ply", repo)
-		for _, args := range [][]string{{"init", "-q", "-b", "main", path}, {"-C", path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture"}} {
-			if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
-				t.Fatalf("git %v: %v %s", args, err, out)
-			}
-		}
+		fixtureRepo(t, filepath.Join(root, "ply", repo))
 	}
 	definitions := `{"format_version": 1, "projects": [{"id": "ply", "name": "Ply", "wrapper": "ply", "agents": [{"name": "ply-planner", "repo": "kept", "role": "planner", "work": "standard"}], "repos": [{"id": "gone", "path": "ply/gone"}, {"id": "kept", "path": "ply/kept"}]}]}`
 	if err := os.WriteFile(filepath.Join(root, workspace.DefinitionsFile), []byte(definitions), 0o600); err != nil {
@@ -227,18 +222,31 @@ func TestProjectWithUnreadableMemberStaysReadable(t *testing.T) {
 	}
 }
 
-// Project, Epic and Task writes need every member's Git identity, so an
-// unavailable member stops them with an error that names it.
-func TestProjectWithUnavailableMemberKeepsWritesStrict(t *testing.T) {
+// fixtureRepo makes path a Git worktree root with one commit.
+func fixtureRepo(t *testing.T, path string) {
+	t.Helper()
+	for _, args := range [][]string{{"init", "-q", "-b", "main", path}, {"-C", path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+}
+
+// A write needs the Git identity only of the member it adds or moves, so an
+// unavailable member stops no write to the rest of the Project. A directory
+// that is added or moved to must still be a Git worktree root.
+func TestProjectWithUnavailableMemberAcceptsWritesToTheRest(t *testing.T) {
 	t.Parallel()
 	for _, broken := range append([]memberBreak{missingBreak}, unreadableBreaks...) {
 		t.Run(broken.name, func(t *testing.T) {
 			t.Parallel()
 			d, root := brokenMemberFixture(t, broken)
-			extra := filepath.Join(root, "ply", "extra")
-			for _, args := range [][]string{{"init", "-q", "-b", "main", extra}, {"-C", extra, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture"}} {
-				if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
-					t.Fatalf("git %v: %v %s", args, err, out)
+			fixtureRepo(t, filepath.Join(root, "ply", "extra"))
+			// Directories that exist without being a Git worktree root: one
+			// outside every repository and one inside member kept.
+			for _, dir := range []string{filepath.Join(root, "ply", "plain"), filepath.Join(root, "ply", "kept", "nested")} {
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
 				}
 			}
 			definitions := filepath.Join(root, workspace.DefinitionsFile)
@@ -246,29 +254,98 @@ func TestProjectWithUnavailableMemberKeepsWritesStrict(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			gone := filepath.Join(root, "ply", "gone")
+			for _, dir := range []string{"ply/plain", "ply/kept/nested"} {
+				for _, args := range [][]string{
+					{"project", "add-member", "ply", "--repo", "added=" + dir},
+					{"project", "move-member", "ply", "--repo", "kept", "--to", "kept=" + dir},
+					{"definition", "repo", "add", "ply", "added", dir},
+				} {
+					_, err := runWorkspaceView(t, d, args...)
+					var projectErr *workspace.ProjectError
+					if !errors.As(err, &projectErr) || !strings.Contains(projectErr.Detail, filepath.Join(root, filepath.FromSlash(dir))) {
+						t.Fatalf("%v to a directory that is no Git worktree root: %v", args, err)
+					}
+					if after, _ := os.ReadFile(definitions); !bytes.Equal(after, before) {
+						t.Fatalf("%v changed the definitions", args)
+					}
+				}
+			}
+
 			for _, args := range [][]string{
 				{"project", "add-member", "ply", "--repo", "extra=ply/extra"},
 				{"project", "companion", "add", "ply", "--role", "planning", "--path", "ply/extra"},
 				{"project", "repo-wrapper", "set", "ply", "--repo", "kept", "--wrapper", "ply"},
 			} {
-				_, err := runWorkspaceView(t, d, args...)
-				var projectErr *workspace.ProjectError
-				if !errors.As(err, &projectErr) || !strings.Contains(projectErr.Detail, gone) {
+				if _, err := runWorkspaceView(t, d, args...); err != nil {
 					t.Fatalf("%v with member gone %s: %v", args, broken.name, err)
 				}
-				if after, _ := os.ReadFile(definitions); !bytes.Equal(after, before) {
-					t.Fatalf("%v changed the definitions", args)
-				}
 			}
-			// Removing the member needs no directory and makes writes work again.
+			repos, out := showRepositories(t, d)
+			if repos["gone"]["status"] != broken.status || repos["kept"]["status"] != "present" || repos["extra"]["status"] != "present" {
+				t.Fatalf("members after the writes = %s", out)
+			}
+
+			// Removing a member needs no directory, also while another member
+			// is unavailable.
+			kept := filepath.Join(root, "ply", "kept")
+			if err := os.RemoveAll(kept); err != nil {
+				t.Fatal(err)
+			}
+			if err := broken.apply(kept); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := runWorkspaceView(t, d, "project", "remove-member", "ply", "--repo", "gone"); err != nil {
 				t.Fatalf("remove-member: %v", err)
 			}
-			if _, err := runWorkspaceView(t, d, "project", "add-member", "ply", "--repo", "extra=ply/extra"); err != nil {
-				t.Fatalf("add-member after removal: %v", err)
+			if repos, out := showRepositories(t, d); len(repos) != 2 || repos["kept"]["status"] != broken.status {
+				t.Fatalf("members after the removal = %s", out)
 			}
 		})
+	}
+}
+
+// Two members with one Git identity are a conflict of what is written, also
+// while a third member is missing. A missing member that comes back with the
+// identity of a member registered in the meantime stops the next write with
+// an error that names both.
+func TestMemberIdentityConflictStopsWritesWithMissingMember(t *testing.T) {
+	t.Parallel()
+	d, root := missingMemberFixture(t)
+	extra := filepath.Join(root, "ply", "extra")
+	fixtureRepo(t, extra)
+	if _, err := runWorkspaceView(t, d, "project", "add-member", "ply", "--repo", "extra=ply/extra"); err != nil {
+		t.Fatalf("add-member: %v", err)
+	}
+	// A linked worktree is a Git worktree root with the identity of extra.
+	linked := func(path string) {
+		t.Helper()
+		if out, err := exec.Command("git", "-C", extra, "worktree", "add", "-q", "--detach", path).CombinedOutput(); err != nil {
+			t.Fatalf("git worktree add: %v %s", err, out)
+		}
+	}
+	conflict := func(err error, first, second string) {
+		t.Helper()
+		var projectErr *workspace.ProjectError
+		if !errors.As(err, &projectErr) || projectErr.Class != workspace.ErrorProjectConflict ||
+			!strings.Contains(projectErr.Detail, "repository "+first) || !strings.Contains(projectErr.Detail, "repository "+second) {
+			t.Fatalf("identity conflict of %s and %s: %v", first, second, err)
+		}
+	}
+	definitions := filepath.Join(root, workspace.DefinitionsFile)
+	before, err := os.ReadFile(definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	linked(filepath.Join(root, "ply", "twin"))
+	_, err = runWorkspaceView(t, d, "project", "add-member", "ply", "--repo", "twin=ply/twin")
+	conflict(err, "extra", "twin")
+
+	linked(filepath.Join(root, "ply", "gone"))
+	_, err = runWorkspaceView(t, d, "project", "companion", "add", "ply", "--role", "docs", "--path", "ply")
+	conflict(err, "gone", "extra")
+	if after, _ := os.ReadFile(definitions); !bytes.Equal(after, before) {
+		t.Fatal("a refused write changed the definitions")
 	}
 }
 

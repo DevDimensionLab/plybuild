@@ -69,7 +69,7 @@ func InitDiscover(d Dependencies, project string) (InitDiscoverResult, error) {
 		return result, err
 	}
 	defined := workspacedef.Project{ID: string(id), Name: string(id), Wrapper: ".", Repos: result.Repos}
-	result.Changed, err = updateDefinitions(root, defineProject(defined))
+	result.Changed, err = updateDefinitions(root, defineProject(defined), definedRepoIDs(defined)...)
 	return result, err
 }
 

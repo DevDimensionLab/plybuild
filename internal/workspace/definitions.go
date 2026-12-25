@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -25,7 +26,8 @@ type DefinitionRepoResult struct {
 // member of a Project defined in ply-workspace.json, with its remote URL
 // when one is given (filled once into a member without one). The current and the
 // changed definitions are both validated against live Git while projects.lock
-// is held; a new repository ID must also match its recorded history.
+// is held, where only the added member must be readable; a new repository ID
+// must also match its recorded history.
 func AddDefinitionRepo(d Dependencies, project, repo, path, remote string) (DefinitionRepoResult, error) {
 	projectID, err := ParseProjectID(project)
 	if err != nil {
@@ -71,7 +73,7 @@ func AddDefinitionRepo(d Dependencies, project, repo, path, remote string) (Defi
 		if err := validateDefinitions(defs); err != nil {
 			return err
 		}
-		registry, err := definitionProjects(root, defs)
+		registry, err := definitionProjects(root, defs, RepoID(repo))
 		if err != nil || !added {
 			return err
 		}
@@ -90,8 +92,10 @@ func AddDefinitionRepo(d Dependencies, project, repo, path, remote string) (Defi
 
 // CheckDefinitions validates the current ply-workspace.json of the workspace
 // at root like the check of AddDefinitionRepo, including live Git
-// observation, without projects.lock and without writing.
-func CheckDefinitions(d Dependencies, root string) error {
+// observation, without projects.lock and without writing. required names the
+// members the caller is about to work in: one of them that is defined and
+// cannot be read is an error, any other member that cannot be read is not.
+func CheckDefinitions(d Dependencies, root string, required ...RepoID) error {
 	observed, err := ObserveRoot(d, root)
 	if err != nil {
 		return err
@@ -106,7 +110,7 @@ func CheckDefinitions(d Dependencies, root string) error {
 	if err := validateDefinitions(*defs); err != nil {
 		return err
 	}
-	_, err = definitionProjects(observed.Root, *defs)
+	_, err = definitionProjects(observed.Root, *defs, required...)
 	return err
 }
 
@@ -180,7 +184,11 @@ func readableProjects(root string, only ProjectID, repo RepoID) ([]ProjectRecord
 
 // Resolve definitions using the same physical paths, Git observer and identity
 // conflict checks as Project registration. No second copy is published in .ply.
-func definitionProjects(root string, defs workspacedef.Definitions) (projectRegistry, error) {
+// A member whose directory or Git identity cannot be read is kept as
+// Unavailable, as readableProjects keeps it, and has no part in the identity
+// checks. The members in required are what the caller adds, moves or is about
+// to work in: one of them that cannot be read is the error of reading it.
+func definitionProjects(root string, defs workspacedef.Definitions, required ...RepoID) (projectRegistry, error) {
 	files := systemFileSystem{}
 	observer := newSystemRepoObserver(files)
 	registry := projectRegistry{Projects: []ProjectRecord{}, Repos: []RepoRecord{}}
@@ -192,7 +200,7 @@ func definitionProjects(root string, defs workspacedef.Definitions) (projectRegi
 		repos := []RepoRecord{}
 		for _, r := range p.Repos {
 			repo, err := definitionRepo(files, observer, root, r)
-			if err != nil {
+			if err != nil && slices.Contains(required, repo.ID) {
 				return registry, err
 			}
 			repos = append(repos, repo)
@@ -254,13 +262,14 @@ func ObserveMember(repo RepoRecord) (RepoAvailability, string) {
 
 // updateDefinitions applies mutate to ply-workspace.json as it is under
 // projects.lock and validates the result against live Git before it is
-// written. It reports whether the file changed.
-func updateDefinitions(root string, mutate func(*workspacedef.Definitions) (bool, error)) (bool, error) {
+// written; written names the members mutate adds, which must be readable. It
+// reports whether the file changed.
+func updateDefinitions(root string, mutate func(*workspacedef.Definitions) (bool, error), written ...RepoID) (bool, error) {
 	check := func(defs workspacedef.Definitions) error {
 		if err := validateDefinitions(defs); err != nil {
 			return err
 		}
-		_, err := definitionProjects(root, defs)
+		_, err := definitionProjects(root, defs, written...)
 		return err
 	}
 	result, err := workspacedef.Apply(root, mutate, check)

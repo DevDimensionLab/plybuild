@@ -53,7 +53,7 @@ func AddProjectMember(dependencies Dependencies, id ProjectID, repository RepoIn
 	}
 	added, err := updateDefinitions(root, func(defs *workspacedef.Definitions) (bool, error) {
 		return workspacedef.AddRepo(defs, string(id), string(repository.RepoID), definitionPath(root, locator), remote)
-	})
+	}, repository.RepoID)
 	if err != nil {
 		return ProjectResult{}, err
 	}
@@ -113,7 +113,7 @@ func MoveProjectMember(dependencies Dependencies, id ProjectID, repo RepoID, to 
 		for _, p := range defs.Projects {
 			for _, r := range p.Repos {
 				if p.ID == string(id) && r.ID == string(to.RepoID) && r.Path == stored {
-					_, err := definitionProjects(root, defs)
+					_, err := definitionProjects(root, defs, to.RepoID)
 					return err
 				}
 			}

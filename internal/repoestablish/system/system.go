@@ -410,8 +410,20 @@ func check(ctx context.Context, r repoestablish.Resolved) error {
 			return err
 		}
 	}
-	if err := workspace.CheckDefinitions(d, r.Workspace); err != nil {
+	// A repository of this command that is already defined must be readable:
+	// a rerun must not make a new repository on the path one has moved from.
+	if err := workspace.CheckDefinitions(d, r.Workspace, workspace.RepoID(members[0].RepoName), workspace.RepoID(members[1].RepoName)); err != nil {
 		return classify(err, defineConflicts, repoestablish.ErrInvalid)
+	}
+	// Another member without a readable directory keeps its registered path.
+	_, repos, err := d.Projects.Snapshot(r.Workspace)
+	if err != nil {
+		return classify(err, defineConflicts, repoestablish.ErrInvalid)
+	}
+	for _, member := range members {
+		if other, found := workspace.UnavailableMemberOnPath(d.Files, repos, member.RepoDir); found {
+			return fail(repoestablish.ErrConflict, "%s overlaps the registered path %s of repository %s, which is %s", member.RepoDir, other.Locator, other.ID, other.Unavailable)
+		}
 	}
 	for _, member := range members {
 		for _, p := range defs.Projects {

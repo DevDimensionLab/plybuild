@@ -394,6 +394,56 @@ func TestCheckStopsBeforeWrapperOnMetadataAndTools(t *testing.T) {
 			t.Fatal("check had an effect")
 		}
 	})
+	// A rerun whose registered repository or planning repository has moved
+	// away stops before a new repository is made on the registered path.
+	for name, moved := range map[string]string{"registered repository moved": "main", "registered planning repository moved": "code-map-plan"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			if _, err := repoestablish.Run(context.Background(), f.request(), f.deps(hooks{})); err != nil {
+				t.Fatal(err)
+			}
+			registered := filepath.Join(f.projects, "code-map", moved)
+			if err := os.Rename(registered, filepath.Join(f.root, "moved-away")); err != nil {
+				t.Fatal(err)
+			}
+			before, calls := f.definitions(), len(f.gh.calls)
+			_, err := repoestablish.Run(context.Background(), f.request(), f.deps(hooks{}))
+			requireStop(t, err, repoestablish.StepCheck, repoestablish.ErrInvalid)
+			if _, err := os.Lstat(registered); !os.IsNotExist(err) || f.definitions() != before || len(f.gh.calls) != calls {
+				t.Fatalf("effect before the check: %v, gh calls %q", err, f.gh.calls[calls:])
+			}
+		})
+	}
+	// Another member that is missing keeps its registered path: no repository
+	// of this command is made on it, around it or inside it.
+	for name, path := range map[string]string{"repository path": "projects/code-map/main", "planning repository path": "projects/code-map/code-map-plan",
+		"wrapper path": "projects/code-map", "below the repository path": "projects/code-map/main/sub"} {
+		t.Run("missing member registered at the "+name, func(t *testing.T) {
+			f := newFixture(t)
+			write(t, filepath.Join(f.root, workspacedef.File), strings.Replace(f.definitions(), `"repos": [{"id": "ply", "path": "projects/ply/main"}]`,
+				`"repos": [{"id": "ply", "path": "projects/ply/main"}, {"id": "legacy", "path": "`+path+`"}]`, 1))
+			_, err := repoestablish.Run(context.Background(), f.request(), f.deps(hooks{}))
+			requireStop(t, err, repoestablish.StepCheck, repoestablish.ErrConflict)
+			if !strings.Contains(err.Error(), "repository legacy") {
+				t.Fatalf("error does not name the member: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(f.projects, "code-map")); !os.IsNotExist(err) || len(f.gh.calls) != 0 {
+				t.Fatalf("effect before the check: %v, gh calls %q", err, f.gh.calls)
+			}
+		})
+	}
+	t.Run("another member missing", func(t *testing.T) {
+		f := newFixture(t)
+		if err := os.RemoveAll(filepath.Join(f.root, "apps", "app", "main")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repoestablish.Run(context.Background(), f.request(), f.deps(hooks{})); err != nil {
+			t.Fatalf("create with another member missing: %v", err)
+		}
+		if result, err := repoestablish.Run(context.Background(), f.request(), f.deps(hooks{})); err != nil {
+			t.Fatalf("rerun with another member missing: %+v %v", result.Steps, err)
+		}
+	})
 	t.Run("missing gh", func(t *testing.T) {
 		f := newFixture(t)
 		// git and gh often share a directory, so PATH holds only a link to git.

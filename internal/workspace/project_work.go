@@ -131,6 +131,30 @@ func DefinedProjectWork(root string, id ProjectID) (ProjectWork, error) {
 
 func PathOverlap(a, b string) bool { return PathWithin(a, b) || PathWithin(b, a) }
 
+// UnavailableMemberOnPath returns the member of repos without a readable
+// directory whose registered path overlaps target, the physical path of
+// something new: the same path, or one inside the other. A member that comes
+// back must find its registered path as it left it. The registered path is
+// compared as the physical path it would be, and without regard to case,
+// since the volume may fold it; a path that cannot be resolved is compared as
+// registered. A present member is not compared: its directory makes a target
+// on it or around it exist.
+func UnavailableMemberOnPath(files FileSystem, repos []RepoRecord, target string) (RepoRecord, bool) {
+	for _, repo := range repos {
+		if repo.Unavailable == "" {
+			continue
+		}
+		registered, err := physicalLocation(files, repo.Locator)
+		if err != nil {
+			registered = repo.Locator
+		}
+		if PathOverlap(strings.ToLower(target), strings.ToLower(registered)) {
+			return repo, true
+		}
+	}
+	return RepoRecord{}, false
+}
+
 func PathWithin(parent, path string) bool {
 	rel, err := filepath.Rel(parent, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
