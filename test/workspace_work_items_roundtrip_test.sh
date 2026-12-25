@@ -37,7 +37,7 @@ tree=$(git -C "$repository" rev-parse 'HEAD^{tree}')
 git -C "$repository" worktree add -b epic "$epic" "$oid" >/dev/null
 (
 	cd "$workspace"
-	run workspace project add ply --name Ply --wrapper "$workspace/ply" --repo "ply=$repository" >/dev/null
+	run workspace project add ply --name Ply --wrapper "$workspace/ply" --repo "ply=$repository" --category ply=cli >/dev/null
 )
 marker_before=$(shasum -a 256 "$workspace/.ply/workspace.yaml")
 projects_before=$(shasum -a 256 "$workspace/ply-workspace.json")

@@ -23,18 +23,23 @@ type DefinitionRepoResult struct {
 }
 
 // AddDefinitionRepo adds an existing Git worktree root as the last repository
-// member of a Project defined in ply-workspace.json, with its remote URL
-// when one is given (filled once into a member without one). The current and the
+// member of a Project defined in ply-workspace.json, with its remote URL and
+// its category when given (each filled once into a member without one). The current and the
 // changed definitions are both validated against live Git while projects.lock
 // is held, where only the added member must be readable; a new repository ID
 // must also match its recorded history.
-func AddDefinitionRepo(d Dependencies, project, repo, path, remote string) (DefinitionRepoResult, error) {
+func AddDefinitionRepo(d Dependencies, project, repo, path, remote, category string) (DefinitionRepoResult, error) {
 	projectID, err := ParseProjectID(project)
 	if err != nil {
 		return DefinitionRepoResult{}, err
 	}
 	if err := ValidateIdentifier("repository", repo); err != nil {
 		return DefinitionRepoResult{}, err
+	}
+	if category != "" {
+		if err := ValidateCategory(category); err != nil {
+			return DefinitionRepoResult{}, err
+		}
 	}
 	if path == "" {
 		return DefinitionRepoResult{}, ProjectInvalidArguments(fmt.Sprintf("repository %s path is empty", repo))
@@ -65,7 +70,7 @@ func AddDefinitionRepo(d Dependencies, project, repo, path, remote string) (Defi
 	}
 	added := false
 	mutate := func(defs *workspacedef.Definitions) (bool, error) {
-		changed, err := workspacedef.AddRepo(defs, project, repo, stored, remote)
+		changed, err := workspacedef.AddRepo(defs, project, repo, stored, remote, category)
 		added = changed
 		return changed, err
 	}
@@ -221,7 +226,7 @@ func definitionProject(files FileSystem, root string, p workspacedef.Project) (P
 	if err != nil {
 		return ProjectRecord{}, err
 	}
-	project := ProjectRecord{ID: ProjectID(p.ID), Name: p.Name, Wrapper: wrapper, Companions: definitionCompanions(root, p), GoToolchain: p.GoToolchain}
+	project := ProjectRecord{ID: ProjectID(p.ID), Name: p.Name, Wrapper: wrapper, Companions: definitionCompanions(root, p), GoToolchain: p.GoToolchain, Relations: definitionRelations(p)}
 	for _, r := range p.Repos {
 		project.RepoIDs = append(project.RepoIDs, RepoID(r.ID))
 	}
@@ -232,7 +237,7 @@ func definitionProject(files FileSystem, root string, p workspacedef.Project) (P
 // definitionRepo resolves member r from its directory and Git identity. When
 // that fails, the record is r as Unavailable with the failure as Diagnostic.
 func definitionRepo(files FileSystem, observer RepoObserver, root string, r workspacedef.Repo) (RepoRecord, error) {
-	repo := RepoRecord{ID: RepoID(r.ID), Locator: ResolveDefinitionPath(root, r.Path), Remote: r.Remote, Wrapper: definitionWrapper(root, r)}
+	repo := RepoRecord{ID: RepoID(r.ID), Locator: ResolveDefinitionPath(root, r.Path), Remote: r.Remote, Wrapper: definitionWrapper(root, r), Category: r.Category, Parts: definitionParts(r)}
 	path, err := CanonicalDirectory(files, root, r.Path, "repository")
 	if errors.Is(err, fs.ErrNotExist) {
 		repo.Unavailable, repo.Diagnostic = RepoMissing, "the directory does not exist"
@@ -312,11 +317,24 @@ func ResolveDefinitionPath(root, path string) string {
 	return filepath.Join(root, filepath.FromSlash(path))
 }
 
-// definitionCompanions resolves the companions of p; nil when it has none.
+// definitionCompanions resolves the companions of p, each with the
+// repositories it names, sorted, and with the repository of p registered at
+// its path; nil when p has none.
 func definitionCompanions(root string, p workspacedef.Project) []ProjectCompanion {
 	var companions []ProjectCompanion
 	for _, c := range p.Companions {
-		companions = append(companions, ProjectCompanion{CompanionRole(c.Role), ResolveDefinitionPath(root, c.Path)})
+		companion := ProjectCompanion{Role: CompanionRole(c.Role), Locator: ResolveDefinitionPath(root, c.Path)}
+		for _, repo := range c.Repos {
+			companion.Repos = append(companion.Repos, RepoID(repo))
+		}
+		slices.Sort(companion.Repos)
+		for _, r := range p.Repos {
+			if ResolveDefinitionPath(root, r.Path) == companion.Locator {
+				id := RepoID(r.ID)
+				companion.RepoID = &id
+			}
+		}
+		companions = append(companions, companion)
 	}
 	return companions
 }

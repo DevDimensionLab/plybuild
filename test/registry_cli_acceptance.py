@@ -41,7 +41,7 @@ def registration(ply, root):
     run(["git", "add", "README.md"], repo, structured=False)
     run(["git", "-c", "user.name=CB01A fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "Fixture baseline"], repo, structured=False)
     oid = run(["git", "rev-parse", "HEAD"], repo, structured=False).stdout.strip()
-    run([ply, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", repo.parent, "--repo", f"example={repo}"], root, structured=False)
+    run([ply, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", repo.parent, "--repo", f"example={repo}", "--category", "example=library"], root, structured=False)
     registry = repo.parent / "data/work/work-items.yaml"  # the Project's registry, under its wrapper
     assert not registry.exists()
     run([ply, "workspace", "epic", "adopt", "greetings", "--title", "Greetings", "--project", "example", "--repo", "example", "--worktree", repo, "--ref", "refs/heads/main", "--expected-oid", oid], root, structured=False)

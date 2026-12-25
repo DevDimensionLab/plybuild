@@ -481,10 +481,10 @@ cmp -s "$temp_root/project-empty.expected" "$temp_root/project-empty.stdout" ||
 (
 	cd "$work"
 	HOME="$temp_root/home" "$binary" workspace project add single --name Single \
-		--wrapper "$single_wrapper_root" --repo "single=$single_repo_root"
+		--wrapper "$single_wrapper_root" --repo "single=$single_repo_root" --category single=cli
 ) >"$temp_root/project-single.stdout" 2>"$temp_root/project-single.stderr" ||
 	fail 'single-repository project add returned non-zero' "$temp_root/project-single.stdout" "$temp_root/project-single.stderr"
-printf 'Added project single (Single) to Ply workspace %s.\nWrapper: %s\nRepositories:\n  single:\n    locator: %s\n    git common directory: %s\n' \
+printf 'Added project single (Single) to Ply workspace %s.\nWrapper: %s\nRepositories:\n  single:\n    locator: %s\n    git common directory: %s\n    category: cli\n' \
 	"$work_root" "$single_wrapper_root" "$single_repo_root" "$single_common" \
 	>"$temp_root/project-single.expected"
 cmp -s "$temp_root/project-single.expected" "$temp_root/project-single.stdout" ||
@@ -500,7 +500,7 @@ grep -F '"id": "single"' "$work/ply-workspace.json" >/dev/null ||
 	HOME="$temp_root/home" "$binary" workspace project show single
 ) >"$temp_root/project-show.stdout" 2>"$temp_root/project-show.stderr" ||
 	fail 'project show returned non-zero' "$temp_root/project-show.stdout" "$temp_root/project-show.stderr"
-printf 'Project single (Single) in Ply workspace %s.\nWrapper: %s\nRepositories:\n  single:\n    locator: %s\n    git common directory: %s\n' \
+printf 'Project single (Single) in Ply workspace %s.\nWrapper: %s\nRepositories:\n  single:\n    locator: %s\n    git common directory: %s\n    category: cli\n' \
 	"$work_root" "$single_wrapper_root" "$single_repo_root" "$single_common" \
 	>"$temp_root/project-show.expected"
 cmp -s "$temp_root/project-show.expected" "$temp_root/project-show.stdout" ||
@@ -515,7 +515,7 @@ ln -s "$single_repo_root" "$single_alias"
 (
 	cd "$work"
 	HOME="$temp_root/home" "$binary" workspace project add single --name Single \
-		--wrapper "$single_wrapper_root" --repo "single=$single_alias"
+		--wrapper "$single_wrapper_root" --repo "single=$single_alias" --category single=cli
 ) >"$temp_root/project-retry.stdout" 2>"$temp_root/project-retry.stderr" ||
 	fail 'idempotent project retry returned non-zero' "$temp_root/project-retry.stdout" "$temp_root/project-retry.stderr"
 sed '1s/^Added project/Project/; 1s/ to Ply workspace/ is already registered in Ply workspace/' \
@@ -532,7 +532,8 @@ cmp -s "$temp_root/projects.before-retry" "$work/ply-workspace.json" ||
 	cd "$work"
 	HOME="$temp_root/home" "$binary" workspace project add multi --name Multi \
 		--wrapper "$multi_wrapper_root" \
-		--repo "service=$multi_repo_root" --repo "api=$external_repo_root"
+		--repo "service=$multi_repo_root" --repo "api=$external_repo_root" \
+		--category service=service --category api=contract
 ) >"$temp_root/project-multi.stdout" 2>"$temp_root/project-multi.stderr" ||
 	fail 'multi-repository project add returned non-zero' "$temp_root/project-multi.stdout" "$temp_root/project-multi.stderr"
 [[ ! -s "$temp_root/project-multi.stderr" ]] || fail 'multi-repository project add wrote to stderr' "$temp_root/project-multi.stderr"
@@ -554,19 +555,19 @@ cmp -s "$temp_root/project-list.expected" "$temp_root/project-list.stdout" ||
 
 run_project_error missing-workspace workspace_not_found "$non_git" workspace project list
 run_project_error invalid-project workspace_project_invalid_arguments "$work" \
-	workspace project add Trip --name Trip --wrapper "$single_wrapper_root" --repo "single=$single_repo_root"
+	workspace project add Trip --name Trip --wrapper "$single_wrapper_root" --repo "single=$single_repo_root" --category single=cli
 run_project_error empty-repositories workspace_project_invalid_arguments "$work" \
 	workspace project add empty --name Empty --wrapper "$single_wrapper_root"
 run_project_error non-git workspace_project_repo_invalid "$work" \
-	workspace project add nongit --name NonGit --wrapper "$non_git" --repo "nongit=$non_git"
+	workspace project add nongit --name NonGit --wrapper "$non_git" --repo "nongit=$non_git" --category nongit=other
 run_project_error duplicate-common workspace_project_duplicate_repo "$work" \
 	workspace project add duplicate --name Duplicate --wrapper "$non_git" \
-	--repo "one=$single_repo_root" --repo "two=$single_alias"
+	--repo "one=$single_repo_root" --repo "two=$single_alias" --category one=cli --category two=cli
 run_project_error unknown-show workspace_project_not_found "$work" workspace project show unknown
 run_project_error changed-members workspace_project_conflict "$work" \
-	workspace project add single --name Single --wrapper "$single_wrapper_root" --repo "single=$external_repo_root"
+	workspace project add single --name Single --wrapper "$single_wrapper_root" --repo "single=$external_repo_root" --category single=cli
 run_project_error duplicate-wrapper workspace_project_conflict "$work" \
-	workspace project add other --name Other --wrapper "$single_wrapper_root" --repo "other=$external_repo_root"
+	workspace project add other --name Other --wrapper "$single_wrapper_root" --repo "other=$external_repo_root" --category other=cli
 # The repository is registered too, which gives the same class; only the wrapper rule names the wrapper.
 grep -F "overlaps the wrapper of project single" "$temp_root/duplicate-wrapper.stderr" >/dev/null ||
 	fail 'duplicate-wrapper stderr lost the wrapper overlap' "$temp_root/duplicate-wrapper.stderr"

@@ -71,9 +71,9 @@ func TestRepoPlanCreatesPlanningRepositoryNamedByRepositoryID(t *testing.T) {
 	if out, err := exec.Command("git", "-C", plan, "rev-list", "--count", "HEAD").Output(); err != nil || string(out) != "1\n" {
 		t.Fatalf("commits %q, error %v", out, err)
 	}
-	// The planning repository is registered as planning companion of the Project.
+	// The planning repository is registered as planning companion of the Project, for the repository.
 	defs, _, err := workspacedef.Read(root)
-	companions := []workspacedef.Companion{{Role: "planning", Path: "a/struct_diagram/struct-diagram-plan"}}
+	companions := []workspacedef.Companion{{Role: "planning", Path: "a/struct_diagram/struct-diagram-plan", Repos: []string{"struct-diagram"}}}
 	if err != nil || !reflect.DeepEqual(defs.Projects[0].Companions, companions) {
 		t.Fatalf("companions %+v, error %v", defs.Projects[0].Companions, err)
 	}
@@ -86,10 +86,10 @@ func TestRepoPlanCreatesPlanningRepositoryNamedByRepositoryID(t *testing.T) {
 	}
 }
 
-// The planning repository of a wrapper is the one registered as planning
-// companion, whatever its name, and is used as it is; a repository named
-// <id>-plan without that registration is a repository of the wrapper like any
-// other.
+// The planning repository is the one registered as planning companion,
+// whatever its name, and is used as it is: a companion without repositories
+// plans for the whole Project. A repository named <id>-plan without that
+// registration is a repository of the wrapper like any other.
 func TestRepoPlanKnowsThePlanningRepositoryFromItsCompanionRegistration(t *testing.T) {
 	t.Parallel()
 	root, home := planWorkspace(t)
@@ -129,6 +129,113 @@ func TestRepoPlanKnowsThePlanningRepositoryFromItsCompanionRegistration(t *testi
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
 		t.Fatalf("definitions changed:\n%s", after)
+	}
+}
+
+// The planning repository of a repository is the planning companion registered
+// for it, wherever it lies: a standalone one outside the wrapper is found, and
+// one inside the wrapper that plans for another repository is not.
+func TestRepoPlanFindsThePlanningRepositoryFromTheRepositoriesItPlansFor(t *testing.T) {
+	t.Parallel()
+	root, home := planWorkspace(t)
+	wrapper := filepath.Join(root, "a", "struct_diagram")
+	path := filepath.Join(root, workspacedef.File)
+	definitions, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withCompanions := func(companions string) {
+		t.Helper()
+		edited := strings.Replace(string(definitions), `"wrapper": "a", "repos"`, `"wrapper": "a", "companions": [`+companions+`], "repos"`, 1)
+		if edited == string(definitions) {
+			t.Fatal("Project missing from test fixture")
+		}
+		if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	standalone, inside := filepath.Join(root, "plans", "diagrams"), filepath.Join(wrapper, "notes")
+	gitInitPlanFixture(t, standalone)
+	gitInitPlanFixture(t, inside)
+
+	withCompanions(`{"role": "planning", "path": "plans/diagrams", "repos": ["one", "struct-diagram"]}`)
+	before, _ := os.ReadFile(path)
+	stdout, stderr, err := runRepoPlanAt(wrapper, home)
+	if want := "Planning repository " + standalone + ": unchanged\n"; err != nil || stdout != want {
+		t.Fatalf("standalone planning repository: stdout %q, stderr %q, error %v", stdout, stderr, err)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatalf("definitions changed:\n%s", after)
+	}
+	if _, err := os.Lstat(filepath.Join(wrapper, "struct-diagram-plan")); !os.IsNotExist(err) {
+		t.Fatalf("another planning repository was created: %v", err)
+	}
+
+	withCompanions(`{"role": "planning", "path": "plans/diagrams", "repos": ["struct-diagram"]}, {"role": "planning", "path": "a/struct_diagram/notes"}`)
+	if _, stderr, err := runRepoPlanAt(wrapper, home); err == nil || !strings.Contains(stderr, "2 planning repositories ("+inside+", "+standalone+") are registered for repository struct-diagram") {
+		t.Fatalf("two planning repositories: stderr %q, error %v", stderr, err)
+	}
+
+	withCompanions(`{"role": "planning", "path": "a/struct_diagram/notes", "repos": ["one"]}`)
+	stdout, stderr, err = runRepoPlanAt(wrapper, home)
+	if want := "Planning repository " + filepath.Join(wrapper, "struct-diagram-plan") + ": created\n"; err != nil || stdout != want {
+		t.Fatalf("planning repository of another repository in the wrapper: stdout %q, stderr %q, error %v", stdout, stderr, err)
+	}
+	defs, _, err := workspacedef.Read(root)
+	want := []workspacedef.Companion{
+		{Role: "planning", Path: "a/struct_diagram/notes", Repos: []string{"one"}},
+		{Role: "planning", Path: "a/struct_diagram/struct-diagram-plan", Repos: []string{"struct-diagram"}},
+	}
+	if err != nil || !reflect.DeepEqual(defs.Projects[0].Companions, want) {
+		t.Fatalf("companions %+v, error %v", defs.Projects[0].Companions, err)
+	}
+}
+
+// Where a planning repository lies never makes it the planning repository of
+// a repository: <repo-id>-plan in the wrapper that is registered for other
+// repositories is refused, with the command that gives it this repository.
+// The same directory without a registration is taken as the new one.
+func TestRepoPlanRefusesTheDefaultPathRegisteredForOtherRepositories(t *testing.T) {
+	t.Parallel()
+	root, home := planWorkspace(t)
+	wrapper := filepath.Join(root, "a", "struct_diagram")
+	plan := filepath.Join(wrapper, "struct-diagram-plan")
+	gitInitPlanFixture(t, plan)
+	if out, err := exec.Command("git", "-C", plan, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "fixture").CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v %s", err, out)
+	}
+	path := filepath.Join(root, workspacedef.File)
+	definitions, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := strings.Replace(string(definitions), `"wrapper": "a", "repos"`, `"wrapper": "a", "companions": [{"role": "planning", "path": "a/struct_diagram/struct-diagram-plan", "repos": ["one"]}], "repos"`, 1)
+	if registered == string(definitions) {
+		t.Fatal("Project missing from test fixture")
+	}
+	if err := os.WriteFile(path, []byte(registered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runRepoPlanAt(wrapper, home)
+	want := plan + " is registered as planning companion of Project a for other repositories, not for struct-diagram; to make it plan for struct-diagram too, run: " +
+		"ply workspace project companion add a --role planning --path " + plan + " --repo struct-diagram"
+	if err == nil || stdout != "" || !strings.Contains(stderr, want) {
+		t.Fatalf("stdout %q, stderr %q, error %v", stdout, stderr, err)
+	}
+	if after, _ := os.ReadFile(path); string(after) != registered {
+		t.Fatalf("definitions changed:\n%s", after)
+	}
+
+	if err := os.WriteFile(path, definitions, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err = runRepoPlanAt(wrapper, home)
+	if err != nil || stdout != "Planning repository "+plan+": unchanged\n" {
+		t.Fatalf("unregistered directory: stdout %q, stderr %q, error %v", stdout, stderr, err)
+	}
+	defs, _, err := workspacedef.Read(root)
+	if companions := []workspacedef.Companion{{Role: "planning", Path: "a/struct_diagram/struct-diagram-plan", Repos: []string{"struct-diagram"}}}; err != nil || !reflect.DeepEqual(defs.Projects[0].Companions, companions) {
+		t.Fatalf("companions %+v, error %v", defs.Projects[0].Companions, err)
 	}
 }
 

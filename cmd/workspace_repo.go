@@ -11,7 +11,7 @@ import (
 
 func newWorkspaceRepoCommand(d taskwork.Dependencies) *cobra.Command {
 	parent := &cobra.Command{Use: "repo", Short: "Check the repositories of a Project"}
-	check := &cobra.Command{Use: "check", Short: "Report repositories where Git does not ignore .build/", Long: "Check the work tree of every registered repository of the Project and of every planning companion that is no registered repository. A repository has status ok when git check-ignore ignores .build/ there (.gitignore files, info/exclude and core.excludesFile), build_not_ignored when it does not, missing when its directory does not exist, unreadable when it cannot be resolved, and git_failed when Git fails. A registered repository that an agent definition with role planner works in, and that is no planning companion, also has the deviation planning_companion_missing, and fixes holds the command that corrects it: ply workspace project companion add <project> --role planning --path <absolute path>. A finding does not stop the others, and nothing is changed. The command exits 1, with the full result on stdout, when the status is findings. Without --project the single Project whose wrapper contains the current directory is used.", Example: "  ply workspace repo check --project ply --format json", Args: viewNoArgs}
+	check := &cobra.Command{Use: "check", Short: "Report repositories where Git does not ignore .build/", Long: "Check the work tree of every registered repository of the Project and of every planning companion that is no registered repository. A repository has status ok when git check-ignore ignores .build/ there (.gitignore files, info/exclude and core.excludesFile), build_not_ignored when it does not, missing when its directory does not exist, unreadable when it cannot be resolved, and git_failed when Git fails. A registered repository that an agent definition with role planner works in, and that is no planning companion, also has the deviation planning_companion_missing, and fixes holds the command that corrects it: ply workspace project companion add <project> --role planning --path <absolute path>. A registered repository without category has the deviation category_missing, unless it is a planning companion, and one with a category outside the fixed list has category_unknown; fixes holds ply workspace project repo-category set <project> --repo <repo-id> --category <category>. A repository with a part whose category is outside the list has part_category_unknown, with one ply workspace project part set command for each such part, and a relation with a type outside the fixed list gives the Project the deviation relation_type_unknown, in deviations and fixes beside repos, with one ply workspace project relation remove command for each such relation; several commands are joined by a semicolon. A finding does not stop the others, and nothing is changed. The command exits 1, with the full result on stdout, when the status is findings. Without --project the single Project whose wrapper contains the current directory is used.", Example: "  ply workspace repo check --project ply --format json", Args: viewNoArgs}
 	check.RunE = func(c *cobra.Command, args []string) error {
 		project := viewString(c, "project")
 		if project == "" {
@@ -51,6 +51,9 @@ func repoCheckRows(r workspaceview.RepoCheckResult) []string {
 			row += "; " + deviation + ": " + repo.Fixes[deviation]
 		}
 		rows = append(rows, row)
+	}
+	for _, deviation := range r.Deviations {
+		rows = append(rows, "relations: "+deviation+": "+r.Fixes[deviation])
 	}
 	return rows
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -23,6 +24,17 @@ const (
 	RepoMissing         = "missing"
 	RepoUnreadable      = "unreadable"
 	RepoGitFailed       = "git_failed"
+
+	// Deviations of a registered repository: it has no category, or one
+	// outside workspacedef.Categories.
+	RepoCategoryMissing = "category_missing"
+	RepoCategoryUnknown = "category_unknown"
+	// RepoPartCategoryUnknown is the deviation of a registered repository
+	// with a part whose category is outside workspacedef.Categories.
+	RepoPartCategoryUnknown = "part_category_unknown"
+	// RelationTypeUnknown is the deviation of a Project with a relation whose
+	// type is outside workspacedef.RelationTypes.
+	RelationTypeUnknown = "relation_type_unknown"
 )
 
 // RepoCheckRepo is one checked work tree. Repo is nil for a planning
@@ -37,12 +49,17 @@ type RepoCheckRepo struct {
 	Fixes      map[string]string `json:"fixes,omitempty"`
 }
 
+// RepoCheckResult is the check of one Project. Deviations are the findings
+// of the Project itself, beside those of its repositories, and Fixes holds
+// what corrects one, by deviation.
 type RepoCheckResult struct {
-	Kind          string          `json:"kind"`
-	SchemaVersion int             `json:"schema_version"`
-	Project       string          `json:"project"`
-	Status        string          `json:"status"`
-	Repos         []RepoCheckRepo `json:"repos"`
+	Kind          string            `json:"kind"`
+	SchemaVersion int               `json:"schema_version"`
+	Project       string            `json:"project"`
+	Status        string            `json:"status"`
+	Repos         []RepoCheckRepo   `json:"repos"`
+	Deviations    []string          `json:"deviations,omitempty"`
+	Fixes         map[string]string `json:"fixes,omitempty"`
 }
 
 // Failed reports whether the check found anything to act on.
@@ -56,7 +73,12 @@ func (r RepoCheckResult) Failed() bool {
 // cannot be read or where Git fails, is a finding of its own and does not
 // stop the others. A registered repository that an agent definition with role
 // planner works in, and that is no planning companion, has the deviation
-// workspace.PlanningCompanionMissing. It changes nothing.
+// workspace.PlanningCompanionMissing. A registered repository without category
+// has RepoCategoryMissing, unless it is a planning companion, one with a
+// category outside the fixed list has RepoCategoryUnknown, and one with such a
+// part has RepoPartCategoryUnknown. A relation with a type outside the fixed
+// list gives the Project RelationTypeUnknown. Fixes holds one command for each
+// part or relation, joined by "; ". It changes nothing.
 func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, error) {
 	out := RepoCheckResult{Kind: RepoCheckKind, SchemaVersion: 1, Project: projectID, Status: RepoCheckOK, Repos: []RepoCheckRepo{}}
 	id, err := moduleProject(d, ModuleOptions{ProjectID: projectID})
@@ -100,9 +122,30 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 		default:
 			row.Status = RepoUnreadable
 		}
-		if planners[repoID] && !shown.Project.HasPlanningCompanion(d.Files, repo.Locator) {
-			row.Deviations = []string{workspace.PlanningCompanionMissing}
-			row.Fixes = map[string]string{workspace.PlanningCompanionMissing: workspace.PlanningCompanionFix(id, repo.Locator)}
+		planning := shown.Project.HasPlanningCompanion(d.Files, repo.Locator)
+		deviate := func(deviation, fix string) {
+			if row.Fixes == nil {
+				row.Fixes = map[string]string{}
+			}
+			row.Deviations, row.Fixes[deviation] = append(row.Deviations, deviation), fix
+		}
+		if planners[repoID] && !planning {
+			deviate(workspace.PlanningCompanionMissing, workspace.PlanningCompanionFix(id, repo.Locator))
+		}
+		switch {
+		case repo.Category == "" && !planning:
+			deviate(RepoCategoryMissing, workspace.SetRepoCategoryFix(id, repo.ID))
+		case repo.Category != "" && !workspacedef.ValidCategory(repo.Category):
+			deviate(RepoCategoryUnknown, workspace.SetRepoCategoryFix(id, repo.ID))
+		}
+		var parts []string
+		for _, part := range repo.Parts {
+			if !workspacedef.ValidCategory(part.Category) {
+				parts = append(parts, workspace.SetPartCategoryFix(id, repo.ID, part.Path))
+			}
+		}
+		if len(parts) > 0 {
+			deviate(RepoPartCategoryUnknown, strings.Join(parts, "; "))
 		}
 		add(row)
 	}
@@ -120,6 +163,16 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 			row.Status = buildIgnoreStatus(d, c.Locator)
 		}
 		add(row)
+	}
+	var relations []string
+	for _, relation := range shown.Project.Relations {
+		if !workspacedef.ValidRelationType(relation.Type) {
+			relations = append(relations, workspace.RemoveRelationFix(id, relation))
+		}
+	}
+	if len(relations) > 0 {
+		out.Status = RepoCheckFindings
+		out.Deviations, out.Fixes = []string{RelationTypeUnknown}, map[string]string{RelationTypeUnknown: strings.Join(relations, "; ")}
 	}
 	return out, nil
 }

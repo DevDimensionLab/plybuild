@@ -609,7 +609,7 @@ func buildGoalStartWorkspace(t *testing.T, git func(dir string, args ...string) 
 	built.first = git(repo, "rev-parse", "HEAD")
 	git(repo, "commit", "-q", "--allow-empty", "-m", "second")
 	built.bound = git(repo, "rev-parse", "HEAD")
-	run("project", "add", "example", "--name", "Example", "--wrapper", built.root, "--repo", "code="+repo)
+	run("project", "add", "example", "--name", "Example", "--wrapper", built.root, "--repo", "code="+repo, "--category", "code=library")
 	run("epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", repo, "--ref", "refs/heads/epic", "--expected-oid", built.bound)
 	register := []string{"task", "goal", "register", "moved", "--spec", "moved-v1", "--title", "T", "--objective", "O", "--criterion", "C", "--project", "example", "--repo", "code", "--epic", "work", "--provider", "codex", "--model", "gpt-6-astra", "--effort", "high", "--format", "json"}
 	register = append(register, goalFlags...)

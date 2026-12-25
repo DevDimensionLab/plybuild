@@ -130,7 +130,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) request() repoestablish.Request {
-	return repoestablish.Request{Workspace: f.root, Project: "ply", RepoName: "code-map",
+	return repoestablish.Request{Workspace: f.root, Project: "ply", RepoName: "code-map", Category: "library",
 		Overrides: repoestablish.Overrides{GitHubOwner: "Org"}}
 }
 
@@ -253,7 +253,7 @@ func TestRunEstablishesUnderExplicitWorkspaceOnly(t *testing.T) {
 		}
 	}
 	defs, _, err := workspacedef.Read(f.root)
-	if err != nil || !reflect.DeepEqual(defs.Projects[0].Repos[1], workspacedef.Repo{ID: "code-map", Path: "projects/code-map/main", Remote: "git@github.com:Org/code-map.git", Wrapper: "projects/code-map"}) {
+	if err != nil || !reflect.DeepEqual(defs.Projects[0].Repos[1], workspacedef.Repo{ID: "code-map", Path: "projects/code-map/main", Remote: "git@github.com:Org/code-map.git", Wrapper: "projects/code-map", Category: "library"}) {
 		t.Fatalf("definitions %+v, error %v", defs, err)
 	}
 	if _, err := os.Lstat(filepath.Join(f.root, workspace.MarkerDirectory, "project-metadata.json")); !os.IsNotExist(err) {
@@ -277,15 +277,15 @@ func TestRunEstablishesUnderExplicitWorkspaceOnly(t *testing.T) {
 		t.Fatalf("planning log %q, error %v", log, err)
 	}
 	// The planning repository has its own private GitHub repository as remote
-	// and is a member of the Project in the repository's wrapper.
+	// and is a member of the Project in the repository's wrapper, without category.
 	if remote, err := exec.Command("git", "-C", plan, "remote", "get-url", "origin").Output(); err != nil || string(remote) != "git@github.com:Org/code-map-plan.git\n" {
 		t.Fatalf("planning remote %q, error %v", remote, err)
 	}
 	if len(defs.Projects[0].Repos) != 3 || !reflect.DeepEqual(defs.Projects[0].Repos[2], workspacedef.Repo{ID: "code-map-plan", Path: "projects/code-map/code-map-plan", Remote: "git@github.com:Org/code-map-plan.git", Wrapper: "projects/code-map"}) {
 		t.Fatalf("planning repository definition %+v", defs.Projects[0].Repos)
 	}
-	// The planning repository is also a planning companion of the Project.
-	if !reflect.DeepEqual(defs.Projects[0].Companions, []workspacedef.Companion{{Role: "planning", Path: "projects/code-map/code-map-plan"}}) {
+	// The planning repository is also a planning companion of the Project, for the repository.
+	if !reflect.DeepEqual(defs.Projects[0].Companions, []workspacedef.Companion{{Role: "planning", Path: "projects/code-map/code-map-plan", Repos: []string{"code-map"}}}) {
 		t.Fatalf("companions %+v", defs.Projects[0].Companions)
 	}
 	if !f.gh.created["Org/code-map"] || !f.gh.created["Org/code-map-plan"] || len(f.gh.created) != 2 {
@@ -304,6 +304,69 @@ func TestRunEstablishesUnderExplicitWorkspaceOnly(t *testing.T) {
 	}
 	if got := f.gh.calls[calls:]; len(got) != 2 || got[0][0] != "api" || got[1][0] != "api" {
 		t.Fatalf("rerun gh calls %q", got)
+	}
+	// A rerun with another category is a conflict before any effect.
+	other := f.request()
+	other.Category = "service"
+	result, err = repoestablish.Run(context.Background(), other, f.deps(hooks{}))
+	if !errors.Is(err, repoestablish.ErrConflict) || !strings.Contains(err.Error(), "already defined with category library") || len(result.Steps) != 0 || f.definitions() != definitions {
+		t.Fatalf("rerun with another category: %+v, error %v", result, err)
+	}
+}
+
+// A planning companion that plans for the whole Project, wherever it lies,
+// plans for the new repository too: repo create makes no planning repository,
+// needs no planning template and names the companion. One that plans for
+// other repositories only does not count.
+func TestRunMakesNoPlanningRepositoryWhenACompanionPlansForTheWholeProject(t *testing.T) {
+	f := newFixture(t)
+	standalone := filepath.Join(f.root, "plans", "ply")
+	if err := os.MkdirAll(standalone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := fixedDependencies(f.root)
+	if _, err := workspace.UpdateProjectMetadata(d, workspace.ProjectMetadataInput{Operation: workspace.ProjectCompanionAdd, ProjectID: "ply", Role: workspace.CompanionPlanning, Locator: standalone}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(f.template); err != nil {
+		t.Fatal(err)
+	}
+	result, err := repoestablish.Run(context.Background(), f.request(), f.deps(hooks{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Resolved.PlannedBy != standalone || len(result.Steps) != 7 || result.Steps[6].Step != repoestablish.StepMetadata {
+		t.Fatalf("result %+v", result)
+	}
+	defs, _, err := workspacedef.Read(f.root)
+	if err != nil || len(defs.Projects[0].Repos) != 2 || defs.Projects[0].Repos[1].ID != "code-map" ||
+		!reflect.DeepEqual(defs.Projects[0].Companions, []workspacedef.Companion{{Role: "planning", Path: "plans/ply"}}) {
+		t.Fatalf("definitions %+v, error %v", defs, err)
+	}
+	if _, err := os.Lstat(filepath.Join(f.projects, "code-map", "code-map-plan")); !os.IsNotExist(err) {
+		t.Fatalf("a planning repository was created: %v", err)
+	}
+	if !f.gh.created["Org/code-map"] || len(f.gh.created) != 1 {
+		t.Fatalf("GitHub repositories created %v", f.gh.created)
+	}
+	// A rerun finds the same companion and changes nothing.
+	definitions := f.definitions()
+	result, err = repoestablish.Run(context.Background(), f.request(), f.deps(hooks{}))
+	if err != nil || result.Resolved.PlannedBy != standalone || len(result.Steps) != 7 || f.definitions() != definitions {
+		t.Fatalf("rerun %+v, error %v", result, err)
+	}
+
+	other := newFixture(t)
+	elsewhere := filepath.Join(other.root, "plans", "ply")
+	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.UpdateProjectMetadata(fixedDependencies(other.root), workspace.ProjectMetadataInput{Operation: workspace.ProjectCompanionAdd, ProjectID: "ply", Role: workspace.CompanionPlanning, Locator: elsewhere, Repos: []workspace.RepoID{"ply"}}); err != nil {
+		t.Fatal(err)
+	}
+	result, err = repoestablish.Run(context.Background(), other.request(), other.deps(hooks{}))
+	if err != nil || result.Resolved.PlannedBy != "" || len(result.Steps) != 13 {
+		t.Fatalf("with a companion for another repository: %+v, error %v", result, err)
 	}
 }
 
@@ -324,7 +387,7 @@ func TestRunEstablishesTheFirstRepositoryOfAProjectWithoutRepositories(t *testin
 	}
 	defs, _, err := workspacedef.Read(f.root)
 	if err != nil || defs.Projects[0].ID != "fresh" || !reflect.DeepEqual(defs.Projects[0].Repos, []workspacedef.Repo{
-		{ID: "code-map", Path: "fresh/code-map/main", Remote: "git@github.com:Org/code-map.git", Wrapper: "fresh/code-map"},
+		{ID: "code-map", Path: "fresh/code-map/main", Remote: "git@github.com:Org/code-map.git", Wrapper: "fresh/code-map", Category: "library"},
 		{ID: "code-map-plan", Path: "fresh/code-map/code-map-plan", Remote: "git@github.com:Org/code-map-plan.git", Wrapper: "fresh/code-map"},
 	}) {
 		t.Fatalf("definitions %+v, error %v", defs, err)

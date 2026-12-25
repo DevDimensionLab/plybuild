@@ -27,7 +27,7 @@ func newWorkspaceCommand(dependencies taskwork.Dependencies) *cobra.Command {
 	initCommand := &cobra.Command{
 		Use:     "init",
 		Short:   "Initialize a Ply workspace in the current directory",
-		Long:    "Initialize a Ply workspace in the current directory by creating .ply/workspace.yaml and, when missing, ply-workspace.json without Projects.\nThe current directory does not need to be a Git repository.\nWith --discover it also defines one Project in ply-workspace.json (wrapper .) whose repositories are the Git worktree roots in <name> or <name>/main, with the URL of origin as remote.",
+		Long:    "Initialize a Ply workspace in the current directory by creating .ply/workspace.yaml and, when missing, ply-workspace.json without Projects.\nThe current directory does not need to be a Git repository.\nWith --discover it also defines one Project in ply-workspace.json (wrapper .) whose repositories are the Git worktree roots in <name> or <name>/main, with the URL of origin as remote. The repositories get no category; the output holds the command that sets it for each repository without one.",
 		Example: "  ply workspace init\n  ply workspace init --discover",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
@@ -117,6 +117,9 @@ func runInitDiscover(cmd *cobra.Command, dependencies taskwork.Dependencies, pro
 	}
 	for _, omission := range result.Omissions {
 		fmt.Fprintf(out, "  left out %s: %s\n", omission.Path, omission.Reason)
+	}
+	for _, repo := range result.Uncategorized {
+		fmt.Fprintf(out, "  no category: %s\n", workspace.SetRepoCategoryFix(result.ProjectID, repo))
 	}
 	return nil
 }

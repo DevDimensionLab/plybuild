@@ -285,11 +285,18 @@ func cloneProjects(input []ProjectRecord) []ProjectRecord {
 		result[index] = project
 		result[index].RepoIDs = append([]RepoID(nil), project.RepoIDs...)
 		result[index].Companions = append([]ProjectCompanion(nil), project.Companions...)
+		result[index].Relations = append([]ProjectRelation(nil), project.Relations...)
 	}
 	return result
 }
 
-func cloneRepos(input []RepoRecord) []RepoRecord { return append([]RepoRecord(nil), input...) }
+func cloneRepos(input []RepoRecord) []RepoRecord {
+	result := append([]RepoRecord(nil), input...)
+	for index := range result {
+		result[index].Parts = append([]RepoPart(nil), result[index].Parts...)
+	}
+	return result
+}
 
 func projectStoreConflict(path, detail string, err error) error {
 	return projectError(ErrorProjectStoreConflict, fmt.Sprintf("%s: %s", path, detail), err)

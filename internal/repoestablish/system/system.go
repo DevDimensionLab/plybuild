@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,9 +61,10 @@ func newDependencies(runner process.Runner, planTemplate string, h hooks) repoes
 		return planRequest(planTemplate, r.Wrapper, r.RepoName, r.Project, h.today())
 	}
 	return repoestablish.Dependencies{
-		Prepare: prepare,
+		Prepare:  prepare,
+		Covering: covering,
 		Check: func(ctx context.Context, r repoestablish.Resolved) error {
-			if err := check(ctx, r); err != nil {
+			if err := check(ctx, r); err != nil || r.PlannedBy != "" {
 				return err
 			}
 			return capability(wrapperplan.Check(plan(r)), wrapperplan.ErrInvalid, wrapperplan.ErrConflict)
@@ -382,8 +384,29 @@ func storedPath(r repoestablish.Resolved) (string, error) {
 	return filepath.ToSlash(relative), nil
 }
 
+// covering is the sorted planning companions of r.Project that plan for
+// r.RepoName: those registered for it and those registered for the whole
+// Project.
+func covering(ctx context.Context, r repoestablish.Resolved) ([]string, error) {
+	defs, _, err := workspacedef.Read(r.Workspace)
+	if err != nil || defs == nil {
+		return nil, fail(repoestablish.ErrInvalid, "read %s: %v", workspacedef.File, err)
+	}
+	var paths []string
+	for _, p := range defs.Projects {
+		for _, c := range p.Companions {
+			if p.ID == r.Project && c.Role == string(workspace.CompanionPlanning) && c.Covers(r.RepoName) {
+				paths = append(paths, workspace.ResolveDefinitionPath(r.Workspace, c.Path))
+			}
+		}
+	}
+	slices.Sort(paths)
+	return paths, nil
+}
+
 // check reads tools, identifiers and definitions, with the wrapper of the
-// repository and of its planning repository, without effect.
+// repository and of its planning repository, without effect. A repository
+// that is planned for by another companion has no planning repository to check.
 func check(ctx context.Context, r repoestablish.Resolved) error {
 	for _, tool := range []string{"git", "gh"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -404,15 +427,20 @@ func check(ctx context.Context, r repoestablish.Resolved) error {
 	if err != nil || defs == nil {
 		return fail(repoestablish.ErrInvalid, "read %s: %v", workspacedef.File, err)
 	}
-	members := []repoestablish.Resolved{r, repoestablish.PlanRepo(r)}
+	members := []repoestablish.Resolved{r}
+	if r.PlannedBy == "" {
+		members = append(members, repoestablish.PlanRepo(r))
+	}
+	required := []workspace.RepoID{}
 	for _, member := range members {
 		if err := checkMember(defs, member); err != nil {
 			return err
 		}
+		required = append(required, workspace.RepoID(member.RepoName))
 	}
 	// A repository of this command that is already defined must be readable:
 	// a rerun must not make a new repository on the path one has moved from.
-	if err := workspace.CheckDefinitions(d, r.Workspace, workspace.RepoID(members[0].RepoName), workspace.RepoID(members[1].RepoName)); err != nil {
+	if err := workspace.CheckDefinitions(d, r.Workspace, required...); err != nil {
 		return classify(err, defineConflicts, repoestablish.ErrInvalid)
 	}
 	// Another member without a readable directory keeps its registered path.
@@ -456,7 +484,7 @@ func checkMember(defs *workspacedef.Definitions, r repoestablish.Resolved) error
 		return err
 	}
 	var defined *workspacedef.Error
-	if _, err := workspacedef.AddRepo(defs, r.Project, r.RepoName, stored, ""); errors.As(err, &defined) && defined.Kind == workspacedef.KindConflict {
+	if _, err := workspacedef.AddRepo(defs, r.Project, r.RepoName, stored, "", r.Category); errors.As(err, &defined) && defined.Kind == workspacedef.KindConflict {
 		return classified{repoestablish.ErrConflict, err}
 	} else if err != nil {
 		return classified{repoestablish.ErrInvalid, err}
@@ -488,17 +516,17 @@ func define(ctx context.Context, runner process.Runner, r repoestablish.Resolved
 	if err != nil {
 		return false, fail(repoestablish.ErrUnknown, "read remote %s of %s: exit %d: %v", r.Remote, r.RepoDir, code, err)
 	}
-	result, err := workspace.AddDefinitionRepo(fixedDependencies(r.Workspace), r.Project, r.RepoName, stored, strings.TrimSpace(string(url)))
+	result, err := workspace.AddDefinitionRepo(fixedDependencies(r.Workspace), r.Project, r.RepoName, stored, strings.TrimSpace(string(url)), r.Category)
 	return result.Changed, classify(err, defineConflicts, repoestablish.ErrUnknown)
 }
 
-// addCompanion registers the planning repository r as planning companion of
-// its Project; one that is already registered is no change.
-func addCompanion(ctx context.Context, r repoestablish.Resolved) (bool, error) {
+// addCompanion registers the planning repository r as the planning companion
+// of repository repo of its Project; one that already covers repo is no change.
+func addCompanion(ctx context.Context, r repoestablish.Resolved, repo string) (bool, error) {
 	if err := notStarted(ctx); err != nil {
 		return false, err
 	}
-	changed, err := workspace.AddPlanningCompanionAt(fixedDependencies(r.Workspace), r.Workspace, r.Project, r.RepoDir)
+	changed, err := workspace.AddPlanningCompanionAt(fixedDependencies(r.Workspace), r.Workspace, r.Project, r.RepoDir, repo)
 	return changed, classify(err, defineConflicts, repoestablish.ErrUnknown)
 }
 

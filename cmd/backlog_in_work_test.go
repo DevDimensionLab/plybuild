@@ -49,7 +49,7 @@ func newInWorkWorld(t *testing.T) inWorkWorld {
 	git("init", "-q", "-b", "main")
 	git("commit", "-q", "--allow-empty", "-m", "Fixture")
 	w.oid = git("rev-parse", "HEAD")
-	w.workspace(t, "project", "add", "example", "--name", "Example", "--wrapper", root, "--repo", "code="+w.repo)
+	w.workspace(t, "project", "add", "example", "--name", "Example", "--wrapper", root, "--repo", "code="+w.repo, "--category", "code=library")
 	t.Chdir(root)
 	w.first = w.addItem(t, "first")
 	w.second = w.addItem(t, "second")

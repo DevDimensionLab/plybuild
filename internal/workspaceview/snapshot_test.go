@@ -125,7 +125,7 @@ func defineViewEpic(t *testing.T, root string, items *viewTestItems, projects *v
 		t.Fatal(err)
 	}
 	mutate := func(defs *workspacedef.Definitions) (bool, error) {
-		if _, err := workspacedef.AddRepo(defs, string(project), string(repo), repoPath, ""); err != nil {
+		if _, err := workspacedef.AddRepo(defs, string(project), string(repo), repoPath, "", ""); err != nil {
 			defs.Projects = append(defs.Projects, workspacedef.Project{ID: string(project), Name: string(project), Wrapper: string(project), Repos: []workspacedef.Repo{{ID: string(repo), Path: repoPath}}})
 		}
 		return true, nil

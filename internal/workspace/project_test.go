@@ -40,18 +40,21 @@ func TestParseProjectAddInputValidatesIdentifiersNamesAndRepositories(t *testing
 	input, err := ParseProjectAddInput("trip", "Trip", "../trip", []string{
 		"service=../trip-service",
 		"api=../trip-openapi=mirror",
-	})
+	}, []string{"api=contract", "service=service"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if input.ProjectID != ProjectID("trip") || input.Name != "Trip" || len(input.Repos) != 2 {
 		t.Fatalf("input = %#v", input)
 	}
-	if input.Repos[1] != (RepoInput{RepoID: RepoID("api"), Path: "../trip-openapi=mirror"}) {
+	if input.Repos[0] != (RepoInput{RepoID: RepoID("service"), Path: "../trip-service", Category: "service"}) {
+		t.Fatalf("first repository = %#v", input.Repos[0])
+	}
+	if input.Repos[1] != (RepoInput{RepoID: RepoID("api"), Path: "../trip-openapi=mirror", Category: "contract"}) {
 		t.Fatalf("second repository = %#v", input.Repos[1])
 	}
 
-	if input, err := ParseProjectAddInput("trip", "Trip", "../trip", nil); err != nil || len(input.Repos) != 0 {
+	if input, err := ParseProjectAddInput("trip", "Trip", "../trip", nil, nil); err != nil || len(input.Repos) != 0 {
 		t.Fatalf("without repositories: %#v, %v", input, err)
 	}
 
@@ -91,9 +94,38 @@ func TestParseProjectAddInputValidatesIdentifiersNamesAndRepositories(t *testing
 			if test.noWrapper {
 				wrapper = ""
 			}
-			_, err := ParseProjectAddInput(test.id, test.label, wrapper, test.repos)
+			_, err := ParseProjectAddInput(test.id, test.label, wrapper, test.repos, []string{"repo=service"})
 			assertProjectErrorClass(t, err, test.class)
 		})
+	}
+}
+
+// project add takes one category per repository, as --category <repo-id>=<c>.
+func TestParseProjectAddInputRequiresOneKnownCategoryPerRepository(t *testing.T) {
+	t.Parallel()
+	repos := []string{"api=api", "web=web"}
+	for name, test := range map[string]struct {
+		categories []string
+		want       string
+	}{
+		"none":               {nil, "repository api has no category; add --category api=<category>"},
+		"one missing":        {[]string{"api=contract"}, "repository web has no category; add --category web=<category>"},
+		"unknown value":      {[]string{"api=contract", "web=analysis"}, `category "analysis" must be one of ui, service, batch, library, contract, cli, infra, docs, other`},
+		"empty value":        {[]string{"api=contract", "web="}, `category "web=" must be <repo-id>=<category>`},
+		"missing separator":  {[]string{"api=contract", "web"}, `category "web" must be <repo-id>=<category>`},
+		"unknown repository": {[]string{"api=contract", "web=ui", "cli=cli"}, "category cli=cli names no repository given with --repo"},
+		"twice":              {[]string{"api=contract", "web=ui", "web=docs"}, "repository web has more than one category"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseProjectAddInput("trip", "Trip", "wrapper", repos, test.categories)
+			assertProjectErrorClass(t, err, ErrorProjectInvalidArguments)
+			if !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v, want %s", err, test.want)
+			}
+		})
+	}
+	if _, err := ParseProjectAddInput("trip", "Trip", "wrapper", nil, []string{"api=contract"}); err == nil {
+		t.Fatal("a category without repositories was accepted")
 	}
 }
 
@@ -402,12 +434,12 @@ func TestAddProjectWritesDefinitions(t *testing.T) {
 	if _, err := Init(d); err != nil {
 		t.Fatal(err)
 	}
-	input := ProjectAddInput{ProjectID: "trip", Name: "Trip", Wrapper: ".", Repos: []RepoInput{{RepoID: "web", Path: "web"}, {RepoID: "api", Path: "api/main"}}}
+	input := ProjectAddInput{ProjectID: "trip", Name: "Trip", Wrapper: ".", Repos: []RepoInput{{RepoID: "web", Path: "web", Category: "ui"}, {RepoID: "api", Path: "api/main", Category: "contract"}}}
 	result, err := AddProject(d, input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Created || result.Project.Wrapper != root || !reflect.DeepEqual(result.Project.RepoIDs, []RepoID{"api", "web"}) || result.Repos[0].Locator != filepath.Join(root, "api", "main") || result.Repos[0].Remote != "git@example.invalid:api.git" {
+	if !result.Created || result.Project.Wrapper != root || !reflect.DeepEqual(result.Project.RepoIDs, []RepoID{"api", "web"}) || result.Repos[0].Locator != filepath.Join(root, "api", "main") || result.Repos[0].Remote != "git@example.invalid:api.git" || result.Repos[0].Category != "contract" {
 		t.Fatalf("result = %#v", result)
 	}
 	defs, _, err := workspacedef.Read(root)
@@ -415,8 +447,8 @@ func TestAddProjectWritesDefinitions(t *testing.T) {
 		t.Fatalf("definitions %v %v", defs, err)
 	}
 	want := []workspacedef.Project{{ID: "trip", Name: "Trip", Wrapper: ".", Repos: []workspacedef.Repo{
-		{ID: "api", Path: "api/main", Remote: "git@example.invalid:api.git"},
-		{ID: "web", Path: "web"},
+		{ID: "api", Path: "api/main", Remote: "git@example.invalid:api.git", Category: "contract"},
+		{ID: "web", Path: "web", Category: "ui"},
 	}}}
 	if !reflect.DeepEqual(defs.Projects, want) {
 		t.Fatalf("projects %#v", defs.Projects)
@@ -438,9 +470,16 @@ func TestAddProjectWritesDefinitions(t *testing.T) {
 	if _, err := UpdateProjectMetadata(d, ProjectMetadataInput{Operation: ProjectRepoWrapperSet, ProjectID: "trip", RepoID: "web", Locator: filepath.Join(root, "web")}); err != nil {
 		t.Fatal(err)
 	}
+	// Neither are the parts registered in a repository since.
+	if err := os.Mkdir(filepath.Join(root, "web", "contract"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetProjectPart(d, "trip", "web", "contract", "contract"); err != nil {
+		t.Fatal(err)
+	}
 	before, _ := os.ReadFile(path)
 	if retry, err := AddProject(d, input); err != nil || retry.Created {
-		t.Fatalf("retry with a repository wrapper = %#v, %v", retry, err)
+		t.Fatalf("retry with a repository wrapper and a part = %#v, %v", retry, err)
 	}
 	const repoPath = `"path": "api/main"`
 	withExtra := strings.Replace(string(before), repoPath, repoPath+`, "extra": {"future":1}`, 1)
@@ -455,8 +494,17 @@ func TestAddProjectWritesDefinitions(t *testing.T) {
 	input.Name = "Other"
 	_, err = AddProject(d, input)
 	assertProjectErrorClass(t, err, ErrorProjectConflict)
+	input.Name, input.Repos[0].Category = "Trip", "docs"
+	_, err = AddProject(d, input)
+	assertProjectErrorClass(t, err, ErrorProjectConflict)
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
 		t.Fatal("retry or conflict rewrote the definitions")
+	}
+	input.ProjectID, input.Repos[0].Category = "other", "analysis"
+	_, err = AddProject(d, input)
+	assertProjectErrorClass(t, err, ErrorProjectInvalidArguments)
+	if err == nil || !strings.Contains(err.Error(), `category "analysis" must be one of ui, service,`) {
+		t.Fatalf("unknown category: %v", err)
 	}
 }
 
@@ -505,7 +553,7 @@ func TestAddProjectMemberWritesDefinitions(t *testing.T) {
 	if _, err := AddProject(d, ProjectAddInput{ProjectID: "trip", Name: "Trip", Wrapper: ".", Repos: []RepoInput{{RepoID: "api", Path: "api"}}}); err != nil {
 		t.Fatal(err)
 	}
-	result, err := AddProjectMember(d, "trip", RepoInput{RepoID: "web", Path: "web"})
+	result, err := AddProjectMember(d, "trip", RepoInput{RepoID: "web", Path: "web", Category: "ui"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,16 +561,22 @@ func TestAddProjectMemberWritesDefinitions(t *testing.T) {
 		t.Fatalf("result = %#v", result)
 	}
 	defs, _, err := workspacedef.Read(root)
-	if err != nil || defs == nil || !reflect.DeepEqual(defs.Projects[0].Repos, []workspacedef.Repo{{ID: "api", Path: "api"}, {ID: "web", Path: "web", Remote: "git@example.invalid:web.git"}}) {
+	if err != nil || defs == nil || !reflect.DeepEqual(defs.Projects[0].Repos, []workspacedef.Repo{{ID: "api", Path: "api"}, {ID: "web", Path: "web", Remote: "git@example.invalid:web.git", Category: "ui"}}) {
 		t.Fatalf("definitions %#v %v", defs, err)
 	}
 	path := filepath.Join(root, DefinitionsFile)
 	before, _ := os.ReadFile(path)
-	if retry, err := AddProjectMember(d, "trip", RepoInput{RepoID: "web", Path: "web"}); err != nil || retry.Created {
+	if retry, err := AddProjectMember(d, "trip", RepoInput{RepoID: "web", Path: "web", Category: "ui"}); err != nil || retry.Created {
 		t.Fatalf("retry = %#v, %v", retry, err)
 	}
-	if _, err := AddProjectMember(d, "trip", RepoInput{RepoID: "web", Path: "api"}); err == nil {
+	if _, err := AddProjectMember(d, "trip", RepoInput{RepoID: "web", Path: "api", Category: "ui"}); err == nil {
 		t.Fatal("other path for a defined member was accepted")
+	}
+	if _, err := AddProjectMember(d, "trip", RepoInput{RepoID: "web", Path: "web", Category: "docs"}); err == nil || !strings.Contains(err.Error(), "already defined with category ui") {
+		t.Fatalf("other category for a defined member: %v", err)
+	}
+	if _, err := AddProjectMember(d, "trip", RepoInput{RepoID: "cli", Path: "web", Category: "analysis"}); err == nil || !strings.Contains(err.Error(), `category "analysis" must be one of ui, service,`) {
+		t.Fatalf("unknown category: %v", err)
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
 		t.Fatal("retry or conflict rewrote the definitions")

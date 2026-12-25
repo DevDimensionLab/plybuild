@@ -117,7 +117,7 @@ class Journey:
             oid = self.git(main, "rev-parse", "HEAD")
             self.command([self.ply, "workspace", "project", "add", f"p{n}",
                           "--name", f"Project {n}", "--wrapper", wrapper,
-                          "--repo", f"r{n}={main}"])
+                          "--repo", f"r{n}={main}", "--category", f"r{n}=library"])
             epic = wrapper / "epic"
             self.git(main, "worktree", "add", "-b", "epic", str(epic))
             self.command([self.ply, "workspace", "epic", "adopt", f"e{n}",

@@ -29,7 +29,7 @@ func TestWorkspaceProjectCommandShape(t *testing.T) {
 
 	if command.Use != "project" || command.Short != "Manage projects in a Ply workspace" ||
 		command.Long != "Register and inspect projects owned by the containing Ply workspace." ||
-		command.Example != "  ply workspace project add ply --name Ply --wrapper ../ply --repo ply=../ply/main\n  ply workspace project list" ||
+		command.Example != "  ply workspace project add ply --name Ply --wrapper ../ply --repo ply=../ply/main --category ply=cli\n  ply workspace project list" ||
 		command.CommandPath() != "ply workspace project" || command.Runnable() {
 		t.Fatalf("project metadata = %#v", command)
 	}
@@ -41,8 +41,8 @@ func TestWorkspaceProjectCommandShape(t *testing.T) {
 		long    string
 		example string
 	}{
-		{name: "add", use: "add <project-id>", short: "Register a project and any explicit repository members", long: "Register one project, its wrapper, and any explicit Git repository members in the containing Ply workspace.\nWithout --repo the project has no repositories.", example: "  ply workspace project add ply --name Ply --wrapper ../ply --repo ply=../ply/main"},
-		{name: "show", use: "show <project-id>", short: "Show a registered project", long: "Show the stored wrapper and repository members for one project in the containing Ply workspace.", example: "  ply workspace project show ply\n  ply workspace project show --format json -- ply"},
+		{name: "add", use: "add <project-id>", short: "Register a project and any explicit repository members", long: "Register one project, its wrapper, and any explicit Git repository members in the containing Ply workspace.\nWithout --repo the project has no repositories. Each repository needs its category as --category <repo-id>=<category>: ui, service, batch, library, contract, cli, infra, docs, other.", example: "  ply workspace project add ply --name Ply --wrapper ../ply --repo ply=../ply/main --category ply=cli"},
+		{name: "show", use: "show <project-id>", short: "Show a registered project", long: "Show the stored wrapper and repository members for one project in the containing Ply workspace, each with its category and registered parts, the companions with the repositories a planning companion plans for, and the relations between repositories and parts.", example: "  ply workspace project show ply\n  ply workspace project show --format json -- ply"},
 		{name: "list", use: "list", short: "List registered projects", long: "List projects registered in the containing Ply workspace.", example: "  ply workspace project list\n  ply workspace project list --format json"},
 	}
 	for _, test := range tests {
@@ -59,9 +59,10 @@ func TestWorkspaceProjectCommandShape(t *testing.T) {
 	add.InitDefaultHelpFlag()
 	flags := map[string]*pflag.Flag{}
 	add.LocalNonPersistentFlags().VisitAll(func(flag *pflag.Flag) { flags[flag.Name] = flag })
-	if len(flags) != 4 || flags["name"].Shorthand != "n" || flags["name"].Usage != "project display name" ||
+	if len(flags) != 5 || flags["name"].Shorthand != "n" || flags["name"].Usage != "project display name" ||
 		flags["wrapper"].Shorthand != "w" || flags["wrapper"].Usage != "project wrapper directory" ||
-		flags["repo"].Shorthand != "r" || flags["repo"].Value.Type() != "stringArray" || flags["repo"].Usage != "repository member as <repo-id>=<path>" {
+		flags["repo"].Shorthand != "r" || flags["repo"].Value.Type() != "stringArray" || flags["repo"].Usage != "repository member as <repo-id>=<path>" ||
+		flags["category"].Value.Type() != "stringArray" || flags["category"].Usage != "category of a repository member as <repo-id>=<category>: ui, service, batch, library, contract, cli, infra, docs, other" {
 		t.Fatalf("add flags = %#v", flags)
 	}
 	for _, name := range []string{"name", "wrapper"} {
@@ -90,15 +91,15 @@ func TestWorkspaceProjectCommandsCallUseCasesAndRenderSortedOutput(t *testing.T)
 	services := workspaceProjectServices{
 		add: func(input workspace.ProjectAddInput) (workspace.ProjectResult, error) {
 			addCalls++
-			if input.ProjectID != "trip" || input.Name != "Trip" || input.Wrapper != "../trip" || !reflect.DeepEqual(input.Repos, []workspace.RepoInput{{RepoID: "service", Path: "../service"}, {RepoID: "api", Path: "../api,mirror"}}) {
+			if input.ProjectID != "trip" || input.Name != "Trip" || input.Wrapper != "../trip" || !reflect.DeepEqual(input.Repos, []workspace.RepoInput{{RepoID: "service", Path: "../service", Category: "service"}, {RepoID: "api", Path: "../api,mirror", Category: "contract"}}) {
 				t.Fatalf("add input = %#v", input)
 			}
 			return workspace.ProjectResult{
 				Workspace: "/workspace",
 				Project:   workspace.ProjectRecord{ID: "trip", Name: "Trip", Wrapper: "/trip", RepoIDs: []workspace.RepoID{"api", "service"}},
 				Repos: []workspace.RepoRecord{
-					{ID: "service", Locator: "/service", GitCommonDir: "/service/.git"},
-					{ID: "api", Locator: "/api", GitCommonDir: "/api/.git"},
+					{ID: "service", Locator: "/service", GitCommonDir: "/service/.git", Category: "service"},
+					{ID: "api", Locator: "/api", GitCommonDir: "/api/.git", Category: "contract"},
 				},
 				Created: true,
 			}, nil
@@ -119,11 +120,11 @@ func TestWorkspaceProjectCommandsCallUseCasesAndRenderSortedOutput(t *testing.T)
 		},
 	}
 
-	stdout, stderr, err := executeProjectCommand(t, services, "add", "trip", "--name", "Trip", "--wrapper", "../trip", "--repo", "service=../service", "--repo", "api=../api,mirror")
+	stdout, stderr, err := executeProjectCommand(t, services, "add", "trip", "--name", "Trip", "--wrapper", "../trip", "--repo", "service=../service", "--repo", "api=../api,mirror", "--category", "api=contract", "--category", "service=service")
 	if err != nil || stderr != "" {
 		t.Fatalf("add error = %v, stderr = %q", err, stderr)
 	}
-	wantAdd := "Added project trip (Trip) to Ply workspace /workspace.\nWrapper: /trip\nRepositories:\n  api:\n    locator: /api\n    git common directory: /api/.git\n  service:\n    locator: /service\n    git common directory: /service/.git\n"
+	wantAdd := "Added project trip (Trip) to Ply workspace /workspace.\nWrapper: /trip\nRepositories:\n  api:\n    locator: /api\n    git common directory: /api/.git\n    category: contract\n  service:\n    locator: /service\n    git common directory: /service/.git\n    category: service\n"
 	if stdout != wantAdd {
 		t.Fatalf("add stdout = %q, want %q", stdout, wantAdd)
 	}
@@ -132,7 +133,7 @@ func TestWorkspaceProjectCommandsCallUseCasesAndRenderSortedOutput(t *testing.T)
 	if err != nil || stderr != "" {
 		t.Fatalf("show error = %v, stderr = %q", err, stderr)
 	}
-	wantShow := "Project trip (Trip) in Ply workspace /workspace.\nWrapper: /trip\nRepositories:\n  api:\n    locator: /api\n    git common directory: /api/.git\n"
+	wantShow := "Project trip (Trip) in Ply workspace /workspace.\nWrapper: /trip\nRepositories:\n  api:\n    locator: /api\n    git common directory: /api/.git\n    category: not set\n"
 	if stdout != wantShow {
 		t.Fatalf("show stdout = %q, want %q", stdout, wantShow)
 	}
@@ -162,7 +163,7 @@ func TestWorkspaceProjectEmptyListAndIdempotentAddOutput(t *testing.T) {
 			return workspace.ProjectListResult{Workspace: "/workspace"}, nil
 		},
 	}
-	stdout, _, err := executeProjectCommand(t, services, "add", "ply", "-n", "Ply", "-w", "/ply", "-r", "ply=/ply/main")
+	stdout, _, err := executeProjectCommand(t, services, "add", "ply", "-n", "Ply", "-w", "/ply", "-r", "ply=/ply/main", "--category", "ply=cli")
 	if err != nil || !strings.HasPrefix(stdout, "Project ply (Ply) is already registered in Ply workspace /workspace.\n") {
 		t.Fatalf("idempotent stdout = %q, error = %v", stdout, err)
 	}
@@ -202,8 +203,11 @@ func TestWorkspaceProjectRejectsArgumentsAndFlagsBeforeUseCase(t *testing.T) {
 	}
 	tests := [][]string{
 		{"add"},
-		{"add", "Trip", "--name", "Trip", "--wrapper", "/trip", "--repo", "repo=/repo"},
-		{"add", "trip", "--name", "Trip", "--wrapper", "/trip", "--repo", "malformed"},
+		{"add", "Trip", "--name", "Trip", "--wrapper", "/trip", "--repo", "repo=/repo", "--category", "repo=cli"},
+		{"add", "trip", "--name", "Trip", "--wrapper", "/trip", "--repo", "malformed", "--category", "malformed=cli"},
+		{"add", "trip", "--name", "Trip", "--wrapper", "/trip", "--repo", "repo=/repo"},
+		{"add", "trip", "--name", "Trip", "--wrapper", "/trip", "--repo", "repo=/repo", "--category", "repo=analysis"},
+		{"add", "trip", "--name", "Trip", "--wrapper", "/trip", "--repo", "repo=/repo", "--category", "other=cli"},
 		{"add", "trip", "--unknown"},
 		{"show"},
 		{"show", "Trip"},
@@ -234,7 +238,7 @@ func TestWorkspaceProjectUseCaseErrorWritesNoSuccessOutput(t *testing.T) {
 		show: func(workspace.ProjectID) (workspace.ProjectResult, error) { return workspace.ProjectResult{}, want },
 		list: func() (workspace.ProjectListResult, error) { return workspace.ProjectListResult{}, want },
 	}
-	for _, arguments := range [][]string{{"add", "ply", "-n", "Ply", "-w", "/ply", "-r", "ply=/repo"}, {"show", "ply"}, {"list"}} {
+	for _, arguments := range [][]string{{"add", "ply", "-n", "Ply", "-w", "/ply", "-r", "ply=/repo", "--category", "ply=cli"}, {"show", "ply"}, {"list"}} {
 		stdout, _, err := executeProjectCommand(t, services, arguments...)
 		if !errors.Is(err, want) || stdout != "" {
 			t.Fatalf("args %v = stdout %q, error %v", arguments, stdout, err)
@@ -260,20 +264,31 @@ func TestWorkspaceProjectMemberDispatchAndValidation(t *testing.T) {
 	calls := 0
 	services := workspaceProjectServices{addMember: func(id workspace.ProjectID, repo workspace.RepoInput) (workspace.ProjectResult, error) {
 		calls++
-		if id != "shared" || repo.RepoID != "extra" || repo.Path != "../external=repo" {
+		if id != "shared" || repo != (workspace.RepoInput{RepoID: "extra", Path: "../external=repo", Category: "library"}) {
 			t.Fatalf("input = %s %#v", id, repo)
 		}
 		return workspace.ProjectResult{Workspace: "/workspace", Project: workspace.ProjectRecord{ID: id, Name: "Shared", Wrapper: "/wrapper"}, Repos: []workspace.RepoRecord{{ID: "extra", Locator: "/external", GitCommonDir: "/external/.git"}}, Created: calls == 1}, nil
 	}}
 	for _, want := range []string{"Added repository member", "Already registered repository member"} {
-		out, _, err := executeProjectCommand(t, services, "add-member", "shared", "--repo", "extra=../external=repo")
+		out, _, err := executeProjectCommand(t, services, "add-member", "shared", "--repo", "extra=../external=repo", "--category", "library")
 		if err != nil || !strings.Contains(out, want) || !strings.Contains(out, "git common directory: /external/.git") {
 			t.Fatalf("out = %q err = %v", out, err)
 		}
 	}
+	category := []string{"--category", "library"}
 	for _, args := range [][]string{{"add-member"}, {"add-member", "shared", "--repo", "extra="}, {"add-member", "shared", "--repo", "extra"}, {"add-member", "BAD", "--repo", "extra=path"}, {"add-member", "shared", "--repo", "BAD=path"}, {"add-member", "shared", "--repo", "extra=path", "unexpected"}, {"add-member", "shared", "--repo", "extra=path", "--repo", "other=path"}} {
-		if _, _, err := executeProjectCommand(t, services, args...); err == nil {
+		if _, _, err := executeProjectCommand(t, services, append(args, category...)...); err == nil {
 			t.Fatalf("accepted %v", args)
+		}
+	}
+	// A member is registered with its category, one of the fixed list.
+	for want, args := range map[string][]string{
+		"a category is required: one of ui, service, batch, library, contract, cli, infra, docs, other":     {"add-member", "shared", "--repo", "extra=path"},
+		`category "analysis" must be one of ui, service, batch, library, contract, cli, infra, docs, other`: {"add-member", "shared", "--repo", "extra=path", "--category", "analysis"},
+		"a category is required: one of ui,": {"add-member", "shared", "--repo", "extra=path", "--category", ""},
+	} {
+		if _, _, err := executeProjectCommand(t, services, args...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%v: %v", args, err)
 		}
 	}
 	if calls != 2 {
@@ -308,17 +323,29 @@ func TestWorkspaceProjectMoveMemberCommand(t *testing.T) {
 
 func TestWorkspaceProjectRemoveMemberCommand(t *testing.T) {
 	calls := 0
-	services := workspaceProjectServices{removeMember: func(id workspace.ProjectID, repo workspace.RepoID) (workspace.DefinitionRepoResult, error) {
+	var relations []workspace.ProjectRelation
+	services := workspaceProjectServices{removeMember: func(id workspace.ProjectID, repo workspace.RepoID) (workspace.MemberRemoval, error) {
 		calls++
 		if id != "ply" || repo != "old" {
 			t.Fatalf("input = %s %s", id, repo)
 		}
-		return workspace.DefinitionRepoResult{Workspace: "/workspace", ProjectID: id, RepoID: repo, Path: "ply/old", Changed: true}, nil
+		return workspace.MemberRemoval{DefinitionRepoResult: workspace.DefinitionRepoResult{Workspace: "/workspace", ProjectID: id, RepoID: repo, Path: "ply/old", Changed: true}, Relations: relations}, nil
 	}}
 	out, _, err := executeProjectCommand(t, services, "remove-member", "ply", "--repo", "old")
 	if err != nil || out != "Removed repository member old (ply/old) from project ply in Ply workspace /workspace.\n" {
 		t.Fatalf("out = %q err = %v", out, err)
 	}
+	// The relations that left with the member are listed.
+	relations = []workspace.ProjectRelation{
+		{Type: "backend", From: workspace.ProjectNode{Repo: "old"}, To: workspace.ProjectNode{Repo: "core"}},
+		{Type: "copy_of", From: workspace.ProjectNode{Repo: "old", Path: "contract"}, To: workspace.ProjectNode{Repo: "core", Path: "openapi"}},
+	}
+	out, _, err = executeProjectCommand(t, services, "remove-member", "ply", "--repo", "old")
+	if want := "Removed repository member old (ply/old) from project ply in Ply workspace /workspace.\n" +
+		"Removed relation backend: old -> core\nRemoved relation copy_of: old:contract -> core:openapi\n"; err != nil || out != want {
+		t.Fatalf("out = %q err = %v", out, err)
+	}
+	calls--
 	for _, args := range [][]string{{"remove-member", "ply"}, {"remove-member", "--repo", "old"}, {"remove-member", "ply", "--repo", "BAD"}, {"remove-member", "BAD", "--repo", "old"}, {"remove-member", "ply", "--repo", "old", "unexpected"}} {
 		if _, _, err := executeProjectCommand(t, services, args...); err == nil {
 			t.Fatalf("accepted %v", args)
@@ -349,11 +376,11 @@ func TestWorkspaceProjectRemoveAllowsRegisteringRepoInAnotherProject(t *testing.
 		}
 	}
 	loopGit(t, repo, "init", "-q", "-b", "main")
-	run("project", "add", "source", "--name", "Source", "--wrapper", source, "--repo", "code="+repo)
+	run("project", "add", "source", "--name", "Source", "--wrapper", source, "--repo", "code="+repo, "--category", "code=library")
 	run("project", "companion", "add", "source", "--role", "docs", "--path", filepath.Join(source, "docs"))
 	run("project", "repo-wrapper", "set", "source", "--repo", "code", "--wrapper", filepath.Dir(repo))
 	run("project", "add", "target", "--name", "Target", "--wrapper", target)
-	if _, err := runWorkspaceView(t, d, "project", "add-member", "target", "--repo", "code="+repo); err == nil {
+	if _, err := runWorkspaceView(t, d, "project", "add-member", "target", "--repo", "code="+repo, "--category", "library"); err == nil {
 		t.Fatal("added a repo already registered in source")
 	}
 	out := run("project", "remove", "source")
@@ -363,7 +390,7 @@ func TestWorkspaceProjectRemoveAllowsRegisteringRepoInAnotherProject(t *testing.
 	if got := run("project", "list", "--format", "json"); strings.Contains(got, `"source"`) || !strings.Contains(got, `"target"`) {
 		t.Fatalf("remaining Projects = %s", got)
 	}
-	run("project", "add-member", "target", "--repo", "code="+repo)
+	run("project", "add-member", "target", "--repo", "code="+repo, "--category", "library")
 	for _, path := range []string{filepath.Join(repo, ".git"), filepath.Join(source, "docs"), filepath.Join(source, "data")} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("remove changed %s: %v", path, err)
@@ -505,5 +532,28 @@ func TestWorkspaceProjectRemoveRejectsPendingEpicCreation(t *testing.T) {
 	out, err := runWorkspaceView(t, w.d, "project", "remove", "example")
 	if err == nil || out != "" || !strings.Contains(err.Error(), "Epic creations: "+string(created.Operation.ID)+" (pending)") {
 		t.Fatalf("out = %q, err = %v", out, err)
+	}
+}
+
+// project show lists the companions after the repositories, a planning
+// companion with the repositories it plans for.
+func TestWorkspaceProjectShowListsCompanionsWithTheirRepositories(t *testing.T) {
+	services := workspaceProjectServices{show: func(workspace.ProjectID) (workspace.ProjectResult, error) {
+		return workspace.ProjectResult{Workspace: "/workspace",
+			Project: workspace.ProjectRecord{ID: "trip", Name: "Trip", Wrapper: "/trip", RepoIDs: []workspace.RepoID{"api"},
+				Companions: []workspace.ProjectCompanion{
+					{Role: workspace.CompanionPlanning, Locator: "/trip/plan", Repos: []workspace.RepoID{"api", "web"}},
+					{Role: workspace.CompanionPlanning, Locator: "/plans/all"},
+					{Role: workspace.CompanionDocs, Locator: "/trip/docs"},
+				},
+				Relations: []workspace.ProjectRelation{{Type: "backend", From: workspace.ProjectNode{Repo: "web"}, To: workspace.ProjectNode{Repo: "api"}}}},
+			Repos: []workspace.RepoRecord{{ID: "api", Locator: "/api", GitCommonDir: "/api/.git", Category: "service"}}}, nil
+	}}
+	stdout, _, err := executeProjectCommand(t, services, "show", "trip")
+	want := "Project trip (Trip) in Ply workspace /workspace.\nWrapper: /trip\nRepositories:\n  api:\n    locator: /api\n    git common directory: /api/.git\n    category: service\n" +
+		"Companions:\n  docs: /trip/docs\n  planning: /plans/all\n  planning: /trip/plan (repos: api, web)\n" +
+		"Relations:\n  backend: web -> api\n"
+	if err != nil || stdout != want {
+		t.Fatalf("show stdout = %q, want %q, error %v", stdout, want, err)
 	}
 }

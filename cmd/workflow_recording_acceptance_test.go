@@ -36,7 +36,7 @@ func recordingFixture(t *testing.T) (planCLIFixture, string) {
 	f.git(t, repo, "commit", "-m", "fixture")
 	oid := f.git(t, repo, "rev-parse", "HEAD")
 	f.success(t, f.root, "workspace", "init")
-	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo)
+	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo, "--category", "code=library")
 	f.success(t, f.root, "workspace", "epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", repo, "--ref", "refs/heads/epic", "--expected-oid", oid)
 	snapshot := `{"title":"Recorded plan","goal":"g","scope":"s","owner":"planner-a","selection":"selected","status":"active","summary":"s","next_action":"n","steps":[` +
 		`{"id":"impl","title":"Implement","outcome":"o","owner":"dev","status":"active","next_action":"n"},` +
@@ -743,7 +743,7 @@ func TestDeliveryAcceptRecordsTheDeliveredTasks(t *testing.T) {
 	f.git(t, repo, "push", "origin", "main")
 	f.git(t, repo, "worktree", "add", "-b", "epic", epic)
 	f.success(t, f.root, "workspace", "init")
-	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo)
+	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo, "--category", "code=library")
 	f.success(t, f.root, "workspace", "epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", epic, "--ref", "refs/heads/epic", "--expected-oid", oid)
 	snapshot := `{"title":"Recorded plan","goal":"g","scope":"s","owner":"planner-a","selection":"selected","status":"active","summary":"s","next_action":"n","steps":[` +
 		`{"id":"impl","title":"Implement","outcome":"o","owner":"dev","status":"active","next_action":"n"}]}`

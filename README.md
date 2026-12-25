@@ -72,15 +72,37 @@ ply repo plan
 The current directory must be the wrapper of exactly one repository in `ply-workspace.json`, not
 counting a repository registered as planning companion of its Project; its ID names the planning
 repository. The repository is made from the template `~/.agents/ply/templates/plan-repo`, committed
-once on `main` and has no remote, and is registered as planning companion of the Project. A rerun
-leaves an existing planning repository and registration unchanged. A planning companion of the
-Project already registered inside the wrapper is the planning repository, whatever its name, and is
-used as it is. The name `<repo-id>-plan` is only the name a new planning repository gets; Ply knows
-a planning repository from its registration.
+once on `main` and has no remote, and is registered as planning companion of the Project for that
+repository. A rerun leaves an existing planning repository and registration unchanged.
 
-`ply repo create <repo>` also gives the planning repository its own private GitHub repository
-`<repo>-plan` and remote, and registers it as a repository of the Project in the same wrapper and as
-planning companion of the Project.
+Ply knows a planning repository from its registration, never from its name or from where it lies.
+A planning companion names the repositories of the Project it plans for; one that names none plans
+for the whole Project, and it can lie anywhere, also outside every repository wrapper:
+
+```shell
+ply workspace project companion add trainloop --role planning --path ../plans/trainloop \
+  --repo trainloop-core --repo trainloop-web
+```
+
+Adding a registered companion again adds the repositories of the command and takes none away;
+to take one away, remove the companion and add it again. A planning companion
+already registered for the repository, or for the whole Project, is the planning repository and is
+used as it is; several of them is an error. `remove-member` takes the repository out of the
+repositories a companion plans for, and `move-member` gives it its new ID there. The name
+`<repo-id>-plan` in the wrapper is only the name and place a new planning repository gets: when
+that directory is registered as planning companion for other repositories, `ply repo plan` fails
+and names the `companion add --repo` command that makes it plan for this repository too.
+
+`ply repo create <repo> --category <category>` registers the repository with its category. It also
+gives the planning repository its own private GitHub repository `<repo>-plan` and remote, and
+registers it as a repository of the Project in the same wrapper, without category, and as planning
+companion of the Project for the repository. A repository that a planning companion already plans
+for, by naming it or by planning for the whole Project, gets no planning repository: `ply repo
+create` leaves the planning steps out and names the companion.
+
+In `project show` JSON, each element of `project.companions` has `repos`, always an array of the
+repository IDs it plans for (empty for the whole Project), and `repo_id`, the ID of the repository
+registered at the companion's path, or `null` when the companion is no repository of the Project.
 
 ## Workspace
 Initialize the current directory as an explicit Ply workspace:
@@ -105,21 +127,25 @@ ply workspace init --discover
 This also writes `ply-workspace.json` with one Project whose ID is the directory name (or
 `--project <id>`) and whose wrapper is `.`. Each child directory holding a Git worktree root,
 as `<name>` or `<name>/main`, becomes repository `<name>` with the URL of its `origin` as
-`remote`. The output lists what was found and what was left out. Re-running with the same
+`remote`. The output lists what was found and what was left out, and for each repository
+without a category the command that sets it. Re-running with the same
 repositories changes nothing; other repositories are a conflict. A workspace whose Projects
 exist only in `.ply` is refused, because the new file would hide them.
 
 From an initialized workspace, or any directory below it, register a project with an explicit
-wrapper and any Git worktree roots; without `--repo` the project has no repositories:
+wrapper and any Git worktree roots; without `--repo` the project has no repositories. Each
+repository needs its category as `--category <repo-id>=<category>`: `ui`, `service`, `batch`,
+`library`, `contract`, `cli`, `infra`, `docs` or `other`:
 
 ```shell script
 ply workspace project add ply \
   --name Ply \
   --wrapper ../ply \
-  --repo ply=../ply/main
+  --repo ply=../ply/main \
+  --category ply=cli
 ```
 
-Repeat `--repo` to register a multi-repository project:
+Repeat `--repo` and `--category` to register a multi-repository project:
 
 ```shell script
 ply workspace project add trip \
@@ -127,7 +153,10 @@ ply workspace project add trip \
   --wrapper ../trip \
   --repo trip-frontend=../trip/trip-frontend/main \
   --repo trip-openapi=../trip/trip-openapi/main \
-  --repo trip-service=../trip/trip-service/main
+  --repo trip-service=../trip/trip-service/main \
+  --category trip-frontend=ui \
+  --category trip-openapi=contract \
+  --category trip-service=service
 ```
 
 The wrapper and repository members are explicit and may be outside the workspace. Ply validates
@@ -138,13 +167,40 @@ All data of a Project (backlog, backlog-archive, inbox, plans, assignments, publ
 agent-status, agent-compact) lives in `<project wrapper>/data/<category>/`; there is no configuration of these paths.
 In `project show` JSON, each repository's `remote` is the URL from
 `ply-workspace.json`, or `null` when no remote is defined. Ply does not infer it from Git.
+Each repository's `category` is the category as written, or `null` when none is set; change it
+with `ply workspace project repo-category set <id> --repo <repo-id> --category <category>`.
+`ply workspace repo check` reports a repository without category (`category_missing`, not
+for a planning companion) or with one outside the list (`category_unknown`), a part with a
+category outside the list (`part_category_unknown`) and, for the Project, a relation with a type
+outside its list (`relation_type_unknown`), each with the command that corrects it.
+
+A directory of a repository that is something else than the repository, such as the API contract
+inside a service, is registered as a part with its own category, and relations say what the
+repositories and parts of a Project are to each other (`backend`, `contract_for`, `client_for`,
+`infra_for`, `copy_of`). A node is a repository, `<repo-id>`, or a registered part,
+`<repo-id>:<path>`:
+
+```shell script
+ply workspace project part set trainloop --repo trainloop-core --path openapi --category contract
+ply workspace project relation add trainloop --type contract_for --from trainloop-core:openapi --to trainloop-core
+ply workspace project relation add trainloop --type backend --from trainloop-web --to trainloop-core
+ply workspace project part remove trainloop --repo trainloop-core --path openapi
+ply workspace project relation remove trainloop --type backend --from trainloop-web --to trainloop-core
+```
+
+A part must be a directory of the repository when the repository is cloned, and both nodes of a
+relation must be registered in the Project. `part remove` and `remove-member` remove the relations
+that touch the removed node and list them; `move-member` keeps the parts and rewrites the relations
+to the new ID. In `project show` JSON, each repository's `parts` is an array of `{path, category}`,
+and `relations`, beside `repositories`, is an array of `{type, from, to}` where a node is
+`{repo, path}` with `path` `null` for a repository. A part is never an element of `repositories`.
 See `schemas/read-contract/` and `ply capabilities` for independent Task filters
 and versioned JSON schemas.
 
 Retrying the same registration is idempotent. To append one member to an existing project:
 
 ```shell script
-ply workspace project add-member plyapp --repo plyapp-pwa=../plyapp-pwa/main
+ply workspace project add-member plyapp --repo plyapp-pwa=../plyapp-pwa/main --category ui
 ply workspace project show plyapp --format json
 ply workspace project list --format json
 ```

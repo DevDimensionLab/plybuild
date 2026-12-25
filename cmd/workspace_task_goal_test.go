@@ -150,7 +150,7 @@ func firstGoalCLIJourney(t *testing.T, existing bool) {
 	f.git(t, repo, "commit", "-m", "fixture")
 	oid := f.git(t, repo, "rev-parse", "HEAD")
 	f.success(t, f.root, "workspace", "init")
-	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo)
+	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo, "--category", "code=library")
 	f.success(t, f.root, "workspace", "epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", repo, "--ref", "refs/heads/epic", "--expected-oid", oid)
 	doc := filepath.Join(f.root, "spec.md")
 	body := "# Supplied Spec\nExact UTF-8: blåbær.\n"
@@ -281,7 +281,7 @@ func TestDocumentFreeGoalRegistersAndStartsWithWholeAssignment(t *testing.T) {
 	f.git(t, repo, "commit", "-m", "fixture")
 	oid := f.git(t, repo, "rev-parse", "HEAD")
 	f.success(t, f.root, "workspace", "init")
-	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo)
+	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo, "--category", "code=library")
 	f.success(t, f.root, "workspace", "epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", repo, "--ref", "refs/heads/epic", "--expected-oid", oid)
 	args := []string{"workspace", "task", "goal", "register", "plain", "--spec", "plain-v1", "--title", "Plain title", "--objective", "Plain objective", "--criterion", "Plain criterion", "--constraint", "Plain human limit", "--project", "example", "--repo", "code", "--epic", "work", "--provider", "claude", "--model", "opus", "--effort", "high", "--format", "json"}
 
@@ -349,7 +349,7 @@ func TestFirstGoalAfterNativeWorktreeCandidateCLI(t *testing.T) {
 	f.git(t, repo, "commit", "-m", "fixture")
 	oid := f.git(t, repo, "rev-parse", "HEAD")
 	f.success(t, f.root, "workspace", "init")
-	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo)
+	f.success(t, f.root, "workspace", "project", "add", "example", "--name", "Example", "--wrapper", f.root, "--repo", "code="+repo, "--category", "code=library")
 	f.success(t, f.root, "workspace", "epic", "adopt", "work", "--title", "Work", "--project", "example", "--repo", "code", "--worktree", repo, "--ref", "refs/heads/epic", "--expected-oid", oid)
 	f.success(t, f.root, "workspace", "task", "create", "bound", "--title", "Bound first", "--description", "Worktree before Goal", "--project", "example", "--repo", "code", "--epic", "work")
 	problemDoc := filepath.Join(f.root, "bound-problem.md")

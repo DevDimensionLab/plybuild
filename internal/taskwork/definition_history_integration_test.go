@@ -119,7 +119,7 @@ func TestAddDefinitionRepoReadsHistoryThroughTheWorkItemStore(t *testing.T) {
 	}
 	d := workspace.Dependencies{Files: projectCwdFileSystem{workspace.SystemDependencies().Files, root}, RepoUses: newSystemWorkItemStore()}
 
-	result, err := workspace.AddDefinitionRepo(d, "ply", "ply-code-map", "ply-code-map", "")
+	result, err := workspace.AddDefinitionRepo(d, "ply", "ply-code-map", "ply-code-map", "", "")
 	if err != nil || !result.Changed {
 		t.Fatalf("new repository: %+v, %v", result, err)
 	}
@@ -129,7 +129,7 @@ func TestAddDefinitionRepoReadsHistoryThroughTheWorkItemStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = workspace.AddDefinitionRepo(d, "ply", "retired", "retired", "")
+	_, err = workspace.AddDefinitionRepo(d, "ply", "retired", "retired", "", "")
 
 	assertWorkErrorClass(t, err, workspace.ErrorWorkIdentityConflict)
 	if !strings.Contains(err.Error(), "retired") {
@@ -156,7 +156,7 @@ func TestAddDefinitionRepoRejectsRegistryTheStoreRejects(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			_, err = workspace.AddDefinitionRepo(d, "ply", "ply-code-map", "ply-code-map", "")
+			_, err = workspace.AddDefinitionRepo(d, "ply", "ply-code-map", "ply-code-map", "", "")
 
 			assertWorkErrorClass(t, err, workspace.ErrorWorkStoreConflict)
 			if after, readErr := os.ReadFile(definitions); readErr != nil || string(after) != string(before) {

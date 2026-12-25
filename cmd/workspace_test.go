@@ -53,7 +53,7 @@ func TestNewWorkspaceCommandShape(t *testing.T) {
 	if initCommand == command ||
 		initCommand.Use != "init" ||
 		initCommand.Short != "Initialize a Ply workspace in the current directory" ||
-		initCommand.Long != "Initialize a Ply workspace in the current directory by creating .ply/workspace.yaml and, when missing, ply-workspace.json without Projects.\nThe current directory does not need to be a Git repository.\nWith --discover it also defines one Project in ply-workspace.json (wrapper .) whose repositories are the Git worktree roots in <name> or <name>/main, with the URL of origin as remote." ||
+		initCommand.Long != "Initialize a Ply workspace in the current directory by creating .ply/workspace.yaml and, when missing, ply-workspace.json without Projects.\nThe current directory does not need to be a Git repository.\nWith --discover it also defines one Project in ply-workspace.json (wrapper .) whose repositories are the Git worktree roots in <name> or <name>/main, with the URL of origin as remote. The repositories get no category; the output holds the command that sets it for each repository without one." ||
 		initCommand.Example != "  ply workspace init\n  ply workspace init --discover" ||
 		initCommand.CommandPath() != "ply workspace init" ||
 		!initCommand.Runnable() {
@@ -154,7 +154,7 @@ func TestWorkspaceCommandDoesNotPrintSuccessOnUseCaseError(t *testing.T) {
 func TestWorkspaceHookShadowsLegacyInitialization(t *testing.T) {
 	for _, arguments := range [][]string{
 		{"workspace", "init"},
-		{"workspace", "project", "add", "ply", "--name", "Ply", "--wrapper", ".", "--repo", "ply=."},
+		{"workspace", "project", "add", "ply", "--name", "Ply", "--wrapper", ".", "--repo", "ply=.", "--category", "ply=cli"},
 		{"workspace", "project", "show", "ply"},
 		{"workspace", "project", "list"},
 	} {

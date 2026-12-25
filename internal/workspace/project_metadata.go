@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -28,15 +29,25 @@ const (
 type ProjectCompanion struct {
 	Role    CompanionRole `json:"role"`
 	Locator string        `json:"locator"`
+	// Repos is the repositories of the Project a planning companion plans
+	// for, sorted; none means the whole Project.
+	Repos []RepoID `json:"repos"`
+	// RepoID is the repository of the Project registered at the companion's
+	// path; nil when the companion is no repository.
+	RepoID *RepoID `json:"repo_id"`
 }
 
 func validCompanionRole(role CompanionRole) bool {
 	return role == CompanionPlanning || role == CompanionDocs || role == CompanionOther
 }
 
-// sortedCompanions orders companions by role, then locator, and is never nil.
+// sortedCompanions orders companions by role, then locator, and is never nil;
+// neither are the repositories of a companion.
 func sortedCompanions(companions []ProjectCompanion) []ProjectCompanion {
 	items := append([]ProjectCompanion{}, companions...)
+	for i := range items {
+		items[i].Repos = append([]RepoID{}, items[i].Repos...)
+	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].Role != items[j].Role {
 			return items[i].Role < items[j].Role
@@ -47,13 +58,17 @@ func sortedCompanions(companions []ProjectCompanion) []ProjectCompanion {
 }
 
 // ProjectMetadataInput is one change of a Project's companions or of a
-// repository wrapper in ply-workspace.json.
+// repository wrapper in ply-workspace.json. Repos is the repositories a
+// planning companion that is added plans for: a new companion without any
+// plans for the whole Project, and one that is registered gets those it does
+// not cover and loses none.
 type ProjectMetadataInput struct {
 	Operation string
 	ProjectID ProjectID
 	RepoID    RepoID
 	Role      CompanionRole
 	Locator   string
+	Repos     []RepoID
 }
 
 func (in ProjectMetadataInput) Validate() error {
@@ -68,12 +83,20 @@ func (in ProjectMetadataInput) Validate() error {
 		if in.RepoID != "" {
 			return ProjectInvalidArguments("companion changes do not take a repository ID")
 		}
+		if len(in.Repos) > 0 && (in.Operation != ProjectCompanionAdd || in.Role != CompanionPlanning) {
+			return ProjectInvalidArguments("--repo names the repositories a planning companion plans for; only companion add --role planning takes it")
+		}
+		for _, repo := range in.Repos {
+			if err := ValidateIdentifier("repository", string(repo)); err != nil {
+				return err
+			}
+		}
 	case ProjectRepoWrapperSet, ProjectRepoWrapperClear:
 		if err := ValidateIdentifier("repository", string(in.RepoID)); err != nil {
 			return err
 		}
-		if in.Role != "" {
-			return ProjectInvalidArguments("repository wrapper changes do not take a companion role")
+		if in.Role != "" || len(in.Repos) > 0 {
+			return ProjectInvalidArguments("repository wrapper changes do not take a companion role or its repositories")
 		}
 	default:
 		return ProjectInvalidArguments("unknown project metadata operation")
@@ -160,11 +183,13 @@ func SetRepositoryWrapperAt(d Dependencies, root, project, repo, wrapper string)
 	})
 }
 
-// AddPlanningCompanionAt registers the existing directory path as planning
-// companion of project in the workspace at root, as ply workspace project
-// companion add does. A path that is already one is no change.
-func AddPlanningCompanionAt(d Dependencies, root, project, path string) (bool, error) {
-	in := ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: ProjectID(project), Role: CompanionPlanning, Locator: path}
+// AddPlanningCompanionAt registers the existing directory path as the
+// planning companion of repository repo of project in the workspace at root,
+// as ply workspace project companion add --repo does. A new companion plans
+// for repo alone; one at path that already covers repo is no change, and one
+// that does not gets repo added to its repositories.
+func AddPlanningCompanionAt(d Dependencies, root, project, path, repo string) (bool, error) {
+	in := ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: ProjectID(project), Role: CompanionPlanning, Locator: path, Repos: []RepoID{RepoID(repo)}}
 	if err := in.Validate(); err != nil {
 		return false, err
 	}
@@ -183,7 +208,9 @@ func AddPlanningCompanionAt(d Dependencies, root, project, path string) (bool, e
 }
 
 // applyProjectMetadata applies in, whose locator is physical, to defs. A set
-// replaces another wrapper only when replace is true.
+// replaces another wrapper only when replace is true. A companion that is
+// added again keeps its repositories and gets those of in that it does not
+// cover; one for the whole Project covers them all.
 func applyProjectMetadata(root string, defs *workspacedef.Definitions, in ProjectMetadataInput, replace bool) (bool, error) {
 	var project *workspacedef.Project
 	for i := range defs.Projects {
@@ -197,20 +224,37 @@ func applyProjectMetadata(root string, defs *workspacedef.Definitions, in Projec
 	stored := definitionPath(root, in.Locator)
 	switch in.Operation {
 	case ProjectCompanionAdd, ProjectCompanionRemove:
-		companion := workspacedef.Companion{Role: string(in.Role), Path: stored}
+		var repos []string
+		for _, repo := range in.Repos {
+			if !slices.ContainsFunc(project.Repos, func(r workspacedef.Repo) bool { return r.ID == string(repo) }) {
+				return false, ProjectInvalidArguments(fmt.Sprintf("repository %s is not a member of Project %s", repo, in.ProjectID))
+			}
+			repos = append(repos, string(repo))
+		}
+		slices.Sort(repos)
+		repos = slices.Compact(repos)
 		for i, existing := range project.Companions {
-			if existing.Equal(companion) {
-				if in.Operation == ProjectCompanionAdd {
-					return false, nil
-				}
+			if !existing.Is(string(in.Role), stored) {
+				continue
+			}
+			if in.Operation == ProjectCompanionRemove {
 				project.Companions = append(append([]workspacedef.Companion{}, project.Companions[:i]...), project.Companions[i+1:]...)
 				return true, nil
 			}
+			repos = slices.DeleteFunc(repos, existing.Covers)
+			if len(repos) == 0 {
+				return false, nil
+			}
+			repos = append(slices.Clone(existing.Repos), repos...)
+			slices.Sort(repos)
+			project.Companions = slices.Clone(project.Companions)
+			project.Companions[i].Repos = repos
+			return true, nil
 		}
 		if in.Operation == ProjectCompanionRemove {
 			return false, nil
 		}
-		project.Companions = append(project.Companions, companion)
+		project.Companions = append(project.Companions, workspacedef.Companion{Role: string(in.Role), Path: stored, Repos: repos})
 		return true, nil
 	}
 	var repo *workspacedef.Repo
@@ -275,10 +319,16 @@ const PlanningCompanionMissing = "planning_companion_missing"
 // PlanningCompanionFix is the command that makes path a planning companion of
 // project, with path single-quoted for the shell unless it is a plain path.
 func PlanningCompanionFix(project ProjectID, path string) string {
-	if !plainShellPath.MatchString(path) {
-		path = "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	return "ply workspace project companion add " + string(project) + " --role " + string(CompanionPlanning) + " --path " + shellWord(path)
+}
+
+// shellWord is value as one word of a shell command: single-quoted unless it
+// is a plain path.
+func shellWord(value string) string {
+	if plainShellPath.MatchString(value) {
+		return value
 	}
-	return "ply workspace project companion add " + string(project) + " --role " + string(CompanionPlanning) + " --path " + path
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 // plainShellPath matches a path a shell passes on as one word unchanged.

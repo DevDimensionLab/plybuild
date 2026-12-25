@@ -26,6 +26,7 @@ type world struct {
 	defined    map[string]bool   // by repository ID
 	wrappers   map[string]string // by repository ID
 	companions map[string]bool   // planning companions by repository directory
+	covering   []string          // planning companions that already plan for the repository
 	committed  bool
 	planned    bool
 	fail       map[string]error
@@ -48,7 +49,7 @@ func newWorld(t *testing.T) *world {
 }
 
 func (w *world) request() Request {
-	return Request{Workspace: w.workspace, Project: "ply", RepoName: "code-map"}
+	return Request{Workspace: w.workspace, Project: "ply", RepoName: "code-map", Category: "library"}
 }
 
 func (w *world) enter(name string) error {
@@ -66,6 +67,9 @@ func (w *world) deps() Dependencies {
 				return ProjectSetup{}, err
 			}
 			return w.setup, nil
+		},
+		Covering: func(ctx context.Context, r Resolved) ([]string, error) {
+			return w.covering, w.fail["covering"]
 		},
 		Check: func(ctx context.Context, r Resolved) error {
 			w.resolved = append(w.resolved, r)
@@ -139,9 +143,9 @@ func (w *world) deps() Dependencies {
 			w.wrappers[r.RepoName] = r.Wrapper
 			return changed, nil
 		},
-		Companion: func(ctx context.Context, r Resolved) (bool, error) {
+		Companion: func(ctx context.Context, r Resolved, repo string) (bool, error) {
 			w.resolved = append(w.resolved, r)
-			if err := w.enter("companion " + r.RepoDir); err != nil {
+			if err := w.enter("companion " + r.RepoDir + " for " + repo); err != nil {
 				return false, err
 			}
 			changed := !w.companions[r.RepoDir]
@@ -185,14 +189,15 @@ func TestRunResolvesOnceAndRunsStepsInOrderWithURLFlow(t *testing.T) {
 	repoDir := filepath.Join(wrapper, "main")
 	url := "git@github.com:Org/code-map.git"
 	want := Resolved{Workspace: w.workspace, Project: "ply", ProjectRoot: w.setup.Root, RepoName: "code-map", Wrapper: wrapper, RepoDir: repoDir,
-		Leaf: "main", Branch: "main", Remote: "origin", GitHubOwner: "Org"}
+		Leaf: "main", Branch: "main", Remote: "origin", GitHubOwner: "Org", Category: "library"}
 	if result.Resolved != want || result.SSHURL != url || !reflect.DeepEqual(result.Steps, allSteps(true)) {
 		t.Fatalf("result %+v", result)
 	}
-	// The planning repository is established as a repository of its own in the same wrapper.
+	// The planning repository is established as a repository of its own in the
+	// same wrapper, without category: it is the planning companion.
 	planDir, planURL := filepath.Join(wrapper, "code-map-plan"), "git@github.com:Org/code-map-plan.git"
 	wantPlan := want
-	wantPlan.RepoName, wantPlan.Leaf, wantPlan.RepoDir = "code-map-plan", "code-map-plan", planDir
+	wantPlan.RepoName, wantPlan.Leaf, wantPlan.RepoDir, wantPlan.Category = "code-map-plan", "code-map-plan", planDir, ""
 	if PlanRepo(want) != wantPlan {
 		t.Fatalf("planning repository %+v", PlanRepo(want))
 	}
@@ -201,13 +206,14 @@ func TestRunResolvesOnceAndRunsStepsInOrderWithURLFlow(t *testing.T) {
 	if PlanRepo(onDev) != wantPlan {
 		t.Fatalf("planning repository of a repository on dev %+v", PlanRepo(onDev))
 	}
-	// check, commit, define, metadata and plan get the repository; the plan's define, metadata and companion get the planning repository.
+	// check, commit, define, metadata and plan get the repository; the plan's define, metadata and companion get the planning
+	// repository, and the companion also the repository it plans for.
 	if !reflect.DeepEqual(w.resolved, []Resolved{want, want, want, want, want, wantPlan, wantPlan, wantPlan}) {
 		t.Fatalf("adapters got %+v", w.resolved)
 	}
 	wantCalls := []string{"prepare", "check", "observe " + wrapper, "init " + repoDir + " main", "commit " + repoDir, "github Org/code-map",
 		"remote " + repoDir + " origin " + url, "define code-map", "metadata code-map", "plan " + wrapper,
-		"github Org/code-map-plan", "remote " + planDir + " origin " + planURL, "define code-map-plan", "metadata code-map-plan", "companion " + planDir}
+		"github Org/code-map-plan", "remote " + planDir + " origin " + planURL, "define code-map-plan", "metadata code-map-plan", "companion " + planDir + " for code-map"}
 	if !reflect.DeepEqual(w.calls, wantCalls) {
 		t.Fatalf("calls\n%q\nwant\n%q", w.calls, wantCalls)
 	}
@@ -277,12 +283,17 @@ func TestRunRejectsStaticRequestWithoutPrepare(t *testing.T) {
 		"dot":                func(r *Request) { r.RepoName = "." },
 		"separator":          func(r *Request) { r.RepoName = "a/b" },
 		"absolute":           func(r *Request) { r.RepoName = "/abs" },
+		"no category":        func(r *Request) { r.Category = "" },
+		"unknown category":   func(r *Request) { r.Category = "analysis" },
 	} {
 		req := w.request()
 		edit(&req)
 		_, err := Run(context.Background(), req, w.deps())
 		if requireStop(t, err, StepPrepare, ErrInvalid); len(w.calls) != 0 {
 			t.Fatalf("%s: calls %q", name, w.calls)
+		}
+		if strings.Contains(name, "category") && !strings.Contains(err.Error(), "--category") || name == "unknown category" && !strings.Contains(err.Error(), `"analysis" is not one of ui, service, batch, library, contract, cli, infra, docs, other`) {
+			t.Fatalf("%s: %v", name, err)
 		}
 	}
 	for name, overrides := range map[string]Overrides{
@@ -299,6 +310,48 @@ func TestRunRejectsStaticRequestWithoutPrepare(t *testing.T) {
 	requireNoPath(t, filepath.Join(w.setup.Root, "code-map"))
 }
 
+// A repository that a planning companion already plans for gets no planning
+// repository of its own: the planning steps are left out and the result names
+// the companion. Its own planning repository is no such companion, so a rerun
+// goes through its steps as before.
+func TestRunLeavesOutThePlanningRepositoryWhenACompanionPlansForTheRepository(t *testing.T) {
+	w := newWorld(t)
+	w.covering = []string{"/plans/all", "/plans/code"}
+	result, err := Run(context.Background(), w.request(), w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(w.setup.Root, "code-map")
+	repoDir := filepath.Join(wrapper, "main")
+	if result.Resolved.PlannedBy != "/plans/all, /plans/code" || !reflect.DeepEqual(result.Steps, allSteps(true)[:7]) {
+		t.Fatalf("result %+v", result)
+	}
+	wantCalls := []string{"prepare", "check", "observe " + wrapper, "init " + repoDir + " main", "commit " + repoDir, "github Org/code-map",
+		"remote " + repoDir + " origin git@github.com:Org/code-map.git", "define code-map", "metadata code-map"}
+	if !reflect.DeepEqual(w.calls, wantCalls) {
+		t.Fatalf("calls\n%q\nwant\n%q", w.calls, wantCalls)
+	}
+	// The check sees that the repository is planned for, so it does not ask for a planning template.
+	if w.resolved[0].PlannedBy != "/plans/all, /plans/code" {
+		t.Fatalf("check got %+v", w.resolved[0])
+	}
+	requireNoPath(t, filepath.Join(wrapper, "code-map-plan"))
+
+	own := newWorld(t)
+	own.covering = []string{"/plans/all", filepath.Join(own.setup.Root, "code-map", "code-map-plan")}
+	result, err = Run(context.Background(), own.request(), own.deps())
+	if err != nil || result.Resolved.PlannedBy != "" || !reflect.DeepEqual(result.Steps, allSteps(true)) {
+		t.Fatalf("with its own planning repository registered: %+v, error %v", result, err)
+	}
+
+	failing := newWorld(t)
+	failing.fail["covering"] = errors.New("unreadable definitions")
+	result, err = Run(context.Background(), failing.request(), failing.deps())
+	if requireStop(t, err, StepCheck, ErrInvalid); !reflect.DeepEqual(failing.calls, []string{"prepare"}) || result.Steps != nil {
+		t.Fatalf("calls %q, result %+v", failing.calls, result)
+	}
+}
+
 func TestRunFullRerunIsUnchangedToTheEnd(t *testing.T) {
 	w := newWorld(t)
 	if _, err := Run(context.Background(), w.request(), w.deps()); err != nil {
@@ -310,13 +363,13 @@ func TestRunFullRerunIsUnchangedToTheEnd(t *testing.T) {
 		t.Fatalf("rerun %+v, error %v", result, err)
 	}
 	// The wrapper now exists, so nesting is observed at the repository directory.
-	if w.calls[2] != "observe "+result.Resolved.RepoDir || w.calls[len(w.calls)-1] != "companion "+PlanRepo(result.Resolved).RepoDir {
+	if w.calls[2] != "observe "+result.Resolved.RepoDir || w.calls[len(w.calls)-1] != "companion "+PlanRepo(result.Resolved).RepoDir+" for code-map" {
 		t.Fatalf("calls %q", w.calls)
 	}
 }
 
 func TestRunWithMissingDependencyMakesNoCallsAndNoDirectory(t *testing.T) {
-	for _, field := range []string{"Prepare", "Check", "Observe", "Init", "GitHub", "Remote", "Define", "SetWrapper", "Companion"} {
+	for _, field := range []string{"Prepare", "Covering", "Check", "Observe", "Init", "GitHub", "Remote", "Define", "SetWrapper", "Companion"} {
 		w := newWorld(t)
 		d := w.deps()
 		reflect.ValueOf(&d).Elem().FieldByName(field).Set(reflect.Zero(reflect.ValueOf(d).FieldByName(field).Type()))
@@ -482,7 +535,7 @@ func failAt(d Dependencies, name string, err error) Dependencies {
 			return define(ctx, r)
 		}
 	case "companion":
-		d.Companion = func(context.Context, Resolved) (bool, error) { return false, err }
+		d.Companion = func(context.Context, Resolved, string) (bool, error) { return false, err }
 	case "metadata":
 		d.SetWrapper = func(ctx context.Context, r Resolved) (bool, error) {
 			if hit(r.RepoName) {

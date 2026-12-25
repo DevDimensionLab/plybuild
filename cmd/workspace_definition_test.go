@@ -15,8 +15,8 @@ type fakeDefinitionRepos struct {
 	err    error
 }
 
-func (f *fakeDefinitionRepos) add(project, repo, path string) (workspace.DefinitionRepoResult, error) {
-	f.calls = append(f.calls, []string{project, repo, path})
+func (f *fakeDefinitionRepos) add(project, repo, path, category string) (workspace.DefinitionRepoResult, error) {
+	f.calls = append(f.calls, []string{project, repo, path, category})
 	return f.result, f.err
 }
 
@@ -59,11 +59,11 @@ func TestWorkspaceDefinitionRepoAddReportsOutcomes(t *testing.T) {
 		{false, "Repository ply-code-map (ply-code-map) already in Project ply.\n"},
 	} {
 		fake := &fakeDefinitionRepos{result: workspace.DefinitionRepoResult{Workspace: "/w", ProjectID: "ply", RepoID: "ply-code-map", Path: "ply-code-map", Changed: tc.changed}}
-		stdout, stderr, err := executeDefinition(t, fake, "repo", "add", "ply", "ply-code-map", "../ply-code-map")
+		stdout, stderr, err := executeDefinition(t, fake, "repo", "add", "ply", "ply-code-map", "../ply-code-map", "--category", "cli")
 		if err != nil || stdout != tc.want || stderr != "" {
 			t.Fatalf("stdout %q, stderr %q, error %v", stdout, stderr, err)
 		}
-		if want := [][]string{{"ply", "ply-code-map", "../ply-code-map"}}; !reflect.DeepEqual(fake.calls, want) {
+		if want := [][]string{{"ply", "ply-code-map", "../ply-code-map", "cli"}}; !reflect.DeepEqual(fake.calls, want) {
 			t.Fatalf("calls %v", fake.calls)
 		}
 	}
@@ -71,7 +71,7 @@ func TestWorkspaceDefinitionRepoAddReportsOutcomes(t *testing.T) {
 
 func TestWorkspaceDefinitionRepoAddReportsErrors(t *testing.T) {
 	fake := &fakeDefinitionRepos{err: workspace.ProjectInvalidArguments("Project other is not defined")}
-	stdout, stderr, err := executeDefinition(t, fake, "repo", "add", "other", "x", "x")
+	stdout, stderr, err := executeDefinition(t, fake, "repo", "add", "other", "x", "x", "--category", "cli")
 	if ExitCode(err) != 1 || stdout != "" || stderr != "Error: workspace_project_invalid_arguments: Project other is not defined\n" {
 		t.Fatalf("stdout %q, stderr %q, error %v", stdout, stderr, err)
 	}
@@ -82,9 +82,12 @@ func TestWorkspaceDefinitionRepoAddRejectsBeforeCall(t *testing.T) {
 		args   []string
 		stderr string
 	}{
-		{[]string{"repo", "add", "--json", "ply", "x", "x"}, "Error: invalid: JSON output is not supported\n"},
-		{[]string{"repo", "add", "--force", "ply", "x", "x"}, "Error: invalid: --force is not supported\n"},
-		{[]string{"repo", "add", "ply", "x"}, "Error: accepts 3 arg(s), received 2\n"},
+		{[]string{"repo", "add", "--json", "ply", "x", "x", "--category", "cli"}, "Error: invalid: JSON output is not supported\n"},
+		{[]string{"repo", "add", "--force", "ply", "x", "x", "--category", "cli"}, "Error: invalid: --force is not supported\n"},
+		{[]string{"repo", "add", "ply", "x", "--category", "cli"}, "Error: accepts 3 arg(s), received 2\n"},
+		// A repository is registered with its category, one of the fixed list.
+		{[]string{"repo", "add", "ply", "x", "x"}, "Error: workspace_project_invalid_arguments: a category is required: one of ui, service, batch, library, contract, cli, infra, docs, other\n"},
+		{[]string{"repo", "add", "ply", "x", "x", "--category", "analysis"}, "Error: workspace_project_invalid_arguments: category \"analysis\" must be one of ui, service, batch, library, contract, cli, infra, docs, other\n"},
 	} {
 		fake := &fakeDefinitionRepos{err: errors.New("must not be called")}
 		stdout, stderr, err := executeDefinition(t, fake, tc.args...)

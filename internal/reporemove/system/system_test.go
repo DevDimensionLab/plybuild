@@ -120,7 +120,7 @@ func (f fixture) create(t *testing.T) repoestablish.Result {
 	// definition, wrapper and companion registration, are separate cases.
 	deps.Commit = func(context.Context, repoestablish.Resolved) (bool, error) { return false, nil }
 	deps.Plan = func(context.Context, repoestablish.Resolved) (bool, error) { return false, nil }
-	deps.Companion = func(context.Context, repoestablish.Resolved) (bool, error) { return false, nil }
+	deps.Companion = func(context.Context, repoestablish.Resolved, string) (bool, error) { return false, nil }
 	deps.GitHub = func(context.Context, string, string) (string, bool, error) { return f.url, false, nil }
 	remote, define, setWrapper := deps.Remote, deps.Define, deps.SetWrapper
 	deps.Remote = func(ctx context.Context, dir, name, url string) (bool, error) {
@@ -141,7 +141,7 @@ func (f fixture) create(t *testing.T) repoestablish.Result {
 		}
 		return setWrapper(ctx, r)
 	}
-	result, err := repoestablish.Run(context.Background(), repoestablish.Request{Workspace: f.root, Project: "ply", RepoName: "map",
+	result, err := repoestablish.Run(context.Background(), repoestablish.Request{Workspace: f.root, Project: "ply", RepoName: "map", Category: "library",
 		Overrides: repoestablish.Overrides{GitHubOwner: "tester"}}, deps)
 	if err != nil {
 		t.Fatal(err)
@@ -716,7 +716,7 @@ func TestReRegistrationBeforeRenameKeepsWrapper(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := workspace.AddDefinitionRepo(d, "ply", "map", "map/main", ""); err != nil {
+		if _, err := workspace.AddDefinitionRepo(d, "ply", "map", "map/main", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}

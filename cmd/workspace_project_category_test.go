@@ -1,0 +1,410 @@
+package cmd
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+)
+
+// categoryCommandFixture is a workspace whose Project trip has the members
+// api and web without category, defined by ply workspace init --discover.
+func categoryCommandFixture(t *testing.T) (taskwork.Dependencies, string, string) {
+	t.Helper()
+	d, root := viewFixture(t)
+	for _, repo := range []string{"api", "web"} {
+		fixtureRepo(t, filepath.Join(root, repo))
+	}
+	out, err := runWorkspaceView(t, d, "init", "--discover", "--project", "trip")
+	if err != nil {
+		t.Fatalf("init --discover: %v", err)
+	}
+	return d, root, out
+}
+
+// init --discover registers the repositories without category and prints the
+// command that sets it, one line per repository.
+func TestWorkspaceInitDiscoverNamesTheRepositoriesWithoutCategory(t *testing.T) {
+	t.Parallel()
+	d, root, out := categoryCommandFixture(t)
+	const set = "ply workspace project repo-category set trip --repo %s --category <ui|service|batch|library|contract|cli|infra|docs|other>\n"
+	want := "Ply workspace " + root + ": Project trip defined in ply-workspace.json with 2 repositories.\n" +
+		"  api  api  no origin\n  web  web  no origin\n" +
+		"  no category: " + strings.Replace(set, "%s", "api", 1) + "  no category: " + strings.Replace(set, "%s", "web", 1)
+	if out != want {
+		t.Fatalf("init --discover = %q, want %q", out, want)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile))
+	if err != nil || strings.Contains(string(raw), "category") {
+		t.Fatalf("definitions %s %v", raw, err)
+	}
+	if _, err := runWorkspaceView(t, d, "project", "repo-category", "set", "trip", "--repo", "api", "--category", "contract"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runWorkspaceView(t, d, "init", "--discover", "--project", "trip")
+	if err != nil || strings.Contains(out, "--repo api") || !strings.Contains(out, "  no category: "+strings.Replace(set, "%s", "web", 1)) {
+		t.Fatalf("rerun = %q, %v", out, err)
+	}
+}
+
+func TestWorkspaceProjectRepoCategorySetCommand(t *testing.T) {
+	t.Parallel()
+	d, root, _ := categoryCommandFixture(t)
+	out, err := runWorkspaceView(t, d, "project", "repo-category", "set", "trip", "--repo", "web", "--category", "ui")
+	if err != nil || out != "Updated Project trip metadata in ply-workspace.json.\n" {
+		t.Fatalf("set = %q, %v", out, err)
+	}
+	out, err = runWorkspaceView(t, d, "project", "repo-category", "set", "trip", "--repo", "web", "--category", "ui", "--format", "json")
+	var decoded struct {
+		Kind         string `json:"kind"`
+		Changed      *bool  `json:"changed"`
+		Repositories []struct {
+			ID       string  `json:"repo_id"`
+			Category *string `json:"category"`
+		} `json:"repositories"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &decoded) != nil || decoded.Kind != workspace.ProjectReadbackKind || decoded.Changed == nil || *decoded.Changed ||
+		len(decoded.Repositories) != 2 || decoded.Repositories[0].Category != nil || decoded.Repositories[1].Category == nil || *decoded.Repositories[1].Category != "ui" {
+		t.Fatalf("unchanged set = %q, %v", out, err)
+	}
+	before, _ := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile))
+	for want, args := range map[string][]string{
+		`category "analysis" must be one of ui, service, batch, library, contract, cli, infra, docs, other`: {"trip", "--repo", "web", "--category", "analysis"},
+		"a category is required: one of ui, service,":                                                       {"trip", "--repo", "web"},
+		`repository ID "" must match`:                                                                       {"trip", "--category", "ui"},
+		"repository cli is not a member":                                                                    {"trip", "--repo", "cli", "--category", "cli"},
+		"expected exactly one Project ID":                                                                   {"--repo", "web", "--category", "ui"},
+		"--format must be text or json":                                                                     {"trip", "--repo", "web", "--category", "ui", "--format", "yaml"},
+	} {
+		out, err := runWorkspaceView(t, d, append([]string{"project", "repo-category", "set"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), string(workspace.ErrorProjectInvalidArguments)+":") || out != "" {
+			t.Errorf("%v: %q %v", args, out, err)
+		}
+	}
+	if after, _ := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile)); string(after) != string(before) {
+		t.Fatal("a refused or unchanged category rewrote the definitions")
+	}
+
+	text, err := runWorkspaceView(t, d, "project", "show", "trip")
+	if err != nil || !strings.Contains(text, "  api:\n    locator: "+filepath.Join(root, "api")+"\n    git common directory: "+filepath.Join(root, "api", ".git")+"\n    category: not set\n") ||
+		!strings.Contains(text, "    git common directory: "+filepath.Join(root, "web", ".git")+"\n    category: ui\n") {
+		t.Fatalf("project show = %q, %v", text, err)
+	}
+}
+
+func TestWorkspaceProjectPartAndRelationCommands(t *testing.T) {
+	t.Parallel()
+	d, root, _ := categoryCommandFixture(t)
+	for _, dir := range []string{filepath.Join(root, "api", "openapi"), filepath.Join(root, "web", "contract")} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runWorkspaceView(t, d, append([]string{"project"}, args...)...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out
+	}
+	const updated, kept = "Updated Project trip metadata in ply-workspace.json.\n", "Kept Project trip metadata in ply-workspace.json.\n"
+	for _, step := range []struct {
+		want string
+		args []string
+	}{
+		{updated, []string{"part", "set", "trip", "--repo", "api", "--path", "openapi", "--category", "contract"}},
+		{kept, []string{"part", "set", "trip", "--repo", "api", "--path", "./openapi/", "--category", "contract"}},
+		{updated, []string{"part", "set", "trip", "--repo", "web", "--path", "contract", "--category", "contract"}},
+		{updated, []string{"relation", "add", "trip", "--type", "contract_for", "--from", "api:openapi", "--to", "api"}},
+		{updated, []string{"relation", "add", "trip", "--type", "copy_of", "--from", "web:contract", "--to", "api:openapi"}},
+		{updated, []string{"relation", "add", "trip", "--type", "backend", "--from", "web", "--to", "api"}},
+		{kept, []string{"relation", "add", "trip", "--type", "backend", "--from", "web", "--to", "api"}},
+		{updated, []string{"relation", "add", "trip", "--type", "client_for", "--from", "web", "--to", "api"}},
+		{updated, []string{"relation", "remove", "trip", "--type", "client_for", "--from", "web", "--to", "api"}},
+		{kept, []string{"relation", "remove", "trip", "--type", "client_for", "--from", "web", "--to", "api"}},
+	} {
+		if out := run(step.args...); out != step.want {
+			t.Fatalf("%v = %q, want %q", step.args, out, step.want)
+		}
+	}
+
+	text := run("show", "trip")
+	want := "Repositories:\n" +
+		"  api:\n    locator: " + filepath.Join(root, "api") + "\n    git common directory: " + filepath.Join(root, "api", ".git") + "\n    category: not set\n    parts:\n      openapi: contract\n" +
+		"  web:\n    locator: " + filepath.Join(root, "web") + "\n    git common directory: " + filepath.Join(root, "web", ".git") + "\n    category: not set\n    parts:\n      contract: contract\n" +
+		"Relations:\n  backend: web -> api\n  contract_for: api:openapi -> api\n  copy_of: web:contract -> api:openapi\n"
+	if !strings.HasSuffix(text, want) {
+		t.Fatalf("project show = %q, want the end %q", text, want)
+	}
+
+	before, _ := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile))
+	for want, args := range map[string][]string{
+		"part spec is not a directory of repository api":                                               {"part", "set", "trip", "--repo", "api", "--path", "spec", "--category", "contract"},
+		`part path "../web" must be a directory below the repository`:                                  {"part", "set", "trip", "--repo", "api", "--path", "../web", "--category", "contract"},
+		`category "analysis" must be one of ui, service,`:                                              {"part", "set", "trip", "--repo", "api", "--path", "openapi", "--category", "analysis"},
+		"a category is required: one of ui, service,":                                                  {"part", "set", "trip", "--repo", "api", "--path", "openapi"},
+		`part path "" must be a directory below the repository`:                                        {"part", "remove", "trip", "--repo", "api"},
+		`relation type "docs_of" must be one of backend, contract_for, client_for, infra_for, copy_of`: {"relation", "add", "trip", "--type", "docs_of", "--from", "web", "--to", "api"},
+		"a relation type is required: one of backend,":                                                 {"relation", "add", "trip", "--from", "web", "--to", "api"},
+		"cli is no repository or registered part of Project trip":                                      {"relation", "add", "trip", "--type", "backend", "--from", "cli", "--to", "api"},
+		"api:spec is no repository or registered part of Project trip":                                 {"relation", "add", "trip", "--type", "copy_of", "--from", "web:contract", "--to", "api:spec"},
+		`repository ID "" must match`:                                                                  {"relation", "add", "trip", "--type", "backend", "--from", "web"},
+		`repository ID "API" must match`:                                                               {"relation", "remove", "trip", "--type", "backend", "--from", "web", "--to", "API:openapi"},
+	} {
+		out, err := runWorkspaceView(t, d, append([]string{"project"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), string(workspace.ErrorProjectInvalidArguments)+":") || out != "" {
+			t.Errorf("%v: %q %v", args, out, err)
+		}
+	}
+	if after, _ := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile)); string(after) != string(before) {
+		t.Fatal("a refused part or relation rewrote the definitions")
+	}
+
+	// part remove lists the relations that left with the part, in text and JSON.
+	if out := run("part", "remove", "trip", "--repo", "web", "--path", "contract"); out != updated+"Removed relation copy_of: web:contract -> api:openapi\n" {
+		t.Fatalf("part remove = %q", out)
+	}
+	var removal struct {
+		Kind         string           `json:"kind"`
+		Changed      *bool            `json:"changed"`
+		Removed      []map[string]any `json:"removed_relations"`
+		Relations    []map[string]any `json:"relations"`
+		Repositories []struct {
+			Parts []map[string]any `json:"parts"`
+		} `json:"repositories"`
+	}
+	out := run("part", "remove", "trip", "--repo", "api", "--path", "openapi", "--format", "json")
+	node := func(repo string, path any) map[string]any { return map[string]any{"repo": repo, "path": path} }
+	if err := json.Unmarshal([]byte(out), &removal); err != nil || removal.Kind != workspace.ProjectReadbackKind || removal.Changed == nil || !*removal.Changed ||
+		!reflect.DeepEqual(removal.Removed, []map[string]any{{"type": "contract_for", "from": node("api", "openapi"), "to": node("api", nil)}}) ||
+		!reflect.DeepEqual(removal.Relations, []map[string]any{{"type": "backend", "from": node("web", nil), "to": node("api", nil)}}) ||
+		len(removal.Repositories) != 2 || len(removal.Repositories[0].Parts) != 0 {
+		t.Fatalf("part remove JSON = %s, %v", out, err)
+	}
+	if out := run("part", "remove", "trip", "--repo", "api", "--path", "openapi", "--format", "json"); !strings.Contains(out, `"changed":false`) || !strings.Contains(out, `"removed_relations":[]`) {
+		t.Fatalf("part remove of a part that is not registered = %s", out)
+	}
+	if out := run("remove-member", "trip", "--repo", "web"); out != "Removed repository member web (web) from project trip in Ply workspace "+root+".\nRemoved relation backend: web -> api\n" {
+		t.Fatalf("remove-member = %q", out)
+	}
+}
+
+// graphNode is one row of the owner's table of 2026-12-25: a repository
+// (<repo-id>) or a part of one (<repo-id>:<path>), its category and its
+// relations as "<type> <node>".
+type graphNode struct {
+	node, category string
+	relations      []string
+}
+
+// The repositories of the Projects trainloop and trip, as the model must hold
+// them: a service with its contract as a part, clients with copies of it, a
+// documentation repository with the deployment as a part, and a contract that
+// is a repository of its own.
+var graphProjects = map[string][]graphNode{
+	"trainloop": {
+		{"trainloop-core", "service", nil},
+		{"trainloop-core:openapi", "contract", []string{"contract_for trainloop-core"}},
+		{"trainloop-web", "ui", []string{"backend trainloop-core"}},
+		{"trainloop-web:contract", "contract", []string{"copy_of trainloop-core:openapi"}},
+		{"trainloop-cli", "cli", []string{"backend trainloop-core"}},
+		{"trainloop-cli:contract", "contract", []string{"copy_of trainloop-core:openapi"}},
+		{"trainloop", "docs", nil},
+		{"trainloop:deploy", "infra", []string{"infra_for trainloop-core", "infra_for trainloop-web"}},
+	},
+	"trip": {
+		{"trip-service", "service", nil},
+		{"trip-openapi", "contract", []string{"contract_for trip-service"}},
+		{"trip-service:modules/tripos-api-contract", "contract", []string{"copy_of trip-openapi"}},
+		{"trip-frontend", "ui", []string{"backend trip-service"}},
+		{"trip-ios", "ui", []string{"backend trip-service"}},
+		{"trip-cli", "cli", []string{"backend trip-service"}},
+		{"trip-ios:OpenAPI", "contract", []string{"copy_of trip-openapi"}},
+		{"trip-systemdoc", "docs", nil},
+		{"trip-roadtrip-europa-2026", "docs", nil},
+		{"trip-workflow", "cli", nil},
+	},
+}
+
+// The whole table is registered with the commands in one workspace and read
+// back from project show: every repository with its category and parts, every
+// relation, and repo_count as the number of repositories.
+func TestWorkspaceProjectHoldsTheTrainloopAndTripGraph(t *testing.T) {
+	t.Parallel()
+	d, root := viewFixture(t)
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runWorkspaceView(t, d, append([]string{"project"}, args...)...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out
+	}
+	type shownNode struct {
+		Repo string  `json:"repo"`
+		Path *string `json:"path"`
+	}
+	type shownProject struct {
+		Project struct {
+			RepoCount int `json:"repo_count"`
+		} `json:"project"`
+		Repositories []struct {
+			ID       string  `json:"repo_id"`
+			Category *string `json:"category"`
+			Parts    []struct {
+				Path     string `json:"path"`
+				Category string `json:"category"`
+			} `json:"parts"`
+		} `json:"repositories"`
+		Relations []struct {
+			Type string    `json:"type"`
+			From shownNode `json:"from"`
+			To   shownNode `json:"to"`
+		} `json:"relations"`
+	}
+	for project, nodes := range graphProjects {
+		wrapper := filepath.Join(root, project)
+		var repos []string
+		for _, n := range nodes {
+			repo, part, isPart := strings.Cut(n.node, ":")
+			if !isPart {
+				fixtureRepo(t, filepath.Join(wrapper, repo))
+				repos = append(repos, repo)
+			} else if err := os.MkdirAll(filepath.Join(wrapper, repo, filepath.FromSlash(part)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		category := func(node string) string {
+			for _, n := range nodes {
+				if n.node == node {
+					return n.category
+				}
+			}
+			t.Fatalf("no node %s", node)
+			return ""
+		}
+		// The first two repositories come with the Project, the rest as members.
+		run("add", project, "--name", project, "--wrapper", wrapper,
+			"--repo", repos[0]+"="+filepath.Join(wrapper, repos[0]), "--category", repos[0]+"="+category(repos[0]),
+			"--repo", repos[1]+"="+filepath.Join(wrapper, repos[1]), "--category", repos[1]+"="+category(repos[1]))
+		for _, repo := range repos[2:] {
+			run("add-member", project, "--repo", repo+"="+filepath.Join(wrapper, repo), "--category", category(repo))
+		}
+		wantRepos, wantRelations := map[string]string{}, []string{}
+		for _, n := range nodes {
+			repo, part, isPart := strings.Cut(n.node, ":")
+			if isPart {
+				run("part", "set", project, "--repo", repo, "--path", part, "--category", n.category)
+				wantRepos[repo] += " " + part + "=" + n.category
+			} else {
+				wantRepos[repo] = n.category + wantRepos[repo]
+			}
+		}
+		for _, n := range nodes {
+			for _, relation := range n.relations {
+				relationType, target, _ := strings.Cut(relation, " ")
+				run("relation", "add", project, "--type", relationType, "--from", n.node, "--to", target)
+				wantRelations = append(wantRelations, relationType+" "+n.node+" "+target)
+			}
+		}
+
+		var shown shownProject
+		out := run("show", "--format", "json", "--", project)
+		if err := json.Unmarshal([]byte(out), &shown); err != nil {
+			t.Fatalf("project show %s: %v", out, err)
+		}
+		gotRepos := map[string]string{}
+		for _, r := range shown.Repositories {
+			if r.Category == nil {
+				t.Fatalf("repository %s has no category in %s", r.ID, out)
+			}
+			gotRepos[r.ID] = *r.Category
+			for _, part := range r.Parts {
+				gotRepos[r.ID] += " " + part.Path + "=" + part.Category
+			}
+		}
+		node := func(n shownNode) string {
+			if n.Path == nil {
+				return n.Repo
+			}
+			return n.Repo + ":" + *n.Path
+		}
+		gotRelations := []string{}
+		for _, r := range shown.Relations {
+			gotRelations = append(gotRelations, r.Type+" "+node(r.From)+" "+node(r.To))
+		}
+		sort.Strings(gotRelations)
+		sort.Strings(wantRelations)
+		if !reflect.DeepEqual(gotRepos, wantRepos) || !reflect.DeepEqual(gotRelations, wantRelations) || shown.Project.RepoCount != len(repos) || len(shown.Repositories) != len(repos) {
+			t.Fatalf("Project %s:\nrepositories %v\nwant         %v\nrelations %v\nwant      %v\nrepo_count %d of %d", project, gotRepos, wantRepos, gotRelations, wantRelations, shown.Project.RepoCount, len(repos))
+		}
+	}
+	// Each Project has what the table gives it and nothing else.
+	if len(graphProjects["trainloop"]) != 8 || len(graphProjects["trip"]) != 10 {
+		t.Fatal("the table lost rows")
+	}
+}
+
+// companion add --repo names the repositories a planning companion plans for.
+// project show gives them, and the repository registered at the companion's
+// path, in JSON and text.
+func TestWorkspaceProjectCompanionAddStoresTheRepositoriesItPlansFor(t *testing.T) {
+	t.Parallel()
+	d, root, _ := categoryCommandFixture(t)
+	plans := filepath.Join(root, "plans")
+	if err := os.Mkdir(plans, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runWorkspaceView(t, d, append([]string{"project"}, args...)...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out
+	}
+	const updated = "Updated Project trip metadata in ply-workspace.json.\n"
+	if out := run("companion", "add", "trip", "--role", "planning", "--path", "plans", "--repo", "web", "--repo", "api"); out != updated {
+		t.Fatalf("companion add = %q", out)
+	}
+	if out := run("companion", "add", "trip", "--role", "planning", "--path", "api"); out != updated {
+		t.Fatalf("companion add of a repository = %q", out)
+	}
+	var shown struct {
+		Project struct {
+			Companions []map[string]any `json:"companions"`
+		} `json:"project"`
+	}
+	out := run("show", "--format", "json", "--", "trip")
+	want := []map[string]any{
+		{"role": "planning", "locator": filepath.Join(root, "api"), "repos": []any{}, "repo_id": "api"},
+		{"role": "planning", "locator": plans, "repos": []any{"api", "web"}, "repo_id": nil},
+	}
+	if err := json.Unmarshal([]byte(out), &shown); err != nil || !reflect.DeepEqual(shown.Project.Companions, want) {
+		t.Fatalf("project show = %s, %v", out, err)
+	}
+	if text := run("show", "trip"); !strings.HasSuffix(text, "Companions:\n  planning: "+filepath.Join(root, "api")+"\n  planning: "+plans+" (repos: api, web)\n") {
+		t.Fatalf("project show = %q", text)
+	}
+	before, _ := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile))
+	for want, args := range map[string][]string{
+		"repository cli is not a member of Project trip": {"companion", "add", "trip", "--role", "planning", "--path", "plans", "--repo", "cli"},
+		"only companion add --role planning takes it":    {"companion", "add", "trip", "--role", "docs", "--path", "plans", "--repo", "api"},
+		"unknown flag: --repo":                           {"companion", "remove", "trip", "--role", "planning", "--path", "plans", "--repo", "api"},
+	} {
+		out, err := runWorkspaceView(t, d, append([]string{"project"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), want) || out != "" {
+			t.Errorf("%v: %q %v", args, out, err)
+		}
+	}
+	if after, _ := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile)); string(after) != string(before) {
+		t.Fatal("a refused companion rewrote the definitions")
+	}
+}

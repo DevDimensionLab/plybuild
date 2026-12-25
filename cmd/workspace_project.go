@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -14,7 +15,7 @@ import (
 type workspaceProjectServices struct {
 	addMember    func(workspace.ProjectID, workspace.RepoInput) (workspace.ProjectResult, error)
 	moveMember   func(workspace.ProjectID, workspace.RepoID, workspace.RepoInput) (workspace.ProjectResult, error)
-	removeMember func(workspace.ProjectID, workspace.RepoID) (workspace.DefinitionRepoResult, error)
+	removeMember func(workspace.ProjectID, workspace.RepoID) (workspace.MemberRemoval, error)
 	add          func(workspace.ProjectAddInput) (workspace.ProjectResult, error)
 	show         func(workspace.ProjectID) (workspace.ProjectResult, error)
 	list         func() (workspace.ProjectListResult, error)
@@ -28,7 +29,7 @@ func newWorkspaceProjectCommand(dependencies taskwork.Dependencies) *cobra.Comma
 		moveMember: func(id workspace.ProjectID, repo workspace.RepoID, to workspace.RepoInput) (workspace.ProjectResult, error) {
 			return workspace.MoveProjectMember(dependencies.Dependencies, id, repo, to)
 		},
-		removeMember: func(id workspace.ProjectID, repo workspace.RepoID) (workspace.DefinitionRepoResult, error) {
+		removeMember: func(id workspace.ProjectID, repo workspace.RepoID) (workspace.MemberRemoval, error) {
 			return workspace.RemoveProjectMember(dependencies.Dependencies, id, repo)
 		},
 		add: func(input workspace.ProjectAddInput) (workspace.ProjectResult, error) {
@@ -43,6 +44,7 @@ func newWorkspaceProjectCommand(dependencies taskwork.Dependencies) *cobra.Comma
 	})
 	command.AddCommand(newWorkspaceProjectRemoveCommand(dependencies))
 	addWorkspaceProjectMetadataCommands(command, dependencies)
+	command.AddCommand(newWorkspaceProjectCategoryCommands(dependencies.Dependencies)...)
 	return command
 }
 
@@ -51,26 +53,26 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 		Use:     "project",
 		Short:   "Manage projects in a Ply workspace",
 		Long:    "Register and inspect projects owned by the containing Ply workspace.",
-		Example: "  ply workspace project add ply --name Ply --wrapper ../ply --repo ply=../ply/main\n  ply workspace project list",
+		Example: "  ply workspace project add ply --name Ply --wrapper ../ply --repo ply=../ply/main --category ply=cli\n  ply workspace project list",
 	}
 
 	var name string
 	var wrapper string
-	var repositoryValues []string
+	var repositoryValues, categoryValues []string
 	addCommand := &cobra.Command{
 		Use:     "add <project-id>",
 		Short:   "Register a project and any explicit repository members",
-		Long:    "Register one project, its wrapper, and any explicit Git repository members in the containing Ply workspace.\nWithout --repo the project has no repositories.",
-		Example: "  ply workspace project add ply --name Ply --wrapper ../ply --repo ply=../ply/main",
+		Long:    "Register one project, its wrapper, and any explicit Git repository members in the containing Ply workspace.\nWithout --repo the project has no repositories. Each repository needs its category as --category <repo-id>=<category>: " + workspace.CategoryList() + ".",
+		Example: "  ply workspace project add ply --name Ply --wrapper ../ply --repo ply=../ply/main --category ply=cli",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 1 {
 				return workspace.ProjectInvalidArguments(fmt.Sprintf("expected exactly one project ID, got %d arguments", len(args)))
 			}
-			_, err := workspace.ParseProjectAddInput(args[0], name, wrapper, repositoryValues)
+			_, err := workspace.ParseProjectAddInput(args[0], name, wrapper, repositoryValues, categoryValues)
 			return err
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			input, err := workspace.ParseProjectAddInput(args[0], name, wrapper, repositoryValues)
+			input, err := workspace.ParseProjectAddInput(args[0], name, wrapper, repositoryValues, categoryValues)
 			if err != nil {
 				return err
 			}
@@ -84,6 +86,7 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	addCommand.Flags().StringVarP(&name, "name", "n", "", "project display name")
 	addCommand.Flags().StringVarP(&wrapper, "wrapper", "w", "", "project wrapper directory")
 	addCommand.Flags().StringArrayVarP(&repositoryValues, "repo", "r", nil, "repository member as <repo-id>=<path>")
+	addCommand.Flags().StringArrayVar(&categoryValues, "category", nil, "category of a repository member as <repo-id>=<category>: "+workspace.CategoryList())
 	_ = addCommand.MarkFlagRequired("name")
 	_ = addCommand.MarkFlagRequired("wrapper")
 	setProjectFlagErrors(addCommand)
@@ -92,7 +95,7 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	showCommand := &cobra.Command{
 		Use:     "show <project-id>",
 		Short:   "Show a registered project",
-		Long:    "Show the stored wrapper and repository members for one project in the containing Ply workspace.",
+		Long:    "Show the stored wrapper and repository members for one project in the containing Ply workspace, each with its category and registered parts, the companions with the repositories a planning companion plans for, and the relations between repositories and parts.",
 		Example: "  ply workspace project show ply\n  ply workspace project show --format json -- ply",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 1 {
@@ -176,6 +179,7 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	setProjectFlagErrors(listCommand)
 
 	var memberValues []string
+	var memberCategory string
 	parseMember := func(args []string) (workspace.ProjectID, workspace.RepoInput, error) {
 		if len(args) != 1 {
 			return "", workspace.RepoInput{}, workspace.ProjectInvalidArguments("expected exactly one project ID")
@@ -183,13 +187,18 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 		if len(memberValues) != 1 {
 			return "", workspace.RepoInput{}, workspace.ProjectInvalidArguments("expected exactly one --repo")
 		}
-		return workspace.ParseProjectMemberInput(args[0], memberValues[0])
+		id, repo, err := workspace.ParseProjectMemberInput(args[0], memberValues[0])
+		if err != nil {
+			return "", workspace.RepoInput{}, err
+		}
+		repo.Category = memberCategory
+		return id, repo, workspace.ValidateCategory(memberCategory)
 	}
 	memberCommand := &cobra.Command{
 		Use:     "add-member <project-id>",
 		Short:   "Add one explicit repository member to an existing project",
-		Long:    "Add one repository member as metadata. Dirty worktrees and repositories outside the wrapper are accepted. Identical Git identity retries preserve the stored locator. This requires no Epic and changes no Task, Run, history, Git refs or source.",
-		Example: "  ply workspace project add-member plyapp --repo plyapp-pwa=../plyapp-pwa/main",
+		Long:    "Add one repository member as metadata, with its category: " + workspace.CategoryList() + ". Dirty worktrees and repositories outside the wrapper are accepted. Identical Git identity retries preserve the stored locator. This requires no Epic and changes no Task, Run, history, Git refs or source.",
+		Example: "  ply workspace project add-member plyapp --repo plyapp-pwa=../plyapp-pwa/main --category ui",
 		Args: func(cmd *cobra.Command, args []string) error {
 			_, _, err := parseMember(args)
 			return err
@@ -214,7 +223,9 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 		},
 	}
 	memberCommand.Flags().StringArrayVarP(&memberValues, "repo", "r", nil, "repository member as <repo-id>=<path>")
+	memberCommand.Flags().StringVar(&memberCategory, "category", "", "category of the repository member: "+workspace.CategoryList())
 	_ = memberCommand.MarkFlagRequired("repo")
+	_ = memberCommand.MarkFlagRequired("category")
 	setProjectFlagErrors(memberCommand)
 	var moveFrom, moveTo string
 	parseMove := func(args []string) (workspace.ProjectID, workspace.RepoID, workspace.RepoInput, error) {
@@ -231,7 +242,7 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	moveCommand := &cobra.Command{
 		Use:     "move-member <project-id>",
 		Short:   "Give a repository member a new ID and path",
-		Long:    "Give one registered repository member a new ID, path or both after its directory has moved. The origin remote is read again at the new path and the wrapper is kept; it must contain the new path. The move is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This moves no files and changes no Git.",
+		Long:    "Give one registered repository member a new ID, path or both after its directory has moved. The origin remote is read again at the new path and the wrapper is kept; it must contain the new path. The member keeps its category and parts, and the relations that name it follow the new ID. The move is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This moves no files and changes no Git.",
 		Example: "  ply workspace project move-member ply --repo pflyt-cli --to ply-planner=ply_projects/ply/ply-planner",
 		Args: func(cmd *cobra.Command, args []string) error {
 			_, _, _, err := parseMove(args)
@@ -276,7 +287,7 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	removeCommand := &cobra.Command{
 		Use:     "remove-member <project-id>",
 		Short:   "Remove a repository member from a project",
-		Long:    "Remove one registered repository member from the project definition. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
+		Long:    "Remove one registered repository member from the project definition, with its parts and the relations that touch it or one of them; the output lists those relations. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
 		Example: "  ply workspace project remove-member ply --repo ply-observer",
 		Args: func(cmd *cobra.Command, args []string) error {
 			_, _, err := parseRemove(args)
@@ -291,8 +302,10 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Removed repository member %s (%s) from project %s in Ply workspace %s.\n", result.RepoID, result.Path, result.ProjectID, result.Workspace)
-			return err
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "Removed repository member %s (%s) from project %s in Ply workspace %s.\n", result.RepoID, result.Path, result.ProjectID, result.Workspace); err != nil {
+				return err
+			}
+			return writeRemovedRelations(cmd.OutOrStdout(), result.Relations)
 		},
 	}
 	removeCommand.Flags().StringVarP(&removeRepo, "repo", "r", "", "repository member ID to remove")
@@ -324,13 +337,60 @@ func renderProject(command *cobra.Command, result workspace.ProjectResult, add b
 	repositories := append([]workspace.RepoRecord(nil), result.Repos...)
 	sort.Slice(repositories, func(i, j int) bool { return repositories[i].ID < repositories[j].ID })
 	for _, repository := range repositories {
+		state := fmt.Sprintf("git common directory: %s", repository.GitCommonDir)
 		if repository.Unavailable != "" {
-			if _, err := fmt.Fprintf(command.OutOrStdout(), "  %s:\n    locator: %s\n    %s: %s\n", repository.ID, repository.Locator, repository.Unavailable, repository.Diagnostic); err != nil {
+			state = fmt.Sprintf("%s: %s", repository.Unavailable, repository.Diagnostic)
+		}
+		category := repository.Category
+		if category == "" {
+			category = "not set"
+		}
+		if _, err := fmt.Fprintf(command.OutOrStdout(), "  %s:\n    locator: %s\n    %s\n    category: %s\n", repository.ID, repository.Locator, state, category); err != nil {
+			return err
+		}
+		if len(repository.Parts) > 0 {
+			if _, err := io.WriteString(command.OutOrStdout(), "    parts:\n"); err != nil {
 				return err
 			}
-			continue
 		}
-		if _, err := fmt.Fprintf(command.OutOrStdout(), "  %s:\n    locator: %s\n    git common directory: %s\n", repository.ID, repository.Locator, repository.GitCommonDir); err != nil {
+		for _, part := range repository.Parts {
+			if _, err := fmt.Fprintf(command.OutOrStdout(), "      %s: %s\n", part.Path, part.Category); err != nil {
+				return err
+			}
+		}
+	}
+	companions := append([]workspace.ProjectCompanion(nil), result.Project.Companions...)
+	sort.Slice(companions, func(i, j int) bool {
+		if companions[i].Role != companions[j].Role {
+			return companions[i].Role < companions[j].Role
+		}
+		return companions[i].Locator < companions[j].Locator
+	})
+	if len(companions) > 0 {
+		if _, err := io.WriteString(command.OutOrStdout(), "Companions:\n"); err != nil {
+			return err
+		}
+	}
+	for _, companion := range companions {
+		repos := ""
+		if len(companion.Repos) > 0 {
+			ids := make([]string, len(companion.Repos))
+			for i, id := range companion.Repos {
+				ids[i] = string(id)
+			}
+			repos = " (repos: " + strings.Join(ids, ", ") + ")"
+		}
+		if _, err := fmt.Fprintf(command.OutOrStdout(), "  %s: %s%s\n", companion.Role, companion.Locator, repos); err != nil {
+			return err
+		}
+	}
+	if len(result.Project.Relations) > 0 {
+		if _, err := io.WriteString(command.OutOrStdout(), "Relations:\n"); err != nil {
+			return err
+		}
+	}
+	for _, relation := range result.Project.Relations {
+		if _, err := fmt.Fprintf(command.OutOrStdout(), "  %s: %s -> %s\n", relation.Type, relation.From, relation.To); err != nil {
 			return err
 		}
 	}

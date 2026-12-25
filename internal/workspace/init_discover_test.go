@@ -60,9 +60,16 @@ func TestInitDiscoverDefinesProjectFromRepositories(t *testing.T) {
 	if !reflect.DeepEqual(result.Omissions, wantOmissions) {
 		t.Fatalf("omissions %#v", result.Omissions)
 	}
+	if want := []RepoID{"api", "notes", "web"}; !reflect.DeepEqual(result.Uncategorized, want) {
+		t.Fatalf("uncategorized %v", result.Uncategorized)
+	}
 	shown, err := ShowProject(d, "trip")
 	if err != nil || len(shown.Repos) != 3 {
 		t.Fatalf("show %#v %v", shown, err)
+	}
+	// A category set afterwards is kept by a rerun, which then names only the rest.
+	if _, err := SetRepoCategory(d, "trip", "notes", "docs"); err != nil {
+		t.Fatal(err)
 	}
 
 	before, err := os.ReadFile(filepath.Join(root, workspacedef.File))
@@ -70,7 +77,7 @@ func TestInitDiscoverDefinesProjectFromRepositories(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, err := InitDiscover(d, "")
-	if err != nil || again.Changed {
+	if err != nil || again.Changed || !reflect.DeepEqual(again.Uncategorized, []RepoID{"api", "web"}) {
 		t.Fatalf("retry %#v %v", again, err)
 	}
 	if after, _ := os.ReadFile(filepath.Join(root, workspacedef.File)); string(after) != string(before) {

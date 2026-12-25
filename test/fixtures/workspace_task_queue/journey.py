@@ -72,7 +72,7 @@ git("commit", "--allow-empty", "-m", "base")
 base = git("rev-parse", "HEAD")
 git("worktree", "add", "-b", "epic", epic, base)
 ply("workspace", "project", "add", "ply", "--name", "Ply", "--wrapper", workspace / "ply",
-    "--repo", f"ply={repo}")
+    "--repo", f"ply={repo}", "--category", "ply=cli")
 ply("workspace", "epic", "adopt", "epic", "--title", "Epic", "--project", "ply",
     "--repo", "ply", "--worktree", epic, "--ref", "refs/heads/epic", "--expected-oid", base)
 

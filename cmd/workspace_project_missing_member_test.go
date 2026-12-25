@@ -256,9 +256,9 @@ func TestProjectWithUnavailableMemberAcceptsWritesToTheRest(t *testing.T) {
 			}
 			for _, dir := range []string{"ply/plain", "ply/kept/nested"} {
 				for _, args := range [][]string{
-					{"project", "add-member", "ply", "--repo", "added=" + dir},
+					{"project", "add-member", "ply", "--repo", "added=" + dir, "--category", "library"},
 					{"project", "move-member", "ply", "--repo", "kept", "--to", "kept=" + dir},
-					{"definition", "repo", "add", "ply", "added", dir},
+					{"definition", "repo", "add", "ply", "added", dir, "--category", "library"},
 				} {
 					_, err := runWorkspaceView(t, d, args...)
 					var projectErr *workspace.ProjectError
@@ -272,7 +272,7 @@ func TestProjectWithUnavailableMemberAcceptsWritesToTheRest(t *testing.T) {
 			}
 
 			for _, args := range [][]string{
-				{"project", "add-member", "ply", "--repo", "extra=ply/extra"},
+				{"project", "add-member", "ply", "--repo", "extra=ply/extra", "--category", "library"},
 				{"project", "companion", "add", "ply", "--role", "planning", "--path", "ply/extra"},
 				{"project", "repo-wrapper", "set", "ply", "--repo", "kept", "--wrapper", "ply"},
 			} {
@@ -313,7 +313,7 @@ func TestMemberIdentityConflictStopsWritesWithMissingMember(t *testing.T) {
 	d, root := missingMemberFixture(t)
 	extra := filepath.Join(root, "ply", "extra")
 	fixtureRepo(t, extra)
-	if _, err := runWorkspaceView(t, d, "project", "add-member", "ply", "--repo", "extra=ply/extra"); err != nil {
+	if _, err := runWorkspaceView(t, d, "project", "add-member", "ply", "--repo", "extra=ply/extra", "--category", "library"); err != nil {
 		t.Fatalf("add-member: %v", err)
 	}
 	// A linked worktree is a Git worktree root with the identity of extra.
@@ -338,7 +338,7 @@ func TestMemberIdentityConflictStopsWritesWithMissingMember(t *testing.T) {
 	}
 
 	linked(filepath.Join(root, "ply", "twin"))
-	_, err = runWorkspaceView(t, d, "project", "add-member", "ply", "--repo", "twin=ply/twin")
+	_, err = runWorkspaceView(t, d, "project", "add-member", "ply", "--repo", "twin=ply/twin", "--category", "library")
 	conflict(err, "extra", "twin")
 
 	linked(filepath.Join(root, "ply", "gone"))

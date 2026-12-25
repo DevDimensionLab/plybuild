@@ -103,7 +103,7 @@ func TestWorkspaceListJSONWithRegisteredWork(t *testing.T) {
 		}
 		return out
 	}
-	run("project", "add", "example", "--name", "Example", "--wrapper", root, "--repo", "code="+repo)
+	run("project", "add", "example", "--name", "Example", "--wrapper", root, "--repo", "code="+repo, "--category", "code=library")
 	run("epic", "adopt", "epic", "--title", "Epic", "--project", "example", "--repo", "code", "--worktree", epic, "--ref", "refs/heads/epic", "--expected-oid", oid)
 	if _, err := taskwork.CreateTask(d, taskwork.TaskCreateInput{
 		TaskID: "task", Title: "Task", Description: "Fixture", ParentEpicID: "epic", ProjectID: "example", RepoID: "code",

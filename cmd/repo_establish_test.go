@@ -189,8 +189,8 @@ func TestRepoCreateFromProjectRootLeavesEpicRuntimeUntouched(t *testing.T) {
 func TestRepoCreatePassesOverridesAndRejectsJSON(t *testing.T) {
 	root := createWorkspace(t)
 	fake := &fakeEstablish{}
-	_, _, err := executeCreate(t, filepath.Join(root, "ply"), fake, "code-map", "--github-owner", "Org", "--leaf", "l", "--branch", "b", "--remote", "r")
-	if want := (repoestablish.Overrides{GitHubOwner: "Org", Leaf: "l", Branch: "b", Remote: "r"}); err != nil || fake.requests[0].Overrides != want {
+	_, _, err := executeCreate(t, filepath.Join(root, "ply"), fake, "code-map", "--github-owner", "Org", "--leaf", "l", "--branch", "b", "--remote", "r", "--category", "library")
+	if want := (repoestablish.Overrides{GitHubOwner: "Org", Leaf: "l", Branch: "b", Remote: "r"}); err != nil || fake.requests[0].Overrides != want || fake.requests[0].Category != "library" {
 		t.Fatalf("requests %+v, error %v", fake.requests, err)
 	}
 	_, stderr, err := executeCreate(t, filepath.Join(root, "ply"), fake, "--json", "code-map")
@@ -212,6 +212,13 @@ func TestRepoCreateReportsResolvedStepsWithoutRegistryNote(t *testing.T) {
 	}
 	if stderr != "Error: github: conflict: GitHub repository Org/code-map is PUBLIC\n" {
 		t.Fatalf("stderr %q", stderr)
+	}
+	// A repository that a planning companion plans for gets none of its own; the output names the companion.
+	resolved.PlannedBy = "/plans/all"
+	fake.result, fake.err = repoestablish.Result{Resolved: resolved, Steps: []repoestablish.StepResult{{Step: repoestablish.StepMetadata}}}, nil
+	stdout, _, err = executeCreate(t, filepath.Join(root, "ply"), fake, "code-map")
+	if want := header + "metadata: unchanged\nPlanning repository /plans/all already plans for code-map; none is created\n"; err != nil || stdout != want {
+		t.Fatalf("stdout %q, want %q, error %v", stdout, want, err)
 	}
 	fake.err = &repoestablish.Error{Step: repoestablish.StepPrepare, Err: repoestablish.ErrInvalid}
 	fake.result = repoestablish.Result{}

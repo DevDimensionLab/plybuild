@@ -32,14 +32,14 @@ func gitInitDir(t *testing.T, dir, ignore string) {
 }
 
 // repoCheckFixture is a workspace with Project project and the repos given
-// by ID and .gitignore content.
+// by ID and .gitignore content, each with category library.
 func repoCheckFixture(t *testing.T, repos [][2]string) (taskwork.Dependencies, string) {
 	t.Helper()
 	d, root := viewFixture(t)
 	inputs := []workspace.RepoInput{}
 	for _, r := range repos {
 		gitInitDir(t, filepath.Join(root, r[0]), r[1])
-		inputs = append(inputs, workspace.RepoInput{RepoID: workspace.RepoID(r[0]), Path: filepath.Join(root, r[0])})
+		inputs = append(inputs, workspace.RepoInput{RepoID: workspace.RepoID(r[0]), Path: filepath.Join(root, r[0]), Category: "library"})
 	}
 	if _, err := workspace.AddProject(d.Dependencies, workspace.ProjectAddInput{ProjectID: "project", Name: "Repo check", Wrapper: root, Repos: inputs}); err != nil {
 		t.Fatal(err)
@@ -156,5 +156,127 @@ func TestWorkspaceRepoCheckPassesWhenEveryRepoIgnoresBuild(t *testing.T) {
 	}
 	if !strings.Contains(out, "one: ok") || !strings.Contains(out, "two: ok") {
 		t.Fatalf("repo check text %q", out)
+	}
+}
+
+// A repository without category, or with one outside the fixed list, is a
+// finding with the command that sets it. A planning repository needs none:
+// its role is planning companion.
+func TestWorkspaceRepoCheckReportsMissingAndUnknownCategory(t *testing.T) {
+	t.Parallel()
+	d, root := repoCheckFixture(t, [][2]string{{"bare", ".build/\n"}, {"odd", ".build/\n"}, {"plan", ".build/\n"}, {"set", ".build/\n"}})
+	if _, err := workspace.UpdateProjectMetadata(d.Dependencies, workspace.ProjectMetadataInput{Operation: workspace.ProjectCompanionAdd, ProjectID: "project", Role: workspace.CompanionPlanning, Locator: filepath.Join(root, "plan")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspacedef.Apply(root, func(defs *workspacedef.Definitions) (bool, error) {
+		for i, category := range []string{"", "future-kind", "", "cli"} {
+			defs.Projects[0].Repos[i].Category = category
+		}
+		return true, nil
+	}, func(workspacedef.Definitions) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	fix := func(repo string) string {
+		return "ply workspace project repo-category set project --repo " + repo + " --category <ui|service|batch|library|contract|cli|infra|docs|other>"
+	}
+
+	out, err := runWorkspaceView(t, d, "repo", "check", "--project", "project", "--format", "json")
+	if err == nil || ExitCode(err) != 1 {
+		t.Fatalf("repo check with repositories without a known category: err %v", err)
+	}
+	var v struct {
+		Status string `json:"status"`
+		Repos  []struct {
+			Repo       string            `json:"repo"`
+			Status     string            `json:"status"`
+			Deviations []string          `json:"deviations"`
+			Fixes      map[string]string `json:"fixes"`
+		} `json:"repos"`
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil || v.Status != "findings" || len(v.Repos) != 4 {
+		t.Fatalf("repo check output %q: %v", out, err)
+	}
+	want := map[string]string{"bare": "category_missing", "odd": "category_unknown"}
+	for _, r := range v.Repos {
+		var wantDeviations []string
+		var wantFixes map[string]string
+		if deviation := want[r.Repo]; deviation != "" {
+			wantDeviations, wantFixes = []string{deviation}, map[string]string{deviation: fix(r.Repo)}
+		}
+		if r.Status != "ok" || !reflect.DeepEqual(r.Deviations, wantDeviations) || !reflect.DeepEqual(r.Fixes, wantFixes) {
+			t.Fatalf("repo %s: %+v", r.Repo, r)
+		}
+	}
+
+	text, _ := runWorkspaceView(t, d, "repo", "check", "--project", "project")
+	for _, line := range []string{"bare: ok; category_missing: " + fix("bare") + "\n", "odd: ok; category_unknown: " + fix("odd") + "\n", "plan: ok\n", "set: ok\n"} {
+		if !strings.Contains(text, line) {
+			t.Fatalf("repo check text %q lacks %q", text, line)
+		}
+	}
+}
+
+// A part with a category outside the fixed list is a finding of its
+// repository, and a relation with a type outside the fixed list a finding of
+// the Project, each with the command that corrects it.
+func TestWorkspaceRepoCheckReportsUnknownPartCategoryAndRelationType(t *testing.T) {
+	t.Parallel()
+	d, root := repoCheckFixture(t, [][2]string{{"api", ".build/\n"}, {"web", ".build/\n"}})
+	if _, err := workspacedef.Apply(root, func(defs *workspacedef.Definitions) (bool, error) {
+		p := &defs.Projects[0]
+		p.Repos[0].Parts = []workspacedef.Part{{Path: "spec", Category: "future-kind"}, {Path: "openapi", Category: "contract"}, {Path: "my docs", Category: "weird"}}
+		p.Relations = []workspacedef.Relation{
+			{Type: "backend", From: workspacedef.Node{Repo: "web"}, To: workspacedef.Node{Repo: "api"}},
+			{Type: "other type", From: workspacedef.Node{Repo: "api", Path: "spec"}, To: workspacedef.Node{Repo: "gone"}},
+			{Type: "future_type", From: workspacedef.Node{Repo: "web"}, To: workspacedef.Node{Repo: "api"}},
+		}
+		return true, nil
+	}, func(workspacedef.Definitions) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	const categories = " --category <ui|service|batch|library|contract|cli|infra|docs|other>"
+	parts := "ply workspace project part set project --repo api --path 'my docs'" + categories + "; ply workspace project part set project --repo api --path spec" + categories
+	relations := "ply workspace project relation remove project --type future_type --from web --to api; ply workspace project relation remove project --type 'other type' --from api:spec --to gone"
+
+	out, err := runWorkspaceView(t, d, "repo", "check", "--project", "project", "--format", "json")
+	if err == nil || ExitCode(err) != 1 {
+		t.Fatalf("repo check with unknown values: err %v", err)
+	}
+	var v struct {
+		Status     string            `json:"status"`
+		Deviations []string          `json:"deviations"`
+		Fixes      map[string]string `json:"fixes"`
+		Repos      []struct {
+			Repo       string            `json:"repo"`
+			Status     string            `json:"status"`
+			Deviations []string          `json:"deviations"`
+			Fixes      map[string]string `json:"fixes"`
+		} `json:"repos"`
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil || v.Status != "findings" || len(v.Repos) != 2 {
+		t.Fatalf("repo check output %q: %v", out, err)
+	}
+	if !reflect.DeepEqual(v.Deviations, []string{"relation_type_unknown"}) || !reflect.DeepEqual(v.Fixes, map[string]string{"relation_type_unknown": relations}) {
+		t.Fatalf("Project findings %v %v", v.Deviations, v.Fixes)
+	}
+	if api := v.Repos[0]; api.Repo != "api" || api.Status != "ok" || !reflect.DeepEqual(api.Deviations, []string{"part_category_unknown"}) || !reflect.DeepEqual(api.Fixes, map[string]string{"part_category_unknown": parts}) {
+		t.Fatalf("repo api: %+v", api)
+	}
+	if web := v.Repos[1]; web.Repo != "web" || web.Deviations != nil || web.Fixes != nil {
+		t.Fatalf("repo web: %+v", web)
+	}
+
+	text, _ := runWorkspaceView(t, d, "repo", "check", "--project", "project")
+	for _, line := range []string{"api: ok; part_category_unknown: " + parts + "\n", "web: ok\n", "relations: relation_type_unknown: " + relations + "\n"} {
+		if !strings.Contains(text, line) {
+			t.Fatalf("repo check text %q lacks %q", text, line)
+		}
+	}
+
+	// Without unknown values the result has no Project findings.
+	clean, _ := repoCheckFixture(t, [][2]string{{"one", ".build/\n"}})
+	out, err = runWorkspaceView(t, clean, "repo", "check", "--project", "project", "--format", "json")
+	if err != nil || strings.Contains(out, `"deviations"`) || strings.Contains(out, `"fixes"`) {
+		t.Fatalf("repo check without findings: %s %v", out, err)
 	}
 }

@@ -91,7 +91,7 @@ func basisOf(t *testing.T, root string) string {
 }
 
 func addRepo(project, id, path string) func(*Definitions) (bool, error) {
-	return func(d *Definitions) (bool, error) { return AddRepo(d, project, id, path, "") }
+	return func(d *Definitions) (bool, error) { return AddRepo(d, project, id, path, "", "") }
 }
 
 func accept(Definitions) error { return nil }
@@ -215,20 +215,20 @@ func TestReadReturnsRawInspectError(t *testing.T) {
 
 func TestAddRepo(t *testing.T) {
 	defs := Definitions{FormatVersion: 1, Projects: []Project{{ID: "ply", Repos: []Repo{{ID: "ply", Path: "ply/main"}}}}}
-	if _, err := AddRepo(&defs, "other", "x", "x", ""); err == nil {
+	if _, err := AddRepo(&defs, "other", "x", "x", "", ""); err == nil {
 		t.Fatal("missing Project accepted")
 	} else {
 		requireKind(t, err, KindNotFound)
 	}
-	if changed, err := AddRepo(&defs, "ply", "ply", "ply/main", ""); changed || err != nil {
+	if changed, err := AddRepo(&defs, "ply", "ply", "ply/main", "", ""); changed || err != nil {
 		t.Fatalf("identical: %v %v", changed, err)
 	}
-	if _, err := AddRepo(&defs, "ply", "ply", "ply/other", ""); err == nil {
+	if _, err := AddRepo(&defs, "ply", "ply", "ply/other", "", ""); err == nil {
 		t.Fatal("different path accepted")
 	} else {
 		requireKind(t, err, KindConflict)
 	}
-	if changed, err := AddRepo(&defs, "ply", "map", "map", ""); !changed || err != nil {
+	if changed, err := AddRepo(&defs, "ply", "map", "map", "", ""); !changed || err != nil {
 		t.Fatalf("new: %v %v", changed, err)
 	}
 	if want := []Repo{{ID: "ply", Path: "ply/main"}, {ID: "map", Path: "map"}}; !reflect.DeepEqual(defs.Projects[0].Repos, want) {
@@ -239,26 +239,116 @@ func TestAddRepo(t *testing.T) {
 // The remote of a member is filled once and never replaced.
 func TestAddRepoRemote(t *testing.T) {
 	defs := Definitions{FormatVersion: 1, Projects: []Project{{ID: "ply", Repos: []Repo{{ID: "ply", Path: "ply/main"}}}}}
-	if changed, err := AddRepo(&defs, "ply", "ply", "ply/main", "git@github.com:o/ply.git"); !changed || err != nil {
+	if changed, err := AddRepo(&defs, "ply", "ply", "ply/main", "git@github.com:o/ply.git", ""); !changed || err != nil {
 		t.Fatalf("fill: %v %v", changed, err)
 	}
-	if changed, err := AddRepo(&defs, "ply", "ply", "ply/main", "git@github.com:o/ply.git"); changed || err != nil {
+	if changed, err := AddRepo(&defs, "ply", "ply", "ply/main", "git@github.com:o/ply.git", ""); changed || err != nil {
 		t.Fatalf("same: %v %v", changed, err)
 	}
-	if changed, err := AddRepo(&defs, "ply", "ply", "ply/main", ""); changed || err != nil {
+	if changed, err := AddRepo(&defs, "ply", "ply", "ply/main", "", ""); changed || err != nil {
 		t.Fatalf("without remote: %v %v", changed, err)
 	}
-	if _, err := AddRepo(&defs, "ply", "ply", "ply/main", "git@github.com:o/other.git"); err == nil {
+	if _, err := AddRepo(&defs, "ply", "ply", "ply/main", "git@github.com:o/other.git", ""); err == nil {
 		t.Fatal("other remote accepted")
 	} else {
 		requireKind(t, err, KindConflict)
 	}
-	if changed, err := AddRepo(&defs, "ply", "map", "map", "git@github.com:o/map.git"); !changed || err != nil {
+	if changed, err := AddRepo(&defs, "ply", "map", "map", "git@github.com:o/map.git", ""); !changed || err != nil {
 		t.Fatalf("new: %v %v", changed, err)
 	}
 	want := []Repo{{ID: "ply", Path: "ply/main", Remote: "git@github.com:o/ply.git"}, {ID: "map", Path: "map", Remote: "git@github.com:o/map.git"}}
 	if !reflect.DeepEqual(defs.Projects[0].Repos, want) {
 		t.Fatalf("repos %+v", defs.Projects[0].Repos)
+	}
+}
+
+// The category of a member is filled once; another category is a conflict
+// that repo-category set resolves.
+func TestAddRepoCategory(t *testing.T) {
+	defs := Definitions{FormatVersion: 1, Projects: []Project{{ID: "ply", Repos: []Repo{{ID: "ply", Path: "ply/main"}}}}}
+	if changed, err := AddRepo(&defs, "ply", "map", "map", "", "library"); !changed || err != nil {
+		t.Fatalf("new: %v %v", changed, err)
+	}
+	if changed, err := AddRepo(&defs, "ply", "ply", "ply/main", "", "cli"); !changed || err != nil {
+		t.Fatalf("fill: %v %v", changed, err)
+	}
+	if changed, err := AddRepo(&defs, "ply", "ply", "ply/main", "", "cli"); changed || err != nil {
+		t.Fatalf("same: %v %v", changed, err)
+	}
+	if changed, err := AddRepo(&defs, "ply", "ply", "ply/main", "", ""); changed || err != nil {
+		t.Fatalf("without category: %v %v", changed, err)
+	}
+	if _, err := AddRepo(&defs, "ply", "ply", "ply/main", "", "service"); err == nil {
+		t.Fatal("other category accepted")
+	} else {
+		requireKind(t, err, KindConflict)
+	}
+	want := []Repo{{ID: "ply", Path: "ply/main", Category: "cli"}, {ID: "map", Path: "map", Category: "library"}}
+	if !reflect.DeepEqual(defs.Projects[0].Repos, want) {
+		t.Fatalf("repos %+v", defs.Projects[0].Repos)
+	}
+}
+
+func TestSetRepoCategory(t *testing.T) {
+	defs := Definitions{FormatVersion: 1, Projects: []Project{{ID: "ply", Repos: []Repo{{ID: "ply", Path: "ply/main", Remote: "git@github.com:o/ply.git", Wrapper: "ply"}, {ID: "map", Path: "map"}}}}}
+	for _, tc := range [][2]string{{"other", "ply"}, {"ply", "absent"}} {
+		if _, err := SetRepoCategory(&defs, tc[0], tc[1], "cli"); err == nil {
+			t.Fatalf("%v accepted", tc)
+		} else {
+			requireKind(t, err, KindNotFound)
+		}
+	}
+	if changed, err := SetRepoCategory(&defs, "ply", "ply", "cli"); !changed || err != nil {
+		t.Fatalf("set: %v %v", changed, err)
+	}
+	if changed, err := SetRepoCategory(&defs, "ply", "ply", "cli"); changed || err != nil {
+		t.Fatalf("same: %v %v", changed, err)
+	}
+	if changed, err := SetRepoCategory(&defs, "ply", "ply", "service"); !changed || err != nil {
+		t.Fatalf("replace: %v %v", changed, err)
+	}
+	want := []Repo{{ID: "ply", Path: "ply/main", Remote: "git@github.com:o/ply.git", Wrapper: "ply", Category: "service"}, {ID: "map", Path: "map"}}
+	if !reflect.DeepEqual(defs.Projects[0].Repos, want) {
+		t.Fatalf("repos %+v", defs.Projects[0].Repos)
+	}
+}
+
+// A category is stored as written: reading never checks it against the list,
+// so one unknown value stops neither reading nor another write.
+func TestReadCategoryAsWrittenAndOmitItWhenAbsent(t *testing.T) {
+	root := writeRoot(t, `{"format_version": 1, "projects": [{"id": "ply", "name": "Ply", "wrapper": "ply",
+		"repos": [{"id": "ply", "path": "ply/main", "category": "cli"}, {"id": "odd", "path": "odd", "category": "future-kind"}, {"id": "bare", "path": "bare"}]}]}`)
+	defs, basis, err := Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos := defs.Projects[0].Repos
+	if repos[0].Category != "cli" || repos[1].Category != "future-kind" || repos[2].Category != "" {
+		t.Fatalf("repos %+v", repos)
+	}
+	if _, err := Update(root, basis, addRepo("ply", "map", "map"), accept); err != nil {
+		t.Fatal(err)
+	}
+	raw := string(stateOf(t, root).raw)
+	if strings.Count(raw, `"category"`) != 2 || !strings.Contains(raw, `"category": "future-kind"`) {
+		t.Fatalf("definitions:\n%s", raw)
+	}
+}
+
+func TestCategoriesAreTheFixedList(t *testing.T) {
+	want := []string{"ui", "service", "batch", "library", "contract", "cli", "infra", "docs", "other"}
+	if got := Categories(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("categories %v", got)
+	}
+	for _, c := range want {
+		if !ValidCategory(c) {
+			t.Errorf("%s rejected", c)
+		}
+	}
+	for _, c := range []string{"", "UI", "analysis", "ui "} {
+		if ValidCategory(c) {
+			t.Errorf("%q accepted", c)
+		}
 	}
 }
 
@@ -741,7 +831,7 @@ func TestReadCompanionsAndRepoWrapperAndOmitsThemWhenEmpty(t *testing.T) {
       "name": "Ply",
       "wrapper": "ply",
       "repos": [{"id": "ply", "path": "ply/main", "wrapper": "ply"}],
-      "companions": [{"role": "planning", "path": "ply/plan"}, {"role": "docs", "path": "/elsewhere/docs"}]
+      "companions": [{"role": "planning", "path": "ply/plan", "repos": ["ply"]}, {"role": "docs", "path": "/elsewhere/docs"}]
     }
   ]
 }
@@ -751,7 +841,7 @@ func TestReadCompanionsAndRepoWrapperAndOmitsThemWhenEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Project{ID: "ply", Name: "Ply", Wrapper: "ply", Repos: []Repo{{ID: "ply", Path: "ply/main", Wrapper: "ply"}},
-		Companions: []Companion{{Role: "planning", Path: "ply/plan"}, {Role: "docs", Path: "/elsewhere/docs"}}}
+		Companions: []Companion{{Role: "planning", Path: "ply/plan", Repos: []string{"ply"}}, {Role: "docs", Path: "/elsewhere/docs"}}}
 	if !reflect.DeepEqual(defs.Projects[0], want) {
 		t.Fatalf("decoded %+v", defs.Projects[0])
 	}
@@ -759,10 +849,42 @@ func TestReadCompanionsAndRepoWrapperAndOmitsThemWhenEmpty(t *testing.T) {
 	if err != nil || string(raw) != `{"id":"ply","name":"Ply","wrapper":"ply","repos":[{"id":"ply","path":"ply/main"}]}` {
 		t.Fatalf("empty metadata encoded as %s %v", raw, err)
 	}
+	// A companion without repositories covers the whole Project and has no repos member.
+	raw, err = json.Marshal(Companion{Role: "planning", Path: "ply/plan", Repos: []string{}})
+	if err != nil || string(raw) != `{"role":"planning","path":"ply/plan"}` {
+		t.Fatalf("companion without repositories encoded as %s %v", raw, err)
+	}
+}
+
+// A repository that leaves the Project leaves the repositories of its
+// companions, and one that gets a new ID is renamed there. A companion left
+// without repositories covers the whole Project.
+func TestRemoveAndMoveRepoFollowCompanionRepos(t *testing.T) {
+	defs := Definitions{FormatVersion: 1, Projects: []Project{{ID: "ply",
+		Repos: []Repo{{ID: "ply", Path: "ply/main"}, {ID: "map", Path: "map"}, {ID: "old", Path: "old"}},
+		Companions: []Companion{
+			{Role: "planning", Path: "plan", Repos: []string{"ply", "old", "map"}},
+			{Role: "planning", Path: "old-plan", Repos: []string{"old"}},
+			{Role: "planning", Path: "all"},
+		}}}}
+	earlier := defs.Projects[0].Companions[0].Repos
+	if changed, err := MoveRepo(&defs, "ply", "map", "code-map", "map", ""); !changed || err != nil {
+		t.Fatalf("move: %v %v", changed, err)
+	}
+	if changed, err := RemoveRepo(&defs, "ply", "old", "old"); !changed || err != nil {
+		t.Fatalf("remove: %v %v", changed, err)
+	}
+	want := []Companion{{Role: "planning", Path: "plan", Repos: []string{"ply", "code-map"}}, {Role: "planning", Path: "old-plan"}, {Role: "planning", Path: "all"}}
+	if !reflect.DeepEqual(defs.Projects[0].Companions, want) {
+		t.Fatalf("companions %+v", defs.Projects[0].Companions)
+	}
+	if !reflect.DeepEqual(earlier, []string{"ply", "old", "map"}) {
+		t.Fatalf("the earlier slice was changed: %v", earlier)
+	}
 }
 
 func TestUpdateMutatesACopyOfCompanions(t *testing.T) {
-	root := writeRoot(t, `{"format_version": 1, "projects": [{"id": "ply", "name": "Ply", "wrapper": "ply", "repos": [{"id": "ply", "path": "ply/main"}], "companions": [{"role": "docs", "path": "docs"}]}]}`)
+	root := writeRoot(t, `{"format_version": 1, "projects": [{"id": "ply", "name": "Ply", "wrapper": "ply", "repos": [{"id": "ply", "path": "ply/main"}], "companions": [{"role": "docs", "path": "docs", "repos": ["ply"]}]}]}`)
 	var current Definitions
 	calls := 0
 	check := func(d Definitions) error {
@@ -774,12 +896,13 @@ func TestUpdateMutatesACopyOfCompanions(t *testing.T) {
 	}
 	mutate := func(d *Definitions) (bool, error) {
 		d.Projects[0].Companions[0].Path = "changed"
+		d.Projects[0].Companions[0].Repos[0] = "changed"
 		return false, errors.New("stop")
 	}
 	if _, err := Update(root, basisOf(t, root), mutate, check); err == nil {
 		t.Fatal("mutate error ignored")
 	}
-	if current.Projects[0].Companions[0].Path != "docs" {
+	if current.Projects[0].Companions[0].Path != "docs" || current.Projects[0].Companions[0].Repos[0] != "ply" {
 		t.Fatalf("current definitions were mutated: %+v", current.Projects[0])
 	}
 }
@@ -930,5 +1053,271 @@ func TestAgentEqualityIgnoresUnknownFields(t *testing.T) {
 	supplied.Handoff = nil
 	if stored.Equal(supplied) {
 		t.Fatal("a removed handoff should be detected")
+	}
+}
+
+// graph is a Project with the nodes and relations the relation tests share:
+// core with part openapi, web with part contract, and cli.
+func graph() Definitions {
+	return Definitions{FormatVersion: 1, Projects: []Project{{ID: "loop",
+		Repos: []Repo{
+			{ID: "core", Path: "core", Category: "service", Parts: []Part{{Path: "openapi", Category: "contract"}}},
+			{ID: "web", Path: "web", Category: "ui", Parts: []Part{{Path: "contract", Category: "contract"}}},
+			{ID: "cli", Path: "cli", Category: "cli"},
+		},
+		Relations: []Relation{
+			{Type: "contract_for", From: Node{Repo: "core", Path: "openapi"}, To: Node{Repo: "core"}},
+			{Type: "backend", From: Node{Repo: "web"}, To: Node{Repo: "core"}},
+			{Type: "copy_of", From: Node{Repo: "web", Path: "contract"}, To: Node{Repo: "core", Path: "openapi"}},
+			{Type: "backend", From: Node{Repo: "cli"}, To: Node{Repo: "core"}},
+		},
+	}, {ID: "other", Repos: []Repo{{ID: "core2", Path: "core2"}}}}}
+}
+
+func TestRelationTypesAreTheFixedList(t *testing.T) {
+	want := []string{"backend", "contract_for", "client_for", "infra_for", "copy_of"}
+	if got := RelationTypes(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("relation types %v", got)
+	}
+	for _, relation := range append(want, "", "docs_of", "Backend") {
+		if ValidRelationType(relation) != (len(relation) > 0 && relation != "docs_of" && relation != "Backend") {
+			t.Errorf("%q", relation)
+		}
+	}
+}
+
+// A part belongs to its repository: set creates it or changes its category
+// and leaves the rest of the repository alone.
+func TestSetPart(t *testing.T) {
+	defs := graph()
+	for _, tc := range [][2]string{{"absent", "core"}, {"loop", "absent"}} {
+		if _, err := SetPart(&defs, tc[0], tc[1], "deploy", "infra"); err == nil {
+			t.Fatalf("%v accepted", tc)
+		} else {
+			requireKind(t, err, KindNotFound)
+		}
+	}
+	if changed, err := SetPart(&defs, "loop", "core", "deploy", "infra"); !changed || err != nil {
+		t.Fatalf("new: %v %v", changed, err)
+	}
+	if changed, err := SetPart(&defs, "loop", "core", "deploy", "infra"); changed || err != nil {
+		t.Fatalf("same: %v %v", changed, err)
+	}
+	if changed, err := SetPart(&defs, "loop", "core", "openapi", "docs"); !changed || err != nil {
+		t.Fatalf("change: %v %v", changed, err)
+	}
+	want := Repo{ID: "core", Path: "core", Category: "service", Parts: []Part{{Path: "openapi", Category: "docs"}, {Path: "deploy", Category: "infra"}}}
+	if !reflect.DeepEqual(defs.Projects[0].Repos[0], want) || !reflect.DeepEqual(defs.Projects[0].Repos[1:], graph().Projects[0].Repos[1:]) || len(defs.Projects[0].Relations) != 4 {
+		t.Fatalf("project %+v", defs.Projects[0])
+	}
+}
+
+// Removing a part removes the relations that touch it and returns them.
+func TestRemovePartRemovesItsRelations(t *testing.T) {
+	defs := graph()
+	earlier := defs.Projects[0].Relations
+	if changed, removed, err := RemovePart(&defs, "loop", "core", "absent"); changed || removed != nil || err != nil {
+		t.Fatalf("absent part: %v %v %v", changed, removed, err)
+	}
+	if _, _, err := RemovePart(&defs, "loop", "absent", "openapi"); err == nil {
+		t.Fatal("unknown repository accepted")
+	} else {
+		requireKind(t, err, KindNotFound)
+	}
+	changed, removed, err := RemovePart(&defs, "loop", "core", "openapi")
+	if !changed || err != nil {
+		t.Fatalf("remove: %v %v", changed, err)
+	}
+	wantRemoved := []Relation{
+		{Type: "contract_for", From: Node{Repo: "core", Path: "openapi"}, To: Node{Repo: "core"}},
+		{Type: "copy_of", From: Node{Repo: "web", Path: "contract"}, To: Node{Repo: "core", Path: "openapi"}},
+	}
+	wantKept := []Relation{
+		{Type: "backend", From: Node{Repo: "web"}, To: Node{Repo: "core"}},
+		{Type: "backend", From: Node{Repo: "cli"}, To: Node{Repo: "core"}},
+	}
+	if !reflect.DeepEqual(removed, wantRemoved) || !reflect.DeepEqual(defs.Projects[0].Relations, wantKept) || defs.Projects[0].Repos[0].Parts != nil {
+		t.Fatalf("removed %+v, project %+v", removed, defs.Projects[0])
+	}
+	if len(earlier) != 4 || earlier[0].Type != "contract_for" || earlier[1].Type != "backend" {
+		t.Fatalf("the earlier slice was changed: %+v", earlier)
+	}
+}
+
+// A relation joins two nodes of one Project: a repository, or a registered
+// part of one.
+func TestAddAndRemoveRelation(t *testing.T) {
+	defs := graph()
+	infra := Relation{Type: "infra_for", From: Node{Repo: "cli"}, To: Node{Repo: "web", Path: "contract"}}
+	for name, relation := range map[string]Relation{
+		"unknown repository":      {Type: "backend", From: Node{Repo: "absent"}, To: Node{Repo: "core"}},
+		"unknown part":            {Type: "backend", From: Node{Repo: "web"}, To: Node{Repo: "core", Path: "absent"}},
+		"part of another repo":    {Type: "backend", From: Node{Repo: "cli", Path: "openapi"}, To: Node{Repo: "core"}},
+		"repo of another Project": {Type: "backend", From: Node{Repo: "web"}, To: Node{Repo: "core2"}},
+	} {
+		if _, err := AddRelation(&defs, "loop", relation); err == nil {
+			t.Fatalf("%s accepted", name)
+		} else {
+			requireKind(t, err, KindNotFound)
+		}
+	}
+	if _, err := AddRelation(&defs, "absent", infra); err == nil {
+		t.Fatal("unknown Project accepted")
+	}
+	if changed, err := AddRelation(&defs, "loop", infra); !changed || err != nil {
+		t.Fatalf("add: %v %v", changed, err)
+	}
+	if changed, err := AddRelation(&defs, "loop", infra); changed || err != nil {
+		t.Fatalf("same: %v %v", changed, err)
+	}
+	if got := defs.Projects[0].Relations; len(got) != 5 || !reflect.DeepEqual(got[4], infra) {
+		t.Fatalf("relations %+v", got)
+	}
+	other := infra
+	other.Type = "backend"
+	if changed, err := RemoveRelation(&defs, "loop", other); changed || err != nil {
+		t.Fatalf("remove of a relation that is not there: %v %v", changed, err)
+	}
+	if changed, err := RemoveRelation(&defs, "loop", infra); !changed || err != nil {
+		t.Fatalf("remove: %v %v", changed, err)
+	}
+	if !reflect.DeepEqual(defs.Projects[0].Relations, graph().Projects[0].Relations) {
+		t.Fatalf("relations %+v", defs.Projects[0].Relations)
+	}
+}
+
+// A repository leaves with its parts and with the relations that touch it or
+// one of its parts.
+func TestRemoveRepoRemovesItsRelations(t *testing.T) {
+	defs := graph()
+	want := []Relation{
+		{Type: "backend", From: Node{Repo: "web"}, To: Node{Repo: "core"}},
+		{Type: "copy_of", From: Node{Repo: "web", Path: "contract"}, To: Node{Repo: "core", Path: "openapi"}},
+	}
+	if got := RepoRelations(&defs, "loop", "web"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("relations of web %+v", got)
+	}
+	if got := RepoRelations(&defs, "loop", "absent"); got != nil {
+		t.Fatalf("relations of an unknown repository %+v", got)
+	}
+	if changed, err := RemoveRepo(&defs, "loop", "web", "web"); !changed || err != nil {
+		t.Fatalf("remove: %v %v", changed, err)
+	}
+	wantKept := []Relation{
+		{Type: "contract_for", From: Node{Repo: "core", Path: "openapi"}, To: Node{Repo: "core"}},
+		{Type: "backend", From: Node{Repo: "cli"}, To: Node{Repo: "core"}},
+	}
+	if !reflect.DeepEqual(defs.Projects[0].Relations, wantKept) || len(defs.Projects[0].Repos) != 2 {
+		t.Fatalf("project %+v", defs.Projects[0])
+	}
+}
+
+// A repository that gets a new ID carries its parts, and the relations follow it.
+func TestMoveRepoCarriesPartsAndRewritesRelations(t *testing.T) {
+	defs := graph()
+	if changed, err := MoveRepo(&defs, "loop", "core", "kernel", "kernel", ""); !changed || err != nil {
+		t.Fatalf("move: %v %v", changed, err)
+	}
+	wantRepo := Repo{ID: "kernel", Path: "kernel", Category: "service", Parts: []Part{{Path: "openapi", Category: "contract"}}}
+	wantRelations := []Relation{
+		{Type: "contract_for", From: Node{Repo: "kernel", Path: "openapi"}, To: Node{Repo: "kernel"}},
+		{Type: "backend", From: Node{Repo: "web"}, To: Node{Repo: "kernel"}},
+		{Type: "copy_of", From: Node{Repo: "web", Path: "contract"}, To: Node{Repo: "kernel", Path: "openapi"}},
+		{Type: "backend", From: Node{Repo: "cli"}, To: Node{Repo: "kernel"}},
+	}
+	if !reflect.DeepEqual(defs.Projects[0].Repos[0], wantRepo) || !reflect.DeepEqual(defs.Projects[0].Relations, wantRelations) {
+		t.Fatalf("project %+v", defs.Projects[0])
+	}
+}
+
+func TestRepoEqualComparesKnownFieldsWithParts(t *testing.T) {
+	root := writeRoot(t, `{"format_version": 1, "projects": [{"id": "loop", "name": "Loop", "wrapper": "loop", "repos": [
+		{"id": "core", "path": "core", "category": "service", "extra": 1, "parts": [{"path": "openapi", "category": "contract", "extra": 2}]}]}]}`)
+	defs, _, err := Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := defs.Projects[0].Repos[0]
+	same := Repo{ID: "core", Path: "core", Category: "service", Parts: []Part{{Path: "openapi", Category: "contract"}}}
+	if !read.Equal(same) || !same.Equal(read) {
+		t.Fatal("unknown fields make repositories differ")
+	}
+	for name, edit := range map[string]func(*Repo){
+		"category":      func(r *Repo) { r.Category = "ui" },
+		"part category": func(r *Repo) { r.Parts = []Part{{Path: "openapi", Category: "docs"}} },
+		"part path":     func(r *Repo) { r.Parts = []Part{{Path: "api", Category: "contract"}} },
+		"no parts":      func(r *Repo) { r.Parts = nil },
+		"remote":        func(r *Repo) { r.Remote = "git@example.invalid:core.git" },
+	} {
+		other := same
+		edit(&other)
+		if read.Equal(other) {
+			t.Errorf("%s: equal", name)
+		}
+	}
+}
+
+// Parts and relations are written as they are held, unknown members included,
+// and are left out of the file when there are none.
+func TestPartsAndRelationsRoundTripAndAreOmittedWhenEmpty(t *testing.T) {
+	root := writeRoot(t, `{"format_version": 1, "projects": [{"id": "loop", "name": "Loop", "wrapper": "loop",
+		"repos": [{"id": "core", "path": "core", "parts": [{"path": "openapi", "category": "future-kind", "extra": "part"}]}, {"id": "web", "path": "web"}],
+		"relations": [{"type": "future_type", "extra": "relation", "from": {"repo": "web", "extra": "node"}, "to": {"repo": "gone", "path": "openapi"}}]}]}`)
+	defs, basis, err := Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Relation{{Type: "future_type", From: Node{Repo: "web"}, To: Node{Repo: "gone", Path: "openapi"}}}
+	if got := defs.Projects[0].Relations; len(got) != 1 || !got[0].Equal(want[0]) || defs.Projects[0].Repos[0].Parts[0].Category != "future-kind" {
+		t.Fatalf("decoded %+v", defs.Projects[0])
+	}
+	if _, err := Update(root, basis, func(d *Definitions) (bool, error) { return SetRepoCategory(d, "loop", "web", "ui") }, accept); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Projects []struct {
+			Repos []struct {
+				Parts []map[string]any `json:"parts"`
+			} `json:"repos"`
+			Relations []map[string]any `json:"relations"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(stateOf(t, root).raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	wantPart := map[string]any{"path": "openapi", "category": "future-kind", "extra": "part"}
+	wantRelation := map[string]any{"type": "future_type", "extra": "relation", "from": map[string]any{"repo": "web", "extra": "node"}, "to": map[string]any{"repo": "gone", "path": "openapi"}}
+	if p := doc.Projects[0]; !reflect.DeepEqual(p.Repos[0].Parts, []map[string]any{wantPart}) || !reflect.DeepEqual(p.Relations, []map[string]any{wantRelation}) {
+		t.Fatalf("written %s", stateOf(t, root).raw)
+	}
+	raw, err := json.Marshal(Project{ID: "loop", Name: "Loop", Wrapper: "loop", Repos: []Repo{{ID: "core", Path: "core"}}})
+	if err != nil || string(raw) != `{"id":"loop","name":"Loop","wrapper":"loop","repos":[{"id":"core","path":"core"}]}` {
+		t.Fatalf("empty parts and relations encoded as %s %v", raw, err)
+	}
+}
+
+func TestUpdateMutatesACopyOfPartsAndRelations(t *testing.T) {
+	root := writeRoot(t, `{"format_version": 1, "projects": [{"id": "loop", "name": "Loop", "wrapper": "loop",
+		"repos": [{"id": "core", "path": "core", "parts": [{"path": "openapi", "category": "contract"}]}],
+		"relations": [{"type": "contract_for", "from": {"repo": "core", "path": "openapi"}, "to": {"repo": "core"}}]}]}`)
+	var current Definitions
+	calls := 0
+	check := func(d Definitions) error {
+		calls++
+		if calls == 1 {
+			current = d
+		}
+		return nil
+	}
+	mutate := func(d *Definitions) (bool, error) {
+		d.Projects[0].Repos[0].Parts[0].Category = "changed"
+		d.Projects[0].Relations[0].Type = "changed"
+		return false, errors.New("stop")
+	}
+	if _, err := Update(root, basisOf(t, root), mutate, check); err == nil {
+		t.Fatal("mutate error ignored")
+	}
+	if p := current.Projects[0]; p.Repos[0].Parts[0].Category != "contract" || p.Relations[0].Type != "contract_for" {
+		t.Fatalf("current definitions were mutated: %+v", p)
 	}
 }

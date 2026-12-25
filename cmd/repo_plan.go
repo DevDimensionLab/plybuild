@@ -27,10 +27,13 @@ func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies, home
 			"The planning repository is made from the template ~/.agents/ply/templates/plan-repo ({{repo}},\n" +
 			"{{project}} and {{date}} filled in, {{project}} with the ID of the repository's Project), committed once on main\n" +
 			"and has no remote. An existing planning repository is left unchanged; a conflict is never overwritten.\n" +
-			"The planning repository is registered as planning companion of the Project (ply workspace project companion add\n" +
-			"<project> --role planning). A planning companion of the Project already registered inside the current directory is\n" +
-			"the planning repository, whatever its name, and is left unchanged when it is the root of a Git work tree;\n" +
-			"otherwise the command fails without a change. <repo-id>-plan is only the name of a new one.",
+			"The planning repository is registered as planning companion of the Project for the repository (ply workspace\n" +
+			"project companion add <project> --role planning --path <dir> --repo <repo-id>). A planning companion of the\n" +
+			"Project already registered for the repository, or for the whole Project, is the planning repository, whatever\n" +
+			"its name and wherever it lies, and is left unchanged when it is the root of a Git work tree; otherwise the\n" +
+			"command fails without a change. Several of them is an error. <repo-id>-plan in the current directory is only\n" +
+			"the name and place of a new one: when that directory is registered as planning companion for other\n" +
+			"repositories, the command fails and names the command that makes it plan for this repository too.",
 		Example: "  cd ply_projects/ply_structurizr && ply repo plan",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -48,12 +51,18 @@ func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies, home
 			if err != nil {
 				return fmt.Errorf("%w: working directory: %v", repoestablish.ErrInvalid, err)
 			}
-			repo, project, registered, err := repoAtWrapper(observed.Root, cwd)
+			repo, project, registered, planning, err := repoAtWrapper(observed.Root, cwd)
 			if err != nil {
 				return err
 			}
 			switch len(registered) {
 			case 0:
+				// A companion registered for other repositories is not this
+				// repository's planning repository because of where it lies.
+				if target := wrapperplan.Dir(cwd, repo); slices.Contains(planning, target) {
+					return fmt.Errorf("%w: %s is registered as planning companion of Project %s for other repositories, not for %s; to make it plan for %s too, run: %s --repo %s",
+						repoestablish.ErrInvalid, target, project, repo, repo, workspace.PlanningCompanionFix(workspace.ProjectID(project), target), repo)
+				}
 			case 1:
 				if err := system.VerifyPlanRoot(cmd.Context(), runner, registered[0]); err != nil {
 					return err
@@ -61,7 +70,7 @@ func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies, home
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Planning repository %s: unchanged\n", registered[0])
 				return err
 			default:
-				return fmt.Errorf("%w: %d planning repositories (%s) are registered in wrapper %s", repoestablish.ErrInvalid, len(registered), strings.Join(registered, ", "), cwd)
+				return fmt.Errorf("%w: %d planning repositories (%s) are registered for repository %s", repoestablish.ErrInvalid, len(registered), strings.Join(registered, ", "), repo)
 			}
 			home, err := homeDir()
 			if err != nil {
@@ -71,7 +80,7 @@ func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies, home
 			if err != nil {
 				return err
 			}
-			if _, err := workspace.AddPlanningCompanionAt(deps, observed.Root, project, wrapperplan.Dir(cwd, repo)); err != nil {
+			if _, err := workspace.AddPlanningCompanionAt(deps, observed.Root, project, wrapperplan.Dir(cwd, repo), repo); err != nil {
 				return err
 			}
 			outcome := "unchanged"
@@ -85,30 +94,26 @@ func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies, home
 }
 
 // repoAtWrapper returns the ID of the one defined repository whose wrapper is
-// the physical directory cwd, the ID of its Project, and the sorted planning
-// companions of that Project inside cwd.
-func repoAtWrapper(root, cwd string) (string, string, []string, error) {
+// the physical directory cwd, the ID of its Project, the sorted planning
+// companions of that Project that plan for the repository, wherever they lie,
+// and every planning companion of the Project.
+func repoAtWrapper(root, cwd string) (string, string, []string, []string, error) {
 	defs, _, err := workspacedef.Read(root)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, nil, err
 	}
 	if defs == nil {
-		return "", "", nil, fmt.Errorf("%w: %s is missing in %s", repoestablish.ErrInvalid, workspacedef.File, root)
+		return "", "", nil, nil, fmt.Errorf("%w: %s is missing in %s", repoestablish.ErrInvalid, workspacedef.File, root)
 	}
 	// A repository registered as planning companion of its Project, as ply
 	// repo create registers the planning repository in the repository's
 	// wrapper, is not a second repository of the wrapper.
 	projects := map[string]string{}
-	inside := map[string][]string{}
 	for _, p := range defs.Projects {
 		planning := map[string]bool{}
 		for _, c := range p.Companions {
 			if c.Role == string(workspace.CompanionPlanning) {
-				path := workspace.ResolveDefinitionPath(root, c.Path)
-				planning[path] = true
-				if workspace.PathWithin(cwd, path) {
-					inside[p.ID] = append(inside[p.ID], path)
-				}
+				planning[workspace.ResolveDefinitionPath(root, c.Path)] = true
 			}
 		}
 		for _, r := range p.Repos {
@@ -123,10 +128,23 @@ func repoAtWrapper(root, cwd string) (string, string, []string, error) {
 	}
 	sort.Strings(ids)
 	if len(ids) != 1 {
-		return "", "", nil, fmt.Errorf("%w: %d repositories (%s) have wrapper %s; run from the wrapper of exactly one repository",
+		return "", "", nil, nil, fmt.Errorf("%w: %d repositories (%s) have wrapper %s; run from the wrapper of exactly one repository",
 			repoestablish.ErrInvalid, len(ids), strings.Join(ids, ", "), cwd)
 	}
-	registered := inside[projects[ids[0]]]
+	// The planning repository is known from the repositories it is registered
+	// to plan for, never from where it lies.
+	var registered, planning []string
+	for _, p := range defs.Projects {
+		for _, c := range p.Companions {
+			if p.ID != projects[ids[0]] || c.Role != string(workspace.CompanionPlanning) {
+				continue
+			}
+			planning = append(planning, workspace.ResolveDefinitionPath(root, c.Path))
+			if c.Covers(ids[0]) {
+				registered = append(registered, workspace.ResolveDefinitionPath(root, c.Path))
+			}
+		}
+	}
 	sort.Strings(registered)
-	return ids[0], projects[ids[0]], slices.Compact(registered), nil
+	return ids[0], projects[ids[0]], slices.Compact(registered), planning, nil
 }

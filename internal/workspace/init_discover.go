@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -20,6 +21,9 @@ type InitDiscoverResult struct {
 	Repos     []workspacedef.Repo
 	Omissions []DiscoveryOmission
 	Changed   bool
+	// Uncategorized is the repositories of the Project that have no category,
+	// sorted by ID.
+	Uncategorized []RepoID
 }
 
 type DiscoveryOmission struct {
@@ -31,7 +35,8 @@ type DiscoveryOmission struct {
 // one Project in ply-workspace.json with wrapper "." and the Git repositories
 // found in its children: <name> or <name>/main, with repository ID <name> and
 // the URL of origin as remote. The Project ID defaults to the directory name.
-// A rerun with the same repositories changes nothing.
+// The repositories get no category; a rerun with the same repositories
+// changes nothing and keeps the categories set since.
 func InitDiscover(d Dependencies, project string) (InitDiscoverResult, error) {
 	if d.Files == nil || d.Repos == nil {
 		return InitDiscoverResult{}, ProjectInvalidArguments("filesystem and repository observer are required")
@@ -69,8 +74,22 @@ func InitDiscover(d Dependencies, project string) (InitDiscoverResult, error) {
 		return result, err
 	}
 	defined := workspacedef.Project{ID: string(id), Name: string(id), Wrapper: ".", Repos: result.Repos}
-	result.Changed, err = updateDefinitions(root, defineProject(defined), definedRepoIDs(defined)...)
-	return result, err
+	if result.Changed, err = updateDefinitions(root, defineProject(defined), definedRepoIDs(defined)...); err != nil {
+		return result, err
+	}
+	defs, _, err := ReadDefinitions(root)
+	if err != nil || defs == nil {
+		return result, err
+	}
+	for _, p := range defs.Projects {
+		for _, r := range p.Repos {
+			if p.ID == string(id) && r.Category == "" {
+				result.Uncategorized = append(result.Uncategorized, RepoID(r.ID))
+			}
+		}
+	}
+	slices.Sort(result.Uncategorized)
+	return result, nil
 }
 
 // discoverRepos finds the Git worktree root in each child of root, <name> or

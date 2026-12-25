@@ -2,7 +2,8 @@
 // order: wrapper directory, local Git repository, its first commit, private
 // GitHub repository, remote, workspace definition, wrapper metadata and the
 // planning repository in the wrapper, which then gets its own private GitHub
-// repository, remote, workspace definition and wrapper metadata. Every effect
+// repository, remote, workspace definition and wrapper metadata. A repository
+// that a planning companion already plans for gets no planning repository. Every effect
 // goes through Dependencies; the package has no output, flags, working
 // directory or environment.
 package repoestablish
@@ -13,15 +14,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/gitrepo"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/devdimensionlab/plybuild/internal/wrapperplan"
 )
 
 // Request is the caller's claim. Empty override fields mean "use defaults".
+// Category is the category of the repository, one of workspacedef.Categories.
 type Request struct {
 	Workspace, Project, RepoName string
+	Category                     string
 	Overrides                    Overrides
 }
 
@@ -38,6 +43,11 @@ type Resolved struct {
 	Workspace, Project, ProjectRoot, RepoName string // RepoName is repo ID and GitHub name
 	Wrapper, RepoDir                          string // ProjectRoot/RepoName, Wrapper/Leaf
 	Leaf, Branch, Remote, GitHubOwner         string
+	Category                                  string // empty for the planning repository
+	// PlannedBy is the planning companions, other than the repository's own
+	// planning repository, that already plan for it, joined by ", ". When it
+	// is not empty the repository gets no planning repository.
+	PlannedBy string
 }
 
 const DefaultLeaf, DefaultBranch, DefaultRemote = "main", "main", "origin"
@@ -64,7 +74,7 @@ const (
 	StepPlanDefine   Step = "plan-define"
 	StepPlanMetadata Step = "plan-metadata"
 	// StepPlanCompanion registers the planning repository as planning
-	// companion of the Project.
+	// companion of the Project, for the repository.
 	StepPlanCompanion Step = "plan-companion"
 )
 
@@ -95,7 +105,10 @@ func (e *Error) Unwrap() error { return e.Err }
 // Dependencies are function fields, all required. Each effect function's error
 // must wrap exactly one of the three sentinels.
 type Dependencies struct {
-	Prepare    func(ctx context.Context, req Request) (ProjectSetup, error)
+	Prepare func(ctx context.Context, req Request) (ProjectSetup, error)
+	// Covering reads the planning companions of r.Project that plan for
+	// r.RepoName, as physical directories; it has no effect.
+	Covering   func(ctx context.Context, r Resolved) ([]string, error)
 	Check      func(ctx context.Context, r Resolved) error
 	Observe    func(ctx context.Context, dir string) (gitrepo.Repo, error)
 	Init       func(ctx context.Context, dir, branch string) (bool, error)
@@ -105,12 +118,13 @@ type Dependencies struct {
 	Define     func(ctx context.Context, r Resolved) (bool, error)
 	SetWrapper func(ctx context.Context, r Resolved) (bool, error)
 	Plan       func(ctx context.Context, r Resolved) (bool, error)
-	// Companion registers r.RepoDir as planning companion of r.Project.
-	Companion func(ctx context.Context, r Resolved) (bool, error)
+	// Companion registers r.RepoDir as the planning companion of repository
+	// repo of r.Project.
+	Companion func(ctx context.Context, r Resolved, repo string) (bool, error)
 }
 
 func (d Dependencies) complete() bool {
-	return d.Prepare != nil && d.Check != nil && d.Observe != nil && d.Init != nil && d.Commit != nil && d.GitHub != nil &&
+	return d.Prepare != nil && d.Covering != nil && d.Check != nil && d.Observe != nil && d.Init != nil && d.Commit != nil && d.GitHub != nil &&
 		d.Remote != nil && d.Define != nil && d.SetWrapper != nil && d.Plan != nil && d.Companion != nil
 }
 
@@ -154,6 +168,17 @@ func Run(ctx context.Context, req Request, d Dependencies) (Result, error) {
 	if err := checkPhysical(r); err != nil {
 		return result, &Error{StepCheck, err}
 	}
+	// A repository that a planning companion already plans for gets no
+	// planning repository beside it. Its own planning repository, registered
+	// by an earlier run, is not such a companion: its steps run as a rerun.
+	covering, err := d.Covering(ctx, r)
+	if err != nil {
+		return result, &Error{StepCheck, withoutEffect(err)}
+	}
+	if !slices.Contains(covering, PlanRepo(r).RepoDir) {
+		r.PlannedBy = strings.Join(covering, ", ")
+		result.Resolved = r
+	}
 	if err := d.Check(ctx, r); err != nil {
 		return result, &Error{StepCheck, withoutEffect(err)}
 	}
@@ -187,7 +212,15 @@ func Run(ctx context.Context, req Request, d Dependencies) (Result, error) {
 		{StepPlanRemote, func() (bool, error) { return d.Remote(ctx, plan.RepoDir, plan.Remote, planURL) }},
 		{StepPlanDefine, func() (bool, error) { return d.Define(ctx, plan) }},
 		{StepPlanMetadata, func() (bool, error) { return d.SetWrapper(ctx, plan) }},
-		{StepPlanCompanion, func() (bool, error) { return d.Companion(ctx, plan) }},
+		{StepPlanCompanion, func() (bool, error) { return d.Companion(ctx, plan, r.RepoName) }},
+	}
+	if r.PlannedBy != "" {
+		steps = slices.DeleteFunc(steps, func(s struct {
+			step Step
+			run  func() (bool, error)
+		}) bool {
+			return strings.HasPrefix(string(s.step), string(StepPlan))
+		})
 	}
 	for _, s := range steps {
 		if err := ctx.Err(); err != nil {
@@ -237,6 +270,10 @@ func validateRequest(req Request) error {
 		return invalid("Project is required")
 	case !element(req.RepoName):
 		return invalid("repository name %q must be one path element", req.RepoName)
+	case req.Category == "":
+		return invalid("--category is required: one of %s", strings.Join(workspacedef.Categories(), ", "))
+	case !workspacedef.ValidCategory(req.Category):
+		return invalid("--category %q is not one of %s", req.Category, strings.Join(workspacedef.Categories(), ", "))
 	}
 	return nil
 }
@@ -252,7 +289,7 @@ func first(values ...string) string {
 
 func resolve(req Request, setup ProjectSetup) (Resolved, error) {
 	o := req.Overrides
-	r := Resolved{Workspace: req.Workspace, Project: req.Project, ProjectRoot: setup.Root, RepoName: req.RepoName,
+	r := Resolved{Workspace: req.Workspace, Project: req.Project, ProjectRoot: setup.Root, RepoName: req.RepoName, Category: req.Category,
 		GitHubOwner: first(o.GitHubOwner, setup.GitHubOwner),
 		Leaf:        first(o.Leaf, setup.Leaf, DefaultLeaf),
 		Branch:      first(o.Branch, setup.Branch, DefaultBranch),
@@ -280,11 +317,12 @@ func resolve(req Request, setup ProjectSetup) (Resolved, error) {
 }
 
 // PlanRepo is the planning repository of r as a repository of its own: named
-// <repo>-plan, in r's wrapper, on the planning branch, with r's owner and remote name.
+// <repo>-plan, in r's wrapper, on the planning branch, with r's owner and
+// remote name, and without category: its role is planning companion.
 func PlanRepo(r Resolved) Resolved {
 	r.RepoDir = wrapperplan.Dir(r.Wrapper, r.RepoName)
 	r.Leaf = filepath.Base(r.RepoDir)
-	r.RepoName, r.Branch = r.Leaf, wrapperplan.DefaultBranch
+	r.RepoName, r.Branch, r.Category = r.Leaf, wrapperplan.DefaultBranch, ""
 	return r
 }
 

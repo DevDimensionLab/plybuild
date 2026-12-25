@@ -35,6 +35,9 @@ type ProjectAddInput struct {
 type RepoInput struct {
 	RepoID RepoID
 	Path   string
+	// Category is one of workspacedef.Categories. The commands that register a
+	// repository require it; empty registers the repository without one.
+	Category string
 }
 
 type ProjectRecord struct {
@@ -44,6 +47,7 @@ type ProjectRecord struct {
 	RepoIDs    []RepoID           `yaml:"repo_ids"`
 	Companions []ProjectCompanion `yaml:"-"` // from ply-workspace.json; nil when none
 	Knowledge  *KnowledgeSource   `yaml:"-"` // from ply-workspace.json, unchecked; nil when not set
+	Relations  []ProjectRelation  `yaml:"-"` // from ply-workspace.json, as written and sorted; nil when none
 	// GoToolchain is the Go version target from ply-workspace.json; empty when not set.
 	GoToolchain string `yaml:"-"`
 }
@@ -68,6 +72,10 @@ type RepoRecord struct {
 	GitCommonDir string `yaml:"git_common_dir"`
 	Remote       string `yaml:"-"` // from ply-workspace.json
 	Wrapper      string `yaml:"-"` // from ply-workspace.json; empty when not set
+	Category     string `yaml:"-"` // from ply-workspace.json, as written; empty when not set
+	// Parts are the registered parts from ply-workspace.json, as written and
+	// sorted by path; nil when none.
+	Parts []RepoPart `yaml:"-"`
 	// Unavailable says why the member could not be resolved, explained by
 	// Diagnostic; empty when it is resolved. Locator is then the defined path
 	// and GitCommonDir is empty. Reads and snapshots report unavailable
@@ -147,7 +155,9 @@ func ParseRepoID(value string) (RepoID, error) {
 	return RepoID(value), nil
 }
 
-func ParseProjectAddInput(projectID, name, wrapper string, repositories []string) (ProjectAddInput, error) {
+// ParseProjectAddInput reads project add: repositories as <repo-id>=<path>
+// and one category for each of them as <repo-id>=<category>.
+func ParseProjectAddInput(projectID, name, wrapper string, repositories, categories []string) (ProjectAddInput, error) {
 	id, err := ParseProjectID(projectID)
 	if err != nil {
 		return ProjectAddInput{}, err
@@ -165,6 +175,28 @@ func ParseProjectAddInput(projectID, name, wrapper string, repositories []string
 	}
 	if err := validateProjectAddInput(input); err != nil {
 		return ProjectAddInput{}, err
+	}
+	for _, value := range categories {
+		repoID, category, found := strings.Cut(value, "=")
+		if !found || repoID == "" || category == "" {
+			return ProjectAddInput{}, ProjectInvalidArguments(fmt.Sprintf("category %q must be <repo-id>=<category>", value))
+		}
+		if err := ValidateCategory(category); err != nil {
+			return ProjectAddInput{}, err
+		}
+		member := slices.IndexFunc(input.Repos, func(r RepoInput) bool { return string(r.RepoID) == repoID })
+		switch {
+		case member < 0:
+			return ProjectAddInput{}, ProjectInvalidArguments(fmt.Sprintf("category %s names no repository given with --repo", value))
+		case input.Repos[member].Category != "":
+			return ProjectAddInput{}, ProjectInvalidArguments(fmt.Sprintf("repository %s has more than one category", repoID))
+		}
+		input.Repos[member].Category = category
+	}
+	for _, repository := range input.Repos {
+		if repository.Category == "" {
+			return ProjectAddInput{}, ProjectInvalidArguments(fmt.Sprintf("repository %s has no category; add --category %s=<category> (%s)", repository.RepoID, repository.RepoID, CategoryList()))
+		}
 	}
 	return input, nil
 }
@@ -227,6 +259,13 @@ func AddProject(dependencies Dependencies, input ProjectAddInput) (ProjectResult
 	if err := validateProjectAddInput(input); err != nil {
 		return ProjectResult{}, err
 	}
+	for _, repository := range input.Repos {
+		if repository.Category != "" {
+			if err := ValidateCategory(repository.Category); err != nil {
+				return ProjectResult{}, err
+			}
+		}
+	}
 	if dependencies.Files == nil || dependencies.Repos == nil || dependencies.Projects == nil {
 		return ProjectResult{}, projectError(ErrorProjectIO, "dependencies: filesystem, repository observer, and project store are required", nil)
 	}
@@ -273,7 +312,7 @@ func AddProject(dependencies Dependencies, input ProjectAddInput) (ProjectResult
 		if err != nil {
 			return ProjectResult{}, err
 		}
-		defined.Repos = append(defined.Repos, workspacedef.Repo{ID: string(repository.RepoID), Path: definitionPath(workspaceRoot, locator), Remote: remote})
+		defined.Repos = append(defined.Repos, workspacedef.Repo{ID: string(repository.RepoID), Path: definitionPath(workspaceRoot, locator), Remote: remote, Category: repository.Category})
 	}
 	sort.Slice(defined.Repos, func(i, j int) bool { return defined.Repos[i].ID < defined.Repos[j].ID })
 
@@ -290,7 +329,8 @@ func AddProject(dependencies Dependencies, input ProjectAddInput) (ProjectResult
 
 // defineProject appends defined to the definitions. The same Project with the
 // same name, wrapper and repositories is no change; any difference is a
-// conflict. Companions and repository wrappers are not compared.
+// conflict. Companions, repository wrappers and parts are not compared, and a
+// repository defined without category matches any.
 func defineProject(defined workspacedef.Project) func(*workspacedef.Definitions) (bool, error) {
 	return func(defs *workspacedef.Definitions) (bool, error) {
 		for _, p := range defs.Projects {
@@ -299,7 +339,10 @@ func defineProject(defined workspacedef.Project) func(*workspacedef.Definitions)
 			}
 			if p.Name == defined.Name && p.Wrapper == defined.Wrapper &&
 				slices.EqualFunc(p.Repos, defined.Repos, func(existing, requested workspacedef.Repo) bool {
-					existing.Wrapper = ""
+					existing.Wrapper, existing.Parts = "", nil
+					if requested.Category == "" {
+						existing.Category = ""
+					}
 					return existing.Equal(requested)
 				}) {
 				return false, nil

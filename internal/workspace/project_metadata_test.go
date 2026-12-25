@@ -123,7 +123,7 @@ func TestProjectMetadataReadbackResolvesPhysicalPaths(t *testing.T) {
 	}
 	f.update(t, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply/planning"})
 	out := f.update(t, ProjectMetadataInput{Operation: ProjectRepoWrapperSet, ProjectID: "ply", RepoID: "ply", Locator: "ply"})
-	if want := []ProjectCompanion{{CompanionPlanning, planning}}; !reflect.DeepEqual(out.Project.Companions, want) {
+	if want := []ProjectCompanion{{Role: CompanionPlanning, Locator: planning}}; !reflect.DeepEqual(out.Project.Companions, want) {
 		t.Fatalf("companions %+v", out.Project.Companions)
 	}
 	if len(out.Repos) != 1 || out.Repos[0].Wrapper != filepath.Join(f.root, "ply") {
@@ -243,6 +243,18 @@ func TestProjectMetadataRejectsBeforeWriting(t *testing.T) {
 			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectNotFound) }},
 		"invalid role": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: "backup", Locator: "ply"},
 			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectInvalidArguments) }},
+		"repositories of a companion that plans nothing": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionDocs, Locator: "ply", Repos: []RepoID{"ply"}},
+			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectInvalidArguments) }},
+		"repositories of a removal": {in: ProjectMetadataInput{Operation: ProjectCompanionRemove, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply", Repos: []RepoID{"ply"}},
+			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectInvalidArguments) }},
+		"planning for a repository of another Project": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply", Repos: []RepoID{"ply", "app"}},
+			check: func(t *testing.T, err error) {
+				if assertProjectErrorClass(t, err, ErrorProjectInvalidArguments); !strings.Contains(err.Error(), "repository app is not a member of Project ply") {
+					t.Fatal(err)
+				}
+			}},
+		"planning for a malformed repository": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply", Repos: []RepoID{"Ply"}},
+			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectInvalidArguments) }},
 		"missing companion directory": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionDocs, Locator: "gone"},
 			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectPath) }},
 		"repository not a member": {in: ProjectMetadataInput{Operation: ProjectRepoWrapperSet, ProjectID: "ply", RepoID: "app", Locator: "app"},
@@ -336,8 +348,9 @@ func TestProjectMetadataWaitsForProjectsLock(t *testing.T) {
 	}
 }
 
-// plyapp-server reads project.companions[] {role, locator} and
-// repositories[].wrapper (string or null) from project show.
+// plyapp-server reads project.companions[] {role, locator, repos, repo_id}
+// and repositories[].wrapper (string or null) from project show. repos is
+// always an array, and repo_id is the member at the companion's path or null.
 func TestProjectMetadataInProjectShowAndListJSON(t *testing.T) {
 	t.Parallel()
 	f := newDefinitionFixture(t)
@@ -346,6 +359,7 @@ func TestProjectMetadataInProjectShowAndListJSON(t *testing.T) {
 	}
 	wrapper := filepath.Join(f.root, "ply")
 	f.update(t, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: wrapper})
+	f.update(t, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: filepath.Join(f.root, "ply-code-map"), Repos: []RepoID{"ply"}})
 	f.update(t, ProjectMetadataInput{Operation: ProjectRepoWrapperSet, ProjectID: "ply", RepoID: "ply", Locator: wrapper})
 	show, err := ShowProject(f.metadataDependencies(), "ply")
 	if err != nil {
@@ -364,7 +378,11 @@ func TestProjectMetadataInProjectShowAndListJSON(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if want := []map[string]any{{"role": "planning", "locator": wrapper}}; !reflect.DeepEqual(decoded.Project.Companions, want) {
+	want := []map[string]any{
+		{"role": "planning", "locator": wrapper, "repos": []any{}, "repo_id": nil},
+		{"role": "planning", "locator": filepath.Join(f.root, "ply-code-map"), "repos": []any{"ply"}, "repo_id": "ply-code-map"},
+	}
+	if !reflect.DeepEqual(decoded.Project.Companions, want) {
 		t.Fatalf("companions in %s", raw)
 	}
 	wrappers := map[any]any{}
@@ -393,7 +411,7 @@ func TestProjectMetadataInProjectShowAndListJSON(t *testing.T) {
 			Companions []map[string]any `json:"companions"`
 		} `json:"projects"`
 	}
-	if err := json.Unmarshal(raw, &listed); err != nil || len(listed.Projects) != 2 || listed.Projects[0].ID != "app" || listed.Projects[0].Companions == nil || len(listed.Projects[0].Companions) != 0 || len(listed.Projects[1].Companions) != 1 {
+	if err := json.Unmarshal(raw, &listed); err != nil || len(listed.Projects) != 2 || listed.Projects[0].ID != "app" || listed.Projects[0].Companions == nil || len(listed.Projects[0].Companions) != 0 || !reflect.DeepEqual(listed.Projects[1].Companions, want) {
 		t.Fatalf("project list metadata: %s %v", raw, err)
 	}
 }
@@ -472,5 +490,111 @@ func TestPlanningCompanionFixQuotesThePathForTheShell(t *testing.T) {
 		if got := PlanningCompanionFix("ply", path); got != "ply workspace project companion add ply --role planning --path "+want {
 			t.Errorf("%s: %s", path, got)
 		}
+	}
+}
+
+// A planning companion names the repositories it plans for; none means the
+// whole Project, and it need not lie in the wrapper of any of them. Adding it
+// again adds repositories and never takes one away: without repositories it
+// stays as it is, and one that plans for the whole Project keeps doing so.
+func TestPlanningCompanionReposAreAddedAndNeverLost(t *testing.T) {
+	t.Parallel()
+	f := newDefinitionFixture(t)
+	if _, err := f.add(t, f.root, "ply", "ply-code-map", "ply-code-map"); err != nil {
+		t.Fatal(err)
+	}
+	standalone := physicalPath(t, t.TempDir())
+	companions := func() []workspacedef.Companion {
+		t.Helper()
+		defs, _, err := workspacedef.Read(f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return defs.Projects[0].Companions
+	}
+	add := func(repos ...RepoID) ProjectMetadataMutation {
+		t.Helper()
+		return f.update(t, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: standalone, Repos: repos})
+	}
+	remove := func() {
+		t.Helper()
+		if out := f.update(t, ProjectMetadataInput{Operation: ProjectCompanionRemove, ProjectID: "ply", Role: CompanionPlanning, Locator: standalone}); !out.Changed || len(companions()) != 0 {
+			t.Fatalf("remove: %+v", companions())
+		}
+	}
+	both := []workspacedef.Companion{{Role: "planning", Path: standalone, Repos: []string{"ply", "ply-code-map"}}}
+
+	out := add("ply-code-map", "ply-code-map")
+	if want := []workspacedef.Companion{{Role: "planning", Path: standalone, Repos: []string{"ply-code-map"}}}; !out.Changed || !reflect.DeepEqual(companions(), want) {
+		t.Fatalf("new companion: %+v", companions())
+	}
+	if out = add("ply"); !out.Changed || !reflect.DeepEqual(companions(), both) {
+		t.Fatalf("another repository: %+v", companions())
+	}
+	if want := []ProjectCompanion{{Role: CompanionPlanning, Locator: standalone, Repos: []RepoID{"ply", "ply-code-map"}}}; !reflect.DeepEqual(out.Project.Companions, want) {
+		t.Fatalf("readback %+v", out.Project.Companions)
+	}
+	before := f.state(t)
+	for name, repos := range map[string][]RepoID{"a repository it has": {"ply"}, "both": {"ply-code-map", "ply"}, "none": nil} {
+		if out = add(repos...); out.Changed || !reflect.DeepEqual(companions(), both) {
+			t.Fatalf("%s: %+v", name, companions())
+		}
+	}
+	f.requireUnchanged(t, before)
+
+	// One for the whole Project covers every repository and stays that way.
+	remove()
+	whole := []workspacedef.Companion{{Role: "planning", Path: standalone}}
+	if out = add(); !out.Changed || !reflect.DeepEqual(companions(), whole) {
+		t.Fatalf("the whole Project: %+v", companions())
+	}
+	if out = add("ply"); out.Changed || !reflect.DeepEqual(companions(), whole) {
+		t.Fatalf("a repository of a companion for the whole Project: %+v", companions())
+	}
+	remove()
+}
+
+// The planning repository of a repository is registered for that repository:
+// a new companion plans for it alone, one that covers it stays as it is, and
+// one that does not gets it added.
+func TestAddPlanningCompanionAtCoversTheRepository(t *testing.T) {
+	t.Parallel()
+	f := newDefinitionFixture(t)
+	if _, err := f.add(t, f.root, "ply", "ply-code-map", "ply-code-map"); err != nil {
+		t.Fatal(err)
+	}
+	d := f.metadataDependencies()
+	plan, other := physicalPath(t, t.TempDir()), physicalPath(t, t.TempDir())
+	companions := func() []workspacedef.Companion {
+		t.Helper()
+		defs, _, err := workspacedef.Read(f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return defs.Projects[0].Companions
+	}
+	for step, tc := range []struct {
+		path, repo string
+		changed    bool
+		want       []workspacedef.Companion
+	}{
+		{plan, "ply", true, []workspacedef.Companion{{Role: "planning", Path: plan, Repos: []string{"ply"}}}},
+		{plan, "ply", false, []workspacedef.Companion{{Role: "planning", Path: plan, Repos: []string{"ply"}}}},
+		{plan, "ply-code-map", true, []workspacedef.Companion{{Role: "planning", Path: plan, Repos: []string{"ply", "ply-code-map"}}}},
+	} {
+		changed, err := AddPlanningCompanionAt(d, f.root, "ply", tc.path, tc.repo)
+		if err != nil || changed != tc.changed || !reflect.DeepEqual(companions(), tc.want) {
+			t.Fatalf("step %d: %v %v, companions %+v", step, changed, err, companions())
+		}
+	}
+	// A companion for the whole Project covers every repository.
+	f.update(t, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: other})
+	before := f.state(t)
+	if changed, err := AddPlanningCompanionAt(d, f.root, "ply", other, "ply-code-map"); err != nil || changed {
+		t.Fatalf("companion of the whole Project: %v %v", changed, err)
+	}
+	f.requireUnchanged(t, before)
+	if _, err := AddPlanningCompanionAt(d, f.root, "ply", other, "app"); err == nil || !strings.Contains(err.Error(), "repository app is not a member of Project ply") {
+		t.Fatalf("repository of another Project: %v", err)
 	}
 }
