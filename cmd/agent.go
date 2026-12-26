@@ -217,7 +217,8 @@ percentage with --remaining. ply quota prefer sets an expiring owner preference.
 The current preference and model reports are shown before the read windows.
 If the policy file cannot be read, this view uses the default policy and warns. Each
 provider lists the reports that hold under reports (source agent-reported),
-also without a snapshot, until their resets_at. They are what an agent said,
+also without a snapshot, until their resets_at, or until a fresh snapshot shows
+a shared weekly window that started after the report. They are what an agent said,
 not a measured window, and never change the status or the exit status.
 Claude's model limits (such as Fable) are measured by asking Claude Code: one
 short-lived 'claude -p' answers a get_usage control request (5 s deadline; no
@@ -278,7 +279,11 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 				}
 			}
 			for i := range report.Providers {
-				report.Providers[i].Reports = agentModelReports(quota.Source(report.Providers[i].Source), reports, policy.MinRemainingPercent)
+				for _, p := range assessment.Providers {
+					if string(p.Source) == report.Providers[i].Source {
+						report.Providers[i].Reports = agentModelReports(p.Source, p.Reports, policy.MinRemainingPercent)
+					}
+				}
 			}
 			var err error
 			if workflowStatusJSON(cmd) {

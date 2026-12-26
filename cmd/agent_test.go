@@ -317,6 +317,21 @@ func TestAgentJSONListsTheReportsThatHoldPerProvider(t *testing.T) {
 	}
 }
 
+func TestAgentJSONLeavesOutAnAgentReportFromBeforeTheRenewedWeeklyWindow(t *testing.T) {
+	agentReports(t)
+	renewed := func(context.Context) (*quota.Snapshot, error) {
+		s := codexOK()
+		// The weekly window started half a minute ago, after the Codex report.
+		s.Windows[1].ResetsAt = agentAt(7*24*time.Hour - 30*time.Second)
+		return s, nil
+	}
+	fakes := &agentFakes{codex: renewed, claude: func() (*quota.Snapshot, error) { return nil, nil }}
+	out, _, err := runAgent(t, fakes, "agent", "--json")
+	if err != nil || strings.Contains(out, "gpt-6-astra") || !strings.Contains(out, `"model":"claude-opus-5-5"`) {
+		t.Fatalf("err %v\n%s", err, out)
+	}
+}
+
 func TestAgentTextShowsReportsBeforeReadWindows(t *testing.T) {
 	agentReports(t)
 	fakes := &agentFakes{codex: func(context.Context) (*quota.Snapshot, error) { return codexOK(), nil }, claude: func() (*quota.Snapshot, error) { return nil, quota.ErrNotConfigured }}
@@ -404,7 +419,7 @@ func TestAgentUsesDefaultPolicyWithWarningWhenFileIsBroken(t *testing.T) {
 	fakes := goalQuota(30, 30)
 	fakes.policy = store
 	remaining := 1.0
-	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{ReportedAt: agentNow, Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"agent"}, {"agent", "--json"}} {
@@ -446,7 +461,7 @@ func TestAgentShowsReserveInventoryAndExhaustedModelStock(t *testing.T) {
 		}
 		ids = append(ids, r.ID)
 	}
-	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{ReportedAt: agentNow, Provider: quota.SourceClaude, Model: "claude-fable-5-2", ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	fakes := goalQuota(50, 50)

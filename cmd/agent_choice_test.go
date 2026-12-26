@@ -25,7 +25,7 @@ func TestAgentChooseUsesPreferenceReportsAndPolicy(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &choice) != nil || choice.Provider != quota.SourceCodex || choice.Model != "gpt-6.2-sol" || choice.Effort != "medium" || choice.Preference == nil {
 		t.Fatalf("choice %s %v", out, err)
 	}
-	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceCodex, Model: choice.Model, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{ReportedAt: agentNow, Provider: quota.SourceCodex, Model: choice.Model, ResetsAt: agentNow.Add(time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	out, _, err = runAgent(t, goalQuota(5, 90), "agent", "choose", "--level", "standard", "--reason", "plain change", "--format", "json")
@@ -60,7 +60,7 @@ func TestAgentPolicyCommandsShowSetResetAndRejectInvalidFile(t *testing.T) {
 	root := t.TempDir()
 	fakes := &agentFakes{policy: quota.PolicyStore(root)}
 	out, _, err := runAgent(t, fakes, "agent", "policy", "show", "--format", "json")
-	if err != nil || !strings.Contains(out, `"source": "default"`) || !strings.Contains(out, `"conserve_below_percent": 25`) {
+	if err != nil || !strings.Contains(out, `"source": "default"`) || strings.Contains(out, "conserve") {
 		t.Fatalf("default %s %v", out, err)
 	}
 	path := filepath.Join(t.TempDir(), "policy.json")
@@ -72,7 +72,7 @@ func TestAgentPolicyCommandsShowSetResetAndRejectInvalidFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _, err = runAgent(t, fakes, "agent", "policy", "show", "--format", "json")
-	if err != nil || !strings.Contains(out, `"source": "file"`) || !strings.Contains(out, `"model": "custom"`) || strings.Contains(out, "claude-fable") || !strings.Contains(out, `"conserve_below_percent": 25`) {
+	if err != nil || !strings.Contains(out, `"source": "file"`) || !strings.Contains(out, `"model": "custom"`) || strings.Contains(out, "claude-fable") || strings.Contains(out, "conserve") {
 		t.Fatalf("file %s %v", out, err)
 	}
 	out, _, err = runAgent(t, fakes, "agent", "policy", "show")
@@ -91,6 +91,31 @@ func TestAgentPolicyCommandsShowSetResetAndRejectInvalidFile(t *testing.T) {
 	}
 	if _, err := os.Stat(stored); !os.IsNotExist(err) {
 		t.Fatalf("not removed %v", err)
+	}
+}
+
+func TestAgentPolicyWithConserveBelowPercentIsRefusedUntilReset(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	fakes := &agentFakes{policy: quota.PolicyStore(root)}
+	stored := filepath.Join(root, "ply", "agent-policy.json")
+	if err := os.MkdirAll(filepath.Dir(stored), 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := `{"kind":"PlyAgentPolicy@2","schema_version":2,"min_remaining_percent":1,"conserve_below_percent":25,"providers":{"codex":{"standard":[{"model":"custom","effort":"high"}]}}}`
+	if err := os.WriteFile(stored, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"agent", "policy", "show"}, {"agent", "choose", "--level", "standard", "--reason", "r"}} {
+		if _, _, err := runAgent(t, fakes, args...); err == nil || !strings.Contains(err.Error(), "conserve_below_percent is removed") || !strings.Contains(err.Error(), "ply agent policy reset") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if _, _, err := runAgent(t, fakes, "agent", "policy", "reset"); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runAgent(t, fakes, "agent", "policy", "show", "--format", "json"); err != nil || !strings.Contains(out, `"source": "default"`) {
+		t.Fatalf("after reset %s %v", out, err)
 	}
 }
 

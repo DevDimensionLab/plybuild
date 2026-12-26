@@ -192,7 +192,7 @@ func TestAssessFloorUsesEverySharedWindowAndCustomPolicyThreshold(t *testing.T) 
 		if (g.Code == CodeFloor) != (remaining <= 4) {
 			t.Fatalf("remaining %g: %+v", remaining, g)
 		}
-		report := Report{Provider: SourceCodex, Model: "gpt-6.2-astra", RemainingPercent: &remaining, ResetsAt: guardNow.Add(day)}
+		report := Report{ReportedAt: guardNow, Provider: SourceCodex, Model: "gpt-6.2-astra", RemainingPercent: &remaining, ResetsAt: guardNow.Add(day)}
 		g = CheckStart(Assess(nil, []Report{report}, nil, nil, policy, guardNow), SourceCodex, report.Model, false)
 		if (g.Code == CodeModelExhausted) != (remaining <= 4) {
 			t.Fatalf("reported %g: %+v", remaining, g)
@@ -215,7 +215,7 @@ func TestAssessSkewRequiresAnAvailableAlternativeProvider(t *testing.T) {
 				case "all models exhausted":
 					for _, models := range policy.Providers[other] {
 						for _, m := range models {
-							reports = append(reports, Report{Provider: other, Model: m.Model, ResetsAt: guardNow.Add(day)})
+							reports = append(reports, Report{ReportedAt: guardNow, Provider: other, Model: m.Model, ResetsAt: guardNow.Add(day)})
 						}
 					}
 				case "below custom floor":
@@ -245,7 +245,7 @@ func TestAssessSkewStillCountsOneAvailableAlternativeModel(t *testing.T) {
 	policy := DefaultPolicy()
 	readings := map[Source]Reading{SourceCodex: shared(SourceCodex, window(5, day)), SourceClaude: shared(SourceClaude, window(90, day))}
 	for _, expires := range []time.Time{guardNow, guardNow.Add(day)} {
-		reports := []Report{{Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: expires}}
+		reports := []Report{{ReportedAt: guardNow, Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: expires}}
 		a := Assess(readings, reports, nil, nil, policy, guardNow)
 		if g := CheckStart(a, SourceCodex, "gpt-6.2-astra", false); g.Code != CodeSkewed {
 			t.Fatalf("available alternative ignored: %+v", g)
@@ -282,5 +282,67 @@ func TestAProviderWithoutItsCLIIsNotInstalledAndCannotBeChosen(t *testing.T) {
 	}
 	if g := CheckStart(a, SourceClaude, "claude-opus-5-5", false); g.Status != GuardUnknown {
 		t.Fatalf("failed codex start %+v", g)
+	}
+}
+
+func TestAssessDropsAgentReportsFromBeforeARenewedWeeklyWindow(t *testing.T) {
+	// A weekly window that resets in six days started a day ago.
+	renewed := window(90, 6*day)
+	started := guardNow.Add(-day)
+	stale := shared(SourceCodex, renewed)
+	stale.Snapshot.ObservedAt = guardNow.Add(-StaleAfterCodex - time.Second)
+	fiveHour := renewed
+	fiveHour.ID = FiveHour
+	pool := renewed
+	pool.Pool = "spark"
+	cases := []struct {
+		name     string
+		reading  Reading
+		reported time.Time
+		measured bool
+		holds    bool
+	}{
+		{name: "reported before the window started", reading: shared(SourceCodex, renewed), reported: started.Add(-time.Minute)},
+		{name: "reported when the window started", reading: shared(SourceCodex, renewed), reported: started, holds: true},
+		{name: "reported after the window started", reading: shared(SourceCodex, renewed), reported: started.Add(time.Minute), holds: true},
+		{name: "measured before the window started", reading: shared(SourceCodex, renewed), reported: started.Add(-time.Minute), measured: true, holds: true},
+		{name: "stale snapshot", reading: stale, reported: started.Add(-time.Minute), holds: true},
+		{name: "reading failed", reading: Reading{Err: ErrTimeout}, reported: started.Add(-time.Minute), holds: true},
+		{name: "weekly reset unknown", reading: shared(SourceCodex, Window{ID: Weekly, UsedPercent: 10}), reported: started.Add(-time.Minute), holds: true},
+		{name: "only a renewed five-hour window", reading: shared(SourceCodex, fiveHour), reported: started.Add(-time.Minute), holds: true},
+		{name: "only a renewed model pool", reading: shared(SourceCodex, window(90, 3*day), pool), reported: started.Add(-time.Minute), holds: true},
+		{name: "weekly window not started yet", reading: shared(SourceCodex, window(90, 7*day+time.Minute)), reported: guardNow.Add(-time.Minute), holds: true},
+		{name: "reported before the reached start of two weekly windows", reading: shared(SourceCodex, window(90, 7*day+time.Minute), renewed), reported: started.Add(-time.Minute)},
+		{name: "reported after the reached start of two weekly windows", reading: shared(SourceCodex, window(90, 7*day+time.Minute), renewed), reported: started.Add(time.Minute), holds: true},
+		{name: "stored without reported_at", reading: shared(SourceCodex, renewed), holds: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			for _, source := range []Source{SourceCodex, SourceClaude} {
+				reading := c.reading
+				if reading.Snapshot != nil {
+					s := *reading.Snapshot
+					s.Source = source
+					if source == SourceClaude && c.name == "stale snapshot" {
+						s.ObservedAt = guardNow.Add(-StaleAfterClaude - time.Second)
+					}
+					reading.Snapshot = &s
+				}
+				report := Report{Provider: source, Model: "the-model", ReportedAt: c.reported, ResetsAt: guardNow.Add(time.Hour), Measured: c.measured}
+				readings := map[Source]Reading{SourceCodex: shared(SourceCodex, window(90, 3*day)), SourceClaude: shared(SourceClaude, window(90, 3*day))}
+				readings[source] = reading
+				a := Assess(readings, []Report{report}, nil, nil, DefaultPolicy(), guardNow)
+				var held []Report
+				for _, p := range a.Providers {
+					if p.Source == source {
+						held = p.Reports
+					}
+				}
+				g := CheckStart(a, source, "the-model", false)
+				if c.holds != (len(held) == 1) || c.holds != (g.Code == CodeModelExhausted) {
+					t.Fatalf("%s: reports %+v, guard %+v", source, held, g)
+				}
+			}
+		})
 	}
 }

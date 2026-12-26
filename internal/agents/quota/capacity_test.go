@@ -81,7 +81,7 @@ func TestCapacityOwnerExampleChoosesCodexAndClaudeReview(t *testing.T) {
 func TestCapacityPreservesActualFloorAndModelExhaustion(t *testing.T) {
 	reserves := []Reserve{{ID: "full", Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: guardNow.Add(2 * day)}, {ID: "model", Provider: SourceClaude, Kind: ReserveModel, Model: "claude-fable-5-2", ExpiresAt: guardNow.Add(2 * day)}}
 	for _, remaining := range []float64{0, 1, 2, 10} {
-		reports := []Report{{Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: guardNow.Add(day)}}
+		reports := []Report{{ReportedAt: guardNow, Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: guardNow.Add(day)}}
 		a := Assess(map[Source]Reading{SourceCodex: shared(SourceCodex, window(remaining, day)), SourceClaude: shared(SourceClaude, window(50, day))}, reports, nil, reserves, DefaultPolicy(), guardNow)
 		if g := CheckStart(a, SourceCodex, "gpt-6.2-astra", false); (g.Code == CodeFloor) != (remaining <= 1) {
 			t.Fatalf("floor %+v", g)
@@ -131,7 +131,7 @@ func TestCapacityPerModelIsTheLowerOfProviderAndReport(t *testing.T) {
 		{"report lower", shared(SourceClaude, window(50, 2*day)), []Report{reported(SourceClaude, fable, 10, 4*day)}, map[string]float64{fable: 2.5, "claude-opus-5-5": 25}},
 		{"report higher", shared(SourceClaude, window(50, 2*day)), []Report{reported(SourceClaude, fable, 90, 2*day)}, map[string]float64{fable: 25, "claude-opus-5-5": 25}},
 		{"report hour floor", shared(SourceClaude, window(90, 2*day)), []Report{reported(SourceClaude, fable, 1.5, 30*time.Minute)}, map[string]float64{fable: 1.5 * 24, "claude-opus-5-5": 45}},
-		{"report without remaining", shared(SourceClaude, window(50, 2*day)), []Report{{Provider: SourceClaude, Model: fable, ResetsAt: guardNow.Add(day)}}, map[string]float64{fable: 0, "claude-opus-5-5": 25}},
+		{"report without remaining", shared(SourceClaude, window(50, 2*day)), []Report{{ReportedAt: guardNow, Provider: SourceClaude, Model: fable, ResetsAt: guardNow.Add(day)}}, map[string]float64{fable: 0, "claude-opus-5-5": 25}},
 		{"unknown provider", Reading{}, []Report{reported(SourceClaude, fable, 10, 4*day)}, map[string]float64{fable: 2.5}},
 		{"passed reset", Reading{}, []Report{reported(SourceClaude, fable, 10, 0)}, map[string]float64{}},
 	} {

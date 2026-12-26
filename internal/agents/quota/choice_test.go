@@ -12,7 +12,7 @@ func preference(provider Source) *Preference {
 }
 
 func TestChooseSourcesAndReview(t *testing.T) {
-	report := Report{Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: guardNow.Add(day)}
+	report := Report{ReportedAt: guardNow, Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: guardNow.Add(day)}
 	expired := preference(SourceCodex)
 	expired.Until = guardNow
 	cases := []struct {
@@ -94,7 +94,7 @@ func TestEveryChoicePassesTheSameAssessmentGuard(t *testing.T) {
 							case "unknown":
 								readings[affected] = Reading{}
 							case "model exhausted":
-								reports = []Report{{Provider: affected, Model: exhausted, ResetsAt: guardNow.Add(day)}}
+								reports = []Report{{ReportedAt: guardNow, Provider: affected, Model: exhausted, ResetsAt: guardNow.Add(day)}}
 							case "model low":
 								for _, model := range policy.Providers[affected][level][:1] {
 									reports = append(reports, reported(affected, model.Model, 5, day))
@@ -168,7 +168,7 @@ func TestChoosePrefersKnownQuotaWhenAvailableWithoutPreference(t *testing.T) {
 
 func TestAssessRemainingReportThresholdAndPreferenceExpiry(t *testing.T) {
 	for _, remaining := range []float64{0, 1, 2, 40, 100} {
-		report := Report{Provider: SourceCodex, Model: "gpt-6-astra", RemainingPercent: &remaining, ResetsAt: guardNow.Add(day)}
+		report := Report{ReportedAt: guardNow, Provider: SourceCodex, Model: "gpt-6-astra", RemainingPercent: &remaining, ResetsAt: guardNow.Add(day)}
 		a := Assess(nil, []Report{report}, preference(SourceCodex), nil, DefaultPolicy(), guardNow)
 		g := CheckStart(a, SourceCodex, report.Model, false)
 		if (g.Status == GuardRefused) != (remaining <= 1) {
@@ -189,7 +189,7 @@ func TestAssessRemainingReportThresholdAndPreferenceExpiry(t *testing.T) {
 
 // reported is a model report of remaining percent until resets from now.
 func reported(source Source, model string, remaining float64, resets time.Duration) Report {
-	return Report{Provider: source, Model: model, RemainingPercent: &remaining, ResetsAt: guardNow.Add(resets)}
+	return Report{ReportedAt: guardNow, Provider: source, Model: model, RemainingPercent: &remaining, ResetsAt: guardNow.Add(resets)}
 }
 
 func TestChooseRanksModelsByTheirOwnCapacity(t *testing.T) {
@@ -212,7 +212,7 @@ func TestChooseRanksModelsByTheirOwnCapacity(t *testing.T) {
 		{name: "codex beats low claude models", level: "expert", codex: shared(SourceCodex, window(30, 2*day)), claude: claude, reports: []Report{reported(SourceClaude, fable, 10, 2*day), reported(SourceClaude, opus, 20, 2*day)}, provider: SourceCodex, model: "gpt-6.2-astra", reason: "highest eligible quota capacity"},
 		{name: "low claude model beats lower codex", level: "expert", codex: shared(SourceCodex, window(10, 2*day)), claude: claude, reports: []Report{reported(SourceClaude, fable, 10, 2*day), reported(SourceClaude, opus, 20, 2*day)}, provider: SourceClaude, model: opus, reason: "less quota per day (5.0) than claude-opus-5-5 (10.0); limited by claude-opus-5-5 report"},
 		{name: "passed reset does not count", level: "expert", claude: claude, reports: []Report{reported(SourceClaude, fable, 10, 0)}, provider: SourceClaude, model: fable},
-		{name: "report without remaining is exhausted", level: "expert", claude: claude, reports: []Report{{Provider: SourceClaude, Model: fable, ResetsAt: guardNow.Add(day)}}, provider: SourceClaude, model: opus, absentReason: "less quota"},
+		{name: "report without remaining is exhausted", level: "expert", claude: claude, reports: []Report{{ReportedAt: guardNow, Provider: SourceClaude, Model: fable, ResetsAt: guardNow.Add(day)}}, provider: SourceClaude, model: opus, absentReason: "less quota"},
 		{name: "unknown claude with preference", level: "expert", codex: shared(SourceCodex, window(40, day)), pref: preference(SourceClaude), reports: []Report{reported(SourceClaude, fable, 10, 2*day)}, provider: SourceClaude, model: opus, reason: "owner preference for claude; claude-fable-5-2 reports 5.0 per day; claude-opus-5-5 capacity unknown; quota unknown"},
 		{name: "both unknown", level: "expert", reports: []Report{reported(SourceClaude, fable, 10, 2*day)}, provider: SourceClaude, model: opus, reason: "first provider in policy; quota unknown"},
 		{name: "review falls back to low fable", level: "expert", codex: shared(SourceCodex, window(0, day)), claude: claude, reports: []Report{reported(SourceClaude, fable, 10, 2*day)}, author: SourceClaude, authorModel: opus, provider: SourceClaude, model: fable, reason: "review fallback to another model of the author provider; highest eligible quota capacity; limited by claude-fable-5-2 report"},
@@ -290,7 +290,7 @@ func TestReviewFallsBackToAnotherModelThenToAHigherLevel(t *testing.T) {
 	skewed := map[Source]Reading{SourceCodex: shared(SourceCodex, window(5, day)), SourceClaude: shared(SourceClaude, window(90, day))}
 	codexFloor := map[Source]Reading{SourceCodex: shared(SourceCodex, window(0, day)), SourceClaude: shared(SourceClaude, window(90, day))}
 	claudeFloor := map[Source]Reading{SourceCodex: shared(SourceCodex, window(90, day)), SourceClaude: shared(SourceClaude, window(0, day))}
-	fableUsed := []Report{{Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: guardNow.Add(day)}}
+	fableUsed := []Report{{ReportedAt: guardNow, Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: guardNow.Add(day)}}
 	cases := []struct {
 		name, level   string
 		readings      map[Source]Reading
@@ -348,8 +348,8 @@ func TestSkewedProviderIsClosedForDevelopmentButReviewsAnotherProvidersWork(t *t
 	skewed := map[Source]Reading{SourceCodex: shared(SourceCodex, window(5, day)), SourceClaude: shared(SourceClaude, window(90, day))}
 	floor := map[Source]Reading{SourceCodex: shared(SourceCodex, window(1, day)), SourceClaude: shared(SourceClaude, window(90, day))}
 	codexUsed := []Report{
-		{Provider: SourceCodex, Model: "gpt-6.2-sol", ResetsAt: guardNow.Add(day)},
-		{Provider: SourceCodex, Model: "gpt-6.2-astra", ResetsAt: guardNow.Add(day)},
+		{ReportedAt: guardNow, Provider: SourceCodex, Model: "gpt-6.2-sol", ResetsAt: guardNow.Add(day)},
+		{ReportedAt: guardNow, Provider: SourceCodex, Model: "gpt-6.2-astra", ResetsAt: guardNow.Add(day)},
 	}
 	const allowed = "quota_skewed for development, allowed for review"
 	cases := []struct {
@@ -382,8 +382,8 @@ func TestSkewedProviderIsClosedForDevelopmentButReviewsAnotherProvidersWork(t *t
 func TestSkewedProviderIsNotAReviewerForItsOwnWork(t *testing.T) {
 	skewed := map[Source]Reading{SourceCodex: shared(SourceCodex, window(5, day)), SourceClaude: shared(SourceClaude, window(90, day))}
 	reports := []Report{
-		{Provider: SourceClaude, Model: "claude-opus-5-5", ResetsAt: guardNow.Add(day)},
-		{Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: guardNow.Add(day)},
+		{ReportedAt: guardNow, Provider: SourceClaude, Model: "claude-opus-5-5", ResetsAt: guardNow.Add(day)},
+		{ReportedAt: guardNow, Provider: SourceClaude, Model: "claude-fable-5-2", ResetsAt: guardNow.Add(day)},
 	}
 	// Claude keeps its light model, without which Codex would not be skewed.
 	a := Assess(skewed, reports, nil, nil, DefaultPolicy(), guardNow)
@@ -429,90 +429,25 @@ func TestChooseLeavesOutAProviderThatIsNotInstalled(t *testing.T) {
 	}
 }
 
-func TestChooseConservesWithTheLastModelOfTheLevelBelowThePolicyShare(t *testing.T) {
-	fable, opus := "claude-fable-5-2", "claude-opus-5-5"
+func TestChooseTakesTheHighestCapacityModelWithLittleQuotaLeft(t *testing.T) {
 	fiveHour := func(remaining float64) Window {
 		at := guardNow.Add(3 * time.Hour)
 		return Window{ID: FiveHour, UsedPercent: 100 - remaining, ResetsAt: &at}
 	}
-	closed := shared(SourceCodex, window(0, day))
-	cases := []struct {
-		name          string
-		claude        Reading
-		reports       []Report
-		conserve      float64
-		author        Source
-		authorModel   string
-		model, reason string
-	}{
-		{name: "weekly under", claude: shared(SourceClaude, fiveHour(90), window(24, 3*day)), model: opus, reason: "conserving: claude weekly 24% left, below 25%"},
-		{name: "weekly over", claude: shared(SourceClaude, fiveHour(90), window(26, 3*day)), model: fable},
-		{name: "weekly at the share", claude: shared(SourceClaude, fiveHour(90), window(25, 3*day)), model: fable},
-		{name: "five-hour under", claude: shared(SourceClaude, fiveHour(24.5), window(90, 3*day)), model: opus, reason: "conserving: claude 5-hour 24.5% left, below 25%"},
-		{name: "policy share", claude: shared(SourceClaude, window(24, 3*day)), conserve: 20, model: fable},
-		{name: "reported model limit still holds", claude: shared(SourceClaude, window(24, 3*day)), reports: []Report{{Provider: SourceClaude, Model: opus, ResetsAt: guardNow.Add(day)}}, model: fable, reason: "conserving"},
-		{name: "review within the provider", claude: shared(SourceClaude, window(24, 3*day)), author: SourceClaude, authorModel: "claude-sonnet-5-5", model: opus, reason: "conserving"},
-		{name: "unknown claude", model: fable},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			policy := DefaultPolicy()
-			if c.conserve != 0 {
-				policy.ConserveBelowPercent = c.conserve
-			}
-			a := Assess(map[Source]Reading{SourceCodex: closed, SourceClaude: c.claude}, c.reports, nil, nil, policy, guardNow)
-			choice, err := Choose(a, LevelExpert, c.author, c.authorModel)
-			if err != nil || choice.Provider != SourceClaude || choice.Model != c.model || choice.Effort != "high" {
-				t.Fatalf("choice %+v, error %v", choice, err)
-			}
-			if (c.reason == "") == strings.Contains(choice.Reason, "conserving") || !strings.Contains(choice.Reason, c.reason) || strings.Contains(choice.Reason, "less quota") {
-				t.Fatalf("reason %q", choice.Reason)
-			}
-			if m, _, ok := ChooseModel(a, SourceClaude, LevelExpert, c.author != ""); c.author == "" && (!ok || m.Model != c.model) {
-				t.Fatalf("pinned %+v %v", m, ok)
-			}
-		})
-	}
-}
-
-func TestConservingSurvivesAnotherSharedWindowWithUnknownReset(t *testing.T) {
-	pending := guardNow.Add(-time.Minute)
-	stale := shared(SourceClaude, window(24, 3*day))
-	stale.Snapshot.ObservedAt = guardNow.Add(-StaleAfterClaude - time.Second)
-	cases := []struct {
-		name   string
-		claude Reading
-		model  string
-	}{
-		{"five-hour reset missing", shared(SourceClaude, Window{ID: FiveHour, UsedPercent: 10}, window(24, 3*day)), "claude-opus-5-5"},
-		{"five-hour reset passed", shared(SourceClaude, Window{ID: FiveHour, UsedPercent: 10, ResetsAt: &pending}, window(24, 3*day)), "claude-opus-5-5"},
-		{"the low window has the unknown reset", shared(SourceClaude, Window{ID: Weekly, UsedPercent: 76}, Window{ID: FiveHour, UsedPercent: 10, ResetsAt: &pending}), "claude-fable-5-2"},
-		{"stale snapshot", stale, "claude-fable-5-2"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			a := Assess(map[Source]Reading{SourceCodex: shared(SourceCodex, window(0, day)), SourceClaude: c.claude}, nil, nil, nil, DefaultPolicy(), guardNow)
-			if a.Providers[1].Unknown == "" {
-				t.Fatalf("claude known %+v", a.Providers[1])
-			}
+	for name, claude := range map[string]Reading{
+		"weekly 24% left":    shared(SourceClaude, fiveHour(90), window(24, 3*day)),
+		"weekly 5% left":     shared(SourceClaude, window(5, 3*day)),
+		"five-hour 10% left": shared(SourceClaude, fiveHour(10), window(90, 3*day)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := Assess(map[Source]Reading{SourceCodex: shared(SourceCodex, window(0, day)), SourceClaude: claude}, nil, nil, nil, DefaultPolicy(), guardNow)
 			choice, err := Choose(a, LevelExpert, "", "")
-			if err != nil || choice.Model != c.model || strings.Contains(choice.Reason, "conserving") != (c.model == "claude-opus-5-5") {
+			if err != nil || choice.Provider != SourceClaude || choice.Model != "claude-fable-5-2" || choice.Effort != "high" || strings.Contains(choice.Reason, "conserv") {
 				t.Fatalf("choice %+v, error %v", choice, err)
 			}
-			if g := CheckStart(a, SourceClaude, choice.Model, false); g.Status != GuardUnknown {
-				t.Fatalf("guard %+v", g)
+			if m, reason, ok := ChooseModel(a, SourceClaude, LevelExpert, true); !ok || m.Model != "claude-fable-5-2" || strings.Contains(reason, "conserv") {
+				t.Fatalf("pinned review %+v %q %v", m, reason, ok)
 			}
 		})
-	}
-}
-
-func TestChooseModelForReviewPassesSkewAndConserves(t *testing.T) {
-	a := Assess(map[Source]Reading{SourceCodex: shared(SourceCodex, window(90, day)), SourceClaude: shared(SourceClaude, window(5, day))}, nil, nil, nil, DefaultPolicy(), guardNow)
-	if m, reason, ok := ChooseModel(a, SourceClaude, LevelExpert, false); ok {
-		t.Fatalf("skewed provider gave %+v %q", m, reason)
-	}
-	m, reason, ok := ChooseModel(a, SourceClaude, LevelExpert, true)
-	if !ok || m.Model != "claude-opus-5-5" || m.Effort != "high" || reason != "conserving: claude weekly 5% left, below 25%" {
-		t.Fatalf("review %+v %q %v", m, reason, ok)
 	}
 }

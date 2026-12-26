@@ -1198,7 +1198,9 @@ ply quota report --provider claude --model claude-fable-5-2 --clear
 - Reports are stored per machine in `$XDG_STATE_HOME/ply/quota-reports.json`
   (default below `~/.local/state`), one per provider and model. A new report
   replaces the earlier one, and `reporter` is `PLY_ACTOR` when it is set.
-- A report holds until its `resets_at` and is then neither shown nor counted.
+- A report holds until its `resets_at`, or until a fresh snapshot shows a
+  shared weekly window that started after the report, and is then neither
+  shown nor counted.
   Without `--resets-at` Ply uses the earliest future reset among the
   provider's shared windows and prints it; when none is known the command
   fails with `resets_at_unknown`. That reset can be the 5-hour one although

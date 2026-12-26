@@ -162,7 +162,8 @@ func newQuotaReportCommand(env quotaEnv) *cobra.Command {
 			"ply workflow goal-start refuses a reported model at or below the policy floor. The model is compared as the exact\n" +
 			"text of the Goal's executor model. reporter is PLY_ACTOR when it is set. ply agent choose and ply agent start rank\n" +
 			"models by the lower of the provider's capacity and the report's remaining per day until --resets-at.\n\n" +
-			"A report holds until --resets-at (RFC 3339, in the future) and is then no longer shown or counted. Without --resets-at Ply\n" +
+			"A report holds until --resets-at (RFC 3339, in the future), or until a fresh snapshot shows a shared weekly window that\n" +
+			"started after the report, and is then no longer shown or counted. Without --resets-at Ply\n" +
 			"reads the provider's quota and uses its future shared weekly reset; the answer shows the chosen time.\n" +
 			"When no weekly reset is known the command fails with resets_at_unknown. --clear removes a report that was wrong.\n\n" +
 			"Ply measures Claude's model limits (such as Fable) itself; a measured model's report replaces a report from this\n" +

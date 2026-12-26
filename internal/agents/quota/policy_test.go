@@ -117,26 +117,30 @@ func TestAStoredVersionOnePolicyNamesTheFileAndTheReset(t *testing.T) {
 	}
 }
 
-func TestPolicyConserveBelowPercentDefaultsTo25AndIsShown(t *testing.T) {
-	if p := DefaultPolicy(); p.ConserveBelowPercent != 25 {
-		t.Fatalf("default %v", p.ConserveBelowPercent)
+func TestPolicyWithConserveBelowPercentIsRefusedAsRemoved(t *testing.T) {
+	t.Parallel()
+	data, _ := json.Marshal(DefaultPolicy())
+	if strings.Contains(string(data), "conserve") {
+		t.Fatalf("default policy shows conserving %s", data)
 	}
-	without := `{"kind":"PlyAgentPolicy@2","schema_version":2,"min_remaining_percent":1,"providers":{"claude":{"standard":[{"model":"m","effort":"e"}]}}}`
-	p, err := parsePolicy([]byte(without))
-	if err != nil || p.ConserveBelowPercent != 25 {
-		t.Fatalf("without the field %+v %v", p, err)
+	with := `{"kind":"PlyAgentPolicy@2","schema_version":2,"min_remaining_percent":1,"conserve_below_percent":25,"providers":{"claude":{"standard":[{"model":"m","effort":"e"}]}}}`
+	_, err := parsePolicy([]byte(with))
+	if err == nil || !strings.Contains(err.Error(), "conserve_below_percent is removed") || !strings.Contains(err.Error(), "no longer conserves quota") {
+		t.Fatalf("parse %v", err)
 	}
-	data, _ := json.Marshal(p)
-	if !strings.Contains(string(data), `"conserve_below_percent":25`) {
-		t.Fatalf("not shown %s", data)
+	root := t.TempDir()
+	store := PolicyStore(root)
+	if err := store.Write([]byte(with)); err == nil || !strings.Contains(err.Error(), "conserve_below_percent is removed") {
+		t.Fatalf("set %v", err)
 	}
-	p, err = parsePolicy([]byte(strings.Replace(without, `"min_remaining_percent":1`, `"min_remaining_percent":1,"conserve_below_percent":0`, 1)))
-	if err != nil || p.ConserveBelowPercent != 0 {
-		t.Fatalf("zero %+v %v", p, err)
+	path := filepath.Join(root, "ply", "agent-policy.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
 	}
-	for _, bad := range []string{`101`, `-1`, `null`, `"25"`} {
-		if _, err := parsePolicy([]byte(strings.Replace(without, `"min_remaining_percent":1`, `"min_remaining_percent":1,"conserve_below_percent":`+bad, 1))); err == nil {
-			t.Fatalf("accepted %s", bad)
-		}
+	if err := os.WriteFile(path, []byte(with), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Read(); err == nil || !strings.Contains(err.Error(), "conserve_below_percent is removed") || !strings.Contains(err.Error(), "ply agent policy reset") {
+		t.Fatalf("read %v", err)
 	}
 }

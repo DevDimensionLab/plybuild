@@ -616,7 +616,7 @@ func TestAgentCheckRanksModelsOfPinnedProviderByCapacity(t *testing.T) {
 	}
 	d.quota = goalQuota(90, 50).readers(t)
 	remaining := 10.0
-	if err := quota.SystemState().WriteReport(quota.Report{Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: *agentAt(24 * time.Hour)}, agentNow); err != nil {
+	if err := quota.SystemState().WriteReport(quota.Report{ReportedAt: agentNow, Provider: quota.SourceClaude, Model: "claude-fable-5-2", RemainingPercent: &remaining, ResetsAt: *agentAt(24 * time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runPlanAgent(t, d, "planner", "--project", "a", "--check")

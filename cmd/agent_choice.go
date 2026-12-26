@@ -132,7 +132,6 @@ func newAgentChooseCommand(readers agentQuotaReaders, ws workspace.Dependencies)
 			"A provider that is quota_skewed is not chosen without an author, but can review another provider's work until it is at min_remaining_percent; reason says so. A model reported used up is never chosen.\n" +
 			"Ply measures Claude's model limits (such as Fable) by asking Claude Code (get_usage) and reuses one read for 10 minutes; a measured model's report replaces a reported one (ply quota report) for the same model. A failed measurement gives a warning and the reported ones count.\n" +
 			"A provider whose CLI is not found is not chosen (provider_not_installed) and its quota does not count as unknown; an explicit start of it is not refused.\n" +
-			"When a provider has less than the policy's conserve_below_percent left in its tightest shared window, Ply chooses its last eligible model of the level in policy order instead; reason says conserving and names the window.\n" +
 			"The choice is logged (ply agent choose log) and choice_id is its id in the log, left out when it could not be logged; the text output gives it as choice_id <id> after the choice. Pass it as --choice to ply workflow goal-start or ply agent assignment, and to ply agent choose outcome when the work is done. The log keeps each provider's counted_reserve.\n" +
 			"ply agent choose preview shows the choice at every level without logging, recording or measuring.",
 		RunE: func(c *cobra.Command, _ []string) error {

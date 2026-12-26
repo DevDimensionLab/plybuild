@@ -1,10 +1,8 @@
 package quota
 
 import (
-	"fmt"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -24,9 +22,6 @@ type AssessedProvider struct {
 	Reports    []Report        `json:"reports"`
 	Models     []AssessedModel `json:"models"`
 	Preferred  bool            `json:"preferred"`
-	// Conserving says which shared window is under the policy's
-	// conserve_below_percent; empty when none is.
-	Conserving string `json:"conserving,omitempty"`
 }
 
 // AssessedModel's CapacityPerDay is the lower of its provider's capacity and
@@ -55,8 +50,9 @@ func Assess(readings map[Source]Reading, reports []Report, preference *Preferenc
 		p := AssessedProvider{GuardProvider: guardProvider(source, readings[source], now), Selectable: true, Reports: []Report{}, Models: []AssessedModel{}}
 		applyCapacity(&p.GuardProvider, readings[source], reserves, now)
 		p.Preferred = a.Preference != nil && a.Preference.Provider == source
+		renewed := weeklyStart(readings[source], now)
 		for _, r := range reports {
-			if r.Provider != source || !r.ResetsAt.After(now) {
+			if r.Provider != source || !r.ResetsAt.After(now) || (!r.Measured && !r.ReportedAt.IsZero() && renewed.After(r.ReportedAt)) {
 				continue
 			}
 			p.Reports = append(p.Reports, r)
@@ -67,7 +63,6 @@ func Assess(readings map[Source]Reading, reports []Report, preference *Preferenc
 		if p.Unknown == UnknownNotInstalled {
 			p.Selectable, p.Code = false, CodeProviderNotInstalled
 		}
-		p.Conserving = conservingWindow(source, readings[source], policy.ConserveBelowPercent, now)
 		if p.Unknown == "" {
 			for _, w := range readings[source].Snapshot.Windows {
 				if w.Pool == "" && w.Remaining() <= policy.MinRemainingPercent {
@@ -144,37 +139,22 @@ func (a Assessment) forReview(source Source) Assessment {
 	return a
 }
 
-// conservingWindow names the tightest shared window of a fresh snapshot with a
-// reset ahead when it has less than percent left. Another shared window with
-// a missing or passed reset does not hide it, though it makes the provider
-// unknown to the guard.
-func conservingWindow(source Source, reading Reading, percent float64, now time.Time) string {
+// weeklyStart is the latest reached start of a shared weekly window of a
+// fresh snapshot, its reset less its length; zero without one. An agent's
+// report from before it holds no more; one without a report time does.
+func weeklyStart(reading Reading, now time.Time) time.Time {
+	var start time.Time
 	if reading.Err != nil || reading.Snapshot == nil || reading.Snapshot.Stale(now) {
-		return ""
+		return start
 	}
-	var tightest *Window
 	for _, w := range reading.Snapshot.Windows {
-		if w.Pool != "" || w.ResetsAt == nil || w.ResetPending(now) {
-			continue
-		}
-		if tightest == nil || w.Remaining() < tightest.Remaining() {
-			tightest = &w
-		}
-	}
-	if tightest == nil || tightest.Remaining() >= percent {
-		return ""
-	}
-	return fmt.Sprintf("%s %s %g%% left, below %g%%", source, strings.ToLower(tightest.ID.Label()), tightest.Remaining(), percent)
-}
-
-// conserving is the Conserving of source.
-func (a Assessment) conserving(source Source) string {
-	for _, p := range a.Providers {
-		if p.Source == source {
-			return p.Conserving
+		if w.Pool == "" && w.ID == Weekly && w.ResetsAt != nil {
+			if s := w.ResetsAt.Add(-time.Duration(w.ID.Minutes) * time.Minute); s.After(start) && !s.After(now) {
+				start = s
+			}
 		}
 	}
-	return ""
+	return start
 }
 
 // modelCapacity returns the assessed capacity of a policy model, or nil when
