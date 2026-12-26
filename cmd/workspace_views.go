@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -94,7 +95,7 @@ func newWorkspaceStatusCommand(d taskwork.Dependencies) *cobra.Command {
 }
 
 func newWorkspaceOverviewCommand(d taskwork.Dependencies) *cobra.Command {
-	c := &cobra.Command{Use: "overview", Short: "Read Tasks, Epics and human attention together", Long: "Read registered Task progress, Epic summaries and human attention from one shared source capture. This is the inexpensive Home view: no live Git, Herdr or process checks, locks or writes. Progress keeps native facts separate from agent reports.", Example: "  ply workspace overview --format json\n  ply workspace overview --project ply", Args: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "overview", Short: "Read Tasks, Epics, human attention and stale work together", Long: fmt.Sprintf("Read registered Task progress, Epic summaries, human attention and stale work from one shared source capture. Stale work is active Epics and plans without a registered change for more than %d days; it is only shown, nothing is removed. An Epic counts only once it has registered activity. This is the inexpensive Home view: no live Git, Herdr or process checks, locks or writes. Progress keeps native facts separate from agent reports.", int(workspaceview.StaleAfter.Hours()/24)), Example: "  ply workspace overview --format json\n  ply workspace overview --project ply", Args: func(c *cobra.Command, args []string) error {
 		if err := viewNoArgs(c, args); err != nil {
 			return err
 		}
@@ -109,11 +110,36 @@ func newWorkspaceOverviewCommand(d taskwork.Dependencies) *cobra.Command {
 		for _, item := range r.Attention {
 			rows = append(rows, fmt.Sprintf("%s: %s — %s", item.SubjectID, item.Kind, item.Reason))
 		}
+		rows = append(rows, overviewStaleRows(r.Stale)...)
 		return writeView(c, r, "Overview of Ply workspace "+r.Workspace.Root+":", rows)
 	}
 	addViewFormat(c)
 	c.Flags().String("project", "", "filter by Project ID")
 	return c
+}
+
+// overviewStaleRows lists stale Epics and plans under one heading each; an
+// empty list gives no rows.
+func overviewStaleRows(stale workspaceview.Stale) []string {
+	days := int(workspaceview.StaleAfter.Hours() / 24)
+	rows := []string{}
+	if len(stale.Epics) > 0 {
+		rows = append(rows, fmt.Sprintf("Stale Epics (no registered change for more than %d days):", days))
+	}
+	for _, e := range stale.Epics {
+		worktrees := []string{}
+		for _, w := range e.Worktrees {
+			worktrees = append(worktrees, fmt.Sprintf("%s: %s", w.RepoID, w.Locator))
+		}
+		rows = append(rows, fmt.Sprintf("  %s (%s), %d days", e.EpicID, strings.Join(worktrees, "; "), e.AgeDays))
+	}
+	if len(stale.Plans) > 0 {
+		rows = append(rows, fmt.Sprintf("Stale plans (active, not updated for more than %d days):", days))
+	}
+	for _, p := range stale.Plans {
+		rows = append(rows, fmt.Sprintf("  %s:%s %s, owner %s, %d days", p.ProjectID, p.PlanID, p.Title, p.Owner, p.AgeDays))
+	}
+	return rows
 }
 
 func newWorkspaceAttentionCommand(d taskwork.Dependencies) *cobra.Command {

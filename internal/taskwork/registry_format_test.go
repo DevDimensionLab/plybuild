@@ -131,3 +131,26 @@ func storedRegistryBytes(t *testing.T, root string, r WorkItemRegistry) []byte {
 	}
 	return raw
 }
+
+// An Epic carries no creation time: the stored format stays readable by
+// binaries of the same format, which refuse unknown fields (PLAN-359 D5).
+func TestRegistryRefusesAnEpicCreationTime(t *testing.T) {
+	t.Parallel()
+	f := newWorkItemJourneyFixture(t)
+	r, _ := f.dependencies.WorkItems.Snapshot(testWork(t, filepath.Dir(f.wrapper)))
+	b, err := encodeWorkItemRegistry(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte("created_at_utc")) {
+		t.Fatalf("stored Epic has a creation time:\n%s", b)
+	}
+	b = bytes.Replace(b, []byte("\n    title: Epic\n"), []byte("\n    title: Epic\n    created_at_utc: \"2026-12-01T09:30:00Z\"\n"), 1)
+	if !bytes.Contains(b, []byte("created_at_utc")) {
+		t.Fatalf("no Epic title to extend:\n%s", b)
+	}
+	_, err = decodeWorkItemRegistry(b)
+	if d := RegistryError(err); d == nil || d.Code != "registry_unknown_field" {
+		t.Fatalf("Epic creation time: %+v %v", d, err)
+	}
+}

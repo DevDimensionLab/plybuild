@@ -15,6 +15,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspaceview"
 	"github.com/spf13/cobra"
 )
 
@@ -303,5 +304,36 @@ func TestCapabilitiesAdvertiseTaskAndEpicReadbacks(t *testing.T) {
 			}
 			t.Errorf("%s missing from read_extensions", tc.id)
 		})
+	}
+}
+
+func TestWorkspaceOverviewTextShowsStaleWorkOnlyWhenThereIsSome(t *testing.T) {
+	d, _ := viewFixture(t)
+	out, err := runWorkspaceView(t, d, "overview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Stale Epics") || strings.Contains(out, "Stale plans") {
+		t.Fatalf("empty stale part shown: %q", out)
+	}
+	if rows := overviewStaleRows(workspaceview.Stale{Epics: []workspaceview.StaleEpic{}, Plans: []workspaceview.StalePlan{}}); len(rows) != 0 {
+		t.Fatalf("empty stale part gave rows: %q", rows)
+	}
+	stale := workspaceview.Stale{
+		Epics: []workspaceview.StaleEpic{{EpicID: "old", ProjectID: "ply", Worktrees: []workspaceview.StaleWorktree{{RepoID: "ply", Locator: "/w/old"}}, AgeDays: 12}},
+		Plans: []workspaceview.StalePlan{{ProjectID: "ply", PlanID: "PLAN-4", Title: "Old plan", Owner: "planner", AgeDays: 9}},
+	}
+	want := []string{
+		"Stale Epics (no registered change for more than 7 days):",
+		"  old (ply: /w/old), 12 days",
+		"Stale plans (active, not updated for more than 7 days):",
+		"  ply:PLAN-4 Old plan, owner planner, 9 days",
+	}
+	if got := overviewStaleRows(stale); !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows = %q, want %q", got, want)
+	}
+	stale.Plans = []workspaceview.StalePlan{}
+	if got := overviewStaleRows(stale); !reflect.DeepEqual(got, want[:2]) {
+		t.Fatalf("rows without plans = %q", got)
 	}
 }

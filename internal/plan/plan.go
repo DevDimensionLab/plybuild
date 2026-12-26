@@ -45,8 +45,11 @@ func (e *Error) Error() string { return e.Class + ": " + e.Detail }
 // StatusDone is the terminal status of a plan or a step.
 const StatusDone = "done"
 
+// StatusActive is the status of a plan or a step that is being worked on.
+const StatusActive = "active"
+
 // Statuses are the states of a plan and of a step.
-var Statuses = []string{"planned", "active", "waiting", "blocked", StatusDone, "unknown"}
+var Statuses = []string{"planned", StatusActive, "waiting", "blocked", StatusDone, "unknown"}
 
 // Attention is a stated need for someone's action.
 type Attention struct {
