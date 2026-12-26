@@ -95,10 +95,14 @@ func (f *questionDraftFlags) bind(c *cobra.Command) {
 	c.Flags().StringArrayVar(&f.draft.BacklogItems, "backlog-item", nil, "backlog item ID (repeatable)")
 }
 
+// complete says whether the flags a question requires are given.
+func (f questionDraftFlags) complete() bool {
+	return f.draft.ActivityID != "" && f.draft.ActivityTitle != "" && f.draft.Text != "" && f.draft.Reason != ""
+}
+
 func (f questionDraftFlags) prepare(requirePublication bool) (humaninput.QuestionDraft, error) {
 	draft := f.draft
-	if (requirePublication && draft.PublicationKey == "") ||
-		draft.ActivityID == "" || draft.ActivityTitle == "" || draft.Text == "" || draft.Reason == "" {
+	if (requirePublication && draft.PublicationKey == "") || !f.complete() {
 		if requirePublication {
 			return draft, inputInvalid("--publication, --activity-id, --activity-title, --text and --reason are required")
 		}

@@ -137,7 +137,8 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			"With --category review, --text, --reason, --activity-id and --activity-title ask a question scoped to the publication's Project and repository. Repeat --option, --label and --consequence for 2–5 custom choices, or omit them for Godta and Avvis. Ply adds Annet as the last choice. Repeat --backlog-item for up to 32 backlog items in the Project that wait on the answer. With --plan the question also waits on that plan, so ply plan show lists it until it is answered. The question requires CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID and adds question_id to the result.\n" +
 			"Symlinks, publication.json at the top, and more than 1000 files are refused before anything is stored. The actor is --actor or PLY_ACTOR.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ask := slices.ContainsFunc(questionFlagNames, cmd.Flags().Changed)
+			asked := slices.DeleteFunc(slices.Clone(questionFlagNames), func(name string) bool { return !cmd.Flags().Changed(name) })
+			ask := len(asked) != 0
 			useEpic := cmd.Flags().Changed("epic")
 			if (ask || useEpic) && request.Category != publication.ReviewCategory {
 				return publicationInvalidArguments("--epic and question flags require --category review")
@@ -159,7 +160,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			deps.Workspace.Dependencies = d
 			var question publicationQuestion
 			if ask {
-				question, err = preparePublicationQuestion(deps, request, questionFlags)
+				question, err = preparePublicationQuestion(deps, request, questionFlags, asked)
 				if err != nil {
 					return err
 				}

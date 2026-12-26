@@ -108,13 +108,18 @@ type agentRegisterDependencies struct {
 	// detach starts ply with args from dir as a process that outlives this
 	// one; nil starts nothing.
 	detach func(dir string, args ...string) error
+	// messages sends a message as ply agent message send does; a close that
+	// a check stops tells the agent that started the delegate with it. nil
+	// sends nothing.
+	messages func() agentMessageDependencies
 }
 
 func systemAgentRegisterDependencies() agentRegisterDependencies {
 	readers := systemAgentQuotaReaders()
 	herdr := agentwork.HerdrRuntime{Executable: "herdr"}
 	return agentRegisterDependencies{state: systemAbsoluteStateDirectory, quota: &readers, workspace: workspace.SystemDependencies(), herdr: herdr, lifecycle: herdr, now: time.Now,
-		syncHerdr: agentwork.HerdrRuntime{Executable: "herdr", Timeout: agentDisplayHerdrTimeout}, detach: startDetachedPly}
+		syncHerdr: agentwork.HerdrRuntime{Executable: "herdr", Timeout: agentDisplayHerdrTimeout}, detach: startDetachedPly,
+		messages: systemAgentMessageDependencies}
 }
 
 // startDetachedPly starts this Ply with args from dir as a process of its own

@@ -19,7 +19,9 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/spf13/cobra"
 )
 
 // detachedStart is one Ply command a status command started detached.
@@ -89,7 +91,76 @@ func runDetached(t *testing.T, herdr *fakeMessageHerdr, start detachedStart) (st
 	if len(start.args) == 0 || start.args[0] != "agent" {
 		t.Fatalf("detached command %v is no ply agent command", start.args)
 	}
-	return runAgentRegister(t, &herdr.fakeAgentHerdr, start.dir, start.args[1:]...)
+	parent := &cobra.Command{Use: "agent"}
+	d := workspace.SystemDependenciesAt(start.dir)
+	parent.AddCommand(newAgentRegisterCommands(agentRegisterDependencies{state: systemAbsoluteStateDirectory,
+		workspace: d, herdr: &herdr.fakeAgentHerdr, lifecycle: &herdr.fakeAgentHerdr, now: func() time.Time { return registerNow },
+		messages: func() agentMessageDependencies { return messageDependencies(herdr, d) },
+	})...)
+	parent.SilenceUsage, parent.SilenceErrors = true, true // as RootCmd under ExecuteE
+	var stdout bytes.Buffer
+	parent.SetOut(&stdout)
+	parent.SetErr(io.Discard)
+	parent.SetArgs(start.args[1:])
+	err := parent.Execute()
+	return stdout.String(), err
+}
+
+// startedBy registers starter as a live agent of Project a in the pane of tab
+// w1:t2 and the delegate's post as started by it, then gives the session back
+// to the delegate.
+func startedBy(t *testing.T, herdr *fakeMessageHerdr, root, actor, starter string) {
+	t.Helper()
+	cwd := filepath.Join(root, "a", "app")
+	herdr.agents = append(herdr.agents, herdrAgent("claude", "s-0", "w1:p2", "w1:t2", cwd))
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "s-0")
+	t.Setenv("CODEX_THREAD_ID", "")
+	agentHelloJSON(t, &herdr.fakeAgentHerdr, cwd, "--name", starter, "--role", "planner", "--project", "a", "--repo", "a-app")
+	store := agentregister.Open(registerDirectory(), func() time.Time { return registerNow })
+	post, err := agentPost(store, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post.StartedByAgent = &starter
+	if _, err := store.Put(post); err != nil {
+		t.Fatal(err)
+	}
+	provider, session, _ := strings.Cut(actor, ":")
+	if provider == "claude" {
+		t.Setenv("CLAUDE_CODE_SESSION_ID", session)
+	} else {
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+		t.Setenv("CODEX_THREAD_ID", session)
+	}
+}
+
+// messagesTo are the messages to name stored in Project a.
+func messagesTo(t *testing.T, name string) []assignment.Assignment {
+	t.Helper()
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependencies(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Data().Assignments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := assignment.Open(dir).ListView(assignment.ViewAvailable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var to []assignment.Assignment
+	for _, item := range view.Items {
+		if item.To != name {
+			continue
+		}
+		message, err := assignment.Open(dir).Read(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		to = append(to, message)
+	}
+	return to
 }
 
 // closeLog is what ply agent choose log --name delegate shows of closes in
@@ -451,6 +522,125 @@ func TestDoneAgentIsNotClosedWhenACheckStopsIt(t *testing.T) {
 			}
 			requireCloseLog(t, root, "stopped", c.reason)
 			requireResumeMark(t, actor, "")
+		})
+	}
+}
+
+// A close a check stops is told to the agent that started the delegate, as a
+// message from the delegate with the reason and what the starter can do; the
+// close is stopped and logged as before. A declined close is the usual flow
+// and tells nobody, and neither does a stop of a delegate no agent started.
+func TestStoppedCloseOfADelegateIsToldToItsStarter(t *testing.T) {
+	for _, c := range []struct {
+		name, starter, code, reason string
+		arrange                     func(t *testing.T, herdr *fakeMessageHerdr, root, actor string)
+		told                        bool
+	}{
+		{"stopped by uncommitted work", "starter", "stopped", "uncommitted changes", func(t *testing.T, herdr *fakeMessageHerdr, root, _ string) {
+			if err := os.WriteFile(filepath.Join(root, "a", "app", "untracked"), []byte("work"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			idleWhenWaitedFor(herdr, nil)
+		}, true},
+		{"stopped without a starter", "", "stopped", "uncommitted changes", func(t *testing.T, herdr *fakeMessageHerdr, root, _ string) {
+			if err := os.WriteFile(filepath.Join(root, "a", "app", "untracked"), []byte("work"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			idleWhenWaitedFor(herdr, nil)
+		}, false},
+		{"declined because the agent works again", "starter", "declined", "working", func(t *testing.T, herdr *fakeMessageHerdr, root, actor string) {
+			idleWhenWaitedFor(herdr, func() { setAgentState(t, herdr, root, actor, "working") })
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			herdr, root, actor := doneAgent(t, "claude", "delegate")
+			if c.starter != "" {
+				startedBy(t, herdr, root, actor, c.starter)
+			}
+			starts := setAgentState(t, herdr, root, actor, "done")
+			if len(starts) != 1 {
+				t.Fatalf("started %+v", starts)
+			}
+			c.arrange(t, herdr, root, actor)
+			out, err := runDetached(t, herdr, starts[0])
+			if out != "" || err == nil || len(herdr.closedTabs) != 0 {
+				t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+			}
+			requireCloseLog(t, root, c.code, c.reason)
+			told := messagesTo(t, "starter")
+			if !c.told {
+				if len(told) != 0 || len(herdr.sent) != 0 {
+					t.Fatalf("told %+v and typed %q", told, herdr.sent)
+				}
+				return
+			}
+			if len(told) != 1 {
+				t.Fatalf("messages to the starter %+v", told)
+			}
+			m := told[0]
+			if m.From != "delegate" || m.Title != "Ply lukket ikke delegate" || !slices.Equal(m.Repos, []string{"a-app"}) ||
+				!strings.Contains(m.Text, "uncommitted changes") || !strings.Contains(m.Text, "ply agent close delegate --project a") {
+				t.Fatalf("message to the starter %+v", m)
+			}
+			line := "delegate: message " + m.ID + ": Ply lukket ikke delegate. Run: ply assignment show " + m.ID + " --project a"
+			if !slices.Equal(herdr.sent, []string{line}) {
+				t.Fatalf("typed %q, want %q", herdr.sent, line)
+			}
+		})
+	}
+}
+
+// A stopped close tells the starter of the registration it closed, also
+// without --actor: an older post with the same name, of a session that is
+// gone, and its starter are not read.
+func TestStoppedCloseIsToldToTheStarterOfTheClosedRegistration(t *testing.T) {
+	for _, c := range []struct {
+		name, starter string
+	}{
+		{"the live post has no starter", ""},
+		{"the live post has its own starter", "starter"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			herdr, root, actor := doneAgent(t, "claude", "delegate")
+			cwd := filepath.Join(root, "a", "app")
+			// The older post of a gone session, started by old-starter.
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "s-8")
+			agentHelloJSON(t, &herdr.fakeAgentHerdr, cwd, "--name", "old-starter", "--role", "planner", "--project", "a", "--repo", "a-app")
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "s-9")
+			agentHelloJSON(t, &herdr.fakeAgentHerdr, cwd, "--name", "delegate", "--role", "delegate", "--project", "a", "--repo", "a-app")
+			store := agentregister.Open(registerDirectory(), func() time.Time { return registerNow })
+			old, err := agentPost(store, "claude:s-9")
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldStarter := "old-starter"
+			old.StartedByAgent = &oldStarter
+			if _, err := store.Put(old); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "s-1")
+			if c.starter != "" {
+				startedBy(t, herdr, root, actor, c.starter)
+			}
+			if starts := setAgentState(t, herdr, root, actor, "done"); len(starts) != 1 {
+				t.Fatalf("started %+v", starts)
+			}
+			if err := os.WriteFile(filepath.Join(cwd, "untracked"), []byte("work"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			idleWhenWaitedFor(herdr, nil)
+			out, err := runDetached(t, herdr, detachedStart{root, []string{"agent", "close", "delegate", "--when-idle", "--project", "a"}})
+			if out != "" || err == nil || !strings.Contains(err.Error(), "uncommitted changes") || len(herdr.closedTabs) != 0 {
+				t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+			}
+			requireCloseLog(t, root, "stopped", "uncommitted changes")
+			if told := messagesTo(t, "old-starter"); len(told) != 0 {
+				t.Fatalf("told the starter of the older post %+v", told)
+			}
+			told := messagesTo(t, "starter")
+			if want := map[bool]int{true: 1, false: 0}[c.starter != ""]; len(told) != want {
+				t.Fatalf("messages to the starter %+v, want %d", told, want)
+			}
 		})
 	}
 }

@@ -17,7 +17,20 @@ type publicationQuestion struct {
 	draft humaninput.QuestionDraft
 }
 
-func preparePublicationQuestion(d humaninput.Dependencies, r publication.Request, flags questionDraftFlags) (publicationQuestion, error) {
+// preparePublicationQuestion checks, before anything is stored, the question
+// that the question flags named in given ask.
+func preparePublicationQuestion(d humaninput.Dependencies, r publication.Request, flags questionDraftFlags, given []string) (publicationQuestion, error) {
+	if !flags.complete() {
+		names := make([]string, len(given))
+		for i, name := range given {
+			names[i] = "--" + name
+		}
+		listed, verb := names[0], "belongs"
+		if len(names) > 1 {
+			listed, verb = strings.Join(names[:len(names)-1], ", ")+" and "+names[len(names)-1], "belong"
+		}
+		return publicationQuestion{}, inputInvalid(listed + " " + verb + " to a question, which requires --activity-id, --activity-title, --text and --reason; to publish without a question, leave out " + listed)
+	}
 	if len(flags.ids) == 0 && len(flags.labels) == 0 && len(flags.consequences) == 0 {
 		flags.ids = []string{"godta", "avvis"}
 		flags.labels = []string{"Godta (anbefalt)", "Avvis"}

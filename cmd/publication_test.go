@@ -172,6 +172,12 @@ func TestPublicationPublishRejectsReviewArgumentsBeforeStoring(t *testing.T) {
 		{"missing session", "review", "", "CODEX_THREAD_ID", []string{"--text", "Review?", "--reason", "Reason", "--activity-id", "review", "--activity-title", "Review"}},
 		{"invalid options", "review", "review-publisher", "corresponding", []string{"--text", "Review?", "--reason", "Reason", "--activity-id", "review", "--activity-title", "Review", "--option", "yes"}},
 		{"missing epic", "review", "", "not registered", []string{"--epic", "absent"}},
+		{"backlog item without a question", "review", "review-publisher",
+			"--backlog-item belongs to a question, which requires --activity-id, --activity-title, --text and --reason; to publish without a question, leave out --backlog-item",
+			[]string{"--backlog-item", "20261226-a"}},
+		{"incomplete question", "review", "review-publisher",
+			"--text and --backlog-item belong to a question, which requires --activity-id, --activity-title, --text and --reason; to publish without a question, leave out --text and --backlog-item",
+			[]string{"--backlog-item", "20261226-a", "--text", "Review?"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registerSession(t, "", tc.session)
