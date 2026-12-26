@@ -471,3 +471,145 @@ func TestFindTellsAMissingPostFromAnUnreadableOne(t *testing.T) {
 		t.Fatalf("unreadable post: found %v, %v", found, err)
 	}
 }
+
+// The mark of a closed session is written on its post without registering it
+// again, and is used once.
+func TestSetResumeMarksThePostAndTakeResumeUsesTheMarkOnce(t *testing.T) {
+	s := testStore(t)
+	stored, err := s.Put(planner())
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := Open(s.dir, func() time.Time { return storeNow.Add(time.Hour) })
+	marked, err := later.SetResume(stored.Actor, "w1")
+	if err != nil || marked.ResumeWorkspace != "w1" || marked.RegisteredAt != stored.RegisteredAt {
+		t.Fatalf("marked %+v, %v", marked, err)
+	}
+	if records, _, err := s.List(); err != nil || len(records) != 1 || records[0] != marked {
+		t.Fatalf("list %+v, %v", records, err)
+	}
+	for _, want := range []string{"w1", ""} {
+		got, err := later.TakeResume(stored.Actor, "ply")
+		if err != nil || got != want {
+			t.Fatalf("took %q, %v, want %q", got, err, want)
+		}
+	}
+	if records, _, err := s.List(); err != nil || len(records) != 1 || records[0] != stored {
+		t.Fatalf("list after the mark was taken %+v, %v", records, err)
+	}
+	if got, err := s.TakeResume("claude:absent", "ply"); err != nil || got != "" {
+		t.Fatalf("took %q, %v from a session without a post", got, err)
+	}
+	if _, err := s.SetResume("claude:absent", "w1"); err == nil {
+		t.Fatal("marked a session without a post")
+	}
+	if _, err := s.SetResume(stored.Actor, "w1\nw2"); err == nil || !strings.Contains(err.Error(), "resume_workspace") {
+		t.Fatalf("a workspace of two lines: %v", err)
+	}
+}
+
+// The mark is taken only while its post is the one newest post with the name
+// and has the Project of the delivery: a post registered after the delivery
+// read the register, one of the same second, or another Project leaves the
+// mark where it is and starts nothing.
+func TestTakeResumeTakesTheMarkOnlyOfTheOneNewestPostWithTheName(t *testing.T) {
+	other := planner()
+	other.Actor = "codex:t-2"
+	other.Provider = "codex"
+	for name, tc := range map[string]struct {
+		later   time.Duration
+		marked  bool
+		project string
+		want    string
+	}{
+		"the only post":                    {project: "ply", want: "w1"},
+		"an older post":                    {later: -time.Hour, project: "ply", want: "w1"},
+		"a newer post without the mark":    {later: time.Hour, project: "ply"},
+		"a marked post of the same second": {marked: true, project: "ply"},
+		"a post of the same second":        {project: "ply"},
+		"another Project":                  {later: -time.Hour, project: "other"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testStore(t)
+			if _, err := s.Put(planner()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.SetResume(planner().Actor, "w1"); err != nil {
+				t.Fatal(err)
+			}
+			if name != "the only post" {
+				at := Open(s.dir, func() time.Time { return storeNow.Add(tc.later) })
+				if _, err := at.Put(other); err != nil {
+					t.Fatal(err)
+				}
+				if tc.marked {
+					if _, err := s.SetResume(other.Actor, "w2"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			got, err := s.TakeResume(planner().Actor, tc.project)
+			if err != nil || got != tc.want {
+				t.Fatalf("took %q, %v, want %q", got, err, tc.want)
+			}
+			left := "w1"
+			if tc.want != "" {
+				left = ""
+			}
+			if post, _, err := s.Find(planner().Actor); err != nil || post.ResumeWorkspace != left {
+				t.Fatalf("post %+v, %v, want the mark %q", post, err, left)
+			}
+		})
+	}
+}
+
+// A session someone closed by hand is gone: ClearResume removes a mark an
+// earlier close of Ply left, and does nothing to a post without one or to a
+// session without a post.
+func TestClearResumeRemovesTheMark(t *testing.T) {
+	s := testStore(t)
+	stored, err := s.Put(planner())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetResume(stored.Actor, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.ClearResume(stored.Actor); err != nil {
+			t.Fatal(err)
+		}
+		if records, _, err := s.List(); err != nil || len(records) != 1 || records[0] != stored {
+			t.Fatalf("list %+v, %v", records, err)
+		}
+	}
+	if err := s.ClearResume("claude:absent"); err != nil {
+		t.Fatalf("cleared a session without a post: %v", err)
+	}
+}
+
+// A session that registers is running, so its post is no longer one to start
+// again: hello and a start by Ply clear the mark.
+func TestHelloAndAStartClearTheResumeMark(t *testing.T) {
+	for name, register := range map[string]func(Store, Record) error{
+		"hello":           func(s Store, r Record) error { _, _, err := s.Hello(r, nil); return err },
+		"start":           func(s Store, r Record) error { _, err := s.RegisterStart(r, false); return err },
+		"start on resume": func(s Store, r Record) error { _, err := s.RegisterStart(r, true); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testStore(t)
+			if _, err := s.Put(planner()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.SetResume(planner().Actor, "w1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := register(s, planner()); err != nil {
+				t.Fatal(err)
+			}
+			if records, _, err := s.List(); err != nil || len(records) != 1 || records[0].ResumeWorkspace != "" {
+				t.Fatalf("list %+v, %v", records, err)
+			}
+		})
+	}
+}

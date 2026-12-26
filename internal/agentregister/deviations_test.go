@@ -362,3 +362,14 @@ func TestMergeGivesThePlannerConversationToThePostThatTookThePane(t *testing.T) 
 		}
 	}
 }
+
+// The mark of a closed session is for the delivery that starts it again; the
+// agents ply agent list shows do not carry it.
+func TestMergeLeavesTheResumeMarkOut(t *testing.T) {
+	closed := registered("claude:s-1", "delegate", "/work/ply/main")
+	closed.ResumeWorkspace = "w1"
+	agents := Merge([]Record{closed}, Herdr{}, nil, underWork)
+	if len(agents) != 1 || agents[0].Name != "delegate" || agents[0].ResumeWorkspace != "" {
+		t.Fatalf("agents %+v", agents)
+	}
+}

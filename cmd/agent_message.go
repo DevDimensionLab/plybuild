@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
@@ -34,13 +36,24 @@ type agentMessageDependencies struct {
 	sleep    func(time.Duration)
 	// machine reads the status ply machine status shows; a wake job checks it.
 	machine func() (machine.Status, error)
+	// launch starts an agent in a new Herdr tab, trust is where its folder
+	// trust is registered and executable is the absolute path of a program:
+	// with them a delivery starts the session of a closed recipient again
+	// (see resume). Without launch nothing is started.
+	launch     func(context.Context, agentlaunch.Request) (agentlaunch.Result, error)
+	trust      folderTrustConfig
+	executable func(name string) (string, error)
 }
 
 func systemAgentMessageDependencies() agentMessageDependencies {
 	register := systemAgentRegisterDependencies()
 	system := machine.System()
 	return agentMessageDependencies{register: register, herdr: agentwork.HerdrRuntime{Executable: "herdr"}, now: time.Now, sleep: time.Sleep,
-		machine: func() (machine.Status, error) { return machine.Read(system, time.Now()) }}
+		machine: func() (machine.Status, error) { return machine.Read(system, time.Now()) },
+		launch:  agentlaunch.Start, trust: systemFolderTrustConfig,
+		executable: func(name string) (string, error) {
+			return absoluteExecutable(register.workspace.Files.Getwd, name)
+		}}
 }
 
 // records are the posts of the agent register of this machine.
@@ -155,12 +168,12 @@ func (d agentMessageDependencies) completeRecords() ([]agentregister.Record, err
 // deliver makes one delivery attempt for a stored message: the one someone
 // asked for by hand, or with waiting the first one of a send, which never
 // repeats what another delivery may already have sent.
-func (d agentMessageDependencies) deliver(stderr io.Writer, project workspace.ProjectRecord, records []agentregister.Record, id string, waiting bool) (agentmessage.Result, error) {
+func (d agentMessageDependencies) deliver(stderr io.Writer, project workspace.ProjectRecord, id string, waiting bool) (agentmessage.Result, error) {
 	directory, err := project.Data().Assignments()
 	if err != nil {
 		return agentmessage.Result{}, err
 	}
-	delivery := d.delivery(directory, project, records)
+	delivery := d.delivery(stderr, directory, project)
 	attempt := delivery.Deliver
 	if waiting {
 		attempt = delivery.DeliverWaiting
@@ -175,8 +188,12 @@ func (d agentMessageDependencies) deliver(stderr io.Writer, project workspace.Pr
 	return result, nil
 }
 
-func (d agentMessageDependencies) delivery(directory string, project workspace.ProjectRecord, records []agentregister.Record) agentmessage.Delivery {
-	return agentmessage.Delivery{Dir: directory, Project: string(project.ID), Records: records, Herdr: d.herdr, Now: d.now, Sleep: d.sleep,
+// delivery delivers the messages of project. Every attempt reads the whole
+// register under the recipient's lock: the posts read before it may be
+// changed by a close, a hello or another start.
+func (d agentMessageDependencies) delivery(stderr io.Writer, directory string, project workspace.ProjectRecord) agentmessage.Delivery {
+	return agentmessage.Delivery{Dir: directory, Project: string(project.ID), Register: d.completeRecords, Herdr: d.herdr, Now: d.now, Sleep: d.sleep,
+		Resume: d.resume(stderr, project),
 		Defined: func(name string) (bool, error) {
 			_, defs, err := agentDefinitions(d.register.workspace)
 			if err != nil {
@@ -196,8 +213,12 @@ func (d agentMessageDependencies) delivery(directory string, project workspace.P
 }
 
 // delivered sets the working status of the recipient a message was delivered
-// to and marks its tab; a failure is a warning.
+// to and marks its tab; a failure is a warning. A recipient started again
+// without a session ID from Herdr has no session to set it for.
 func (d agentMessageDependencies) delivered(stderr io.Writer, project workspace.ProjectRecord, id, session, pane string) {
+	if session == "" {
+		return
+	}
 	status, err := openAgentStatus(project)
 	if err == nil {
 		_, err = status.Set(session, pane, agentstatus.StateWorking, id, 4*time.Hour)
@@ -243,8 +264,7 @@ func (d agentMessageDependencies) deliverPending(stderr io.Writer, project strin
 			failed = cmp.Or(failed, err)
 			continue
 		}
-		delivery := d.delivery(directory, project, nil)
-		delivery.Register = d.completeRecords
+		delivery := d.delivery(stderr, directory, project)
 		messages, err := delivery.DeliverPending(func(message agentmessage.Pending) {
 			d.delivered(stderr, project, message.ID, message.Session, message.Pane)
 		})
@@ -348,7 +368,7 @@ func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentr
 	if err != nil {
 		return sent, err
 	}
-	return d.deliverStoredMessage(stderr, resolved, records, added)
+	return d.deliverStoredMessage(stderr, resolved, added)
 }
 
 // unprefixedRef matches an Assignment or PLAN ID without a "project:" prefix.
@@ -368,9 +388,9 @@ func warnUnprefixedRefs(stderr io.Writer, senderProject, recipientProject string
 	}
 }
 
-func (d agentMessageDependencies) deliverStoredMessage(stderr io.Writer, project workspace.ProjectRecord, records []agentregister.Record, message assignment.Assignment) (sentMessage, error) {
+func (d agentMessageDependencies) deliverStoredMessage(stderr io.Writer, project workspace.ProjectRecord, message assignment.Assignment) (sentMessage, error) {
 	sent := sentMessage{Project: project.ID, Assignment: message}
-	result, err := d.deliver(stderr, project, records, message.ID, true)
+	result, err := d.deliver(stderr, project, message.ID, true)
 	if err != nil {
 		return sent, &storedError{cause: err, id: message.ID, project: string(project.ID)}
 	}
@@ -419,7 +439,7 @@ func (d agentMessageDependencies) replyMessage(stderr io.Writer, records []agent
 	if err != nil {
 		return sentMessage{Project: resolved.ID, Assignment: reply}, err
 	}
-	return d.deliverStoredMessage(stderr, resolved, records, reply)
+	return d.deliverStoredMessage(stderr, resolved, reply)
 }
 
 type replyDestination struct {
@@ -570,8 +590,9 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			"When deliver --pending got to the new message first, send makes no attempt of its own unless that one ended with a reason that passes, and prints the outcome of the attempt that was made.\n" +
 			"Output is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>, followed by retry when Ply tries again by itself; send then exits 0 and the sender does nothing. Otherwise a message that is not delivered makes send exit with " + classNotDelivered + " and stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\n" +
 			"Once the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\n" +
-			"Reasons for not_delivered that Ply tries again after: recipient_not_running (the agent has a definition and can start again), session_not_bound [<panes>] (no live session has the name, but Herdr has an agent pane with that name or an agent in the pane a post with the name registered from), recipient_ambiguous (several live sessions with the name), herdr_unavailable, recipient_blocked, recipient_state_unknown, input_has_text, input_unreadable, delivery_in_progress. Reasons it does not try again after: recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), recipient_not_registered (no post, agent definition, or live pane with the name), and recipient_gone (a post exists but the recipient has no agent definition or live session or pane).\n" +
-			"After unknown the line may have been typed. Reasons include already_on_screen (the message was visible before submitting), input_message_not_observed (the Codex field never showed the line), tab_failed (Herdr could not confirm sending Tab), not_in_queue (the message was not observed as queued or submitted), and input_still_has_message (the line remained in the input field). For input_still_has_message or input_unreadable after submitting to Claude and observing working, and for input_unreadable when Claude's field stayed unreadable for 2 s before sending, Ply saves the last ANSI screen it could read, if any. Run ply assignment show ASSIGNMENT-n --format json to read it. Readers must accept reasons they do not know.\n" +
+			"Reasons for not_delivered that Ply tries again after: recipient_not_running (the agent has a definition and can start again, or Ply closed it when it was done and the sender is outside Herdr), session_not_bound [<panes>] (no live session has the name, but Herdr has an agent pane with that name or an agent in the pane a post with the name registered from), recipient_ambiguous (several live sessions with the name), herdr_unavailable, recipient_blocked, recipient_state_unknown, input_has_text, input_unreadable, delivery_in_progress. Reasons it does not try again after: recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), recipient_not_registered (no post, agent definition, or live pane with the name), and recipient_gone (a post exists but the recipient has no agent definition or live session or pane, and its session cannot be started again).\n" +
+			"A recipient without a definition whose newest post is of a session Ply closed when it reported done (ply agent close --when-idle) is started again instead of being gone: Ply opens a new tab in the same Herdr workspace and directory and continues the session (claude --resume <session>, codex resume <session>) with the model, effort and flags of a start and the line as its prompt, at most once per close, registers the session in its new pane and logs the start as agent_resume (ply agent choose log). The message is delivered when Herdr shows the agent in the new tab within " + agentResumeBudget.String() + "; Ply does not check that the session took the line, so a session that stops at a dialog of its own, such as Codex when the conversation is open in another app, has not got it. A sender outside Herdr cannot open a tab: the message is not_delivered recipient_not_running and waits for a delivery from a Herdr pane. Every delivery reads the whole register under the lock it holds for the recipient. A session whose directory is gone, one whose start was already used, one closed by hand later (ply agent close), and a newest post registered in the same second as another post with the name are recipient_gone. A start that fails before the tab got the command is not_delivered recipient_gone; one that fails after is unknown working_not_observed, since the session may have got the line. Both keep why the start failed (error) and the pane of a tab it opened in the attempt that ply assignment show --format json shows.\n" +
+			"After unknown the line may have been typed. Reasons include working_not_observed (Herdr did not show the agent working after the line was sent), already_on_screen (the message was visible before submitting), input_message_not_observed (the Codex field never showed the line), tab_failed (Herdr could not confirm sending Tab), not_in_queue (the message was not observed as queued or submitted), and input_still_has_message (the line remained in the input field). For input_still_has_message or input_unreadable after submitting to Claude and observing working, and for input_unreadable when Claude's field stayed unreadable for 2 s before sending, Ply saves the last ANSI screen it could read, if any. Run ply assignment show ASSIGNMENT-n --format json to read it. Readers must accept reasons they do not know.\n" +
 			"delivered means Herdr accepted the line and Ply saw a sign of it; that the recipient has read it shows only when it takes the Assignment.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(cmd, args); err != nil {
@@ -685,11 +706,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			records, err := d.records()
-			if err != nil {
-				return err
-			}
-			result, err := d.deliver(cmd.ErrOrStderr(), resolved, records, args[0], false)
+			result, err := d.deliver(cmd.ErrOrStderr(), resolved, args[0], false)
 			if err != nil {
 				return err
 			}

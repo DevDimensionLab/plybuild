@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +20,50 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
+
+// delegateLaunch is one start of a delegate in a new Herdr tab: the start of
+// an Assignment, or of the session of a closed delegate again.
+type delegateLaunch struct {
+	provider, name, label string
+	// model and effort are native values, each "" when not given.
+	model, effort string
+	// cwd is the physical working directory, workspaceRoot the root of the Ply
+	// workspace and herdrWorkspace the Herdr workspace that gets the tab.
+	cwd, workspaceRoot, herdrWorkspace string
+	// executable is the agent CLI and herdr is Herdr, both absolute.
+	executable, herdr string
+	starter           *string
+	plan              *agentregister.Plan
+	// before are the agent CLI arguments before the flags of every start,
+	// such as resume <session>.
+	before  []string
+	prompt  string
+	timeout time.Duration
+}
+
+// start gives the agent its environment (the write locations, what ply agent
+// hello reads, its starter and its plan), registers folder trust, starts the
+// agent CLI with the flags of every start and binds the agent's temp dir to
+// the terminal it got.
+func (in delegateLaunch) start(ctx context.Context, stderr io.Writer, state stateDirectory, config folderTrustConfig, start func(context.Context, agentlaunch.Request) (agentlaunch.Result, error)) (agentlaunch.Result, error) {
+	var model, effort *string
+	if in.model != "" {
+		model = &in.model
+	}
+	if in.effort != "" {
+		effort = &in.effort
+	}
+	env, bindTemp := agentBuildEnv(in.cwd, in.workspaceRoot, "", in.name, stderr)
+	env = append(env, plyAgentEnv(in.name, in.model, in.effort)...)
+	env = append(env, agentstart.StarterEnv(in.starter))
+	env = launchPlanEnv(env, in.plan)
+	ensureFolderTrust(ctx, stderr, state, config, in.provider, in.cwd, env)
+	result, err := start(ctx, agentlaunch.Request{Agent: in.provider, Herdr: in.herdr, Executable: in.executable,
+		Args: slices.Concat(in.before, agentstart.AgentFlags(in.provider, model, effort)), Cwd: in.cwd, Workspace: in.herdrWorkspace,
+		Label: in.label, Env: env, InitialPrompt: in.prompt, Timeout: in.timeout, WaitForSession: true})
+	bindTemp(result.Terminal)
+	return result, err
+}
 
 // assignmentSkillMention is how each supported provider invokes a skill from its initial prompt.
 var assignmentSkillMention = map[string]string{"claude": "/ply-assignment", "codex": "$ply-assignment"}
@@ -77,14 +123,6 @@ func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, state state
 			if provider == "codex" {
 				binary = codex
 			}
-			var modelFlag, effortFlag *string
-			if model != "" {
-				modelFlag = &model
-			}
-			if effort != "" {
-				effortFlag = &effort
-			}
-			launchArgs := agentstart.AgentFlags(provider, modelFlag, effortFlag)
 			executable, err := absoluteExecutable(workspaceDeps.Files.Getwd, binary)
 			if err != nil {
 				return err
@@ -105,17 +143,17 @@ func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, state state
 			if err != nil {
 				return err
 			}
-			env, bindTemp := agentBuildEnv(physical, observed.Root, "", name, cmd.ErrOrStderr())
-			env = append(env, plyAgentEnv(name, model, effort)...)
-			env = append(env, agentstart.StarterEnv(starter))
 			repo, plan, err := assignmentLaunchDetails(workspaceDeps, project, args[0])
 			if err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s gives the agent no plan: %v\n", args[0], err)
 			}
-			env = launchPlanEnv(env, plan)
-			ensureFolderTrust(cmd.Context(), cmd.ErrOrStderr(), state, config, provider, physical, env)
-			result, startErr := start(cmd.Context(), agentlaunch.Request{Agent: provider, Herdr: runtime, Executable: executable, Args: launchArgs, Cwd: physical, Workspace: herdrWorkspace, Label: label, Env: env, InitialPrompt: mention + " " + args[0] + " --project " + project + " --workspace " + observed.Root + " --name " + name, Timeout: timeout, WaitForSession: true})
-			bindTemp(result.Terminal)
+			result, startErr := delegateLaunch{
+				provider: provider, name: name, label: label, model: model, effort: effort,
+				cwd: physical, workspaceRoot: observed.Root, herdrWorkspace: herdrWorkspace,
+				executable: executable, herdr: runtime, starter: starter, plan: plan,
+				prompt:  mention + " " + args[0] + " --project " + project + " --workspace " + observed.Root + " --name " + name,
+				timeout: timeout,
+			}.start(cmd.Context(), cmd.ErrOrStderr(), state, config, start)
 			registered := false
 			if startErr == nil {
 				logAgentChoice(workspaceDeps, project, now(), cmd.ErrOrStderr(), agentchoice.Entry{Event: agentchoice.EventAssignmentStart, By: agentChoiceBy(""), Target: args[0], Provider: provider, Model: model, Effort: effort, Choice: choice})

@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,7 +14,10 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentchoice"
+	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
+	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
@@ -91,6 +96,13 @@ func runDetached(t *testing.T, herdr *fakeMessageHerdr, start detachedStart) (st
 // Project a.
 func closeLog(t *testing.T, root string) []agentchoice.Entry {
 	t.Helper()
+	return delegateLog(t, root, agentchoice.EventAgentClose)
+}
+
+// delegateLog is what ply agent choose log --name delegate shows of event in
+// Project a.
+func delegateLog(t *testing.T, root, event string) []agentchoice.Entry {
+	t.Helper()
 	command := newAgentChooseLogCommand(workspace.SystemDependenciesAt(root))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
@@ -107,7 +119,17 @@ func closeLog(t *testing.T, root string) []agentchoice.Entry {
 	if len(log.Invalid) != 0 {
 		t.Fatalf("invalid log %+v", log.Invalid)
 	}
-	return slices.DeleteFunc(log.Entries, func(e agentchoice.Entry) bool { return e.Event != agentchoice.EventAgentClose })
+	return slices.DeleteFunc(log.Entries, func(e agentchoice.Entry) bool { return e.Event != event })
+}
+
+// requireResumeMark requires the post of actor to carry the mark of a closed
+// session with workspace, or none when workspace is "".
+func requireResumeMark(t *testing.T, actor, workspace string) {
+	t.Helper()
+	post, err := agentPost(agentregister.Open(registerDirectory(), func() time.Time { return registerNow }), actor)
+	if err != nil || post.ResumeWorkspace != workspace {
+		t.Fatalf("post %+v, %v, want the resume mark %q", post, err, workspace)
+	}
 }
 
 // requireCloseLog requires one logged close of delegate with code and a
@@ -240,6 +262,12 @@ func TestDoneAgentIsClosedWhenHerdrShowsItIdle(t *testing.T) {
 			if len(list.Agents) != 1 || list.Agents[0].Name != "delegate" || !slices.Contains(list.Agents[0].Deviations, agentregister.DeviationGone) {
 				t.Fatalf("remaining agents %+v", list.Agents)
 			}
+			// The post says where a new message starts the session again;
+			// the list does not show it.
+			requireResumeMark(t, actor, "w1")
+			if out, err := runAgentRegister(t, &herdr.fakeAgentHerdr, root, "list", "--project", "a", "--format", "json"); err != nil || strings.Contains(out, "resume_workspace") {
+				t.Fatalf("list %s, %v", out, err)
+			}
 		})
 	}
 }
@@ -277,6 +305,7 @@ func TestDoneAgentThatWorksAgainIsNotClosed(t *testing.T) {
 				t.Fatalf("close returned %q, %v after %d waits and closed %v", out, err, *waits, herdr.closedTabs)
 			}
 			requireCloseLog(t, root, "declined", "working")
+			requireResumeMark(t, actor, "")
 		})
 	}
 }
@@ -421,6 +450,7 @@ func TestDoneAgentIsNotClosedWhenACheckStopsIt(t *testing.T) {
 				t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
 			}
 			requireCloseLog(t, root, "stopped", c.reason)
+			requireResumeMark(t, actor, "")
 		})
 	}
 }
@@ -503,5 +533,323 @@ func TestCloseWhenIdleLeavesAnAgentWithoutADonePost(t *testing.T) {
 	out, err = runAgentRegister(t, &herdr.fakeAgentHerdr, root, "close", "delegate", "--when-idle", "--force")
 	if out != "" || err == nil || !strings.Contains(err.Error(), "--when-idle") || len(herdr.closedTabs) != 0 {
 		t.Fatalf("forced close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+	}
+}
+
+// closedDelegate is doneAgent registered with a model and an effort, after it
+// reported done and Ply closed its tab. The caller is then the owner in a
+// Herdr pane, and a start of the session answers as Herdr would: the agent
+// working in the new pane w1:p9.
+func closedDelegate(t *testing.T, provider string) (herdr *fakeMessageHerdr, root, actor string) {
+	t.Helper()
+	herdr, root, actor = doneAgent(t, provider, "delegate")
+	cwd := filepath.Join(root, "a", "app")
+	agentHelloJSON(t, &herdr.fakeAgentHerdr, cwd, "--name", "delegate", "--role", "delegate", "--project", "a", "--repo", "a-app", "--model", "model-1", "--effort", "low")
+	starts := setAgentState(t, herdr, root, actor, "done")
+	if len(starts) != 1 {
+		t.Fatalf("started %+v", starts)
+	}
+	idleWhenWaitedFor(herdr, nil)
+	if out, err := runDetached(t, herdr, starts[0]); err != nil || out != "delegate closed\n" || len(herdr.agents) != 0 {
+		t.Fatalf("close returned %q, %v with agents %+v", out, err, herdr.agents)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "") // the owner sends
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("HERDR_ENV", "1")
+	t.Setenv("HERDR_SOCKET_PATH", "")
+	herdr.launch = func(in agentlaunch.Request) (agentlaunch.Result, error) {
+		started := herdrAgent(provider, "s-1", "w1:p9", "w1:t9", cwd)
+		herdr.agents = []agentwork.Observation{started}
+		return agentlaunch.Result{State: agentlaunch.StateAgentObserved, Pane: started.Pane, Tab: started.Tab, Terminal: started.Terminal, Agent: provider, Session: started.Session, AgentStatus: started.Status}, nil
+	}
+	return herdr, root, actor
+}
+
+const closedDelegateLine = "owner: message ASSIGNMENT-1: T. Run: ply assignment show ASSIGNMENT-1 --project a"
+
+// sendToDelegate sends one message from the owner to delegate.
+func sendToDelegate(t *testing.T, herdr *fakeMessageHerdr, root string) (out, stderr string, err error) {
+	t.Helper()
+	return runMessageWithStderr(t, herdr, root, "text", "agent", "message", "send", "delegate", "--title", "T")
+}
+
+// A new message to a delegate Ply closed when it was done starts its session
+// again in a new tab of the same Herdr workspace and directory, with the
+// message line as the prompt and the flags of a start, and is delivered.
+func TestMessageToAClosedDelegateStartsItsSessionAgain(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, effort := "model-1", "low"
+	for provider, resume := range map[string][]string{"claude": {"--resume", "s-1"}, "codex": {"resume", "s-1"}} {
+		t.Run(provider, func(t *testing.T) {
+			herdr, root, actor := closedDelegate(t, provider)
+			cwd := filepath.Join(root, "a", "app")
+			out, stderr, err := sendToDelegate(t, herdr, root)
+			if err != nil || out != "ASSIGNMENT-1\ndelivered\n" {
+				t.Fatalf("send %q, stderr %q, error %v", out, stderr, err)
+			}
+			if len(herdr.launched) != 1 || len(herdr.sent) != 0 {
+				t.Fatalf("starts %+v, submitted %q", herdr.launched, herdr.sent)
+			}
+			in := herdr.launched[0]
+			if in.Agent != provider || in.Executable != exe || in.Herdr != exe || in.Cwd != cwd || in.Workspace != "w1" || in.Label != "delegate" ||
+				in.InitialPrompt != closedDelegateLine || !in.WaitForSession || in.Timeout != agentResumeBudget ||
+				!slices.Equal(in.Args, append(resume, agentstart.AgentFlags(provider, &model, &effort)...)) {
+				t.Fatalf("start %+v", in)
+			}
+			for _, want := range []string{"PLY_ACTOR=delegate", "PLY_AGENT_STARTED_BY=ply", agentModelEnv + "=model-1", agentEffortEnv + "=low", agentstart.StarterEnv(nil)} {
+				if !slices.Contains(in.Env, want) {
+					t.Fatalf("environment %q lacks %s", in.Env, want)
+				}
+			}
+			// The session is registered in its new pane, without the mark.
+			records, invalid, err := agentregister.Open(registerDirectory(), func() time.Time { return registerNow }).List()
+			if err != nil || len(invalid) != 0 || len(records) != 1 {
+				t.Fatalf("register %+v, invalid %+v, %v", records, invalid, err)
+			}
+			if r := records[0]; r.Actor != actor || r.Name != "delegate" || r.Role != "delegate" || r.Project != "a" || r.Repo != "a-app" || r.Cwd != cwd ||
+				r.Model != "model-1" || r.Effort != "low" || r.RegisteredPane != "w1:p9" || r.ResumeWorkspace != "" {
+				t.Fatalf("post %+v", r)
+			}
+			if posts := messageStatusPosts(t, root, "a"); len(posts) != 1 || posts[0].State != "working" || posts[0].Ref != "ASSIGNMENT-1" || posts[0].Pane != "w1:p9" {
+				t.Fatalf("status posts %+v", posts)
+			}
+			log := delegateLog(t, root, agentchoice.EventAgentResume)
+			if len(log) != 1 || log[0].Target != "delegate" || log[0].Provider != provider || log[0].Model != "model-1" || log[0].Effort != "low" || log[0].Message != "ASSIGNMENT-1" {
+				t.Fatalf("resume log %+v", log)
+			}
+			text := newAgentChooseLogCommand(workspace.SystemDependenciesAt(root))
+			var lines bytes.Buffer
+			text.SetOut(&lines)
+			text.SetArgs([]string{"--project", "a", "--name", "delegate"})
+			if err := text.Execute(); err != nil || !strings.Contains(lines.String(), " agent_resume "+log[0].ID+" "+provider+" model-1 low for delegate message ASSIGNMENT-1 by ") {
+				t.Fatalf("log text %q, %v", lines.String(), err)
+			}
+			// The next message goes to the running session; the field of the
+			// fixture is Claude's.
+			if provider != "claude" {
+				return
+			}
+			herdr.agents[0].Status = "idle"
+			if out, _, err := sendToDelegate(t, herdr, root); err != nil || out != "ASSIGNMENT-2\ndelivered\n" || len(herdr.launched) != 1 || len(herdr.sent) != 1 {
+				t.Fatalf("second send %q, %v, starts %d, submitted %q", out, err, len(herdr.launched), herdr.sent)
+			}
+		})
+	}
+}
+
+// Only the close of a done agent leaves the mark: a delegate someone closed
+// with ply agent close is gone, as before.
+func TestMessageToADelegateClosedByHandStartsNothing(t *testing.T) {
+	herdr, root, actor := doneAgent(t, "claude", "delegate")
+	herdr.agents[0].Status = "idle"
+	if out, err := runAgentRegister(t, &herdr.fakeAgentHerdr, root, "close", "delegate", "--project", "a"); err != nil || out != "delegate closed\n" {
+		t.Fatalf("close returned %q, %v", out, err)
+	}
+	requireResumeMark(t, actor, "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "") // the owner sends
+	t.Setenv("HERDR_ENV", "1")
+	out, _, err := sendToDelegate(t, herdr, root)
+	if err == nil || out != "ASSIGNMENT-1\nnot_delivered recipient_gone\n" || len(herdr.launched) != 0 {
+		t.Fatalf("send %q, %v, starts %+v", out, err, herdr.launched)
+	}
+}
+
+// onRead is stdin that runs change once, when the command reads it: send
+// reads the text after it has read the register and before it delivers.
+type onRead struct {
+	change func()
+	text   io.Reader
+}
+
+func (r *onRead) Read(p []byte) (int, error) {
+	if r.change != nil {
+		r.change()
+		r.change = nil
+	}
+	return r.text.Read(p)
+}
+
+// The delivery of a send reads the register under the recipient's lock, not
+// the one send read first: a close that marked the post in between starts the
+// session, and a session registered with the name in between holds it back.
+func TestMessageToAClosedDelegateReadsTheRegisterUnderTheDeliveryLock(t *testing.T) {
+	store := func() agentregister.Store {
+		return agentregister.Open(registerDirectory(), func() time.Time { return registerNow.Add(time.Minute) })
+	}
+	for name, tc := range map[string]struct {
+		before, between func(t *testing.T, actor string)
+		answer          string
+		starts          int
+	}{
+		"the close marks the post": {
+			before: func(t *testing.T, actor string) {
+				if _, err := store().SetResume(actor, ""); err != nil {
+					t.Fatal(err)
+				}
+			},
+			between: func(t *testing.T, actor string) {
+				if _, err := store().SetResume(actor, "w1"); err != nil {
+					t.Error(err)
+				}
+			},
+			answer: "delivered", starts: 1,
+		},
+		"a newer session registers": {
+			between: func(t *testing.T, actor string) {
+				post, err := agentPost(store(), actor)
+				if err == nil {
+					post.Actor, post.ResumeWorkspace = "claude:s-2", ""
+					_, err = store().Put(post)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			},
+			answer: "not_delivered recipient_gone", starts: 0,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			herdr, root, actor := closedDelegate(t, "claude")
+			if tc.before != nil {
+				tc.before(t, actor)
+			}
+			out, stderr, _ := runMessageWithInput(t, herdr, root, &onRead{func() { tc.between(t, actor) }, strings.NewReader("text")},
+				"agent", "message", "send", "delegate", "--title", "T")
+			if out != "ASSIGNMENT-1\n"+tc.answer+"\n" || len(herdr.launched) != tc.starts {
+				t.Fatalf("send %q, stderr %q, starts %+v", out, stderr, herdr.launched)
+			}
+		})
+	}
+}
+
+// A session someone opens again by hand after Ply closed it, and closes with
+// ply agent close, is gone: the close removes the mark under the recipient's
+// delivery lock, and a new message starts nothing.
+func TestManualCloseOfAReopenedDelegateRemovesTheMark(t *testing.T) {
+	herdr, root, actor := closedDelegate(t, "claude")
+	cwd := filepath.Join(root, "a", "app")
+	reopened := herdrAgent("claude", "s-1", "w1:p2", "w1:t2", cwd)
+	reopened.Status = "idle"
+	herdr.agents = []agentwork.Observation{reopened}
+	herdr.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2"}}
+	herdr.panes = []agentwork.Pane{{ID: "w1:p2", Tab: "w1:t2"}}
+	requireResumeMark(t, actor, "w1")
+	sent := ""
+	herdr.beforeCloseTab = func() {
+		out, _, err := sendToDelegate(t, herdr, root)
+		if err != nil {
+			t.Error(err)
+		}
+		sent = out
+	}
+	if out, err := runAgentRegister(t, &herdr.fakeAgentHerdr, root, "close", "delegate", "--project", "a"); err != nil || out != "delegate closed\n" {
+		t.Fatalf("close returned %q, %v", out, err)
+	}
+	if sent != "ASSIGNMENT-1\nnot_delivered delivery_in_progress retry\n" {
+		t.Fatalf("a message sent while the tab closed answered %q", sent)
+	}
+	requireResumeMark(t, actor, "")
+	herdr.beforeCloseTab = nil
+	out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "ASSIGNMENT-1", "--project", "a")
+	if err == nil || out != "ASSIGNMENT-1 not_delivered recipient_gone\n" || len(herdr.launched) != 0 {
+		t.Fatalf("deliver %q, %v, starts %+v", out, err, herdr.launched)
+	}
+}
+
+// A session whose directory is gone cannot start again.
+func TestMessageToAClosedDelegateWhoseDirectoryIsGoneStartsNothing(t *testing.T) {
+	herdr, root, _ := closedDelegate(t, "claude")
+	if err := os.Rename(filepath.Join(root, "a", "app"), filepath.Join(root, "a", "moved")); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := sendToDelegate(t, herdr, root)
+	if err == nil || out != "ASSIGNMENT-1\nnot_delivered recipient_gone\n" || len(herdr.launched) != 0 {
+		t.Fatalf("send %q, %v, starts %+v", out, err, herdr.launched)
+	}
+}
+
+// A caller outside Herdr cannot open a tab: the message waits with the mark
+// in place, and a delivery from a Herdr pane starts the session.
+func TestMessageToAClosedDelegateFromOutsideHerdrWaitsForADeliveryInside(t *testing.T) {
+	herdr, root, actor := closedDelegate(t, "claude")
+	t.Setenv("HERDR_ENV", "")
+	out, _, err := sendToDelegate(t, herdr, root)
+	if err != nil || out != "ASSIGNMENT-1\nnot_delivered recipient_not_running retry\n" || len(herdr.launched) != 0 {
+		t.Fatalf("send %q, %v, starts %+v", out, err, herdr.launched)
+	}
+	requireResumeMark(t, actor, "w1")
+	if out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "a"); err != nil || out != "a ASSIGNMENT-1 to:delegate not_delivered recipient_not_running retry\n" || len(herdr.launched) != 0 {
+		t.Fatalf("pending outside Herdr %q, %v, starts %+v", out, err, herdr.launched)
+	}
+	requireResumeMark(t, actor, "w1")
+	t.Setenv("HERDR_ENV", "1")
+	if out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "a"); err != nil || out != "a ASSIGNMENT-1 to:delegate delivered\n" || len(herdr.launched) != 1 {
+		t.Fatalf("pending inside Herdr %q, %v, starts %+v", out, err, herdr.launched)
+	}
+	requireResumeMark(t, actor, "")
+	if posts := messageStatusPosts(t, root, "a"); len(posts) != 1 || posts[0].State != "working" || posts[0].Ref != "ASSIGNMENT-1" {
+		t.Fatalf("status posts %+v", posts)
+	}
+}
+
+// The mark is used by the first start, also one that fails: a later attempt
+// never opens another tab. A start that failed before the command was given
+// to the tab sent nothing; after that the session may have got the line.
+func TestMessageToAClosedDelegateWhoseStartFailsStartsItOnce(t *testing.T) {
+	for _, c := range []struct{ name, state, answer, error string }{
+		{"the tab did not get the command", "tab_created", "not_delivered recipient_gone", "the tab did not get the line: herdr failed"},
+		{"the tab could not be created", "tab_create_unknown", "not_delivered recipient_gone", "the tab did not get the line: herdr failed"},
+		{"the command may have been given to the tab", "submission_unknown", "unknown working_not_observed", "herdr failed"},
+		{"the agent was not observed", "command_submitted", "unknown working_not_observed", "herdr failed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			herdr, root, actor := closedDelegate(t, "claude")
+			herdr.launch = func(agentlaunch.Request) (agentlaunch.Result, error) {
+				return agentlaunch.Result{State: c.state, Pane: "w1:p9", Tab: "w1:t9"}, errors.New("herdr failed")
+			}
+			out, _, err := sendToDelegate(t, herdr, root)
+			if err == nil || out != "ASSIGNMENT-1\n"+c.answer+"\n" || len(herdr.launched) != 1 {
+				t.Fatalf("send %q, %v, starts %+v", out, err, herdr.launched)
+			}
+			requireResumeMark(t, actor, "")
+			// The attempt keeps why the start failed and the pane of the tab.
+			shown, err := runMessage(t, herdr, root, "", "assignment", "show", "ASSIGNMENT-1", "--project", "a", "--format", "json")
+			var view struct{ Delivery []agentmessage.Attempt }
+			if err != nil || json.Unmarshal([]byte(shown), &view) != nil || len(view.Delivery) != 1 ||
+				view.Delivery[0].Pane != "w1:p9" || view.Delivery[0].Error != c.error {
+				t.Fatalf("show %s, %v", shown, err)
+			}
+			if len(delegateLog(t, root, agentchoice.EventAgentResume)) != 0 {
+				t.Fatalf("a failed start is logged as a resume: %+v", delegateLog(t, root, agentchoice.EventAgentResume))
+			}
+			out, err = runMessage(t, herdr, root, "", "agent", "message", "deliver", "ASSIGNMENT-1", "--project", "a")
+			if err == nil || out != "ASSIGNMENT-1 not_delivered recipient_gone\n" || len(herdr.launched) != 1 {
+				t.Fatalf("deliver again %q, %v, starts %+v", out, err, herdr.launched)
+			}
+		})
+	}
+}
+
+// Herdr may show a started Codex without its session ID within the budget.
+// The message is delivered, as at an Assignment start, and the post is left
+// for the agent's own hello.
+func TestMessageToAClosedDelegateStartedWithoutASessionIDIsDelivered(t *testing.T) {
+	herdr, root, actor := closedDelegate(t, "codex")
+	herdr.launch = func(agentlaunch.Request) (agentlaunch.Result, error) {
+		return agentlaunch.Result{State: agentlaunch.StateAgentObserved, Pane: "w1:p9", Tab: "w1:t9", Agent: "codex"}, nil
+	}
+	out, stderr, err := sendToDelegate(t, herdr, root)
+	if err != nil || out != "ASSIGNMENT-1\ndelivered\n" || !strings.Contains(stderr, "delegate has no session ID from Herdr") {
+		t.Fatalf("send %q, stderr %q, error %v", out, stderr, err)
+	}
+	post, err := agentPost(agentregister.Open(registerDirectory(), func() time.Time { return registerNow }), actor)
+	if err != nil || post.RegisteredPane != "" || post.ResumeWorkspace != "" {
+		t.Fatalf("post %+v, %v", post, err)
+	}
+	if len(delegateLog(t, root, agentchoice.EventAgentResume)) != 1 {
+		t.Fatalf("resume log %+v", delegateLog(t, root, agentchoice.EventAgentResume))
 	}
 }

@@ -283,8 +283,10 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		}
 		wantStatus += "Warning: assignment-7 has no session ID from Herdr; the delegate is not registered until it runs ply agent hello.\n"
 		if start == 2 {
-			// The first start's tab is gone, so the second removes its temp dir.
-			wantStatus = "Removing the temp dir of a done agent: " + filepath.Join(tmp, filepath.Base(strings.TrimPrefix(got[1][0], "TMPDIR="))) + "\nRemoved 1 temp dir of done agents in Xs\n" + wantStatus
+			// The first start's tab is gone, so the second removes its temp
+			// dir, after it has read the Assignment.
+			plan, rest, _ := strings.Cut(wantStatus, "\n")
+			wantStatus = plan + "\nRemoving the temp dir of a done agent: " + filepath.Join(tmp, filepath.Base(strings.TrimPrefix(got[1][0], "TMPDIR="))) + "\nRemoved 1 temp dir of done agents in Xs\n" + rest
 		}
 		stderr = removalSeconds.ReplaceAllString(stderr, "in Xs\n")
 		if len(got) != start+1 || len(got[start]) != 8 || stderr != wantStatus {

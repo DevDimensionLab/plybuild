@@ -72,7 +72,9 @@ type Status struct {
 
 // Agent is one agent: its post, what Herdr shows, its status post and its
 // deviations. An agent Herdr sees without a post has only Actor and Provider
-// of the post, and an empty Actor when Herdr has bound no session.
+// of the post, and an empty Actor when Herdr has bound no session. The post
+// is without ResumeWorkspace, which is for the delivery that starts a closed
+// session again.
 type Agent struct {
 	Advice map[string]string `json:"advice,omitempty"`
 	Record
@@ -134,6 +136,7 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 		if deviations == nil {
 			deviations = []string{}
 		}
+		r.ResumeWorkspace = ""
 		agent := Agent{Record: r, Observed: observed, Deviations: deviations}
 		if r.Actor != "" && (answered || plannerKey(r) == "") {
 			agent.ConversationID = actorConversationID(r.Actor)

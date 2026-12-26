@@ -85,6 +85,12 @@ type Record struct {
 	// HerdrSessionAtRegister is the other actor Herdr showed in that pane at
 	// hello, if any. Each hello replaces it.
 	HerdrSessionAtRegister string `json:"herdr_session_at_register,omitempty"`
+	// ResumeWorkspace is the Herdr workspace of the tab Ply closed when the
+	// session had reported done (ply agent close --when-idle), or "". While
+	// it is set, a new message to the agent starts the session again in a
+	// new tab there (see agentmessage.Delivery.Resume). SetResume sets it and
+	// TakeResume uses it; a hello and a start write the post without it.
+	ResumeWorkspace string `json:"resume_workspace,omitempty"`
 }
 
 // Plan names one plan of a Project: PLAN-<n> in Project.
@@ -268,6 +274,89 @@ func (s Store) SetPlan(actor string, p *Plan, project string) (Record, error) {
 		r.Plan = p
 		return s.write(r)
 	})
+}
+
+// SetResume marks the post of actor as one of a session Ply closed in the
+// Herdr workspace workspace. Every other field, registered_at too, stays as
+// it is.
+func (s Store) SetResume(actor, workspace string) (Record, error) {
+	return s.writeLocked(func() (Record, error) {
+		r, found, err := s.Find(actor)
+		if err != nil {
+			return Record{}, err
+		}
+		if !found {
+			return Record{}, invalidArguments("the session has no post")
+		}
+		r.ResumeWorkspace = workspace
+		return s.write(r)
+	})
+}
+
+// TakeResume removes the mark SetResume set on the post of actor and returns
+// the workspace it held, or "" when the post has none, is gone, or is no
+// longer the one to start: the post must have project, every post with its
+// name too, and be the only newest one with the name (see Newest), read from
+// the whole register. The mark is read and removed under the register lock,
+// so only one caller gets it.
+func (s Store) TakeResume(actor, project string) (workspace string, err error) {
+	_, err = s.writeLocked(func() (Record, error) {
+		records, invalid, err := s.List()
+		if err == nil && len(invalid) != 0 {
+			err = ioError("read the register", errors.New(invalid[0].File+": "+invalid[0].Error))
+		}
+		if err != nil {
+			return Record{}, err
+		}
+		r, found, err := s.Find(actor)
+		if err != nil || !found || r.ResumeWorkspace == "" {
+			return Record{}, err
+		}
+		if newest, _, only := Newest(records, r.Name); !only || newest.Actor != actor {
+			return Record{}, nil
+		}
+		for _, other := range records {
+			if other.Name == r.Name && other.Project != project {
+				return Record{}, nil
+			}
+		}
+		workspace, r.ResumeWorkspace = r.ResumeWorkspace, ""
+		return s.write(r)
+	})
+	if err != nil {
+		return "", err
+	}
+	return workspace, nil
+}
+
+// ClearResume removes the mark SetResume set on the post of actor, if the
+// post has one: the session is closed by hand and no message starts it.
+func (s Store) ClearResume(actor string) error {
+	_, err := s.writeLocked(func() (Record, error) {
+		r, found, err := s.Find(actor)
+		if err != nil || !found || r.ResumeWorkspace == "" {
+			return Record{}, err
+		}
+		r.ResumeWorkspace = ""
+		return s.write(r)
+	})
+	return err
+}
+
+// Newest is the post with name that was registered last, and whether it is
+// the only post with name registered at that time. registered_at has whole
+// seconds, so two sessions can share it.
+func Newest(records []Record, name string) (newest Record, found, only bool) {
+	for _, r := range records {
+		switch {
+		case r.Name != name:
+		case !found || r.RegisteredAt > newest.RegisteredAt:
+			newest, found, only = r, true, true
+		case r.RegisteredAt == newest.RegisteredAt:
+			only = false
+		}
+	}
+	return newest, found, only
 }
 
 func (s Store) writeLocked(write func() (Record, error)) (r Record, err error) {
@@ -499,6 +588,8 @@ func check(r Record) string {
 		return "registered_pane must be one line of at most 200 characters"
 	case r.HerdrSessionAtRegister != "" && !plainText(r.HerdrSessionAtRegister):
 		return "herdr_session_at_register must be one line of at most 200 characters"
+	case r.ResumeWorkspace != "" && !plainText(r.ResumeWorkspace):
+		return "resume_workspace must be one line of at most 200 characters"
 	case !filepath.IsAbs(r.Cwd):
 		return "cwd must be an absolute path"
 	case utf8.RuneCountInString(r.Cwd) > maxCwdRunes:

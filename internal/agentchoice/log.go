@@ -1,7 +1,8 @@
 // Package agentchoice is the log of agent choices and starts: who asked,
 // the level and the agent's reason, what Ply chose and the quota it chose
-// from, the outcome recorded on a choice or start afterwards, and how the
-// close of an agent that reported done ended. It lives
+// from, the outcome recorded on a choice or start afterwards, how the
+// close of an agent that reported done ended, and each start of a closed
+// agent's session again. It lives
 // in a Project's data category agent-choice, one file per UTC day with one
 // JSON line per entry, appended. The log never decides anything; a caller
 // warns when it cannot write a choice or start.
@@ -36,6 +37,7 @@ const (
 	EventGoalStart       = "goal_start"
 	EventAssignmentStart = "assignment_start"
 	EventAgentClose      = "agent_close"
+	EventAgentResume     = "agent_resume"
 	EventOutcome         = "outcome"
 )
 
@@ -84,8 +86,9 @@ type Quota struct {
 // provider and model. Code is set, and provider and model are left out, when
 // a choice found no model (no_provider, no_reviewer); an entry without code
 // has a model. An agent_close has the agent as Target, how the close ended
-// as Code and why as Reason. Entries written before ids have none and get no
-// outcome.
+// as Code and why as Reason. An agent_resume has the agent as Target and the
+// message that started its session again as Message. Entries written before
+// ids have none and get no outcome.
 // Choice is the choose entry a start was made from. An outcome has Ref, the
 // entry it judges, and LevelFit, ModelFit or both. Outcome is never stored:
 // Read sets it to the latest outcome of the entry.
@@ -108,6 +111,7 @@ type Entry struct {
 	LevelFit     string  `json:"level_fit,omitempty"`
 	ModelFit     string  `json:"model_fit,omitempty"`
 	Evidence     string  `json:"evidence,omitempty"`
+	Message      string  `json:"message,omitempty"`
 	Outcome      *Entry  `json:"outcome,omitempty"`
 	// Seconds is how long an agent start spent per step: quota (reading
 	// quota and choosing), prepare (temp dirs, removal of those of done

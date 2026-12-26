@@ -35,7 +35,23 @@ type Result struct {
 type runner func(context.Context, []string) (json.RawMessage, error)
 
 const fishShell = "fish"
-const StateAgentObserved = "agent_observed"
+
+// States of a launch, in the order it passes them.
+const (
+	stateNotStarted        = "not_started"
+	stateTabCreateUnknown  = "tab_create_unknown"
+	stateTabCreated        = "tab_created"
+	stateSubmissionUnknown = "submission_unknown"
+	stateCommandSubmitted  = "command_submitted"
+	StateAgentObserved     = "agent_observed"
+)
+
+// CommandSubmitted reports whether the command with the prompt may have
+// reached the tab: a launch that stopped before it was submitted has given
+// the tab nothing.
+func (r Result) CommandSubmitted() bool {
+	return r.State == stateSubmissionUnknown || r.State == stateCommandSubmitted || r.State == StateAgentObserved
+}
 
 type pane struct {
 	Pane      string `json:"pane_id"`
@@ -78,7 +94,7 @@ func validate(in Request) error {
 	return nil
 }
 func launch(ctx context.Context, in Request, run runner, interval time.Duration) (r Result, err error) {
-	r.State = "not_started"
+	r.State = stateNotStarted
 	if err = validate(in); err != nil {
 		return
 	}
@@ -88,7 +104,7 @@ func launch(ctx context.Context, in Request, run runner, interval time.Duration)
 	for _, e := range in.Env {
 		args = append(args, "--env", e)
 	}
-	r.State = "tab_create_unknown"
+	r.State = stateTabCreateUnknown
 	r.EffectUnknown = true
 	raw, e := run(ctx, args)
 	if e != nil {
@@ -105,19 +121,19 @@ func launch(ctx context.Context, in Request, run runner, interval time.Duration)
 	if p.Pane == "" || p.Tab == "" || p.Terminal == "" || p.Workspace != in.Workspace {
 		return r, errors.New("invalid created pane identity")
 	}
-	r.State = "tab_created"
+	r.State = stateTabCreated
 	r.EffectUnknown = false
 	shell, e := waitShell(ctx, p, run, interval)
 	if e != nil {
 		return r, e
 	}
 	command := launchCommand(in, shell)
-	r.State = "submission_unknown"
+	r.State = stateSubmissionUnknown
 	r.EffectUnknown = true
 	if _, e = run(ctx, []string{"pane", "run", p.Pane, command}); e != nil {
 		return r, e
 	}
-	r.State = "command_submitted"
+	r.State = stateCommandSubmitted
 	for {
 		observed, e := readPane(ctx, p, run)
 		if e == nil && observed.Agent != "" {

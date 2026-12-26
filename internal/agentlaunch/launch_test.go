@@ -378,3 +378,39 @@ func TestCommandPassesArgsBeforeThePrompt(t *testing.T) {
 		t.Fatalf("%q %v", output, err)
 	}
 }
+
+// The command with the prompt may have reached the tab from the moment it is
+// submitted; a launch that failed before that has given the tab nothing.
+func TestResultSaysWhetherTheCommandMayHaveReachedTheTab(t *testing.T) {
+	for _, c := range []struct {
+		fails     string
+		submitted bool
+	}{
+		{"tab create", false},
+		{"pane process-info", false},
+		{"pane run", true},
+		{"agent never observed", true},
+		{"", true},
+	} {
+		t.Run(c.fails, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				observed := observedAgentRunner("claude")
+				run := func(ctx context.Context, args []string) (json.RawMessage, error) {
+					step := strings.Join(args[:2], " ")
+					if step == c.fails {
+						return nil, errors.New("herdr failed")
+					}
+					if step == "pane current" && c.fails == "agent never observed" {
+						return json.RawMessage(`{"pane":{"pane_id":"p","tab_id":"t","workspace_id":"w","terminal_id":"term"}}`), nil
+					}
+					return observed(ctx, args)
+				}
+				in := Request{Agent: "claude", Executable: "/bin/claude", Cwd: "/work", Workspace: "w", InitialPrompt: "hello", Timeout: time.Second}
+				r, err := launch(context.Background(), in, run, 200*time.Millisecond)
+				if (err == nil) != (c.fails == "") || r.CommandSubmitted() != c.submitted {
+					t.Fatalf("%+v, %v: submitted %v, want %v", r, err, r.CommandSubmitted(), c.submitted)
+				}
+			})
+		})
+	}
+}

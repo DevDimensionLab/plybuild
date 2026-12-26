@@ -2,6 +2,7 @@ package agentmessage
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -847,5 +848,188 @@ func TestChoiceReplyUTF8ByteLimit(t *testing.T) {
 	choices[1] += "b"
 	if _, err := ChoiceReply(question, choices); err == nil || !strings.Contains(err.Error(), "1600 UTF-8 bytes") {
 		t.Fatalf("reply above limit: %v", err)
+	}
+}
+
+// resumeCall is one question to Resume: the post it was asked to start, the
+// message and the line.
+type resumeCall struct {
+	post     agentregister.Record
+	id, line string
+}
+
+// closedFixture is fixture with the recipient closed by Ply when it was done:
+// Herdr shows no agent, its post carries the mark and it has no definition.
+// Resume records what it is asked and answers with start.
+func closedFixture(t *testing.T, start func() (Resumed, error)) (Delivery, *fakeHerdr, *[]resumeCall) {
+	t.Helper()
+	d, herdr, _ := fixture(t, "idle")
+	herdr.agents = nil
+	d.Records[0].RegisteredAt, d.Records[0].ResumeWorkspace = "2026-12-07T19:00:00Z", "w1"
+	d.Defined = func(string) (bool, error) { return false, nil }
+	calls := &[]resumeCall{}
+	d.Resume = func(post agentregister.Record, id, line string) (func() (Resumed, error), string) {
+		*calls = append(*calls, resumeCall{post, id, line})
+		return start, ""
+	}
+	return d, herdr, calls
+}
+
+func TestDeliverToAClosedRecipientStartsItsSessionWithTheLine(t *testing.T) {
+	started := 0
+	var d Delivery
+	d, herdr, calls := closedFixture(t, func() (Resumed, error) {
+		started++
+		// The attempt stands as unknown while the session starts.
+		requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Outcome: OutcomeUnknown, Reason: ReasonSending})
+		return Resumed{Session: "claude:s1", Pane: "w1:p7", State: "working"}, nil
+	})
+	got := deliver(t, d)
+	requireOutcome(t, got, OutcomeDelivered, "")
+	if got.Retry || started != 1 || len(herdr.sent) != 0 {
+		t.Fatalf("result %+v after %d starts, sent %q", got, started, herdr.sent)
+	}
+	if want := []resumeCall{{d.Records[0], "ASSIGNMENT-1", messageLine}}; !reflect.DeepEqual(*calls, want) {
+		t.Fatalf("resume asked %+v, want %+v", *calls, want)
+	}
+	requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p7", State: "working", Outcome: OutcomeDelivered})
+	// A delivered message is never started for again.
+	if again := deliver(t, d); again.Attempted || started != 1 {
+		t.Fatalf("after delivered: %+v, %d starts", again, started)
+	}
+}
+
+// Only the newest post with the name says whether the recipient is one Ply
+// closed: a post without the mark, a newer post without it, or a definition,
+// leaves the reasons as they were and asks for no start.
+func TestDeliverStartsNoSessionUnlessTheNewestPostIsClosed(t *testing.T) {
+	newer := func(marked bool) agentregister.Record {
+		r := post("codex", "t2", recipientName)
+		r.RegisteredAt = "2026-12-07T19:10:00Z"
+		if marked {
+			r.ResumeWorkspace = "w2"
+		}
+		return r
+	}
+	for name, tc := range map[string]struct {
+		change func(*Delivery)
+		reason string
+	}{
+		"no mark":                       {func(d *Delivery) { d.Records[0].ResumeWorkspace = "" }, ReasonRecipientGone},
+		"a newer post without the mark": {func(d *Delivery) { d.Records = append(d.Records, newer(false)) }, ReasonRecipientGone},
+		"a post of the same time without one": {func(d *Delivery) {
+			r := newer(false)
+			r.RegisteredAt = d.Records[0].RegisteredAt
+			d.Records = append(d.Records, r)
+		}, ReasonRecipientGone},
+		"two marked posts of the same time": {func(d *Delivery) {
+			r := newer(true)
+			r.RegisteredAt = d.Records[0].RegisteredAt
+			d.Records = append(d.Records, r)
+		}, ReasonRecipientGone},
+		"nothing that starts a session":  {func(d *Delivery) { d.Resume = nil }, ReasonRecipientGone},
+		"the recipient has a definition": {func(d *Delivery) { d.Defined = func(string) (bool, error) { return true, nil } }, ReasonRecipientNotRunning},
+		"definitions are not known":      {func(d *Delivery) { d.Defined = nil }, ReasonRecipientNotRunning},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _, calls := closedFixture(t, func() (Resumed, error) {
+				t.Error("started a session")
+				return Resumed{}, nil
+			})
+			tc.change(&d)
+			requireOutcome(t, deliver(t, d), OutcomeNotDelivered, tc.reason)
+			if len(*calls) != 0 {
+				t.Fatalf("resume asked %+v", *calls)
+			}
+			requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Outcome: OutcomeNotDelivered, Reason: tc.reason})
+		})
+	}
+	t.Run("an older post without the mark", func(t *testing.T) {
+		d, _, calls := closedFixture(t, func() (Resumed, error) { return Resumed{Session: "codex:t2", Pane: "w2:p3"}, nil })
+		d.Records = append(d.Records, newer(true))
+		d.Records[0].ResumeWorkspace = ""
+		requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+		if len(*calls) != 1 || (*calls)[0].post != d.Records[2] {
+			t.Fatalf("resume asked %+v, want the newest post", *calls)
+		}
+	})
+}
+
+// Resume answers with a reason when the session cannot start: one that passes
+// when a later attempt can start it, the lasting one when none can.
+func TestDeliverToAClosedRecipientThatCannotStartNow(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		retry  bool
+	}{{ReasonRecipientNotRunning, true}, {ReasonRecipientGone, false}} {
+		t.Run(tc.reason, func(t *testing.T) {
+			d, _, _ := closedFixture(t, nil)
+			d.Resume = func(agentregister.Record, string, string) (func() (Resumed, error), string) { return nil, tc.reason }
+			got := deliver(t, d)
+			requireOutcome(t, got, OutcomeNotDelivered, tc.reason)
+			if got.Retry != tc.retry {
+				t.Fatalf("retry %v", got.Retry)
+			}
+			requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Outcome: OutcomeNotDelivered, Reason: tc.reason})
+		})
+	}
+}
+
+// A start that failed before the line was given to the tab sent nothing.
+// After that the session may have got the line: the attempt is unknown. Either
+// way the attempt keeps why the start failed and the pane of a tab it opened,
+// so the sender finds the tab.
+func TestDeliverToAClosedRecipientWhoseStartFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err             error
+		outcome, reason string
+		logged          Attempt
+	}{
+		"before the line was given to the tab": {fmt.Errorf("%w: no shell", ErrNothingSent), OutcomeNotDelivered, ReasonRecipientGone,
+			Attempt{Pane: "w1:p7", Error: "the tab did not get the line: no shell"}},
+		"after the line was given to the tab": {errors.New("agent not observed"), OutcomeUnknown, ReasonWorkingNotObserved,
+			Attempt{Pane: "w1:p7", Error: "agent not observed"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _, _ := closedFixture(t, func() (Resumed, error) { return Resumed{Pane: "w1:p7"}, tc.err })
+			got := deliver(t, d)
+			requireOutcome(t, got, tc.outcome, tc.reason)
+			if got.Retry {
+				t.Fatal("a failed start is tried again by itself")
+			}
+			tc.logged.At, tc.logged.Outcome, tc.logged.Reason = "2026-12-07T19:30:00Z", tc.outcome, tc.reason
+			requireLog(t, d, tc.logged)
+		})
+	}
+}
+
+func TestTwoDeliveriesToAClosedRecipientAtOnceStartOneSession(t *testing.T) {
+	started := 0
+	var d Delivery
+	var second Result
+	d, _, _ = closedFixture(t, func() (Resumed, error) {
+		started++
+		if started == 1 {
+			second = deliver(t, d)
+		}
+		return Resumed{Session: "claude:s1", Pane: "w1:p7"}, nil
+	})
+	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
+	requireOutcome(t, second, OutcomeNotDelivered, ReasonDeliveryInProgress)
+	if started != 1 {
+		t.Fatalf("%d starts", started)
+	}
+}
+
+func TestLockRecipientRefusesANameThatIsNotAnAgentName(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"../outside", "a/b", "", "Upper"} {
+		if lock, err := LockRecipient(dir, name); err == nil {
+			_ = lock.Release()
+			t.Fatalf("LockRecipient(%q) took a lock", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "outside.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a lock file was made outside the delivery directory: %v", err)
 	}
 }

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
@@ -44,6 +46,10 @@ type fakeMessageHerdr struct {
 	promptErr error
 	// beforeSend runs before each line is submitted.
 	beforeSend func()
+	// launch answers the start of an agent in a new tab, which fails without
+	// it; launched are the starts asked for.
+	launch   func(agentlaunch.Request) (agentlaunch.Result, error)
+	launched []agentlaunch.Request
 }
 
 func (f *fakeMessageHerdr) Get(i agentwork.Identity) (agentwork.Observation, error) {
@@ -115,6 +121,11 @@ func runMessage(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin string, args .
 
 func runMessageWithStderr(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin string, args ...string) (string, string, error) {
 	t.Helper()
+	return runMessageWithInput(t, herdr, cwd, strings.NewReader(stdin), args...)
+}
+
+func runMessageWithInput(t *testing.T, herdr *fakeMessageHerdr, cwd string, stdin io.Reader, args ...string) (string, string, error) {
+	t.Helper()
 	// The message commands and the Assignment commands that show a message.
 	command := &cobra.Command{Use: "ply"}
 	agent := &cobra.Command{Use: "agent"}
@@ -125,7 +136,7 @@ func runMessageWithStderr(t *testing.T, herdr *fakeMessageHerdr, cwd, stdin stri
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)
 	command.SetErr(&stderr)
-	command.SetIn(strings.NewReader(stdin))
+	command.SetIn(stdin)
 	command.SetArgs(args)
 	err := command.Execute()
 	return stdout.String(), stderr.String(), err
@@ -139,6 +150,14 @@ func messageDependencies(herdr *fakeMessageHerdr, d workspace.Dependencies) agen
 	return agentMessageDependencies{
 		register: register, herdr: herdr,
 		now: func() time.Time { return now }, sleep: func(d time.Duration) { now = now.Add(d) },
+		launch: func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
+			herdr.launched = append(herdr.launched, in)
+			if herdr.launch == nil {
+				return agentlaunch.Result{State: "not_started"}, errors.New("the test expects no start")
+			}
+			return herdr.launch(in)
+		},
+		trust: systemFolderTrustConfig, executable: func(string) (string, error) { return os.Executable() },
 	}
 }
 
@@ -1327,11 +1346,7 @@ func TestAgentMessageSendDoesNotRepeatAnUnknownDeliveryThatGotThereFirst(t *test
 		t.Fatal(err)
 	}
 	d := messageDependencies(herdr, workspace.SystemDependenciesAt(root))
-	records, err := d.records()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sent, err := d.deliverStoredMessage(io.Discard, project, records, message)
+	sent, err := d.deliverStoredMessage(io.Discard, project, message)
 	if err != nil || sent.Delivery.Attempted || sent.Delivery.Retry || sent.Delivery.Outcome != agentmessage.OutcomeUnknown || len(herdr.sent) != 0 {
 		t.Fatalf("sent %+v, %v, submitted %q", sent.Delivery, err, herdr.sent)
 	}
@@ -1344,7 +1359,7 @@ func TestAgentMessageSendDoesNotRepeatAnUnknownDeliveryThatGotThereFirst(t *test
 		t.Fatalf("out %q", out.String())
 	}
 	// Someone who looked delivers it by hand.
-	if result, err := d.deliver(io.Discard, project, records, message.ID, false); err != nil || result.Outcome != agentmessage.OutcomeDelivered || len(herdr.sent) != 1 {
+	if result, err := d.deliver(io.Discard, project, message.ID, false); err != nil || result.Outcome != agentmessage.OutcomeDelivered || len(herdr.sent) != 1 {
 		t.Fatalf("by hand %+v, %v, submitted %q", result, err, herdr.sent)
 	}
 }
@@ -1419,13 +1434,9 @@ func TestAgentMessageSendAnswersUnknownWhenTheRecipientsLockIsHeld(t *testing.T)
 	}
 	defer func() { _ = lock.Release() }()
 	d := messageDependencies(herdr, workspace.SystemDependenciesAt(root))
-	records, err := d.records()
-	if err != nil {
-		t.Fatal(err)
-	}
 	send := func() (string, error) {
 		t.Helper()
-		sent, err := d.deliverStoredMessage(io.Discard, project, records, message)
+		sent, err := d.deliverStoredMessage(io.Discard, project, message)
 		if err != nil {
 			t.Fatal(err)
 		}

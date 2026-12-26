@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,7 +71,8 @@ const (
 	// agent pane or tab with that name.
 	ReasonSessionNotBound = "session_not_bound"
 	// Nothing was sent: no definition or live session, pane or tab matches
-	// the recipient. Gone means there is still a register post.
+	// the recipient. Gone means there is still a register post, and that its
+	// session cannot be started again (see Delivery.Resume).
 	ReasonRecipientGone          = "recipient_gone"
 	ReasonRecipientNotRegistered = "recipient_not_registered"
 )
@@ -99,6 +101,8 @@ type Attempt struct {
 	Outcome         string  `json:"outcome"`
 	Reason          string  `json:"reason,omitempty"`
 	InputScreenANSI *string `json:"input_screen_ansi,omitempty"`
+	// Error is why the start of a closed recipient's session failed.
+	Error string `json:"error,omitempty"`
 }
 
 // Result is the attempt Deliver made, or the last logged one when it made
@@ -123,10 +127,29 @@ type Delivery struct {
 	// Defined checks whether the recipient has an agent definition in this
 	// Project. Without a check, the ability to restart it is unknown.
 	Defined func(name string) (bool, error)
-	Herdr   Herdr
-	Now     func() time.Time
-	Sleep   func(time.Duration)
+	// Resume is how a recipient Ply closed when it was done gets a new
+	// message: closed is its post, the newest one with the name, and carries
+	// ResumeWorkspace. Resume answers start, or the reason the session cannot
+	// start: ReasonRecipientNotRunning when a later attempt can start it,
+	// ReasonRecipientGone when none can. start uses the mark of the post, so
+	// a session starts at most once, and starts the session in a new tab with
+	// line, the line of the message id, as its prompt. Its error is
+	// ErrNothingSent when the tab did not get the line; after any other error
+	// the session may have got it. Without Resume no session is started.
+	Resume func(closed agentregister.Record, id, line string) (start func() (Resumed, error), reason string)
+	Herdr  Herdr
+	Now    func() time.Time
+	Sleep  func(time.Duration)
 }
+
+// Resumed is the session a start of Resume started and the pane of its new
+// tab, with the state Herdr showed. Session is "" when Herdr did not show
+// the session; Pane is set as far as the tab was created, also on an error.
+type Resumed struct{ Session, Pane, State string }
+
+// ErrNothingSent is the error of a start of Resume that failed before the
+// tab got the line.
+var ErrNothingSent = errors.New("the tab did not get the line")
 
 const (
 	deliveryDir = ".delivery"
@@ -266,6 +289,9 @@ func (d Delivery) deliver(id string, automatic bool) (Result, error) {
 // waits for one in progress. While the caller holds it, a delivery to name
 // answers that a delivery is in progress and sends nothing.
 func LockRecipient(dir, name string) (*filelock.Lock, error) {
+	if !agentregister.NamePattern.MatchString(name) {
+		return nil, &assignment.Error{Class: assignment.ClassInvalidArguments, Detail: strconv.Quote(name) + " is not an agent name"}
+	}
 	if err := os.MkdirAll(filepath.Join(dir, deliveryDir), 0o755); err != nil {
 		return nil, ioError("create the delivery directory")
 	}
@@ -319,35 +345,30 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 	save := func(a Attempt) error { return write(append(attempts[:len(attempts):len(attempts)], a), "") }
 	attempt := Attempt{At: d.at()}
 	mark := message.From + ": message " + message.ID + ": "
+	line := mark + message.Title + ". Run: ply assignment show " + message.ID + " --project " + d.Project
 	target, screen, reason := d.prepare(&attempt, message.To, mark)
-	if reason == "" {
+	var start func() (Resumed, error)
+	if reason == ReasonRecipientNotRunning {
+		if reason, start, err = d.absent(message.To, message.ID, line); err != nil {
+			return Result{}, err
+		}
+	}
+	switch {
+	case reason == "":
 		// The attempt stands as unknown while the line is sent, so a crash
 		// here never looks like nothing was sent.
 		attempt.Outcome, attempt.Reason = OutcomeUnknown, ReasonSending
 		if err := save(attempt); err != nil {
 			return Result{}, err
 		}
-		line := mark + message.Title + ". Run: ply assignment show " + message.ID + " --project " + d.Project
-		attempt.Outcome, attempt.Reason = d.send(target, &attempt, screen, mark, line)
-	} else if reason == ReasonAlreadyOnScreen {
-		attempt.Outcome, attempt.Reason = OutcomeUnknown, reason
-	} else {
-		if reason == ReasonRecipientNotRunning {
-			defined := false
-			if d.Defined != nil {
-				defined, err = d.Defined(message.To)
-				if err != nil {
-					return Result{}, err
-				}
-			}
-			registered := slices.ContainsFunc(d.Records, func(r agentregister.Record) bool { return r.Name == message.To })
-			switch {
-			case !defined && !registered:
-				reason = ReasonRecipientNotRegistered
-			case !defined && d.Defined != nil:
-				reason = ReasonRecipientGone
-			}
+		if start != nil {
+			attempt.Outcome, attempt.Reason = resume(start, &attempt)
+		} else {
+			attempt.Outcome, attempt.Reason = d.send(target, &attempt, screen, mark, line)
 		}
+	case reason == ReasonAlreadyOnScreen:
+		attempt.Outcome, attempt.Reason = OutcomeUnknown, reason
+	default:
 		attempt.Outcome, attempt.Reason = OutcomeNotDelivered, reason
 	}
 	// Every result is logged with the time it is written: looking for the
@@ -365,6 +386,54 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 		return Result{}, err
 	}
 	return Result{Attempt: attempt, Attempted: true, State: result.State, Retry: Retries(attempt)}, nil
+}
+
+// absent is why a message to a recipient that does not run is not delivered:
+// it is not registered, it is gone, or it has a definition and can start
+// again. A recipient that would be gone whose newest post Ply closed when it
+// was done has reason "" and the start of its session instead, when Resume
+// can start it now; a newest post of the same time as another one is no post
+// to start.
+func (d Delivery) absent(to, id, line string) (reason string, start func() (Resumed, error), err error) {
+	defined := false
+	if d.Defined != nil {
+		if defined, err = d.Defined(to); err != nil {
+			return "", nil, err
+		}
+	}
+	newest, registered, only := agentregister.Newest(d.Records, to)
+	switch {
+	case !defined && !registered:
+		return ReasonRecipientNotRegistered, nil, nil
+	case defined || d.Defined == nil:
+		return ReasonRecipientNotRunning, nil, nil
+	case !only || newest.ResumeWorkspace == "" || d.Resume == nil:
+		return ReasonRecipientGone, nil, nil
+	}
+	start, reason = d.Resume(newest, id, line)
+	if start != nil {
+		reason = ""
+	}
+	return reason, start, nil
+}
+
+// resume starts the session of a closed recipient with the line as its
+// prompt and returns the outcome with its reason. Delivered means Herdr
+// showed the agent in the new tab. A failed start leaves its error and the
+// pane of a tab it opened on the attempt.
+func resume(start func() (Resumed, error), attempt *Attempt) (string, string) {
+	resumed, err := start()
+	attempt.Session, attempt.Pane, attempt.State = resumed.Session, resumed.Pane, resumed.State
+	if err != nil {
+		attempt.Error = err.Error()
+	}
+	switch {
+	case errors.Is(err, ErrNothingSent):
+		return OutcomeNotDelivered, ReasonRecipientGone
+	case err != nil:
+		return OutcomeUnknown, ReasonWorkingNotObserved
+	}
+	return OutcomeDelivered, ""
 }
 
 // prepare checks the recipient's posts, finds its pane, checks its state and
