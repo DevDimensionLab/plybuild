@@ -55,7 +55,11 @@ func (s Store) reply(id, actor, name, text string, requestedTitle *string, to *D
 		return Assignment{}, invalidArguments(err.Error())
 	}
 	titleText = strings.TrimSpace(titleText)
+	// The session that marked the message done may still answer it.
 	held := func(l Lifecycle) error {
+		if l.State == StateDone && l.Done.Actor == actor {
+			return nil
+		}
 		if l.Holder == nil || l.Holder.Actor != actor {
 			return conflict("this session does not hold " + id)
 		}
@@ -72,7 +76,7 @@ func (s Store) reply(id, actor, name, text string, requestedTitle *string, to *D
 		answer := Assignment{Title: titleText, Text: text, To: original.From, From: name, Repos: original.Repos, Refs: []string{original.ID}, replyRevision: l.Revision}
 		first, _ := strconv.Atoi(strings.TrimPrefix(original.ID, "ASSIGNMENT-"))
 		reply, storeErr = s.storeReplyLocked(answer, first)
-		if storeErr != nil {
+		if storeErr != nil || l.State == StateDone {
 			return nil, storeErr
 		}
 		return &Event{Kind: EventDone, Actor: actor, Claim: l.Holder.Claim}, nil
@@ -107,6 +111,9 @@ func (s Store) replyIn(to Destination, original Assignment, actor string, answer
 		if now.Revision != l.Revision {
 			return nil, conflict(original.ID + " was taken again after the reply was stored as " + reply.ID)
 		}
+		if now.State == StateDone {
+			return nil, nil
+		}
 		return &Event{Kind: EventDone, Actor: actor, Claim: now.Holder.Claim}, nil
 	})
 	return reply, err
@@ -128,8 +135,10 @@ func (s Store) storeReply(answer Assignment, after int) (Assignment, error) {
 	return stored, err
 }
 
-// A crash can leave the reply on disk before the done event. Its ref and take
-// revision distinguish it from a hand-written follow-up; only Assignments
+// A message gets one reply: a reply already stored with the same ref, from an
+// earlier reply or one a crash left before the done event, is returned when its
+// title and text are the same and is a conflict otherwise. A take revision
+// distinguishes a reply from a hand-written follow-up; only Assignments
 // numbered after the given one are searched.
 func (s Store) storeReplyLocked(answer Assignment, after int) (Assignment, error) {
 	entries, err := os.ReadDir(s.dir)
@@ -149,7 +158,7 @@ func (s Store) storeReplyLocked(answer Assignment, after int) (Assignment, error
 		if err != nil {
 			return Assignment{}, err
 		}
-		if a.replyRevision == answer.replyRevision && a.Refs[0] == answer.Refs[0] {
+		if a.replyRevision > 0 && a.Refs[0] == answer.Refs[0] {
 			if a.Text != answer.Text || a.Title != answer.Title {
 				return Assignment{}, conflict("an earlier reply to " + answer.Refs[0] + " is already stored as " + a.ID)
 			}

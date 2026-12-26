@@ -908,19 +908,19 @@ func TestAgentReplyWithChoices(t *testing.T) {
 		{"--question", strings.Repeat("😀", 240), "--choice", strings.Repeat("😀", 120), "--choice", strings.Repeat("b", 120)},
 		{"--question", "x", "--choice", "a", "--choice", "a\ufeff"},
 	} {
-		_, err := runMessage(t, herdr, root, "unused stdin", append([]string{"agent", "message", "reply", id, "--project", "b"}, flags...)...)
+		_, err := runMessage(t, herdr, root, "", append([]string{"agent", "message", "reply", id, "--project", "b"}, flags...)...)
 		if err == nil || !strings.HasPrefix(err.Error(), "assignment_invalid_arguments: ") {
 			t.Fatalf("reply with %q: %v", flags, err)
 		}
 	}
 	for _, character := range []string{"\x00", "\u0085", "\ufffd", "\xed\xa0\x80", "\n"} {
-		_, err := runMessage(t, herdr, root, "unused stdin", "agent", "message", "reply", id, "--project", "b", "--question", "a"+character+"b", "--choice", "a", "--choice", "b")
+		_, err := runMessage(t, herdr, root, "", "agent", "message", "reply", id, "--project", "b", "--question", "a"+character+"b", "--choice", "a", "--choice", "b")
 		if err == nil || !strings.HasPrefix(err.Error(), "assignment_invalid_arguments: ") {
 			t.Fatalf("reply with %q: %v", character, err)
 		}
 	}
 
-	out, err = runMessage(t, herdr, root, "unused stdin", "agent", "message", "reply", id, "--project", "b", "--format", "json",
+	out, err = runMessage(t, herdr, root, "", "agent", "message", "reply", id, "--project", "b", "--format", "json",
 		"--question", "Use the server workspace?", "--choice", "Yes, use server", "--choice", "No, use frontend")
 	if err != nil {
 		t.Fatal(err)
@@ -932,6 +932,42 @@ func TestAgentReplyWithChoices(t *testing.T) {
 		"\nEND_PLYAPP_REPLY_V1$"
 	if reply.Assignment.ID != "ASSIGNMENT-2" || !regexp.MustCompile(want).MatchString(reply.Assignment.Text) {
 		t.Fatal(out)
+	}
+}
+
+// Text on stdin is not sent with the choices, so the reply is refused and
+// nothing is stored.
+func TestAgentReplyWithChoicesRefusesTextOnStdin(t *testing.T) {
+	root, herdr := messageWorld(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	var sent sentMessage
+	out, err := runMessage(t, herdr, root, "question", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodeAssignmentJSON(t, out, &sent)
+	id := sent.Assignment.ID
+	t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
+	if _, err := runMessage(t, herdr, root, "", "assignment", "take", id, "--project", "b", "--as", "claude:"+messageRecipientID, "--revision", "0"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = runMessage(t, herdr, root, " The explanation\n", "agent", "message", "reply", id, "--project", "b",
+		"--question", "Use the server workspace?", "--choice", "Yes", "--choice", "No")
+	if err == nil || !strings.HasPrefix(err.Error(), "assignment_invalid_arguments: ") || !strings.Contains(err.Error(), "without --question") {
+		t.Fatalf("reply with text on stdin: %v", err)
+	}
+	out, err = runMessage(t, herdr, root, "", "assignment", "list", "--project", "b", "--view", "all", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct{ Items []map[string]any }
+	decodeAssignmentJSON(t, out, &list)
+	if len(list.Items) != 1 || list.Items[0]["state"] != "taken" {
+		t.Fatal(out)
+	}
+	if _, err := runMessage(t, herdr, root, " \n", "agent", "message", "reply", id, "--project", "b",
+		"--question", "Use the server workspace?", "--choice", "Yes", "--choice", "No"); err != nil {
+		t.Fatalf("reply with blank stdin: %v", err)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 // classNotDelivered is the failure of send and deliver when the message is
@@ -442,6 +443,22 @@ func (d agentMessageDependencies) replyMessage(stderr io.Writer, records []agent
 	return d.deliverStoredMessage(stderr, resolved, reply)
 }
 
+// refuseTextWithChoices refuses text on stdin, which a reply with choices
+// would lose. A terminal is not read, so the call does not wait for input.
+func refuseTextWithChoices(stdin io.Reader) error {
+	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		return nil
+	}
+	text, err := readMessageBody(stdin)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(text) != "" {
+		return assignmentInvalidArguments("the text on stdin is not sent with the choices: reply without --question, or put what is needed in the question")
+	}
+	return nil
+}
+
 type replyDestination struct {
 	assignment.Destination
 	project workspace.ProjectRecord
@@ -631,7 +648,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	reply := add(&cobra.Command{
 		Use:   "reply <ASSIGNMENT-n> [--project <project>] [--title <title>] [--question <text> --choice <text> --choice <text> ...]",
 		Short: "Answer a message held by this session and mark it done",
-		Long:  "Read the answer from stdin under the same text rules as send, or use --question with two to four distinct --choice values to build a PLYAPP_REPLY_V1 answer for plyapp. Both flags must be used together. With these flags stdin is ignored. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. Store the reply in the original Project with the original ID as its ref. When the original's sender is registered in another Project, store the reply there, as send stores a message to the sender, with <original Project>:<original ID> as its ref and the sender's repos. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
+		Long:  "Read the answer from stdin under the same text rules as send, or use --question with two to four distinct --choice values to build a PLYAPP_REPLY_V1 answer for plyapp. Both flags must be used together. With these flags the reply is refused, and nothing stored, when stdin has text that is not blank, since that text is not sent with the choices; stdin is not read when it is a terminal. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. The session that holds the message or marked it done answers it; a session that marked it done stores the reply without a new lifecycle event. A message gets one reply: replying again with the same title and text prints the stored reply, and other title or text is a conflict that names it. Store the reply in the original Project with the original ID as its ref. When the original's sender is registered in another Project, store the reply there, as send stores a message to the sender, with <original Project>:<original ID> as its ref and the sender's repos. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
 		Args:  validate,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			records, err := d.records()
@@ -648,6 +665,9 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 				return assignmentInvalidArguments("--question and --choice must be used together")
 			}
 			if hasQuestion {
+				if err := refuseTextWithChoices(body); err != nil {
+					return err
+				}
 				text, err := agentmessage.ChoiceReply(question, choices)
 				if err != nil {
 					return err
