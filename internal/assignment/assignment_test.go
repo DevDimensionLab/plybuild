@@ -735,3 +735,88 @@ func TestRenamePartyWithoutAssignmentsChangesAndCreatesNothing(t *testing.T) {
 		t.Fatalf("assignments directory: %v", err)
 	}
 }
+
+// AddMessageUnlessOpen gives the open message with the same recipient,
+// sender and ref instead of a new one; after done, or for another recipient,
+// sender or ref, it adds one.
+func TestAddMessageUnlessOpenAddsOnlyWhenNoneIsOpen(t *testing.T) {
+	s, _ := lifecycleStore(t, 2) // ASSIGNMENT-1 and -2 are no messages
+	add := func(to, from, ref string) (Assignment, bool) {
+		t.Helper()
+		a, created, err := s.AddMessageUnlessOpen("T", "text", []string{"repo"}, to, from, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a, created
+	}
+	first, created := add("b-plan", "ply:x", "x:b")
+	if !created || first.ID != "ASSIGNMENT-3" || first.To != "b-plan" || first.From != "ply:x" || !reflect.DeepEqual(first.Refs, []string{"x:b"}) {
+		t.Fatalf("first %+v %v", first, created)
+	}
+	if again, created := add("b-plan", "ply:x", "x:b"); created || again.ID != first.ID {
+		t.Fatalf("again %+v %v", again, created)
+	}
+	for _, other := range [][3]string{{"b-dev", "ply:x", "x:b"}, {"b-plan", "ply:y", "x:b"}, {"b-plan", "ply:x", "x:c"}} {
+		if a, created := add(other[0], other[1], other[2]); !created || a.ID == first.ID {
+			t.Fatalf("%v: %+v %v", other, a, created)
+		}
+	}
+	taken, err := s.Take(first.ID, 0, "claude:s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, created := add("b-plan", "ply:x", "x:b"); created || again.ID != first.ID {
+		t.Fatalf("taken %+v %v", again, created)
+	}
+	if _, err := s.Done(first.ID, taken.Holder.Claim); err != nil {
+		t.Fatal(err)
+	}
+	if next, created := add("b-plan", "ply:x", "x:b"); !created || next.ID != "ASSIGNMENT-7" {
+		t.Fatalf("after done %+v %v", next, created)
+	}
+}
+
+// Two overlapping calls add one message: the second, which reaches the lock
+// while the first is storing, finds the first one under the lock.
+func TestAddMessageUnlessOpenLooksAndAddsUnderOneLock(t *testing.T) {
+	s, _ := testStore(t)
+	second := s
+	reached := make(chan struct{})
+	var once sync.Once
+	second.lock.Fail = func(op string) error {
+		if op == "lock" {
+			once.Do(func() { close(reached) })
+		}
+		return nil
+	}
+	type outcome struct {
+		a       Assignment
+		created bool
+		err     error
+	}
+	done := make(chan outcome, 1)
+	first := s
+	started := false
+	first.replace = func(path string, raw []byte, mode fs.FileMode) error {
+		if !started {
+			started = true
+			go func() {
+				a, created, err := second.AddMessageUnlessOpen("T", "text", []string{"repo"}, "b-plan", "ply:x", "x:b")
+				done <- outcome{a, created, err}
+			}()
+			<-reached
+		}
+		return s.replace(path, raw, mode)
+	}
+	a, created, err := first.AddMessageUnlessOpen("T", "text", []string{"repo"}, "b-plan", "ply:x", "x:b")
+	if err != nil || !created || a.ID != "ASSIGNMENT-1" {
+		t.Fatalf("first %+v %v %v", a, created, err)
+	}
+	other := <-done
+	if other.err != nil || other.created || other.a.ID != "ASSIGNMENT-1" {
+		t.Fatalf("second %+v", other)
+	}
+	if list, err := s.List(); err != nil || len(list.Items) != 1 {
+		t.Fatalf("stored %+v %v", list, err)
+	}
+}

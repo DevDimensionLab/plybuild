@@ -26,6 +26,7 @@ type projectReadRecord struct {
 	Wrapper    string             `json:"wrapper"`
 	RepoCount  int                `json:"repo_count"`
 	Companions []ProjectCompanion `json:"companions"`
+	Owner      *string            `json:"owner"`
 }
 type repositoryReadRecord struct {
 	ID           RepoID           `json:"repo_id"`
@@ -168,7 +169,7 @@ func groupMembersRead(members []ProjectGroupMember) []groupMemberReadRecord {
 const repositoryPresent = "present"
 
 func projectRead(p ProjectRecord) projectReadRecord {
-	return projectReadRecord{p.ID, p.Name, p.Wrapper, len(p.RepoIDs), sortedCompanions(p.Companions)}
+	return projectReadRecord{p.ID, p.Name, p.Wrapper, len(p.RepoIDs), sortedCompanions(p.Companions), optional(p.Owner)}
 }
 
 func MarshalProjectList(result ProjectListResult) ([]byte, error) {

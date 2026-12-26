@@ -46,6 +46,11 @@ func newWorkspaceProjectCommand(dependencies taskwork.Dependencies) *cobra.Comma
 	command.AddCommand(newWorkspaceProjectRemoveCommand(dependencies))
 	addWorkspaceProjectMetadataCommands(command, dependencies)
 	command.AddCommand(newWorkspaceProjectCategoryCommands(dependencies.Dependencies)...)
+	messages := systemAgentMessageDependencies()
+	messages.register.workspace = dependencies.Dependencies
+	command.AddCommand(newWorkspaceProjectRefreshCommand(messages, func(project string) (workspaceview.RepoCheckResult, error) {
+		return workspaceview.CheckRepos(dependencies, project)
+	}))
 	return command
 }
 

@@ -192,7 +192,22 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 		command.Flags().StringVar(&externalID, "external", "", "external ID")
 	}
 	external.AddCommand(externalSet, externalRemove)
-	return []*cobra.Command{category, part, relation, group, external}
+
+	owner := &cobra.Command{Use: "owner", Short: "Register the agent that keeps the registration of a Project up to date", Long: "Manage the owner of a Project in ply-workspace.json: the name of an agent defined in the Project, which 'ply workspace project refresh --request' asks to bring the registration of the Project up to date. project show gives it as owner of project, null when not set. 'ply agent rename' renames the owner with the agent; when its definition is removed, the owner stays and 'ply workspace repo check' reports project_owner_unknown.", Example: "  ply workspace project owner set ply --agent plybuild-plan"}
+	var ownerAgent string
+	ownerSet := newProjectChangeCommand("set", "Make an agent defined in a Project its owner", " The agent must have a definition in the Project.", "  ply workspace project owner set ply --agent plybuild-plan", false,
+		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
+			return mutation(workspace.SetProjectOwner(d, project, ownerAgent))
+		},
+		func() error { return nil })
+	ownerSet.Flags().StringVar(&ownerAgent, "agent", "", "name of an agent defined in the Project")
+	ownerRemove := newProjectChangeCommand("remove", "Remove the owner of a Project", " The agent and its definition stay.", "  ply workspace project owner remove ply", false,
+		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
+			return mutation(workspace.RemoveProjectOwner(d, project))
+		},
+		func() error { return nil })
+	owner.AddCommand(ownerSet, ownerRemove)
+	return []*cobra.Command{category, part, relation, group, external, owner}
 }
 
 // nodePropertyFlags adds --category, --purpose and --under-construction to

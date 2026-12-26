@@ -74,6 +74,10 @@ type Project struct {
 	// GoToolchain is the Go version target of the Project's repositories, as
 	// the toolchain line of go.mod writes it; absent when not set.
 	GoToolchain string `json:"go_toolchain,omitempty"`
+	// Owner is the name of the agent that keeps the registration of the
+	// Project up to date; absent when not set. Reading keeps a name that no
+	// agent of the Project has.
+	Owner string `json:"owner,omitempty"`
 }
 type Repo struct {
 	extensions
@@ -910,7 +914,7 @@ func MoveRepo(d *Definitions, project, id, newID, path, remote string) (bool, er
 }
 
 // RenameAgent gives the agent name of project the name newName; every other
-// field, its repo too, stays. A newName that an agent of any Project has is a
+// field, its repo too, stays, and a Project it owns names it newName. A newName that an agent of any Project has is a
 // conflict: a name identifies one agent in the whole workspace.
 func RenameAgent(d *Definitions, project, name, newName string) (bool, error) {
 	var found *Agent
@@ -935,7 +939,36 @@ func RenameAgent(d *Definitions, project, name, newName string) (bool, error) {
 		return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("agent %s is not defined in Project %s", name, project)}
 	}
 	found.Name = newName
+	for i := range d.Projects {
+		if d.Projects[i].ID == project && d.Projects[i].Owner == name {
+			d.Projects[i].Owner = newName
+		}
+	}
 	return true, nil
+}
+
+// SetOwner makes the agent owner, defined in project, the owner of project;
+// an empty owner removes it. A name no agent of project has is not found, with
+// the names that are defined. The same owner is no change.
+func SetOwner(d *Definitions, project, owner string) (bool, error) {
+	p, err := definedProject(d, project)
+	if err != nil {
+		return false, err
+	}
+	if owner != "" && !slices.ContainsFunc(p.Agents, func(a Agent) bool { return a.Name == owner }) {
+		defined := "it defines no agents"
+		if len(p.Agents) > 0 {
+			var names []string
+			for _, a := range p.Agents {
+				names = append(names, a.Name)
+			}
+			defined = "defined agents: " + strings.Join(names, ", ")
+		}
+		return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("agent %s is not defined in Project %s; %s", owner, project, defined)}
+	}
+	changed := p.Owner != owner
+	p.Owner = owner
+	return changed, nil
 }
 
 // companionsRenaming is companions where repository id is named newID, or

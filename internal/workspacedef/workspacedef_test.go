@@ -1722,3 +1722,68 @@ func TestPurposeExternalsAndUnderConstructionRoundTrip(t *testing.T) {
 		t.Fatalf("nothing new encoded as %s %v", raw, err)
 	}
 }
+
+// The owner of a Project names an agent defined in it; the error for another
+// name lists the agents that are. An empty owner removes it.
+func TestSetOwner(t *testing.T) {
+	defs := Definitions{FormatVersion: 1, Projects: []Project{
+		{ID: "ply", Agents: []Agent{{Name: "ply-plan"}, {Name: "plyapp-plan"}}},
+		{ID: "loop", Agents: []Agent{{Name: "loop-plan"}}},
+		{ID: "bare"},
+	}}
+	for _, tc := range []struct{ project, owner, want string }{
+		{"ply", "loop-plan", "agent loop-plan is not defined in Project ply; defined agents: ply-plan, plyapp-plan"},
+		{"bare", "ply-plan", "agent ply-plan is not defined in Project bare; it defines no agents"},
+		{"absent", "ply-plan", "Project absent is not defined"},
+	} {
+		if _, err := SetOwner(&defs, tc.project, tc.owner); err == nil || !strings.HasSuffix(err.Error(), ": "+tc.want) {
+			t.Errorf("%+v: %v", tc, err)
+		} else {
+			requireKind(t, err, KindNotFound)
+		}
+	}
+	for _, step := range []struct {
+		owner   string
+		changed bool
+	}{{"ply-plan", true}, {"ply-plan", false}, {"plyapp-plan", true}, {"", true}, {"", false}} {
+		if changed, err := SetOwner(&defs, "ply", step.owner); changed != step.changed || err != nil || defs.Projects[0].Owner != step.owner {
+			t.Fatalf("%+v: %v %v %q", step, changed, err, defs.Projects[0].Owner)
+		}
+	}
+	if defs.Projects[1].Owner != "" || defs.Projects[2].Owner != "" {
+		t.Fatalf("other Projects %+v", defs.Projects)
+	}
+}
+
+// A renamed agent stays the owner of its Project under the new name; the
+// owner of another Project is not touched.
+func TestRenameAgentFollowsTheOwner(t *testing.T) {
+	defs := Definitions{FormatVersion: 1, Projects: []Project{
+		{ID: "ply", Owner: "ply-plan", Agents: []Agent{{Name: "ply-plan"}, {Name: "plyapp-plan"}}},
+		{ID: "loop", Owner: "loop-plan", Agents: []Agent{{Name: "loop-plan"}}},
+	}}
+	if changed, err := RenameAgent(&defs, "ply", "plyapp-plan", "plyapp-utvikling"); !changed || err != nil || defs.Projects[0].Owner != "ply-plan" {
+		t.Fatalf("rename of another agent: %v %v %q", changed, err, defs.Projects[0].Owner)
+	}
+	if changed, err := RenameAgent(&defs, "ply", "ply-plan", "plybuild-plan"); !changed || err != nil {
+		t.Fatalf("rename of the owner: %v %v", changed, err)
+	}
+	if defs.Projects[0].Owner != "plybuild-plan" || defs.Projects[1].Owner != "loop-plan" {
+		t.Fatalf("owners %q %q", defs.Projects[0].Owner, defs.Projects[1].Owner)
+	}
+}
+
+// An owner is kept as written when the definition it names is gone, and is
+// written back unchanged by an update of something else.
+func TestOwnerWithoutDefinitionIsReadAndKept(t *testing.T) {
+	root := writeRoot(t, `{"format_version":1,"projects":[{"id":"ply","name":"Ply","wrapper":"ply","owner":"gone-plan","repos":[{"id":"ply","path":"ply/main"}]}]}`)
+	result, err := Update(root, basisOf(t, root), func(d *Definitions) (bool, error) {
+		if d.Projects[0].Owner != "gone-plan" {
+			t.Fatalf("read owner %q", d.Projects[0].Owner)
+		}
+		return MoveRepo(d, "ply", "ply", "ply", "ply/moved", "")
+	}, accept)
+	if err != nil || !result.Changed || !strings.Contains(string(stateOf(t, root).raw), `"owner": "gone-plan"`) {
+		t.Fatalf("update = %+v, %v: %s", result, err, stateOf(t, root).raw)
+	}
+}

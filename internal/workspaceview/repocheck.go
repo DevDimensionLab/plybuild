@@ -54,6 +54,9 @@ const (
 	GroupMemberDuplicated = "group_member_duplicated"
 	GroupAreaUnknown      = "group_area_unknown"
 	GroupKindUnknown      = "group_kind_unknown"
+	// ProjectOwnerUnknown is the deviation of a Project whose owner names no
+	// agent defined in it.
+	ProjectOwnerUnknown = "project_owner_unknown"
 )
 
 // GroupDeviations are the deviations of a Project that concern its groups.
@@ -100,7 +103,8 @@ func (r RepoCheckResult) Failed() bool {
 // category outside the fixed list has RepoCategoryUnknown, and one with such a
 // part has RepoPartCategoryUnknown. A relation with a type outside the fixed
 // list gives the Project RelationTypeUnknown; the relations and groups give it
-// the other Relation and Group deviations. Fixes holds one command for each
+// the other Relation and Group deviations, and an owner that names no agent
+// defined in it ProjectOwnerUnknown. Fixes holds one command for each
 // part, relation or group, joined by "; ". It changes nothing.
 func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, error) {
 	out := RepoCheckResult{Kind: RepoCheckKind, SchemaVersion: 1, Project: projectID, Status: RepoCheckOK, Repos: []RepoCheckRepo{}}
@@ -117,9 +121,13 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 		return out, err
 	}
 	planners := map[string]bool{}
+	var agents []string
 	if defs != nil {
 		for _, p := range defs.Projects {
 			for _, a := range p.Agents {
+				if p.ID == projectID {
+					agents = append(agents, a.Name)
+				}
 				if p.ID == projectID && a.Role == agentregister.RolePlanner {
 					planners[a.Repo] = true
 				}
@@ -228,7 +236,10 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 			grouped[n] = true
 		}
 	}
-	for _, deviation := range append([]string{RelationTypeUnknown, RelationNodeMissing, RelationExternalMissing, RelationStrengthUnknown}, GroupDeviations...) {
+	if owner := shown.Project.Owner; owner != "" && !slices.Contains(agents, owner) {
+		fixes[ProjectOwnerUnknown] = []string{workspace.SetOwnerFix(id, agents)}
+	}
+	for _, deviation := range append(append([]string{RelationTypeUnknown, RelationNodeMissing, RelationExternalMissing, RelationStrengthUnknown}, GroupDeviations...), ProjectOwnerUnknown) {
 		if len(fixes[deviation]) == 0 {
 			continue
 		}

@@ -180,8 +180,46 @@ outside its list (`relation_type_unknown`), a relation end or group member that 
 the Project (`relation_node_missing`, `group_member_missing`), a node in two groups
 (`group_member_duplicated`), and a strength, area or kind outside its list
 (`relation_strength_unknown`, `group_area_unknown`, `group_kind_unknown`), and a relation to an
-external the Project does not define (`relation_external_missing`), each with the command
-that corrects it. Reading keeps such values as written.
+external the Project does not define (`relation_external_missing`), and an owner that names no
+agent defined in the Project (`project_owner_unknown`), each with the command that corrects it.
+Reading keeps such values as written.
+
+The owner of a Project is an agent defined in it that keeps the registration up to date.
+`ply workspace project owner set <id> --agent <name>` refuses a name without a definition in the
+Project and names the agents that have one; `owner remove <id>` removes it. In `project show`
+JSON, `project.owner` is the name, or `null` when none is set; no owner is inferred.
+`ply agent rename` renames the owner with the agent. `ply workspace project refresh <id>` shows
+the owner, the result of `repo check` for the Project, the open request to the owner and when
+the last one was done:
+
+```shell script
+ply workspace project owner set ply --agent plybuild-plan
+ply workspace project refresh ply --format json
+ply workspace project refresh ply --request --format json
+```
+
+With `--request`, when no request to the owner is open, Ply stores one message to the owner, from
+`ply:project-refresh` with the ref `project-refresh:<id>`, that names the Project and the skill
+`ply-project-setup`, and delivers it once as `ply agent message send` does; the command answers at
+once and starts no agent or job. Looking for an open request and storing a new one hold the lock
+of the Project's assignments together, so overlapping calls store one message, and only the call
+that stored it delivers it. A request is open until its message is done, and pressing again until
+then gives the same request with `created: false`; a new request is given as it is when the
+command answers, also when the owner has already marked it done. An open request to an earlier
+owner stays with that agent. The owner answers with `ply agent message reply`; a reply to
+`ply:project-refresh`, or to a ply loop job (`loop:<job>`), is stored with the delivery outcome
+`stored_for_ply`, never delivered, and the reply exits 0. JSON has `kind` `PlyProjectRefresh@1`,
+`owner`, `check` (as `repo check --format json`: `status` `findings` when it reports deviations,
+`null` when the check itself fails), `request`
+(`{assignment, created, state, requested_at, taken_at, done_at, delivery: {outcome, reason, retry}}`,
+`null` when none is open), `last_done_at`, `last_reply` (the ID of the owner's reply to the last
+request that was done, `null` when there is none; read it with
+`ply assignment show <reply-id> --project <id>`) and `error`. Without an owner, or with one that is
+no agent defined in the Project, `error` is `{code, message}` with the code `owner_missing` or
+`owner_unknown`, nothing is sent and the command exits 0 when the Project's assignments can be
+read. An unknown Project or an unreadable assignment file exits 1 with the error on stderr and
+nothing on stdout. `state`, `outcome` and `reason` are those of the message; readers accept values
+they do not know.
 
 A directory of a repository that is something else than the repository, such as the API contract
 inside a service, is registered as a part with its own category, and relations say what the

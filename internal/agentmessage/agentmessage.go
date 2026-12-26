@@ -40,6 +40,9 @@ const (
 	OutcomeDelivered      = "delivered"
 	OutcomeNotDelivered   = "not_delivered"
 	OutcomeUnknown        = "unknown"
+	// OutcomeStoredForPly is a message to a sender of Ply's own, such as a
+	// reply to it: it is stored and never delivered.
+	OutcomeStoredForPly = "stored_for_ply"
 )
 
 // Reasons of an attempt that is not delivered. Nothing was sent for the
@@ -176,6 +179,17 @@ type logFile struct {
 	LastCheckedAt string     `json:"last_checked_at,omitempty"`
 }
 
+// plySenders are the prefixes of the senders of Ply's own messages: a ply
+// loop job (loop:<job>) and a Ply command (ply:<command>). No agent name has
+// a colon.
+var plySenders = []string{"loop:", "ply:"}
+
+// PlySender reports whether name is a sender of Ply's own, which no agent
+// is: a message to it is stored and not delivered.
+func PlySender(name string) bool {
+	return slices.ContainsFunc(plySenders, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+}
+
 // Recipient returns the Project a message to name is stored in and the repo
 // it concerns, from the register posts with that name: they must share one
 // Project, and repo is "" unless they also share one repo.
@@ -258,6 +272,10 @@ func (d Delivery) deliver(id string, automatic bool) (Result, error) {
 	if message.To == agentregister.OwnerName {
 		l, err := store.Lifecycle(id)
 		return Result{Attempt: Attempt{At: message.CreatedAt, Outcome: OutcomeStoredForOwner}, State: l.State}, err
+	}
+	if PlySender(message.To) {
+		l, err := store.Lifecycle(id)
+		return Result{Attempt: Attempt{At: message.CreatedAt, Outcome: OutcomeStoredForPly}, State: l.State}, err
 	}
 	if err := os.MkdirAll(filepath.Join(d.Dir, deliveryDir), 0o755); err != nil {
 		return Result{}, ioError("create the delivery directory")

@@ -47,7 +47,7 @@ type Status struct {
 // Undelivered reports whether the message with this status still waits to
 // reach its recipient's terminal.
 func (s Status) Undelivered(state assignment.State) bool {
-	return state == assignment.StateAvailable && s.Outcome != OutcomeDelivered && s.Outcome != OutcomeStoredForOwner
+	return state == assignment.StateAvailable && s.Outcome != OutcomeDelivered && s.Outcome != OutcomeStoredForOwner && s.Outcome != OutcomeStoredForPly
 }
 
 // StatusOf returns the delivery status of the message item in the assignments
@@ -55,6 +55,9 @@ func (s Status) Undelivered(state assignment.State) bool {
 func StatusOf(dir string, item assignment.ViewItem) (Status, error) {
 	if item.To == agentregister.OwnerName {
 		return Status{Outcome: OutcomeStoredForOwner, At: item.CreatedAt}, nil
+	}
+	if PlySender(item.To) {
+		return Status{Outcome: OutcomeStoredForPly, At: item.CreatedAt}, nil
 	}
 	attempts, lastCheckedAt, err := readLog(dir, item.ID)
 	if err != nil {
@@ -101,7 +104,7 @@ func (d Delivery) DeliverPending(delivered func(Pending)) ([]Pending, error) {
 	}
 	pending, waits := []Pending{}, map[string]bool{}
 	for _, item := range list.Items {
-		if item.To == "" || item.To == agentregister.OwnerName {
+		if item.To == "" || item.To == agentregister.OwnerName || PlySender(item.To) {
 			continue
 		}
 		// The log is read here only to leave out what does not wait; whether

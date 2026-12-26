@@ -1004,6 +1004,38 @@ func TestAssignmentListBySenderRecipientAndChange(t *testing.T) {
 	}
 }
 
+// A reply to a message from a ply loop job is stored for Ply and not
+// delivered: no agent has the job's name.
+func TestAgentReplyToALoopJobIsStoredForPly(t *testing.T) {
+	root, herdr := messageWorld(t)
+	project, err := resolveAssignmentProject(workspace.SystemDependenciesAt(root), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Data().Assignments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := assignment.Open(dir).AddMessage("Backlogrunde", "Ta neste sak", []string{"b-app"}, nil, "b-plan", "loop:wake-b-plan", "loop:b/wake-b-plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
+	if _, err := runMessage(t, herdr, root, "", "assignment", "take", original.ID, "--project", "b", "--revision", "0"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runMessage(t, herdr, root, "Ingen sak klar.\n", "agent", "message", "reply", original.ID, "--project", "b", "--format", "json")
+	var reply sentMessage
+	decodeAssignmentJSON(t, out, &reply)
+	if err != nil || reply.Assignment.To != "loop:wake-b-plan" || reply.Delivery == nil || reply.Delivery.Outcome != agentmessage.OutcomeStoredForPly || len(herdr.sent) != 0 {
+		t.Fatalf("reply %s, %v, sent %v", out, err, herdr.sent)
+	}
+	text, err := runMessage(t, herdr, root, "Ingen sak klar.\n", "agent", "message", "deliver", reply.Assignment.ID, "--project", "b")
+	if err != nil || !strings.Contains(text, agentmessage.OutcomeStoredForPly) {
+		t.Fatalf("deliver %q, %v", text, err)
+	}
+}
+
 func TestAgentReplyUsesMessageDeliveryInOriginalProject(t *testing.T) {
 	for _, tc := range []struct{ project, outcome, reason string }{
 		{"b", agentmessage.OutcomeDelivered, ""},

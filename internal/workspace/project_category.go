@@ -177,6 +177,34 @@ func RemoveProjectExternal(d Dependencies, id ProjectID, external string) (Proje
 	})
 }
 
+// SetProjectOwner makes agent, defined in Project id, its owner; a name no
+// agent of the Project has is refused with the names that are defined.
+func SetProjectOwner(d Dependencies, id ProjectID, agent string) (ProjectMetadataMutation, error) {
+	if agent == "" {
+		return ProjectMetadataMutation{}, ProjectInvalidArguments("an owner is required: --agent <name>")
+	}
+	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
+		return workspacedef.SetOwner(defs, string(id), agent)
+	})
+}
+
+// RemoveProjectOwner removes the owner of Project id; none is no change.
+func RemoveProjectOwner(d Dependencies, id ProjectID) (ProjectMetadataMutation, error) {
+	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
+		return workspacedef.SetOwner(defs, string(id), "")
+	})
+}
+
+// SetOwnerFix is the command that makes one of agents, the agents defined in
+// project, its owner.
+func SetOwnerFix(project ProjectID, agents []string) string {
+	choice := strings.Join(agents, "|")
+	if choice == "" {
+		choice = "name"
+	}
+	return "ply workspace project owner set " + string(project) + " --agent <" + choice + ">"
+}
+
 // SetExternalFix is the command that registers external of project, with a
 // name to fill in.
 func SetExternalFix(project ProjectID, external string) string {

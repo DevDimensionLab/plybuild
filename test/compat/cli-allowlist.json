@@ -8416,6 +8416,177 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply workspace project owner remove ply",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for remove"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Remove the owner of a Project in ply-workspace.json. The agent and its definition stay. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "path": "ply workspace project owner remove",
+        "runnable": true,
+        "short": "Remove the owner of a Project",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "remove <project-id>"
+      },
+      "kind": "command_added",
+      "path": "ply workspace project owner remove"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply workspace project owner set ply --agent plybuild-plan",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for owner"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Manage the owner of a Project in ply-workspace.json: the name of an agent defined in the Project, which 'ply workspace project refresh --request' asks to bring the registration of the Project up to date. project show gives it as owner of project, null when not set. 'ply agent rename' renames the owner with the agent; when its definition is removed, the owner stays and 'ply workspace repo check' reports project_owner_unknown.",
+        "path": "ply workspace project owner",
+        "runnable": false,
+        "short": "Register the agent that keeps the registration of a Project up to date",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "owner"
+      },
+      "kind": "command_added",
+      "path": "ply workspace project owner"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply workspace project owner set ply --agent plybuild-plan",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "agent",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "name of an agent defined in the Project"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for set"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Make an agent defined in a Project its owner in ply-workspace.json. The agent must have a definition in the Project. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "path": "ply workspace project owner set",
+        "runnable": true,
+        "short": "Make an agent defined in a Project its owner",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "set <project-id>"
+      },
+      "kind": "command_added",
+      "path": "ply workspace project owner set"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply workspace project part remove trainloop --repo trainloop-core --path openapi",
         "flags": [
           {
@@ -8673,6 +8844,76 @@
       },
       "kind": "command_added",
       "path": "ply workspace project part"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply workspace project refresh ply --format json\n  ply workspace project refresh ply --request --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for refresh"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "request",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "ask the owner to refresh the registration, unless a request is open"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Show the owner of a Project, the result of 'ply workspace repo check' for it, the open request to the owner to refresh the registration, when the last request was done and the owner's reply to it (last_reply, read it with ply assignment show). With --request, when no request to the owner is open, Ply stores one message to the owner, from ply:project-refresh with the ref project-refresh:<project>, naming the Project and the skill ply-project-setup, and delivers it once as 'ply agent message send' does; the command answers at once and starts no agent or job. Looking for an open request and storing a new one hold the assignments lock together, so overlapping calls store one message, and only the call that stored it delivers it. A request is open until its message is done; a new one is given as it is when the command answers. An open request to an earlier owner stays with that agent. Without an owner, or with one that is no agent defined in the Project, error has the code owner_missing or owner_unknown, nothing is sent and the command exits 0 when the assignments can be read. check has status findings when it reports deviations and is null when the check itself fails. An unknown Project or an unreadable assignment file exits 1 with the error on stderr and nothing on stdout. state, delivery.outcome and delivery.reason are those of the message; readers accept values they do not know.",
+        "path": "ply workspace project refresh",
+        "runnable": true,
+        "short": "Ask the owner of a Project to bring its registration up to date",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "refresh <project-id>"
+      },
+      "kind": "command_added",
+      "path": "ply workspace project refresh"
     },
     {
       "after": {
@@ -9565,7 +9806,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Check the work tree of every registered repository of the Project and of every planning companion that is no registered repository. A repository has status ok when git check-ignore ignores .build/ there (.gitignore files, info/exclude and core.excludesFile), build_not_ignored when it does not, missing when its directory does not exist, unreadable when it cannot be resolved, and git_failed when Git fails. A registered repository that an agent definition with role planner works in, and that is no planning companion, also has the deviation planning_companion_missing, and fixes holds the command that corrects it: ply workspace project companion add <project> --role planning --path <absolute path>. A registered repository without category has the deviation category_missing, unless it is a planning companion, and one with a category outside the fixed list has category_unknown; fixes holds ply workspace project repo-category set <project> --repo <repo-id> --category <category>. A repository with a part whose category is outside the list has part_category_unknown, with one ply workspace project part set command for each such part, and a relation with a type outside the fixed list gives the Project the deviation relation_type_unknown, in deviations and fixes beside repos, with one ply workspace project relation remove command for each such relation. The Project also has relation_node_missing for a relation that starts or ends in no repository or registered part of it (relation remove), relation_strength_unknown for a stored strength outside strong and loose (relation add with --strength), group_member_missing for a group member that is no node of it, group_member_duplicated for a node in more than one group (group set without it for each later group), and group_area_unknown or group_kind_unknown for a group with an area or kind outside its list (group set); a group that would be left without members gets group remove. Several commands are joined by a semicolon. A finding does not stop the others, and nothing is changed. The command exits 1, with the full result on stdout, when the status is findings. Without --project the single Project whose wrapper contains the current directory is used.",
+        "long": "Check the work tree of every registered repository of the Project and of every planning companion that is no registered repository. A repository has status ok when git check-ignore ignores .build/ there (.gitignore files, info/exclude and core.excludesFile), build_not_ignored when it does not, missing when its directory does not exist, unreadable when it cannot be resolved, and git_failed when Git fails. A registered repository that an agent definition with role planner works in, and that is no planning companion, also has the deviation planning_companion_missing, and fixes holds the command that corrects it: ply workspace project companion add <project> --role planning --path <absolute path>. A registered repository without category has the deviation category_missing, unless it is a planning companion, and one with a category outside the fixed list has category_unknown; fixes holds ply workspace project repo-category set <project> --repo <repo-id> --category <category>. A repository with a part whose category is outside the list has part_category_unknown, with one ply workspace project part set command for each such part, and a relation with a type outside the fixed list gives the Project the deviation relation_type_unknown, in deviations and fixes beside repos, with one ply workspace project relation remove command for each such relation. The Project also has relation_node_missing for a relation that starts or ends in no repository or registered part of it (relation remove), relation_strength_unknown for a stored strength outside strong and loose (relation add with --strength), group_member_missing for a group member that is no node of it, group_member_duplicated for a node in more than one group (group set without it for each later group), and group_area_unknown or group_kind_unknown for a group with an area or kind outside its list (group set); a group that would be left without members gets group remove. A Project whose owner names no agent defined in it has project_owner_unknown, with ply workspace project owner set <project> --agent <name>. Several commands are joined by a semicolon. A finding does not stop the others, and nothing is changed. The command exits 1, with the full result on stdout, when the status is findings. Without --project the single Project whose wrapper contains the current directory is used.",
         "path": "ply workspace repo check",
         "runnable": true,
         "short": "Report repositories where Git does not ignore .build/",
@@ -20895,7 +21136,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read the answer from stdin under the same text rules as send, or use --question with two to four distinct --choice values to build a PLYAPP_REPLY_V1 answer for plyapp. Both flags must be used together. With these flags the reply is refused, and nothing stored, when stdin has text that is not blank, since that text is not sent with the choices; stdin is not read when it is a terminal. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. The session that holds the message or marked it done answers it; a session that marked it done stores the reply without a new lifecycle event. A message gets one reply: replying again with the same title and text prints the stored reply, and other title or text is a conflict that names it. Store the reply in the original Project with the original ID as its ref. When the original's sender is registered in another Project, store the reply there, as send stores a message to the sender, with <original Project>:<original ID> as its ref and the sender's repos. An answer to owner returns stored_for_owner without a terminal delivery. An answer to an agent uses the delivery rules of send.",
+        "long": "Read the answer from stdin under the same text rules as send, or use --question with two to four distinct --choice values to build a PLYAPP_REPLY_V1 answer for plyapp. Both flags must be used together. With these flags the reply is refused, and nothing stored, when stdin has text that is not blank, since that text is not sent with the choices; stdin is not read when it is a terminal. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. The session that holds the message or marked it done answers it; a session that marked it done stores the reply without a new lifecycle event. A message gets one reply: replying again with the same title and text prints the stored reply, and other title or text is a conflict that names it. Store the reply in the original Project with the original ID as its ref. When the original's sender is registered in another Project, store the reply there, as send stores a message to the sender, with <original Project>:<original ID> as its ref and the sender's repos. An answer to owner returns stored_for_owner, and an answer to a sender of Ply's own (loop:<job>, ply:<command>) stored_for_ply, without a terminal delivery. An answer to an agent uses the delivery rules of send.",
         "path": "ply agent message reply",
         "runnable": true,
         "short": "Answer a message held by this session and mark it done",
@@ -25506,7 +25747,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\nJSON items have read_at (RFC3339 or null). Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp. updated_at is the latest of the lifecycle change, the read mark and, for a message, its last logged delivery attempt (delivery.at); a run that only moves last_checked_at does not change it.\nJSON items have delivery, null unless the item is a message: outcome and reason of the last delivery attempt, at, last_checked_at (the last time Ply tried with the same result), attempts and retry, true when Ply tries again by itself. outcome is delivered, not_delivered, unknown, stored_for_owner, none (no attempt logged) or log_unreadable. Readers must accept outcomes and reasons they do not know.\n--undelivered keeps the available messages that have not reached their recipient's terminal: outcome is not delivered or stored_for_owner. Their text lines have delivery:<outcome>[:<reason>] before to:. With --from <name> it is what a sender still waits to get delivered; --view taken --from <name> is what was taken and is not done.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
+        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\nJSON items have read_at (RFC3339 or null). Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp. updated_at is the latest of the lifecycle change, the read mark and, for a message, its last logged delivery attempt (delivery.at); a run that only moves last_checked_at does not change it.\nJSON items have delivery, null unless the item is a message: outcome and reason of the last delivery attempt, at, last_checked_at (the last time Ply tried with the same result), attempts and retry, true when Ply tries again by itself. outcome is delivered, not_delivered, unknown, stored_for_owner, stored_for_ply, none (no attempt logged) or log_unreadable. Readers must accept outcomes and reasons they do not know.\n--undelivered keeps the available messages that have not reached their recipient's terminal: outcome is not delivered or stored_for_owner. Their text lines have delivery:<outcome>[:<reason>] before to:. With --from <name> it is what a sender still waits to get delivered; --view taken --from <name> is what was taken and is not done.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
         "path": "ply assignment list",
         "runnable": true,
         "short": "List Assignments by number, and files that cannot be read",

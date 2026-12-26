@@ -560,7 +560,8 @@ func take(t *testing.T, m map[string]any, key string, want any) {
 // A Project without purpose, externals or under construction is shown as in
 // stage 1, except that each repository and part has purpose null and
 // under_construction false, each group under_construction false, each node
-// external null, and externals is an empty list.
+// external null, externals is an empty list and the owner of the project
+// null.
 func TestProjectShowJSONWithoutStepTwoDataIsStepOneWithDefaults(t *testing.T) {
 	t.Parallel()
 	d, root, _ := relationFixture(t)
@@ -583,6 +584,7 @@ func TestProjectShowJSONWithoutStepTwoDataIsStepOneWithDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	take(t, got, "externals", []any{})
+	take(t, got["project"].(map[string]any), "owner", nil)
 	for _, r := range got["repositories"].([]any) {
 		take(t, r.(map[string]any), "purpose", nil)
 		take(t, r.(map[string]any), "under_construction", false)

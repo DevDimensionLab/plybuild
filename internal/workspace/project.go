@@ -52,6 +52,9 @@ type ProjectRecord struct {
 	Externals  []ProjectExternal  `yaml:"-"` // from ply-workspace.json, as written and in its order; nil when none
 	// GoToolchain is the Go version target from ply-workspace.json; empty when not set.
 	GoToolchain string `yaml:"-"`
+	// Owner is the agent that keeps the registration up to date, from
+	// ply-workspace.json as written; empty when not set.
+	Owner string `yaml:"-"`
 }
 
 // KnowledgeSource is a Project's knowledge pointer as ply-workspace.json

@@ -164,6 +164,34 @@ func (s Store) AddMessage(title, text string, repos, topics []string, to, from s
 	return s.add(title, text, repos, topics, to, from, refs)
 }
 
+// AddMessageUnlessOpen is AddMessage with the one ref ref, unless a message
+// from from to to with ref is open (not done): then it gives that one and
+// created false. The look and the add hold the assignments lock together, so
+// overlapping calls add one message. An unreadable Assignment fails the call.
+func (s Store) AddMessageUnlessOpen(title, text string, repos []string, to, from, ref string) (a Assignment, created bool, err error) {
+	if !validLine(to, maxNameRunes) || !validLine(from, maxNameRunes) {
+		return Assignment{}, false, invalidArguments("to and from must be agent names of at most 64 characters")
+	}
+	open := func() (Assignment, bool, error) {
+		list, err := s.ListView(ViewAll, ref)
+		if err != nil {
+			return Assignment{}, false, err
+		}
+		if len(list.Invalid) != 0 {
+			return Assignment{}, false, &Error{Class: ClassIOError, Detail: "read assignments: " + list.Invalid[0].File + ": " + list.Invalid[0].Error}
+		}
+		for _, item := range list.Items {
+			if item.To == to && item.From == from && item.State != StateDone {
+				found, err := s.read(item.ID)
+				return found, true, err
+			}
+		}
+		return Assignment{}, false, nil
+	}
+	a, existing, err := s.addUnless(title, text, repos, nil, to, from, []string{ref}, open)
+	return a, !existing && err == nil, err
+}
+
 // ValidateMessageContent checks the title and body before a message is scheduled.
 func ValidateMessageContent(title, text string) error {
 	return validateContent(title, text, true)
@@ -183,40 +211,56 @@ func validateContent(title, text string, message bool) error {
 }
 
 func (s Store) add(title, text string, repos, topics []string, to, from string, refs []string) (Assignment, error) {
+	a, _, err := s.addUnless(title, text, repos, topics, to, from, refs, nil)
+	return a, err
+}
+
+// addUnless is add, unless existing, called under the lock when not nil,
+// gives an Assignment: then that one is returned with true.
+func (s Store) addUnless(title, text string, repos, topics []string, to, from string, refs []string, existing func() (Assignment, bool, error)) (Assignment, bool, error) {
 	if !filepath.IsAbs(s.dir) {
-		return Assignment{}, invalidArguments("assignment directory must be absolute")
+		return Assignment{}, false, invalidArguments("assignment directory must be absolute")
 	}
 	if err := validateContent(title, text, to != ""); err != nil {
-		return Assignment{}, invalidArguments(err.Error())
+		return Assignment{}, false, invalidArguments(err.Error())
 	}
 	title = strings.TrimSpace(title)
 	repos = trimAll(repos)
 	if len(repos) == 0 || !validTags(repos, validRepo) {
-		return Assignment{}, invalidArguments("repos must be 1 to 32 distinct lowercase ASCII slugs of at most 100 characters")
+		return Assignment{}, false, invalidArguments("repos must be 1 to 32 distinct lowercase ASCII slugs of at most 100 characters")
 	}
 	topics = trimAll(topics)
 	if !validTags(topics, validTopic) {
-		return Assignment{}, invalidArguments("topics must be at most 32 distinct non-blank lines of at most 100 characters")
+		return Assignment{}, false, invalidArguments("topics must be at most 32 distinct non-blank lines of at most 100 characters")
 	}
 	refs = trimAll(refs)
 	if !validRefs(refs) {
-		return Assignment{}, invalidArguments(refsRule)
+		return Assignment{}, false, invalidArguments(refsRule)
 	}
 	if !s.approval.valid() {
-		return Assignment{}, invalidArguments("approval must name a question and an option, each one line of at most 200 characters")
+		return Assignment{}, false, invalidArguments("approval must name a question and an option, each one line of at most 200 characters")
 	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
-		return Assignment{}, ioError("create assignments directory", err)
+		return Assignment{}, false, ioError("create assignments directory", err)
 	}
 	lock, err := filelock.Acquire(filepath.Join(s.dir, lockName), s.lock)
 	if err != nil {
-		return Assignment{}, &Error{Class: ClassIOError, Detail: "lock assignments"}
+		return Assignment{}, false, &Error{Class: ClassIOError, Detail: "lock assignments"}
+	}
+	if existing != nil {
+		found, ok, err := existing()
+		if err != nil || ok {
+			if releaseErr := lock.Release(); releaseErr != nil && err == nil {
+				return Assignment{}, false, ioError("release assignments lock after reading "+found.ID, releaseErr)
+			}
+			return found, ok, err
+		}
 	}
 	assignment, err := s.addLocked(Assignment{Title: title, Text: text, Repos: repos, Topics: topics, To: to, From: from, Refs: refs, Approval: s.approval})
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
-		return Assignment{}, ioError("release assignments lock after writing "+assignment.ID, releaseErr)
+		return Assignment{}, false, ioError("release assignments lock after writing "+assignment.ID, releaseErr)
 	}
-	return assignment, err
+	return assignment, false, err
 }
 
 func (s Store) addLocked(assignment Assignment) (Assignment, error) {

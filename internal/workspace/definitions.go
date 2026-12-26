@@ -226,7 +226,7 @@ func definitionProject(files FileSystem, root string, p workspacedef.Project) (P
 	if err != nil {
 		return ProjectRecord{}, err
 	}
-	project := ProjectRecord{ID: ProjectID(p.ID), Name: p.Name, Wrapper: wrapper, Companions: definitionCompanions(root, p), GoToolchain: p.GoToolchain, Relations: definitionRelations(p), Groups: definitionGroups(p), Externals: definitionExternals(p)}
+	project := ProjectRecord{ID: ProjectID(p.ID), Name: p.Name, Wrapper: wrapper, Companions: definitionCompanions(root, p), GoToolchain: p.GoToolchain, Relations: definitionRelations(p), Groups: definitionGroups(p), Externals: definitionExternals(p), Owner: p.Owner}
 	for _, r := range p.Repos {
 		project.RepoIDs = append(project.RepoIDs, RepoID(r.ID))
 	}
