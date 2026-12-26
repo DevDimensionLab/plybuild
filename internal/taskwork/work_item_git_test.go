@@ -3,12 +3,14 @@ package taskwork
 import (
 	"errors"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/plybuild/ply-testkit/gittest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSystemWorkItemGitObservesAndCreatesOnlyAdditiveWorktrees(t *testing.T) {
@@ -317,14 +319,14 @@ func TestTaskWorktreeCreateRejectsInvalidGitBranchBeforeIntent(t *testing.T) {
 func initWorkItemGitRepository(t *testing.T) string {
 	t.Helper()
 	root := physicalPath(t, t.TempDir())
-	runLocalGit(t, root, "init", "-b", "main")
-	runLocalGit(t, root, "config", "user.email", "tests@example.invalid")
-	runLocalGit(t, root, "config", "user.name", "Ply tests")
+	gittest.Init(t, root, "main")
+	gittest.Run(t, root, "config", "user.email", "tests@example.invalid")
+	gittest.Run(t, root, "config", "user.name", "Ply tests")
 	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("fixture\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runLocalGit(t, root, "add", "README.md")
-	runLocalGit(t, root, "commit", "-m", "fixture")
+	gittest.Run(t, root, "add", "README.md")
+	gittest.Commit(t, root, time.Time{}, "-m", "fixture")
 	return root
 }
 

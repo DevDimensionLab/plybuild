@@ -15,6 +15,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/taskjournal"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/plybuild/ply-testkit/gittest"
 	"io"
 	"os"
 	"os/exec"
@@ -250,20 +251,13 @@ func TestGoalStartPromptLeavesCoordinationAndAuthorityToTheGoal(t *testing.T) {
 func goalGitRepo(t *testing.T) (taskwork.TaskWorktreeBinding, string) {
 	t.Helper()
 	dir := t.TempDir()
-	git := func(args ...string) string {
-		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %s", args, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	git("init", "-q", "-b", "task")
+	gittest.Init(t, dir, "task")
 	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	git("add", "f")
-	git("commit", "-q", "-m", "init")
-	return taskwork.TaskWorktreeBinding{Locator: dir, Ref: "refs/heads/task", OID: git("rev-parse", "HEAD")}, dir
+	gittest.Run(t, dir, "add", "f")
+	oid := gittest.Commit(t, dir, time.Time{}, "-q", "-m", "init")
+	return taskwork.TaskWorktreeBinding{Locator: dir, Ref: "refs/heads/task", OID: oid}, dir
 }
 
 func TestGoalStartGitGuardRequiresCleanBoundRefAndHead(t *testing.T) {

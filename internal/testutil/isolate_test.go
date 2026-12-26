@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,13 +16,18 @@ func TestIsolateKeepsHomeTemporaryAndWorkspaceInsideOneDirectory(t *testing.T) {
 	if ceiling == "" || !filepath.IsAbs(ceiling) {
 		t.Fatalf("PLY_WORKSPACE_CEILING = %q", ceiling)
 	}
-	for _, name := range []string{"HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "TMPDIR", "GOTMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"} {
+	for _, name := range []string{"HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"} {
 		if dir := os.Getenv(name); !strings.HasPrefix(dir, ceiling+string(filepath.Separator)) {
 			t.Fatalf("%s = %q, not inside %s", name, dir, ceiling)
 		}
 	}
-	if git := os.Getenv("GIT_CEILING_DIRECTORIES"); git != ceiling {
-		t.Fatalf("GIT_CEILING_DIRECTORIES = %q, want %s", git, ceiling)
+	for _, name := range []string{"TMPDIR", "GOTMPDIR"} {
+		if dir := os.Getenv(name); dir != ceiling {
+			t.Fatalf("%s = %q, want %s", name, dir, ceiling)
+		}
+	}
+	if git, want := os.Getenv("GIT_CEILING_DIRECTORIES"), filepath.Dir(ceiling); git != want {
+		t.Fatalf("GIT_CEILING_DIRECTORIES = %q, want %s", git, want)
 	}
 	if home, err := os.UserHomeDir(); err != nil || !strings.HasPrefix(home, ceiling) {
 		t.Fatalf("home %q, %v", home, err)
@@ -33,6 +39,32 @@ func TestIsolateKeepsHomeTemporaryAndWorkspaceInsideOneDirectory(t *testing.T) {
 		if dir := os.Getenv(name); dir == "" || strings.HasPrefix(dir, ceiling) {
 			t.Fatalf("%s = %q, want the caller's shared Go directory", name, dir)
 		}
+	}
+}
+
+func TestIsolateKeepsWhatTheParentGaveAHelperProcess(t *testing.T) {
+	const want = "PLYTEST_CHILD_WANT"
+	if dir := os.Getenv(want); dir != "" {
+		for name, value := range map[string]string{
+			"PLY_WORKSPACE_CEILING": os.Getenv("TMPDIR"),
+			"CLAUDE_CONFIG_DIR":     dir,
+			"CODEX_HOME":            dir,
+		} {
+			if got := os.Getenv(name); got != value {
+				t.Errorf("%s = %q, want %q", name, got, value)
+			}
+		}
+		return
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "providers")
+	cmd := exec.Command(executable, "-test.run=^TestIsolateKeepsWhatTheParentGaveAHelperProcess$")
+	cmd.Env = append(os.Environ(), want+"="+dir, "PLY_WORKSPACE_CEILING=", "CLAUDE_CONFIG_DIR="+dir, "CODEX_HOME="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helper process: %v\n%s", err, out)
 	}
 }
 

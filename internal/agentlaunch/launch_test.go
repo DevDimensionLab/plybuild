@@ -12,6 +12,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/plybuild/ply-testkit/fakecmd"
 )
 
 func TestWorkingAndSingleSubmission(t *testing.T) {
@@ -172,29 +174,17 @@ func TestShellWaitDeadline(t *testing.T) {
 	}
 }
 
-func TestHerdrErrorHelper(t *testing.T) {
-	if os.Getenv("PLY_LAUNCH_ERROR_HELPER") != "1" {
-		return
-	}
-	fmt.Fprint(os.Stderr, os.Getenv("PLY_LAUNCH_ERROR_RESPONSE"))
-	os.Exit(1)
-}
 func TestCallNeverLeaksHerdrErrorMessage(t *testing.T) {
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PLY_LAUNCH_ERROR_HELPER", "1")
 	for _, raw := range []string{
 		`{"error":{"code":"agent_pane_busy","message":"PRIVATE_PROMPT secret_env=PRIVATE_ENV"}}`,
 		`PRIVATE_PROMPT secret_env=PRIVATE_ENV`,
 		`{"error":{"code":"PRIVATE_PROMPT secret_env=PRIVATE_ENV"}}`,
 	} {
-		t.Setenv("PLY_LAUNCH_ERROR_RESPONSE", raw)
-		_, err = call(context.Background(), executable, []string{"-test.run=^TestHerdrErrorHelper$", "--"})
+		fake := fakecmd.New(t, fakecmd.Reply{Stderr: []byte(raw), ExitCode: 1})
+		_, err := call(context.Background(), fake.Path(), []string{"agent", "prompt"})
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) {
-			t.Fatalf("exit error not preserved: %v", err)
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("exit 1 not preserved: %v", err)
 		}
 		if strings.Contains(err.Error(), "PRIVATE_") {
 			t.Fatalf("sensitive diagnostic: %v", err)

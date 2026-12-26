@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/process"
+	"github.com/plybuild/ply-testkit/gittest"
 )
 
 func TestEnsureInitWithSystemGitIgnoresInheritedRepository(t *testing.T) {
@@ -146,15 +147,6 @@ func isolatedGit(t *testing.T) (string, process.Runner) {
 	return base, process.SystemRunner().Runner
 }
 
-func gitOutput(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
-	if err != nil {
-		t.Fatalf("git %v: %v", args, err)
-	}
-	return strings.TrimSpace(string(out))
-}
-
 func TestEnsureInitialCommitCommitsExactlyTheNamedFilesOnce(t *testing.T) {
 	base, runner := isolatedGit(t)
 	dir := filepath.Join(base, "repo")
@@ -170,17 +162,17 @@ func TestEnsureInitialCommitCommitsExactlyTheNamedFilesOnce(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("first EnsureInitialCommit = %v, %v", changed, err)
 	}
-	if files := gitOutput(t, dir, "ls-tree", "--name-only", "main"); files != "README.md" {
+	if files := gittest.Run(t, dir, "ls-tree", "--name-only", "main"); files != "README.md" {
 		t.Fatalf("committed files %q", files)
 	}
-	if subject := gitOutput(t, dir, "log", "-1", "--format=%s", "main"); subject != "Add README" {
+	if subject := gittest.Run(t, dir, "log", "-1", "--format=%s", "main"); subject != "Add README" {
 		t.Fatalf("subject %q", subject)
 	}
-	head := gitOutput(t, dir, "rev-parse", "HEAD")
+	head := gittest.Run(t, dir, "rev-parse", "HEAD")
 	if changed, err = EnsureInitialCommit(context.Background(), runner, dir, "main", "Add README", []string{"README.md"}); err != nil || changed {
 		t.Fatalf("second EnsureInitialCommit = %v, %v; want unchanged", changed, err)
 	}
-	if again := gitOutput(t, dir, "rev-parse", "HEAD"); again != head {
+	if again := gittest.Run(t, dir, "rev-parse", "HEAD"); again != head {
 		t.Fatalf("HEAD moved %s -> %s", head, again)
 	}
 }
