@@ -42,13 +42,23 @@ func SetPartCategoryFix(project ProjectID, repo RepoID, part string) string {
 
 // RemoveRelationFix is the command that removes relation from project.
 func RemoveRelationFix(project ProjectID, relation ProjectRelation) string {
-	return "ply workspace project relation remove " + string(project) + " --type " + shellWord(relation.Type) + " --from " + shellWord(relation.From.String()) + " --to " + shellWord(relation.To.String())
+	return "ply workspace project relation remove " + string(project) + relationFlags(relation)
+}
+
+// relationFlags are the flags that name relation on the command line, each
+// after a space: its type, --from and --to, or --to-external for an external.
+func relationFlags(relation ProjectRelation) string {
+	to := " --to " + shellWord(relation.To.String())
+	if relation.To.External != "" {
+		to = " --to-external " + shellWord(relation.To.External)
+	}
+	return " --type " + shellWord(relation.Type) + " --from " + shellWord(relation.From.String()) + to
 }
 
 // SetRelationStrengthFix is the command that gives relation of project a
 // strength of the fixed list, keeping its label.
 func SetRelationStrengthFix(project ProjectID, relation ProjectRelation) string {
-	fix := "ply workspace project relation add " + string(project) + " --type " + shellWord(relation.Type) + " --from " + shellWord(relation.From.String()) + " --to " + shellWord(relation.To.String()) +
+	fix := "ply workspace project relation add " + string(project) + relationFlags(relation) +
 		" --strength <" + strings.Join(workspacedef.Strengths(), "|") + ">"
 	if relation.Label != "" {
 		fix += " --label " + shellWord(relation.Label)
@@ -56,9 +66,9 @@ func SetRelationStrengthFix(project ProjectID, relation ProjectRelation) string 
 	return fix
 }
 
-// SetGroupFix is the command that registers group in project as it is given;
-// an empty area or kind outside the fixed list is shown as the choice of
-// values. A group without members is removed instead.
+// SetGroupFix is the command that registers group in project as it is given,
+// under construction too; an empty area or kind outside the fixed list is
+// shown as the choice of values. A group without members is removed instead.
 func SetGroupFix(project ProjectID, group ProjectGroup) string {
 	if len(group.Members) == 0 {
 		return "ply workspace project group remove " + string(project) + " --group " + shellWord(group.ID)
@@ -79,24 +89,98 @@ func SetGroupFix(project ProjectID, group ProjectGroup) string {
 	default:
 		fix += " --kind <" + strings.Join(workspacedef.GroupKinds(), "|") + ">"
 	}
+	if group.UnderConstruction {
+		fix += " --under-construction"
+	}
 	for _, n := range group.Members {
 		fix += " --member " + shellWord(n.String())
 	}
 	return fix
 }
 
-// SetRepoCategory gives member repo of Project id the category in
-// ply-workspace.json. The member need not be cloned.
-func SetRepoCategory(d Dependencies, id ProjectID, repo RepoID, category string) (ProjectMetadataMutation, error) {
+// SetProjectRepo gives member repo of Project id the properties that are set
+// in ply-workspace.json; the others stay. The member need not be cloned.
+func SetProjectRepo(d Dependencies, id ProjectID, repo RepoID, props workspacedef.NodeProperties) (ProjectMetadataMutation, error) {
 	if err := ValidateIdentifier("repository", string(repo)); err != nil {
 		return ProjectMetadataMutation{}, err
 	}
-	if err := ValidateCategory(category); err != nil {
+	if err := ValidateNodeProperties(props); err != nil {
 		return ProjectMetadataMutation{}, err
 	}
 	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
-		return workspacedef.SetRepoCategory(defs, string(id), string(repo), category)
+		return workspacedef.SetRepo(defs, string(id), string(repo), props)
 	})
+}
+
+// maxPurposeRunes bounds the purpose of a repository or a part and the name of
+// an external.
+const maxPurposeRunes = 120
+
+// ValidateNodeProperties refuses properties without any set, a category
+// outside the fixed list and a purpose that is not one line of at most 120
+// characters; an empty purpose removes it.
+func ValidateNodeProperties(props workspacedef.NodeProperties) error {
+	if props.Category == nil && props.Purpose == nil && props.UnderConstruction == nil {
+		return ProjectInvalidArguments("nothing to set: give --category, --purpose or --under-construction")
+	}
+	if props.Category != nil {
+		if err := ValidateCategory(*props.Category); err != nil {
+			return err
+		}
+	}
+	if props.Purpose != nil && (!oneLine(*props.Purpose) || utf8.RuneCountInString(*props.Purpose) > maxPurposeRunes) {
+		return ProjectInvalidArguments(fmt.Sprintf("purpose must be one line of at most %d characters without control characters, not %q", maxPurposeRunes, *props.Purpose))
+	}
+	return nil
+}
+
+// ProjectExternal is a node outside a Project that its relations can end in.
+type ProjectExternal struct {
+	ID, Name string
+}
+
+// ValidateExternal refuses an external without a valid ID or a name of one
+// line of at most 120 characters.
+func ValidateExternal(external ProjectExternal) error {
+	if err := ValidateIdentifier("external", external.ID); err != nil {
+		return err
+	}
+	if external.Name == "" {
+		return ProjectInvalidArguments("an external needs a name: --name <name>")
+	}
+	if !oneLine(external.Name) || utf8.RuneCountInString(external.Name) > maxPurposeRunes {
+		return ProjectInvalidArguments(fmt.Sprintf("external name must be one line of at most %d characters without control characters, not %q", maxPurposeRunes, external.Name))
+	}
+	return nil
+}
+
+// SetProjectExternal gives Project id the external: a new one goes last, and
+// one with its ID gets its name in its place.
+func SetProjectExternal(d Dependencies, id ProjectID, external ProjectExternal) (ProjectMetadataMutation, error) {
+	if err := ValidateExternal(external); err != nil {
+		return ProjectMetadataMutation{}, err
+	}
+	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
+		return workspacedef.SetExternal(defs, string(id), workspacedef.External{ID: external.ID, Name: external.Name})
+	})
+}
+
+// RemoveProjectExternal removes external from Project id; one that a
+// relation ends in is refused with the relations. One that is not there is no
+// change.
+func RemoveProjectExternal(d Dependencies, id ProjectID, external string) (ProjectMetadataMutation, error) {
+	if err := ValidateIdentifier("external", external); err != nil {
+		return ProjectMetadataMutation{}, err
+	}
+	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
+		return workspacedef.RemoveExternal(defs, string(id), external)
+	})
+}
+
+// SetExternalFix is the command that registers external of project, with a
+// name to fill in.
+func SetExternalFix(project ProjectID, external string) string {
+	return "ply workspace project external set " + string(project) + " --external " + shellWord(external) + " --name <name>"
 }
 
 // changeProject applies mutate to ply-workspace.json under projects.lock,
@@ -119,22 +203,26 @@ func changeProject(d Dependencies, id ProjectID, mutate func(root string, defs *
 }
 
 // RepoPart is a registered part of a repository: the directory Path, relative
-// to the repository with slashes, and its category.
+// to the repository with slashes, its category, purpose and whether it is
+// under construction.
 type RepoPart struct {
-	Path     string
-	Category string
+	Path              string
+	Category          string
+	Purpose           string
+	UnderConstruction bool
 }
 
-// ProjectNode is a repository of a Project, or its registered part Path.
+// ProjectNode is a repository of a Project, or its registered part Path, or
+// the external External of the Project, which has no repository.
 type ProjectNode struct {
-	Repo RepoID
-	Path string
+	Repo     RepoID
+	Path     string
+	External string
 }
 
-// String is the node as the command line writes it: repo or repo:path.
-func (n ProjectNode) String() string {
-	return workspacedef.Node{Repo: string(n.Repo), Path: n.Path}.String()
-}
+// String is the node as the command line writes it: repo or repo:path, and
+// "external <id>" for an external.
+func (n ProjectNode) String() string { return n.definition().String() }
 
 // ProjectRelation says that From has the relation Type to To. Strength and
 // Label are as stored; each is empty when not set.
@@ -145,7 +233,7 @@ type ProjectRelation struct {
 }
 
 func (n ProjectNode) definition() workspacedef.Node {
-	return workspacedef.Node{Repo: string(n.Repo), Path: n.Path}
+	return workspacedef.Node{Repo: string(n.Repo), Path: n.Path, External: n.External}
 }
 
 func (r ProjectRelation) definition() workspacedef.Relation {
@@ -156,6 +244,7 @@ func (r ProjectRelation) definition() workspacedef.Relation {
 // set; Members keep their order.
 type ProjectGroup struct {
 	ID, Name, Area, Kind string
+	UnderConstruction    bool
 	Members              []ProjectNode
 }
 
@@ -164,7 +253,7 @@ func (g ProjectGroup) definition() workspacedef.Group {
 	for _, n := range g.Members {
 		members = append(members, n.definition())
 	}
-	return workspacedef.Group{ID: g.ID, Name: g.Name, Area: g.Area, Kind: g.Kind, Members: members}
+	return workspacedef.Group{ID: g.ID, Name: g.Name, Area: g.Area, Kind: g.Kind, UnderConstruction: g.UnderConstruction, Members: members}
 }
 
 // ProjectGroupMember is node Node as a member of group Group.
@@ -251,7 +340,7 @@ func ParseProjectNode(value string) (ProjectNode, error) {
 		return ProjectNode{Repo: RepoID(repo)}, nil
 	}
 	part, err := ParsePartPath(part)
-	return ProjectNode{RepoID(repo), part}, err
+	return ProjectNode{Repo: RepoID(repo), Path: part}, err
 }
 
 // ParsePartPath is the stored form of a part path: relative to the
@@ -266,9 +355,10 @@ func ParsePartPath(value string) (string, error) {
 }
 
 // SetProjectPart registers the directory part of member repo of Project id
-// with the category, or changes its category. The directory must exist when
-// the repository is cloned; a repository that is not cloned takes any part.
-func SetProjectPart(d Dependencies, id ProjectID, repo RepoID, part, category string) (ProjectMetadataMutation, error) {
+// with the properties that are set, or changes those of the part; a new part
+// needs a category. The directory must exist when the repository is cloned; a
+// repository that is not cloned takes any part.
+func SetProjectPart(d Dependencies, id ProjectID, repo RepoID, part string, props workspacedef.NodeProperties) (ProjectMetadataMutation, error) {
 	if err := ValidateIdentifier("repository", string(repo)); err != nil {
 		return ProjectMetadataMutation{}, err
 	}
@@ -276,11 +366,11 @@ func SetProjectPart(d Dependencies, id ProjectID, repo RepoID, part, category st
 	if err != nil {
 		return ProjectMetadataMutation{}, err
 	}
-	if err := ValidateCategory(category); err != nil {
+	if err := ValidateNodeProperties(props); err != nil {
 		return ProjectMetadataMutation{}, err
 	}
 	return changeProject(d, id, func(root string, defs *workspacedef.Definitions) (bool, error) {
-		changed, err := workspacedef.SetPart(defs, string(id), string(repo), part, category)
+		changed, err := workspacedef.SetPart(defs, string(id), string(repo), part, props)
 		if err != nil || !changed {
 			return changed, err
 		}
@@ -382,7 +472,9 @@ func RemoveProjectRelation(d Dependencies, id ProjectID, relation ProjectRelatio
 }
 
 // projectNode is n as a node of a Project.
-func projectNode(n workspacedef.Node) ProjectNode { return ProjectNode{RepoID(n.Repo), n.Path} }
+func projectNode(n workspacedef.Node) ProjectNode {
+	return ProjectNode{RepoID(n.Repo), n.Path, n.External}
+}
 
 // projectRelations is relations in the order given; nil when there are none.
 func projectRelations(relations []workspacedef.Relation) []ProjectRelation {
@@ -411,7 +503,17 @@ func definitionGroups(p workspacedef.Project) []ProjectGroup {
 		for _, n := range g.Members {
 			members = append(members, projectNode(n))
 		}
-		out = append(out, ProjectGroup{g.ID, g.Name, g.Area, g.Kind, members})
+		out = append(out, ProjectGroup{g.ID, g.Name, g.Area, g.Kind, g.UnderConstruction, members})
+	}
+	return out
+}
+
+// definitionExternals is the externals of p as written and in their order;
+// nil when it has none.
+func definitionExternals(p workspacedef.Project) []ProjectExternal {
+	var out []ProjectExternal
+	for _, e := range p.Externals {
+		out = append(out, ProjectExternal{e.ID, e.Name})
 	}
 	return out
 }
@@ -420,7 +522,7 @@ func definitionGroups(p workspacedef.Project) []ProjectGroup {
 func sortProjectRelations(relations []ProjectRelation) {
 	slices.SortStableFunc(relations, func(a, b ProjectRelation) int {
 		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.From.Repo, b.From.Repo), cmp.Compare(a.From.Path, b.From.Path),
-			cmp.Compare(a.To.Repo, b.To.Repo), cmp.Compare(a.To.Path, b.To.Path))
+			cmp.Compare(a.To.Repo, b.To.Repo), cmp.Compare(a.To.Path, b.To.Path), cmp.Compare(a.To.External, b.To.External))
 	})
 }
 
@@ -435,7 +537,7 @@ func definitionRelations(p workspacedef.Project) []ProjectRelation {
 func definitionParts(r workspacedef.Repo) []RepoPart {
 	var parts []RepoPart
 	for _, part := range r.Parts {
-		parts = append(parts, RepoPart{part.Path, part.Category})
+		parts = append(parts, RepoPart{part.Path, part.Category, part.Purpose, part.UnderConstruction})
 	}
 	slices.SortStableFunc(parts, func(a, b RepoPart) int { return cmp.Compare(a.Path, b.Path) })
 	return parts

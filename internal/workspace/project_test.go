@@ -474,7 +474,7 @@ func TestAddProjectWritesDefinitions(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "web", "contract"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SetProjectPart(d, "trip", "web", "contract", "contract"); err != nil {
+	if _, err := SetProjectPart(d, "trip", "web", "contract", categoryOnly("contract")); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(path)

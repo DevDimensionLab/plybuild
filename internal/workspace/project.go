@@ -49,6 +49,7 @@ type ProjectRecord struct {
 	Knowledge  *KnowledgeSource   `yaml:"-"` // from ply-workspace.json, unchecked; nil when not set
 	Relations  []ProjectRelation  `yaml:"-"` // from ply-workspace.json, as written and sorted; nil when none
 	Groups     []ProjectGroup     `yaml:"-"` // from ply-workspace.json, as written and in its order; nil when none
+	Externals  []ProjectExternal  `yaml:"-"` // from ply-workspace.json, as written and in its order; nil when none
 	// GoToolchain is the Go version target from ply-workspace.json; empty when not set.
 	GoToolchain string `yaml:"-"`
 }
@@ -74,6 +75,10 @@ type RepoRecord struct {
 	Remote       string `yaml:"-"` // from ply-workspace.json
 	Wrapper      string `yaml:"-"` // from ply-workspace.json; empty when not set
 	Category     string `yaml:"-"` // from ply-workspace.json, as written; empty when not set
+	// Purpose and UnderConstruction are from ply-workspace.json; empty and
+	// false when not set.
+	Purpose           string `yaml:"-"`
+	UnderConstruction bool   `yaml:"-"`
 	// Parts are the registered parts from ply-workspace.json, as written and
 	// sorted by path; nil when none.
 	Parts []RepoPart `yaml:"-"`
@@ -330,8 +335,9 @@ func AddProject(dependencies Dependencies, input ProjectAddInput) (ProjectResult
 
 // defineProject appends defined to the definitions. The same Project with the
 // same name, wrapper and repositories is no change; any difference is a
-// conflict. Companions, repository wrappers and parts are not compared, and a
-// repository defined without category matches any.
+// conflict. Companions, repository wrappers, parts, purposes and under
+// construction are not compared, and a repository defined without category
+// matches any.
 func defineProject(defined workspacedef.Project) func(*workspacedef.Definitions) (bool, error) {
 	return func(defs *workspacedef.Definitions) (bool, error) {
 		for _, p := range defs.Projects {
@@ -340,7 +346,7 @@ func defineProject(defined workspacedef.Project) func(*workspacedef.Definitions)
 			}
 			if p.Name == defined.Name && p.Wrapper == defined.Wrapper &&
 				slices.EqualFunc(p.Repos, defined.Repos, func(existing, requested workspacedef.Repo) bool {
-					existing.Wrapper, existing.Parts = "", nil
+					existing.Wrapper, existing.Parts, existing.Purpose, existing.UnderConstruction = "", nil, "", false
 					if requested.Category == "" {
 						existing.Category = ""
 					}

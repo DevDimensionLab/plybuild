@@ -38,18 +38,31 @@ type repositoryReadRecord struct {
 	GitHubURL    *string          `json:"github_url"`
 	Category     *string          `json:"category"`
 	Parts        []partReadRecord `json:"parts"`
+	// Purpose is null and UnderConstruction false when not set.
+	Purpose           *string `json:"purpose"`
+	UnderConstruction bool    `json:"under_construction"`
 }
 
 type partReadRecord struct {
-	Path     string `json:"path"`
-	Category string `json:"category"`
+	Path              string  `json:"path"`
+	Category          string  `json:"category"`
+	Purpose           *string `json:"purpose"`
+	UnderConstruction bool    `json:"under_construction"`
 }
 
-// nodeReadRecord is a repository, or its part Path; Path is null for the
-// repository itself.
+// nodeReadRecord is a repository, or its part Path, or an external. Path is
+// null for the repository itself, External null for a repository or part, and
+// Repo and Path null for an external.
 type nodeReadRecord struct {
-	Repo RepoID  `json:"repo"`
-	Path *string `json:"path"`
+	Repo     *RepoID `json:"repo"`
+	Path     *string `json:"path"`
+	External *string `json:"external"`
+}
+
+// externalReadRecord is an external of the Project.
+type externalReadRecord struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // relationReadRecord is a relation. Strength is the stored one, or else the
@@ -70,6 +83,8 @@ type groupReadRecord struct {
 	Area    string           `json:"area"`
 	Kind    *string          `json:"kind"`
 	Members []nodeReadRecord `json:"members"`
+	// UnderConstruction is false when not set.
+	UnderConstruction bool `json:"under_construction"`
 }
 
 // groupMemberReadRecord is a node that left group GroupID.
@@ -79,10 +94,29 @@ type groupMemberReadRecord struct {
 }
 
 func nodeRead(n ProjectNode) nodeReadRecord {
-	if n.Path == "" {
-		return nodeReadRecord{Repo: n.Repo}
+	if n.External != "" {
+		return nodeReadRecord{External: &n.External}
 	}
-	return nodeReadRecord{n.Repo, &n.Path}
+	return nodeReadRecord{Repo: &n.Repo, Path: optional(n.Path)}
+}
+
+// externalsRead is externals as project show gives them, in their order;
+// never nil.
+func externalsRead(externals []ProjectExternal) []externalReadRecord {
+	out := make([]externalReadRecord, 0, len(externals))
+	for _, e := range externals {
+		out = append(out, externalReadRecord(e))
+	}
+	return out
+}
+
+// partsRead is parts as project show gives them; never nil.
+func partsRead(parts []RepoPart) []partReadRecord {
+	out := make([]partReadRecord, 0, len(parts))
+	for _, part := range parts {
+		out = append(out, partReadRecord{part.Path, part.Category, optional(part.Purpose), part.UnderConstruction})
+	}
+	return out
 }
 
 // optional is value, or nil when it is empty.
@@ -114,7 +148,7 @@ func groupsRead(groups []ProjectGroup) []groupReadRecord {
 		for _, n := range g.Members {
 			members = append(members, nodeRead(n))
 		}
-		out = append(out, groupReadRecord{g.ID, optional(g.Name), g.Area, optional(g.Kind), members})
+		out = append(out, groupReadRecord{g.ID, optional(g.Name), g.Area, optional(g.Kind), members, g.UnderConstruction})
 	}
 	return out
 }
@@ -187,6 +221,7 @@ type projectReadbackRecord struct {
 	Repositories  []repositoryReadRecord `json:"repositories"`
 	Relations     []relationReadRecord   `json:"relations"`
 	Groups        []groupReadRecord      `json:"groups"`
+	Externals     []externalReadRecord   `json:"externals"`
 }
 
 func projectReadback(result ProjectResult) projectReadbackRecord {
@@ -212,12 +247,8 @@ func projectReadback(result ProjectResult) projectReadbackRecord {
 		if r.Category != "" {
 			category = &r.Category
 		}
-		parts := make([]partReadRecord, 0, len(r.Parts))
-		for _, part := range r.Parts {
-			parts = append(parts, partReadRecord(part))
-		}
-		repos = append(repos, repositoryReadRecord{r.ID, status, diagnostic, r.Locator, commonDir, wrapper, remote, githubURL, category, parts})
+		repos = append(repos, repositoryReadRecord{r.ID, status, diagnostic, r.Locator, commonDir, wrapper, remote, githubURL, category, partsRead(r.Parts), optional(r.Purpose), r.UnderConstruction})
 	}
 	sort.Slice(repos, func(i, j int) bool { return repos[i].ID < repos[j].ID })
-	return projectReadbackRecord{ProjectReadbackKind, CoreReadSchemaVersion, CoreReadWorkspace{result.Workspace}, projectReadScope{&result.Project.ID}, projectRead(result.Project), repos, relationsRead(result.Project.Relations), groupsRead(result.Project.Groups)}
+	return projectReadbackRecord{ProjectReadbackKind, CoreReadSchemaVersion, CoreReadWorkspace{result.Workspace}, projectReadScope{&result.Project.ID}, projectRead(result.Project), repos, relationsRead(result.Project.Relations), groupsRead(result.Project.Groups), externalsRead(result.Project.Externals)}
 }

@@ -334,21 +334,21 @@ func TestWorkspaceRepoCheckReportsMissingNodesGroupsAndUnknownValues(t *testing.
 		}
 	}
 	shown, err := runWorkspaceView(t, d, "project", "show", "project", "--format", "json")
-	if err != nil || !strings.Contains(shown, `"strength":"tight"`) || !strings.Contains(shown, `"area":"core","kind":"lib"`) || !strings.Contains(shown, `{"repo":"gone","path":null}`) {
+	if err != nil || !strings.Contains(shown, `"strength":"tight"`) || !strings.Contains(shown, `"area":"core","kind":"lib"`) || !strings.Contains(shown, `{"repo":"gone","path":null,"external":null}`) {
 		t.Fatalf("project show keeps the values as written: %s %v", shown, err)
 	}
 }
 
 // The fixes repo check gives for the members of a group are one command per
 // group without both its missing and its duplicated members, so that running
-// them corrects the Project.
+// them corrects the Project and keeps the rest of the group.
 func TestWorkspaceRepoCheckGroupFixesSucceed(t *testing.T) {
 	t.Parallel()
 	d, root := repoCheckFixture(t, [][2]string{{"api", ".build/\n"}, {"web", ".build/\n"}})
 	if _, err := workspacedef.Apply(root, func(defs *workspacedef.Definitions) (bool, error) {
 		defs.Projects[0].Groups = []workspacedef.Group{
 			{ID: "one", Area: "system", Members: []workspacedef.Node{{Repo: "web"}}},
-			{ID: "two", Area: "support", Members: []workspacedef.Node{{Repo: "api"}, {Repo: "web"}, {Repo: "gone"}}},
+			{ID: "two", Area: "support", UnderConstruction: true, Members: []workspacedef.Node{{Repo: "api"}, {Repo: "web"}, {Repo: "gone"}}},
 		}
 		return true, nil
 	}, func(workspacedef.Definitions) error { return nil }); err != nil {
@@ -361,12 +361,60 @@ func TestWorkspaceRepoCheckGroupFixesSucceed(t *testing.T) {
 	if err == nil || json.Unmarshal([]byte(out), &v) != nil {
 		t.Fatalf("repo check = %s, %v", out, err)
 	}
-	const fix = "ply workspace project group set project --group two --area support --member api"
+	const fix = "ply workspace project group set project --group two --area support --under-construction --member api"
 	if want := map[string]string{"group_member_missing": fix, "group_member_duplicated": fix}; !reflect.DeepEqual(v.Fixes, want) {
 		t.Fatalf("fixes %v", v.Fixes)
 	}
 	if _, err := runWorkspaceView(t, d, strings.Fields(strings.TrimPrefix(fix, "ply workspace "))...); err != nil {
 		t.Fatalf("%s: %v", fix, err)
+	}
+	if out, err := runWorkspaceView(t, d, "repo", "check", "--project", "project", "--format", "json"); err != nil || strings.Contains(out, `"deviations"`) {
+		t.Fatalf("repo check after the fix = %s, %v", out, err)
+	}
+	if out, err := runWorkspaceView(t, d, "project", "show", "project", "--format", "json"); err != nil || !strings.Contains(out, `"group_id":"two"`) || !strings.Contains(out, `"under_construction":true}`) {
+		t.Fatalf("the fix keeps the group under construction: %s %v", out, err)
+	}
+}
+
+// A relation to an external of the Project is no finding; one to an external
+// that is not defined gives the Project relation_external_missing, with the
+// command that registers the external once for all its relations. A fix that
+// names a relation to an external names it with --to-external.
+func TestWorkspaceRepoCheckReportsMissingExternals(t *testing.T) {
+	t.Parallel()
+	d, root := repoCheckFixture(t, [][2]string{{"api", ".build/\n"}, {"web", ".build/\n"}})
+	if _, err := workspacedef.Apply(root, func(defs *workspacedef.Definitions) (bool, error) {
+		p := &defs.Projects[0]
+		p.Externals = []workspacedef.External{{ID: "maps", Name: "Maps"}}
+		p.Relations = []workspacedef.Relation{
+			{Type: "reads", From: workspacedef.Node{Repo: "api"}, To: workspacedef.Node{External: "maps"}},
+			{Type: "shows", Strength: "tight", From: workspacedef.Node{Repo: "web"}, To: workspacedef.Node{External: "maps"}},
+			{Type: "reads", From: workspacedef.Node{Repo: "api"}, To: workspacedef.Node{External: "pay"}},
+			{Type: "runs", From: workspacedef.Node{Repo: "web"}, To: workspacedef.Node{External: "pay"}},
+		}
+		return true, nil
+	}, func(workspacedef.Definitions) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runWorkspaceView(t, d, "repo", "check", "--project", "project", "--format", "json")
+	var v struct {
+		Deviations []string          `json:"deviations"`
+		Fixes      map[string]string `json:"fixes"`
+	}
+	if err == nil || json.Unmarshal([]byte(out), &v) != nil {
+		t.Fatalf("repo check = %s, %v", out, err)
+	}
+	want := map[string]string{
+		"relation_external_missing": "ply workspace project external set project --external pay --name <name>",
+		"relation_strength_unknown": "ply workspace project relation add project --type shows --from web --to-external maps --strength <strong|loose>",
+	}
+	if !reflect.DeepEqual(v.Deviations, []string{"relation_external_missing", "relation_strength_unknown"}) || !reflect.DeepEqual(v.Fixes, want) {
+		t.Fatalf("repo check output %s", out)
+	}
+	for _, fix := range []string{"project external set project --external pay --name Payments", "project relation add project --type shows --from web --to-external maps --strength loose"} {
+		if _, err := runWorkspaceView(t, d, strings.Fields(fix)...); err != nil {
+			t.Fatalf("%s: %v", fix, err)
+		}
 	}
 	if out, err := runWorkspaceView(t, d, "repo", "check", "--project", "project", "--format", "json"); err != nil || strings.Contains(out, `"deviations"`) {
 		t.Fatalf("repo check after the fix = %s, %v", out, err)

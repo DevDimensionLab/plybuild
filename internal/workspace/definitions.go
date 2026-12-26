@@ -226,7 +226,7 @@ func definitionProject(files FileSystem, root string, p workspacedef.Project) (P
 	if err != nil {
 		return ProjectRecord{}, err
 	}
-	project := ProjectRecord{ID: ProjectID(p.ID), Name: p.Name, Wrapper: wrapper, Companions: definitionCompanions(root, p), GoToolchain: p.GoToolchain, Relations: definitionRelations(p), Groups: definitionGroups(p)}
+	project := ProjectRecord{ID: ProjectID(p.ID), Name: p.Name, Wrapper: wrapper, Companions: definitionCompanions(root, p), GoToolchain: p.GoToolchain, Relations: definitionRelations(p), Groups: definitionGroups(p), Externals: definitionExternals(p)}
 	for _, r := range p.Repos {
 		project.RepoIDs = append(project.RepoIDs, RepoID(r.ID))
 	}
@@ -237,7 +237,7 @@ func definitionProject(files FileSystem, root string, p workspacedef.Project) (P
 // definitionRepo resolves member r from its directory and Git identity. When
 // that fails, the record is r as Unavailable with the failure as Diagnostic.
 func definitionRepo(files FileSystem, observer RepoObserver, root string, r workspacedef.Repo) (RepoRecord, error) {
-	repo := RepoRecord{ID: RepoID(r.ID), Locator: ResolveDefinitionPath(root, r.Path), Remote: r.Remote, Wrapper: definitionWrapper(root, r), Category: r.Category, Parts: definitionParts(r)}
+	repo := RepoRecord{ID: RepoID(r.ID), Locator: ResolveDefinitionPath(root, r.Path), Remote: r.Remote, Wrapper: definitionWrapper(root, r), Category: r.Category, Purpose: r.Purpose, UnderConstruction: r.UnderConstruction, Parts: definitionParts(r)}
 	path, err := CanonicalDirectory(files, root, r.Path, "repository")
 	if errors.Is(err, fs.ErrNotExist) {
 		repo.Unavailable, repo.Diagnostic = RepoMissing, "the directory does not exist"

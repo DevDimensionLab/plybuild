@@ -66,6 +66,9 @@ type Project struct {
 	// Groups gather nodes of the Project, in the order they are shown; a node
 	// is in at most one group.
 	Groups []Group `json:"groups,omitempty"`
+	// Externals are the nodes outside the Project that its relations end in,
+	// in the order they were registered.
+	Externals []External `json:"externals,omitempty"`
 	// GoToolchain is the Go version target of the Project's repositories, as
 	// the toolchain line of go.mod writes it; absent when not set.
 	GoToolchain string `json:"go_toolchain,omitempty"`
@@ -82,29 +85,73 @@ type Repo struct {
 	// Parts are the registered directories of the repository that have a
 	// category of their own.
 	Parts []Part `json:"parts,omitempty"`
+	// Purpose is one line on what the repository is for, and
+	// UnderConstruction says that it is being built; each is absent when not set.
+	Purpose           string `json:"purpose,omitempty"`
+	UnderConstruction bool   `json:"under_construction,omitempty"`
 }
 
 // Part is a directory of a repository with its own category. Path is relative
-// to the repository, with slashes.
+// to the repository, with slashes. Purpose and UnderConstruction are as on Repo.
 type Part struct {
 	extensions
-	Path     string `json:"path"`
-	Category string `json:"category"`
+	Path              string `json:"path"`
+	Category          string `json:"category"`
+	Purpose           string `json:"purpose,omitempty"`
+	UnderConstruction bool   `json:"under_construction,omitempty"`
 }
 
-// Node is a repository of a Project, or the part Path of it.
+// External is a node outside the Project, such as a service of others, that a
+// relation can end in.
+type External struct {
+	extensions
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// NodeProperties are what set changes on a repository or a part: a nil field
+// stays as it is, an empty purpose and false remove theirs.
+type NodeProperties struct {
+	Category, Purpose *string
+	UnderConstruction *bool
+}
+
+// apply gives category, purpose and underConstruction the properties that are
+// set, and reports whether that changed them.
+func (props NodeProperties) apply(category, purpose *string, underConstruction *bool) bool {
+	changed := false
+	for _, field := range []struct{ to, from *string }{{category, props.Category}, {purpose, props.Purpose}} {
+		if field.from != nil && *field.to != *field.from {
+			*field.to, changed = *field.from, true
+		}
+	}
+	if props.UnderConstruction != nil && *underConstruction != *props.UnderConstruction {
+		*underConstruction, changed = *props.UnderConstruction, true
+	}
+	return changed
+}
+
+// Node is a repository of a Project, or the part Path of it, or the external
+// External of the Project, which has no repository.
 type Node struct {
 	extensions
-	Repo string `json:"repo"`
-	Path string `json:"path,omitempty"`
+	Repo     string `json:"repo,omitempty"`
+	Path     string `json:"path,omitempty"`
+	External string `json:"external,omitempty"`
 }
 
 // Equal compares the known fields of two nodes.
-func (n Node) Equal(other Node) bool { return n.Repo == other.Repo && n.Path == other.Path }
+func (n Node) Equal(other Node) bool {
+	return n.Repo == other.Repo && n.Path == other.Path && n.External == other.External
+}
 
-// String is the node as the command line writes it: repo or repo:path.
+// String is the node as the command line writes it: repo or repo:path, and
+// "external <id>" for an external.
 func (n Node) String() string {
-	if n.Path == "" {
+	switch {
+	case n.External != "":
+		return "external " + n.External
+	case n.Path == "":
 		return n.Repo
 	}
 	return n.Repo + ":" + n.Path
@@ -136,19 +183,22 @@ func (r Relation) Equal(other Relation) bool {
 
 // Group gathers nodes of a Project under an optional Name. Area is one of
 // GroupAreas and Kind one of GroupKinds or absent. Members keep their order.
-// Reading keeps any value as written.
+// UnderConstruction says that the group is being built. Reading keeps any
+// value as written.
 type Group struct {
 	extensions
-	ID      string `json:"id"`
-	Name    string `json:"name,omitempty"`
-	Area    string `json:"area"`
-	Kind    string `json:"kind,omitempty"`
-	Members []Node `json:"members"`
+	ID                string `json:"id"`
+	Name              string `json:"name,omitempty"`
+	Area              string `json:"area"`
+	Kind              string `json:"kind,omitempty"`
+	UnderConstruction bool   `json:"under_construction,omitempty"`
+	Members           []Node `json:"members"`
 }
 
 // Equal compares the known fields of two groups, with their members in order.
 func (g Group) Equal(other Group) bool {
-	return g.ID == other.ID && g.Name == other.Name && g.Area == other.Area && g.Kind == other.Kind && slices.EqualFunc(g.Members, other.Members, Node.Equal)
+	return g.ID == other.ID && g.Name == other.Name && g.Area == other.Area && g.Kind == other.Kind && g.UnderConstruction == other.UnderConstruction &&
+		slices.EqualFunc(g.Members, other.Members, Node.Equal)
 }
 
 // String names the group as errors show it: its ID, with its name when set.
@@ -236,7 +286,10 @@ func ValidGroupKind(kind string) bool { return slices.Contains(groupKinds, kind)
 // Equal compares the known fields of two repository definitions, with their parts.
 func (r Repo) Equal(other Repo) bool {
 	return r.ID == other.ID && r.Path == other.Path && r.Remote == other.Remote && r.Wrapper == other.Wrapper && r.Category == other.Category &&
-		slices.EqualFunc(r.Parts, other.Parts, func(a, b Part) bool { return a.Path == b.Path && a.Category == b.Category })
+		r.Purpose == other.Purpose && r.UnderConstruction == other.UnderConstruction &&
+		slices.EqualFunc(r.Parts, other.Parts, func(a, b Part) bool {
+			return a.Path == b.Path && a.Category == b.Category && a.Purpose == b.Purpose && a.UnderConstruction == b.UnderConstruction
+		})
 }
 
 // Companion is a directory with a role in a Project: planning, docs or other.
@@ -419,15 +472,14 @@ func AddRepo(d *Definitions, project, id, path, remote, category string) (bool, 
 	return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("Project %s is not defined", project)}
 }
 
-// SetRepoCategory gives the member id of project the category, replacing
-// another. The same category is no change.
-func SetRepoCategory(d *Definitions, project, id, category string) (bool, error) {
+// SetRepo gives the member id of project the properties that are set,
+// replacing those it has. The same properties are no change.
+func SetRepo(d *Definitions, project, id string, props NodeProperties) (bool, error) {
 	repo, err := member(d, project, id)
-	if err != nil || repo.Category == category {
+	if err != nil {
 		return false, err
 	}
-	repo.Category = category
-	return true, nil
+	return props.apply(&repo.Category, &repo.Purpose, &repo.UnderConstruction), nil
 }
 
 // member is the member id of project in d.
@@ -454,26 +506,26 @@ func definedProject(d *Definitions, project string) (*Project, error) {
 	return nil, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("Project %s is not defined", project)}
 }
 
-// SetPart gives the part path of member repo of project the category,
-// creating the part when the repository has none at path. The same category is
-// no change.
-func SetPart(d *Definitions, project, repo, path, category string) (bool, error) {
+// SetPart gives the part path of member repo of project the properties that
+// are set, creating the part when the repository has none at path; a new part
+// needs a category. The same properties are no change.
+func SetPart(d *Definitions, project, repo, path string, props NodeProperties) (bool, error) {
 	r, err := member(d, project, repo)
 	if err != nil {
 		return false, err
 	}
-	for i, part := range r.Parts {
-		if part.Path != path {
-			continue
+	parts := slices.Clone(r.Parts)
+	i := slices.IndexFunc(parts, func(part Part) bool { return part.Path == path })
+	if i < 0 {
+		if props.Category == nil {
+			return false, &Error{Kind: KindUsage, Detail: fmt.Sprintf("%s is no registered part; a new part needs a category", Node{Repo: repo, Path: path})}
 		}
-		if part.Category == category {
-			return false, nil
-		}
-		r.Parts = slices.Clone(r.Parts)
-		r.Parts[i].Category = category
-		return true, nil
+		parts, i = append(parts, Part{Path: path}), len(parts)
 	}
-	r.Parts = append(slices.Clone(r.Parts), Part{Path: path, Category: category})
+	if !props.apply(&parts[i].Category, &parts[i].Purpose, &parts[i].UnderConstruction) {
+		return false, nil
+	}
+	r.Parts = parts
 	return true, nil
 }
 
@@ -563,6 +615,9 @@ func withoutRelations(relations []Relation, repo, path string) (kept, removed []
 
 // hasNode reports whether n is a repository of p, or a registered part of one.
 func (p *Project) hasNode(n Node) bool {
+	if n.External != "" {
+		return false
+	}
 	for _, r := range p.Repos {
 		if r.ID == n.Repo {
 			return n.Path == "" || slices.ContainsFunc(r.Parts, func(part Part) bool { return part.Path == n.Path })
@@ -571,19 +626,38 @@ func (p *Project) hasNode(n Node) bool {
 	return false
 }
 
+// relationEnds refuses relation unless it starts in a repository of p or a
+// registered part of one, and ends in such a node or an external of p.
+func (p *Project) relationEnds(relation Relation) error {
+	if relation.From.External != "" {
+		return &Error{Kind: KindUsage, Detail: fmt.Sprintf("a relation starts in a repository or part, not in %s", relation.From)}
+	}
+	nodes := []Node{relation.From}
+	if to := relation.To.External; to == "" {
+		nodes = append(nodes, relation.To)
+	} else if !slices.ContainsFunc(p.Externals, func(e External) bool { return e.ID == to }) {
+		return &Error{Kind: KindNotFound, Detail: fmt.Sprintf("external %s is not defined in Project %s", to, p.ID)}
+	}
+	for _, n := range nodes {
+		if !p.hasNode(n) {
+			return &Error{Kind: KindNotFound, Detail: fmt.Sprintf("%s is no repository or registered part of Project %s", n, p.ID)}
+		}
+	}
+	return nil
+}
+
 // AddRelation gives project relation as a whole: a relation with its type and
 // nodes takes the strength and label of relation in its place, and another is
-// added last. Both nodes must be a repository of the Project or a registered
-// part of one. The same relation is no change.
+// added last. From must be a repository of the Project or a registered part of
+// one, and To such a node or an external of the Project. The same relation is
+// no change.
 func AddRelation(d *Definitions, project string, relation Relation) (bool, error) {
 	p, err := definedProject(d, project)
 	if err != nil {
 		return false, err
 	}
-	for _, n := range []Node{relation.From, relation.To} {
-		if !p.hasNode(n) {
-			return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("%s is no repository or registered part of Project %s", n, project)}
-		}
+	if err := p.relationEnds(relation); err != nil {
+		return false, err
 	}
 	i := slices.IndexFunc(p.Relations, relation.Is)
 	switch {
@@ -626,6 +700,9 @@ func SetGroup(d *Definitions, project string, group Group) (bool, error) {
 		return false, err
 	}
 	for i, n := range group.Members {
+		if n.External != "" {
+			return false, &Error{Kind: KindUsage, Detail: fmt.Sprintf("%s cannot be a group member", n)}
+		}
 		if !p.hasNode(n) {
 			return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("%s is no repository or registered part of Project %s", n, project)}
 		}
@@ -671,6 +748,54 @@ func RemoveGroup(d *Definitions, project, id string) (bool, error) {
 	}
 	if p.Groups = append(slices.Clone(p.Groups[:i]), p.Groups[i+1:]...); len(p.Groups) == 0 {
 		p.Groups = nil
+	}
+	return true, nil
+}
+
+// SetExternal gives project the external with the ID of external, replacing
+// the name of the external with that ID in its place, with its unknown fields,
+// or adding it last. The same external is no change.
+func SetExternal(d *Definitions, project string, external External) (bool, error) {
+	p, err := definedProject(d, project)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(p.Externals, func(e External) bool { return e.ID == external.ID })
+	switch {
+	case i < 0:
+		p.Externals = append(slices.Clone(p.Externals), external)
+	case p.Externals[i].Name == external.Name:
+		return false, nil
+	default:
+		p.Externals = slices.Clone(p.Externals)
+		p.Externals[i].Name = external.Name
+	}
+	return true, nil
+}
+
+// RemoveExternal removes external id from project. An external that a
+// relation ends in is a conflict that names the relations; one that is not
+// there is no change.
+func RemoveExternal(d *Definitions, project, id string) (bool, error) {
+	p, err := definedProject(d, project)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(p.Externals, func(e External) bool { return e.ID == id })
+	if i < 0 {
+		return false, nil
+	}
+	var relations []string
+	for _, r := range p.Relations {
+		if r.To.External == id {
+			relations = append(relations, r.Type+" "+r.From.String()+" -> "+r.To.String())
+		}
+	}
+	if len(relations) > 0 {
+		return false, &Error{Kind: KindConflict, Detail: fmt.Sprintf("external %s has relations: %s; remove them first", id, strings.Join(relations, "; "))}
+	}
+	if p.Externals = append(slices.Clone(p.Externals[:i]), p.Externals[i+1:]...); len(p.Externals) == 0 {
+		p.Externals = nil
 	}
 	return true, nil
 }
@@ -1018,6 +1143,7 @@ func clone(d Definitions) Definitions {
 			}
 		}
 		p.Relations = slices.Clone(p.Relations)
+		p.Externals = slices.Clone(p.Externals)
 		if p.Groups != nil {
 			p.Groups = slices.Clone(p.Groups)
 			for j := range p.Groups {

@@ -67,8 +67,14 @@ func TestInitDiscoverDefinesProjectFromRepositories(t *testing.T) {
 	if err != nil || len(shown.Repos) != 3 {
 		t.Fatalf("show %#v %v", shown, err)
 	}
-	// A category set afterwards is kept by a rerun, which then names only the rest.
-	if _, err := SetRepoCategory(d, "trip", "notes", "docs"); err != nil {
+	// A category, purpose and under construction set afterwards are kept by a
+	// rerun, which then names only the repositories without category.
+	purpose, yes := "Notes on trips", true
+	if _, err := SetProjectRepo(d, "trip", "notes", workspacedef.NodeProperties{Category: &purpose, Purpose: &purpose, UnderConstruction: &yes}); err == nil {
+		t.Fatal("a purpose as category accepted")
+	}
+	docs := "docs"
+	if _, err := SetProjectRepo(d, "trip", "notes", workspacedef.NodeProperties{Category: &docs, Purpose: &purpose, UnderConstruction: &yes}); err != nil {
 		t.Fatal(err)
 	}
 

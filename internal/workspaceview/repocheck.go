@@ -42,6 +42,9 @@ const (
 	// workspacedef.Strengths.
 	RelationNodeMissing     = "relation_node_missing"
 	RelationStrengthUnknown = "relation_strength_unknown"
+	// RelationExternalMissing is the deviation of a Project with a relation
+	// that ends in an external it does not define.
+	RelationExternalMissing = "relation_external_missing"
 	// GroupMemberMissing is the deviation of a Project with a group member
 	// that is no node of it, GroupMemberDuplicated of one with a node in more
 	// than one group, and GroupAreaUnknown and GroupKindUnknown of one with a
@@ -192,12 +195,13 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 		}
 	}
 	fixes := map[string][]string{}
+	missingEnd := relationEndCheck(id, shown.Project, nodes)
 	for _, relation := range shown.Project.Relations {
 		if !workspacedef.ValidRelationType(relation.Type) {
 			fixes[RelationTypeUnknown] = append(fixes[RelationTypeUnknown], workspace.RemoveRelationFix(id, relation))
 		}
-		if !nodes[relation.From] || !nodes[relation.To] {
-			fixes[RelationNodeMissing] = append(fixes[RelationNodeMissing], workspace.RemoveRelationFix(id, relation))
+		if deviation, fix := missingEnd(relation); deviation != "" {
+			fixes[deviation] = append(fixes[deviation], fix)
 		}
 		if relation.Strength != "" && !workspacedef.ValidStrength(relation.Strength) {
 			fixes[RelationStrengthUnknown] = append(fixes[RelationStrengthUnknown], workspace.SetRelationStrengthFix(id, relation))
@@ -224,7 +228,7 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 			grouped[n] = true
 		}
 	}
-	for _, deviation := range append([]string{RelationTypeUnknown, RelationNodeMissing, RelationStrengthUnknown}, GroupDeviations...) {
+	for _, deviation := range append([]string{RelationTypeUnknown, RelationNodeMissing, RelationExternalMissing, RelationStrengthUnknown}, GroupDeviations...) {
 		if len(fixes[deviation]) == 0 {
 			continue
 		}
@@ -235,6 +239,30 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 		out.Deviations, out.Fixes[deviation] = append(out.Deviations, deviation), strings.Join(fixes[deviation], "; ")
 	}
 	return out, nil
+}
+
+// relationEndCheck is the check of the ends of the relations of project, whose
+// repositories and parts are nodes: a relation that starts in no node, or ends
+// in no node and no external, gives RelationNodeMissing with the command that
+// removes it; one that ends in an external project does not define gives
+// RelationExternalMissing with the command that registers the external, once
+// per external. A relation without such an end gives "".
+func relationEndCheck(id workspace.ProjectID, project workspace.ProjectRecord, nodes map[workspace.ProjectNode]bool) func(workspace.ProjectRelation) (string, string) {
+	externals, named := map[string]bool{}, map[string]bool{}
+	for _, e := range project.Externals {
+		externals[e.ID] = true
+	}
+	return func(relation workspace.ProjectRelation) (string, string) {
+		to := relation.To.External
+		switch {
+		case !nodes[relation.From] || to == "" && !nodes[relation.To]:
+			return RelationNodeMissing, workspace.RemoveRelationFix(id, relation)
+		case to == "" || externals[to] || named[to]:
+			return "", ""
+		}
+		named[to] = true
+		return RelationExternalMissing, workspace.SetExternalFix(id, to)
+	}
 }
 
 // without is group without the members drop picks.

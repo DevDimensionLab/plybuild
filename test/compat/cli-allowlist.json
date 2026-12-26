@@ -7752,6 +7752,203 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply workspace project external remove trip --external maps",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "external",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "external ID"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for remove"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Remove an external of a Project in ply-workspace.json. An external that a relation ends in is refused with the relations; remove them first. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "path": "ply workspace project external remove",
+        "runnable": true,
+        "short": "Remove an external of a Project",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "remove <project-id>"
+      },
+      "kind": "command_added",
+      "path": "ply workspace project external remove"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply workspace project external set trip --external maps --name 'Map service'",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for external"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Manage the externals of a Project in ply-workspace.json. An external is a node outside the Project, such as a service of others, with an ID and a name. A relation can end in it, given to 'ply workspace project relation add' as --to-external <id>, but not start in it, and it is in no group. project show gives the externals in the order they were registered.",
+        "path": "ply workspace project external",
+        "runnable": false,
+        "short": "Register nodes outside a Project that its relations end in",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "external"
+      },
+      "kind": "command_added",
+      "path": "ply workspace project external"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply workspace project external set trip --external maps --name 'Map service'",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "external",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "external ID"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for set"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "name",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "name of the external, one line of at most 120 characters"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Register an external of a Project, or change its name in ply-workspace.json. A new external goes last; an existing one keeps its place. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "path": "ply workspace project external set",
+        "runnable": true,
+        "short": "Register an external of a Project, or change its name",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "set <project-id>"
+      },
+      "kind": "command_added",
+      "path": "ply workspace project external set"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply workspace project group remove plyapp --group test",
         "flags": [
           {
@@ -7848,7 +8045,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Manage the groups of a Project in ply-workspace.json. A group gathers nodes of the Project under an optional name, in the area system, support, optionally of the kind app. project show gives the groups in the order they were registered, with their members in the order given. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>, and is in at most one group.",
+        "long": "Manage the groups of a Project in ply-workspace.json. A group gathers nodes of the Project under an optional name, in the area system, support, optionally of the kind app. project show gives the groups in the order they were registered, with their members in the order given. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>, and is in at most one group. A group can be under construction.",
         "path": "ply workspace project group",
         "runnable": false,
         "short": "Register groups of the repositories and parts of a Project",
@@ -7962,6 +8159,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "name shown over the group (default: not set, no heading)"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "under-construction",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "the group is under construction (default: not)"
           }
         ],
         "has_args_validator": true,
@@ -8214,14 +8424,10 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workspace project part set trainloop --repo trainloop-core --path openapi --category contract",
+        "example": "  ply workspace project part set trainloop --repo trainloop-core --path openapi --category contract --purpose 'The REST API'",
         "flags": [
           {
-            "annotations": {
-              "cobra_annotation_bash_completion_one_required_flag": [
-                "true"
-              ]
-            },
+            "annotations": {},
             "default": "",
             "deprecated": "",
             "hidden": false,
@@ -8231,7 +8437,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "category of the part: ui, service, batch, library, contract, cli, infra, docs, other"
+            "usage": "category of the part: ui, service, batch, library, contract, cli, infra, docs, other (default: unchanged)"
           },
           {
             "annotations": {},
@@ -8281,6 +8487,19 @@
             "usage": "directory of the part, relative to the repository"
           },
           {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "purpose",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "one line on what the part is for, at most 120 characters; empty removes it (default: unchanged)"
+          },
+          {
             "annotations": {
               "cobra_annotation_bash_completion_one_required_flag": [
                 "true"
@@ -8296,6 +8515,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "registered repository ID belonging to the project"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "under-construction",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "the part is under construction; =false removes it (default: unchanged)"
           }
         ],
         "has_args_validator": true,
@@ -8304,10 +8536,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Register a part of a repository, or change its category in ply-workspace.json. The path is relative to the repository and must be a directory there when the repository is cloned. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "long": "Register a part of a repository, or change its category, purpose or under construction in ply-workspace.json. The path is relative to the repository and must be a directory there when the repository is cloned. Only the flags given change; a new part needs --category. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
         "path": "ply workspace project part set",
         "runnable": true,
-        "short": "Register a part of a repository, or change its category",
+        "short": "Register a part of a repository, or change its category, purpose or under construction",
         "suggest_for": null,
         "traverse_children": false,
         "use": "set <project-id>"
@@ -8392,7 +8624,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Manage the relations of a Project in ply-workspace.json. A relation says that one node is something to another: backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs; with runs, reads, shows, tests_with and installs, --from is the node that runs, reads, shows, tests with or installs --to. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>. Type, from and to identify a relation; its strength (strong, loose) and label are optional, and project show gives a relation without strength the default of its type: strong for backend, loose for the others.",
+        "long": "Manage the relations of a Project in ply-workspace.json. A relation says that one node is something to another: backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs; with runs, reads, shows, tests_with and installs, --from is the node that runs, reads, shows, tests with or installs --to. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>. A relation can instead end in an external, a node outside the Project registered with 'ply workspace project external set', given with --to-external <id>. Type, from and to identify a relation; its strength (strong, loose) and label are optional, and project show gives a relation without strength the default of its type: strong for backend, loose for the others.",
         "path": "ply workspace project relation",
         "runnable": false,
         "short": "Register how the repositories and parts of a Project relate",
@@ -8410,7 +8642,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workspace project relation add trainloop --type copy_of --from trainloop-web:contract --to trainloop-core:openapi\n  ply workspace project relation add plyapp --type runs --from plyapp-server --to ply --strength strong --label 'ply commands'",
+        "example": "  ply workspace project relation add trainloop --type copy_of --from trainloop-web:contract --to trainloop-core:openapi\n  ply workspace project relation add plyapp --type runs --from plyapp-server --to ply --strength strong --label 'ply commands'\n  ply workspace project relation add trip --type reads --from trip-service --to-external maps",
         "flags": [
           {
             "annotations": {},
@@ -8486,11 +8718,7 @@
             "usage": "how tightly the relation binds its nodes: strong, loose (default: not set)"
           },
           {
-            "annotations": {
-              "cobra_annotation_bash_completion_one_required_flag": [
-                "true"
-              ]
-            },
+            "annotations": {},
             "default": "",
             "deprecated": "",
             "hidden": false,
@@ -8501,6 +8729,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "node the relation ends in: <repo-id> or <repo-id>:<path>"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "to-external",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "external the relation ends in, in place of --to: <external-id>"
           },
           {
             "annotations": {
@@ -8526,7 +8767,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Add a relation between two nodes of a Project, or replace its strength and label in ply-workspace.json. Both nodes must be a repository of the Project or a registered part of one. add gives the whole relation: when the Project has a relation with this type, from and to, its strength and label become those given, and a flag left out means not set. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "long": "Add a relation between two nodes of a Project, or replace its strength and label in ply-workspace.json. Both nodes must be a repository of the Project or a registered part of one, or --to-external a registered external. add gives the whole relation: when the Project has a relation with this type, from and to, its strength and label become those given, and a flag left out means not set. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
         "path": "ply workspace project relation add",
         "runnable": true,
         "short": "Add a relation between two nodes of a Project, or replace its strength and label",
@@ -8594,11 +8835,7 @@
             "usage": "help for remove"
           },
           {
-            "annotations": {
-              "cobra_annotation_bash_completion_one_required_flag": [
-                "true"
-              ]
-            },
+            "annotations": {},
             "default": "",
             "deprecated": "",
             "hidden": false,
@@ -8609,6 +8846,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "node the relation ends in: <repo-id> or <repo-id>:<path>"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "to-external",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "external the relation ends in, in place of --to: <external-id>"
           },
           {
             "annotations": {
@@ -8757,14 +9007,10 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workspace project repo-category set ply --repo ply --category cli",
+        "example": "  ply workspace project repo-category set ply --repo ply --category cli --purpose 'The Ply command line'\n  ply workspace project repo-category set ply --repo plyloop --under-construction=false",
         "flags": [
           {
-            "annotations": {
-              "cobra_annotation_bash_completion_one_required_flag": [
-                "true"
-              ]
-            },
+            "annotations": {},
             "default": "",
             "deprecated": "",
             "hidden": false,
@@ -8774,7 +9020,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "category of the repository: ui, service, batch, library, contract, cli, infra, docs, other"
+            "usage": "category of the repository: ui, service, batch, library, contract, cli, infra, docs, other (default: unchanged)"
           },
           {
             "annotations": {},
@@ -8807,6 +9053,19 @@
             "usage": "help for set"
           },
           {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "purpose",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "one line on what the repository is for, at most 120 characters; empty removes it (default: unchanged)"
+          },
+          {
             "annotations": {
               "cobra_annotation_bash_completion_one_required_flag": [
                 "true"
@@ -8822,6 +9081,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "registered repository ID belonging to the project"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "under-construction",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "the repository is under construction; =false removes it (default: unchanged)"
           }
         ],
         "has_args_validator": true,
@@ -8830,10 +9102,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Set the category of a repository in ply-workspace.json. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "long": "Set the category, purpose or under construction of a repository in ply-workspace.json. Only the flags given change; give at least one. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
         "path": "ply workspace project repo-category set",
         "runnable": true,
-        "short": "Set the category of a repository",
+        "short": "Set the category, purpose or under construction of a repository",
         "suggest_for": null,
         "traverse_children": false,
         "use": "set <project-id>"
@@ -8848,7 +9120,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workspace project repo-category set ply --repo ply --category cli",
+        "example": "  ply workspace project repo-category set ply --repo ply --category cli\n  ply workspace project repo-category set ply --repo plyapp-pwa --purpose 'The app on the phone' --under-construction",
         "flags": [
           {
             "annotations": {
@@ -8874,7 +9146,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Manage the category of a repository in ply-workspace.json: ui, service, batch, library, contract, cli, infra, docs, other. The category says what the repository is, so that an application can plan how to present the repositories of a Project.",
+        "long": "Manage the category of a repository in ply-workspace.json: ui, service, batch, library, contract, cli, infra, docs, other, with one line on what it is for and whether it is under construction. The category says what the repository is, so that an application can plan how to present the repositories of a Project.",
         "path": "ply workspace project repo-category",
         "runnable": false,
         "short": "Register what a repository is",

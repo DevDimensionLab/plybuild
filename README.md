@@ -169,13 +169,18 @@ In `project show` JSON, each repository's `remote` is the URL from
 `ply-workspace.json`, or `null` when no remote is defined. Ply does not infer it from Git.
 Each repository's `category` is the category as written, or `null` when none is set; change it
 with `ply workspace project repo-category set <id> --repo <repo-id> --category <category>`.
+The same command, and `part set` for a part, also takes `--purpose` (one line on what the
+repository or part is for, at most 120 characters; empty removes it) and
+`--under-construction` (`=false` removes it); only the flags given change, and a new part needs
+`--category`.
 `ply workspace repo check` reports a repository without category (`category_missing`, not
 for a planning companion) or with one outside the list (`category_unknown`), a part with a
 category outside the list (`part_category_unknown`) and, for the Project, a relation with a type
 outside its list (`relation_type_unknown`), a relation end or group member that is no node of
 the Project (`relation_node_missing`, `group_member_missing`), a node in two groups
 (`group_member_duplicated`), and a strength, area or kind outside its list
-(`relation_strength_unknown`, `group_area_unknown`, `group_kind_unknown`), each with the command
+(`relation_strength_unknown`, `group_area_unknown`, `group_kind_unknown`), and a relation to an
+external the Project does not define (`relation_external_missing`), each with the command
 that corrects it. Reading keeps such values as written.
 
 A directory of a repository that is something else than the repository, such as the API contract
@@ -183,8 +188,11 @@ inside a service, is registered as a part with its own category, and relations s
 repositories and parts of a Project are to each other (`backend`, `contract_for`, `client_for`,
 `infra_for`, `copy_of`, `runs`, `reads`, `shows`, `tests_with`, `installs`; with the last five,
 `--from` is the node that runs, reads, shows, tests with or installs `--to`). A node is a
-repository, `<repo-id>`, or a registered part, `<repo-id>:<path>`. Groups gather nodes under an
-optional name, in the area `system` or `support`, optionally of the kind `app`:
+repository, `<repo-id>`, or a registered part, `<repo-id>:<path>`. A relation can instead end
+in an external, a node outside the Project such as a service of others, registered with an ID and
+a name and given as `--to-external <id>`; it never starts in one. Groups gather nodes under an
+optional name, in the area `system` or `support`, optionally of the kind `app`, and can be under
+construction:
 
 ```shell script
 ply workspace project part set trainloop --repo trainloop-core --path openapi --category contract
@@ -192,6 +200,9 @@ ply workspace project relation add trainloop --type contract_for --from trainloo
 ply workspace project relation add trainloop --type backend --from trainloop-web --to trainloop-core
 ply workspace project relation add trainloop --type runs --from trainloop-web --to trainloop-cli --strength loose --label 'build commands'
 ply workspace project group set trainloop --group app --name Trainloop --area system --kind app --member trainloop-web --member trainloop-core
+ply workspace project repo-category set trainloop --repo trainloop-web --purpose 'Plans trains in the browser' --under-construction
+ply workspace project external set trainloop --external maps --name 'Map service'
+ply workspace project relation add trainloop --type reads --from trainloop-core --to-external maps
 ply workspace project group remove trainloop --group app
 ply workspace project part remove trainloop --repo trainloop-core --path openapi
 ply workspace project relation remove trainloop --type backend --from trainloop-web --to trainloop-core
@@ -205,13 +216,18 @@ relation must be registered in the Project. Type, from and to identify a relatio
 existing one keeps its place, and a node that is in another group is refused. `part remove` and
 `remove-member` remove the relations that touch the removed node and its group membership and list
 them; a group left without members stays. `move-member` keeps the parts and rewrites the relations
-and group members to the new ID. In `project show` JSON, each repository's `parts` is an array of
-`{path, category}`, and `relations`, beside `repositories`, is an array of
-`{type, strength, label, from, to}` where a node is `{repo, path}` with `path` `null` for a
-repository. `strength` is the stored one, or else the default of the type (`strong` for
+and group members to the new ID. An external is a node of no group, and `external remove` refuses
+an external that a relation ends in and names the relations. In `project show` JSON, each
+repository has `purpose` (`null` when not set) and `under_construction` (`false` when not set),
+and its `parts` is an array of `{path, category, purpose, under_construction}`. `relations`,
+beside `repositories`, is an array of `{type, strength, label, from, to}` where a node is
+`{repo, path, external}`: `path` is `null` for a repository and `external` `null` for a
+repository or part, while an external end is `{"repo": null, "path": null, "external": "<id>"}`. `strength` is the stored one, or else the default of the type (`strong` for
 `backend`, `loose` for the others, `null` for an unknown type); `label` is `null` when not set.
-`groups` is an array of `{group_id, name, area, kind, members}` in registered order, empty when
-there are none; `name` and `kind` are `null` when not set, and `members` are nodes. `part remove`
+`groups` is an array of `{group_id, name, area, kind, members, under_construction}` in registered
+order, empty when there are none; `name` and `kind` are `null` when not set, and `members` are
+nodes. `externals` is an array of `{id, name}` in registered order, empty when there are
+none. `part remove`
 JSON also has `removed_group_members`, an array of `{group_id, member}`. A part is never an
 element of `repositories`.
 See `schemas/read-contract/` and `ply capabilities` for independent Task filters

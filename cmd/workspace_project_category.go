@@ -20,29 +20,30 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 		return err
 	}
 
-	category := &cobra.Command{Use: "repo-category", Short: "Register what a repository is", Long: "Manage the category of a repository in ply-workspace.json: " + workspace.CategoryList() + ". The category says what the repository is, so that an application can plan how to present the repositories of a Project.", Example: "  ply workspace project repo-category set ply --repo ply --category cli"}
-	var repo, value string
-	set := newProjectChangeCommand("set", "Set the category of a repository", "", "  ply workspace project repo-category set ply --repo ply --category cli", false,
+	category := &cobra.Command{Use: "repo-category", Short: "Register what a repository is", Long: "Manage the category of a repository in ply-workspace.json: " + workspace.CategoryList() + ", with one line on what it is for and whether it is under construction. The category says what the repository is, so that an application can plan how to present the repositories of a Project.", Example: "  ply workspace project repo-category set ply --repo ply --category cli\n  ply workspace project repo-category set ply --repo plyapp-pwa --purpose 'The app on the phone' --under-construction"}
+	var repo string
+	var repoProperties func() workspacedef.NodeProperties
+	set := newProjectChangeCommand("set", "Set the category, purpose or under construction of a repository", " Only the flags given change; give at least one.", "  ply workspace project repo-category set ply --repo ply --category cli --purpose 'The Ply command line'\n  ply workspace project repo-category set ply --repo plyloop --under-construction=false", false,
 		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
-			return mutation(workspace.SetRepoCategory(d, project, workspace.RepoID(repo), value))
+			return mutation(workspace.SetProjectRepo(d, project, workspace.RepoID(repo), repoProperties()))
 		},
 		func() error {
 			if err := repoID(repo); err != nil {
 				return err
 			}
-			return workspace.ValidateCategory(value)
+			return workspace.ValidateNodeProperties(repoProperties())
 		})
 	set.Flags().StringVar(&repo, "repo", "", "registered repository ID belonging to the project")
-	set.Flags().StringVar(&value, "category", "", "category of the repository: "+workspace.CategoryList())
+	repoProperties = nodePropertyFlags(set, "repository")
 	_ = set.MarkFlagRequired("repo")
-	_ = set.MarkFlagRequired("category")
 	category.AddCommand(set)
 
 	part := &cobra.Command{Use: "part", Short: "Register directories of a repository that have a category of their own", Long: "Manage the parts of a repository in ply-workspace.json. A part is a directory of a registered repository with its own category (" + workspace.CategoryList() + "), such as the API contract inside a service. A part is a node beside the repository: relations can start and end in it, written <repo-id>:<path>.", Example: "  ply workspace project part set trainloop --repo trainloop-core --path openapi --category contract"}
-	var partRepo, partPath, partCategory string
-	partSet := newProjectChangeCommand("set", "Register a part of a repository, or change its category", " The path is relative to the repository and must be a directory there when the repository is cloned.", "  ply workspace project part set trainloop --repo trainloop-core --path openapi --category contract", false,
+	var partRepo, partPath string
+	var partProperties func() workspacedef.NodeProperties
+	partSet := newProjectChangeCommand("set", "Register a part of a repository, or change its category, purpose or under construction", " The path is relative to the repository and must be a directory there when the repository is cloned. Only the flags given change; a new part needs --category.", "  ply workspace project part set trainloop --repo trainloop-core --path openapi --category contract --purpose 'The REST API'", false,
 		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
-			return mutation(workspace.SetProjectPart(d, project, workspace.RepoID(partRepo), partPath, partCategory))
+			return mutation(workspace.SetProjectPart(d, project, workspace.RepoID(partRepo), partPath, partProperties()))
 		},
 		func() error {
 			if err := repoID(partRepo); err != nil {
@@ -51,10 +52,9 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 			if _, err := workspace.ParsePartPath(partPath); err != nil {
 				return err
 			}
-			return workspace.ValidateCategory(partCategory)
+			return workspace.ValidateNodeProperties(partProperties())
 		})
-	partSet.Flags().StringVar(&partCategory, "category", "", "category of the part: "+workspace.CategoryList())
-	_ = partSet.MarkFlagRequired("category")
+	partProperties = nodePropertyFlags(partSet, "part")
 	partRemove := newProjectChangeCommand("remove", "Remove a part of a repository and the relations that touch it", " The output lists the removed relations, in JSON as removed_relations.", "  ply workspace project part remove trainloop --repo trainloop-core --path openapi", true,
 		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
 			return workspace.RemoveProjectPart(d, project, workspace.RepoID(partRepo), partPath)
@@ -74,17 +74,18 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 	}
 	part.AddCommand(partSet, partRemove)
 
-	relation := &cobra.Command{Use: "relation", Short: "Register how the repositories and parts of a Project relate", Long: "Manage the relations of a Project in ply-workspace.json. A relation says that one node is something to another: " + workspace.RelationTypeList() + "; with runs, reads, shows, tests_with and installs, --from is the node that runs, reads, shows, tests with or installs --to. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>. Type, from and to identify a relation; its strength (" + workspace.StrengthList() + ") and label are optional, and project show gives a relation without strength the default of its type: strong for backend, loose for the others.", Example: "  ply workspace project relation add trainloop --type backend --from trainloop-web --to trainloop-core"}
-	var relationType, from, to, strength, label string
+	relation := &cobra.Command{Use: "relation", Short: "Register how the repositories and parts of a Project relate", Long: "Manage the relations of a Project in ply-workspace.json. A relation says that one node is something to another: " + workspace.RelationTypeList() + "; with runs, reads, shows, tests_with and installs, --from is the node that runs, reads, shows, tests with or installs --to. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>. A relation can instead end in an external, a node outside the Project registered with 'ply workspace project external set', given with --to-external <id>. Type, from and to identify a relation; its strength (" + workspace.StrengthList() + ") and label are optional, and project show gives a relation without strength the default of its type: strong for backend, loose for the others.", Example: "  ply workspace project relation add trainloop --type backend --from trainloop-web --to trainloop-core"}
+	var relationType, from, strength, label string
+	var to, toExternal givenString
 	parsed := func() (workspace.ProjectRelation, error) {
 		fromNode, err := workspace.ParseProjectNode(from)
 		if err != nil {
 			return workspace.ProjectRelation{}, err
 		}
-		toNode, err := workspace.ParseProjectNode(to)
+		toNode, err := parseRelationEnd(to, toExternal)
 		return workspace.ProjectRelation{Type: relationType, Strength: strength, Label: label, From: fromNode, To: toNode}, err
 	}
-	relationAdd := newProjectChangeCommand("add", "Add a relation between two nodes of a Project, or replace its strength and label", " Both nodes must be a repository of the Project or a registered part of one. add gives the whole relation: when the Project has a relation with this type, from and to, its strength and label become those given, and a flag left out means not set.", "  ply workspace project relation add trainloop --type copy_of --from trainloop-web:contract --to trainloop-core:openapi\n  ply workspace project relation add plyapp --type runs --from plyapp-server --to ply --strength strong --label 'ply commands'", false,
+	relationAdd := newProjectChangeCommand("add", "Add a relation between two nodes of a Project, or replace its strength and label", " Both nodes must be a repository of the Project or a registered part of one, or --to-external a registered external. add gives the whole relation: when the Project has a relation with this type, from and to, its strength and label become those given, and a flag left out means not set.", "  ply workspace project relation add trainloop --type copy_of --from trainloop-web:contract --to trainloop-core:openapi\n  ply workspace project relation add plyapp --type runs --from plyapp-server --to ply --strength strong --label 'ply commands'\n  ply workspace project relation add trip --type reads --from trip-service --to-external maps", false,
 		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
 			r, err := parsed()
 			if err != nil {
@@ -118,18 +119,20 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 	for _, command := range []*cobra.Command{relationAdd, relationRemove} {
 		command.Flags().StringVar(&relationType, "type", "", "relation type: "+workspace.RelationTypeList())
 		command.Flags().StringVar(&from, "from", "", "node the relation starts in: <repo-id> or <repo-id>:<path>")
-		command.Flags().StringVar(&to, "to", "", "node the relation ends in: <repo-id> or <repo-id>:<path>")
-		for _, flag := range []string{"type", "from", "to"} {
+		command.Flags().Var(&to, "to", "node the relation ends in: <repo-id> or <repo-id>:<path>")
+		command.Flags().Var(&toExternal, "to-external", "external the relation ends in, in place of --to: <external-id>")
+		for _, flag := range []string{"type", "from"} {
 			_ = command.MarkFlagRequired(flag)
 		}
 	}
 	relation.AddCommand(relationAdd, relationRemove)
 
-	group := &cobra.Command{Use: "group", Short: "Register groups of the repositories and parts of a Project", Long: "Manage the groups of a Project in ply-workspace.json. A group gathers nodes of the Project under an optional name, in the area " + workspace.GroupAreaList() + ", optionally of the kind " + workspace.GroupKindList() + ". project show gives the groups in the order they were registered, with their members in the order given. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>, and is in at most one group.", Example: "  ply workspace project group set plyapp --group plyapp --name plyapp --area system --kind app --member plyapp-pwa --member plyapp-server"}
+	group := &cobra.Command{Use: "group", Short: "Register groups of the repositories and parts of a Project", Long: "Manage the groups of a Project in ply-workspace.json. A group gathers nodes of the Project under an optional name, in the area " + workspace.GroupAreaList() + ", optionally of the kind " + workspace.GroupKindList() + ". project show gives the groups in the order they were registered, with their members in the order given. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>, and is in at most one group. A group can be under construction.", Example: "  ply workspace project group set plyapp --group plyapp --name plyapp --area system --kind app --member plyapp-pwa --member plyapp-server"}
 	var groupID, groupName, groupArea, groupKind string
 	var groupMembers []string
+	var groupUnderConstruction bool
 	parsedGroup := func() (workspace.ProjectGroup, error) {
-		g := workspace.ProjectGroup{ID: groupID, Name: groupName, Area: groupArea, Kind: groupKind}
+		g := workspace.ProjectGroup{ID: groupID, Name: groupName, Area: groupArea, Kind: groupKind, UnderConstruction: groupUnderConstruction}
 		for _, member := range groupMembers {
 			n, err := workspace.ParseProjectNode(member)
 			if err != nil {
@@ -155,6 +158,7 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 	groupSet.Flags().StringVar(&groupArea, "area", "", "area of the group: "+workspace.GroupAreaList())
 	groupSet.Flags().StringVar(&groupKind, "kind", "", "kind of the group: "+workspace.GroupKindList()+" (default: not set)")
 	groupSet.Flags().StringArrayVar(&groupMembers, "member", nil, "node of the group, <repo-id> or <repo-id>:<path>; repeat in the order to show")
+	groupSet.Flags().BoolVar(&groupUnderConstruction, "under-construction", false, "the group is under construction (default: not)")
 	groupRemove := newProjectChangeCommand("remove", "Remove a group of a Project", " Its nodes stay.", "  ply workspace project group remove plyapp --group test", false,
 		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
 			return mutation(workspace.RemoveProjectGroup(d, project, groupID))
@@ -166,7 +170,82 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 		command.Flags().StringVar(&groupID, "group", "", "group ID")
 	}
 	group.AddCommand(groupSet, groupRemove)
-	return []*cobra.Command{category, part, relation, group}
+
+	external := &cobra.Command{Use: "external", Short: "Register nodes outside a Project that its relations end in", Long: "Manage the externals of a Project in ply-workspace.json. An external is a node outside the Project, such as a service of others, with an ID and a name. A relation can end in it, given to 'ply workspace project relation add' as --to-external <id>, but not start in it, and it is in no group. project show gives the externals in the order they were registered.", Example: "  ply workspace project external set trip --external maps --name 'Map service'"}
+	var externalID, externalName string
+	externalSet := newProjectChangeCommand("set", "Register an external of a Project, or change its name", " A new external goes last; an existing one keeps its place.", "  ply workspace project external set trip --external maps --name 'Map service'", false,
+		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
+			return mutation(workspace.SetProjectExternal(d, project, workspace.ProjectExternal{ID: externalID, Name: externalName}))
+		},
+		func() error {
+			return workspace.ValidateExternal(workspace.ProjectExternal{ID: externalID, Name: externalName})
+		})
+	externalSet.Flags().StringVar(&externalName, "name", "", "name of the external, one line of at most 120 characters")
+	externalRemove := newProjectChangeCommand("remove", "Remove an external of a Project", " An external that a relation ends in is refused with the relations; remove them first.", "  ply workspace project external remove trip --external maps", false,
+		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
+			return mutation(workspace.RemoveProjectExternal(d, project, externalID))
+		},
+		func() error {
+			return workspace.ValidateIdentifier("external", externalID)
+		})
+	for _, command := range []*cobra.Command{externalSet, externalRemove} {
+		command.Flags().StringVar(&externalID, "external", "", "external ID")
+	}
+	external.AddCommand(externalSet, externalRemove)
+	return []*cobra.Command{category, part, relation, group, external}
+}
+
+// nodePropertyFlags adds --category, --purpose and --under-construction to
+// command, which sets them on a node of the kind what; the properties it
+// returns hold the flags given.
+func nodePropertyFlags(command *cobra.Command, what string) func() workspacedef.NodeProperties {
+	var category, purpose string
+	var underConstruction bool
+	flags := command.Flags()
+	flags.StringVar(&category, "category", "", "category of the "+what+": "+workspace.CategoryList()+" (default: unchanged)")
+	flags.StringVar(&purpose, "purpose", "", "one line on what the "+what+" is for, at most 120 characters; empty removes it (default: unchanged)")
+	flags.BoolVar(&underConstruction, "under-construction", false, "the "+what+" is under construction; =false removes it (default: unchanged)")
+	return func() workspacedef.NodeProperties {
+		var props workspacedef.NodeProperties
+		if flags.Changed("category") {
+			props.Category = &category
+		}
+		if flags.Changed("purpose") {
+			props.Purpose = &purpose
+		}
+		if flags.Changed("under-construction") {
+			props.UnderConstruction = &underConstruction
+		}
+		return props
+	}
+}
+
+// givenString is a string flag that remembers whether it was given, also
+// when given empty.
+type givenString struct {
+	value string
+	given bool
+}
+
+func (s *givenString) String() string { return s.value }
+func (s *givenString) Type() string   { return "string" }
+func (s *givenString) Set(value string) error {
+	s.value, s.given = value, true
+	return nil
+}
+
+// parseRelationEnd is the node a relation ends in: the node to, or the
+// external toExternal; exactly one of the flags is given, even when empty.
+func parseRelationEnd(to, toExternal givenString) (workspace.ProjectNode, error) {
+	switch {
+	case to.given && toExternal.given:
+		return workspace.ProjectNode{}, workspace.ProjectInvalidArguments("give --to or --to-external, not both")
+	case toExternal.given:
+		return workspace.ProjectNode{External: toExternal.value}, workspace.ValidateIdentifier("external", toExternal.value)
+	case !to.given:
+		return workspace.ProjectNode{}, workspace.ProjectInvalidArguments("a relation ends in --to <node> or --to-external <id>")
+	}
+	return workspace.ParseProjectNode(to.value)
 }
 
 // newProjectChangeCommand is one change of a Project in ply-workspace.json:

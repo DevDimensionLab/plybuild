@@ -289,22 +289,22 @@ func TestAddRepoCategory(t *testing.T) {
 	}
 }
 
-func TestSetRepoCategory(t *testing.T) {
+func TestSetRepo(t *testing.T) {
 	defs := Definitions{FormatVersion: 1, Projects: []Project{{ID: "ply", Repos: []Repo{{ID: "ply", Path: "ply/main", Remote: "git@github.com:o/ply.git", Wrapper: "ply"}, {ID: "map", Path: "map"}}}}}
 	for _, tc := range [][2]string{{"other", "ply"}, {"ply", "absent"}} {
-		if _, err := SetRepoCategory(&defs, tc[0], tc[1], "cli"); err == nil {
+		if _, err := SetRepo(&defs, tc[0], tc[1], category("cli")); err == nil {
 			t.Fatalf("%v accepted", tc)
 		} else {
 			requireKind(t, err, KindNotFound)
 		}
 	}
-	if changed, err := SetRepoCategory(&defs, "ply", "ply", "cli"); !changed || err != nil {
+	if changed, err := SetRepo(&defs, "ply", "ply", category("cli")); !changed || err != nil {
 		t.Fatalf("set: %v %v", changed, err)
 	}
-	if changed, err := SetRepoCategory(&defs, "ply", "ply", "cli"); changed || err != nil {
+	if changed, err := SetRepo(&defs, "ply", "ply", category("cli")); changed || err != nil {
 		t.Fatalf("same: %v %v", changed, err)
 	}
-	if changed, err := SetRepoCategory(&defs, "ply", "ply", "service"); !changed || err != nil {
+	if changed, err := SetRepo(&defs, "ply", "ply", category("service")); !changed || err != nil {
 		t.Fatalf("replace: %v %v", changed, err)
 	}
 	want := []Repo{{ID: "ply", Path: "ply/main", Remote: "git@github.com:o/ply.git", Wrapper: "ply", Category: "service"}, {ID: "map", Path: "map"}}
@@ -1306,7 +1306,7 @@ func TestGroupsRoundTripAndAreOmittedWhenEmpty(t *testing.T) {
 	if p := defs.Projects[0]; len(p.Groups) != 1 || !p.Groups[0].Equal(wantGroup) || p.Relations[0].Strength != "future" || p.Relations[0].Label != "REST" {
 		t.Fatalf("decoded %+v", p)
 	}
-	if _, err := Update(root, basis, func(d *Definitions) (bool, error) { return SetRepoCategory(d, "loop", "web", "ui") }, accept); err != nil {
+	if _, err := Update(root, basis, func(d *Definitions) (bool, error) { return SetRepo(d, "loop", "web", category("ui")) }, accept); err != nil {
 		t.Fatal(err)
 	}
 	var doc struct {
@@ -1335,19 +1335,19 @@ func TestGroupsRoundTripAndAreOmittedWhenEmpty(t *testing.T) {
 func TestSetPart(t *testing.T) {
 	defs := graph()
 	for _, tc := range [][2]string{{"absent", "core"}, {"loop", "absent"}} {
-		if _, err := SetPart(&defs, tc[0], tc[1], "deploy", "infra"); err == nil {
+		if _, err := SetPart(&defs, tc[0], tc[1], "deploy", category("infra")); err == nil {
 			t.Fatalf("%v accepted", tc)
 		} else {
 			requireKind(t, err, KindNotFound)
 		}
 	}
-	if changed, err := SetPart(&defs, "loop", "core", "deploy", "infra"); !changed || err != nil {
+	if changed, err := SetPart(&defs, "loop", "core", "deploy", category("infra")); !changed || err != nil {
 		t.Fatalf("new: %v %v", changed, err)
 	}
-	if changed, err := SetPart(&defs, "loop", "core", "deploy", "infra"); changed || err != nil {
+	if changed, err := SetPart(&defs, "loop", "core", "deploy", category("infra")); changed || err != nil {
 		t.Fatalf("same: %v %v", changed, err)
 	}
-	if changed, err := SetPart(&defs, "loop", "core", "openapi", "docs"); !changed || err != nil {
+	if changed, err := SetPart(&defs, "loop", "core", "openapi", category("docs")); !changed || err != nil {
 		t.Fatalf("change: %v %v", changed, err)
 	}
 	want := Repo{ID: "core", Path: "core", Category: "service", Parts: []Part{{Path: "openapi", Category: "docs"}, {Path: "deploy", Category: "infra"}}}
@@ -1515,7 +1515,7 @@ func TestPartsAndRelationsRoundTripAndAreOmittedWhenEmpty(t *testing.T) {
 	if got := defs.Projects[0].Relations; len(got) != 1 || !got[0].Equal(want[0]) || defs.Projects[0].Repos[0].Parts[0].Category != "future-kind" {
 		t.Fatalf("decoded %+v", defs.Projects[0])
 	}
-	if _, err := Update(root, basis, func(d *Definitions) (bool, error) { return SetRepoCategory(d, "loop", "web", "ui") }, accept); err != nil {
+	if _, err := Update(root, basis, func(d *Definitions) (bool, error) { return SetRepo(d, "loop", "web", category("ui")) }, accept); err != nil {
 		t.Fatal(err)
 	}
 	var doc struct {
@@ -1565,5 +1565,160 @@ func TestUpdateMutatesACopyOfPartsAndRelations(t *testing.T) {
 	}
 	if p := current.Projects[0]; p.Repos[0].Parts[0].Category != "contract" || p.Relations[0].Type != "contract_for" || p.Groups[0].Members[0].Repo != "core" {
 		t.Fatalf("current definitions were mutated: %+v", p)
+	}
+}
+
+// category is the properties that set only the category.
+func category(value string) NodeProperties { return NodeProperties{Category: &value} }
+
+// set changes only the properties given: a purpose or under construction left
+// out stays, an empty purpose and false remove them, and a new part needs a
+// category.
+func TestSetRepoAndPartKeepThePropertiesLeftOut(t *testing.T) {
+	defs := graph()
+	purpose, yes, no, empty := "Plans trains", true, false, ""
+	if changed, err := SetRepo(&defs, "loop", "core", NodeProperties{Purpose: &purpose, UnderConstruction: &yes}); !changed || err != nil {
+		t.Fatalf("purpose: %v %v", changed, err)
+	}
+	if changed, err := SetRepo(&defs, "loop", "core", category("service")); changed || err != nil {
+		t.Fatalf("same category: %v %v", changed, err)
+	}
+	want := graph().Projects[0].Repos[0]
+	want.Purpose, want.UnderConstruction = purpose, true
+	if got := defs.Projects[0].Repos[0]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("repo %+v", got)
+	}
+	if changed, err := SetPart(&defs, "loop", "core", "openapi", NodeProperties{Purpose: &purpose, UnderConstruction: &yes}); !changed || err != nil {
+		t.Fatalf("part purpose: %v %v", changed, err)
+	}
+	if got := defs.Projects[0].Repos[0].Parts[0]; got != (Part{Path: "openapi", Category: "contract", Purpose: purpose, UnderConstruction: true}) {
+		t.Fatalf("part %+v", got)
+	}
+	if _, err := SetPart(&defs, "loop", "core", "deploy", NodeProperties{Purpose: &purpose}); err == nil || !strings.Contains(err.Error(), "core:deploy is no registered part; a new part needs a category") {
+		t.Fatalf("new part without category: %v", err)
+	} else {
+		requireKind(t, err, KindUsage)
+	}
+	for _, set := range []func() (bool, error){
+		func() (bool, error) {
+			return SetRepo(&defs, "loop", "core", NodeProperties{Purpose: &empty, UnderConstruction: &no})
+		},
+		func() (bool, error) {
+			return SetPart(&defs, "loop", "core", "openapi", NodeProperties{Purpose: &empty, UnderConstruction: &no})
+		},
+	} {
+		if changed, err := set(); !changed || err != nil {
+			t.Fatalf("remove: %v %v", changed, err)
+		}
+	}
+	if !reflect.DeepEqual(defs, graph()) {
+		t.Fatalf("after removing purpose and under construction %+v", defs.Projects[0].Repos[0])
+	}
+}
+
+// An external is a node outside the Project, with a name. A relation may end
+// in one, never start in one, and an external is never a group member. An
+// external is removed only when no relation ends in it.
+func TestSetAndRemoveExternal(t *testing.T) {
+	defs := graph()
+	if changed, err := SetExternal(&defs, "loop", External{ID: "maps", Name: "Map service"}); !changed || err != nil {
+		t.Fatalf("new: %v %v", changed, err)
+	}
+	if changed, err := SetExternal(&defs, "loop", External{ID: "pay", Name: "Payments"}); !changed || err != nil {
+		t.Fatalf("second: %v %v", changed, err)
+	}
+	if changed, err := SetExternal(&defs, "loop", External{ID: "maps", Name: "Map service"}); changed || err != nil {
+		t.Fatalf("same: %v %v", changed, err)
+	}
+	if changed, err := SetExternal(&defs, "loop", External{ID: "maps", Name: "Maps"}); !changed || err != nil {
+		t.Fatalf("rename: %v %v", changed, err)
+	}
+	if got := defs.Projects[0].Externals; !reflect.DeepEqual(got, []External{{ID: "maps", Name: "Maps"}, {ID: "pay", Name: "Payments"}}) {
+		t.Fatalf("externals %+v", got)
+	}
+	toMaps := Relation{Type: "reads", Strength: "strong", From: Node{Repo: "core"}, To: Node{External: "maps"}}
+	if changed, err := AddRelation(&defs, "loop", toMaps); !changed || err != nil {
+		t.Fatalf("relation to external: %v %v", changed, err)
+	}
+	for name, test := range map[string]struct {
+		relation Relation
+		kind     Kind
+		want     string
+	}{
+		"unknown external": {Relation{Type: "reads", From: Node{Repo: "core"}, To: Node{External: "absent"}}, KindNotFound, "external absent is not defined in Project loop"},
+		"from external":    {Relation{Type: "reads", From: Node{External: "maps"}, To: Node{Repo: "core"}}, KindUsage, "a relation starts in a repository or part, not in external maps"},
+	} {
+		if _, err := AddRelation(&defs, "loop", test.relation); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: %v", name, err)
+		} else {
+			requireKind(t, err, test.kind)
+		}
+	}
+	if _, err := SetGroup(&defs, "loop", Group{ID: "x", Area: "system", Members: []Node{{External: "maps"}}}); err == nil || !strings.Contains(err.Error(), "external maps cannot be a group member") {
+		t.Fatalf("external as group member: %v", err)
+	}
+	if _, err := RemoveExternal(&defs, "loop", "maps"); err == nil || !strings.Contains(err.Error(), "external maps has relations: reads core -> external maps") {
+		t.Fatalf("remove with relation: %v", err)
+	} else {
+		requireKind(t, err, KindConflict)
+	}
+	if changed, err := RemoveRelation(&defs, "loop", toMaps); !changed || err != nil {
+		t.Fatalf("remove relation: %v %v", changed, err)
+	}
+	if changed, err := RemoveExternal(&defs, "loop", "maps"); !changed || err != nil {
+		t.Fatalf("remove: %v %v", changed, err)
+	}
+	if changed, err := RemoveExternal(&defs, "loop", "maps"); changed || err != nil {
+		t.Fatalf("remove of an external that is not there: %v %v", changed, err)
+	}
+	if changed, err := RemoveExternal(&defs, "loop", "pay"); !changed || err != nil || defs.Projects[0].Externals != nil {
+		t.Fatalf("remove last: %v %v %+v", changed, err, defs.Projects[0].Externals)
+	}
+	if _, err := SetExternal(&defs, "absent", External{ID: "maps", Name: "Maps"}); err == nil {
+		t.Fatal("unknown Project accepted")
+	}
+}
+
+// Purpose, under construction, externals and external ends are written as they
+// are held with their unknown fields, and left out when not set; an external
+// end has no repo.
+func TestPurposeExternalsAndUnderConstructionRoundTrip(t *testing.T) {
+	root := writeRoot(t, `{"format_version": 1, "projects": [{"id": "loop", "name": "Loop", "wrapper": "loop",
+		"repos": [{"id": "core", "path": "core", "purpose": "Plans", "under_construction": true, "parts": [{"path": "api", "category": "contract", "purpose": "API", "under_construction": true}]}, {"id": "web", "path": "web"}],
+		"externals": [{"id": "maps", "name": "Maps", "extra": "external"}],
+		"relations": [{"type": "reads", "from": {"repo": "core"}, "to": {"external": "maps", "extra": "end"}}],
+		"groups": [{"id": "app", "area": "system", "under_construction": true, "members": [{"repo": "core"}]}]}]}`)
+	defs, basis, err := Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := defs.Projects[0]
+	if r := p.Repos[0]; r.Purpose != "Plans" || !r.UnderConstruction || r.Parts[0].Purpose != "API" || !r.Parts[0].UnderConstruction || !p.Groups[0].UnderConstruction ||
+		len(p.Externals) != 1 || p.Externals[0].Name != "Maps" || !p.Relations[0].To.Equal(Node{External: "maps"}) {
+		t.Fatalf("decoded %+v", p)
+	}
+	if _, err := Update(root, basis, func(d *Definitions) (bool, error) { return SetRepo(d, "loop", "web", category("ui")) }, accept); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Projects []map[string]any `json:"projects"`
+	}
+	if err := json.Unmarshal(stateOf(t, root).raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	got := doc.Projects[0]
+	if want := []any{map[string]any{"id": "maps", "name": "Maps", "extra": "external"}}; !reflect.DeepEqual(got["externals"], want) {
+		t.Fatalf("externals written %s", stateOf(t, root).raw)
+	}
+	if want := map[string]any{"external": "maps", "extra": "end"}; !reflect.DeepEqual(got["relations"].([]any)[0].(map[string]any)["to"], want) {
+		t.Fatalf("external end written %s", stateOf(t, root).raw)
+	}
+	if !strings.Contains(string(stateOf(t, root).raw), `"purpose": "API",`) {
+		t.Fatalf("part purpose written %s", stateOf(t, root).raw)
+	}
+	raw, err := json.Marshal(Project{ID: "loop", Name: "Loop", Wrapper: "loop", Repos: []Repo{{ID: "core", Path: "core", Parts: []Part{{Path: "api", Category: "contract"}}}},
+		Groups: []Group{{ID: "g", Area: "system", Members: []Node{{Repo: "core"}}}}})
+	if err != nil || string(raw) != `{"id":"loop","name":"Loop","wrapper":"loop","repos":[{"id":"core","path":"core","parts":[{"path":"api","category":"contract"}]}],"groups":[{"id":"g","area":"system","members":[{"repo":"core"}]}]}` {
+		t.Fatalf("nothing new encoded as %s %v", raw, err)
 	}
 }
