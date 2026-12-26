@@ -357,3 +357,22 @@ func TestAFailedGoalStartIsNotLogged(t *testing.T) {
 		t.Fatalf("logged %+v %v", entries, err)
 	}
 }
+
+func TestAgentChooseMarksAReviewInTheLog(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	quotaReportState(t)
+	t.Chdir(filepath.Join(root, "a", "app"))
+	for _, args := range [][]string{{}, {"--author-provider", "codex", "--author-model", "gpt-6.2-astra"}} {
+		if _, stderr, err := runAgent(t, goalQuota(40, 60), append([]string{"agent", "choose", "--level", "standard", "--reason", "r"}, args...)...); err != nil {
+			t.Fatalf("choice %v: %s %v", args, stderr, err)
+		}
+	}
+	entries := readChoiceLog(t, root, "--project", "a").Entries
+	if len(entries) != 2 || entries[0].Review || !entries[1].Review {
+		t.Fatalf("entries %+v", entries)
+	}
+	out, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "log", "--project", "a", "--format", "json")
+	if err != nil || strings.Count(out, `"review": true`) != 1 {
+		t.Fatalf("json %s %v", out, err)
+	}
+}

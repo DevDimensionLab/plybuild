@@ -219,9 +219,16 @@ func (s Store) RepairStart(r Record) (stored Record, written bool, err error) {
 	return stored, written && err == nil, err
 }
 
+// The roles Hello keeps apart for a post Ply started.
+const (
+	roleDelegate = "delegate"
+	roleReviewer = "reviewer"
+)
+
 // Hello changes only fields supplied by the session, preserving launch
-// metadata. created says whether hello wrote a new post (or replaced an
-// unreadable one) rather than changing a post it read.
+// metadata. A post Ply started as reviewer keeps that role when r says
+// delegate; stored has the role kept. created says whether hello wrote a new
+// post (or replaced an unreadable one) rather than changing a post it read.
 func (s Store) Hello(r Record, supplied map[string]bool) (stored Record, created bool, err error) {
 	stored, err = s.writeLocked(func() (Record, error) {
 		created = true
@@ -233,6 +240,10 @@ func (s Store) Hello(r Record, supplied map[string]bool) (stored Record, created
 			created = false
 			// The plan of a post stays; only a hello that creates the post sets it.
 			r.Task, r.StartedBy, r.QuotaOverride, r.Plan = old.Task, old.StartedBy, old.QuotaOverride, old.Plan
+			// A reviewer Ply started stays one when its hello says delegate.
+			if old.StartedBy == StartedByPly && old.Role == roleReviewer && r.Role == roleDelegate {
+				r.Role = old.Role
+			}
 			r.StartedByAgent = old.StartedByAgent
 			if !supplied["project"] {
 				r.Project = old.Project

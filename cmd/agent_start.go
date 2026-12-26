@@ -598,6 +598,7 @@ func agentHereEnv(inherited []string, name string, set []string) []string {
 		"CLAUDE_CODE_SESSION_ID": true,
 		"CODEX_THREAD_ID":        true,
 		agentModelEnv:            true,
+		agentRoleEnv:             true,
 		agentEffortEnv:           true,
 		agentQuotaOverrideEnv:    true,
 		agentPlanEnv:             true,

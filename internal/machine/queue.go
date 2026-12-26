@@ -46,6 +46,7 @@ var jobKind = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 type QueueJob struct {
 	Kind            string  `json:"kind"`
 	Agent           *string `json:"agent"`
+	Cwd             *string `json:"cwd"`
 	PID             int     `json:"pid"`
 	EstimateSeconds *int64  `json:"estimate_seconds"`
 	QueuedAt        string  `json:"queued_at"`
@@ -67,10 +68,12 @@ type Queue struct {
 }
 
 // JobRequest is what a job tells the queue about itself. Agent is empty when
-// only the process is known; Estimate is shown and never acted on.
+// only the process is known, and Cwd when the working directory is not;
+// Estimate is shown and never acted on.
 type JobRequest struct {
 	Kind     string
 	Agent    string
+	Cwd      string
 	PID      int
 	Estimate time.Duration
 }
@@ -80,6 +83,7 @@ type jobFile struct {
 	State           string  `json:"state"`
 	Kind            string  `json:"kind"`
 	Agent           *string `json:"agent"`
+	Cwd             *string `json:"cwd,omitempty"`
 	PID             int     `json:"pid"`
 	EstimateSeconds *int64  `json:"estimate_seconds"`
 	QueuedAt        string  `json:"queued_at"`
@@ -148,6 +152,9 @@ func JoinQueue(dir string, r JobRequest, now time.Time) (*QueuePlace, Queue, err
 	p := &QueuePlace{dir: dir, job: jobFile{State: jobWaiting, Kind: r.Kind, PID: r.PID, QueuedAt: queueStamp(now)}}
 	if r.Agent != "" {
 		p.job.Agent = &r.Agent
+	}
+	if r.Cwd != "" {
+		p.job.Cwd = &r.Cwd
 	}
 	if r.Estimate > 0 {
 		seconds := int64(r.Estimate / time.Second)
@@ -365,7 +372,7 @@ func queueOf(entries []queueEntry, now time.Time) Queue {
 			q.Unreadable = append(q.Unreadable, e.name)
 			continue
 		}
-		job := QueueJob{Kind: e.job.Kind, Agent: e.job.Agent, PID: e.job.PID, EstimateSeconds: e.job.EstimateSeconds,
+		job := QueueJob{Kind: e.job.Kind, Agent: e.job.Agent, Cwd: e.job.Cwd, PID: e.job.PID, EstimateSeconds: e.job.EstimateSeconds,
 			QueuedAt: e.job.QueuedAt, StartedAt: e.job.StartedAt}
 		until := now
 		if job.StartedAt != nil {

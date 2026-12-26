@@ -1064,9 +1064,15 @@ The phases are `queue`, `design`, `development`, `review`, `test` and `prod`; th
 rule that holds decides. A done item is `prod` when a completed delivery names it
 (`ply delivery list`: status `installed`, or `integrated` and pushed for a repository
 without install), and otherwise outside the pipeline. An open item an active Epic names
-is `design` when its agent's definition has `design: true`, otherwise `development`.
-Every other open item is `queue`; waiting on the owner or on another item does not move
-it. `review` and `test` do not occur yet. `ply backlog list --phase` is unchanged.
+is `test` while a heavy job of `ply machine run` (any `--kind`) runs or waits on this
+machine in a working copy of that Epic or of a Task under it; otherwise `review` while
+a live agent with role `reviewer` stands in such a working copy; otherwise `design` when
+its agent's definition has `design: true`, and otherwise `development`. Every other open
+item is `queue`; waiting on the owner or on another item does not move it. `review`
+shows reviewer agents, not the owner's own review: `ply agent assignment --choice` with
+a review choice of `ply agent choose` registers one. An item leaves `review` when its
+reviewers are gone or have reported done, and is `test` only while a heavy job runs or
+waits, so it falls back to the phase before. `ply backlog list --phase` is unchanged.
 
 JSON is `PlyBacklogPipeline@1` with `project`, `observed_at`, `limit`, `counts` for all
 six phases (every item, also those not listed), one flat `items` list, `sources` and
@@ -1077,10 +1083,14 @@ first, without a priority last, oldest first among equals; a stored `p1`, `p2` o
 `id`, `title`, `agent` (empty without one), `repos` (always a list), `phase` and
 `since`: `installed_at`, or `integrated_at` without install, for `prod`; the start of
 the time an Epic has named it for `design` and `development`, as `ply backlog history`
-reads it; for `queue` the latest of creation, reopening and the end of the latest Epic
-period; `null` when not recorded. `sources` lists `epics` and `deliveries` with
-`status` `ok` or `unavailable` and `error`; when one cannot be read the call still
-answers and its items fall back to the phase before. When the backlog or the workspace
+reads it; the earliest `queued_at` of its jobs for `test`; the earliest `registered_at`
+of its live reviewers for `review`; for `queue` the latest of creation, reopening and the
+end of the latest Epic period; `null` when not recorded. `sources` lists `epics`,
+`deliveries`, `agents` (the register, Herdr and the status posts of the Project; a
+reviewer stands where `ply agent list` sees it and counts only when registered in the
+Project) and `machine-queue` with `status` `ok` or `unavailable` and `error`; when one
+cannot be read, also when one of its posts or live job files cannot be read, the call
+still answers and its items fall back to the phase before. When the backlog or the workspace
 definitions (`ply-workspace.json`, which holds the agent definitions) cannot be read,
 the call fails.
 

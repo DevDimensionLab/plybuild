@@ -74,7 +74,7 @@ func (f backlogFixture) run(stdin string, args ...string) (string, error) {
 }
 
 func (f backlogFixture) runWithInput(stdin io.Reader, args ...string) (string, error) {
-	resolve := backlogDirectory(f.show)
+	resolve := backlogDirectory(f.show, pipelineReaders{})
 	command := newBacklogCommandWithDirectory(workspace.SystemDependenciesAt(f.workspace).Files, func(project string) (backlogPaths, error) {
 		paths, err := resolve(project)
 		if f.questions != nil {
@@ -406,7 +406,7 @@ func TestBacklogRemovedReadyCommandIsRejected(t *testing.T) {
 	before := snapshotTree(t, f.roots)
 	// Nested as under RootCmd, where Cobra does not report unknown subcommands itself.
 	parent := &cobra.Command{Use: "ply"}
-	parent.AddCommand(newBacklogCommandWithDirectory(workspace.SystemDependenciesAt(f.workspace).Files, backlogDirectory(f.show)))
+	parent.AddCommand(newBacklogCommandWithDirectory(workspace.SystemDependenciesAt(f.workspace).Files, backlogDirectory(f.show, pipelineReaders{})))
 	parent.SilenceUsage, parent.SilenceErrors = true, true
 	for _, args := range [][]string{
 		{"backlog", "ready", "--project", "ply", "--value", "true", item.ID},
@@ -557,7 +557,7 @@ func TestBacklogDirectoryUsesProjectDataPathAndHidesWorkspacePaths(t *testing.T)
 		}
 		return workspace.ProjectResult{}, &workspace.ProjectError{Class: workspace.ErrorProjectNotFound, Detail: "project " + string(id) + " is not registered in Ply workspace /ws"}
 	}
-	resolve := backlogDirectory(show)
+	resolve := backlogDirectory(show, pipelineReaders{})
 	if paths, err := resolve("ply"); err != nil || paths.directory != filepath.Join(wrapper, "data", "backlog") ||
 		paths.archive != filepath.Join(wrapper, "data", "backlog-archive") || paths.wrapper != wrapper {
 		t.Fatalf("resolve ply = %+v, %v", paths, err)
@@ -1593,7 +1593,7 @@ func TestBacklogWritesRequestWake(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				cmd := newBacklogCommandWithDirectory(workspace.SystemDependenciesAt(f.workspace).Files, backlogDirectory(f.show))
+				cmd := newBacklogCommandWithDirectory(workspace.SystemDependenciesAt(f.workspace).Files, backlogDirectory(f.show, pipelineReaders{}))
 				var out, stderr bytes.Buffer
 				cmd.SetIn(strings.NewReader(stdin))
 				cmd.SetOut(&out)

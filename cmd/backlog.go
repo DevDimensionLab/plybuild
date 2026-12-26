@@ -12,11 +12,15 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/delivery"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
+	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/projectdata"
+	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
@@ -31,7 +35,33 @@ func backlogItemCanRequestWake(item backlog.Item) bool {
 	return item.Status == backlog.StatusOpen && item.Agent != ""
 }
 
+// pipelineReaders read what ply backlog pipeline needs from this machine:
+// the live reviewers of a Project and the heavy jobs.
+type pipelineReaders struct {
+	reviewers func(workspace.ProjectRecord) ([]agentregister.Agent, error)
+	jobs      func() (machine.Queue, error)
+}
+
+func systemPipelineReaders() pipelineReaders {
+	return pipelineReaders{
+		reviewers: func(project workspace.ProjectRecord) ([]agentregister.Agent, error) {
+			return liveReviewers(systemAgentRegisterDependencies(), project)
+		},
+		jobs: func() (machine.Queue, error) {
+			dir, err := machine.DefaultQueueDir(os.Getenv, os.UserHomeDir)
+			if err != nil {
+				return machine.Queue{}, err
+			}
+			return machine.ReadQueue(dir, time.Now())
+		},
+	}
+}
+
 func newBacklogCommand(dependencies workspace.Dependencies) *cobra.Command {
+	return newBacklogCommandReading(dependencies, systemPipelineReaders())
+}
+
+func newBacklogCommandReading(dependencies workspace.Dependencies, readers pipelineReaders) *cobra.Command {
 	var root string
 	command := newBacklogCommandWithDirectory(dependencies.Files, func(project string) (backlogPaths, error) {
 		d := dependencies
@@ -43,7 +73,7 @@ func newBacklogCommand(dependencies workspace.Dependencies) *cobra.Command {
 		}
 		return backlogDirectory(func(id workspace.ProjectID) (workspace.ProjectResult, error) {
 			return workspace.ShowProject(d, id)
-		})(project)
+		}, readers)(project)
 	})
 	command.PersistentFlags().StringVar(&root, "workspace", "", "physical workspace root (default: the workspace containing the current directory)")
 	return command
@@ -60,6 +90,11 @@ type backlogPaths struct {
 	waitingOnOwner, inWork                 func() (map[string]bool, error)
 	// deliveries reads the project's delivery records.
 	deliveries func() ([]delivery.Record, error)
+	// reviewers reads the live agents of the project with role reviewer, as
+	// ply agent list reads them: not gone and without a done status post.
+	reviewers func() ([]agentregister.Agent, error)
+	// jobs reads the heavy jobs that run or wait on this machine.
+	jobs func() (machine.Queue, error)
 	// projects opens the active backlog of another Project in the same workspace.
 	projects func(string) (backlog.Store, error)
 }
@@ -915,7 +950,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 	pipelineCommand := addFlags(&cobra.Command{
 		Use:     "pipeline",
 		Short:   "Show where the project's items stand in the pipeline",
-		Long:    "Show the pipeline phase (" + backlog.PipelinePhaseValues + ") of the project's items. The phase is computed at every read and never stored; list's phase stays as it is. The first rule that holds decides: a done item is prod when a completed delivery names it (ply delivery list: status installed, or integrated and pushed for a repository without install), and otherwise outside the pipeline; an item an active Epic of the project names is design when its agent's definition has design true (ply agent define), otherwise development; every other item is queue. Waiting on the owner or on another item does not move an item. review and test do not occur yet.\ncounts counts every item in each phase. items lists the --limit first of queue by priority (10 first, without a priority last, the oldest first among equals), every item in design, development, review and test, and the --limit latest of prod. since is when the item came to the phase: the delivery's installed_at, or integrated_at without install, for prod; the start of the time an Epic has named it for design and development, as ply backlog history reads it; and for queue the latest of creation, reopening and the end of the latest Epic period. since is null when that time is not recorded. agent is empty for an item without an agent.\nsources lists the Epics and the deliveries. When one cannot be read, its status is unavailable and the items fall back: no item is prod, design or development as that source would have made it. When the backlog or the workspace definitions, which hold the agent definitions, cannot be read, the command fails.",
+		Long:    "Show the pipeline phase (" + backlog.PipelinePhaseValues + ") of the project's items. The phase is computed at every read and never stored; list's phase stays as it is. The first rule that holds decides: a done item is prod when a completed delivery names it (ply delivery list: status installed, or integrated and pushed for a repository without install), and otherwise outside the pipeline; an item an active Epic of the project names is test while a heavy job of ply machine run (any --kind) runs or waits on this machine in a working copy of that Epic or of a Task under it, otherwise review while a live agent with role reviewer (not gone in Herdr, no done status post) stands in such a working copy, otherwise design when its agent's definition has design true (ply agent define), otherwise development; every other item is queue. Waiting on the owner or on another item does not move an item. review shows reviewer agents, as ply agent assignment --choice registers them for a review choice, not the owner's own review; test shows only while a heavy job runs or waits. When the reviewers are gone or done and no job runs or waits, the item falls back to the phase before.\ncounts counts every item in each phase. items lists the --limit first of queue by priority (10 first, without a priority last, the oldest first among equals), every item in design, development, review and test, and the --limit latest of prod. since is when the item came to the phase: the delivery's installed_at, or integrated_at without install, for prod; the start of the time an Epic has named it for design and development, as ply backlog history reads it; the earliest queued_at of its jobs for test; the earliest registered_at of its live reviewers for review; and for queue the latest of creation, reopening and the end of the latest Epic period. since is null when that time is not recorded. agent is empty for an item without an agent.\nsources lists epics, deliveries, agents (the register, Herdr and the project's status posts; a reviewer stands where ply agent list says, Herdr's foreground_cwd before its registered cwd, and only agents registered in the project count) and machine-queue. When one cannot be read, also when a post, status post or live job file of it cannot be read, its status is unavailable and the items fall back: no item is prod, design, development, review or test as that source would have made it. When the backlog or the workspace definitions, which hold the agent definitions, cannot be read, the command fails.",
 		Example: "  ply backlog pipeline --project ply\n  ply backlog pipeline --project ply --limit 5 --format json",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
@@ -1034,15 +1069,17 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 }
 
 // pipelineFacts reads what ply backlog pipeline needs besides the items, and
-// the status of the Epics and deliveries; one of them that cannot be read
-// gives no facts. The agent definitions are in the workspace definitions the
-// Project was resolved from, so a failure to read them fails the call.
+// the status of the Epics, deliveries, agents and machine queue; one of them
+// that cannot be read gives no facts. The agent definitions are in the
+// workspace definitions the Project was resolved from, so a failure to read
+// them fails the call.
 func pipelineFacts(paths backlogPaths, project string) (backlog.PipelineFacts, []agentListSource, error) {
 	var facts backlog.PipelineFacts
 	failure := "could not read the Epics of project " + project
+	var folders taskwork.EpicFolders
 	if paths.work != nil {
 		if work, err := paths.work(); err == nil {
-			if facts.Work, err = taskwork.EpicBacklogPeriods(work); err == nil {
+			if facts.Work, folders, err = taskwork.EpicBacklogWork(work); err == nil {
 				failure = ""
 			}
 		}
@@ -1055,6 +1092,39 @@ func pipelineFacts(paths backlogPaths, project string) (backlog.PipelineFacts, [
 		}
 	}
 	sources = append(sources, agentSource("deliveries", failure))
+	// Without the Epics no folder belongs to one, so no item is review or test.
+	failure = "could not read the agents"
+	if paths.reviewers != nil {
+		if reviewers, err := paths.reviewers(); err == nil {
+			facts.Review, failure = map[string]time.Time{}, ""
+			for _, r := range reviewers {
+				// Where the agent stands, as ply agent list reads it.
+				dir := r.Observed.ForegroundCwd
+				if dir == "" {
+					dir = r.Cwd
+				}
+				epic, _ := folders.Epic(dir)
+				registered, _ := time.Parse(time.RFC3339Nano, r.RegisteredAt)
+				earliest(facts.Review, epic.BacklogItems, registered)
+			}
+		}
+	}
+	sources = append(sources, agentSource("agents", failure))
+	failure = "could not read the machine queue"
+	if paths.jobs != nil {
+		// A live job whose file cannot be read may be in a working copy.
+		if queue, err := paths.jobs(); err == nil && len(queue.Unreadable) == 0 {
+			facts.Test, failure = map[string]time.Time{}, ""
+			for _, job := range append(queue.Running, queue.Waiting...) {
+				if job.Cwd != nil {
+					epic, _ := folders.Epic(*job.Cwd)
+					queued, _ := time.Parse(time.RFC3339, job.QueuedAt)
+					earliest(facts.Test, epic.BacklogItems, queued)
+				}
+			}
+		}
+	}
+	sources = append(sources, agentSource("machine-queue", failure))
 	defs, err := readAgentDefinitions(paths.workspace)
 	var p *workspacedef.Project
 	if err == nil {
@@ -1070,6 +1140,56 @@ func pipelineFacts(paths backlogPaths, project string) (backlog.PipelineFacts, [
 		}
 	}
 	return facts, sources, nil
+}
+
+// liveReviewers reads the agents registered in project with role reviewer
+// that are live as ply agent list reads them: Herdr knows the session (not
+// gone) and its status post in project is not done. Without an answer from
+// Herdr no agent is known to be live, and a post or status post that cannot
+// be read may be a reviewer that reported done, so each is an error.
+func liveReviewers(d agentRegisterDependencies, project workspace.ProjectRecord) ([]agentregister.Agent, error) {
+	store, err := d.store()
+	if err != nil {
+		return nil, err
+	}
+	records, unreadable, err := store.List()
+	if err != nil {
+		return nil, err
+	}
+	if len(unreadable) != 0 {
+		return nil, fmt.Errorf("%d posts of the agent register cannot be read", len(unreadable))
+	}
+	herdr := d.readHerdr()
+	if herdr.err != "" {
+		return nil, errors.New(herdr.err)
+	}
+	posts, invalid, err := agentStatusPosts(project)
+	if err != nil {
+		return nil, err
+	}
+	if len(invalid) != 0 {
+		return nil, fmt.Errorf("%d status posts of project %s cannot be read", len(invalid), project.ID)
+	}
+	// Herdr binds the whole register, as for ply agent list, so a newer post
+	// of another Project can take a pane; then the Project is filtered.
+	var live []agentregister.Agent
+	for _, agent := range agentregister.Merge(records, herdr.register(), agentStatuses(records, posts), nil) {
+		if agent.Project == string(project.ID) && agent.Role == taskactor.RoleReviewer && !slices.Contains(agent.Deviations, agentregister.DeviationGone) &&
+			(agent.Status == nil || agent.Status.State != agentstatus.StateDone) {
+			live = append(live, agent)
+		}
+	}
+	return live, nil
+}
+
+// earliest gives each of items the earliest of at and the time it has; a
+// zero time is unknown and gives way to a known one.
+func earliest(times map[string]time.Time, items []string, at time.Time) {
+	for _, id := range items {
+		if previous, ok := times[id]; !ok || previous.IsZero() || (!at.IsZero() && at.Before(previous)) {
+			times[id] = at
+		}
+	}
 }
 
 // completedDeliveries gives each item a completed delivery names the time the
@@ -1102,7 +1222,7 @@ func completedDeliveries(records []delivery.Record) map[string]time.Time {
 // backlogDirectory resolves a project ID to its backlog data path. Workspace
 // error details carry absolute paths, so only their class is kept; data path
 // errors carry none and are kept whole.
-func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, error)) func(string) (backlogPaths, error) {
+func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, error), readers pipelineReaders) func(string) (backlogPaths, error) {
 	return func(value string) (backlogPaths, error) {
 		id, err := workspace.ParseProjectID(value)
 		if err != nil {
@@ -1139,6 +1259,10 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 				}
 				return delivery.List(dir)
 			}
+			if readers.reviewers != nil {
+				paths.reviewers = func() ([]agentregister.Agent, error) { return readers.reviewers(result.Project) }
+			}
+			paths.jobs = readers.jobs
 			paths.archive, err = result.Project.Data().BacklogArchive()
 			return paths, err
 		}

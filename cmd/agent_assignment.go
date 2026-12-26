@@ -17,6 +17,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
+	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -34,6 +35,9 @@ type delegateLaunch struct {
 	executable, herdr string
 	starter           *string
 	plan              *agentregister.Plan
+	// role is reviewer for a start from a review choice, given to hello as
+	// PLY_AGENT_ROLE, and "" otherwise.
+	role string
 	// before are the agent CLI arguments before the flags of every start,
 	// such as resume <session>.
 	before  []string
@@ -55,6 +59,9 @@ func (in delegateLaunch) start(ctx context.Context, stderr io.Writer, state stat
 	}
 	env, bindTemp := agentBuildEnv(in.cwd, in.workspaceRoot, "", in.name, stderr)
 	env = append(env, plyAgentEnv(in.name, in.model, in.effort)...)
+	if in.role != "" {
+		env = append(env, agentRoleEnv+"="+in.role)
+	}
 	env = append(env, agentstart.StarterEnv(in.starter))
 	env = launchPlanEnv(env, in.plan)
 	ensureFolderTrust(ctx, stderr, state, config, in.provider, in.cwd, env)
@@ -65,6 +72,20 @@ func (in delegateLaunch) start(ctx context.Context, stderr io.Writer, state stat
 	return result, err
 }
 
+// reviewChoice tells whether the agent choice log of project holds choice as
+// a choose entry marked as a review. A log that cannot be read holds none.
+func reviewChoice(d workspace.Dependencies, project, choice string) bool {
+	if choice == "" {
+		return false
+	}
+	_, dir, err := agentChoiceDir(d, project)
+	if err != nil {
+		return false
+	}
+	entry, found, err := agentchoice.Find(dir, choice)
+	return err == nil && found && entry.Event == agentchoice.EventChoose && entry.Review
+}
+
 // assignmentSkillMention is how each supported provider invokes a skill from its initial prompt.
 var assignmentSkillMention = map[string]string{"claude": "/ply-assignment", "codex": "$ply-assignment"}
 
@@ -73,7 +94,7 @@ func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, state state
 	var timeout time.Duration
 	command := &cobra.Command{
 		Use: "assignment ASSIGNMENT-ID", Short: "Start Claude or Codex with the Assignment skill in a new visible Herdr tab",
-		Long: "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. --model and --effort, each optional, are passed to the agent CLI as goal-start does (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent's name in the register is --label in lower case, by default the Assignment ID in lower case (assignment-7); it must match " + agentregister.NamePattern.String() + " or the start is refused. The initial prompt passes it as --name, and the agent gets PLY_ACTOR=<name>, PLY_AGENT_STARTED_BY=ply and, when given, PLY_AGENT_MODEL and PLY_AGENT_EFFORT, which ply agent hello reads. After Herdr observes the agent, Ply waits within --timeout for its session ID and registers the delegate. JSON includes registered: true when it is registered. If the budget expires with the agent observed but without a session ID, the command succeeds with agent_observed and registered: false, and warns that the delegate must run ply agent hello. The first ref of the Assignment that names a plan (PLAN-<n> of --project or <project>:PLAN-<n>; PLAN-<n>/<step> does not) gives PLY_AGENT_PLAN=<project>:PLAN-<n>, which is stored as the agent's plan; when the Assignment cannot be read or that plan does not exist, the agent starts without it and one warning is written. A name that a live agent is registered with is refused before the tab opens; a gone post does not hold its name. The start is logged in the Project's agent choice log (ply agent choose log); --choice names the choice_id from ply agent choose it was made from, and an id the log does not hold as a choice gives a warning, never a stop. No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished." + folderTrustHelp,
+		Long: "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. --model and --effort, each optional, are passed to the agent CLI as goal-start does (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent's name in the register is --label in lower case, by default the Assignment ID in lower case (assignment-7); it must match " + agentregister.NamePattern.String() + " or the start is refused. The initial prompt passes it as --name, and the agent gets PLY_ACTOR=<name>, PLY_AGENT_STARTED_BY=ply and, when given, PLY_AGENT_MODEL and PLY_AGENT_EFFORT, which ply agent hello reads. After Herdr observes the agent, Ply waits within --timeout for its session ID and registers the delegate. JSON includes registered: true when it is registered. If the budget expires with the agent observed but without a session ID, the command succeeds with agent_observed and registered: false, and warns that the delegate must run ply agent hello. The first ref of the Assignment that names a plan (PLAN-<n> of --project or <project>:PLAN-<n>; PLAN-<n>/<step> does not) gives PLY_AGENT_PLAN=<project>:PLAN-<n>, which is stored as the agent's plan; when the Assignment cannot be read or that plan does not exist, the agent starts without it and one warning is written. A name that a live agent is registered with is refused before the tab opens; a gone post does not hold its name. The start is logged in the Project's agent choice log (ply agent choose log); --choice names the choice_id from ply agent choose it was made from, and an id the log does not hold as a choice gives a warning, never a stop. The agent is registered with role reviewer when --choice names a choice the log marks as a review (ply agent choose --author-provider and --author-model), and with role delegate otherwise; such a start gets PLY_AGENT_ROLE=reviewer, so its own ply agent hello --role delegate keeps reviewer, also when the start got no session ID. No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished." + folderTrustHelp,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !regexp.MustCompile(`^ASSIGNMENT-[1-9][0-9]*$`).MatchString(args[0]) {
@@ -147,8 +168,12 @@ func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, state state
 			if err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s gives the agent no plan: %v\n", args[0], err)
 			}
+			role, launchRole := "delegate", ""
+			if reviewChoice(workspaceDeps, project, choice) {
+				role, launchRole = taskactor.RoleReviewer, taskactor.RoleReviewer
+			}
 			result, startErr := delegateLaunch{
-				provider: provider, name: name, label: label, model: model, effort: effort,
+				provider: provider, name: name, label: label, model: model, effort: effort, role: launchRole,
 				cwd: physical, workspaceRoot: observed.Root, herdrWorkspace: herdrWorkspace,
 				executable: executable, herdr: runtime, starter: starter, plan: plan,
 				prompt:  mention + " " + args[0] + " --project " + project + " --workspace " + observed.Root + " --name " + name,
@@ -163,14 +188,14 @@ func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, state state
 					store, err := register.store()
 					if err == nil {
 						_, _, err = store.Hello(launchedAgent(result.Session, result.Pane, agentregister.Record{
-							Name: name, Role: "delegate",
+							Name: name, Role: role,
 							Project: project, Repo: repo, Cwd: physical, Provider: provider,
 							Model: model, Effort: effort,
 							StartedByAgent: starter, Plan: plan,
 						}), nil)
 					}
 					if err != nil {
-						fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not register delegate %s: %v\n", name, err)
+						fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not register %s %s: %v\n", role, name, err)
 					}
 					registered = err == nil
 				}

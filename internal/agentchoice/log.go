@@ -83,9 +83,9 @@ type Quota struct {
 
 // Entry is one choice, start or outcome. Reason is the agent's reason for
 // the level, or for an outcome; ChoiceReason is Ply's reason for the
-// provider and model. Code is set, and provider and model are left out, when
-// a choice found no model (no_provider, no_reviewer); an entry without code
-// has a model. An agent_close has the agent as Target, how the close ended
+// provider and model. Review marks a choose entry for a review. Code is
+// set, and provider and model are left out, when a choice found no model
+// (no_provider, no_reviewer); an entry without code has a model. An agent_close has the agent as Target, how the close ended
 // as Code and why as Reason. An agent_resume has the agent as Target and the
 // message that started its session again as Message. Entries written before
 // ids have none and get no outcome.
@@ -104,6 +104,7 @@ type Entry struct {
 	Model        string  `json:"model,omitempty"`
 	Effort       string  `json:"effort,omitempty"`
 	ChoiceReason string  `json:"choice_reason,omitempty"`
+	Review       bool    `json:"review,omitempty"`
 	Code         string  `json:"code,omitempty"`
 	Quota        []Quota `json:"quota,omitempty"`
 	Choice       string  `json:"choice,omitempty"`

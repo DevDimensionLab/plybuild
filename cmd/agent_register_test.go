@@ -1975,3 +1975,80 @@ func TestAgentHelloDoesNotWarnAboutTheLaunchPlanOfAnExistingPost(t *testing.T) {
 		t.Fatalf("post %+v", records)
 	}
 }
+
+func TestAgentHelloKeepsTheReviewerRoleOfAPlyStartOnlyAgainstDelegate(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		post           *agentregister.Record
+		role, wantRole string
+		wantRoleKept   bool
+	}{
+		{"a reviewer Ply started says delegate", &agentregister.Record{Role: "reviewer", StartedBy: agentregister.StartedByPly}, "delegate", "reviewer", true},
+		{"a delegate Ply started says reviewer", &agentregister.Record{Role: "delegate", StartedBy: agentregister.StartedByPly}, "reviewer", "reviewer", false},
+		{"a reviewer Ply started says planner", &agentregister.Record{Role: "reviewer", StartedBy: agentregister.StartedByPly}, "planner", "planner", false},
+		{"a reviewer the agent registered says delegate", &agentregister.Record{Role: "reviewer", StartedBy: agentregister.StartedByAgent}, "delegate", "delegate", false},
+		{"a new session says delegate", nil, "delegate", "delegate", false},
+		{"a new session says reviewer", nil, "reviewer", "reviewer", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := newAssignmentWorkspace(t)
+			state := registerSession(t, "s-1", "")
+			cwd := filepath.Join(root, "a", "app")
+			if c.post != nil {
+				post := *c.post
+				post.Actor, post.Name, post.Project, post.Provider, post.Cwd = "claude:s-1", "agent", "a", "claude", cwd
+				if _, _, err := agentregister.Open(state, time.Now).Hello(post, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hello := agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "agent", "--role", c.role, "--project", "a")
+			if hello.Agent.Role != c.wantRole || slices.Contains(hello.Agent.Deviations, agentregister.DeviationRoleKept) != c.wantRoleKept {
+				t.Fatalf("hello %+v", hello.Agent)
+			}
+			stored, err := agentPost(agentregister.Open(state, time.Now), "claude:s-1")
+			if err != nil || stored.Role != c.wantRole {
+				t.Fatalf("post %+v %v", stored, err)
+			}
+			text, err := runAgentRegister(t, &fakeAgentHerdr{}, cwd, "hello", "--name", "agent", "--role", c.role, "--project", "a")
+			if err != nil || strings.Contains(text, "deviation role_kept: Ply started the post as reviewer, so it keeps that role\n") != c.wantRoleKept {
+				t.Fatalf("text %q %v", text, err)
+			}
+		})
+	}
+}
+
+func TestAgentHelloTakesTheReviewerRoleOfAPlyStartFromItsEnvironmentOnlyAgainstDelegate(t *testing.T) {
+	for _, c := range []struct {
+		name, startedBy, roleEnv, role, wantRole string
+	}{
+		{"a Ply start as reviewer says delegate", "ply", "reviewer", "delegate", "reviewer"},
+		{"a Ply start as reviewer says planner", "ply", "reviewer", "planner", "planner"},
+		{"a Ply start as delegate says delegate", "ply", "delegate", "delegate", "delegate"},
+		{"a Ply start without a role says reviewer", "ply", "", "reviewer", "reviewer"},
+		{"the role without a Ply start is not read", "", "reviewer", "delegate", "delegate"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := newAssignmentWorkspace(t)
+			registerSession(t, "s-1", "")
+			clearAgentLaunchEnv(t)
+			t.Setenv("PLY_ACTOR", "agent")
+			t.Setenv("PLY_AGENT_STARTED_BY", c.startedBy)
+			t.Setenv("PLY_AGENT_ROLE", c.roleEnv)
+			hello := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a", "app"), "--name", "agent", "--role", c.role, "--project", "a")
+			if hello.Agent.Role != c.wantRole || slices.Contains(hello.Agent.Deviations, agentregister.DeviationRoleKept) != (c.wantRole != c.role) {
+				t.Fatalf("hello %+v", hello.Agent)
+			}
+		})
+	}
+}
+
+// clearAgentLaunchEnv removes the launch metadata the caller's own session
+// may have, so hello reads only what a test sets.
+func clearAgentLaunchEnv(t *testing.T) {
+	t.Helper()
+	for _, v := range os.Environ() {
+		if name, _, _ := strings.Cut(v, "="); strings.HasPrefix(name, "PLY_AGENT_") || name == "PLY_ACTOR" {
+			t.Setenv(name, "")
+		}
+	}
+}

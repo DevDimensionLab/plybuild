@@ -26,6 +26,10 @@ const (
 	DeviationHerdrSessionStale  = "herdr_session_stale"
 	DeviationModelNotAdvised    = "model_not_advised"
 	DeviationProviderNotAdvised = "provider_not_advised"
+	// DeviationRoleKept: hello said delegate for a post Ply started as
+	// reviewer, so the post kept the role it was started with. Only hello
+	// answers with it.
+	DeviationRoleKept = "role_kept"
 	// DeviationNeedsAnswerWithoutQuestion: an active needs_answer post has no
 	// waiting question from the same actor in the Project that holds the post.
 	DeviationNeedsAnswerWithoutQuestion = "needs_answer_without_question"

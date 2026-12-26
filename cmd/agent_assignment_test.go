@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentchoice"
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
@@ -55,9 +56,32 @@ func TestAgentAssignmentBuildsPullPrompt(t *testing.T) {
 	}
 }
 
-func startAssignmentWithSession(t *testing.T) (agentregister.Record, string, *fakeAgentHerdr) {
+// startAssignmentWithSession starts a delegate whose session Herdr reports,
+// with the entries in Project a's agent choice log and --choice choice when
+// it is not empty.
+func startAssignmentWithSession(t *testing.T, log []agentchoice.Entry, choice string) (agentregister.Record, string, *fakeAgentHerdr) {
+	t.Helper()
+	stored, cwd, herdr, _ := startAssignment(t, log, choice, "child")
+	return stored, cwd, herdr
+}
+
+// startAssignment starts a delegate as startAssignmentWithSession does, with
+// session as the session Herdr reports; without one no post is registered.
+// It also gives the environment the agent got.
+func startAssignment(t *testing.T, log []agentchoice.Entry, choice, session string) (agentregister.Record, string, *fakeAgentHerdr, []string) {
 	t.Helper()
 	root := createAssignmentWorkspace(t)
+	if len(log) != 0 {
+		_, dir, err := agentChoiceDir(workspace.SystemDependenciesAt(filepath.Join(root, "a", "app")), "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range log {
+			if err := agentchoice.Append(dir, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	state := registerSession(t, "", "starter")
 	addAgentPlan(t, root, "a")
 	if _, err := runAssignment(t, root, "x", "add", "--project", "a", "--title", "T", "--repo", "a-app", "--ref", "PLAN-1"); err != nil {
@@ -68,35 +92,47 @@ func startAssignmentWithSession(t *testing.T) (agentregister.Record, string, *fa
 		t.Fatal(err)
 	}
 	cwd := filepath.Join(root, "a/app")
-	child := herdrAgent("codex", "child", "w1:p2", "w1:t2", cwd)
+	child := herdrAgent("codex", session, "w1:p2", "w1:t2", cwd)
 	herdr := &fakeAgentHerdr{}
+	var env []string
 	command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, systemFolderTrustConfig, func(_ context.Context, in agentlaunch.Request) (agentlaunch.Result, error) {
 		if !in.WaitForSession {
 			t.Fatal("assignment launched without waiting for the session ID")
 		}
+		env = in.Env
 		herdr.agents = []agentwork.Observation{child}
-		return agentlaunch.Result{State: "agent_observed", Agent: "codex", Pane: child.Pane, Session: child.Session}, nil
+		return agentlaunch.Result{State: "agent_observed", Agent: "codex", Pane: child.Pane, Session: session}, nil
 	}, func() time.Time { return registerNow }, func(string) agentHerdr { return herdr })
 	var out bytes.Buffer
 	command.SetOut(&out)
 	command.SetErr(&bytes.Buffer{})
-	command.SetArgs([]string{"ASSIGNMENT-1", "--project", "a", "--cwd", cwd, "--herdr-workspace", "w1",
-		"--label", "My-Delegate", "--provider", "codex", "--model", "gpt-6.2-sol", "--effort", "medium", "--codex-bin", exe, "--herdr-bin", exe})
+	args := []string{"ASSIGNMENT-1", "--project", "a", "--cwd", cwd, "--herdr-workspace", "w1",
+		"--label", "My-Delegate", "--provider", "codex", "--model", "gpt-6.2-sol", "--effort", "medium", "--codex-bin", exe, "--herdr-bin", exe}
+	if choice != "" {
+		args = append(args, "--choice", choice)
+	}
+	command.SetArgs(args)
 	if err := command.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	stored, err := agentPost(agentregister.Open(state, time.Now), "codex:child")
+	if session == "" {
+		if !bytes.Contains(out.Bytes(), []byte(`"registered":false`)) {
+			t.Fatalf("expected a launch without registration, got %s", out.String())
+		}
+		return agentregister.Record{}, cwd, herdr, env
+	}
+	stored, err := agentPost(agentregister.Open(state, time.Now), "codex:"+session)
 	if err != nil {
 		t.Fatalf("read delegate immediately after assignment start: %v", err)
 	}
 	if !bytes.Contains(out.Bytes(), []byte(`"registered":true`)) {
 		t.Fatalf("expected registered launch, got %s", out.String())
 	}
-	return stored, cwd, herdr
+	return stored, cwd, herdr, env
 }
 
 func TestAgentAssignmentRegistersTheObservedDelegate(t *testing.T) {
-	stored, cwd, _ := startAssignmentWithSession(t)
+	stored, cwd, _ := startAssignmentWithSession(t, nil, "")
 	if stored.Name != "my-delegate" || stored.Role != "delegate" || stored.Project != "a" || stored.Repo != "a-app" ||
 		stored.Cwd != cwd || stored.Provider != "codex" || stored.Model != "gpt-6.2-sol" || stored.Effort != "medium" ||
 		stored.StartedBy != agentregister.StartedByPly || stored.RegisteredPane != "w1:p2" ||
@@ -105,8 +141,75 @@ func TestAgentAssignmentRegistersTheObservedDelegate(t *testing.T) {
 	}
 }
 
+func TestAgentAssignmentRegistersAReviewerForAReviewChoice(t *testing.T) {
+	log := []agentchoice.Entry{
+		{ID: "ch_00000000000a", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Review: true},
+		{ID: "ch_00000000000b", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol"},
+		{ID: "ch_00000000000c", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventGoalStart, By: "a-plan", Review: true},
+	}
+	for _, c := range []struct {
+		name, choice, role string
+	}{
+		{"a review choice", "ch_00000000000a", "reviewer"},
+		{"an ordinary choice", "ch_00000000000b", "delegate"},
+		{"without a choice", "", "delegate"},
+		{"an unknown choice", "ch_00000000000f", "delegate"},
+		{"an entry that is no choice", "ch_00000000000c", "delegate"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stored, _, _ := startAssignmentWithSession(t, log, c.choice)
+			if stored.Role != c.role {
+				t.Fatalf("role %q, want %q", stored.Role, c.role)
+			}
+		})
+	}
+}
+
+func TestAgentAssignmentReviewerStaysReviewerAfterItsHelloAsDelegate(t *testing.T) {
+	review := agentchoice.Entry{ID: "ch_00000000000a", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Review: true}
+	stored, cwd, herdr := startAssignmentWithSession(t, []agentchoice.Entry{review}, review.ID)
+	t.Setenv("CODEX_THREAD_ID", "child")
+	t.Setenv("HERDR_PANE_ID", "w1:p2")
+	answer := agentHelloJSON(t, herdr, cwd, "--name", "my-delegate", "--role", "delegate", "--project", "a", "--repo", "a-app").Agent
+	if stored.Role != "reviewer" || answer.Role != "reviewer" || !slices.Contains(answer.Deviations, agentregister.DeviationRoleKept) {
+		t.Fatalf("started %+v, hello %+v", stored, answer)
+	}
+}
+
+func TestAgentAssignmentWithoutASessionGivesAReviewChoiceTheReviewerRoleAtHello(t *testing.T) {
+	review := agentchoice.Entry{ID: "ch_00000000000a", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Review: true}
+	ordinary := agentchoice.Entry{ID: "ch_00000000000b", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol"}
+	for _, c := range []struct {
+		name, choice, role string
+		kept               bool
+	}{
+		{"a review choice", review.ID, "reviewer", true},
+		{"an ordinary choice", ordinary.ID, "delegate", false},
+		{"without a choice", "", "delegate", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, cwd, herdr, env := startAssignment(t, []agentchoice.Entry{review, ordinary}, c.choice, "")
+			if slices.Contains(env, "PLY_AGENT_ROLE=reviewer") != c.kept {
+				t.Fatalf("env %v", env)
+			}
+			// The agent's hello runs with what the start gave it.
+			clearAgentLaunchEnv(t)
+			for _, v := range env {
+				if name, value, _ := strings.Cut(v, "="); strings.HasPrefix(name, "PLY_") {
+					t.Setenv(name, value)
+				}
+			}
+			t.Setenv("CODEX_THREAD_ID", "child")
+			answer := agentHelloJSON(t, herdr, cwd, "--name", "my-delegate", "--role", "delegate", "--project", "a", "--repo", "a-app").Agent
+			if answer.Role != c.role || slices.Contains(answer.Deviations, agentregister.DeviationRoleKept) != c.kept {
+				t.Fatalf("hello %+v", answer)
+			}
+		})
+	}
+}
+
 func TestAgentAssignmentHelloKeepsTheSameDelegatePost(t *testing.T) {
-	stored, cwd, herdr := startAssignmentWithSession(t)
+	stored, cwd, herdr := startAssignmentWithSession(t, nil, "")
 	t.Setenv("CODEX_THREAD_ID", "child")
 	t.Setenv("HERDR_PANE_ID", "w1:p2")
 	answer := agentHelloJSON(t, herdr, cwd, "--name", "my-delegate", "--role", "delegate", "--project", "a", "--repo", "a-app").Agent

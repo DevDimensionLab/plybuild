@@ -26,6 +26,7 @@ func TestPipelinePhaseTakesTheFirstRuleThatHolds(t *testing.T) {
 		return s
 	}
 	working := Periods{"named": {{Start: pipelineTime(2)}}}
+	at := func(id string) map[string]time.Time { return map[string]time.Time{id: pipelineTime(4)} }
 	for _, test := range []struct {
 		name  string
 		item  Summary
@@ -42,6 +43,17 @@ func TestPipelinePhaseTakesTheFirstRuleThatHolds(t *testing.T) {
 		{"only ended Epic periods is the queue", open("x", "plan"), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2), End: pipelineTime(3)}}}}, PipelineQueue},
 		{"open with a delivery follows the open rules", open("x", "plan"), PipelineFacts{Delivered: map[string]time.Time{"x": pipelineTime(3)}}, PipelineQueue},
 		{"nothing is the queue", open("x", ""), PipelineFacts{}, PipelineQueue},
+		{"named with a job is test", open("named", "plan"), PipelineFacts{Work: working, Test: at("named"), Review: at("named")}, PipelineTest},
+		{"named by a design agent with a job is test", open("named", "designer"), PipelineFacts{Work: working, Test: at("named"), Design: map[string]bool{"designer": true}}, PipelineTest},
+		{"named with a reviewer is review", open("named", "plan"), PipelineFacts{Work: working, Review: at("named")}, PipelineReview},
+		{"named by a design agent with a reviewer is review", open("named", "designer"), PipelineFacts{Work: working, Review: at("named"), Design: map[string]bool{"designer": true}}, PipelineReview},
+		{"named without the reviewer falls back to development", open("named", "plan"), PipelineFacts{Work: working, Review: at("other")}, PipelineDevelopment},
+		{"named without the job falls back to review", open("named", "plan"), PipelineFacts{Work: working, Test: at("other"), Review: at("named")}, PipelineReview},
+		{"named without readable agents or queue is development", open("named", "plan"), PipelineFacts{Work: working}, PipelineDevelopment},
+		{"a job without an active Epic is the queue", open("x", "plan"), PipelineFacts{Test: at("x")}, PipelineQueue},
+		{"a reviewer without an active Epic is the queue", open("x", "plan"), PipelineFacts{Review: at("x")}, PipelineQueue},
+		{"closed and delivered with a job is prod", done("named"), PipelineFacts{Work: working, Test: at("named"), Delivered: map[string]time.Time{"named": pipelineTime(3)}}, PipelineProd},
+		{"closed with a reviewer is outside", done("named"), PipelineFacts{Work: working, Review: at("named")}, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got := NewPipeline([]Summary{test.item}, test.facts, 10)
@@ -76,6 +88,10 @@ func TestPipelineSinceComesFromWhatDecidedThePhase(t *testing.T) {
 		{"overlapping Epics are one period", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(3), End: pipelineTime(7)}, {Start: pipelineTime(5)}}}}, pipelineStamp(3)},
 		{"an earlier separate period does not count", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2), End: pipelineTime(3)}, {Start: pipelineTime(5)}}}}, pipelineStamp(5)},
 		{"an unrecorded start is null", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{}}}}, nil},
+		{"test is the earliest queued job", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2)}}}, Test: map[string]time.Time{"x": pipelineTime(6)}, Review: map[string]time.Time{"x": pipelineTime(5)}}, pipelineStamp(6)},
+		{"test without a readable time is null", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2)}}}, Test: map[string]time.Time{"x": {}}}, nil},
+		{"review is the earliest live reviewer", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2)}}}, Review: map[string]time.Time{"x": pipelineTime(5)}}, pipelineStamp(5)},
+		{"review without a readable time is null", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2)}}}, Review: map[string]time.Time{"x": {}}}, nil},
 		{"queue is the creation", item("x", StatusOpen), PipelineFacts{}, pipelineStamp(1)},
 		{"queue is the latest reopening", item("x", StatusOpen, StatusChange{pipelineTime(2).Format(time.RFC3339), StatusOpen}, StatusChange{pipelineTime(3).Format(time.RFC3339), StatusDone}, StatusChange{pipelineTime(4).Format(time.RFC3339), StatusOpen}), PipelineFacts{}, pipelineStamp(4)},
 		{"queue is the end of the latest Epic period", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2), End: pipelineTime(6)}, {Start: pipelineTime(3), End: pipelineTime(4)}}}}, pipelineStamp(6)},

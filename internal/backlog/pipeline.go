@@ -37,6 +37,14 @@ type PipelineFacts struct {
 	Delivered map[string]time.Time
 	// Design holds the names of the agents whose definition is design.
 	Design map[string]bool
+	// Review holds the items an active Epic names whose working copy a live
+	// reviewer agent stands in, with the earliest time one of them
+	// registered; a zero time is unknown.
+	Review map[string]time.Time
+	// Test holds the items an active Epic names whose working copy a heavy
+	// job runs or waits in, with the earliest time one of them was queued; a
+	// zero time is unknown.
+	Test map[string]time.Time
 }
 
 type PipelineCounts struct {
@@ -75,11 +83,14 @@ type pipelineEntry struct {
 //
 //  1. a done item is prod when facts.Delivered names it, and otherwise
 //     outside the pipeline;
-//  2. an item an active Epic names now is design when its agent is in
-//     facts.Design, and otherwise development;
-//  3. every other item is queue.
+//  2. an item an active Epic names now is test when facts.Test names it;
+//  3. such an item is review when facts.Review names it;
+//  4. such an item is design when its agent is in facts.Design, and
+//     otherwise development;
+//  5. every other item is queue.
 //
-// Since is when the item came to the phase: the delivery for prod, the start
+// Since is when the item came to the phase: the delivery for prod, the
+// earliest job for test, the earliest reviewer for review, the start
 // of the continuous time an Epic has named it for design and development,
 // and for queue the latest of creation, reopening and the end of the latest
 // Epic period. It is nil when that time is unknown.
@@ -98,9 +109,17 @@ func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
 		case item.Status == StatusDone:
 			entry.item.Phase, entry.since = PipelineProd, delivered
 		case namedNow(facts.Work[item.ID]):
-			entry.item.Phase, entry.since = PipelineDevelopment, workStart(facts.Work[item.ID])
-			if item.Agent != "" && facts.Design[item.Agent] {
-				entry.item.Phase = PipelineDesign
+			test, testing := facts.Test[item.ID]
+			review, reviewing := facts.Review[item.ID]
+			switch {
+			case testing:
+				entry.item.Phase, entry.since = PipelineTest, test
+			case reviewing:
+				entry.item.Phase, entry.since = PipelineReview, review
+			case item.Agent != "" && facts.Design[item.Agent]:
+				entry.item.Phase, entry.since = PipelineDesign, workStart(facts.Work[item.ID])
+			default:
+				entry.item.Phase, entry.since = PipelineDevelopment, workStart(facts.Work[item.ID])
 			}
 		default:
 			entry.item.Phase = PipelineQueue

@@ -36,6 +36,7 @@ const (
 
 const (
 	agentModelEnv         = "PLY_AGENT_MODEL"
+	agentRoleEnv          = "PLY_AGENT_ROLE"
 	agentEffortEnv        = "PLY_AGENT_EFFORT"
 	agentQuotaOverrideEnv = "PLY_AGENT_QUOTA_OVERRIDE"
 	agentProjectEnv       = "PLY_AGENT_PROJECT"
@@ -139,6 +140,7 @@ var agentDeviationText = map[string]string{
 	agentregister.DeviationDuplicateName:     "another live session is registered with this name",
 	agentregister.DeviationDuplicatePlanner:  "another live session is registered as planner of this project and repo",
 	agentregister.DeviationHerdrSessionStale: "Herdr shows an older session in this pane; this session has taken the pane",
+	agentregister.DeviationRoleKept:          "Ply started the post as reviewer, so it keeps that role",
 }
 
 // newAgentRegisterCommands are the commands that operate on registered agents.
@@ -181,6 +183,8 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"PLY_AGENT_REPO are checked like --project and --repo. PLY_AGENT_MODEL and PLY_AGENT_EFFORT supply the model and effort. Explicit flags\n" +
 			"take precedence. A new post takes its Task from PLY_AGENT_TASK and its plan from PLY_AGENT_PLAN (<project>:PLAN-<n>); an invalid\n" +
 			"plan gives a warning. A hello that replaces a post keeps its Task and plan. Use ply agent plan to change its plan.\n" +
+			"A post Ply started with role reviewer, or a start with PLY_AGENT_ROLE=reviewer, keeps role reviewer when hello says --role delegate,\n" +
+			"and hello answers with the deviation role_kept.\n" +
 			"The answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\n" +
 			"With role planner and a Project, hello also gives planning_companion_missing when the working directory is in a registered\n" +
 			"repository of the Project that is no planning companion; fixes holds the command that corrects it,\n" +
@@ -468,6 +472,12 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 		}
 		r.Task = os.Getenv(agentTaskEnv)
 	}
+	requested := r.Role
+	// A start from a review choice keeps the reviewer role against the
+	// skill's hello as delegate, also when hello creates the post.
+	if startedByPly && os.Getenv(agentRoleEnv) == taskactor.RoleReviewer && r.Role == "delegate" {
+		r.Role = taskactor.RoleReviewer
+	}
 	// A working directory in no workspace is outside every registered path.
 	inRepo := func(string) bool { return false }
 	found, err := d.readWorkspace()
@@ -521,10 +531,11 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 			}
 		}
 	}
-	_, created, err := store.Hello(r, supplied)
+	stored, created, err := store.Hello(r, supplied)
 	if err != nil {
 		return agentHello{}, err
 	}
+	roleKept := stored.Role != requested
 	warning := ""
 	if created && invalidPlan {
 		warning = agentPlanEnv + " is not <project>:PLAN-<n>; the post gets no plan from it"
@@ -544,6 +555,9 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 		if agent.Actor == r.Actor {
 			for deviation := range fixes {
 				agent.Deviations = append(agent.Deviations, deviation)
+			}
+			if roleKept {
+				agent.Deviations = append(agent.Deviations, agentregister.DeviationRoleKept)
 			}
 			return agentHello{agent.Record, agent.Observed, agent.Deviations, fixes, display, warning}, nil
 		}

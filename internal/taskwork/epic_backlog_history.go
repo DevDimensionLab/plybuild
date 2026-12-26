@@ -18,6 +18,10 @@ func EpicBacklogPeriods(work workspace.ProjectWork) (backlog.Periods, error) {
 	if err != nil {
 		return nil, err
 	}
+	return epicBacklogPeriods(registry, lifecycle, work.Project), nil
+}
+
+func epicBacklogPeriods(registry WorkItemRegistry, lifecycle WorkItemLifecycleSnapshot, project workspace.ProjectID) backlog.Periods {
 	events := map[EpicID][]WorkItemLifecycleEvent{}
 	for _, event := range lifecycle.Events {
 		if event.SubjectKind == "epic" {
@@ -27,7 +31,7 @@ func EpicBacklogPeriods(work workspace.ProjectWork) (backlog.Periods, error) {
 	}
 	periods := backlog.Periods{}
 	for _, epic := range registry.Epics {
-		if epic.ProjectID != work.Project {
+		if epic.ProjectID != project {
 			continue
 		}
 		if len(epic.BacklogItemChanges) == 0 {
@@ -40,7 +44,7 @@ func EpicBacklogPeriods(work workspace.ProjectWork) (backlog.Periods, error) {
 		}
 		addEpicPeriods(periods, epic, events[epic.ID])
 	}
-	return periods, nil
+	return periods
 }
 
 // Each binding or lifecycle change starts a new interval. Between events the

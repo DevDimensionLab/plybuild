@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
@@ -21,12 +23,17 @@ type inWorkWorld struct {
 	root, repo    string
 	oid           string
 	first, second string
+	// readers give ply backlog pipeline its reviewers and jobs; by default none.
+	readers pipelineReaders
 }
 
 func newInWorkWorld(t *testing.T) inWorkWorld {
 	t.Helper()
 	d, root := viewFixture(t)
-	w := inWorkWorld{d: d, root: root, repo: filepath.Join(root, "repo")}
+	w := inWorkWorld{d: d, root: root, repo: filepath.Join(root, "repo"), readers: pipelineReaders{
+		reviewers: func(workspace.ProjectRecord) ([]agentregister.Agent, error) { return nil, nil },
+		jobs:      func() (machine.Queue, error) { return machine.Queue{}, nil },
+	}}
 	if err := os.Mkdir(w.repo, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +107,7 @@ func (w inWorkWorld) createEpic(id string, items ...string) (string, error) {
 // backlog runs ply backlog in the workspace and gives stdout and stderr.
 func (w inWorkWorld) backlog(t *testing.T, args ...string) (string, string) {
 	t.Helper()
-	command := newBacklogCommand(workspace.SystemDependencies())
+	command := newBacklogCommandReading(workspace.SystemDependencies(), w.readers)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)

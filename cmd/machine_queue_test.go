@@ -120,7 +120,7 @@ func TestMachineRunRunsTheCommandAsTheQueuedJobAndEndsWithItsExitCode(t *testing
 	if err := json.Unmarshal([]byte(lines[3]), &job); err != nil {
 		t.Fatalf("job file %q: %v", lines[3], err)
 	}
-	want := map[string]any{"state": "running", "kind": "go-test", "agent": "plyapp-dev", "pid": float64(os.Getpid()), "estimate_seconds": float64(120),
+	want := map[string]any{"state": "running", "kind": "go-test", "agent": "plyapp-dev", "cwd": wd, "pid": float64(os.Getpid()), "estimate_seconds": float64(120),
 		"queued_at": "2026-12-25T21:00:00Z", "started_at": "2026-12-25T21:00:00Z"}
 	if !reflect.DeepEqual(job, want) {
 		t.Fatalf("job %v, want %v", job, want)
@@ -171,7 +171,7 @@ func TestMachineQueueShowsRunningAndWaitingJobs(t *testing.T) {
 
 	at := time.Date(2026, 12, 25, 20, 58, 0, 0, time.UTC)
 	for i, r := range []machine.JobRequest{
-		{Kind: "playwright", Agent: "plyapp-dev", PID: 41, Estimate: 20 * time.Minute},
+		{Kind: "playwright", Agent: "plyapp-dev", Cwd: "/w/plyapp/epic", PID: 41, Estimate: 20 * time.Minute},
 		{Kind: "playwright", PID: 42},
 		{Kind: "go-test", Agent: "machine-queue", PID: 43},
 	} {
@@ -182,9 +182,9 @@ func TestMachineQueueShowsRunningAndWaitingJobs(t *testing.T) {
 		defer place.Leave()
 	}
 	wantJSON := `{"kind":"MachineQueue@1","schema_version":1,"observed_at":"2026-12-25T21:00:00Z","max_running":2,` +
-		`"running":[{"kind":"playwright","agent":"plyapp-dev","pid":41,"estimate_seconds":1200,"queued_at":"2026-12-25T20:58:00Z","started_at":"2026-12-25T20:58:00Z","waited_seconds":0},` +
-		`{"kind":"go-test","agent":"machine-queue","pid":43,"estimate_seconds":null,"queued_at":"2026-12-25T20:59:00Z","started_at":"2026-12-25T20:59:00Z","waited_seconds":0}],` +
-		`"waiting":[{"kind":"playwright","agent":null,"pid":42,"estimate_seconds":null,"queued_at":"2026-12-25T20:58:30Z","started_at":null,"waited_seconds":90}],` +
+		`"running":[{"kind":"playwright","agent":"plyapp-dev","cwd":"/w/plyapp/epic","pid":41,"estimate_seconds":1200,"queued_at":"2026-12-25T20:58:00Z","started_at":"2026-12-25T20:58:00Z","waited_seconds":0},` +
+		`{"kind":"go-test","agent":"machine-queue","cwd":null,"pid":43,"estimate_seconds":null,"queued_at":"2026-12-25T20:59:00Z","started_at":"2026-12-25T20:59:00Z","waited_seconds":0}],` +
+		`"waiting":[{"kind":"playwright","agent":null,"cwd":null,"pid":42,"estimate_seconds":null,"queued_at":"2026-12-25T20:58:30Z","started_at":null,"waited_seconds":90}],` +
 		`"unreadable":[]}` + "\n"
 	if run := runMachineQueue(t, newMachineQueueCommand, dir, "", "--format", "json"); run.err != nil || run.stdout != wantJSON {
 		t.Fatalf("json %v\n%s\nwant\n%s", run.err, run.stdout, wantJSON)
