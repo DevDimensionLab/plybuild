@@ -19,6 +19,8 @@ type machineQueue struct {
 	poll time.Duration
 	// exit ends the process with the exit code of the command that ran.
 	exit func(int)
+	// after waits for --timeout from the start of the command.
+	after func(time.Duration) <-chan time.Time
 }
 
 func (q machineQueue) checkedDir() (string, error) {
@@ -30,10 +32,10 @@ func (q machineQueue) checkedDir() (string, error) {
 }
 
 func newMachineRunCommand(q machineQueue) *cobra.Command {
-	kind, estimate := "", ""
+	kind, estimate, timeout := "", "", ""
 	c := &cobra.Command{
-		Use: "run --kind <kind> [--estimate <duration>] -- <command> [args...]", Short: "Run a heavy command when this machine has a place for it",
-		Long: fmt.Sprintf("Wait in the one queue of heavy jobs on this machine, first come first served, until there is a place; then run the command with the stdin, stdout, stderr, working directory and environment of this process, and free the place when the command ends. At most %d heavy jobs run at once, and at most one of each --kind; a job passes earlier jobs that only wait for their own kind. --kind is a short name of your choice in lower-case letters, digits and hyphens, such as playwright, go-test or plycq. --estimate is how long you expect the command to take, such as 20m; ply machine queue shows it and nothing acts on it. The agent is PLY_ACTOR when it is set. One line on stderr tells who holds the places when the job has to wait, and one tells how long it waited when it starts. The exit code is the command's, or 128 plus the number of the signal the command died of. While the command runs, SIGTERM and SIGHUP are passed on to it; SIGINT and SIGQUIT are not, because Ctrl-C and Ctrl-\\ in a terminal reach the command directly. The place belongs to the process of ply machine run and is free when that process ends, also when it is killed while it waits. SIGKILL on ply machine run therefore frees the place while the command keeps running. The queue is in ~/.local/state/%s ($XDG_STATE_HOME when set). macOS and Linux.", machine.MaxHeavyJobs, machine.QueueDir),
+		Use: "run --kind <kind> [--estimate <duration>] [--timeout <duration>] -- <command> [args...]", Short: "Run a heavy command when this machine has a place for it",
+		Long: fmt.Sprintf("Wait in the one queue of heavy jobs on this machine, first come first served, until there is a place; then run the command with the stdin, stdout, stderr, working directory and environment of this process, and free the place when the command ends. At most %d heavy jobs run at once, and at most one of each --kind; a job passes earlier jobs that only wait for their own kind. --kind is a short name of your choice in lower-case letters, digits and hyphens, such as playwright, go-test or plycq. --estimate is how long you expect the command to take, such as 20m; ply machine queue shows it and nothing acts on it. The agent is PLY_ACTOR when it is set. One line on stderr tells who holds the places when the job has to wait, and one tells how long it waited when it starts. The command runs in a process group of its own. While it runs, SIGINT, SIGQUIT, SIGTERM and SIGHUP are passed on to that group, once for each that ply machine run gets, so Ctrl-C and Ctrl-\\ reach the command once. A command that reads from the terminal stops (SIGTTIN), so use ply machine run for jobs that do not read from the terminal. --timeout stops the command when it has run that long, at least one second, such as 15m, counted from when it starts, not from when it began to wait: one line on stderr says so, the process group gets SIGTERM, and SIGKILL when it is not gone after %s, the place is freed and the exit code is %d. This also stops a process whose parent has ended, as a test binary whose go test ended on SIGTERM; a process that has left the group (setsid or setpgid, as a daemon does) is not stopped. The exit code is the command's, or 128 plus the number of the signal the command died of. The place belongs to the process of ply machine run and is free when that process ends, also when it is killed while it waits. SIGKILL on ply machine run therefore frees the place while the command keeps running. The queue is in ~/.local/state/%s ($XDG_STATE_HOME when set). macOS and Linux.", machine.MaxHeavyJobs, machine.TimeoutKillAfter, machine.TimeoutExitCode, machine.QueueDir),
 		Args: cobra.ArbitraryArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := machine.ValidJobKind(kind); err != nil {
@@ -46,6 +48,13 @@ func newMachineRunCommand(q machineQueue) *cobra.Command {
 					return errors.New("invalid_arguments: --estimate must be a duration of at least one second, such as 20m")
 				}
 			}
+			var limit time.Duration
+			if c.Flags().Changed("timeout") {
+				var err error
+				if limit, err = time.ParseDuration(timeout); err != nil || limit < time.Second {
+					return errors.New("invalid_arguments: --timeout must be a duration of at least one second, such as 15m")
+				}
+			}
 			if len(args) == 0 {
 				return errors.New("invalid_arguments: give the command to run after --")
 			}
@@ -55,7 +64,8 @@ func newMachineRunCommand(q machineQueue) *cobra.Command {
 			}
 			code, err := machine.RunQueued(machine.QueuedRun{
 				Dir: dir, Job: machine.JobRequest{Kind: kind, Agent: q.actor(), PID: os.Getpid(), Estimate: expected}, Command: args,
-				Stdin: c.InOrStdin(), Stdout: c.OutOrStdout(), Stderr: c.ErrOrStderr(), Notice: c.ErrOrStderr(), Now: q.now, Poll: q.poll})
+				Stdin: c.InOrStdin(), Stdout: c.OutOrStdout(), Stderr: c.ErrOrStderr(), Notice: c.ErrOrStderr(), Now: q.now, Poll: q.poll,
+				Timeout: limit, After: q.after, KillAfter: machine.TimeoutKillAfter})
 			if err != nil {
 				return err
 			}
@@ -68,6 +78,7 @@ func newMachineRunCommand(q machineQueue) *cobra.Command {
 	c.Flags().SetInterspersed(false) // everything after the first argument is the command
 	c.Flags().StringVar(&kind, "kind", "", "kind of job, such as playwright, go-test or plycq (required)")
 	c.Flags().StringVar(&estimate, "estimate", "", "how long the command is expected to take, such as 20m; only shown")
+	c.Flags().StringVar(&timeout, "timeout", "", "stop the command when it has run this long, at least one second, such as 15m, counted from its start")
 	return c
 }
 

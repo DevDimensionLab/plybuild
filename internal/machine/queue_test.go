@@ -271,6 +271,76 @@ func queueHelper(args []string) int {
 			return 99
 		}
 		return code
+	case "timed": // timed <dir> <command>...: ply machine run --timeout 15m, whose time runs out on SIGUSR1 and whose grace after SIGTERM runs out on SIGUSR2
+		expired := map[syscall.Signal]chan time.Time{syscall.SIGUSR1: make(chan time.Time), syscall.SIGUSR2: make(chan time.Time)}
+		expire := make(chan os.Signal, 2)
+		signal.Notify(expire, syscall.SIGUSR1, syscall.SIGUSR2)
+		go func() {
+			for s := range expire {
+				close(expired[s.(syscall.Signal)])
+			}
+		}()
+		timers := []chan time.Time{expired[syscall.SIGUSR1], expired[syscall.SIGUSR2]}
+		after := func(time.Duration) <-chan time.Time {
+			if len(timers) == 0 {
+				fmt.Fprintln(os.Stderr, "a third timer")
+				os.Exit(95)
+			}
+			next := timers[0]
+			timers = timers[1:]
+			return next
+		}
+		code, err := RunQueued(QueuedRun{Dir: args[1], Job: JobRequest{Kind: "go-test", PID: os.Getpid()}, Command: args[2:],
+			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Notice: os.Stderr, Now: time.Now, Poll: 5 * time.Millisecond,
+			Timeout: 15 * time.Minute, After: after, KillAfter: TimeoutKillAfter})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "run failed:", err)
+			return 99
+		}
+		return code
+	case "spawn": // spawn <parent> <child> <direct|orphan>: start a child, as go test starts a test binary, and wait; ignore makes the parent ignore SIGTERM; orphan starts the child through a process that ends before spawn says started
+		if args[1] == "ignore" {
+			signal.Ignore(syscall.SIGTERM)
+		}
+		if args[3] == "orphan" {
+			middle := exec.Command(os.Args[0], helperCommand("middle", args[2])[1:]...)
+			middle.Stdout, middle.Stderr = os.Stdout, os.Stderr
+			if err := middle.Run(); err != nil {
+				return 96
+			}
+		} else if code := startChild(args[2]); code != 0 {
+			return code
+		}
+		fmt.Println("started in group", syscall.Getpgrp())
+		time.Sleep(2 * time.Minute)
+		return 0
+	case "middle": // middle <child>: start the child and end when it has set up its signals, as sh -c 'child & exit 0'
+		return startChild(args[1])
+	case "child": // child <ignore|trap|default|stay>: the child of spawn; it holds stdout until it ends
+		switch args[1] {
+		case "ignore":
+			signal.Ignore(syscall.SIGTERM)
+		case "trap":
+			terminated := make(chan os.Signal, 1)
+			signal.Notify(terminated, syscall.SIGTERM)
+			go func() {
+				<-terminated
+				fmt.Println("child got terminated")
+				os.Exit(6)
+			}()
+		case "stay": // name each SIGTERM and SIGHUP and go on
+			signals := make(chan os.Signal, 2)
+			signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP)
+			go func() {
+				for s := range signals {
+					fmt.Println("child got", s)
+				}
+			}()
+		}
+		_ = os.NewFile(3, "ready").Close()
+		time.Sleep(2 * time.Minute)
+		fmt.Println("child ended by itself") // a test that waits for the end of stdout sees it
+		return 0
 	case "hold": // hold <file>: fail when another command holds the file, else run until stdin ends
 		lock, err := filelock.Acquire(args[1], filelock.Options{Nonblocking: true})
 		if err != nil {
@@ -315,6 +385,23 @@ func queueHelper(args []string) int {
 	return 98
 }
 
+// startChild starts the child helper with mode and returns when it has set up
+// its signals.
+func startChild(mode string) int {
+	ready, readyW, err := os.Pipe()
+	if err != nil {
+		return 97
+	}
+	child := exec.Command(os.Args[0], helperCommand("child", mode)[1:]...)
+	child.Stdout, child.Stderr, child.ExtraFiles = os.Stdout, os.Stderr, []*os.File{readyW}
+	if err := child.Start(); err != nil {
+		return 96
+	}
+	_ = readyW.Close()
+	_, _ = io.Copy(io.Discard, ready)
+	return 0
+}
+
 type queuedRun struct {
 	t              *testing.T
 	command        *exec.Cmd
@@ -323,28 +410,30 @@ type queuedRun struct {
 	state          *os.ProcessState
 }
 
-// startRun starts ply machine run for one job. A test that hangs is ended
-// after a minute: the runs are killed and their commands' stdin closed, so
-// every read below returns.
+// startRun starts ply machine run for one job, as the leader of a new process
+// group, as a shell starts a foreground job. A test that hangs is ended after a
+// minute: the runs are killed and their commands' stdin closed, so every read
+// below returns.
 func startRun(t *testing.T, dir, kind, agent string, command []string) *queuedRun {
 	t.Helper()
-	return startRunIn(t, nil, dir, kind, agent, command)
+	return startHelper(t, append([]string{"run", dir, kind, agent}, command...))
 }
 
-// startRunInOwnGroup starts the run as the leader of a new process group, as a
-// shell starts a foreground job. The command stays in the group of its run.
-func startRunInOwnGroup(t *testing.T, dir, kind, agent string, command []string) *queuedRun {
+// startTimedRun starts ply machine run --timeout 15m, which runs out when the
+// run gets SIGUSR1, and whose grace after SIGTERM runs out on SIGUSR2.
+func startTimedRun(t *testing.T, dir string, command []string) *queuedRun {
 	t.Helper()
-	return startRunIn(t, &syscall.SysProcAttr{Setpgid: true}, dir, kind, agent, command)
+	return startHelper(t, append([]string{"timed", dir}, command...))
 }
 
-func startRunIn(t *testing.T, attr *syscall.SysProcAttr, dir, kind, agent string, command []string) *queuedRun {
+// startHelper starts the run in a group of its own, which the cleanup kills
+// with every process left in it.
+func startHelper(t *testing.T, args []string) *queuedRun {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	args := append([]string{"run", dir, kind, agent}, command...)
 	c := exec.CommandContext(ctx, os.Args[0], helperCommand(args...)[1:]...)
 	c.Env = append(os.Environ(), queueHelperVariable+"=1")
-	c.SysProcAttr = attr
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	pipes := [3][2]*os.File{}
 	for i := range pipes {
 		r, w, err := os.Pipe()
@@ -366,7 +455,7 @@ func startRunIn(t *testing.T, attr *syscall.SysProcAttr, dir, kind, agent string
 		cancel()
 		stop()
 		_ = run.stdin.Close()
-		_ = c.Process.Kill()
+		_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
 		run.wait()
 		_ = pipes[1][0].Close()
 		_ = pipes[2][0].Close()
@@ -414,6 +503,21 @@ func (r *queuedRun) outputEnds() {
 	r.t.Helper()
 	if rest, err := io.ReadAll(r.stdout); err != nil || len(rest) != 0 {
 		r.t.Fatalf("stdout %q, %v, want it to end", rest, err)
+	}
+}
+
+// started reads the line of a spawn command that it runs, checks that the
+// command has a process group of its own and has the cleanup kill that group.
+func (r *queuedRun) started() {
+	r.t.Helper()
+	line := r.line(r.stdout, "stdout")
+	group, err := strconv.Atoi(strings.TrimPrefix(line, "started in group "))
+	if err != nil {
+		r.t.Fatalf("stdout %q, want started in group <pgid>", line)
+	}
+	r.t.Cleanup(func() { _ = syscall.Kill(-group, syscall.SIGKILL) })
+	if group == r.command.Process.Pid {
+		r.t.Fatalf("the command is in the group %d of its run", group)
 	}
 }
 
@@ -591,26 +695,25 @@ func TestQueuedRunPassesTerminateAndHangupToItsCommand(t *testing.T) {
 	}
 }
 
-// Ctrl-C and Ctrl-\ reach every process of the foreground group, so the
-// command gets them from the terminal; a second one from its run could
-// interrupt the command's own cleanup.
-func TestQueuedRunLeavesInterruptAndQuitToTheTerminal(t *testing.T) {
+// The command has a process group of its own, so Ctrl-C and Ctrl-\ from the
+// terminal reach only the run, which passes each one on once.
+func TestQueuedRunPassesInterruptAndQuitToItsCommandOnce(t *testing.T) {
 	for _, s := range []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT} {
 		t.Run(s.String(), func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "queue")
-			run := startRunInOwnGroup(t, dir, "go-test", "", helperCommand("count", strconv.Itoa(int(s))))
+			run := startRun(t, dir, "go-test", "", helperCommand("count", strconv.Itoa(int(s))))
 			run.notice(noticeStarting)
 			run.output("started")
-			// As the terminal does: one signal to the group, which is the run and its command.
+			// As the terminal does: one signal to the foreground group of the run.
 			if err := syscall.Kill(-run.command.Process.Pid, s); err != nil {
 				t.Fatal(err)
 			}
 			run.output("signal 1")
-			// One that only the run gets is not for the command either.
 			run.signal(s)
+			run.output("signal 2")
 			// The run handles its signals in order, so the count is final when SIGTERM reaches the command.
 			run.signal(syscall.SIGTERM)
-			run.output("counted 1")
+			run.output("counted 2")
 			if code := run.wait().ExitCode(); code != 23 {
 				t.Fatalf("exit %d, want the 23 of the command", code)
 			}
@@ -633,6 +736,63 @@ func TestQueuedRunWhoseCommandDiesOfASignalEndsWith128PlusTheSignal(t *testing.T
 	}
 }
 
+// go test ends on SIGTERM without stopping the test binary it has started, so
+// the run stops the whole process group of the command, also a process whose
+// parent ended before the timeout, and kills it when it ignores SIGTERM. The
+// grace never runs out in these cases: the run ends because the group is gone.
+func TestQueuedRunPastItsTimeoutStopsTheProcessGroupOfItsCommandAndEndsWith124(t *testing.T) {
+	for name, tc := range map[string]struct{ parent, child, start string }{
+		"the group ends on SIGTERM":                     {"default", "trap", "direct"},
+		"a child left without parent ends on SIGTERM":   {"default", "trap", "orphan"},
+		"a child left without parent ignores SIGTERM":   {"default", "ignore", "orphan"},
+		"the command and its child both ignore SIGTERM": {"ignore", "ignore", "direct"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "queue")
+			run := startTimedRun(t, dir, helperCommand("spawn", tc.parent, tc.child, tc.start))
+			run.notice(noticeStarting)
+			run.started()
+			run.signal(syscall.SIGUSR1)
+			run.notice("ply machine run: the command ran past --timeout 15m0s; stopping it")
+			if tc.child == "trap" {
+				run.output("child got terminated")
+			}
+			if tc.child == "ignore" || tc.parent == "ignore" {
+				run.signal(syscall.SIGUSR2)
+			}
+			if code := run.wait().ExitCode(); code != 124 {
+				t.Fatalf("exit %d, want 124", code)
+			}
+			run.outputEnds()
+			if files := jobFiles(t, dir); len(files) != 0 {
+				t.Fatalf("job files left: %v", files)
+			}
+		})
+	}
+}
+
+// The group gets SIGTERM when the time runs out and SIGKILL only when the grace
+// has run out, and signals to the run still reach the group in between.
+func TestQueuedRunPastItsTimeoutKillsTheGroupOnlyAfterTheGrace(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	run := startTimedRun(t, dir, helperCommand("spawn", "ignore", "stay", "orphan"))
+	run.notice(noticeStarting)
+	run.started()
+	run.signal(syscall.SIGUSR1)
+	run.notice("ply machine run: the command ran past --timeout 15m0s; stopping it")
+	run.output("child got terminated")
+	run.signal(syscall.SIGHUP)
+	run.output("child got hangup")
+	run.signal(syscall.SIGUSR2)
+	if code := run.wait().ExitCode(); code != 124 {
+		t.Fatalf("exit %d, want 124", code)
+	}
+	run.outputEnds()
+	if files := jobFiles(t, dir); len(files) != 0 {
+		t.Fatalf("job files left: %v", files)
+	}
+}
+
 func TestQueuedRunOfAMissingCommandFailsAndLeavesTheQueue(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "queue")
 	var notice strings.Builder
@@ -643,5 +803,19 @@ func TestQueuedRunOfAMissingCommandFailsAndLeavesTheQueue(t *testing.T) {
 	}
 	if files := jobFiles(t, dir); len(files) != 0 {
 		t.Fatalf("job files left: %v", files)
+	}
+}
+
+// A command that has ended keeps its own exit code although its timeout ran
+// out before the run looked: both are ready, and the end of the command wins.
+func TestAwaitCommandPrefersTheEndOfTheCommandToItsTimeout(t *testing.T) {
+	expired := make(chan time.Time)
+	close(expired)
+	for range 100 {
+		done := make(chan error, 1)
+		done <- nil
+		if timedOut, err := awaitCommand(done, expired, nil, func(os.Signal) {}); timedOut || err != nil {
+			t.Fatalf("timed out %v, error %v, want the end of the command", timedOut, err)
+		}
 	}
 }

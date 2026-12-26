@@ -12,9 +12,19 @@ import (
 	"time"
 )
 
+// TimeoutKillAfter is how long a command that ran past its timeout has to end
+// after SIGTERM before it is killed.
+const TimeoutKillAfter = 10 * time.Second
+
+// TimeoutExitCode is the exit code of a run whose command ran past its
+// timeout, as GNU timeout has it.
+const TimeoutExitCode = 124
+
 // QueuedRun is one ply machine run: a command that waits for its place in the
-// queue of Dir. Notice gets the lines about waiting and starting; Poll is how
-// often a waiting run reads the queue.
+// queue of Dir. Notice gets the lines about waiting, starting and stopping;
+// Poll is how often a waiting run reads the queue. A Timeout above zero is
+// waited for with After from the start of the command, and so is KillAfter, the
+// grace after SIGTERM.
 type QueuedRun struct {
 	Dir            string
 	Job            JobRequest
@@ -24,17 +34,24 @@ type QueuedRun struct {
 	Notice         io.Writer
 	Now            func() time.Time
 	Poll           time.Duration
+	Timeout        time.Duration
+	After          func(time.Duration) <-chan time.Time
+	KillAfter      time.Duration
 }
 
 // RunQueued waits until the queue lets the job start, runs the command and
 // leaves the queue. The code is the command's exit code, or 128 plus the
-// signal the command died of.
+// signal the command died of, or TimeoutExitCode when it ran past Timeout.
 //
-// A run that waits handles no signal: its place goes with the process. While
-// the command runs, TERM and HUP are passed on to it, and the run waits for the
-// command and removes its entry. INT and QUIT are left to the terminal, which
-// sends them to the whole foreground group and so to the command itself: the
-// run only outlives them, since passing them on would give the command two.
+// A run that waits handles no signal: its place goes with the process. The
+// command runs in a process group of its own. While it runs, INT, QUIT, TERM
+// and HUP are passed on to that group, once for each the run gets; the terminal
+// reaches only the run, which is in its foreground group.
+//
+// A command that runs past Timeout is stopped with its whole process group:
+// SIGTERM to the group, and SIGKILL to the group when it is not gone after
+// KillAfter. Signals are still passed on meanwhile. A process that has left
+// the group is not stopped.
 func RunQueued(r QueuedRun) (int, error) {
 	queued := r.Now()
 	place, q, err := JoinQueue(r.Dir, r.Job, queued)
@@ -67,29 +84,83 @@ func RunQueued(r QueuedRun) (int, error) {
 func runCommand(r QueuedRun, signals <-chan os.Signal) (int, error) {
 	c := exec.Command(r.Command[0], r.Command[1:]...)
 	c.Stdin, c.Stdout, c.Stderr = r.Stdin, r.Stdout, r.Stderr
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := c.Start(); err != nil {
 		return 0, fmt.Errorf("command_failed: %w", err)
 	}
+	// The group has the pid of the command, and cannot get another leader while a member lives.
+	group := c.Process.Pid
+	forward := func(s os.Signal) { _ = syscall.Kill(-group, s.(syscall.Signal)) }
 	done := make(chan error, 1)
 	go func() { done <- c.Wait() }()
+	var timeout <-chan time.Time
+	if r.Timeout > 0 {
+		timeout = r.After(r.Timeout)
+	}
+	timedOut, err := awaitCommand(done, timeout, signals, forward)
+	if timedOut {
+		fmt.Fprintf(r.Notice, "ply machine run: the command ran past --timeout %s; stopping it\n", r.Timeout)
+		r.stop(group, done, signals, forward)
+		return TimeoutExitCode, nil
+	}
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, nil
+	case !errors.As(err, &exit):
+		return 0, fmt.Errorf("command_failed: %w", err)
+	}
+	if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return 128 + int(status.Signal()), nil
+	}
+	return exit.ExitCode(), nil
+}
+
+// awaitCommand passes signals on until the command ends or its timeout runs
+// out. A command that has ended when the timeout runs out is not timed out.
+func awaitCommand(done <-chan error, timeout <-chan time.Time, signals <-chan os.Signal, forward func(os.Signal)) (bool, error) {
 	for {
 		select {
+		case <-timeout:
+			select {
+			case err := <-done:
+				return false, err
+			default:
+				return true, nil
+			}
 		case s := <-signals:
-			if s == syscall.SIGTERM || s == syscall.SIGHUP {
-				_ = c.Process.Signal(s)
-			}
+			forward(s)
 		case err := <-done:
-			var exit *exec.ExitError
-			switch {
-			case err == nil:
-				return 0, nil
-			case !errors.As(err, &exit):
-				return 0, fmt.Errorf("command_failed: %w", err)
+			return false, err
+		}
+	}
+}
+
+// stop ends a command that ran past its timeout with its process group, and
+// returns when the command has ended and the group is gone, or when the group
+// has been killed and the command has ended.
+func (r QueuedRun) stop(group int, done <-chan error, signals <-chan os.Signal, forward func(os.Signal)) {
+	forward(syscall.SIGTERM)
+	kill := r.After(r.KillAfter)
+	poll := time.NewTicker(100 * time.Millisecond)
+	defer poll.Stop()
+	for ended := false; ; {
+		select {
+		case <-done:
+			ended, done = true, nil
+		case s := <-signals:
+			forward(s)
+		case <-poll.C:
+			// Only ESRCH tells that no process is left; macOS may answer EPERM for a group of zombies.
+			if ended && errors.Is(syscall.Kill(-group, 0), syscall.ESRCH) {
+				return
 			}
-			if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-				return 128 + int(status.Signal()), nil
+		case <-kill:
+			forward(syscall.SIGKILL)
+			if !ended {
+				<-done
 			}
-			return exit.ExitCode(), nil
+			return
 		}
 	}
 }

@@ -296,6 +296,7 @@ func init() {
 		actor: func() string { return os.Getenv("PLY_ACTOR") },
 		poll:  time.Second,
 		exit:  os.Exit,
+		after: time.After,
 	}
 	group.AddCommand(newMachineRunCommand(queue), newMachineQueueCommand(queue))
 	RootCmd.AddCommand(group)

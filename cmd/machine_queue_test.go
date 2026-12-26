@@ -3,8 +3,8 @@
 package cmd
 
 import (
-	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,22 +19,40 @@ import (
 type machineQueueRun struct {
 	stdout, stderr string
 	exits          []int
-	err            error
+	// timeouts holds each timeout the run waited for, with the jobs running and
+	// the stdout of the command when it began.
+	timeouts []string
+	err      error
 }
 
 // runMachineQueue runs ply machine run or queue on the queue in dir at a fixed time.
 func runMachineQueue(t *testing.T, command func(machineQueue) *cobra.Command, dir, stdin string, args ...string) machineQueueRun {
 	t.Helper()
 	var run machineQueueRun
+	// The command's output is copied by goroutines of exec while ply writes its own lines.
+	var out, errOut lockedBuffer
 	c := command(machineQueue{
 		dir:   func() (string, error) { return dir, nil },
 		now:   func() time.Time { return time.Date(2026, 12, 25, 21, 0, 0, 0, time.UTC) },
 		actor: func() string { return "plyapp-dev" },
 		poll:  time.Millisecond,
 		exit:  func(code int) { run.exits = append(run.exits, code) },
+		after: func(d time.Duration) <-chan time.Time {
+			queue, err := machine.ReadQueue(dir, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A timer begun before the command started finds no output; the minute only ends a test that would hang.
+			for deadline := time.Now().Add(time.Minute); out.String() == "" && time.Now().Before(deadline); {
+				time.Sleep(time.Millisecond)
+			}
+			run.timeouts = append(run.timeouts, fmt.Sprintf("%s with %s running and %q on stdout", d, queueRunning(queue), out.String()))
+			expired := make(chan time.Time)
+			close(expired)
+			return expired
+		},
 	})
 	c.SilenceUsage, c.SilenceErrors = true, true // as ExecuteE sets on the root
-	var out, errOut bytes.Buffer
 	c.SetIn(strings.NewReader(stdin))
 	c.SetOut(&out)
 	c.SetErr(&errOut)
@@ -53,6 +71,8 @@ func TestMachineRunRejectsBadArgumentsBeforeItTouchesTheQueue(t *testing.T) {
 		"invalid kind":     {[]string{"--kind", "Go_Test", "--", "true"}, "invalid_arguments: --kind must be 1 to 32 lower-case letters, digits and hyphens, and not begin with a hyphen"},
 		"invalid estimate": {[]string{"--kind", "go-test", "--estimate", "soon", "--", "true"}, "invalid_arguments: --estimate must be a duration of at least one second, such as 20m"},
 		"no estimate":      {[]string{"--kind", "go-test", "--estimate", "0s", "--", "true"}, "invalid_arguments: --estimate must be a duration of at least one second, such as 20m"},
+		"invalid timeout":  {[]string{"--kind", "go-test", "--timeout", "later", "--", "true"}, "invalid_arguments: --timeout must be a duration of at least one second, such as 15m"},
+		"short timeout":    {[]string{"--kind", "go-test", "--timeout", "500ms", "--", "true"}, "invalid_arguments: --timeout must be a duration of at least one second, such as 15m"},
 		"no command":       {[]string{"--kind", "go-test", "--"}, "invalid_arguments: give the command to run after --"},
 		"only flags":       {[]string{"--kind", "go-test"}, "invalid_arguments: give the command to run after --"},
 	} {
@@ -86,8 +106,8 @@ func TestMachineRunRunsTheCommandAsTheQueuedJobAndEndsWithItsExitCode(t *testing
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	if !reflect.DeepEqual(run.exits, []int{7}) {
-		t.Fatalf("exits %v, want the 7 of the command", run.exits)
+	if !reflect.DeepEqual(run.exits, []int{7}) || len(run.timeouts) != 0 {
+		t.Fatalf("exits %v, want the 7 of the command; timeouts %v, want none", run.exits, run.timeouts)
 	}
 	if want := "ply machine run: starting after waiting 0s\nto stderr\n"; run.stderr != want {
 		t.Fatalf("stderr %q, want %q", run.stderr, want)
@@ -113,6 +133,31 @@ func TestMachineRunRunsTheCommandAsTheQueuedJobAndEndsWithItsExitCode(t *testing
 	if run.err != nil || len(run.exits) != 0 || run.stdout != "--kind\n" {
 		t.Fatalf("a command that succeeds: error %v, exits %v, stdout %q", run.err, run.exits, run.stdout)
 	}
+}
+
+func TestMachineRunTimeoutCountsFromTheStartOfTheCommandAndEndsWith124(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	run := runMachineQueue(t, newMachineRunCommand, dir, "", "--kind", "go-test", "--timeout", "15m", "--", "/bin/sh", "-c", "echo started; exec sleep 600")
+	if run.err != nil || !reflect.DeepEqual(run.exits, []int{124}) {
+		t.Fatalf("error %v, exits %v, want 124", run.err, run.exits)
+	}
+	if want := []string{`15m0s with go-test running and "started\n" on stdout`, `10s with go-test running and "started\n" on stdout`}; !reflect.DeepEqual(run.timeouts, want) {
+		t.Fatalf("timeouts %v, want %v", run.timeouts, want)
+	}
+	if want := "ply machine run: starting after waiting 0s\nply machine run: the command ran past --timeout 15m0s; stopping it\n"; run.stderr != want {
+		t.Fatalf("stderr %q, want %q", run.stderr, want)
+	}
+	if left, err := filepath.Glob(filepath.Join(dir, "*.json")); err != nil || len(left) != 0 {
+		t.Fatalf("job files left: %v, %v", left, err)
+	}
+}
+
+func queueRunning(q machine.Queue) string {
+	var kinds []string
+	for _, j := range q.Running {
+		kinds = append(kinds, j.Kind)
+	}
+	return strings.Join(kinds, ",")
 }
 
 func TestMachineQueueShowsRunningAndWaitingJobs(t *testing.T) {

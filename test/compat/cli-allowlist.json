@@ -7269,10 +7269,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read registered Task progress, Epic summaries and human attention from one shared source capture. This is the inexpensive Home view: no live Git, Herdr or process checks, locks or writes. Progress keeps native facts separate from agent reports.",
+        "long": "Read registered Task progress, Epic summaries, human attention and stale work from one shared source capture. Stale work is active Epics and plans without a registered change for more than 7 days; it is only shown, nothing is removed. An Epic counts only once it has registered activity. This is the inexpensive Home view: no live Git, Herdr or process checks, locks or writes. Progress keeps native facts separate from agent reports.",
         "path": "ply workspace overview",
         "runnable": true,
-        "short": "Read Tasks, Epics and human attention together",
+        "short": "Read Tasks, Epics, human attention and stale work together",
         "suggest_for": null,
         "traverse_children": false,
         "use": "overview"
@@ -16019,6 +16019,102 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
+            "usage": "with --when-idle: the session that reported done, <provider>:<id>; an agent of another session is left"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "force",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "close despite the agent's state, uncommitted changes or other panes in the tab"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for close"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project of the registered agent"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "when-idle",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "wait until Herdr shows the agent idle or done, then close it if its status post still says done"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Close the Herdr tab of the named agent in the selected Project (by default the Project of the current directory).\nThe name comes from ply agent list. The name and session must identify one live Herdr pane.\nBy default, the agent must be idle or done, its Git worktree must be clean (a directory that is gone counts as clean), and the tab must contain only its pane.\n--force overrides the state, worktree and other-pane checks. Ply confirms that the tab is gone before reporting success.\nThe registration stays visible as gone in ply agent list. Use ply agent forget to remove it.\n--when-idle is the close of an agent that has reported done: ply agent-status set --state done starts it, as a process of its own, for an agent with role delegate or reviewer, with --actor as the session that reported done. It waits until Herdr shows the agent idle or done, for at most 30 minutes, then takes the lock a message delivery to the agent holds and reads the register, the agent's status post and the messages to it again. The tab is left when the agent is no longer registered with role delegate or reviewer, when the name is registered by another session than --actor, when the post does not say done or has expired (a message was delivered, or the agent works again), and when a message delivered to the agent is not yet taken; otherwise the tab is closed with the checks above. It cannot be combined with --force.\nA close with --when-idle is logged in the agent choice log (ply agent choose log --name <name>) as event agent_close with code closed, declined (the agent is left for one of the reasons above) or stopped (a check or the wait stopped it) and the reason. When the agent is already gone, nothing is logged.",
+        "path": "ply agent close",
+        "runnable": true,
+        "short": "Close the Herdr tab of a registered agent",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "close <name>"
+      },
+      "kind": "command_added",
+      "path": "ply agent close"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "actor",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
             "usage": "your agent label, <provider>:<id> (default: this session)"
           },
           {
@@ -16123,7 +16219,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "States: working, waiting_background, needs_answer, done, restart_ready, failed. --ref is an ID such as ASSIGNMENT-61, PLAN-36/arch or a backlog ID, never free text. --for is a Go duration such as 30m or 2h.\nPly sets reported_at and expires_at. Set again to renew; clear when you continue, finish or restart.\nFor needs_answer, set warns on stderr if no question waits for the actor in the Project or if questions could not be checked.",
+        "long": "States: working, waiting_background, needs_answer, done, restart_ready, failed. --ref is an ID such as ASSIGNMENT-61, PLAN-36/arch or a backlog ID, never free text. --for is a Go duration such as 30m or 2h.\nPly sets reported_at and expires_at. Set again to renew; clear when you continue, finish or restart.\nFor needs_answer, set warns on stderr if no question waits for the actor in the Project or if questions could not be checked.\ndone from an agent registered in the Project with role delegate or reviewer also starts ply agent close <name> --when-idle --actor <actor> as a process of its own, which closes the agent's tab when its turn has ended, unless a message delivered to it is not yet taken (see ply agent close). Other roles are never closed by a post.",
         "path": "ply agent-status set",
         "runnable": true,
         "short": "Replace your own post and print it",
@@ -19199,6 +19295,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "kind of job, such as playwright, go-test or plycq (required)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "timeout",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "stop the command when it has run this long, at least one second, such as 15m, counted from its start"
           }
         ],
         "has_args_validator": true,
@@ -19207,13 +19316,13 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Wait in the one queue of heavy jobs on this machine, first come first served, until there is a place; then run the command with the stdin, stdout, stderr, working directory and environment of this process, and free the place when the command ends. At most 2 heavy jobs run at once, and at most one of each --kind; a job passes earlier jobs that only wait for their own kind. --kind is a short name of your choice in lower-case letters, digits and hyphens, such as playwright, go-test or plycq. --estimate is how long you expect the command to take, such as 20m; ply machine queue shows it and nothing acts on it. The agent is PLY_ACTOR when it is set. One line on stderr tells who holds the places when the job has to wait, and one tells how long it waited when it starts. The exit code is the command's, or 128 plus the number of the signal the command died of. While the command runs, SIGTERM and SIGHUP are passed on to it; SIGINT and SIGQUIT are not, because Ctrl-C and Ctrl-\\ in a terminal reach the command directly. The place belongs to the process of ply machine run and is free when that process ends, also when it is killed while it waits. SIGKILL on ply machine run therefore frees the place while the command keeps running. The queue is in ~/.local/state/ply/machine-queue ($XDG_STATE_HOME when set). macOS and Linux.",
+        "long": "Wait in the one queue of heavy jobs on this machine, first come first served, until there is a place; then run the command with the stdin, stdout, stderr, working directory and environment of this process, and free the place when the command ends. At most 2 heavy jobs run at once, and at most one of each --kind; a job passes earlier jobs that only wait for their own kind. --kind is a short name of your choice in lower-case letters, digits and hyphens, such as playwright, go-test or plycq. --estimate is how long you expect the command to take, such as 20m; ply machine queue shows it and nothing acts on it. The agent is PLY_ACTOR when it is set. One line on stderr tells who holds the places when the job has to wait, and one tells how long it waited when it starts. The command runs in a process group of its own. While it runs, SIGINT, SIGQUIT, SIGTERM and SIGHUP are passed on to that group, once for each that ply machine run gets, so Ctrl-C and Ctrl-\\ reach the command once. A command that reads from the terminal stops (SIGTTIN), so use ply machine run for jobs that do not read from the terminal. --timeout stops the command when it has run that long, at least one second, such as 15m, counted from when it starts, not from when it began to wait: one line on stderr says so, the process group gets SIGTERM, and SIGKILL when it is not gone after 10s, the place is freed and the exit code is 124. This also stops a process whose parent has ended, as a test binary whose go test ended on SIGTERM; a process that has left the group (setsid or setpgid, as a daemon does) is not stopped. The exit code is the command's, or 128 plus the number of the signal the command died of. The place belongs to the process of ply machine run and is free when that process ends, also when it is killed while it waits. SIGKILL on ply machine run therefore frees the place while the command keeps running. The queue is in ~/.local/state/ply/machine-queue ($XDG_STATE_HOME when set). macOS and Linux.",
         "path": "ply machine run",
         "runnable": true,
         "short": "Run a heavy command when this machine has a place for it",
         "suggest_for": null,
         "traverse_children": false,
-        "use": "run --kind <kind> [--estimate <duration>] -- <command> [args...]"
+        "use": "run --kind <kind> [--estimate <duration>] [--timeout <duration>] -- <command> [args...]"
       },
       "kind": "command_added",
       "path": "ply machine run"
@@ -21216,76 +21325,6 @@
         "flags": [
           {
             "annotations": {},
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "force",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "close despite the agent's state, uncommitted changes or other panes in the tab"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for close"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Project of the registered agent"
-          }
-        ],
-        "has_args_validator": true,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "Close the Herdr tab of the named agent in the selected Project (by default the Project of the current directory).\nThe name comes from ply agent list. The name and session must identify one live Herdr pane.\nBy default, the agent must be idle or done, its Git worktree must be clean (a directory that is gone counts as clean), and the tab must contain only its pane.\n--force overrides the state, worktree and other-pane checks. Ply confirms that the tab is gone before reporting success.\nThe registration stays visible as gone in ply agent list. Use ply agent forget to remove it.",
-        "path": "ply agent close",
-        "runnable": true,
-        "short": "Close the Herdr tab of a registered agent",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "close <name>"
-      },
-      "kind": "command_added",
-      "path": "ply agent close"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
             "default": "text",
             "deprecated": "",
             "hidden": false,
@@ -22856,7 +22895,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "ply agent choose, ply agent start (also --here and --resume, which makes no new choice), ply workflow goal-start --apply and ply agent assignment log each choice and start in <project wrapper>/data/agent-choice/<UTC day>.jsonl. choose logs in its --project, else the Project that contains the working directory, also a choice that found no model, with its code; a start in the Project of the agent, Task or Assignment. A start is logged when that call started the agent or sent its prompt, also when a later step such as the register write fails; a repeated start of a finished receipt is not. With --here, where the agent replaces Ply, it is logged right before. The log never stops a choice or a start: a failure is a warning.\nply agent choose outcome logs an outcome on a choice or start; all outcomes stay and the latest holds.\nWithout --project the single Project whose wrapper contains the current directory is used. Entries are listed oldest first; --name keeps those asked for by, or starting, that name, and their outcomes.\nJSON is kind PlyAgentChoiceLog@1 with project, entries and invalid (files or lines that cannot be read, with file and error). Each entry has id (none on entries logged before ids), at, event (choose, agent_start, goal_start, assignment_start, outcome), by, target, level, reason (the agent's), provider, model, effort, choice_reason (Ply's), code (no_provider or no_reviewer, without provider and model, for a choice that found no model), quota per provider (remaining_percent, capacity_per_day, selectable, code, unknown, and counted_reserve: the reserve capacity_per_day counted, as in ply agent choose, null when none or logged before it), choice (the id of the choice a start was made from; a start without a level shows the level of that choice), seconds (ply agent start only: quota, the quota read and choice; prepare, the temp dirs with removal of those of done agents and the build caches; total, from the command's start until it logged the start, which with --here is right before folder trust and the agent, and in a tab after the agent got its prompt) and outcome (the latest outcome on the entry). An outcome entry has id, at, by, ref (the entry it judges), level_fit and model_fit (low, ok or high), reason and evidence. Fields that are not known are left out. Readers must accept events and fields they do not know.\n--summary adds summary: levels (per level) and models (per model) count the latest outcomes' level_fit and model_fit as low, ok and high, with unknown for an entry without a level or model.\nText lines are <at> <event> [<id>] [<provider> <model> <effort> | <code>] [for <target>] [level <level>] [choice <choice>] by <by>[: <reason>], each followed by its latest outcome as   outcome [level_fit <fit>] [model_fit <fit>] by <by>: <reason>[ (evidence <evidence>)]; outcome entries have no line of their own. Then invalid <file>: <error>, and with --summary summary level|model <name>: low <n> ok <n> high <n>.",
+        "long": "ply agent choose, ply agent start (also --here and --resume, which makes no new choice), ply workflow goal-start --apply and ply agent assignment log each choice and start in <project wrapper>/data/agent-choice/<UTC day>.jsonl. choose logs in its --project, else the Project that contains the working directory, also a choice that found no model, with its code; a start in the Project of the agent, Task or Assignment. A start is logged when that call started the agent or sent its prompt, also when a later step such as the register write fails; a repeated start of a finished receipt is not. With --here, where the agent replaces Ply, it is logged right before. The log never stops a choice or a start: a failure is a warning.\nply agent close --when-idle, which ply agent-status set --state done starts for a delegate or reviewer, logs how it ended as event agent_close for the agent (target), with code closed, declined (the agent was left: see ply agent close) or stopped (a check or the wait stopped it) and the reason.\nply agent choose outcome logs an outcome on a choice or start; all outcomes stay and the latest holds.\nWithout --project the single Project whose wrapper contains the current directory is used. Entries are listed oldest first; --name keeps those asked for by, or starting, that name, and their outcomes.\nJSON is kind PlyAgentChoiceLog@1 with project, entries and invalid (files or lines that cannot be read, with file and error). Each entry has id (none on entries logged before ids), at, event (choose, agent_start, goal_start, assignment_start, agent_close, outcome), by, target, level, reason (the agent's), provider, model, effort, choice_reason (Ply's), code (no_provider or no_reviewer, without provider and model, for a choice that found no model; closed, declined or stopped for an agent_close), quota per provider (remaining_percent, capacity_per_day, selectable, code, unknown, and counted_reserve: the reserve capacity_per_day counted, as in ply agent choose, null when none or logged before it), choice (the id of the choice a start was made from; a start without a level shows the level of that choice), seconds (ply agent start only: quota, the quota read and choice; prepare, the temp dirs with removal of those of done agents and the build caches; total, from the command's start until it logged the start, which with --here is right before folder trust and the agent, and in a tab after the agent got its prompt) and outcome (the latest outcome on the entry). An outcome entry has id, at, by, ref (the entry it judges), level_fit and model_fit (low, ok or high), reason and evidence. Fields that are not known are left out. Readers must accept events and fields they do not know.\n--summary adds summary: levels (per level) and models (per model) count the latest outcomes' level_fit and model_fit as low, ok and high, with unknown for an entry without a level or model.\nText lines are <at> <event> [<id>] [<provider> <model> <effort> | <code>] [for <target>] [level <level>] [choice <choice>] by <by>[: <reason>], each followed by its latest outcome as   outcome [level_fit <fit>] [model_fit <fit>] by <by>: <reason>[ (evidence <evidence>)]; outcome entries have no line of their own. Then invalid <file>: <error>, and with --summary summary level|model <name>: low <n> ok <n> high <n>.",
         "path": "ply agent choose log",
         "runnable": true,
         "short": "List the logged agent choices and starts of a Project",
