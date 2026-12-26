@@ -75,6 +75,8 @@ class DeliveryInstallTest(unittest.TestCase):
         self.fake = self.root / "fake"
         self.repo = self.root / "work" / "repo"
         self.releases = self.root / "work" / "releases"
+        self.tmp = self.root / "tmp"
+        self.tmp.mkdir()
         self.home = self.root / "home"
         self.destination = self.home / "go" / "bin" / "ply"
         write(self.root / "gitconfig", "")
@@ -105,9 +107,11 @@ class DeliveryInstallTest(unittest.TestCase):
         return subprocess.check_output(["git", "-C", str(self.repo), *args], env=self.environment(), text=True).strip()
 
     def run_script(self, *args, **env):
+        """Run the script; a setting given as None is left out."""
         environment = dict(self.environment(), FAKE_ROOT=str(self.fake), PATH=f"{self.root / 'path'}{os.pathsep}{os.environ['PATH']}",
-                           PLY_DELIVERY_COMMIT=self.commit, PLY_DELIVERY_BASIS="approval", PLY_DELIVERY_OPERATION="accept")
+                           TMPDIR=str(self.tmp), PLY_DELIVERY_COMMIT=self.commit, PLY_DELIVERY_BASIS="approval", PLY_DELIVERY_OPERATION="accept")
         environment.update(env)
+        environment = {k: v for k, v in environment.items() if v is not None}
         return subprocess.run([str(self.repo / "scripts" / "delivery-install"), *args], env=environment, capture_output=True, text=True)
 
     def installed_commit(self):
@@ -119,13 +123,19 @@ class DeliveryInstallTest(unittest.TestCase):
         calls = self.fake / "calls"
         return calls.read_text().split() if calls.exists() else []
 
-    def test_installs_the_global_ply_and_keeps_the_previous_release(self):
+    def installer_runs(self):
+        return [Path(p) for p in (self.fake / "installer-runs").read_text().split()]
+
+    def test_installs_the_global_ply_from_a_package_under_tmpdir_and_leaves_releases_alone(self):
+        before = sorted(self.releases.rglob("*"))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.installed_commit(), self.commit)
-        self.assertTrue((self.releases / ("ply-" + PREVIOUS)).is_dir())
+        [package] = self.installer_runs()
+        self.assertTrue(package.is_relative_to(self.tmp), package)
+        self.assertEqual(sorted(self.releases.rglob("*")), before)
 
-    def test_a_retry_reuses_the_package_of_a_failed_attempt(self):
+    def test_a_retry_builds_a_new_package_in_a_new_directory(self):
         write(self.fake / "acceptance-fails", "")
         self.assertNotEqual(self.run_script().returncode, 0)
         self.assertEqual(self.installed_commit(), OLD_COMMIT)
@@ -133,7 +143,15 @@ class DeliveryInstallTest(unittest.TestCase):
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.installed_commit(), self.commit)
-        self.assertEqual(self.package_calls(), ["package-cli"])
+        self.assertEqual(self.package_calls(), ["package-cli", "package-cli"])
+        self.assertEqual(len(list(self.tmp.iterdir())), 2)
+
+    def test_stops_without_tmpdir(self):
+        result = self.run_script(TMPDIR=None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TMPDIR", result.stderr)
+        self.assertEqual(self.package_calls(), [])
+        self.assertEqual(self.installed_commit(), OLD_COMMIT)
 
     def test_refuses_a_package_of_another_commit(self):
         result = self.run_script(FAKE_PACKAGE_COMMIT=self.commit[:7] + "c" * 33)
@@ -151,27 +169,6 @@ class DeliveryInstallTest(unittest.TestCase):
         result = self.run_script(PLY_DELIVERY_REAPPROVED="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.installed_commit(), self.commit)
-
-    def test_a_retry_after_midnight_reuses_the_package_by_its_manifest(self):
-        write(self.fake / "acceptance-fails", "")
-        yesterday = self.releases / ("ply-2000.01.01-" + self.commit[:7])
-        result = subprocess.run([str(self.repo / "scripts" / "with-go"), str(self.repo / "scripts" / "package-cli"), str(yesterday)], env=dict(self.environment(), FAKE_ROOT=str(self.fake)), capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        (self.fake / "acceptance-fails").unlink()
-        result = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.package_calls(), ["package-cli"])
-        self.assertEqual((self.fake / "installer-runs").read_text().split(), [str(next(yesterday.glob("ply-*-darwin-arm64")))])
-
-    def test_never_runs_an_installer_that_differs_from_its_manifest(self):
-        write(self.fake / "acceptance-fails", "")
-        self.assertNotEqual(self.run_script().returncode, 0)
-        (self.fake / "acceptance-fails").unlink()
-        installer = next(self.releases.glob("ply-*/ply-*-darwin-arm64/ply-install"))
-        write(installer, "#!/bin/sh\ntouch \"$FAKE_ROOT/tampered-ran\"\n", 0o755)
-        self.assertNotEqual(self.run_script().returncode, 0)
-        self.assertFalse((self.fake / "tampered-ran").exists())
-        self.assertEqual(self.installed_commit(), OLD_COMMIT)
 
     def test_a_revert_stops_at_a_changed_schema_with_a_copy(self):
         write(self.fake / "impact.json", json.dumps(COPY_IMPACT))

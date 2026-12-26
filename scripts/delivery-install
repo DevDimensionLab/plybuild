@@ -5,12 +5,12 @@ Usage: scripts/delivery-install                     package, accept, check consu
        scripts/delivery-install --installed-commit  print the source_commit of the global ply
 
 The global ply is ~/go/bin/ply; PATH plays no part. The checkout must be clean
-at PLY_DELIVERY_COMMIT. A package in <checkout>/../releases/ whose manifest
-names the full commit, and whose pin, binary and installer match it, is
-reused; otherwise one is built into releases/ply-<version>. A registered
+at PLY_DELIVERY_COMMIT. Each run builds the package into a new directory under
+TMPDIR, and stops when TMPDIR is not set; the package must name the full
+commit in its manifest and match its pin, binary and installer. A registered
 consumer with a changed schema it keeps a copy of stops the install until a
 new godta card continues an accept (PLY_DELIVERY_REAPPROVED=1, basis
-approval); a revert always stops there. Previous releases are left in place.
+approval); a revert always stops there.
 PLY_GO must name the Go toolchain, as for scripts/with-go.
 """
 from datetime import datetime, timezone
@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 REPO = Path(__file__).resolve().parent.parent
 DESTINATION = Path.home() / "go" / "bin" / "ply"
@@ -51,15 +52,11 @@ def verified(package, commit):
     return pin if ok else None
 
 
-def package_for(releases, commit):
-    """Reuse the package of commit an earlier attempt built, or build one."""
-    found = [(p, pin) for p in sorted(releases.glob("ply-*/ply-*-darwin-arm64")) if not p.parent.is_symlink() and (pin := verified(p, commit))]
-    if len(found) > 1:
-        raise SystemExit(f"several packages of {commit}: {[str(p) for p, _ in found]}")
-    if found:
-        return str(found[0][0]), found[0][1]
+def package_for(tmp, commit):
+    """Build the package of commit into a new directory under tmp."""
     version = datetime.now(timezone.utc).strftime("%Y.%m.%d") + "-" + commit[:7]
-    built = run_json([str(REPO / "scripts/with-go"), str(REPO / "scripts/package-cli"), str(releases / ("ply-" + version))])
+    work = Path(tempfile.mkdtemp(prefix="release.", dir=tmp))
+    built = run_json([str(REPO / "scripts/with-go"), str(REPO / "scripts/package-cli"), str(work / ("ply-" + version))])
     package = Path(built["package"])
     pin = verified(package, commit)
     if pin is None or pin != built["manifest_sha256"]:
@@ -86,12 +83,15 @@ def main():
         return
     if sys.argv[1:]:
         raise SystemExit(__doc__)
+    tmp = os.environ.get("TMPDIR")
+    if not tmp:
+        raise SystemExit("TMPDIR is not set; the package is built in a new directory under TMPDIR")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     if commit != os.environ.get("PLY_DELIVERY_COMMIT", commit):
         raise SystemExit(f"checkout is at {commit}, not the delivered {os.environ['PLY_DELIVERY_COMMIT']}")
     if not DESTINATION.is_file():
         raise SystemExit(f"no global ply at {DESTINATION} to replace")
-    package, pin = package_for(REPO.parent / "releases", commit)
+    package, pin = package_for(tmp, commit)
     subprocess.run([str(REPO / "test/cb01a_acceptance.sh"), package, pin], cwd=REPO, check=True, stdout=sys.stderr)
     check_consumers(package)
     subprocess.run([os.path.join(package, "ply-install"), "--package", package, "--destination", str(DESTINATION), "--sha256", pin], check=True, stdout=sys.stderr)

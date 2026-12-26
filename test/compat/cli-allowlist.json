@@ -761,6 +761,89 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply backlog pipeline --project ply\n  ply backlog pipeline --project ply --limit 5 --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for pipeline"
+          },
+          {
+            "annotations": {},
+            "default": "10",
+            "deprecated": "",
+            "hidden": false,
+            "name": "limit",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "int",
+            "usage": "how many of the next in queue and of the latest in prod to list"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Show the pipeline phase (queue, design, development, review, test, prod) of the project's items. The phase is computed at every read and never stored; list's phase stays as it is. The first rule that holds decides: a done item is prod when a completed delivery names it (ply delivery list: status installed, or integrated and pushed for a repository without install), and otherwise outside the pipeline; an item an active Epic of the project names is design when its agent's definition has design true (ply agent define), otherwise development; every other item is queue. Waiting on the owner or on another item does not move an item. review and test do not occur yet.\ncounts counts every item in each phase. items lists the --limit first of queue by priority (10 first, without a priority last, the oldest first among equals), every item in design, development, review and test, and the --limit latest of prod. since is when the item came to the phase: the delivery's installed_at, or integrated_at without install, for prod; the start of the time an Epic has named it for design and development, as ply backlog history reads it; and for queue the latest of creation, reopening and the end of the latest Epic period. since is null when that time is not recorded. agent is empty for an item without an agent.\nsources lists the Epics and the deliveries. When one cannot be read, its status is unavailable and the items fall back: no item is prod, design or development as that source would have made it. When the backlog or the workspace definitions, which hold the agent definitions, cannot be read, the command fails.",
+        "path": "ply backlog pipeline",
+        "runnable": true,
+        "short": "Show where the project's items stand in the pipeline",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "pipeline"
+      },
+      "kind": "command_added",
+      "path": "ply backlog pipeline"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply backlog status --project ply --value done 20261104-47530e79",
         "flags": [
           {

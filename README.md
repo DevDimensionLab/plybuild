@@ -1050,6 +1050,40 @@ It prints JSON with `state`, the observed `agent`, `name` and `effect_unknown`. 
 means only that Herdr saw that agent start; the skill's take and done are read with
 `ply assignment show`. Never rerun an uncertain launch without inspecting its pane.
 
+## Backlog pipeline
+
+`ply backlog pipeline` shows where a Project's backlog items stand on their way to
+production, computed from registered data at every read and never stored.
+
+```sh
+ply backlog pipeline --project ply                  # one line per item, then the counts
+ply backlog pipeline --project ply --limit 5 --format json
+```
+
+The phases are `queue`, `design`, `development`, `review`, `test` and `prod`; the first
+rule that holds decides. A done item is `prod` when a completed delivery names it
+(`ply delivery list`: status `installed`, or `integrated` and pushed for a repository
+without install), and otherwise outside the pipeline. An open item an active Epic names
+is `design` when its agent's definition has `design: true`, otherwise `development`.
+Every other open item is `queue`; waiting on the owner or on another item does not move
+it. `review` and `test` do not occur yet. `ply backlog list --phase` is unchanged.
+
+JSON is `PlyBacklogPipeline@1` with `project`, `observed_at`, `limit`, `counts` for all
+six phases (every item, also those not listed), one flat `items` list, `sources` and
+`invalid`. `items` has the `--limit` (default 10) first of `queue` by priority (10
+first, without a priority last, oldest first among equals; a stored `p1`, `p2` or
+`p3` from before the 1 to 10 scale counts as without a priority), every item in `design`,
+`development`, `review` and `test`, and the `--limit` latest of `prod`. Each item has
+`id`, `title`, `agent` (empty without one), `repos` (always a list), `phase` and
+`since`: `installed_at`, or `integrated_at` without install, for `prod`; the start of
+the time an Epic has named it for `design` and `development`, as `ply backlog history`
+reads it; for `queue` the latest of creation, reopening and the end of the latest Epic
+period; `null` when not recorded. `sources` lists `epics` and `deliveries` with
+`status` `ok` or `unavailable` and `error`; when one cannot be read the call still
+answers and its items fall back to the phase before. When the backlog or the workspace
+definitions (`ply-workspace.json`, which holds the agent definitions) cannot be read,
+the call fails.
+
 ## Plans
 
 A plan describes one larger piece of work so an agent and a human read the same thing:
@@ -1485,6 +1519,10 @@ On `--resume`, Ply reads learning again. Changes to the bound instructions or la
 environment give `input_mismatch`.
 `--print-prompt` uses the pinned provider, or the Claude form for an unpinned
 definition, without reading Herdr or quota.
+
+An agent definition may have `"design": true` (set with `ply agent define`, shown by
+`ply agent definition list` and `show`, left out when false). It says the agent's work
+is design; `ply backlog pipeline` shows that agent's items in work as `design`.
 
 An agent Ply starts with `ply agent start` (also `--here`), `ply workflow goal-start
 --apply` or `ply agent assignment` writes below `.build/` where Git ignores `.build/`.

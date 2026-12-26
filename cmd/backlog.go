@@ -13,11 +13,13 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/delivery"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/projectdata"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
 )
 
@@ -56,6 +58,8 @@ type backlogPaths struct {
 	members                                []workspace.RepoID
 	work                                   func() (workspace.ProjectWork, error)
 	waitingOnOwner, inWork                 func() (map[string]bool, error)
+	// deliveries reads the project's delivery records.
+	deliveries func() ([]delivery.Record, error)
 	// projects opens the active backlog of another Project in the same workspace.
 	projects func(string) (backlog.Store, error)
 }
@@ -91,7 +95,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 	var automationFilter, phaseFilter, outcome, removedValue, why, job, checked, next string
 	var repos, topics []string
 	var clearTags, clearPriority, clearType, noRepo bool
-	var noteNumber int
+	var noteNumber, limit int
 	addFlags := func(command *cobra.Command) *cobra.Command {
 		command.Flags().StringVar(&project, "project", "", "project ID")
 		command.Flags().StringVar(&format, "format", "text", "output format (text or json)")
@@ -908,6 +912,51 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			return nil
 		},
 	})
+	pipelineCommand := addFlags(&cobra.Command{
+		Use:     "pipeline",
+		Short:   "Show where the project's items stand in the pipeline",
+		Long:    "Show the pipeline phase (" + backlog.PipelinePhaseValues + ") of the project's items. The phase is computed at every read and never stored; list's phase stays as it is. The first rule that holds decides: a done item is prod when a completed delivery names it (ply delivery list: status installed, or integrated and pushed for a repository without install), and otherwise outside the pipeline; an item an active Epic of the project names is design when its agent's definition has design true (ply agent define), otherwise development; every other item is queue. Waiting on the owner or on another item does not move an item. review and test do not occur yet.\ncounts counts every item in each phase. items lists the --limit first of queue by priority (10 first, without a priority last, the oldest first among equals), every item in design, development, review and test, and the --limit latest of prod. since is when the item came to the phase: the delivery's installed_at, or integrated_at without install, for prod; the start of the time an Epic has named it for design and development, as ply backlog history reads it; and for queue the latest of creation, reopening and the end of the latest Epic period. since is null when that time is not recorded. agent is empty for an item without an agent.\nsources lists the Epics and the deliveries. When one cannot be read, its status is unavailable and the items fall back: no item is prod, design or development as that source would have made it. When the backlog or the workspace definitions, which hold the agent definitions, cannot be read, the command fails.",
+		Example: "  ply backlog pipeline --project ply\n  ply backlog pipeline --project ply --limit 5 --format json",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := validate(0)(cmd, args); err != nil {
+				return err
+			}
+			if limit < 0 {
+				return backlogInvalidArguments("--limit must be 0 or more")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store, archive, err := openArchive()
+			if err != nil {
+				return err
+			}
+			facts, sources, err := pipelineFacts(paths, project)
+			if err != nil {
+				return err
+			}
+			items, invalid, err := store.PipelineItems(archive, facts.Delivered)
+			if err != nil {
+				return err
+			}
+			pipeline := backlog.NewPipeline(items, facts, limit)
+			if format == "json" {
+				return writeBacklogJSON(cmd.OutOrStdout(), struct {
+					Kind          string                 `json:"kind"`
+					SchemaVersion int                    `json:"schema_version"`
+					Project       string                 `json:"project"`
+					ObservedAt    string                 `json:"observed_at"`
+					Limit         int                    `json:"limit"`
+					Counts        backlog.PipelineCounts `json:"counts"`
+					Items         []backlog.PipelineItem `json:"items"`
+					Sources       []agentListSource      `json:"sources"`
+					Invalid       []backlog.InvalidFile  `json:"invalid"`
+				}{backlog.PipelineKind, 1, project, time.Now().UTC().Format(time.RFC3339), limit, pipeline.Counts, pipeline.Items, sources, invalid})
+			}
+			return writeBacklogPipelineText(cmd.OutOrStdout(), pipeline, sources, invalid)
+		},
+	})
+	pipelineCommand.Flags().IntVar(&limit, "limit", 10, "how many of the next in queue and of the latest in prod to list")
 	archiveCommand := addFlags(&cobra.Command{
 		Use:   "archive <item-id>",
 		Short: "Move a done backlog item into an archive group; --new-group creates the group",
@@ -980,8 +1029,74 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			return writeBacklogArchivedItemsText(cmd.OutOrStdout(), archive, read.Items, "")
 		},
 	})
-	backlogCommand.AddCommand(listCommand, searchCommand, exportCommand, historyCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, waitCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand)
+	backlogCommand.AddCommand(listCommand, searchCommand, exportCommand, historyCommand, pipelineCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, waitCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand)
 	return backlogCommand
+}
+
+// pipelineFacts reads what ply backlog pipeline needs besides the items, and
+// the status of the Epics and deliveries; one of them that cannot be read
+// gives no facts. The agent definitions are in the workspace definitions the
+// Project was resolved from, so a failure to read them fails the call.
+func pipelineFacts(paths backlogPaths, project string) (backlog.PipelineFacts, []agentListSource, error) {
+	var facts backlog.PipelineFacts
+	failure := "could not read the Epics of project " + project
+	if paths.work != nil {
+		if work, err := paths.work(); err == nil {
+			if facts.Work, err = taskwork.EpicBacklogPeriods(work); err == nil {
+				failure = ""
+			}
+		}
+	}
+	sources := []agentListSource{agentSource("epics", failure)}
+	failure = "could not read the deliveries of project " + project
+	if paths.deliveries != nil {
+		if records, err := paths.deliveries(); err == nil {
+			facts.Delivered, failure = completedDeliveries(records), ""
+		}
+	}
+	sources = append(sources, agentSource("deliveries", failure))
+	defs, err := readAgentDefinitions(paths.workspace)
+	var p *workspacedef.Project
+	if err == nil {
+		p, err = selectAgentProject(defs, project)
+	}
+	if err != nil {
+		return facts, nil, &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the agent definitions of project " + project}
+	}
+	facts.Design = map[string]bool{}
+	for _, agent := range p.Agents {
+		if agent.Design {
+			facts.Design[agent.Name] = true
+		}
+	}
+	return facts, sources, nil
+}
+
+// completedDeliveries gives each item a completed delivery names the time the
+// latest of them completed: installed_at when it was installed, integrated_at
+// when it was pushed without install. A failed install and a revert do not
+// count. A time that cannot be read is zero.
+func completedDeliveries(records []delivery.Record) map[string]time.Time {
+	delivered := map[string]time.Time{}
+	for _, record := range records {
+		var at string
+		switch {
+		case record.Status == delivery.StatusInstalled && record.InstalledAt != nil:
+			at = *record.InstalledAt
+		case record.Status == delivery.StatusInstalled:
+		case record.Status == delivery.StatusIntegrated && record.PushedOID != nil:
+			at = record.IntegratedAt
+		default:
+			continue
+		}
+		completed, _ := time.Parse(time.RFC3339, at)
+		for _, id := range record.BacklogItems {
+			if previous, ok := delivered[id]; !ok || completed.After(previous) {
+				delivered[id] = completed
+			}
+		}
+	}
+	return delivered
 }
 
 // backlogDirectory resolves a project ID to its backlog data path. Workspace
@@ -1016,6 +1131,13 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 					return nil, err
 				}
 				return taskwork.ActiveEpicBacklogItems(work)
+			}
+			paths.deliveries = func() ([]delivery.Record, error) {
+				dir, err := result.Project.Data().Deliveries()
+				if err != nil {
+					return nil, err
+				}
+				return delivery.List(dir)
 			}
 			paths.archive, err = result.Project.Data().BacklogArchive()
 			return paths, err
@@ -1117,6 +1239,33 @@ func writeBacklogListText(out io.Writer, project, filter string, result backlog.
 		fmt.Fprintf(&b, "  phase: %s\n", item.Phase)
 	}
 	for _, invalid := range result.Invalid {
+		fmt.Fprintf(&b, "invalid: %s: %s\n", invalid.File, invalid.Error)
+	}
+	_, err := io.WriteString(out, b.String())
+	return err
+}
+
+func writeBacklogPipelineText(out io.Writer, pipeline backlog.Pipeline, sources []agentListSource, invalid []backlog.InvalidFile) error {
+	var b strings.Builder
+	for _, item := range pipeline.Items {
+		since := "-"
+		if item.Since != nil {
+			since = *item.Since
+		}
+		fmt.Fprintf(&b, "%s  %s  %s  %s%s", item.ID, item.Phase, since, item.Title, backlogTagsText("  repos: ", "", "", item.Repos, nil))
+		if item.Agent != "" {
+			fmt.Fprintf(&b, "  agent: %s", item.Agent)
+		}
+		b.WriteString("\n")
+	}
+	c := pipeline.Counts
+	fmt.Fprintf(&b, "queue %d, design %d, development %d, review %d, test %d, prod %d\n", c.Queue, c.Design, c.Development, c.Review, c.Test, c.Prod)
+	for _, source := range sources {
+		if source.Status != "ok" {
+			fmt.Fprintf(&b, "%s: %s: %s\n", source.Source, source.Status, source.Error)
+		}
+	}
+	for _, invalid := range invalid {
 		fmt.Fprintf(&b, "invalid: %s: %s\n", invalid.File, invalid.Error)
 	}
 	_, err := io.WriteString(out, b.String())

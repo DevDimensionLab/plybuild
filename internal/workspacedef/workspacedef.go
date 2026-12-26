@@ -45,6 +45,8 @@ type Agent struct {
 	Read     []string      `json:"read"`
 	Prompt   string        `json:"prompt"`
 	Enabled  bool          `json:"enabled"`
+	// Design says that the agent's work is design; absent when it is not.
+	Design bool `json:"design,omitempty"`
 }
 type AgentHandoff struct {
 	extensions

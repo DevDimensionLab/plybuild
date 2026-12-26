@@ -1,0 +1,236 @@
+package backlog
+
+import (
+	"cmp"
+	"slices"
+	"strconv"
+	"time"
+)
+
+// PipelineKind is the JSON kind of ply backlog pipeline.
+const PipelineKind = "PlyBacklogPipeline@1"
+
+// PipelinePhase is where an item stands in the Project's pipeline. Like
+// Phase it is computed at every read and never stored.
+type PipelinePhase string
+
+const (
+	PipelineQueue       PipelinePhase = "queue"
+	PipelineDesign      PipelinePhase = "design"
+	PipelineDevelopment PipelinePhase = "development"
+	PipelineReview      PipelinePhase = "review"
+	PipelineTest        PipelinePhase = "test"
+	PipelineProd        PipelinePhase = "prod"
+)
+
+// PipelinePhaseValues lists the pipeline phases in their order.
+const PipelinePhaseValues = "queue, design, development, review, test, prod"
+
+// PipelineFacts are what the pipeline reads besides the items.
+type PipelineFacts struct {
+	// Work holds the periods in which an active Epic of the Project named
+	// an item, as ply backlog history reads them; a period with a zero end
+	// is open, so an Epic names the item now.
+	Work Periods
+	// Delivered holds the items a completed delivery names, with the time
+	// the latest of them completed; a zero time is unknown.
+	Delivered map[string]time.Time
+	// Design holds the names of the agents whose definition is design.
+	Design map[string]bool
+}
+
+type PipelineCounts struct {
+	Queue       int `json:"queue"`
+	Design      int `json:"design"`
+	Development int `json:"development"`
+	Review      int `json:"review"`
+	Test        int `json:"test"`
+	Prod        int `json:"prod"`
+}
+
+type PipelineItem struct {
+	ID    string        `json:"id"`
+	Title string        `json:"title"`
+	Agent string        `json:"agent"`
+	Repos []string      `json:"repos"`
+	Phase PipelinePhase `json:"phase"`
+	Since *string       `json:"since"`
+}
+
+// Pipeline counts every item in each phase and lists a selection of them.
+type Pipeline struct {
+	Counts PipelineCounts
+	Items  []PipelineItem
+}
+
+type pipelineEntry struct {
+	item     PipelineItem
+	since    time.Time
+	priority int
+	created  time.Time
+}
+
+// NewPipeline gives every item its pipeline phase. The first rule that holds
+// decides:
+//
+//  1. a done item is prod when facts.Delivered names it, and otherwise
+//     outside the pipeline;
+//  2. an item an active Epic names now is design when its agent is in
+//     facts.Design, and otherwise development;
+//  3. every other item is queue.
+//
+// Since is when the item came to the phase: the delivery for prod, the start
+// of the continuous time an Epic has named it for design and development,
+// and for queue the latest of creation, reopening and the end of the latest
+// Epic period. It is nil when that time is unknown.
+//
+// Items lists the limit first of queue by priority, 10 first and without a
+// priority last, the oldest first among equals; every item in design,
+// development, review and test, those whose start is unknown first; and the
+// limit latest of prod. Counts counts every item in the pipeline.
+func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
+	phases := map[PipelinePhase][]pipelineEntry{}
+	for _, item := range items {
+		entry := pipelineEntry{item: PipelineItem{ID: item.ID, Title: item.Title, Agent: item.Agent, Repos: append([]string{}, item.Repos...)}}
+		switch delivered, ok := facts.Delivered[item.ID]; {
+		case item.Status == StatusDone && !ok:
+			continue
+		case item.Status == StatusDone:
+			entry.item.Phase, entry.since = PipelineProd, delivered
+		case namedNow(facts.Work[item.ID]):
+			entry.item.Phase, entry.since = PipelineDevelopment, workStart(facts.Work[item.ID])
+			if item.Agent != "" && facts.Design[item.Agent] {
+				entry.item.Phase = PipelineDesign
+			}
+		default:
+			entry.item.Phase = PipelineQueue
+			entry.created, _ = time.Parse(time.RFC3339Nano, item.CreatedAt)
+			entry.since = queuedSince(entry.created, item.StatusChanges, facts.Work[item.ID])
+			entry.priority, _ = strconv.Atoi(string(item.Priority))
+		}
+		if !entry.since.IsZero() {
+			since := entry.since.UTC().Format(time.RFC3339)
+			entry.item.Since = &since
+		}
+		phases[entry.item.Phase] = append(phases[entry.item.Phase], entry)
+	}
+	result := Pipeline{Counts: PipelineCounts{
+		Queue: len(phases[PipelineQueue]), Design: len(phases[PipelineDesign]), Development: len(phases[PipelineDevelopment]),
+		Review: len(phases[PipelineReview]), Test: len(phases[PipelineTest]), Prod: len(phases[PipelineProd]),
+	}, Items: []PipelineItem{}}
+	slices.SortFunc(phases[PipelineQueue], func(a, b pipelineEntry) int {
+		return cmp.Or(cmp.Compare(b.priority, a.priority), compareKnownFirst(a.created, b.created, false), cmp.Compare(a.item.ID, b.item.ID))
+	})
+	slices.SortFunc(phases[PipelineProd], func(a, b pipelineEntry) int {
+		return cmp.Or(compareKnownFirst(a.since, b.since, true), cmp.Compare(a.item.ID, b.item.ID))
+	})
+	for _, phase := range []PipelinePhase{PipelineQueue, PipelineDesign, PipelineDevelopment, PipelineReview, PipelineTest, PipelineProd} {
+		entries := phases[phase]
+		switch phase {
+		case PipelineQueue, PipelineProd:
+			entries = entries[:min(len(entries), max(limit, 0))]
+		default:
+			slices.SortFunc(entries, func(a, b pipelineEntry) int {
+				return cmp.Or(a.since.Compare(b.since), cmp.Compare(a.item.ID, b.item.ID))
+			})
+		}
+		for _, entry := range entries {
+			result.Items = append(result.Items, entry.item)
+		}
+	}
+	return result
+}
+
+// compareKnownFirst orders times ascending, or descending when latest is
+// set, with zero times last either way.
+func compareKnownFirst(a, b time.Time, latest bool) int {
+	switch {
+	case a.IsZero() != b.IsZero() && a.IsZero():
+		return 1
+	case a.IsZero() != b.IsZero():
+		return -1
+	case latest:
+		return b.Compare(a)
+	}
+	return a.Compare(b)
+}
+
+func namedNow(periods []Period) bool {
+	return slices.ContainsFunc(periods, func(p Period) bool { return p.End.IsZero() })
+}
+
+// workStart is the start of the continuous time the open period belongs to.
+// Periods of one Epic adjoin at each change of its items, and periods of two
+// Epics may overlap. A period without a recorded start makes it unknown.
+func workStart(periods []Period) time.Time {
+	if slices.ContainsFunc(periods, func(p Period) bool { return p.Start.IsZero() }) {
+		return time.Time{}
+	}
+	sorted := slices.SortedFunc(slices.Values(periods), func(a, b Period) int { return a.Start.Compare(b.Start) })
+	var start, end time.Time
+	open := false
+	for i, p := range sorted {
+		if i == 0 || !open && p.Start.After(end) {
+			start, end, open = p.Start, p.End, p.End.IsZero()
+			continue
+		}
+		if p.End.IsZero() {
+			open = true
+		} else if p.End.After(end) {
+			end = p.End
+		}
+	}
+	return start
+}
+
+func queuedSince(created time.Time, changes []StatusChange, work []Period) time.Time {
+	since := created
+	for _, change := range changes {
+		if at, err := time.Parse(time.RFC3339Nano, change.At); err == nil && change.Value == StatusOpen && at.After(since) {
+			since = at
+		}
+	}
+	for _, p := range work {
+		if p.End.After(since) {
+			since = p.End
+		}
+	}
+	return since
+}
+
+// PipelineItems reads the active items and, from the archive, those done
+// items named in delivered that are no longer active. Archive groups are read
+// only when one is needed. An item that is both, while an archive write
+// awaits removal of the active copy, is counted once.
+func (s Store) PipelineItems(archive Archive, delivered map[string]time.Time) ([]Summary, []InvalidFile, error) {
+	active, err := s.List()
+	if err != nil {
+		return nil, nil, err
+	}
+	items, invalid := active.Items, active.Invalid
+	known := make(map[string]bool, len(items))
+	for _, item := range items {
+		known[item.ID] = true
+	}
+	missing := false
+	for id := range delivered {
+		missing = missing || !known[id]
+	}
+	if !missing {
+		return items, invalid, nil
+	}
+	groups, archiveInvalid, err := archive.readAll()
+	if err != nil {
+		return nil, nil, err
+	}
+	invalid = append(invalid, archiveInvalid...)
+	for _, group := range groups {
+		for _, item := range group.Items {
+			if _, ok := delivered[item.ID]; ok && !known[item.ID] {
+				known[item.ID] = true
+				items = append(items, item.historySummary())
+			}
+		}
+	}
+	return items, invalid, nil
+}

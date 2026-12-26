@@ -89,3 +89,32 @@ func TestAgentDefinitionWorkIsALevel(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentDefinitionDesignIsSavedShownAndOmittedWhenFalse(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	file := filepath.Join(root, "agent.json")
+	define := func(design string) {
+		t.Helper()
+		raw := `{"name":"designer","role":"planner","repo":"a-app","work":"standard","enabled":true,"read":[],"prompt":""` + design + `}`
+		if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runAgentDefinition(t, "define", "--project", "a", "--file", file); err != nil {
+			t.Fatalf("define: %s %v", out, err)
+		}
+	}
+	define(`,"design":true`)
+	for _, args := range [][]string{{"definition", "show", "designer", "--project", "a"}, {"definition", "list", "--project", "a"}} {
+		if out, err := runAgentDefinition(t, args...); err != nil || !strings.Contains(out, `"design": true`) {
+			t.Fatalf("%v: %s %v", args, out, err)
+		}
+	}
+	stored, err := os.ReadFile(filepath.Join(root, "ply-workspace.json"))
+	if err != nil || !strings.Contains(string(stored), `"design": true`) {
+		t.Fatalf("stored definitions lack design: %v\n%s", err, stored)
+	}
+	define("")
+	if out, err := runAgentDefinition(t, "definition", "show", "designer", "--project", "a"); err != nil || strings.Contains(out, `"design"`) {
+		t.Fatalf("show after design was left out: %s %v", out, err)
+	}
+}
