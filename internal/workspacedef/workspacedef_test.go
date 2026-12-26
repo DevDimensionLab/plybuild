@@ -434,6 +434,32 @@ func TestMoveRepo(t *testing.T) {
 	}
 }
 
+func TestRenameAgent(t *testing.T) {
+	defs := Definitions{FormatVersion: 1, Projects: []Project{
+		{ID: "ply", Repos: []Repo{{ID: "plyapp", Path: "plyapp"}}, Agents: []Agent{{Name: "plyapp", Role: "planner", Repo: "plyapp"}, {Name: "ply-plan", Repo: "plyapp"}}},
+		{ID: "loop", Agents: []Agent{{Name: "loop-plan"}}},
+	}}
+	for _, tc := range []struct {
+		project, name, newName string
+		kind                   Kind
+	}{{"absent", "plyapp", "new", KindNotFound}, {"ply", "absent", "new", KindNotFound}, {"loop", "plyapp", "new", KindNotFound},
+		{"ply", "plyapp", "ply-plan", KindConflict}, {"ply", "plyapp", "loop-plan", KindConflict}, {"ply", "plyapp", "plyapp", KindConflict}} {
+		if _, err := RenameAgent(&defs, tc.project, tc.name, tc.newName); err == nil {
+			t.Fatalf("%+v accepted", tc)
+		} else {
+			requireKind(t, err, tc.kind)
+		}
+	}
+	if changed, err := RenameAgent(&defs, "ply", "plyapp", "plyapp-utvikling"); !changed || err != nil {
+		t.Fatalf("renamed: %v %v", changed, err)
+	}
+	// The repository with the same ID as the old name keeps it.
+	want := []Agent{{Name: "plyapp-utvikling", Role: "planner", Repo: "plyapp"}, {Name: "ply-plan", Repo: "plyapp"}}
+	if !reflect.DeepEqual(defs.Projects[0].Agents, want) || defs.Projects[0].Repos[0].ID != "plyapp" || defs.Projects[1].Agents[0].Name != "loop-plan" {
+		t.Fatalf("definitions %+v", defs)
+	}
+}
+
 func TestUpdateAddsRepoAndPreservesSemantics(t *testing.T) {
 	root := writeRoot(t, sample)
 	before, basis, err := Read(root)

@@ -47,3 +47,59 @@ func ValidateAgent(agent string) error {
 	}
 	return nil
 }
+
+// RenameAgent writes newName where an item, done or open, names the agent
+// name: its agent, the agent of an assessment and the author of a note. It
+// returns how many items changed. All items are written under one lock and no
+// item write is observed. A file that cannot be read stays as it is.
+func (s Store) RenameAgent(name, newName string) (int, error) {
+	if err := s.checkDirectory(); err != nil {
+		return 0, err
+	}
+	if err := validateRequiredAgent(newName); err != nil {
+		return 0, err
+	}
+	if _, err := os.Stat(s.dir); errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	unlock, err := s.lock()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	s.written = nil
+	items, _, err := s.ReadAll()
+	if err != nil {
+		return 0, err
+	}
+	changed := 0
+	for _, item := range items {
+		if !item.renameAgent(name, newName) {
+			continue
+		}
+		if err := s.write(item); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	return changed, nil
+}
+
+// renameAgent writes newName in the fields of the item that hold the agent
+// name, and reports whether any did.
+func (i *Item) renameAgent(name, newName string) bool {
+	renamed := false
+	rename := func(field *string) {
+		if *field == name {
+			*field, renamed = newName, true
+		}
+	}
+	rename(&i.Agent)
+	for j := range i.Assessments {
+		rename(&i.Assessments[j].Agent)
+	}
+	for j := range i.Notes {
+		rename(&i.Notes[j].Author)
+	}
+	return renamed
+}

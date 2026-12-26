@@ -641,3 +641,36 @@ func ioError(action string, err error) error {
 	}
 	return &Error{Class: ClassIOError, Detail: action + ": " + kind}
 }
+
+// RenameAgent gives the posts of project named name the name newName, and the
+// posts of every Project that name started the starter newName. Every other
+// field, registered_at too, stays. It returns how many posts changed, by the
+// Project of the post. A post that cannot be read stays as it is.
+func (s Store) RenameAgent(project, name, newName string) (map[string]int, error) {
+	changed := map[string]int{}
+	_, err := s.writeLocked(func() (Record, error) {
+		records, _, err := s.List()
+		if err != nil {
+			return Record{}, err
+		}
+		for _, r := range records {
+			named := r.Project == project && r.Name == name
+			started := r.StartedByAgent != nil && *r.StartedByAgent == name
+			if !named && !started {
+				continue
+			}
+			if named {
+				r.Name = newName
+			}
+			if started {
+				r.StartedByAgent = &newName
+			}
+			if _, err := s.write(r); err != nil {
+				return Record{}, err
+			}
+			changed[r.Project]++
+		}
+		return Record{}, nil
+	})
+	return changed, err
+}

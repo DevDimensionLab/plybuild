@@ -1,6 +1,8 @@
 // Package assignment stores a Project's Assignments as one JSON file each,
 // <directory>/ASSIGNMENT-<n>.json. An Assignment is written once by Add and
-// never changed. Add numbers under an exclusive lock on <directory>/.lock;
+// never changed, with one exception: RenameParty writes the new name of a
+// renamed agent in to and from of the messages that are not done. Add numbers
+// under an exclusive lock on <directory>/.lock, which RenameParty also holds;
 // reads take none. Errors are *Error with a fixed Class and a detail that
 // never contains absolute paths or the submitted text.
 package assignment
@@ -235,15 +237,8 @@ func (s Store) addLocked(assignment Assignment) (Assignment, error) {
 	}
 	assignment.ID = fmt.Sprintf("ASSIGNMENT-%d", highest+1)
 	assignment.CreatedAt = s.now().UTC().Format(timeLayout)
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(storedAssignment{assignment, assignment.replyRevision}); err != nil {
-		return Assignment{}, ioError("encode "+assignment.ID, err)
-	}
-	if err := s.replace(s.path(assignment.ID), buffer.Bytes(), 0o644); err != nil {
-		return Assignment{}, ioError("write "+assignment.ID, err)
+	if err := s.store(assignment); err != nil {
+		return Assignment{}, err
 	}
 	return assignment, nil
 }
@@ -518,4 +513,73 @@ func detail(err error) string {
 		return e.Detail
 	}
 	return err.Error()
+}
+
+// RenameParty writes newName where a message that is not done is to or from
+// the agent name, and returns how many Assignments changed. Nothing else of
+// the file changes, and done messages and every lifecycle stay as they are.
+// An Assignment or lifecycle that cannot be read stays as it is.
+func (s Store) RenameParty(name, newName string) (int, error) {
+	if !validLine(newName, maxNameRunes) {
+		return 0, invalidArguments("to and from must be agent names of at most 64 characters")
+	}
+	if _, err := os.Lstat(s.dir); errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	lock, err := filelock.Acquire(filepath.Join(s.dir, lockName), s.lock)
+	if err != nil {
+		return 0, &Error{Class: ClassIOError, Detail: "lock assignments"}
+	}
+	changed, err := s.renamePartyLocked(name, newName)
+	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
+		return changed, ioError("release assignments lock after renaming", releaseErr)
+	}
+	return changed, err
+}
+
+func (s Store) renamePartyLocked(name, newName string) (int, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, ioError("read assignments directory", err)
+	}
+	changed := 0
+	for _, entry := range entries {
+		if !filePattern.MatchString(entry.Name()) {
+			continue
+		}
+		id := strings.TrimSuffix(entry.Name(), fileSuffix)
+		a, err := s.read(id)
+		if err != nil || (a.To != name && a.From != name) {
+			continue
+		}
+		if l, _, err := s.readLifecycle(id); err != nil || l.State == StateDone {
+			continue
+		}
+		if a.To == name {
+			a.To = newName
+		}
+		if a.From == name {
+			a.From = newName
+		}
+		if err := s.store(a); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	return changed, nil
+}
+
+// store writes a as the content of its file.
+func (s Store) store(a Assignment) error {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(storedAssignment{a, a.replyRevision}); err != nil {
+		return ioError("encode "+a.ID, err)
+	}
+	if err := s.replace(s.path(a.ID), buffer.Bytes(), 0o644); err != nil {
+		return ioError("write "+a.ID, err)
+	}
+	return nil
 }

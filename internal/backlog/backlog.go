@@ -1,6 +1,6 @@
 // Package backlog stores a backlog as one JSON file per item in a directory
 // chosen by the caller. Item text and notes are kept byte for byte; notes only
-// grow, and so do the assessment log and the status changes. Add, AddFile, AddNote, Assess, SetStatus, SetTags, SetNoteTags, Attach and Archive hold an exclusive lock on <directory>/.lock; reads take none.
+// grow, and so do the assessment log and the status changes. Add, AddFile, AddNote, Assess, SetStatus, SetTags, SetNoteTags, Attach, Archive and RenameAgent hold an exclusive lock on <directory>/.lock; reads take none.
 // Attach writes only <directory>/attachments/<id>.json and new copies, never the item file.
 // Errors are *Error with a fixed Class and a detail that never contains
 // absolute paths or the submitted text.

@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,7 +124,7 @@ func selectAgentLearningProject(root string, defs *workspacedef.Definitions, pro
 		if err := validateAgentLearningProjectID(p.ID); err != nil {
 			return nil, err
 		}
-		info, err := os.Stat(filepath.Join(root, "agent-data", p.ID, name))
+		info, err := os.Stat(agentDataDir(root, p.ID, name))
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -153,7 +155,38 @@ func openAgentLearning(root, project, name string, now func() time.Time) (agentl
 	if err := validateAgentLearningProjectID(project); err != nil {
 		return agentlearning.Store{}, err
 	}
-	return agentlearning.Open(filepath.Join(root, "agent-data", project, name, "learning"), now), nil
+	return agentlearning.Open(filepath.Join(agentDataDir(root, project, name), "learning"), now), nil
+}
+
+// agentDataDir is the directory of what Ply keeps for one agent of a Project;
+// its learning is the only content.
+func agentDataDir(root, project, name string) string {
+	return filepath.Join(root, "agent-data", project, name)
+}
+
+// renameAgentLearning moves the directory of the agent name of project, with
+// its learning, to newName and reports whether it moved; without one there is
+// nothing to move. Learning under both names is refused with both paths:
+// nothing is merged. Without move it only checks.
+func renameAgentLearning(root, project, name, newName string, move bool) (bool, error) {
+	if err := validateAgentLearningProjectID(project); err != nil {
+		return false, err
+	}
+	from, to := agentDataDir(root, project, name), agentDataDir(root, project, newName)
+	if _, err := os.Lstat(from); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(to); err == nil {
+		return false, fmt.Errorf("agent learning exists under both names, %s and %s; nothing is merged: move or remove one of them", from, to)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if !move {
+		return false, nil
+	}
+	return true, os.Rename(from, to)
 }
 
 func writeAgentLearningList(w io.Writer, result agentlearning.ListResult) error {

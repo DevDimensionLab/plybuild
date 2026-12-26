@@ -634,3 +634,104 @@ func TestApprovalIsValidatedBeforeAnyWriteAndOnRead(t *testing.T) {
 		}
 	}
 }
+
+func TestRenamePartyRewritesToAndFromOfMessagesThatAreNotDone(t *testing.T) {
+	s, dir := lifecycleStore(t, 0)
+	message := func(to, from string) string {
+		t.Helper()
+		a, err := s.AddMessage("plyapp viser feil", "plyapp må rettes\n", []string{"plyapp"}, []string{"plyapp"}, to, from, "plyapp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ID
+	}
+	toOld, fromOld, doneID, others := message("plyapp", "ply-plan"), message("ply-plan", "plyapp"), message("plyapp", "ply-plan"), message("ply-plan", "owner")
+	work := mustAdd(t, s, "plyapp")
+	if _, err := s.Take(fromOld, 0, "claude:s-1"); err != nil {
+		t.Fatal(err)
+	}
+	taken, err := s.Take(doneID, 0, "plyapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Done(doneID, taken.Holder.Claim); err != nil {
+		t.Fatal(err)
+	}
+	// A stored reply keeps its reply revision.
+	reply := "ASSIGNMENT-6"
+	writeRaw(t, dir, reply+".json", `{
+  "id": "ASSIGNMENT-6",
+  "title": "Svar",
+  "text": "svar\n",
+  "created_at": "2026-11-12T08:14:03Z",
+  "repos": [
+    "plyapp"
+  ],
+  "to": "ply-plan",
+  "from": "plyapp",
+  "refs": [
+    "ASSIGNMENT-1"
+  ],
+  "reply_revision": 1
+}
+`)
+	read := func(id string) string {
+		t.Helper()
+		contents, err := os.ReadFile(filepath.Join(dir, id+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(contents)
+	}
+	before := map[string]string{}
+	for _, id := range []string{toOld, fromOld, doneID, others, work.ID, reply} {
+		before[id] = read(id)
+	}
+	lifecycles := map[string]string{fromOld: fileHash(t, recordPath(dir, fromOld)), doneID: fileHash(t, recordPath(dir, doneID))}
+
+	changed, err := s.RenameParty("plyapp", "plyapp-utvikling")
+	if err != nil || changed != 3 {
+		t.Fatalf("changed %d %v", changed, err)
+	}
+	// Only to and from change; title, text, repos, topics and refs keep the same string.
+	want := map[string]string{
+		toOld:   strings.Replace(before[toOld], `"to": "plyapp"`, `"to": "plyapp-utvikling"`, 1),
+		fromOld: strings.Replace(before[fromOld], `"from": "plyapp"`, `"from": "plyapp-utvikling"`, 1),
+		reply:   strings.Replace(before[reply], `"from": "plyapp"`, `"from": "plyapp-utvikling"`, 1),
+	}
+	for id, contents := range before {
+		expected, renamed := want[id]
+		if !renamed {
+			expected = contents
+		} else if expected == contents {
+			t.Fatalf("%s does not name the agent: %s", id, contents)
+		}
+		if got := read(id); got != expected {
+			t.Errorf("%s = %s, want %s", id, got, expected)
+		}
+	}
+	for id, hash := range lifecycles {
+		if fileHash(t, recordPath(dir, id)) != hash {
+			t.Errorf("lifecycle of %s was written", id)
+		}
+	}
+	if l, err := s.Lifecycle(fromOld); err != nil || l.State != StateTaken || l.Holder.Actor != "claude:s-1" {
+		t.Fatalf("taken message %+v %v", l, err)
+	}
+	if a, err := s.Read(reply); err != nil || a.From != "plyapp-utvikling" || a.replyRevision != 1 {
+		t.Fatalf("reply %+v %v", a, err)
+	}
+	if changed, err := s.RenameParty("plyapp", "plyapp-utvikling"); err != nil || changed != 0 {
+		t.Fatalf("repeated: %d %v", changed, err)
+	}
+}
+
+func TestRenamePartyWithoutAssignmentsChangesAndCreatesNothing(t *testing.T) {
+	s, dir := testStore(t)
+	if changed, err := s.RenameParty("plyapp", "plyapp-utvikling"); err != nil || changed != 0 {
+		t.Fatalf("changed %d %v", changed, err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("assignments directory: %v", err)
+	}
+}

@@ -613,3 +613,57 @@ func TestHelloAndAStartClearTheResumeMark(t *testing.T) {
 		})
 	}
 }
+
+func TestRenameAgentRenamesThePostsOfTheProjectAndTheStarterInEveryProject(t *testing.T) {
+	s := testStore(t)
+	old := "plyapp"
+	post := func(session, name, project string, starter *string) Record {
+		return Record{Actor: "claude:" + session, Name: name, Role: "planner", Project: project, Repo: "plyapp", Cwd: "/work", Provider: "claude", StartedBy: StartedByPly, StartedByAgent: starter}
+	}
+	for _, r := range []Record{
+		post("s-1", old, "ply", nil),
+		post("s-2", "delegate", "ply", &old),
+		post("s-3", "helper", "loop", &old),
+		post("s-4", old, "loop", nil),
+		post("s-5", "ply-plan", "ply", nil),
+	} {
+		if _, err := s.Put(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	untouched, err := os.ReadFile(s.path("claude:s-5"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return storeNow.Add(time.Hour) }
+	changed, err := s.RenameAgent("ply", old, "plyapp-utvikling")
+	if err != nil || !reflect.DeepEqual(changed, map[string]int{"ply": 2, "loop": 1}) {
+		t.Fatalf("changed %v %v", changed, err)
+	}
+	records, invalid, err := s.List()
+	if err != nil || len(invalid) != 0 || len(records) != 5 {
+		t.Fatalf("list %+v %+v %v", records, invalid, err)
+	}
+	starter := func(r Record) string {
+		if r.StartedByAgent == nil {
+			return ""
+		}
+		return *r.StartedByAgent
+	}
+	for i, want := range []struct{ name, starter string }{
+		{"plyapp-utvikling", ""}, {"delegate", "plyapp-utvikling"}, {"helper", "plyapp-utvikling"},
+		{old, ""}, // the name is renamed only in the posts of the Project
+		{"ply-plan", ""},
+	} {
+		r := records[i]
+		if r.Name != want.name || starter(r) != want.starter || r.Repo != "plyapp" || r.RegisteredAt != "2026-12-06T18:00:00Z" {
+			t.Errorf("%s: %+v, starter %q", r.Actor, r, starter(r))
+		}
+	}
+	if after, err := os.ReadFile(s.path("claude:s-5")); err != nil || string(after) != string(untouched) {
+		t.Fatalf("a post without the name was written: %s %v", after, err)
+	}
+	if changed, err := s.RenameAgent("ply", old, "plyapp-utvikling"); err != nil || len(changed) != 0 {
+		t.Fatalf("repeated: %v %v", changed, err)
+	}
+}

@@ -344,3 +344,37 @@ func writeJSON(path string, value any) error {
 	}
 	return atomicfile.Replace(path, append(body, '\n'), 0o600)
 }
+
+// RenameOwner gives the jobs owned by owner the owner newOwner and returns how
+// many changed. The id, runs and run lock of a job stay, and no editor is
+// checked. A stored wake job with content owned by owner is refused before
+// any job is written.
+func (s Store) RenameOwner(owner, newOwner string) (changed int, err error) {
+	lock, err := s.lock(".jobs", false)
+	if err != nil {
+		return 0, err
+	}
+	defer release(lock, &err)
+	jobs, err := s.readJobs()
+	if err != nil {
+		return 0, err
+	}
+	var owned []Job
+	for _, job := range jobs {
+		if job.Owner != owner {
+			continue
+		}
+		if job.Error != nil {
+			return 0, fail(job.Error.Code, job.ID+": "+job.Error.Description)
+		}
+		owned = append(owned, job.Job)
+	}
+	for _, job := range owned {
+		job.Owner, job.UpdatedAt = newOwner, time.Now().UTC()
+		if err := s.writeJob(job); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	return changed, nil
+}

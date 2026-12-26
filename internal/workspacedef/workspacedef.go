@@ -580,6 +580,35 @@ func MoveRepo(d *Definitions, project, id, newID, path, remote string) (bool, er
 	return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("Project %s is not defined", project)}
 }
 
+// RenameAgent gives the agent name of project the name newName; every other
+// field, its repo too, stays. A newName that an agent of any Project has is a
+// conflict: a name identifies one agent in the whole workspace.
+func RenameAgent(d *Definitions, project, name, newName string) (bool, error) {
+	var found *Agent
+	defined := false
+	for i := range d.Projects {
+		p := &d.Projects[i]
+		defined = defined || p.ID == project
+		for j := range p.Agents {
+			a := &p.Agents[j]
+			if a.Name == newName {
+				return false, &Error{Kind: KindConflict, Detail: fmt.Sprintf("agent %s is already defined in Project %s", newName, p.ID)}
+			}
+			if a.Name == name && p.ID == project {
+				found = a
+			}
+		}
+	}
+	switch {
+	case !defined:
+		return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("Project %s is not defined", project)}
+	case found == nil:
+		return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("agent %s is not defined in Project %s", name, project)}
+	}
+	found.Name = newName
+	return true, nil
+}
+
 // companionsRenaming is companions where repository id is named newID, or
 // left out when newID is empty. Companions that name id are copied; the slice
 // is the one given when none does.

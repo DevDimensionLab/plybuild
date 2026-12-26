@@ -954,3 +954,71 @@ func TestItemWrittenObserverRunsAfterUnlock(t *testing.T) {
 		t.Fatalf("item %q, observed %q, error %v", item.ID, observed, err)
 	}
 }
+
+func TestRenameAgentRewritesAgentAssessmentsAndNoteAuthorsOfOpenAndDoneItems(t *testing.T) {
+	store := testStore(t, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3)
+	add := func(agent string) string {
+		t.Helper()
+		item, err := store.AddWithAgentAndPriority("plyapp viser feil", "plyapp må rettes", agent, "", "", []string{"plyapp"}, []string{"plyapp"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item.ID
+	}
+	must := func(_ Item, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	done, open, other := add("plyapp"), add("ply-plan"), add("ply-plan")
+	must(store.Assess(done, Assessment{Outcome: OutcomeReady, Why: "plyapp kan ta den", Agent: "plyapp", Job: "backlog-round-plyapp"}))
+	must(store.AddNoteTagged(done, "plyapp: rettet", "plyapp", []string{"plyapp"}, nil))
+	must(store.AddNoteAs(done, "vekket", "loop:backlog-round-plyapp"))
+	must(store.SetStatus(done, StatusDone))
+	must(store.Assess(open, Assessment{Outcome: OutcomeOtherOwner, Why: "hører til ply-plan", Agent: "ply-plan"}))
+	must(store.AddNoteAs(open, "sendt videre", "plyapp"))
+	must(store.AddNoteAs(other, "plyapp er nevnt i teksten", "ply-plan"))
+	before := backlogFiles(t, store)
+
+	observed := store.WithItemWritten(func(item Item) { t.Errorf("item write of %s was observed", item.ID) })
+	changed, err := observed.RenameAgent("plyapp", "plyapp-utvikling")
+	if err != nil || changed != 2 {
+		t.Fatalf("changed %d %v", changed, err)
+	}
+	after := backlogFiles(t, store)
+	// Only the three fields that name an agent change; text, repos, topics,
+	// the job of an assessment and a loop author keep the same string.
+	want := map[string]string{
+		done + ".json": strings.NewReplacer(`"agent": "plyapp"`, `"agent": "plyapp-utvikling"`, `"author": "plyapp"`, `"author": "plyapp-utvikling"`).Replace(before[done+".json"]),
+		open + ".json": strings.Replace(before[open+".json"], `"author": "plyapp"`, `"author": "plyapp-utvikling"`, 1),
+	}
+	for name, contents := range before {
+		expected, renamed := want[name]
+		if !renamed {
+			expected = contents
+		} else if expected == contents {
+			t.Fatalf("%s does not name the agent: %s", name, contents)
+		}
+		if after[name] != expected {
+			t.Errorf("%s = %s, want %s", name, after[name], expected)
+		}
+	}
+	if item, err := store.Read(done); err != nil || item.Agent != "plyapp-utvikling" || item.Assessments[0].Agent != "plyapp-utvikling" ||
+		item.Notes[0].Author != "plyapp-utvikling" || item.Notes[1].Author != "loop:backlog-round-plyapp" || item.Status != StatusDone {
+		t.Fatalf("done item %+v %v", item, err)
+	}
+	if changed, err := observed.RenameAgent("plyapp", "plyapp-utvikling"); err != nil || changed != 0 {
+		t.Fatalf("repeated: %d %v", changed, err)
+	}
+}
+
+func TestRenameAgentWithoutBacklogChangesAndCreatesNothing(t *testing.T) {
+	store := testStore(t)
+	if changed, err := store.RenameAgent("plyapp", "plyapp-utvikling"); err != nil || changed != 0 {
+		t.Fatalf("changed %d %v", changed, err)
+	}
+	if _, err := os.Stat(store.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("backlog directory: %v", err)
+	}
+}

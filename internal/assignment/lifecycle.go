@@ -2,7 +2,7 @@ package assignment
 
 // The lifecycle of an Assignment is an append-only event list in
 // <directory>/.lifecycle/ASSIGNMENT-<n>.json. State and revision are derived
-// by replay; the original Assignment file is never written. Transitions run
+// by replay; no transition writes the original Assignment file. Transitions run
 // under the same <directory>/.lock as Add; reads take no lock. Done is
 // terminal, and the archive is only the view of done Assignments.
 

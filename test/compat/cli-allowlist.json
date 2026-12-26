@@ -14028,6 +14028,63 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for rename"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Give the agent <old> of a Project the name <new>.\n\nPly writes the new name where the old one says who acts now: the agent\ndefinition, the agent's learning (its directory is moved), the name and the\nstarter in the agent register, the owner of loop jobs, the agent, the\nassessment agents and the note authors of backlog items (done ones too), the\nowner and the step owners of plans that are not done (one new revision each)\nand to and from of messages that are not done. The start receipt of the old\nname is removed. Messages and the starter in the register are written in every\nProject of the workspace, everything else in the agent's Project.\n\nWhat says who did something keeps the old name: done plans and messages, plan\nrevisions, the backlog archive, publications and logs. A loop job keeps its id.\nThe old name is no alias: afterwards agent start, message send, backlog add\nand agent, and learning add do not know it.\n\nThe rename is refused while a session registered with the old name runs, when\nHerdr cannot be read, and when a post of the agent register already has the\nnew name. Each store is written under its own lock and only where the field is\nthe old name, so a run that stopped continues when the same command is run\nagain. That also holds on a machine that got the workspace definitions with\nthe new name from elsewhere.\n\nThe output counts, per store, what changed and what still has the old name.\nHerdr labels and the files of the planning repository are not changed.",
+        "path": "ply agent rename",
+        "runnable": true,
+        "short": "Give a defined agent a new name",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "rename <old> <new>"
+      },
+      "kind": "command_added",
+      "path": "ply agent rename"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for repo"
           }
         ],

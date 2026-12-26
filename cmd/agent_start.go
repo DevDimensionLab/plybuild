@@ -374,6 +374,12 @@ func agentRunningError(name, pane string) error {
 	return fmt.Errorf("agent_running: %s in %s; close that tab before starting another agent", name, pane)
 }
 
+// agentStartReceiptPath is the start receipt of the agent name below Ply's
+// state directory.
+func agentStartReceiptPath(state, name string) string {
+	return filepath.Join(state, "agent-starts", name+".json")
+}
+
 func readAgentStartReceipt(path string) (agentstart.Receipt, error) {
 	receipt, err := agentstart.ReadReceipt(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -436,7 +442,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		p.receipt = filepath.Join(state, "agent-starts", p.Name+".json")
+		p.receipt = agentStartReceiptPath(state, p.Name)
 		if resume {
 			receipt, err := readAgentStartReceipt(p.receipt)
 			if err != nil {

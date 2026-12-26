@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -547,5 +548,78 @@ func TestPlyJobKeepsItsNewestRuns(t *testing.T) {
 	}
 	if len(runs) != keptPlyRuns || runs[0].ID != run.ID || runs[len(runs)-1].ID != oldest {
 		t.Fatalf("kept %d runs, newest %s, oldest %s; want %d, %s, %s", len(runs), runs[0].ID, runs[len(runs)-1].ID, keptPlyRuns, run.ID, oldest)
+	}
+}
+
+func TestRenameOwnerChangesOnlyTheOwnerOfTheJobsOfTheOwner(t *testing.T) {
+	store, model := loopFixture(t)
+	model.Owner = "plyapp"
+	for _, owner := range []string{"plyapp", "ply-plan"} {
+		if err := store.EnsurePlannerWake(owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Add(model); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.Show("backlog-round-plyapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.ReadFile(store.jobPath("backlog-round-ply-plan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The editor restricts job edits, not a rename.
+	changed, err := store.WithEditor("ply-plan").RenameOwner("plyapp", "plyapp-utvikling")
+	if err != nil || changed != 2 {
+		t.Fatalf("changed %d %v", changed, err)
+	}
+	after, err := store.Show("backlog-round-plyapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := before
+	want.Owner, want.UpdatedAt = "plyapp-utvikling", after.UpdatedAt
+	if !reflect.DeepEqual(after, want) {
+		t.Fatalf("job %+v, want %+v", after, want)
+	}
+	if sweep, err := store.Show(model.ID); err != nil || sweep.Owner != "plyapp-utvikling" || sweep.PromptFile != model.PromptFile {
+		t.Fatalf("model job %+v %v", sweep, err)
+	}
+	if stays, err := os.ReadFile(store.jobPath("backlog-round-ply-plan")); err != nil || string(stays) != string(other) {
+		t.Fatalf("a job of another owner was written: %s %v", stays, err)
+	}
+	// The renamed job is the new owner's wake job: no second one is added.
+	if err := store.EnsurePlannerWake("plyapp-utvikling"); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := store.Jobs(); err != nil || len(jobs) != 3 {
+		t.Fatalf("jobs %+v %v", jobs, err)
+	}
+	if changed, err := store.RenameOwner("plyapp", "plyapp-utvikling"); err != nil || changed != 0 {
+		t.Fatalf("repeated: %d %v", changed, err)
+	}
+}
+
+func TestRenameOwnerRefusesAStoredWakeJobWithContentBeforeWriting(t *testing.T) {
+	store, _ := loopFixture(t)
+	if err := store.EnsurePlannerWake("plyapp"); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"kind":"PlyLoopJob@1","schema_version":1,"project":"test","id":"wake-old","title":"Wake","enabled":true,"schedule":"0 * * * *","type":"wake","owner":"plyapp","requested_run_at":null,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(store.jobPath("wake-old"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := store.RenameOwner("plyapp", "plyapp-utvikling")
+	requireCode(t, err, "job_invalid")
+	if changed != 0 || !strings.Contains(err.Error(), "wake-old") {
+		t.Fatalf("changed %d %v", changed, err)
+	}
+	if job, err := store.Show("backlog-round-plyapp"); err != nil || job.Owner != "plyapp" {
+		t.Fatalf("a job was written before the refusal: %+v %v", job, err)
+	}
+	if stored, err := os.ReadFile(store.jobPath("wake-old")); err != nil || string(stored) != legacy {
+		t.Fatalf("stored %s %v", stored, err)
 	}
 }
