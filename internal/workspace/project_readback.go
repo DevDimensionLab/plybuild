@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/devdimensionlab/plybuild/internal/githubrepo"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
 
 const (
@@ -51,23 +52,78 @@ type nodeReadRecord struct {
 	Path *string `json:"path"`
 }
 
+// relationReadRecord is a relation. Strength is the stored one, or else the
+// default of its type, and null for an unknown type without one; Label is
+// null when not set.
 type relationReadRecord struct {
-	Type string         `json:"type"`
-	From nodeReadRecord `json:"from"`
-	To   nodeReadRecord `json:"to"`
+	Type     string         `json:"type"`
+	Strength *string        `json:"strength"`
+	Label    *string        `json:"label"`
+	From     nodeReadRecord `json:"from"`
+	To       nodeReadRecord `json:"to"`
+}
+
+// groupReadRecord is a group; Name and Kind are null when not set.
+type groupReadRecord struct {
+	ID      string           `json:"group_id"`
+	Name    *string          `json:"name"`
+	Area    string           `json:"area"`
+	Kind    *string          `json:"kind"`
+	Members []nodeReadRecord `json:"members"`
+}
+
+// groupMemberReadRecord is a node that left group GroupID.
+type groupMemberReadRecord struct {
+	GroupID string         `json:"group_id"`
+	Member  nodeReadRecord `json:"member"`
+}
+
+func nodeRead(n ProjectNode) nodeReadRecord {
+	if n.Path == "" {
+		return nodeReadRecord{Repo: n.Repo}
+	}
+	return nodeReadRecord{n.Repo, &n.Path}
+}
+
+// optional is value, or nil when it is empty.
+func optional(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 // relationsRead is relations as project show gives them; never nil.
 func relationsRead(relations []ProjectRelation) []relationReadRecord {
-	node := func(n ProjectNode) nodeReadRecord {
-		if n.Path == "" {
-			return nodeReadRecord{Repo: n.Repo}
-		}
-		return nodeReadRecord{n.Repo, &n.Path}
-	}
 	out := make([]relationReadRecord, 0, len(relations))
 	for _, r := range relations {
-		out = append(out, relationReadRecord{r.Type, node(r.From), node(r.To)})
+		strength := r.Strength
+		if strength == "" {
+			strength = workspacedef.DefaultStrength(r.Type)
+		}
+		out = append(out, relationReadRecord{r.Type, optional(strength), optional(r.Label), nodeRead(r.From), nodeRead(r.To)})
+	}
+	return out
+}
+
+// groupsRead is groups as project show gives them, in their order; never nil.
+func groupsRead(groups []ProjectGroup) []groupReadRecord {
+	out := make([]groupReadRecord, 0, len(groups))
+	for _, g := range groups {
+		members := make([]nodeReadRecord, 0, len(g.Members))
+		for _, n := range g.Members {
+			members = append(members, nodeRead(n))
+		}
+		out = append(out, groupReadRecord{g.ID, optional(g.Name), g.Area, optional(g.Kind), members})
+	}
+	return out
+}
+
+// groupMembersRead is members as part remove lists them; never nil.
+func groupMembersRead(members []ProjectGroupMember) []groupMemberReadRecord {
+	out := make([]groupMemberReadRecord, 0, len(members))
+	for _, m := range members {
+		out = append(out, groupMemberReadRecord{m.Group, nodeRead(m.Node)})
 	}
 	return out
 }
@@ -111,13 +167,15 @@ func MarshalProjectMetadataMutation(result ProjectMetadataMutation) ([]byte, err
 }
 
 // MarshalProjectPartRemoval is MarshalProjectMetadataMutation with the
-// relations the removal took with it, as project show gives relations.
+// relations the removal took with it, as project show gives relations, and the
+// group members it took, each as {group_id, member}.
 func MarshalProjectPartRemoval(result ProjectPartRemoval) ([]byte, error) {
 	return json.Marshal(struct {
 		projectReadbackRecord
-		Changed bool                 `json:"changed"`
-		Removed []relationReadRecord `json:"removed_relations"`
-	}{projectReadback(result.ProjectResult), result.Changed, relationsRead(result.Relations)})
+		Changed        bool                    `json:"changed"`
+		Removed        []relationReadRecord    `json:"removed_relations"`
+		RemovedMembers []groupMemberReadRecord `json:"removed_group_members"`
+	}{projectReadback(result.ProjectResult), result.Changed, relationsRead(result.Relations), groupMembersRead(result.Members)})
 }
 
 type projectReadbackRecord struct {
@@ -128,6 +186,7 @@ type projectReadbackRecord struct {
 	Project       projectReadRecord      `json:"project"`
 	Repositories  []repositoryReadRecord `json:"repositories"`
 	Relations     []relationReadRecord   `json:"relations"`
+	Groups        []groupReadRecord      `json:"groups"`
 }
 
 func projectReadback(result ProjectResult) projectReadbackRecord {
@@ -160,5 +219,5 @@ func projectReadback(result ProjectResult) projectReadbackRecord {
 		repos = append(repos, repositoryReadRecord{r.ID, status, diagnostic, r.Locator, commonDir, wrapper, remote, githubURL, category, parts})
 	}
 	sort.Slice(repos, func(i, j int) bool { return repos[i].ID < repos[j].ID })
-	return projectReadbackRecord{ProjectReadbackKind, CoreReadSchemaVersion, CoreReadWorkspace{result.Workspace}, projectReadScope{&result.Project.ID}, projectRead(result.Project), repos, relationsRead(result.Project.Relations)}
+	return projectReadbackRecord{ProjectReadbackKind, CoreReadSchemaVersion, CoreReadWorkspace{result.Workspace}, projectReadScope{&result.Project.ID}, projectRead(result.Project), repos, relationsRead(result.Project.Relations), groupsRead(result.Project.Groups)}
 }

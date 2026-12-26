@@ -342,6 +342,10 @@ func TestProjectMemberRemoveAndMoveFollowPartsAndRelations(t *testing.T) {
 	if _, err := AddProjectRelation(d, "trip", extra); err != nil {
 		t.Fatal(err)
 	}
+	group := ProjectGroup{ID: "app", Area: "system", Members: []ProjectNode{{Repo: "web", Path: "contract"}, {Repo: "api"}, {Repo: "web"}}}
+	if _, err := SetProjectGroup(d, "trip", group); err != nil {
+		t.Fatal(err)
+	}
 
 	moved := filepath.Join(root, "service")
 	if err := os.Rename(filepath.Join(root, "api"), moved); err != nil {
@@ -380,16 +384,18 @@ func TestProjectMemberRemoveAndMoveFollowPartsAndRelations(t *testing.T) {
 		{Type: "backend", From: ProjectNode{Repo: "web"}, To: ProjectNode{Repo: "service"}},
 		{Type: "copy_of", From: ProjectNode{Repo: "web", Path: "contract"}, To: ProjectNode{Repo: "service", Path: "openapi"}},
 	}
-	if !reflect.DeepEqual(removed.Relations, wantRemoved) {
-		t.Fatalf("removed relations %#v", removed.Relations)
+	wantMembers := []ProjectGroupMember{{Group: "app", Node: ProjectNode{Repo: "web", Path: "contract"}}, {Group: "app", Node: ProjectNode{Repo: "web"}}}
+	if !reflect.DeepEqual(removed.Relations, wantRemoved) || !reflect.DeepEqual(removed.Members, wantMembers) {
+		t.Fatalf("removed relations %#v, group members %#v", removed.Relations, removed.Members)
 	}
 	shown, err := ShowProject(d, "trip")
 	wantKept := []ProjectRelation{
 		{Type: "backend", From: ProjectNode{Repo: "cli"}, To: ProjectNode{Repo: "service"}},
 		{Type: "contract_for", From: ProjectNode{Repo: "service", Path: "openapi"}, To: ProjectNode{Repo: "service"}},
 	}
-	if err != nil || !reflect.DeepEqual(shown.Project.Relations, wantKept) {
-		t.Fatalf("show = %#v, %v", shown.Project.Relations, err)
+	group.Members = []ProjectNode{{Repo: "service"}}
+	if err != nil || !reflect.DeepEqual(shown.Project.Relations, wantKept) || !reflect.DeepEqual(shown.Project.Groups, []ProjectGroup{group}) {
+		t.Fatalf("show = %#v, %#v, %v", shown.Project.Relations, shown.Project.Groups, err)
 	}
 }
 

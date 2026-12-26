@@ -256,7 +256,8 @@ func TestWorkspaceRepoCheckReportsUnknownPartCategoryAndRelationType(t *testing.
 	if err := json.Unmarshal([]byte(out), &v); err != nil || v.Status != "findings" || len(v.Repos) != 2 {
 		t.Fatalf("repo check output %q: %v", out, err)
 	}
-	if !reflect.DeepEqual(v.Deviations, []string{"relation_type_unknown"}) || !reflect.DeepEqual(v.Fixes, map[string]string{"relation_type_unknown": relations}) {
+	missing := "ply workspace project relation remove project --type 'other type' --from api:spec --to gone"
+	if !reflect.DeepEqual(v.Deviations, []string{"relation_type_unknown", "relation_node_missing"}) || !reflect.DeepEqual(v.Fixes, map[string]string{"relation_type_unknown": relations, "relation_node_missing": missing}) {
 		t.Fatalf("Project findings %v %v", v.Deviations, v.Fixes)
 	}
 	if api := v.Repos[0]; api.Repo != "api" || api.Status != "ok" || !reflect.DeepEqual(api.Deviations, []string{"part_category_unknown"}) || !reflect.DeepEqual(api.Fixes, map[string]string{"part_category_unknown": parts}) {
@@ -278,5 +279,96 @@ func TestWorkspaceRepoCheckReportsUnknownPartCategoryAndRelationType(t *testing.
 	out, err = runWorkspaceView(t, clean, "repo", "check", "--project", "project", "--format", "json")
 	if err != nil || strings.Contains(out, `"deviations"`) || strings.Contains(out, `"fixes"`) {
 		t.Fatalf("repo check without findings: %s %v", out, err)
+	}
+}
+
+// A relation end or group member that is no node of the Project, a node in two
+// groups, and a strength, area or kind outside its list are findings of the
+// Project, each with the command that corrects it. Reading keeps the values.
+func TestWorkspaceRepoCheckReportsMissingNodesGroupsAndUnknownValues(t *testing.T) {
+	t.Parallel()
+	d, root := repoCheckFixture(t, [][2]string{{"api", ".build/\n"}, {"web", ".build/\n"}})
+	if _, err := workspacedef.Apply(root, func(defs *workspacedef.Definitions) (bool, error) {
+		p := &defs.Projects[0]
+		p.Repos[0].Parts = []workspacedef.Part{{Path: "openapi", Category: "contract"}}
+		p.Relations = []workspacedef.Relation{
+			{Type: "backend", From: workspacedef.Node{Repo: "web"}, To: workspacedef.Node{Repo: "api"}},
+			{Type: "runs", Strength: "tight", Label: "ply cli", From: workspacedef.Node{Repo: "web"}, To: workspacedef.Node{Repo: "api", Path: "openapi"}},
+			{Type: "reads", From: workspacedef.Node{Repo: "web"}, To: workspacedef.Node{Repo: "api", Path: "gone"}},
+		}
+		p.Groups = []workspacedef.Group{
+			{ID: "app", Name: "The app", Area: "system", Kind: "app", Members: []workspacedef.Node{{Repo: "web"}, {Repo: "gone"}}},
+			{ID: "base", Area: "core", Kind: "lib", Members: []workspacedef.Node{{Repo: "api"}, {Repo: "web"}}},
+			{ID: "empty", Area: "support", Members: []workspacedef.Node{{Repo: "gone"}}},
+		}
+		return true, nil
+	}, func(workspacedef.Definitions) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	const group = "ply workspace project group set project --group "
+	want := map[string]string{
+		"relation_node_missing":     "ply workspace project relation remove project --type reads --from web --to api:gone",
+		"relation_strength_unknown": "ply workspace project relation add project --type runs --from web --to api:openapi --strength <strong|loose> --label 'ply cli'",
+		"group_member_missing":      group + "app --name 'The app' --area system --kind app --member web; ply workspace project group remove project --group empty",
+		"group_member_duplicated":   group + "base --area <system|support> --kind <app> --member api",
+		"group_area_unknown":        group + "base --area <system|support> --kind <app> --member api",
+		"group_kind_unknown":        group + "base --area <system|support> --kind <app> --member api",
+	}
+	out, err := runWorkspaceView(t, d, "repo", "check", "--project", "project", "--format", "json")
+	if err == nil || ExitCode(err) != 1 {
+		t.Fatalf("repo check with findings: err %v", err)
+	}
+	var v struct {
+		Status     string            `json:"status"`
+		Deviations []string          `json:"deviations"`
+		Fixes      map[string]string `json:"fixes"`
+	}
+	wantDeviations := []string{"relation_node_missing", "relation_strength_unknown", "group_member_missing", "group_member_duplicated", "group_area_unknown", "group_kind_unknown"}
+	if err := json.Unmarshal([]byte(out), &v); err != nil || v.Status != "findings" || !reflect.DeepEqual(v.Deviations, wantDeviations) || !reflect.DeepEqual(v.Fixes, want) {
+		t.Fatalf("repo check output %s: %v", out, err)
+	}
+	text, _ := runWorkspaceView(t, d, "repo", "check", "--project", "project")
+	for _, line := range []string{"relations: relation_node_missing: " + want["relation_node_missing"] + "\n", "groups: group_area_unknown: " + want["group_area_unknown"] + "\n"} {
+		if !strings.Contains(text, line) {
+			t.Fatalf("repo check text %q lacks %q", text, line)
+		}
+	}
+	shown, err := runWorkspaceView(t, d, "project", "show", "project", "--format", "json")
+	if err != nil || !strings.Contains(shown, `"strength":"tight"`) || !strings.Contains(shown, `"area":"core","kind":"lib"`) || !strings.Contains(shown, `{"repo":"gone","path":null}`) {
+		t.Fatalf("project show keeps the values as written: %s %v", shown, err)
+	}
+}
+
+// The fixes repo check gives for the members of a group are one command per
+// group without both its missing and its duplicated members, so that running
+// them corrects the Project.
+func TestWorkspaceRepoCheckGroupFixesSucceed(t *testing.T) {
+	t.Parallel()
+	d, root := repoCheckFixture(t, [][2]string{{"api", ".build/\n"}, {"web", ".build/\n"}})
+	if _, err := workspacedef.Apply(root, func(defs *workspacedef.Definitions) (bool, error) {
+		defs.Projects[0].Groups = []workspacedef.Group{
+			{ID: "one", Area: "system", Members: []workspacedef.Node{{Repo: "web"}}},
+			{ID: "two", Area: "support", Members: []workspacedef.Node{{Repo: "api"}, {Repo: "web"}, {Repo: "gone"}}},
+		}
+		return true, nil
+	}, func(workspacedef.Definitions) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runWorkspaceView(t, d, "repo", "check", "--project", "project", "--format", "json")
+	var v struct {
+		Fixes map[string]string `json:"fixes"`
+	}
+	if err == nil || json.Unmarshal([]byte(out), &v) != nil {
+		t.Fatalf("repo check = %s, %v", out, err)
+	}
+	const fix = "ply workspace project group set project --group two --area support --member api"
+	if want := map[string]string{"group_member_missing": fix, "group_member_duplicated": fix}; !reflect.DeepEqual(v.Fixes, want) {
+		t.Fatalf("fixes %v", v.Fixes)
+	}
+	if _, err := runWorkspaceView(t, d, strings.Fields(strings.TrimPrefix(fix, "ply workspace "))...); err != nil {
+		t.Fatalf("%s: %v", fix, err)
+	}
+	if out, err := runWorkspaceView(t, d, "repo", "check", "--project", "project", "--format", "json"); err != nil || strings.Contains(out, `"deviations"`) {
+		t.Fatalf("repo check after the fix = %s, %v", out, err)
 	}
 }

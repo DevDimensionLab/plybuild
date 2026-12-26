@@ -74,17 +74,17 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 	}
 	part.AddCommand(partSet, partRemove)
 
-	relation := &cobra.Command{Use: "relation", Short: "Register how the repositories and parts of a Project relate", Long: "Manage the relations of a Project in ply-workspace.json. A relation says that one node is something to another: " + workspace.RelationTypeList() + ". A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>.", Example: "  ply workspace project relation add trainloop --type backend --from trainloop-web --to trainloop-core"}
-	var relationType, from, to string
+	relation := &cobra.Command{Use: "relation", Short: "Register how the repositories and parts of a Project relate", Long: "Manage the relations of a Project in ply-workspace.json. A relation says that one node is something to another: " + workspace.RelationTypeList() + "; with runs, reads, shows, tests_with and installs, --from is the node that runs, reads, shows, tests with or installs --to. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>. Type, from and to identify a relation; its strength (" + workspace.StrengthList() + ") and label are optional, and project show gives a relation without strength the default of its type: strong for backend, loose for the others.", Example: "  ply workspace project relation add trainloop --type backend --from trainloop-web --to trainloop-core"}
+	var relationType, from, to, strength, label string
 	parsed := func() (workspace.ProjectRelation, error) {
 		fromNode, err := workspace.ParseProjectNode(from)
 		if err != nil {
 			return workspace.ProjectRelation{}, err
 		}
 		toNode, err := workspace.ParseProjectNode(to)
-		return workspace.ProjectRelation{Type: relationType, From: fromNode, To: toNode}, err
+		return workspace.ProjectRelation{Type: relationType, Strength: strength, Label: label, From: fromNode, To: toNode}, err
 	}
-	relationAdd := newProjectChangeCommand("add", "Add a relation between two nodes of a Project", " Both nodes must be a repository of the Project or a registered part of one.", "  ply workspace project relation add trainloop --type copy_of --from trainloop-web:contract --to trainloop-core:openapi", false,
+	relationAdd := newProjectChangeCommand("add", "Add a relation between two nodes of a Project, or replace its strength and label", " Both nodes must be a repository of the Project or a registered part of one. add gives the whole relation: when the Project has a relation with this type, from and to, its strength and label become those given, and a flag left out means not set.", "  ply workspace project relation add trainloop --type copy_of --from trainloop-web:contract --to trainloop-core:openapi\n  ply workspace project relation add plyapp --type runs --from plyapp-server --to ply --strength strong --label 'ply commands'", false,
 		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
 			r, err := parsed()
 			if err != nil {
@@ -96,8 +96,13 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 			if _, err := parsed(); err != nil {
 				return err
 			}
-			return workspace.ValidateRelationType(relationType)
+			if err := workspace.ValidateRelationType(relationType); err != nil {
+				return err
+			}
+			return workspace.ValidateRelationProperties(strength, label)
 		})
+	relationAdd.Flags().StringVar(&strength, "strength", "", "how tightly the relation binds its nodes: "+workspace.StrengthList()+" (default: not set)")
+	relationAdd.Flags().StringVar(&label, "label", "", "short text shown with the relation, one line of at most 40 characters (default: not set)")
 	relationRemove := newProjectChangeCommand("remove", "Remove a relation between two nodes of a Project", "", "  ply workspace project relation remove trainloop --type backend --from trainloop-web --to trainloop-core", false,
 		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
 			r, err := parsed()
@@ -119,7 +124,49 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 		}
 	}
 	relation.AddCommand(relationAdd, relationRemove)
-	return []*cobra.Command{category, part, relation}
+
+	group := &cobra.Command{Use: "group", Short: "Register groups of the repositories and parts of a Project", Long: "Manage the groups of a Project in ply-workspace.json. A group gathers nodes of the Project under an optional name, in the area " + workspace.GroupAreaList() + ", optionally of the kind " + workspace.GroupKindList() + ". project show gives the groups in the order they were registered, with their members in the order given. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>, and is in at most one group.", Example: "  ply workspace project group set plyapp --group plyapp --name plyapp --area system --kind app --member plyapp-pwa --member plyapp-server"}
+	var groupID, groupName, groupArea, groupKind string
+	var groupMembers []string
+	parsedGroup := func() (workspace.ProjectGroup, error) {
+		g := workspace.ProjectGroup{ID: groupID, Name: groupName, Area: groupArea, Kind: groupKind}
+		for _, member := range groupMembers {
+			n, err := workspace.ParseProjectNode(member)
+			if err != nil {
+				return g, err
+			}
+			g.Members = append(g.Members, n)
+		}
+		return g, workspace.ValidateGroup(g)
+	}
+	groupSet := newProjectChangeCommand("set", "Register a group of a Project with its members, or replace it", " set gives the whole group: its members in the order given, and a flag left out means not set. A new group goes last; an existing one keeps its place. Each member must be a repository of the Project or a registered part of one that is in no other group.", "  ply workspace project group set plyapp --group test --name Test --area support --member ply-testkit", false,
+		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
+			g, err := parsedGroup()
+			if err != nil {
+				return workspace.ProjectPartRemoval{}, err
+			}
+			return mutation(workspace.SetProjectGroup(d, project, g))
+		},
+		func() error {
+			_, err := parsedGroup()
+			return err
+		})
+	groupSet.Flags().StringVar(&groupName, "name", "", "name shown over the group (default: not set, no heading)")
+	groupSet.Flags().StringVar(&groupArea, "area", "", "area of the group: "+workspace.GroupAreaList())
+	groupSet.Flags().StringVar(&groupKind, "kind", "", "kind of the group: "+workspace.GroupKindList()+" (default: not set)")
+	groupSet.Flags().StringArrayVar(&groupMembers, "member", nil, "node of the group, <repo-id> or <repo-id>:<path>; repeat in the order to show")
+	groupRemove := newProjectChangeCommand("remove", "Remove a group of a Project", " Its nodes stay.", "  ply workspace project group remove plyapp --group test", false,
+		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
+			return mutation(workspace.RemoveProjectGroup(d, project, groupID))
+		},
+		func() error {
+			return workspace.ValidateIdentifier("group", groupID)
+		})
+	for _, command := range []*cobra.Command{groupSet, groupRemove} {
+		command.Flags().StringVar(&groupID, "group", "", "group ID")
+	}
+	group.AddCommand(groupSet, groupRemove)
+	return []*cobra.Command{category, part, relation, group}
 }
 
 // newProjectChangeCommand is one change of a Project in ply-workspace.json:
@@ -163,11 +210,24 @@ func newProjectChangeCommand(name, short, detail, example string, listsRelations
 		if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s Project %s metadata in %s.\n", verb, out.Project.ID, workspacedef.File); err != nil {
 			return err
 		}
-		return writeRemovedRelations(cmd.OutOrStdout(), out.Relations)
+		if err := writeRemovedRelations(cmd.OutOrStdout(), out.Relations); err != nil {
+			return err
+		}
+		return writeRemovedGroupMembers(cmd.OutOrStdout(), out.Members)
 	}}
 	command.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	setProjectFlagErrors(command)
 	return command
+}
+
+// writeRemovedGroupMembers lists the group members a removal took with it.
+func writeRemovedGroupMembers(w io.Writer, members []workspace.ProjectGroupMember) error {
+	for _, member := range members {
+		if _, err := fmt.Fprintf(w, "Removed group member %s: %s\n", member.Group, member.Node); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeRemovedRelations lists the relations a removal took with it.

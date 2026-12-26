@@ -129,6 +129,12 @@ func TestWorkspaceProjectPartAndRelationCommands(t *testing.T) {
 		{updated, []string{"relation", "add", "trip", "--type", "client_for", "--from", "web", "--to", "api"}},
 		{updated, []string{"relation", "remove", "trip", "--type", "client_for", "--from", "web", "--to", "api"}},
 		{kept, []string{"relation", "remove", "trip", "--type", "client_for", "--from", "web", "--to", "api"}},
+		{updated, []string{"relation", "add", "trip", "--type", "runs", "--from", "web", "--to", "api", "--strength", "strong", "--label", "ply commands"}},
+		{kept, []string{"relation", "add", "trip", "--type", "runs", "--from", "web", "--to", "api", "--strength", "strong", "--label", "ply commands"}},
+		{updated, []string{"relation", "add", "trip", "--type", "runs", "--from", "web", "--to", "api", "--label", "ply commands"}},
+		{updated, []string{"group", "set", "trip", "--group", "app", "--name", "Trip app", "--area", "system", "--kind", "app", "--member", "web", "--member", "api"}},
+		{kept, []string{"group", "set", "trip", "--group", "app", "--name", "Trip app", "--area", "system", "--kind", "app", "--member", "web", "--member", "api"}},
+		{updated, []string{"group", "set", "trip", "--group", "contracts", "--area", "support", "--member", "api:openapi", "--member", "web:contract"}},
 	} {
 		if out := run(step.args...); out != step.want {
 			t.Fatalf("%v = %q, want %q", step.args, out, step.want)
@@ -139,59 +145,83 @@ func TestWorkspaceProjectPartAndRelationCommands(t *testing.T) {
 	want := "Repositories:\n" +
 		"  api:\n    locator: " + filepath.Join(root, "api") + "\n    git common directory: " + filepath.Join(root, "api", ".git") + "\n    category: not set\n    parts:\n      openapi: contract\n" +
 		"  web:\n    locator: " + filepath.Join(root, "web") + "\n    git common directory: " + filepath.Join(root, "web", ".git") + "\n    category: not set\n    parts:\n      contract: contract\n" +
-		"Relations:\n  backend: web -> api\n  contract_for: api:openapi -> api\n  copy_of: web:contract -> api:openapi\n"
+		"Relations:\n  backend: web -> api\n  contract_for: api:openapi -> api\n  copy_of: web:contract -> api:openapi\n  runs: web -> api (label \"ply commands\")\n" +
+		"Groups:\n  app (system, app, name \"Trip app\"): web, api\n  contracts (support): api:openapi, web:contract\n"
 	if !strings.HasSuffix(text, want) {
 		t.Fatalf("project show = %q, want the end %q", text, want)
 	}
 
 	before, _ := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile))
 	for want, args := range map[string][]string{
-		"part spec is not a directory of repository api":                                               {"part", "set", "trip", "--repo", "api", "--path", "spec", "--category", "contract"},
-		`part path "../web" must be a directory below the repository`:                                  {"part", "set", "trip", "--repo", "api", "--path", "../web", "--category", "contract"},
-		`category "analysis" must be one of ui, service,`:                                              {"part", "set", "trip", "--repo", "api", "--path", "openapi", "--category", "analysis"},
-		"a category is required: one of ui, service,":                                                  {"part", "set", "trip", "--repo", "api", "--path", "openapi"},
-		`part path "" must be a directory below the repository`:                                        {"part", "remove", "trip", "--repo", "api"},
-		`relation type "docs_of" must be one of backend, contract_for, client_for, infra_for, copy_of`: {"relation", "add", "trip", "--type", "docs_of", "--from", "web", "--to", "api"},
-		"a relation type is required: one of backend,":                                                 {"relation", "add", "trip", "--from", "web", "--to", "api"},
-		"cli is no repository or registered part of Project trip":                                      {"relation", "add", "trip", "--type", "backend", "--from", "cli", "--to", "api"},
-		"api:spec is no repository or registered part of Project trip":                                 {"relation", "add", "trip", "--type", "copy_of", "--from", "web:contract", "--to", "api:spec"},
-		`repository ID "" must match`:                                                                  {"relation", "add", "trip", "--type", "backend", "--from", "web"},
-		`repository ID "API" must match`:                                                               {"relation", "remove", "trip", "--type", "backend", "--from", "web", "--to", "API:openapi"},
+		"part spec is not a directory of repository api":              {"part", "set", "trip", "--repo", "api", "--path", "spec", "--category", "contract"},
+		`part path "../web" must be a directory below the repository`: {"part", "set", "trip", "--repo", "api", "--path", "../web", "--category", "contract"},
+		`category "analysis" must be one of ui, service,`:             {"part", "set", "trip", "--repo", "api", "--path", "openapi", "--category", "analysis"},
+		"a category is required: one of ui, service,":                 {"part", "set", "trip", "--repo", "api", "--path", "openapi"},
+		`part path "" must be a directory below the repository`:       {"part", "remove", "trip", "--repo", "api"},
+		`relation type "docs_of" must be one of backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs`: {"relation", "add", "trip", "--type", "docs_of", "--from", "web", "--to", "api"},
+		`strength "weak" must be one of strong, loose`:                 {"relation", "add", "trip", "--type", "backend", "--from", "web", "--to", "api", "--strength", "weak"},
+		"label must be one line of at most 40 characters":              {"relation", "add", "trip", "--type", "backend", "--from", "web", "--to", "api", "--label", strings.Repeat("x", 41)},
+		"an area is required: one of system, support":                  {"group", "set", "trip", "--group", "x", "--member", "web"},
+		`area "core" must be one of system, support`:                   {"group", "set", "trip", "--group", "x", "--area", "core", "--member", "web"},
+		`kind "lib" must be one of app`:                                {"group", "set", "trip", "--group", "x", "--area", "system", "--kind", "lib", "--member", "web"},
+		"a group needs at least one member":                            {"group", "set", "trip", "--group", "x", "--area", "system"},
+		`group ID "" must match`:                                       {"group", "set", "trip", "--area", "system", "--member", "web"},
+		"cli:x is no repository or registered part of Project trip":    {"group", "set", "trip", "--group", "x", "--area", "system", "--member", "cli:x"},
+		`repository ID "Web" must match`:                               {"group", "set", "trip", "--group", "x", "--area", "system", "--member", "Web"},
+		`group ID "X" must match`:                                      {"group", "remove", "trip", "--group", "X"},
+		"a relation type is required: one of backend,":                 {"relation", "add", "trip", "--from", "web", "--to", "api"},
+		"cli is no repository or registered part of Project trip":      {"relation", "add", "trip", "--type", "backend", "--from", "cli", "--to", "api"},
+		"api:spec is no repository or registered part of Project trip": {"relation", "add", "trip", "--type", "copy_of", "--from", "web:contract", "--to", "api:spec"},
+		`repository ID "" must match`:                                  {"relation", "add", "trip", "--type", "backend", "--from", "web"},
+		`repository ID "API" must match`:                               {"relation", "remove", "trip", "--type", "backend", "--from", "web", "--to", "API:openapi"},
 	} {
 		out, err := runWorkspaceView(t, d, append([]string{"project"}, args...)...)
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), string(workspace.ErrorProjectInvalidArguments)+":") || out != "" {
 			t.Errorf("%v: %q %v", args, out, err)
 		}
 	}
+	if out, err := runWorkspaceView(t, d, "project", "group", "set", "trip", "--group", "x", "--area", "system", "--member", "web"); err == nil || !strings.Contains(err.Error(), "web is in group app (Trip app); a node is in at most one group") || out != "" {
+		t.Errorf("node in another group: %q %v", out, err)
+	}
 	if after, _ := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile)); string(after) != string(before) {
-		t.Fatal("a refused part or relation rewrote the definitions")
+		t.Fatal("a refused part, relation or group rewrote the definitions")
 	}
 
-	// part remove lists the relations that left with the part, in text and JSON.
-	if out := run("part", "remove", "trip", "--repo", "web", "--path", "contract"); out != updated+"Removed relation copy_of: web:contract -> api:openapi\n" {
+	// part remove lists the relations and group members that left with the
+	// part, in text and JSON.
+	if out := run("part", "remove", "trip", "--repo", "web", "--path", "contract"); out != updated+"Removed relation copy_of: web:contract -> api:openapi\nRemoved group member contracts: web:contract\n" {
 		t.Fatalf("part remove = %q", out)
 	}
 	var removal struct {
-		Kind         string           `json:"kind"`
-		Changed      *bool            `json:"changed"`
-		Removed      []map[string]any `json:"removed_relations"`
-		Relations    []map[string]any `json:"relations"`
-		Repositories []struct {
+		Kind           string           `json:"kind"`
+		Changed        *bool            `json:"changed"`
+		Removed        []map[string]any `json:"removed_relations"`
+		RemovedMembers []map[string]any `json:"removed_group_members"`
+		Relations      []map[string]any `json:"relations"`
+		Groups         []map[string]any `json:"groups"`
+		Repositories   []struct {
 			Parts []map[string]any `json:"parts"`
 		} `json:"repositories"`
 	}
 	out := run("part", "remove", "trip", "--repo", "api", "--path", "openapi", "--format", "json")
 	node := func(repo string, path any) map[string]any { return map[string]any{"repo": repo, "path": path} }
 	if err := json.Unmarshal([]byte(out), &removal); err != nil || removal.Kind != workspace.ProjectReadbackKind || removal.Changed == nil || !*removal.Changed ||
-		!reflect.DeepEqual(removal.Removed, []map[string]any{{"type": "contract_for", "from": node("api", "openapi"), "to": node("api", nil)}}) ||
-		!reflect.DeepEqual(removal.Relations, []map[string]any{{"type": "backend", "from": node("web", nil), "to": node("api", nil)}}) ||
+		!reflect.DeepEqual(removal.Removed, []map[string]any{{"type": "contract_for", "strength": "loose", "label": nil, "from": node("api", "openapi"), "to": node("api", nil)}}) ||
+		!reflect.DeepEqual(removal.RemovedMembers, []map[string]any{{"group_id": "contracts", "member": node("api", "openapi")}}) ||
+		len(removal.Relations) != 2 || len(removal.Groups) != 2 || len(removal.Groups[1]["members"].([]any)) != 0 ||
 		len(removal.Repositories) != 2 || len(removal.Repositories[0].Parts) != 0 {
 		t.Fatalf("part remove JSON = %s, %v", out, err)
 	}
-	if out := run("part", "remove", "trip", "--repo", "api", "--path", "openapi", "--format", "json"); !strings.Contains(out, `"changed":false`) || !strings.Contains(out, `"removed_relations":[]`) {
+	if out := run("part", "remove", "trip", "--repo", "api", "--path", "openapi", "--format", "json"); !strings.Contains(out, `"changed":false`) || !strings.Contains(out, `"removed_relations":[],"removed_group_members":[]`) {
 		t.Fatalf("part remove of a part that is not registered = %s", out)
 	}
-	if out := run("remove-member", "trip", "--repo", "web"); out != "Removed repository member web (web) from project trip in Ply workspace "+root+".\nRemoved relation backend: web -> api\n" {
+	if out := run("group", "remove", "trip", "--group", "contracts"); out != updated {
+		t.Fatalf("group remove = %q", out)
+	}
+	if out := run("group", "remove", "trip", "--group", "contracts"); out != kept {
+		t.Fatalf("group remove of a group that is not there = %q", out)
+	}
+	if out := run("remove-member", "trip", "--repo", "web"); out != "Removed repository member web (web) from project trip in Ply workspace "+root+".\nRemoved relation backend: web -> api\nRemoved relation runs: web -> api\nRemoved group member app: web\n" {
 		t.Fatalf("remove-member = %q", out)
 	}
 }

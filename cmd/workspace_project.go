@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -287,7 +288,7 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	removeCommand := &cobra.Command{
 		Use:     "remove-member <project-id>",
 		Short:   "Remove a repository member from a project",
-		Long:    "Remove one registered repository member from the project definition, with its parts and the relations that touch it or one of them; the output lists those relations. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
+		Long:    "Remove one registered repository member from the project definition, with its parts, the relations that touch it or one of them and their group membership; the output lists those relations and group members. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
 		Example: "  ply workspace project remove-member ply --repo ply-observer",
 		Args: func(cmd *cobra.Command, args []string) error {
 			_, _, err := parseRemove(args)
@@ -305,7 +306,10 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "Removed repository member %s (%s) from project %s in Ply workspace %s.\n", result.RepoID, result.Path, result.ProjectID, result.Workspace); err != nil {
 				return err
 			}
-			return writeRemovedRelations(cmd.OutOrStdout(), result.Relations)
+			if err := writeRemovedRelations(cmd.OutOrStdout(), result.Relations); err != nil {
+				return err
+			}
+			return writeRemovedGroupMembers(cmd.OutOrStdout(), result.Members)
 		},
 	}
 	removeCommand.Flags().StringVarP(&removeRepo, "repo", "r", "", "repository member ID to remove")
@@ -390,7 +394,39 @@ func renderProject(command *cobra.Command, result workspace.ProjectResult, add b
 		}
 	}
 	for _, relation := range result.Project.Relations {
-		if _, err := fmt.Fprintf(command.OutOrStdout(), "  %s: %s -> %s\n", relation.Type, relation.From, relation.To); err != nil {
+		var properties []string
+		if relation.Strength != "" {
+			properties = append(properties, "strength "+relation.Strength)
+		}
+		if relation.Label != "" {
+			properties = append(properties, "label "+strconv.Quote(relation.Label))
+		}
+		suffix := ""
+		if len(properties) > 0 {
+			suffix = " (" + strings.Join(properties, ", ") + ")"
+		}
+		if _, err := fmt.Fprintf(command.OutOrStdout(), "  %s: %s -> %s%s\n", relation.Type, relation.From, relation.To, suffix); err != nil {
+			return err
+		}
+	}
+	if len(result.Project.Groups) > 0 {
+		if _, err := io.WriteString(command.OutOrStdout(), "Groups:\n"); err != nil {
+			return err
+		}
+	}
+	for _, group := range result.Project.Groups {
+		properties := []string{group.Area}
+		if group.Kind != "" {
+			properties = append(properties, group.Kind)
+		}
+		if group.Name != "" {
+			properties = append(properties, "name "+strconv.Quote(group.Name))
+		}
+		members := make([]string, len(group.Members))
+		for i, n := range group.Members {
+			members[i] = n.String()
+		}
+		if _, err := fmt.Fprintf(command.OutOrStdout(), "  %s (%s): %s\n", group.ID, strings.Join(properties, ", "), strings.Join(members, ", ")); err != nil {
 			return err
 		}
 	}

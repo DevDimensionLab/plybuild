@@ -163,14 +163,17 @@ func MoveProjectMember(dependencies Dependencies, id ProjectID, repo RepoID, to 
 	return ProjectResult{Workspace: root, Project: project, Repos: repos, Created: result.Changed}, nil
 }
 
-// MemberRemoval is a removed member with the relations that left with it.
+// MemberRemoval is a removed member with the relations and the group
+// membership that left with it.
 type MemberRemoval struct {
 	DefinitionRepoResult
 	Relations []ProjectRelation
+	Members   []ProjectGroupMember
 }
 
 // RemoveProjectMember removes the member repo from Project id in the
-// definitions, with its parts and the relations that touch it or one of them.
+// definitions, with its parts, the relations that touch it or one of them and
+// their group membership.
 // Its directory, files and Git are untouched and need not exist. The removal
 // is refused while the Project's registry binds the member.
 func RemoveProjectMember(dependencies Dependencies, id ProjectID, repo RepoID) (MemberRemoval, error) {
@@ -197,6 +200,7 @@ func RemoveProjectMember(dependencies Dependencies, id ProjectID, repo RepoID) (
 	}
 	path := ""
 	var relations []ProjectRelation
+	var groupMembers []ProjectGroupMember
 	result, err := workspacedef.Apply(root, func(defs *workspacedef.Definitions) (bool, error) {
 		path = ""
 		members := 0
@@ -225,12 +229,13 @@ func RemoveProjectMember(dependencies Dependencies, id ProjectID, repo RepoID) (
 			return false, projectError(ErrorProjectConflict, fmt.Sprintf("repository %s cannot be removed: %s", repo, registration), nil)
 		}
 		relations = projectRelations(workspacedef.RepoRelations(defs, string(id), string(repo)))
+		groupMembers = projectGroupMembers(workspacedef.RepoGroupMembers(defs, string(id), string(repo)))
 		return workspacedef.RemoveRepo(defs, string(id), string(repo), path)
 	}, validateDefinitions)
 	if err != nil {
 		return MemberRemoval{}, definitionUpdateError(err)
 	}
-	return MemberRemoval{DefinitionRepoResult{Workspace: root, ProjectID: id, RepoID: repo, Path: path, Changed: result.Changed}, relations}, nil
+	return MemberRemoval{DefinitionRepoResult{Workspace: root, ProjectID: id, RepoID: repo, Path: path, Changed: result.Changed}, relations, groupMembers}, nil
 }
 
 func validateProjectMemberInput(id ProjectID, repository RepoInput) error {

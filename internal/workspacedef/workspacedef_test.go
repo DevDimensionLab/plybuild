@@ -1101,7 +1101,7 @@ func graph() Definitions {
 }
 
 func TestRelationTypesAreTheFixedList(t *testing.T) {
-	want := []string{"backend", "contract_for", "client_for", "infra_for", "copy_of"}
+	want := []string{"backend", "contract_for", "client_for", "infra_for", "copy_of", "runs", "reads", "shows", "tests_with", "installs"}
 	if got := RelationTypes(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("relation types %v", got)
 	}
@@ -1109,6 +1109,224 @@ func TestRelationTypesAreTheFixedList(t *testing.T) {
 		if ValidRelationType(relation) != (len(relation) > 0 && relation != "docs_of" && relation != "Backend") {
 			t.Errorf("%q", relation)
 		}
+	}
+}
+
+// A relation's strength is strong or loose. Without a stored one, a backend is
+// strong and every other known type loose; an unknown type has none.
+func TestRelationStrengthsAndDefaults(t *testing.T) {
+	if got := Strengths(); !reflect.DeepEqual(got, []string{"strong", "loose"}) {
+		t.Fatalf("strengths %v", got)
+	}
+	for strength, valid := range map[string]bool{"strong": true, "loose": true, "": false, "Strong": false, "weak": false} {
+		if ValidStrength(strength) != valid {
+			t.Errorf("%q", strength)
+		}
+	}
+	for relation, want := range map[string]string{"backend": "strong", "copy_of": "loose", "runs": "loose", "installs": "loose", "future_type": "", "": ""} {
+		if got := DefaultStrength(relation); got != want {
+			t.Errorf("default strength of %q = %q, want %q", relation, got, want)
+		}
+	}
+}
+
+// A group has area system or support, and kind app or none.
+func TestGroupAreasAndKindsAreTheFixedLists(t *testing.T) {
+	if got := GroupAreas(); !reflect.DeepEqual(got, []string{"system", "support"}) {
+		t.Fatalf("areas %v", got)
+	}
+	if got := GroupKinds(); !reflect.DeepEqual(got, []string{"app"}) {
+		t.Fatalf("kinds %v", got)
+	}
+	for area, valid := range map[string]bool{"system": true, "support": true, "": false, "System": false} {
+		if ValidGroupArea(area) != valid {
+			t.Errorf("area %q", area)
+		}
+	}
+	for kind, valid := range map[string]bool{"app": true, "": false, "service": false} {
+		if ValidGroupKind(kind) != valid {
+			t.Errorf("kind %q", kind)
+		}
+	}
+}
+
+// add expresses the whole relation: the same type and nodes with other
+// properties replace them in place, and a flag left out is not set.
+func TestAddRelationReplacesItsProperties(t *testing.T) {
+	defs := graph()
+	backend := Relation{Type: "backend", From: Node{Repo: "web"}, To: Node{Repo: "core"}}
+	labelled := backend
+	labelled.Strength, labelled.Label = "loose", "REST"
+	if changed, err := AddRelation(&defs, "loop", labelled); !changed || err != nil {
+		t.Fatalf("new properties: %v %v", changed, err)
+	}
+	if changed, err := AddRelation(&defs, "loop", labelled); changed || err != nil {
+		t.Fatalf("same properties: %v %v", changed, err)
+	}
+	want := graph().Projects[0].Relations
+	want[1] = labelled
+	if got := defs.Projects[0].Relations; !reflect.DeepEqual(got, want) {
+		t.Fatalf("relations %+v", got)
+	}
+	if changed, err := AddRelation(&defs, "loop", backend); !changed || err != nil {
+		t.Fatalf("properties left out: %v %v", changed, err)
+	}
+	if got := defs.Projects[0].Relations; !reflect.DeepEqual(got, graph().Projects[0].Relations) {
+		t.Fatalf("relations %+v", got)
+	}
+	if changed, err := RemoveRelation(&defs, "loop", labelled); !changed || err != nil || len(defs.Projects[0].Relations) != 3 {
+		t.Fatalf("remove by type and nodes: %v %v %+v", changed, err, defs.Projects[0].Relations)
+	}
+}
+
+// groupGraph is graph with the groups app (web and cli) and contracts
+// (core:openapi), in that order.
+func groupGraph() Definitions {
+	defs := graph()
+	defs.Projects[0].Groups = []Group{
+		{ID: "app", Name: "App", Area: "system", Kind: "app", Members: []Node{{Repo: "web"}, {Repo: "cli"}}},
+		{ID: "contracts", Area: "support", Members: []Node{{Repo: "core", Path: "openapi"}}},
+	}
+	return defs
+}
+
+// group set expresses the whole group: a new group goes last, an existing one
+// keeps its place, and its members keep the order given. A node is in at most
+// one group.
+func TestSetAndRemoveGroup(t *testing.T) {
+	defs := groupGraph()
+	core := Group{ID: "core", Name: "Core", Area: "system", Members: []Node{{Repo: "core"}, {Repo: "web", Path: "contract"}}}
+	if changed, err := SetGroup(&defs, "loop", core); !changed || err != nil {
+		t.Fatalf("new: %v %v", changed, err)
+	}
+	if changed, err := SetGroup(&defs, "loop", core); changed || err != nil {
+		t.Fatalf("same: %v %v", changed, err)
+	}
+	app := Group{ID: "app", Area: "support", Members: []Node{{Repo: "cli"}, {Repo: "web"}}}
+	if changed, err := SetGroup(&defs, "loop", app); !changed || err != nil {
+		t.Fatalf("change: %v %v", changed, err)
+	}
+	want := []Group{app, groupGraph().Projects[0].Groups[1], core}
+	if got := defs.Projects[0].Groups; !reflect.DeepEqual(got, want) {
+		t.Fatalf("groups %+v", got)
+	}
+	for name, test := range map[string]struct {
+		group Group
+		kind  Kind
+		want  string
+	}{
+		"unknown repository":  {Group{ID: "x", Area: "system", Members: []Node{{Repo: "absent"}}}, KindNotFound, "absent is no repository or registered part of Project loop"},
+		"unknown part":        {Group{ID: "x", Area: "system", Members: []Node{{Repo: "core", Path: "absent"}}}, KindNotFound, "core:absent is no repository"},
+		"node in other group": {Group{ID: "x", Area: "system", Members: []Node{{Repo: "web"}}}, KindConflict, "web is in group app"},
+		"named other group":   {Group{ID: "x", Area: "system", Members: []Node{{Repo: "core"}}}, KindConflict, "core is in group core (Core)"},
+		"node twice":          {Group{ID: "core", Area: "system", Members: []Node{{Repo: "core"}, {Repo: "core"}}}, KindUsage, "core is named twice in group core"},
+	} {
+		if _, err := SetGroup(&defs, "loop", test.group); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: %v", name, err)
+		} else {
+			requireKind(t, err, test.kind)
+		}
+	}
+	if _, err := SetGroup(&defs, "absent", core); err == nil {
+		t.Fatal("unknown Project accepted")
+	}
+	if changed, err := RemoveGroup(&defs, "loop", "absent"); changed || err != nil {
+		t.Fatalf("remove of a group that is not there: %v %v", changed, err)
+	}
+	if changed, err := RemoveGroup(&defs, "loop", "app"); !changed || err != nil {
+		t.Fatalf("remove: %v %v", changed, err)
+	}
+	if got := defs.Projects[0].Groups; !reflect.DeepEqual(got, want[1:]) {
+		t.Fatalf("groups %+v", got)
+	}
+}
+
+// Removing a part or a repository takes it out of its group and returns the
+// member; a group left without members stays. A new ID follows the members.
+func TestRemoveAndMoveRepoFollowGroupMembers(t *testing.T) {
+	defs := groupGraph()
+	changed, _, members, err := RemovePart(&defs, "loop", "core", "openapi")
+	if !changed || err != nil || !reflect.DeepEqual(members, []GroupMember{{Group: "contracts", Node: Node{Repo: "core", Path: "openapi"}}}) {
+		t.Fatalf("remove part: %v %+v %v", changed, members, err)
+	}
+	if got := defs.Projects[0].Groups[1]; got.ID != "contracts" || got.Members == nil || len(got.Members) != 0 {
+		t.Fatalf("emptied group %+v", got)
+	}
+	if got := RepoGroupMembers(&defs, "loop", "web"); !reflect.DeepEqual(got, []GroupMember{{Group: "app", Node: Node{Repo: "web"}}}) {
+		t.Fatalf("members of web %+v", got)
+	}
+	if changed, err := MoveRepo(&defs, "loop", "cli", "tool", "tool", ""); !changed || err != nil {
+		t.Fatalf("move: %v %v", changed, err)
+	}
+	if changed, err := RemoveRepo(&defs, "loop", "web", "web"); !changed || err != nil {
+		t.Fatalf("remove repo: %v %v", changed, err)
+	}
+	if got := defs.Projects[0].Groups[0].Members; !reflect.DeepEqual(got, []Node{{Repo: "tool"}}) {
+		t.Fatalf("members %+v", got)
+	}
+}
+
+// A member that stays when group set replaces its group keeps its unknown
+// fields, also when the group gets a new name and the members a new order.
+func TestSetGroupKeepsUnknownFieldsOfMembersThatStay(t *testing.T) {
+	root := writeRoot(t, `{"format_version": 1, "projects": [{"id": "loop", "name": "Loop", "wrapper": "loop",
+		"repos": [{"id": "api", "path": "api"}, {"id": "web", "path": "web"}, {"id": "cli", "path": "cli"}],
+		"groups": [{"id": "app", "name": "App", "area": "system", "extra": "group", "members": [{"repo": "api", "extra": "a"}, {"repo": "web", "extra": "w"}]}]}]}`)
+	group := Group{ID: "app", Name: "Renamed", Area: "system", Members: []Node{{Repo: "cli"}, {Repo: "web"}, {Repo: "api"}}}
+	if _, err := Update(root, basisOf(t, root), func(d *Definitions) (bool, error) { return SetGroup(d, "loop", group) }, accept); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Projects []struct {
+			Groups []map[string]any `json:"groups"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(stateOf(t, root).raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"id": "app", "name": "Renamed", "area": "system", "extra": "group", "members": []any{
+		map[string]any{"repo": "cli"}, map[string]any{"repo": "web", "extra": "w"}, map[string]any{"repo": "api", "extra": "a"}}}
+	if !reflect.DeepEqual(doc.Projects[0].Groups, []map[string]any{want}) {
+		t.Fatalf("written %s", stateOf(t, root).raw)
+	}
+}
+
+// Groups are written as they are held, unknown members included, keep values
+// as written when read, and are left out of the file when there are none.
+func TestGroupsRoundTripAndAreOmittedWhenEmpty(t *testing.T) {
+	root := writeRoot(t, `{"format_version": 1, "projects": [{"id": "loop", "name": "Loop", "wrapper": "loop",
+		"repos": [{"id": "core", "path": "core"}, {"id": "web", "path": "web"}],
+		"relations": [{"type": "backend", "strength": "future", "label": "REST", "from": {"repo": "web"}, "to": {"repo": "core"}}],
+		"groups": [{"id": "app", "area": "future-area", "kind": "future-kind", "extra": "group", "members": [{"repo": "gone", "extra": "node"}, {"repo": "core"}]}]}]}`)
+	defs, basis, err := Read(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantGroup := Group{ID: "app", Area: "future-area", Kind: "future-kind", Members: []Node{{Repo: "gone"}, {Repo: "core"}}}
+	if p := defs.Projects[0]; len(p.Groups) != 1 || !p.Groups[0].Equal(wantGroup) || p.Relations[0].Strength != "future" || p.Relations[0].Label != "REST" {
+		t.Fatalf("decoded %+v", p)
+	}
+	if _, err := Update(root, basis, func(d *Definitions) (bool, error) { return SetRepoCategory(d, "loop", "web", "ui") }, accept); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Projects []struct {
+			Relations []map[string]any `json:"relations"`
+			Groups    []map[string]any `json:"groups"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(stateOf(t, root).raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"id": "app", "area": "future-area", "kind": "future-kind", "extra": "group", "members": []any{map[string]any{"repo": "gone", "extra": "node"}, map[string]any{"repo": "core"}}}
+	wantRelation := map[string]any{"type": "backend", "strength": "future", "label": "REST", "from": map[string]any{"repo": "web"}, "to": map[string]any{"repo": "core"}}
+	if p := doc.Projects[0]; !reflect.DeepEqual(p.Groups, []map[string]any{want}) || !reflect.DeepEqual(p.Relations, []map[string]any{wantRelation}) {
+		t.Fatalf("written %s", stateOf(t, root).raw)
+	}
+	raw, err := json.Marshal(Project{ID: "loop", Name: "Loop", Wrapper: "loop", Repos: []Repo{{ID: "core", Path: "core"}},
+		Relations: []Relation{{Type: "backend", From: Node{Repo: "core"}, To: Node{Repo: "core"}}}})
+	if err != nil || string(raw) != `{"id":"loop","name":"Loop","wrapper":"loop","repos":[{"id":"core","path":"core"}],"relations":[{"type":"backend","from":{"repo":"core"},"to":{"repo":"core"}}]}` {
+		t.Fatalf("no groups, strength or label encoded as %s %v", raw, err)
 	}
 }
 
@@ -1142,15 +1360,15 @@ func TestSetPart(t *testing.T) {
 func TestRemovePartRemovesItsRelations(t *testing.T) {
 	defs := graph()
 	earlier := defs.Projects[0].Relations
-	if changed, removed, err := RemovePart(&defs, "loop", "core", "absent"); changed || removed != nil || err != nil {
+	if changed, removed, _, err := RemovePart(&defs, "loop", "core", "absent"); changed || removed != nil || err != nil {
 		t.Fatalf("absent part: %v %v %v", changed, removed, err)
 	}
-	if _, _, err := RemovePart(&defs, "loop", "absent", "openapi"); err == nil {
+	if _, _, _, err := RemovePart(&defs, "loop", "absent", "openapi"); err == nil {
 		t.Fatal("unknown repository accepted")
 	} else {
 		requireKind(t, err, KindNotFound)
 	}
-	changed, removed, err := RemovePart(&defs, "loop", "core", "openapi")
+	changed, removed, _, err := RemovePart(&defs, "loop", "core", "openapi")
 	if !changed || err != nil {
 		t.Fatalf("remove: %v %v", changed, err)
 	}
@@ -1325,7 +1543,8 @@ func TestPartsAndRelationsRoundTripAndAreOmittedWhenEmpty(t *testing.T) {
 func TestUpdateMutatesACopyOfPartsAndRelations(t *testing.T) {
 	root := writeRoot(t, `{"format_version": 1, "projects": [{"id": "loop", "name": "Loop", "wrapper": "loop",
 		"repos": [{"id": "core", "path": "core", "parts": [{"path": "openapi", "category": "contract"}]}],
-		"relations": [{"type": "contract_for", "from": {"repo": "core", "path": "openapi"}, "to": {"repo": "core"}}]}]}`)
+		"relations": [{"type": "contract_for", "from": {"repo": "core", "path": "openapi"}, "to": {"repo": "core"}}],
+		"groups": [{"id": "api", "area": "system", "members": [{"repo": "core"}]}]}]}`)
 	var current Definitions
 	calls := 0
 	check := func(d Definitions) error {
@@ -1338,12 +1557,13 @@ func TestUpdateMutatesACopyOfPartsAndRelations(t *testing.T) {
 	mutate := func(d *Definitions) (bool, error) {
 		d.Projects[0].Repos[0].Parts[0].Category = "changed"
 		d.Projects[0].Relations[0].Type = "changed"
+		d.Projects[0].Groups[0].Members[0].Repo = "changed"
 		return false, errors.New("stop")
 	}
 	if _, err := Update(root, basisOf(t, root), mutate, check); err == nil {
 		t.Fatal("mutate error ignored")
 	}
-	if p := current.Projects[0]; p.Repos[0].Parts[0].Category != "contract" || p.Relations[0].Type != "contract_for" {
+	if p := current.Projects[0]; p.Repos[0].Parts[0].Category != "contract" || p.Relations[0].Type != "contract_for" || p.Groups[0].Members[0].Repo != "core" {
 		t.Fatalf("current definitions were mutated: %+v", p)
 	}
 }

@@ -45,6 +45,46 @@ func RemoveRelationFix(project ProjectID, relation ProjectRelation) string {
 	return "ply workspace project relation remove " + string(project) + " --type " + shellWord(relation.Type) + " --from " + shellWord(relation.From.String()) + " --to " + shellWord(relation.To.String())
 }
 
+// SetRelationStrengthFix is the command that gives relation of project a
+// strength of the fixed list, keeping its label.
+func SetRelationStrengthFix(project ProjectID, relation ProjectRelation) string {
+	fix := "ply workspace project relation add " + string(project) + " --type " + shellWord(relation.Type) + " --from " + shellWord(relation.From.String()) + " --to " + shellWord(relation.To.String()) +
+		" --strength <" + strings.Join(workspacedef.Strengths(), "|") + ">"
+	if relation.Label != "" {
+		fix += " --label " + shellWord(relation.Label)
+	}
+	return fix
+}
+
+// SetGroupFix is the command that registers group in project as it is given;
+// an empty area or kind outside the fixed list is shown as the choice of
+// values. A group without members is removed instead.
+func SetGroupFix(project ProjectID, group ProjectGroup) string {
+	if len(group.Members) == 0 {
+		return "ply workspace project group remove " + string(project) + " --group " + shellWord(group.ID)
+	}
+	fix := "ply workspace project group set " + string(project) + " --group " + shellWord(group.ID)
+	if group.Name != "" {
+		fix += " --name " + shellWord(group.Name)
+	}
+	area := group.Area
+	if !workspacedef.ValidGroupArea(area) {
+		area = "<" + strings.Join(workspacedef.GroupAreas(), "|") + ">"
+	}
+	fix += " --area " + area
+	switch {
+	case group.Kind == "":
+	case workspacedef.ValidGroupKind(group.Kind):
+		fix += " --kind " + group.Kind
+	default:
+		fix += " --kind <" + strings.Join(workspacedef.GroupKinds(), "|") + ">"
+	}
+	for _, n := range group.Members {
+		fix += " --member " + shellWord(n.String())
+	}
+	return fix
+}
+
 // SetRepoCategory gives member repo of Project id the category in
 // ply-workspace.json. The member need not be cloned.
 func SetRepoCategory(d Dependencies, id ProjectID, repo RepoID, category string) (ProjectMetadataMutation, error) {
@@ -96,19 +136,98 @@ func (n ProjectNode) String() string {
 	return workspacedef.Node{Repo: string(n.Repo), Path: n.Path}.String()
 }
 
-// ProjectRelation says that From has the relation Type to To.
+// ProjectRelation says that From has the relation Type to To. Strength and
+// Label are as stored; each is empty when not set.
 type ProjectRelation struct {
-	Type     string
-	From, To ProjectNode
+	Type            string
+	Strength, Label string
+	From, To        ProjectNode
+}
+
+func (n ProjectNode) definition() workspacedef.Node {
+	return workspacedef.Node{Repo: string(n.Repo), Path: n.Path}
 }
 
 func (r ProjectRelation) definition() workspacedef.Relation {
-	node := func(n ProjectNode) workspacedef.Node { return workspacedef.Node{Repo: string(n.Repo), Path: n.Path} }
-	return workspacedef.Relation{Type: r.Type, From: node(r.From), To: node(r.To)}
+	return workspacedef.Relation{Type: r.Type, Strength: r.Strength, Label: r.Label, From: r.From.definition(), To: r.To.definition()}
+}
+
+// ProjectGroup gathers nodes of a Project. Name and Kind are empty when not
+// set; Members keep their order.
+type ProjectGroup struct {
+	ID, Name, Area, Kind string
+	Members              []ProjectNode
+}
+
+func (g ProjectGroup) definition() workspacedef.Group {
+	members := []workspacedef.Node{}
+	for _, n := range g.Members {
+		members = append(members, n.definition())
+	}
+	return workspacedef.Group{ID: g.ID, Name: g.Name, Area: g.Area, Kind: g.Kind, Members: members}
+}
+
+// ProjectGroupMember is node Node as a member of group Group.
+type ProjectGroupMember struct {
+	Group string
+	Node  ProjectNode
 }
 
 // RelationTypeList is the relation types as help and errors show them.
 func RelationTypeList() string { return strings.Join(workspacedef.RelationTypes(), ", ") }
+
+// StrengthList is the relation strengths as help and errors show them.
+func StrengthList() string { return strings.Join(workspacedef.Strengths(), ", ") }
+
+// GroupAreaList and GroupKindList are the group areas and kinds as help and
+// errors show them.
+func GroupAreaList() string { return strings.Join(workspacedef.GroupAreas(), ", ") }
+func GroupKindList() string { return strings.Join(workspacedef.GroupKinds(), ", ") }
+
+// maxLabelRunes bounds the label of a relation.
+const maxLabelRunes = 40
+
+// ValidateRelationProperties refuses a strength outside the fixed list and a
+// label that is not one line of at most 40 characters; each may be empty.
+func ValidateRelationProperties(strength, label string) error {
+	if strength != "" && !workspacedef.ValidStrength(strength) {
+		return ProjectInvalidArguments(fmt.Sprintf("strength %q must be one of %s", strength, StrengthList()))
+	}
+	if !oneLine(label) || utf8.RuneCountInString(label) > maxLabelRunes {
+		return ProjectInvalidArguments(fmt.Sprintf("label must be one line of at most %d characters without control characters, not %q", maxLabelRunes, label))
+	}
+	return nil
+}
+
+// oneLine reports whether value is valid UTF-8 without control characters
+// and line or paragraph separators, line breaks included.
+func oneLine(value string) bool {
+	return utf8.ValidString(value) && !strings.ContainsFunc(value, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp) })
+}
+
+// ValidateGroup refuses a group without a valid ID, an area of the fixed list
+// or a member, a kind outside the fixed list, and a name that is not one line.
+func ValidateGroup(group ProjectGroup) error {
+	if err := ValidateIdentifier("group", group.ID); err != nil {
+		return err
+	}
+	if !oneLine(group.Name) {
+		return ProjectInvalidArguments(fmt.Sprintf("group name must be one line without control characters, not %q", group.Name))
+	}
+	if group.Area == "" {
+		return ProjectInvalidArguments("an area is required: one of " + GroupAreaList())
+	}
+	if !workspacedef.ValidGroupArea(group.Area) {
+		return ProjectInvalidArguments(fmt.Sprintf("area %q must be one of %s", group.Area, GroupAreaList()))
+	}
+	if group.Kind != "" && !workspacedef.ValidGroupKind(group.Kind) {
+		return ProjectInvalidArguments(fmt.Sprintf("kind %q must be one of %s", group.Kind, GroupKindList()))
+	}
+	if len(group.Members) == 0 {
+		return ProjectInvalidArguments("a group needs at least one member: --member <repo-id> or <repo-id>:<path>")
+	}
+	return nil
+}
 
 // ValidateRelationType refuses no relation type and one outside the fixed list.
 func ValidateRelationType(relation string) error {
@@ -184,14 +303,17 @@ func SetProjectPart(d Dependencies, id ProjectID, repo RepoID, part, category st
 	})
 }
 
-// ProjectPartRemoval is a removed part with the relations that left with it.
+// ProjectPartRemoval is a removed part with the relations and the group
+// membership that left with it.
 type ProjectPartRemoval struct {
 	ProjectMetadataMutation
 	Relations []ProjectRelation
+	Members   []ProjectGroupMember
 }
 
-// RemoveProjectPart removes the registered part of member repo of Project id
-// and the relations that touch it. A part that is not registered is no change.
+// RemoveProjectPart removes the registered part of member repo of Project id,
+// the relations that touch it and its group membership. A part that is not
+// registered is no change.
 func RemoveProjectPart(d Dependencies, id ProjectID, repo RepoID, part string) (ProjectPartRemoval, error) {
 	if err := ValidateIdentifier("repository", string(repo)); err != nil {
 		return ProjectPartRemoval{}, err
@@ -201,20 +323,25 @@ func RemoveProjectPart(d Dependencies, id ProjectID, repo RepoID, part string) (
 		return ProjectPartRemoval{}, err
 	}
 	var removed []workspacedef.Relation
+	var members []workspacedef.GroupMember
 	out, err := changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
 		var changed bool
 		var err error
-		changed, removed, err = workspacedef.RemovePart(defs, string(id), string(repo), part)
+		changed, removed, members, err = workspacedef.RemovePart(defs, string(id), string(repo), part)
 		return changed, err
 	})
-	return ProjectPartRemoval{out, projectRelations(removed)}, err
+	return ProjectPartRemoval{out, projectRelations(removed), projectGroupMembers(members)}, err
 }
 
-// AddProjectRelation adds relation to Project id. Its type must be one of the
-// fixed list and both nodes a repository of the Project or a registered part
-// of one.
+// AddProjectRelation gives Project id relation as a whole: the relation with
+// its type and nodes takes its strength and label, an empty one not set. Its
+// type and strength must be of the fixed lists, its label one line, and both
+// nodes a repository of the Project or a registered part of one.
 func AddProjectRelation(d Dependencies, id ProjectID, relation ProjectRelation) (ProjectMetadataMutation, error) {
 	if err := ValidateRelationType(relation.Type); err != nil {
+		return ProjectMetadataMutation{}, err
+	}
+	if err := ValidateRelationProperties(relation.Strength, relation.Label); err != nil {
 		return ProjectMetadataMutation{}, err
 	}
 	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
@@ -222,19 +349,69 @@ func AddProjectRelation(d Dependencies, id ProjectID, relation ProjectRelation) 
 	})
 }
 
-// RemoveProjectRelation removes relation from Project id, whatever its type.
-// A relation that is not there is no change.
+// SetProjectGroup gives Project id group as a whole, with its members in the
+// order given: a new group goes last, and an existing one keeps its place.
+// Each member must be a repository of the Project or a registered part of
+// one, named once and in no other group.
+func SetProjectGroup(d Dependencies, id ProjectID, group ProjectGroup) (ProjectMetadataMutation, error) {
+	if err := ValidateGroup(group); err != nil {
+		return ProjectMetadataMutation{}, err
+	}
+	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
+		return workspacedef.SetGroup(defs, string(id), group.definition())
+	})
+}
+
+// RemoveProjectGroup removes group from Project id; its nodes stay. A group
+// that is not there is no change.
+func RemoveProjectGroup(d Dependencies, id ProjectID, group string) (ProjectMetadataMutation, error) {
+	if err := ValidateIdentifier("group", group); err != nil {
+		return ProjectMetadataMutation{}, err
+	}
+	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
+		return workspacedef.RemoveGroup(defs, string(id), group)
+	})
+}
+
+// RemoveProjectRelation removes the relation of Project id with the type and
+// nodes of relation. A relation that is not there is no change.
 func RemoveProjectRelation(d Dependencies, id ProjectID, relation ProjectRelation) (ProjectMetadataMutation, error) {
 	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
 		return workspacedef.RemoveRelation(defs, string(id), relation.definition())
 	})
 }
 
+// projectNode is n as a node of a Project.
+func projectNode(n workspacedef.Node) ProjectNode { return ProjectNode{RepoID(n.Repo), n.Path} }
+
 // projectRelations is relations in the order given; nil when there are none.
 func projectRelations(relations []workspacedef.Relation) []ProjectRelation {
 	var out []ProjectRelation
 	for _, r := range relations {
-		out = append(out, ProjectRelation{r.Type, ProjectNode{RepoID(r.From.Repo), r.From.Path}, ProjectNode{RepoID(r.To.Repo), r.To.Path}})
+		out = append(out, ProjectRelation{r.Type, r.Strength, r.Label, projectNode(r.From), projectNode(r.To)})
+	}
+	return out
+}
+
+// projectGroupMembers is members in the order given; nil when there are none.
+func projectGroupMembers(members []workspacedef.GroupMember) []ProjectGroupMember {
+	var out []ProjectGroupMember
+	for _, m := range members {
+		out = append(out, ProjectGroupMember{m.Group, projectNode(m.Node)})
+	}
+	return out
+}
+
+// definitionGroups is the groups of p as written and in their order; nil when
+// it has none. A group without members has an empty list.
+func definitionGroups(p workspacedef.Project) []ProjectGroup {
+	var out []ProjectGroup
+	for _, g := range p.Groups {
+		members := []ProjectNode{}
+		for _, n := range g.Members {
+			members = append(members, projectNode(n))
+		}
+		out = append(out, ProjectGroup{g.ID, g.Name, g.Area, g.Kind, members})
 	}
 	return out
 }

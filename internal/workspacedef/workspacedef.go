@@ -63,6 +63,9 @@ type Project struct {
 	Knowledge  *Knowledge  `json:"knowledge,omitempty"` // curated knowledge source; absent when not set
 	// Relations join nodes of the Project: its repositories and their parts.
 	Relations []Relation `json:"relations,omitempty"`
+	// Groups gather nodes of the Project, in the order they are shown; a node
+	// is in at most one group.
+	Groups []Group `json:"groups,omitempty"`
 	// GoToolchain is the Go version target of the Project's repositories, as
 	// the toolchain line of go.mod writes it; absent when not set.
 	GoToolchain string `json:"go_toolchain,omitempty"`
@@ -108,17 +111,58 @@ func (n Node) String() string {
 }
 
 // Relation says that node From has the relation Type, one of RelationTypes,
-// to node To of the same Project.
+// to node To of the same Project. Type, From and To identify it. Strength is
+// one of Strengths, and Label a short text shown with it; each is absent when
+// not set. Reading keeps any value as written.
 type Relation struct {
 	extensions
-	Type string `json:"type"`
-	From Node   `json:"from"`
-	To   Node   `json:"to"`
+	Type     string `json:"type"`
+	Strength string `json:"strength,omitempty"`
+	Label    string `json:"label,omitempty"`
+	From     Node   `json:"from"`
+	To       Node   `json:"to"`
+}
+
+// Is reports whether r and other are the same relation: the same type between
+// the same nodes, whatever their strength and label.
+func (r Relation) Is(other Relation) bool {
+	return r.Type == other.Type && r.From.Equal(other.From) && r.To.Equal(other.To)
 }
 
 // Equal compares the known fields of two relations.
 func (r Relation) Equal(other Relation) bool {
-	return r.Type == other.Type && r.From.Equal(other.From) && r.To.Equal(other.To)
+	return r.Is(other) && r.Strength == other.Strength && r.Label == other.Label
+}
+
+// Group gathers nodes of a Project under an optional Name. Area is one of
+// GroupAreas and Kind one of GroupKinds or absent. Members keep their order.
+// Reading keeps any value as written.
+type Group struct {
+	extensions
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
+	Area    string `json:"area"`
+	Kind    string `json:"kind,omitempty"`
+	Members []Node `json:"members"`
+}
+
+// Equal compares the known fields of two groups, with their members in order.
+func (g Group) Equal(other Group) bool {
+	return g.ID == other.ID && g.Name == other.Name && g.Area == other.Area && g.Kind == other.Kind && slices.EqualFunc(g.Members, other.Members, Node.Equal)
+}
+
+// String names the group as errors show it: its ID, with its name when set.
+func (g Group) String() string {
+	if g.Name == "" {
+		return g.ID
+	}
+	return g.ID + " (" + g.Name + ")"
+}
+
+// GroupMember is node Node as a member of group Group.
+type GroupMember struct {
+	Group string
+	Node  Node
 }
 
 // touches reports whether r starts or ends in repository repo, or in its part
@@ -143,13 +187,51 @@ func Categories() []string { return slices.Clone(categories) }
 func ValidCategory(category string) bool { return slices.Contains(categories, category) }
 
 // relationTypes is the fixed list of what one node can be to another.
-var relationTypes = []string{"backend", "contract_for", "client_for", "infra_for", "copy_of"}
+var relationTypes = []string{"backend", "contract_for", "client_for", "infra_for", "copy_of", "runs", "reads", "shows", "tests_with", "installs"}
 
 // RelationTypes is the fixed list of relation types, in the order help shows them.
 func RelationTypes() []string { return slices.Clone(relationTypes) }
 
 // ValidRelationType reports whether relation is one of RelationTypes.
 func ValidRelationType(relation string) bool { return slices.Contains(relationTypes, relation) }
+
+// strengths is the fixed list of how tightly a relation binds its nodes.
+var strengths = []string{"strong", "loose"}
+
+// Strengths is the fixed list of relation strengths, in the order help shows them.
+func Strengths() []string { return slices.Clone(strengths) }
+
+// ValidStrength reports whether strength is one of Strengths.
+func ValidStrength(strength string) bool { return slices.Contains(strengths, strength) }
+
+// DefaultStrength is the strength of a relation of type relation that has no
+// stored one: strong for backend, loose for the other RelationTypes, and empty
+// for a type outside them.
+func DefaultStrength(relation string) string {
+	switch {
+	case relation == "backend":
+		return "strong"
+	case ValidRelationType(relation):
+		return "loose"
+	}
+	return ""
+}
+
+// groupAreas is the fixed list of where a group stands; groupKinds what a
+// group can be besides a set of nodes.
+var groupAreas, groupKinds = []string{"system", "support"}, []string{"app"}
+
+// GroupAreas is the fixed list of group areas, in the order help shows them.
+func GroupAreas() []string { return slices.Clone(groupAreas) }
+
+// ValidGroupArea reports whether area is one of GroupAreas.
+func ValidGroupArea(area string) bool { return slices.Contains(groupAreas, area) }
+
+// GroupKinds is the fixed list of group kinds, in the order help shows them.
+func GroupKinds() []string { return slices.Clone(groupKinds) }
+
+// ValidGroupKind reports whether kind is one of GroupKinds.
+func ValidGroupKind(kind string) bool { return slices.Contains(groupKinds, kind) }
 
 // Equal compares the known fields of two repository definitions, with their parts.
 func (r Repo) Equal(other Repo) bool {
@@ -395,24 +477,63 @@ func SetPart(d *Definitions, project, repo, path, category string) (bool, error)
 	return true, nil
 }
 
-// RemovePart removes the part path of member repo of project and the
-// relations that touch it, which it returns. An absent part is no change.
-func RemovePart(d *Definitions, project, repo, path string) (bool, []Relation, error) {
+// RemovePart removes the part path of member repo of project, the relations
+// that touch it and its group membership, which it returns. An absent part is
+// no change.
+func RemovePart(d *Definitions, project, repo, path string) (bool, []Relation, []GroupMember, error) {
 	r, err := member(d, project, repo)
 	if err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
 	i := slices.IndexFunc(r.Parts, func(part Part) bool { return part.Path == path })
 	if i < 0 {
-		return false, nil, nil
+		return false, nil, nil, nil
 	}
 	if r.Parts = append(slices.Clone(r.Parts[:i]), r.Parts[i+1:]...); len(r.Parts) == 0 {
 		r.Parts = nil
 	}
 	p, _ := definedProject(d, project)
 	var removed []Relation
+	var members []GroupMember
 	p.Relations, removed = withoutRelations(p.Relations, repo, path)
-	return true, removed, nil
+	p.Groups, members = withoutMembers(p.Groups, repo, path)
+	return true, removed, members, nil
+}
+
+// RepoGroupMembers is the group members of project that are member repo or
+// one of its parts, as RemoveRepo removes them; nil when there are none.
+func RepoGroupMembers(d *Definitions, project, repo string) []GroupMember {
+	p, err := definedProject(d, project)
+	if err != nil {
+		return nil
+	}
+	_, members := withoutMembers(p.Groups, repo, "")
+	return members
+}
+
+// withoutMembers is groups, in a new slice, without the members that are
+// repository repo (its part path when path is not empty), and those members.
+// A group keeps its place when it loses every member; groups is returned as
+// given when no member goes.
+func withoutMembers(groups []Group, repo, path string) ([]Group, []GroupMember) {
+	is := func(n Node) bool { return n.Repo == repo && (path == "" || n.Path == path) }
+	if !slices.ContainsFunc(groups, func(g Group) bool { return slices.ContainsFunc(g.Members, is) }) {
+		return groups, nil
+	}
+	out := slices.Clone(groups)
+	var removed []GroupMember
+	for i, g := range out {
+		kept := []Node{}
+		for _, n := range g.Members {
+			if is(n) {
+				removed = append(removed, GroupMember{g.ID, n})
+			} else {
+				kept = append(kept, n)
+			}
+		}
+		out[i].Members = kept
+	}
+	return out, removed
 }
 
 // RepoRelations is the relations of project that touch member repo or one of
@@ -450,8 +571,10 @@ func (p *Project) hasNode(n Node) bool {
 	return false
 }
 
-// AddRelation adds relation to project. Both nodes must be a repository of
-// the Project or a registered part of one. A relation that is there is no change.
+// AddRelation gives project relation as a whole: a relation with its type and
+// nodes takes the strength and label of relation in its place, and another is
+// added last. Both nodes must be a repository of the Project or a registered
+// part of one. The same relation is no change.
 func AddRelation(d *Definitions, project string, relation Relation) (bool, error) {
 	p, err := definedProject(d, project)
 	if err != nil {
@@ -462,21 +585,27 @@ func AddRelation(d *Definitions, project string, relation Relation) (bool, error
 			return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("%s is no repository or registered part of Project %s", n, project)}
 		}
 	}
-	if slices.ContainsFunc(p.Relations, relation.Equal) {
+	i := slices.IndexFunc(p.Relations, relation.Is)
+	switch {
+	case i < 0:
+		p.Relations = append(slices.Clone(p.Relations), relation)
+	case p.Relations[i].Equal(relation):
 		return false, nil
+	default:
+		p.Relations = slices.Clone(p.Relations)
+		p.Relations[i].Strength, p.Relations[i].Label = relation.Strength, relation.Label
 	}
-	p.Relations = append(slices.Clone(p.Relations), relation)
 	return true, nil
 }
 
-// RemoveRelation removes relation from project. A relation that is not there
-// is no change.
+// RemoveRelation removes the relation of project with the type and nodes of
+// relation. A relation that is not there is no change.
 func RemoveRelation(d *Definitions, project string, relation Relation) (bool, error) {
 	p, err := definedProject(d, project)
 	if err != nil {
 		return false, err
 	}
-	i := slices.IndexFunc(p.Relations, relation.Equal)
+	i := slices.IndexFunc(p.Relations, relation.Is)
 	if i < 0 {
 		return false, nil
 	}
@@ -486,8 +615,69 @@ func RemoveRelation(d *Definitions, project string, relation Relation) (bool, er
 	return true, nil
 }
 
+// SetGroup gives project the group with the ID of group, replacing the group
+// with that ID in its place or adding it last. Its members must be repositories
+// of the Project or registered parts of one, each named once and in no other
+// group. A member that stays keeps its unknown fields. The same group is no
+// change.
+func SetGroup(d *Definitions, project string, group Group) (bool, error) {
+	p, err := definedProject(d, project)
+	if err != nil {
+		return false, err
+	}
+	for i, n := range group.Members {
+		if !p.hasNode(n) {
+			return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("%s is no repository or registered part of Project %s", n, project)}
+		}
+		if slices.ContainsFunc(group.Members[:i], n.Equal) {
+			return false, &Error{Kind: KindUsage, Detail: fmt.Sprintf("%s is named twice in group %s", n, group.ID)}
+		}
+		for _, other := range p.Groups {
+			if other.ID != group.ID && slices.ContainsFunc(other.Members, n.Equal) {
+				return false, &Error{Kind: KindConflict, Detail: fmt.Sprintf("%s is in group %s; a node is in at most one group", n, other)}
+			}
+		}
+	}
+	i := slices.IndexFunc(p.Groups, func(g Group) bool { return g.ID == group.ID })
+	if i < 0 {
+		p.Groups = append(slices.Clone(p.Groups), group)
+		return true, nil
+	}
+	if p.Groups[i].Equal(group) {
+		return false, nil
+	}
+	group.extensions = p.Groups[i].extensions
+	group.Members = slices.Clone(group.Members)
+	for j, n := range group.Members {
+		if k := slices.IndexFunc(p.Groups[i].Members, n.Equal); k >= 0 {
+			group.Members[j].extensions = p.Groups[i].Members[k].extensions
+		}
+	}
+	p.Groups = slices.Clone(p.Groups)
+	p.Groups[i] = group
+	return true, nil
+}
+
+// RemoveGroup removes group id from project; its nodes stay. A group that is
+// not there is no change.
+func RemoveGroup(d *Definitions, project, id string) (bool, error) {
+	p, err := definedProject(d, project)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(p.Groups, func(g Group) bool { return g.ID == id })
+	if i < 0 {
+		return false, nil
+	}
+	if p.Groups = append(slices.Clone(p.Groups[:i]), p.Groups[i+1:]...); len(p.Groups) == 0 {
+		p.Groups = nil
+	}
+	return true, nil
+}
+
 // RemoveRepo removes the member {id, path} from project's repos, with its
-// parts and the relations that touch it or one of them; its companions stay,
+// parts, the relations that touch it or one of them and their group
+// membership; its companions stay,
 // and the companions that name it name it no more. An absent id is no change;
 // the same id with another path is a conflict.
 func RemoveRepo(d *Definitions, project, id, path string) (bool, error) {
@@ -503,6 +693,7 @@ func RemoveRepo(d *Definitions, project, id, path string) (bool, error) {
 			if r.ID == id {
 				p.Repos = append(append([]Repo{}, p.Repos[:j]...), p.Repos[j+1:]...)
 				p.Relations, _ = withoutRelations(p.Relations, id, "")
+				p.Groups, _ = withoutMembers(p.Groups, id, "")
 				p.Companions = companionsRenaming(p.Companions, id, "")
 				return true, nil
 			}
@@ -536,8 +727,8 @@ func RemoveCompanions(d *Definitions, project, path string) bool {
 }
 
 // MoveRepo gives the member id of project the ID newID, the path and the
-// remote, keeping its wrapper, category and parts; the agents, relations and
-// companions that name it follow the new ID. newID may be id; another member's ID is a
+// remote, keeping its wrapper, category and parts; the agents, relations,
+// group members and companions that name it follow the new ID. newID may be id; another member's ID is a
 // conflict. An identical member is no change.
 func MoveRepo(d *Definitions, project, id, newID, path, remote string) (bool, error) {
 	for i := range d.Projects {
@@ -571,6 +762,17 @@ func MoveRepo(d *Definitions, project, id, newID, path, remote string) (bool, er
 			for _, n := range []*Node{&p.Relations[i].From, &p.Relations[i].To} {
 				if n.Repo == id {
 					n.Repo = newID
+				}
+			}
+		}
+		if slices.ContainsFunc(p.Groups, func(g Group) bool { return slices.ContainsFunc(g.Members, func(n Node) bool { return n.Repo == id }) }) {
+			p.Groups = slices.Clone(p.Groups)
+			for i := range p.Groups {
+				p.Groups[i].Members = slices.Clone(p.Groups[i].Members)
+				for j := range p.Groups[i].Members {
+					if p.Groups[i].Members[j].Repo == id {
+						p.Groups[i].Members[j].Repo = newID
+					}
 				}
 			}
 		}
@@ -816,6 +1018,12 @@ func clone(d Definitions) Definitions {
 			}
 		}
 		p.Relations = slices.Clone(p.Relations)
+		if p.Groups != nil {
+			p.Groups = slices.Clone(p.Groups)
+			for j := range p.Groups {
+				p.Groups[j].Members = slices.Clone(p.Groups[j].Members)
+			}
+		}
 		if p.Companions != nil {
 			p.Companions = append([]Companion{}, p.Companions...)
 			for j := range p.Companions {

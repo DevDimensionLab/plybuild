@@ -286,6 +286,10 @@ func cloneProjects(input []ProjectRecord) []ProjectRecord {
 		result[index].RepoIDs = append([]RepoID(nil), project.RepoIDs...)
 		result[index].Companions = append([]ProjectCompanion(nil), project.Companions...)
 		result[index].Relations = append([]ProjectRelation(nil), project.Relations...)
+		result[index].Groups = append([]ProjectGroup(nil), project.Groups...)
+		for i, g := range result[index].Groups {
+			result[index].Groups[i].Members = append([]ProjectNode{}, g.Members...)
+		}
 	}
 	return result
 }

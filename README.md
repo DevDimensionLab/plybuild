@@ -172,28 +172,48 @@ with `ply workspace project repo-category set <id> --repo <repo-id> --category <
 `ply workspace repo check` reports a repository without category (`category_missing`, not
 for a planning companion) or with one outside the list (`category_unknown`), a part with a
 category outside the list (`part_category_unknown`) and, for the Project, a relation with a type
-outside its list (`relation_type_unknown`), each with the command that corrects it.
+outside its list (`relation_type_unknown`), a relation end or group member that is no node of
+the Project (`relation_node_missing`, `group_member_missing`), a node in two groups
+(`group_member_duplicated`), and a strength, area or kind outside its list
+(`relation_strength_unknown`, `group_area_unknown`, `group_kind_unknown`), each with the command
+that corrects it. Reading keeps such values as written.
 
 A directory of a repository that is something else than the repository, such as the API contract
 inside a service, is registered as a part with its own category, and relations say what the
 repositories and parts of a Project are to each other (`backend`, `contract_for`, `client_for`,
-`infra_for`, `copy_of`). A node is a repository, `<repo-id>`, or a registered part,
-`<repo-id>:<path>`:
+`infra_for`, `copy_of`, `runs`, `reads`, `shows`, `tests_with`, `installs`; with the last five,
+`--from` is the node that runs, reads, shows, tests with or installs `--to`). A node is a
+repository, `<repo-id>`, or a registered part, `<repo-id>:<path>`. Groups gather nodes under an
+optional name, in the area `system` or `support`, optionally of the kind `app`:
 
 ```shell script
 ply workspace project part set trainloop --repo trainloop-core --path openapi --category contract
 ply workspace project relation add trainloop --type contract_for --from trainloop-core:openapi --to trainloop-core
 ply workspace project relation add trainloop --type backend --from trainloop-web --to trainloop-core
+ply workspace project relation add trainloop --type runs --from trainloop-web --to trainloop-cli --strength loose --label 'build commands'
+ply workspace project group set trainloop --group app --name Trainloop --area system --kind app --member trainloop-web --member trainloop-core
+ply workspace project group remove trainloop --group app
 ply workspace project part remove trainloop --repo trainloop-core --path openapi
 ply workspace project relation remove trainloop --type backend --from trainloop-web --to trainloop-core
 ```
 
 A part must be a directory of the repository when the repository is cloned, and both nodes of a
-relation must be registered in the Project. `part remove` and `remove-member` remove the relations
-that touch the removed node and list them; `move-member` keeps the parts and rewrites the relations
-to the new ID. In `project show` JSON, each repository's `parts` is an array of `{path, category}`,
-and `relations`, beside `repositories`, is an array of `{type, from, to}` where a node is
-`{repo, path}` with `path` `null` for a repository. A part is never an element of `repositories`.
+relation must be registered in the Project. Type, from and to identify a relation; `--strength`
+(`strong` or `loose`) and `--label` (one line of at most 40 characters) are optional, and
+`relation add` gives the whole relation, so adding it again with other or no flags replaces them.
+`group set` gives the whole group, with its members in the order given; a new group goes last, an
+existing one keeps its place, and a node that is in another group is refused. `part remove` and
+`remove-member` remove the relations that touch the removed node and its group membership and list
+them; a group left without members stays. `move-member` keeps the parts and rewrites the relations
+and group members to the new ID. In `project show` JSON, each repository's `parts` is an array of
+`{path, category}`, and `relations`, beside `repositories`, is an array of
+`{type, strength, label, from, to}` where a node is `{repo, path}` with `path` `null` for a
+repository. `strength` is the stored one, or else the default of the type (`strong` for
+`backend`, `loose` for the others, `null` for an unknown type); `label` is `null` when not set.
+`groups` is an array of `{group_id, name, area, kind, members}` in registered order, empty when
+there are none; `name` and `kind` are `null` when not set, and `members` are nodes. `part remove`
+JSON also has `removed_group_members`, an array of `{group_id, member}`. A part is never an
+element of `repositories`.
 See `schemas/read-contract/` and `ply capabilities` for independent Task filters
 and versioned JSON schemas.
 

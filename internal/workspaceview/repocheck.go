@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
@@ -35,7 +36,25 @@ const (
 	// RelationTypeUnknown is the deviation of a Project with a relation whose
 	// type is outside workspacedef.RelationTypes.
 	RelationTypeUnknown = "relation_type_unknown"
+	// RelationNodeMissing is the deviation of a Project with a relation that
+	// starts or ends in a node that is no repository or registered part of it,
+	// and RelationStrengthUnknown of one with a stored strength outside
+	// workspacedef.Strengths.
+	RelationNodeMissing     = "relation_node_missing"
+	RelationStrengthUnknown = "relation_strength_unknown"
+	// GroupMemberMissing is the deviation of a Project with a group member
+	// that is no node of it, GroupMemberDuplicated of one with a node in more
+	// than one group, and GroupAreaUnknown and GroupKindUnknown of one with a
+	// group whose area or kind is outside workspacedef.GroupAreas or
+	// workspacedef.GroupKinds.
+	GroupMemberMissing    = "group_member_missing"
+	GroupMemberDuplicated = "group_member_duplicated"
+	GroupAreaUnknown      = "group_area_unknown"
+	GroupKindUnknown      = "group_kind_unknown"
 )
+
+// GroupDeviations are the deviations of a Project that concern its groups.
+var GroupDeviations = []string{GroupMemberMissing, GroupMemberDuplicated, GroupAreaUnknown, GroupKindUnknown}
 
 // RepoCheckRepo is one checked work tree. Repo is nil for a planning
 // companion that is no registered repository. Deviations are findings
@@ -77,8 +96,9 @@ func (r RepoCheckResult) Failed() bool {
 // has RepoCategoryMissing, unless it is a planning companion, one with a
 // category outside the fixed list has RepoCategoryUnknown, and one with such a
 // part has RepoPartCategoryUnknown. A relation with a type outside the fixed
-// list gives the Project RelationTypeUnknown. Fixes holds one command for each
-// part or relation, joined by "; ". It changes nothing.
+// list gives the Project RelationTypeUnknown; the relations and groups give it
+// the other Relation and Group deviations. Fixes holds one command for each
+// part, relation or group, joined by "; ". It changes nothing.
 func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, error) {
 	out := RepoCheckResult{Kind: RepoCheckKind, SchemaVersion: 1, Project: projectID, Status: RepoCheckOK, Repos: []RepoCheckRepo{}}
 	id, err := moduleProject(d, ModuleOptions{ProjectID: projectID})
@@ -164,17 +184,63 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 		}
 		add(row)
 	}
-	var relations []string
-	for _, relation := range shown.Project.Relations {
-		if !workspacedef.ValidRelationType(relation.Type) {
-			relations = append(relations, workspace.RemoveRelationFix(id, relation))
+	nodes := map[workspace.ProjectNode]bool{}
+	for _, repo := range shown.Repos {
+		nodes[workspace.ProjectNode{Repo: repo.ID}] = true
+		for _, part := range repo.Parts {
+			nodes[workspace.ProjectNode{Repo: repo.ID, Path: part.Path}] = true
 		}
 	}
-	if len(relations) > 0 {
+	fixes := map[string][]string{}
+	for _, relation := range shown.Project.Relations {
+		if !workspacedef.ValidRelationType(relation.Type) {
+			fixes[RelationTypeUnknown] = append(fixes[RelationTypeUnknown], workspace.RemoveRelationFix(id, relation))
+		}
+		if !nodes[relation.From] || !nodes[relation.To] {
+			fixes[RelationNodeMissing] = append(fixes[RelationNodeMissing], workspace.RemoveRelationFix(id, relation))
+		}
+		if relation.Strength != "" && !workspacedef.ValidStrength(relation.Strength) {
+			fixes[RelationStrengthUnknown] = append(fixes[RelationStrengthUnknown], workspace.SetRelationStrengthFix(id, relation))
+		}
+	}
+	// Each group gets one command, without both its missing members and those
+	// an earlier group has, so that the fixes do not refuse one another.
+	grouped := map[workspace.ProjectNode]bool{}
+	for _, group := range shown.Project.Groups {
+		missing := slices.ContainsFunc(group.Members, func(n workspace.ProjectNode) bool { return !nodes[n] })
+		duplicated := slices.ContainsFunc(group.Members, func(n workspace.ProjectNode) bool { return nodes[n] && grouped[n] })
+		fix := workspace.SetGroupFix(id, without(group, func(n workspace.ProjectNode) bool { return !nodes[n] || grouped[n] }))
+		for deviation, found := range map[string]bool{
+			GroupMemberMissing:    missing,
+			GroupMemberDuplicated: duplicated,
+			GroupAreaUnknown:      !workspacedef.ValidGroupArea(group.Area),
+			GroupKindUnknown:      group.Kind != "" && !workspacedef.ValidGroupKind(group.Kind),
+		} {
+			if found {
+				fixes[deviation] = append(fixes[deviation], fix)
+			}
+		}
+		for _, n := range group.Members {
+			grouped[n] = true
+		}
+	}
+	for _, deviation := range append([]string{RelationTypeUnknown, RelationNodeMissing, RelationStrengthUnknown}, GroupDeviations...) {
+		if len(fixes[deviation]) == 0 {
+			continue
+		}
+		if out.Fixes == nil {
+			out.Fixes = map[string]string{}
+		}
 		out.Status = RepoCheckFindings
-		out.Deviations, out.Fixes = []string{RelationTypeUnknown}, map[string]string{RelationTypeUnknown: strings.Join(relations, "; ")}
+		out.Deviations, out.Fixes[deviation] = append(out.Deviations, deviation), strings.Join(fixes[deviation], "; ")
 	}
 	return out, nil
+}
+
+// without is group without the members drop picks.
+func without(group workspace.ProjectGroup, drop func(workspace.ProjectNode) bool) workspace.ProjectGroup {
+	group.Members = slices.DeleteFunc(slices.Clone(group.Members), drop)
+	return group
 }
 
 func buildIgnoreStatus(d taskwork.Dependencies, locator string) string {

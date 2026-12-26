@@ -48,6 +48,7 @@ type ProjectRecord struct {
 	Companions []ProjectCompanion `yaml:"-"` // from ply-workspace.json; nil when none
 	Knowledge  *KnowledgeSource   `yaml:"-"` // from ply-workspace.json, unchecked; nil when not set
 	Relations  []ProjectRelation  `yaml:"-"` // from ply-workspace.json, as written and sorted; nil when none
+	Groups     []ProjectGroup     `yaml:"-"` // from ply-workspace.json, as written and in its order; nil when none
 	// GoToolchain is the Go version target from ply-workspace.json; empty when not set.
 	GoToolchain string `yaml:"-"`
 }

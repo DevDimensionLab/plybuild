@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -258,10 +259,16 @@ func TestProjectRelationAddAndRemove(t *testing.T) {
 		relation ProjectRelation
 		want     string
 	}{
-		"unknown type":       {ProjectRelation{"docs_of", node("web", ""), node("api", "")}, `relation type "docs_of" must be one of backend, contract_for, client_for, infra_for, copy_of`},
-		"no type":            {ProjectRelation{"", node("web", ""), node("api", "")}, "a relation type is required: one of backend,"},
-		"unknown repository": {ProjectRelation{"backend", node("cli", ""), node("api", "")}, "cli is no repository or registered part of Project trip"},
-		"unknown part":       {ProjectRelation{"copy_of", node("web", "contract"), node("api", "spec")}, "api:spec is no repository or registered part of Project trip"},
+		"unknown type":        {ProjectRelation{Type: "docs_of", From: node("web", ""), To: node("api", "")}, `relation type "docs_of" must be one of backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs`},
+		"no type":             {ProjectRelation{Type: "", From: node("web", ""), To: node("api", "")}, "a relation type is required: one of backend,"},
+		"unknown repository":  {ProjectRelation{Type: "backend", From: node("cli", ""), To: node("api", "")}, "cli is no repository or registered part of Project trip"},
+		"unknown part":        {ProjectRelation{Type: "copy_of", From: node("web", "contract"), To: node("api", "spec")}, "api:spec is no repository or registered part of Project trip"},
+		"unknown strength":    {ProjectRelation{Type: "backend", Strength: "weak", From: node("web", ""), To: node("api", "")}, `strength "weak" must be one of strong, loose`},
+		"long label":          {ProjectRelation{Type: "backend", Label: strings.Repeat("å", 41), From: node("web", ""), To: node("api", "")}, "label must be one line of at most 40 characters"},
+		"label of two lines":  {ProjectRelation{Type: "backend", Label: "REST\nAPI", From: node("web", ""), To: node("api", "")}, "label must be one line of at most 40 characters"},
+		"label with control":  {ProjectRelation{Type: "backend", Label: "REST\tAPI", From: node("web", ""), To: node("api", "")}, "label must be one line of at most 40 characters"},
+		"line separator":      {ProjectRelation{Type: "backend", Label: "REST\u2028API", From: node("web", ""), To: node("api", "")}, "label must be one line of at most 40 characters"},
+		"paragraph separator": {ProjectRelation{Type: "backend", Label: "REST\u2029API", From: node("web", ""), To: node("api", "")}, "label must be one line of at most 40 characters"},
 	} {
 		if _, err := AddProjectRelation(d, "trip", test.relation); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: %v", name, err)
@@ -269,7 +276,7 @@ func TestProjectRelationAddAndRemove(t *testing.T) {
 			assertProjectErrorClass(t, err, ErrorProjectInvalidArguments)
 		}
 	}
-	if absent, err := RemoveProjectRelation(d, "trip", ProjectRelation{"backend", node("api", ""), node("web", "")}); err != nil || absent.Changed {
+	if absent, err := RemoveProjectRelation(d, "trip", ProjectRelation{Type: "backend", From: node("api", ""), To: node("web", "")}); err != nil || absent.Changed {
 		t.Fatalf("remove of a relation that is not there = %#v, %v", absent, err)
 	}
 	if after, _ := os.ReadFile(filepath.Join(root, DefinitionsFile)); string(after) != string(before) {
@@ -278,6 +285,78 @@ func TestProjectRelationAddAndRemove(t *testing.T) {
 	out, err := RemoveProjectRelation(d, "trip", relations[1])
 	if err != nil || !out.Changed || !reflect.DeepEqual(out.Project.Relations, []ProjectRelation{relations[0], relations[2]}) {
 		t.Fatalf("remove = %#v, %v", out, err)
+	}
+
+	// add expresses the whole relation: the same type and nodes take the
+	// strength and label given, and a flag left out clears them.
+	labelled := relations[0]
+	labelled.Strength, labelled.Label = "loose", strings.Repeat("å", 40)
+	if out, err = AddProjectRelation(d, "trip", labelled); err != nil || !out.Changed || !reflect.DeepEqual(out.Project.Relations, []ProjectRelation{labelled, relations[2]}) {
+		t.Fatalf("add with strength and label = %#v, %v", out.Project.Relations, err)
+	}
+	if out, err = AddProjectRelation(d, "trip", relations[0]); err != nil || !out.Changed || !reflect.DeepEqual(out.Project.Relations, []ProjectRelation{relations[0], relations[2]}) {
+		t.Fatalf("add without them = %#v, %v", out.Project.Relations, err)
+	}
+	removed, err := RemoveProjectRelation(d, "trip", labelled)
+	if err != nil || !removed.Changed || len(removed.Project.Relations) != 1 {
+		t.Fatalf("remove by type and nodes = %#v, %v", removed.Project.Relations, err)
+	}
+}
+
+// group set expresses the whole group, and project show gives the groups in
+// the order they were registered, with their members in the order given.
+func TestProjectGroupSetAndRemove(t *testing.T) {
+	t.Parallel()
+	d, root, _ := relationFixture(t)
+	node := func(repo RepoID, path string) ProjectNode { return ProjectNode{Repo: repo, Path: path} }
+	system := ProjectGroup{ID: "app", Name: "Trip", Area: "system", Kind: "app", Members: []ProjectNode{node("web", ""), node("api", "")}}
+	support := ProjectGroup{ID: "contracts", Area: "support", Members: []ProjectNode{node("api", "openapi")}}
+	for _, group := range []ProjectGroup{system, support} {
+		if out, err := SetProjectGroup(d, "trip", group); err != nil || !out.Changed {
+			t.Fatalf("set %s = %#v, %v", group.ID, out, err)
+		}
+	}
+	if again, err := SetProjectGroup(d, "trip", system); err != nil || again.Changed {
+		t.Fatalf("same group = %#v, %v", again, err)
+	}
+	system.Name, system.Kind, system.Members = "", "", []ProjectNode{node("api", ""), node("web", "contract"), node("web", "")}
+	out, err := SetProjectGroup(d, "trip", system)
+	if err != nil || !out.Changed || !reflect.DeepEqual(out.Project.Groups, []ProjectGroup{system, support}) {
+		t.Fatalf("changed group = %#v, %v", out.Project.Groups, err)
+	}
+	before, _ := os.ReadFile(filepath.Join(root, DefinitionsFile))
+	for name, test := range map[string]struct {
+		group ProjectGroup
+		want  string
+	}{
+		"no area":                       {ProjectGroup{ID: "x", Members: []ProjectNode{node("api", "")}}, "an area is required: one of system, support"},
+		"unknown area":                  {ProjectGroup{ID: "x", Area: "core", Members: []ProjectNode{node("api", "")}}, `area "core" must be one of system, support`},
+		"unknown kind":                  {ProjectGroup{ID: "x", Area: "system", Kind: "lib", Members: []ProjectNode{node("api", "")}}, `kind "lib" must be one of app`},
+		"bad ID":                        {ProjectGroup{ID: "X y", Area: "system", Members: []ProjectNode{node("api", "")}}, `group ID "X y" must match`},
+		"name of two rows":              {ProjectGroup{ID: "x", Name: "a\nb", Area: "system", Members: []ProjectNode{node("api", "")}}, "group name must be one line"},
+		"name with line separator":      {ProjectGroup{ID: "x", Name: "a\u2028b", Area: "system", Members: []ProjectNode{node("api", "")}}, "group name must be one line"},
+		"name with paragraph separator": {ProjectGroup{ID: "x", Name: "a\u2029b", Area: "system", Members: []ProjectNode{node("api", "")}}, "group name must be one line"},
+		"no members":                    {ProjectGroup{ID: "x", Area: "system"}, "a group needs at least one member"},
+		"unknown node":                  {ProjectGroup{ID: "x", Area: "system", Members: []ProjectNode{node("cli", "")}}, "cli is no repository or registered part of Project trip"},
+		"node twice":                    {ProjectGroup{ID: "app", Area: "system", Members: []ProjectNode{node("api", ""), node("api", "")}}, "api is named twice in group app"},
+	} {
+		if _, err := SetProjectGroup(d, "trip", test.group); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: %v", name, err)
+		} else {
+			assertProjectErrorClass(t, err, ErrorProjectInvalidArguments)
+		}
+	}
+	if _, err := SetProjectGroup(d, "trip", ProjectGroup{ID: "x", Area: "system", Members: []ProjectNode{node("api", "openapi")}}); err == nil || !strings.Contains(err.Error(), "api:openapi is in group contracts; a node is in at most one group") {
+		t.Errorf("node in another group: %v", err)
+	}
+	if absent, err := RemoveProjectGroup(d, "trip", "absent"); err != nil || absent.Changed {
+		t.Fatalf("remove of a group that is not there = %#v, %v", absent, err)
+	}
+	if after, _ := os.ReadFile(filepath.Join(root, DefinitionsFile)); string(after) != string(before) {
+		t.Fatal("a refused or absent group rewrote the definitions")
+	}
+	if out, err = RemoveProjectGroup(d, "trip", "app"); err != nil || !out.Changed || !reflect.DeepEqual(out.Project.Groups, []ProjectGroup{support}) {
+		t.Fatalf("remove = %#v, %v", out.Project.Groups, err)
 	}
 }
 
@@ -292,9 +371,17 @@ func TestProjectPartRemoveRemovesItsRelations(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(root, "api", "openapi")); err != nil {
 		t.Fatal(err)
 	}
+	group := ProjectGroup{ID: "contracts", Area: "support", Members: []ProjectNode{{Repo: "api", Path: "openapi"}, {Repo: "web", Path: "contract"}}}
+	if _, err := SetProjectGroup(d, "trip", group); err != nil {
+		t.Fatal(err)
+	}
 	out, err := RemoveProjectPart(d, "trip", "api", "openapi")
 	if err != nil || !out.Changed || !reflect.DeepEqual(out.Relations, relations[1:]) || !reflect.DeepEqual(out.Project.Relations, relations[:1]) {
 		t.Fatalf("remove = %#v, %v", out, err)
+	}
+	group.Members = group.Members[1:]
+	if want := []ProjectGroupMember{{Group: "contracts", Node: ProjectNode{Repo: "api", Path: "openapi"}}}; !reflect.DeepEqual(out.Members, want) || !reflect.DeepEqual(out.Project.Groups, []ProjectGroup{group}) {
+		t.Fatalf("group members after remove = %#v, %#v", out.Members, out.Project.Groups)
 	}
 	want := []workspacedef.Repo{
 		{ID: "api", Path: "api"},
@@ -351,10 +438,10 @@ func TestProjectShowJSONHasPartsAndRelations(t *testing.T) {
 	}
 	node := func(repo string, path any) map[string]any { return map[string]any{"repo": repo, "path": path} }
 	want := []map[string]any{
-		{"type": "backend", "from": node("web", nil), "to": node("api", nil)},
-		{"type": "contract_for", "from": node("api", "openapi"), "to": node("api", nil)},
-		{"type": "copy_of", "from": node("web", "contract"), "to": node("api", "openapi")},
-		{"type": "future_type", "from": node("gone", "x"), "to": node("web", nil)},
+		{"type": "backend", "strength": "strong", "label": nil, "from": node("web", nil), "to": node("api", nil)},
+		{"type": "contract_for", "strength": "loose", "label": nil, "from": node("api", "openapi"), "to": node("api", nil)},
+		{"type": "copy_of", "strength": "loose", "label": nil, "from": node("web", "contract"), "to": node("api", "openapi")},
+		{"type": "future_type", "strength": nil, "label": nil, "from": node("gone", "x"), "to": node("web", nil)},
 	}
 	if !reflect.DeepEqual(decoded.Relations, want) {
 		t.Fatalf("relations in %s", out)
@@ -365,7 +452,86 @@ func TestProjectShowJSONHasPartsAndRelations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err = MarshalProject(shown); err != nil || strings.Count(string(out), `"parts":[]`) != 2 || !strings.Contains(string(out), `"relations":[]`) {
+	if out, err = MarshalProject(shown); err != nil || strings.Count(string(out), `"parts":[]`) != 2 || !strings.Contains(string(out), `"relations":[],"groups":[]}`) {
 		t.Fatalf("without parts and relations: %s %v", out, err)
+	}
+}
+
+// A Project without strength, label or groups is shown as before, except that
+// each relation has its strength and label null, and groups is an empty list.
+// A stored strength goes before the default, and a group's members have the
+// form of relation nodes.
+func TestProjectShowJSONHasStrengthLabelAndGroups(t *testing.T) {
+	t.Parallel()
+	d, _, _ := relationFixture(t)
+	shown, err := ShowProject(d, "trip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := MarshalProject(shown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]json.RawMessage
+	var relations []map[string]any
+	if err := json.Unmarshal(out, &top); err != nil || json.Unmarshal(top["relations"], &relations) != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	keys := func(m any) []string {
+		var out []string
+		switch m := m.(type) {
+		case map[string]json.RawMessage:
+			for k := range m {
+				out = append(out, k)
+			}
+		case map[string]any:
+			for k := range m {
+				out = append(out, k)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := keys(top); !reflect.DeepEqual(got, []string{"groups", "kind", "project", "relations", "repositories", "schema_version", "scope", "workspace"}) || string(top["groups"]) != "[]" {
+		t.Fatalf("top-level members %v in %s", got, out)
+	}
+	for _, r := range relations {
+		if got := keys(r); !reflect.DeepEqual(got, []string{"from", "label", "strength", "to", "type"}) || r["label"] != nil {
+			t.Fatalf("relation %v", r)
+		}
+	}
+
+	if _, err := AddProjectRelation(d, "trip", ProjectRelation{Type: "backend", Strength: "loose", Label: "REST", From: ProjectNode{Repo: "web"}, To: ProjectNode{Repo: "api"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range []ProjectGroup{
+		{ID: "trip", Name: "Trip", Area: "system", Kind: "app", Members: []ProjectNode{{Repo: "web"}, {Repo: "api", Path: "openapi"}}},
+		{ID: "base", Area: "support", Members: []ProjectNode{{Repo: "api"}}},
+	} {
+		if _, err := SetProjectGroup(d, "trip", group); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if shown, err = ShowProject(d, "trip"); err != nil {
+		t.Fatal(err)
+	}
+	out, _ = MarshalProject(shown)
+	var decoded struct {
+		Relations []map[string]any `json:"relations"`
+		Groups    []map[string]any `json:"groups"`
+	}
+	if err := json.Unmarshal(out, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	node := func(repo string, path any) any { return map[string]any{"repo": repo, "path": path} }
+	if r := decoded.Relations[0]; r["type"] != "backend" || r["strength"] != "loose" || r["label"] != "REST" {
+		t.Fatalf("stored strength and label: %v", r)
+	}
+	want := []map[string]any{
+		{"group_id": "trip", "name": "Trip", "area": "system", "kind": "app", "members": []any{node("web", nil), node("api", "openapi")}},
+		{"group_id": "base", "name": nil, "area": "support", "kind": nil, "members": []any{node("api", nil)}},
+	}
+	if !reflect.DeepEqual(decoded.Groups, want) {
+		t.Fatalf("groups in %s", out)
 	}
 }

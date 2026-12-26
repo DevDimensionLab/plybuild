@@ -7752,6 +7752,242 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply workspace project group remove plyapp --group test",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "group",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "group ID"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for remove"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Remove a group of a Project in ply-workspace.json. Its nodes stay. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "path": "ply workspace project group remove",
+        "runnable": true,
+        "short": "Remove a group of a Project",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "remove <project-id>"
+      },
+      "kind": "command_added",
+      "path": "ply workspace project group remove"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply workspace project group set plyapp --group plyapp --name plyapp --area system --kind app --member plyapp-pwa --member plyapp-server",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for group"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Manage the groups of a Project in ply-workspace.json. A group gathers nodes of the Project under an optional name, in the area system, support, optionally of the kind app. project show gives the groups in the order they were registered, with their members in the order given. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>, and is in at most one group.",
+        "path": "ply workspace project group",
+        "runnable": false,
+        "short": "Register groups of the repositories and parts of a Project",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "group"
+      },
+      "kind": "command_added",
+      "path": "ply workspace project group"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply workspace project group set plyapp --group test --name Test --area support --member ply-testkit",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "area",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "area of the group: system, support"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "group",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "group ID"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for set"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "kind",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "kind of the group: app (default: not set)"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "member",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "node of the group, <repo-id> or <repo-id>:<path>; repeat in the order to show"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "name",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "name shown over the group (default: not set, no heading)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Register a group of a Project with its members, or replace it in ply-workspace.json. set gives the whole group: its members in the order given, and a flag left out means not set. A new group goes last; an existing one keeps its place. Each member must be a repository of the Project or a registered part of one that is in no other group. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "path": "ply workspace project group set",
+        "runnable": true,
+        "short": "Register a group of a Project with its members, or replace it",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "set <project-id>"
+      },
+      "kind": "command_added",
+      "path": "ply workspace project group set"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply workspace project list\n  ply workspace project list --format json",
         "flags": [
           {
@@ -8156,7 +8392,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Manage the relations of a Project in ply-workspace.json. A relation says that one node is something to another: backend, contract_for, client_for, infra_for, copy_of. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>.",
+        "long": "Manage the relations of a Project in ply-workspace.json. A relation says that one node is something to another: backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs; with runs, reads, shows, tests_with and installs, --from is the node that runs, reads, shows, tests with or installs --to. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>. Type, from and to identify a relation; its strength (strong, loose) and label are optional, and project show gives a relation without strength the default of its type: strong for backend, loose for the others.",
         "path": "ply workspace project relation",
         "runnable": false,
         "short": "Register how the repositories and parts of a Project relate",
@@ -8174,7 +8410,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workspace project relation add trainloop --type copy_of --from trainloop-web:contract --to trainloop-core:openapi",
+        "example": "  ply workspace project relation add trainloop --type copy_of --from trainloop-web:contract --to trainloop-core:openapi\n  ply workspace project relation add plyapp --type runs --from plyapp-server --to ply --strength strong --label 'ply commands'",
         "flags": [
           {
             "annotations": {},
@@ -8224,6 +8460,32 @@
             "usage": "help for add"
           },
           {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "label",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "short text shown with the relation, one line of at most 40 characters (default: not set)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "strength",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "how tightly the relation binds its nodes: strong, loose (default: not set)"
+          },
+          {
             "annotations": {
               "cobra_annotation_bash_completion_one_required_flag": [
                 "true"
@@ -8255,7 +8517,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "relation type: backend, contract_for, client_for, infra_for, copy_of"
+            "usage": "relation type: backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs"
           }
         ],
         "has_args_validator": true,
@@ -8264,10 +8526,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Add a relation between two nodes of a Project in ply-workspace.json. Both nodes must be a repository of the Project or a registered part of one. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "long": "Add a relation between two nodes of a Project, or replace its strength and label in ply-workspace.json. Both nodes must be a repository of the Project or a registered part of one. add gives the whole relation: when the Project has a relation with this type, from and to, its strength and label become those given, and a flag left out means not set. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
         "path": "ply workspace project relation add",
         "runnable": true,
-        "short": "Add a relation between two nodes of a Project",
+        "short": "Add a relation between two nodes of a Project, or replace its strength and label",
         "suggest_for": null,
         "traverse_children": false,
         "use": "add <project-id>"
@@ -8363,7 +8625,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "relation type: backend, contract_for, client_for, infra_for, copy_of"
+            "usage": "relation type: backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs"
           }
         ],
         "has_args_validator": true,
@@ -8477,7 +8739,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Remove one registered repository member from the project definition, with its parts and the relations that touch it or one of them; the output lists those relations. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
+        "long": "Remove one registered repository member from the project definition, with its parts, the relations that touch it or one of them and their group membership; the output lists those relations and group members. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
         "path": "ply workspace project remove-member",
         "runnable": true,
         "short": "Remove a repository member from a project",
@@ -8948,7 +9210,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Check the work tree of every registered repository of the Project and of every planning companion that is no registered repository. A repository has status ok when git check-ignore ignores .build/ there (.gitignore files, info/exclude and core.excludesFile), build_not_ignored when it does not, missing when its directory does not exist, unreadable when it cannot be resolved, and git_failed when Git fails. A registered repository that an agent definition with role planner works in, and that is no planning companion, also has the deviation planning_companion_missing, and fixes holds the command that corrects it: ply workspace project companion add <project> --role planning --path <absolute path>. A registered repository without category has the deviation category_missing, unless it is a planning companion, and one with a category outside the fixed list has category_unknown; fixes holds ply workspace project repo-category set <project> --repo <repo-id> --category <category>. A repository with a part whose category is outside the list has part_category_unknown, with one ply workspace project part set command for each such part, and a relation with a type outside the fixed list gives the Project the deviation relation_type_unknown, in deviations and fixes beside repos, with one ply workspace project relation remove command for each such relation; several commands are joined by a semicolon. A finding does not stop the others, and nothing is changed. The command exits 1, with the full result on stdout, when the status is findings. Without --project the single Project whose wrapper contains the current directory is used.",
+        "long": "Check the work tree of every registered repository of the Project and of every planning companion that is no registered repository. A repository has status ok when git check-ignore ignores .build/ there (.gitignore files, info/exclude and core.excludesFile), build_not_ignored when it does not, missing when its directory does not exist, unreadable when it cannot be resolved, and git_failed when Git fails. A registered repository that an agent definition with role planner works in, and that is no planning companion, also has the deviation planning_companion_missing, and fixes holds the command that corrects it: ply workspace project companion add <project> --role planning --path <absolute path>. A registered repository without category has the deviation category_missing, unless it is a planning companion, and one with a category outside the fixed list has category_unknown; fixes holds ply workspace project repo-category set <project> --repo <repo-id> --category <category>. A repository with a part whose category is outside the list has part_category_unknown, with one ply workspace project part set command for each such part, and a relation with a type outside the fixed list gives the Project the deviation relation_type_unknown, in deviations and fixes beside repos, with one ply workspace project relation remove command for each such relation. The Project also has relation_node_missing for a relation that starts or ends in no repository or registered part of it (relation remove), relation_strength_unknown for a stored strength outside strong and loose (relation add with --strength), group_member_missing for a group member that is no node of it, group_member_duplicated for a node in more than one group (group set without it for each later group), and group_area_unknown or group_kind_unknown for a group with an area or kind outside its list (group set); a group that would be left without members gets group remove. Several commands are joined by a semicolon. A finding does not stop the others, and nothing is changed. The command exits 1, with the full result on stdout, when the status is findings. Without --project the single Project whose wrapper contains the current directory is used.",
         "path": "ply workspace repo check",
         "runnable": true,
         "short": "Report repositories where Git does not ignore .build/",
