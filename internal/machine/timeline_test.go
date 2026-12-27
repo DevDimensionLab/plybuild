@@ -3,6 +3,7 @@ package machine
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,7 @@ type timelineSystem struct {
 	cpuErr error
 }
 
-func (s *timelineSystem) CPUTime() (CPUTime, error) { return s.cpu, s.cpuErr }
+func (s *timelineSystem) CPUTime(io.Writer) (CPUTime, error) { return s.cpu, s.cpuErr }
 
 func (s *timelineSystem) Cores() int { return 10 }
 func (s *timelineSystem) LoadAverage() ([3]float64, error) {
@@ -44,7 +45,7 @@ func TestRecordStoresCPUSecondsPerProgramSinceThePreviousRecord(t *testing.T) {
 		psLine(12, 20, early, "/bin/exits") +
 		psLine(13, 70, early, "/bin/reused")}
 
-	first, err := Record(dir, sys, start)
+	first, err := Record(io.Discard, dir, sys, start)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ func TestRecordStoresCPUSecondsPerProgramSinceThePreviousRecord(t *testing.T) {
 		psLine(14, 12, start.Add(20*time.Second), "/opt/jdk/bin/java") + // new: all of it
 		psLine(13, 4, start.Add(30*time.Second), "/bin/reused") + // same pid, new process
 		psLine(15, 0, early, "/bin/idle")
-	second, err := Record(dir, sys, later)
+	second, err := Record(io.Discard, dir, sys, later)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,11 +100,11 @@ func TestRecordKeepsTheTopProgramsAndSumsTheRest(t *testing.T) {
 		after.WriteString(psLine(i, i, early, fmt.Sprintf("/bin/p%02d", i)))
 	}
 	sys := &timelineSystem{ps: before.String()}
-	if _, err := Record(dir, sys, start); err != nil {
+	if _, err := Record(io.Discard, dir, sys, start); err != nil {
 		t.Fatal(err)
 	}
 	sys.ps = after.String()
-	result, err := Record(dir, sys, start.Add(time.Minute))
+	result, err := Record(io.Discard, dir, sys, start.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +127,7 @@ func TestRecordStartsAgainAfterAGapOrClockStep(t *testing.T) {
 		{start.Add(maxRecordGap + time.Second), BaselineGap},
 		{start, BaselineClock},
 	} {
-		result, err := Record(dir, sys, step.at)
+		result, err := Record(io.Discard, dir, sys, step.at)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,16 +145,16 @@ func TestRecordStoresNothingWhenPsFails(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
 	sys := &timelineSystem{ps: psLine(10, 100, start.Add(-time.Hour), "/usr/bin/java")}
-	if _, err := Record(dir, sys, start); err != nil {
+	if _, err := Record(io.Discard, dir, sys, start); err != nil {
 		t.Fatal(err)
 	}
 	sys.err = errors.New("ps failed")
-	if _, err := Record(dir, sys, start.Add(time.Minute)); err == nil {
+	if _, err := Record(io.Discard, dir, sys, start.Add(time.Minute)); err == nil {
 		t.Fatal("record with a failing ps succeeded")
 	}
 	sys.err = nil
 	sys.ps = psLine(10, 160, start.Add(-time.Hour), "/usr/bin/java")
-	result, err := Record(dir, sys, start.Add(2*time.Minute))
+	result, err := Record(io.Discard, dir, sys, start.Add(2*time.Minute))
 	if err != nil || !result.Written || result.Record.IntervalSeconds != 120 || result.Record.Programs[0].CPUSeconds != 60 {
 		t.Fatalf("record after a failed ps spans both minutes: %+v, %v", result, err)
 	}
@@ -166,7 +167,7 @@ func TestRecordRefusesWhileAnotherRecordRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Release()
-	_, err = Record(dir, &timelineSystem{}, time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC))
+	_, err = Record(io.Discard, dir, &timelineSystem{}, time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC))
 	if !errors.Is(err, filelock.ErrBusy) {
 		t.Fatalf("record during another record: %v", err)
 	}
@@ -209,7 +210,7 @@ func TestRecordThatCannotStoreItsLineLeavesAGapNotADoubleCount(t *testing.T) {
 	start := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
 	early := start.Add(-time.Hour)
 	sys := &timelineSystem{ps: psLine(10, 0, early, "/usr/bin/java")}
-	if _, err := Record(dir, sys, start); err != nil {
+	if _, err := Record(io.Discard, dir, sys, start); err != nil {
 		t.Fatal(err)
 	}
 	blocked := filepath.Join(dir, "2026-12-23.jsonl")
@@ -217,14 +218,14 @@ func TestRecordThatCannotStoreItsLineLeavesAGapNotADoubleCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	sys.ps = psLine(10, 30, early, "/usr/bin/java")
-	if _, err := Record(dir, sys, start.Add(time.Minute)); err == nil {
+	if _, err := Record(io.Discard, dir, sys, start.Add(time.Minute)); err == nil {
 		t.Fatal("record into a directory succeeded")
 	}
 	if err := os.Remove(blocked); err != nil {
 		t.Fatal(err)
 	}
 	sys.ps = psLine(10, 40, early, "/usr/bin/java")
-	result, err := Record(dir, sys, start.Add(2*time.Minute))
+	result, err := Record(io.Discard, dir, sys, start.Add(2*time.Minute))
 	if err != nil || result.Record.IntervalSeconds != 60 || result.Record.Programs[0].CPUSeconds != 10 {
 		t.Fatalf("record after a failed append: %+v, %v", result.Record, err)
 	}
@@ -234,10 +235,10 @@ func TestRecordTimeIsWholeSecondsSoItCanBeReadBack(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Date(2026, 12, 23, 9, 0, 0, 400_000_000, time.UTC)
 	sys := &timelineSystem{ps: psLine(10, 0, start.Add(-time.Hour), "/usr/bin/java")}
-	if _, err := Record(dir, sys, start); err != nil {
+	if _, err := Record(io.Discard, dir, sys, start); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Record(dir, sys, start.Add(time.Minute)); err != nil {
+	if _, err := Record(io.Discard, dir, sys, start.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 23, 9, 1, 0, 0, time.UTC)
@@ -253,13 +254,13 @@ func TestRecordStoresTheCPUTheWholeMachineUsedFromItsCounters(t *testing.T) {
 	// A short process that ran and exited between the records is in the
 	// counters, not in ps.
 	sys := &timelineSystem{ps: psLine(10, 100, start.Add(-time.Hour), "/usr/bin/java"), cpu: CPUTime{BusySeconds: 4000}}
-	if _, err := Record(dir, sys, start); err != nil {
+	if _, err := Record(io.Discard, dir, sys, start); err != nil {
 		t.Fatal(err)
 	}
 	// 360 CPU seconds in 60 seconds of wall time: 6 cores.
 	sys.cpu = CPUTime{BusySeconds: 4360}
 	later := start.Add(time.Minute)
-	second, err := Record(dir, sys, later)
+	second, err := Record(io.Discard, dir, sys, later)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,19 +274,19 @@ func TestRecordStoresTheCPUTheWholeMachineUsedFromItsCounters(t *testing.T) {
 
 	// Counters that cannot be read leave the value unknown; the record is kept.
 	sys.cpuErr = errors.New("no counters")
-	third, err := Record(dir, sys, later.Add(time.Minute))
+	third, err := Record(io.Discard, dir, sys, later.Add(time.Minute))
 	if err != nil || !third.Written || third.Record.CPUBusyCores != nil {
 		t.Fatalf("without counters %+v %v", third, err)
 	}
 	// The next record has no counters to compare with.
 	sys.cpuErr, sys.cpu = nil, CPUTime{BusySeconds: 5000}
-	fourth, err := Record(dir, sys, later.Add(2*time.Minute))
+	fourth, err := Record(io.Discard, dir, sys, later.Add(2*time.Minute))
 	if err != nil || !fourth.Written || fourth.Record.CPUBusyCores != nil {
 		t.Fatalf("after a record without counters %+v %v", fourth, err)
 	}
 	// Counters that went back, as after a restart, give no value.
 	sys.cpu = CPUTime{BusySeconds: 10}
-	fifth, err := Record(dir, sys, later.Add(3*time.Minute))
+	fifth, err := Record(io.Discard, dir, sys, later.Add(3*time.Minute))
 	if err != nil || !fifth.Written || fifth.Record.CPUBusyCores != nil {
 		t.Fatalf("after counters went back %+v %v", fifth, err)
 	}

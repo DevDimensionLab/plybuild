@@ -3,10 +3,13 @@ package machine
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 )
 
 func labelsPath(t *testing.T) string {
@@ -17,14 +20,14 @@ func labelsPath(t *testing.T) string {
 func TestLabelsSetListRemove(t *testing.T) {
 	path := labelsPath(t)
 	security := "security"
-	got, err := SetLabel(path, Label{Name: "Google Chrome Helper (Renderer)", DisplayName: "Chrome tab", Category: &security})
+	got, err := SetLabel(io.Discard, path, Label{Name: "Google Chrome Helper (Renderer)", DisplayName: "Chrome tab", Category: &security})
 	if err != nil || got.Name != "Google Chrome Helper (Renderer)" || *got.Category != "security" {
 		t.Fatalf("set: %+v %v", got, err)
 	}
-	if _, err := SetLabel(path, Label{Name: "node", DisplayName: "Node.js"}); err != nil {
+	if _, err := SetLabel(io.Discard, path, Label{Name: "node", DisplayName: "Node.js"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SetLabel(path, Label{Name: "node", DisplayName: "Node"}); err != nil {
+	if _, err := SetLabel(io.Discard, path, Label{Name: "node", DisplayName: "Node"}); err != nil {
 		t.Fatal(err)
 	}
 	list, err := ListLabels(path)
@@ -32,11 +35,11 @@ func TestLabelsSetListRemove(t *testing.T) {
 	if err != nil || string(b) != `[{"name":"Google Chrome Helper (Renderer)","display_name":"Chrome tab","category":"security"},{"name":"node","display_name":"Node","category":null}]` {
 		t.Fatalf("list: %s %v", b, err)
 	}
-	removed, err := RemoveLabel(path, "node")
+	removed, err := RemoveLabel(io.Discard, path, "node")
 	if err != nil || !removed {
 		t.Fatalf("remove: %v %v", removed, err)
 	}
-	removed, err = RemoveLabel(path, "node")
+	removed, err = RemoveLabel(io.Discard, path, "node")
 	if err != nil || removed {
 		t.Fatalf("remove again: %v %v", removed, err)
 	}
@@ -75,11 +78,11 @@ func TestLabelsValidation(t *testing.T) {
 		{Name: "x", DisplayName: strings.Repeat("é", 61)},
 		{Name: "x", DisplayName: "x", Category: &unknown},
 	} {
-		if _, err := SetLabel(path, l); err == nil || !strings.HasPrefix(err.Error(), "invalid_arguments: ") {
+		if _, err := SetLabel(io.Discard, path, l); err == nil || !strings.HasPrefix(err.Error(), "invalid_arguments: ") {
 			t.Fatalf("%+v: %v", l, err)
 		}
 	}
-	if _, err := SetLabel(path, Label{Name: strings.Repeat("n", 200), DisplayName: strings.Repeat("é", 60)}); err != nil {
+	if _, err := SetLabel(io.Discard, path, Label{Name: strings.Repeat("n", 200), DisplayName: strings.Repeat("é", 60)}); err != nil {
 		t.Fatalf("limits count characters: %v", err)
 	}
 }
@@ -95,11 +98,11 @@ func TestLabelsUnreadableFileIsKeptAndReported(t *testing.T) {
 	if _, err := ReadLabels(path); !errors.Is(err, ErrLabelsFormat) {
 		t.Fatalf("read: %v", err)
 	}
-	_, err := SetLabel(path, Label{Name: "x", DisplayName: "x"})
+	_, err := SetLabel(io.Discard, path, Label{Name: "x", DisplayName: "x"})
 	if !errors.Is(err, ErrLabelsFormat) || !strings.HasPrefix(err.Error(), "unknown_format: ") || !strings.Contains(err.Error(), path) {
 		t.Fatalf("set: %v", err)
 	}
-	if _, err := RemoveLabel(path, "x"); !errors.Is(err, ErrLabelsFormat) {
+	if _, err := RemoveLabel(io.Discard, path, "x"); !errors.Is(err, ErrLabelsFormat) {
 		t.Fatalf("remove: %v", err)
 	}
 	if b, _ := os.ReadFile(path); string(b) != "not json" {
@@ -177,5 +180,31 @@ func TestWithLabelsReportsAnUnreadableTable(t *testing.T) {
 	b, _ = json.Marshal(got)
 	if !strings.HasSuffix(string(b), `"processes":null,"processes_reason":"read_failed","process_labels_reason":null}`) {
 		t.Fatalf("got %s", b)
+	}
+}
+
+func TestLabelsKeepStoredLabelWhenLockReleaseFails(t *testing.T) {
+	acquire := acquireLabelsLock
+	t.Cleanup(func() { acquireLabelsLock = acquire })
+	acquireLabelsLock = func(path string, opts filelock.Options) (*filelock.Lock, error) {
+		opts.Fail = func(op string) error {
+			if op == "lock-close" {
+				return errors.New("injected labels lock close failure")
+			}
+			return nil
+		}
+		return acquire(path, opts)
+	}
+	path := labelsPath(t)
+	want := Label{Name: "node", DisplayName: "Node"}
+	var warnings strings.Builder
+	if got, err := SetLabel(&warnings, path, want); err != nil || got != want {
+		t.Fatalf("set label gave %+v, %v", got, err)
+	}
+	if got, err := ReadLabels(path); err != nil || got[want.Name] != want {
+		t.Fatalf("stored labels %+v, %v", got, err)
+	}
+	if warning := warnings.String(); strings.Count(warning, "\n") != 1 || !strings.Contains(warning, "injected labels lock close failure") {
+		t.Fatalf("warnings %q, want one release warning", warning)
 	}
 }

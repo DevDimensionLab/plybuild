@@ -125,7 +125,7 @@ func TestBacklogHistoryReplaysPhaseChangesAndEndsAtListPhase(t *testing.T) {
 		Invalid       []json.RawMessage
 	}
 	synctest.Test(t, func(t *testing.T) {
-		time.Sleep(historyTime(20).Sub(time.Now()))
+		time.Sleep(time.Until(historyTime(20)))
 		raw, _ := w.backlog(t, "history", "--project", "example", "--format", "json")
 		if err := json.Unmarshal([]byte(raw), &history); err != nil {
 			t.Fatal(err)
@@ -182,7 +182,7 @@ func TestBacklogHistoryKeepsCurrentEpicBindingWithUnknownStart(t *testing.T) {
 		readAt = historyTime(1)
 	}
 	synctest.Test(t, func(t *testing.T) {
-		time.Sleep(readAt.Sub(time.Now()))
+		time.Sleep(time.Until(readAt))
 		raw, _ = w.backlog(t, "history", "--project", "example", "--format", "json")
 	})
 	var result struct {

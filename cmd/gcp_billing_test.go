@@ -193,7 +193,9 @@ func TestGCPBillingQuotaAndUsageSayTheLastSyncFailedUntilASyncSucceeds(t *testin
 			t.Fatalf("%s text %q, error %v", command, text, err)
 		}
 	}
-	env.read = func(context.Context, gcpbilling.Source) (gcpbilling.Snapshot, error) { return gcpBillingSnapshot(), nil }
+	env.read = func(context.Context, gcpbilling.Source) (gcpbilling.Snapshot, error) {
+		return gcpBillingSnapshot(), nil
+	}
 	env.now = func() time.Time { return gcpBillingNow.Add(2 * time.Hour) }
 	if _, err := executeGCP(t, env, "billing", "sync"); err != nil {
 		t.Fatal(err)

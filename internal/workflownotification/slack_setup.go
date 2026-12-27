@@ -86,7 +86,7 @@ func SetupSlack(d Dependencies) (Setup, error) {
 	if err != nil {
 		return Setup{}, err
 	}
-	defer configDir.Close()
+	defer func() { _ = configDir.Close() }() // The directory handle has no buffered writes.
 	for _, file := range files {
 		if err := createPrivateFile(configDir, file.leaf, file.data, setupConflict(file.leaf)); err != nil {
 			return Setup{}, localError(err)

@@ -538,7 +538,7 @@ func TestBacklogFlagErrorsDoNotRepeatFlagInput(t *testing.T) {
 	for args, want := range map[*[]string]string{
 		{"list", "--project", "ply", "--secret=/abs/hemmelig-tekst"}: "unknown flag: --secret",
 		{"add", "--project", "ply", "--title"}:                       "flag needs an argument: --title",
-		{"list", "--project", "ply", "-/abs/hemmelig-tekst"}:          "unknown shorthand flag: -/",
+		{"list", "--project", "ply", "-/abs/hemmelig-tekst"}:         "unknown shorthand flag: -/",
 	} {
 		if _, err := f.run("", (*args)...); err == nil || err.Error() != backlog.ClassInvalidArguments+": "+want {
 			t.Fatalf("backlog %v: err = %v", *args, err)

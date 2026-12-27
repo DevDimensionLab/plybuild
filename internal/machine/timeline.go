@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -53,7 +54,7 @@ type TimelineSystem interface {
 	Cores() int
 	LoadAverage() ([3]float64, error)
 	ProcessHistory() (out []byte, self int, err error)
-	CPUTime() (CPUTime, error)
+	CPUTime(io.Writer) (CPUTime, error)
 }
 
 // CPUTime is the CPU time all cores spent busy (user, system and nice) since
@@ -122,7 +123,7 @@ func stateDir(getenv func(string) string, home func() (string, error), name stri
 // since the previous record. Without a usable previous record it stores only
 // the processes as the new baseline. Another record running in dir makes it
 // fail with filelock.ErrBusy.
-func Record(dir string, sys TimelineSystem, now time.Time) (RecordResult, error) {
+func Record(warnings io.Writer, dir string, sys TimelineSystem, now time.Time) (RecordResult, error) {
 	now = now.UTC().Truncate(time.Second)
 	result := RecordResult{Kind: RecordKind, SchemaVersion: 1, ObservedAt: now.Format(time.RFC3339)}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -132,14 +133,14 @@ func Record(dir string, sys TimelineSystem, now time.Time) (RecordResult, error)
 	if err != nil {
 		return result, err
 	}
-	result, err = record(dir, sys, now, result)
+	result, err = record(warnings, dir, sys, now, result)
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
 		err = releaseErr
 	}
 	return result, err
 }
 
-func record(dir string, sys TimelineSystem, now time.Time, result RecordResult) (RecordResult, error) {
+func record(warnings io.Writer, dir string, sys TimelineSystem, now time.Time, result RecordResult) (RecordResult, error) {
 	out, self, err := sys.ProcessHistory()
 	if errors.Is(err, ErrUnsupportedOS) {
 		return result, errors.New("unsupported_os: machine record reads macOS only")
@@ -157,7 +158,7 @@ func record(dir string, sys TimelineSystem, now time.Time, result RecordResult) 
 	for _, p := range processes {
 		current.Processes[processKey(p)] = p.cpu
 	}
-	if cpu, err := sys.CPUTime(); err == nil {
+	if cpu, err := sys.CPUTime(warnings); err == nil {
 		current.CPU = &cpu
 	}
 	previous, reason := readSnapshot(dir, now)
@@ -349,7 +350,7 @@ func (t *Timeline) readDay(dir, day string, since, until time.Time) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // The file was opened for reading.
 	lines := bufio.NewScanner(file)
 	lines.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for n := 1; lines.Scan(); n++ {

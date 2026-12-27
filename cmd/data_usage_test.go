@@ -121,6 +121,9 @@ func TestDataUsageCountsEveryFileOnceByCategory(t *testing.T) {
 	}
 
 	out, err = runDataUsage(t, root, state, "usage", "--project", "b", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := json.Unmarshal([]byte(out), &r); err != nil || len(r.Items) != 1 || r.Items[0].Category != "inbox" || r.Total.Bytes != 8 {
 		t.Fatalf("project b %s %v", out, err)
 	}

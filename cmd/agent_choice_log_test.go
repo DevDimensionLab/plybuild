@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -75,7 +76,7 @@ func TestAgentChooseLogsTheCountedReservePerProvider(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	quotaReportState(t)
 	t.Chdir(filepath.Join(root, "a", "app"))
-	reserve, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(48 * time.Hour)}, agentNow)
+	reserve, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(48 * time.Hour)}, agentNow)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package agentlearning
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,7 +27,7 @@ func TestAddAndListPreserveRecordsNewestFirst(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("list created directory: %v", err)
 	}
-	first, err := s.Add("correction\nsecond line", "observed", "use it")
+	first, err := s.Add(io.Discard, "correction\nsecond line", "observed", "use it")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +40,7 @@ func TestAddAndListPreserveRecordsNewestFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Second)
-	second, err := s.Add("next observation", "proof", "act")
+	second, err := s.Add(io.Discard, "next observation", "proof", "act")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestAddRejectsEmptyTextAndOversizedEncodedRecord(t *testing.T) {
 	for _, values := range [][3]string{{"", "e", "n"}, {"w", " \n\t", "n"}, {"w", "e", ""}, {strings.Repeat("x", 32*1024), "e", "n"}, {strings.Repeat("\x00", 6000), "e", "n"}} {
 		dir := filepath.Join(t.TempDir(), "learning")
 		s := Open(dir, func() time.Time { return time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC) })
-		if _, err := s.Add(values[0], values[1], values[2]); err == nil {
+		if _, err := s.Add(io.Discard, values[0], values[1], values[2]); err == nil {
 			t.Fatal("invalid record accepted")
 		}
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -73,7 +74,7 @@ func TestAddRejectsEmptyTextAndOversizedEncodedRecord(t *testing.T) {
 func TestListReportsUnreadableFilesAndToleratesUnknownFields(t *testing.T) {
 	dir := t.TempDir()
 	s := Open(dir, func() time.Time { return time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC) })
-	record, err := s.Add("w", "e", "n")
+	record, err := s.Add(io.Discard, "w", "e", "n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +132,7 @@ func TestListAcceptsUUIDVersionsWithoutChangingRecords(t *testing.T) {
 func TestAddStoresWhoRecordedTheLearningAndListKeepsIt(t *testing.T) {
 	by := origin.Origin{Agent: "planner", Actor: "claude:s1", Assignments: []string{"ASSIGNMENT-2"}}
 	s := Open(filepath.Join(t.TempDir(), "learning"), time.Now).WithRecorder(by.Known())
-	record, err := s.Add("what", "evidence", "next")
+	record, err := s.Add(io.Discard, "what", "evidence", "next")
 	if err != nil || !reflect.DeepEqual(record.RecordedBy, &by) || record.Kind != "PlyAgentLearning@1" || record.SchemaVersion != 1 {
 		t.Fatalf("add %+v %v", record, err)
 	}
@@ -139,7 +140,7 @@ func TestAddStoresWhoRecordedTheLearningAndListKeepsIt(t *testing.T) {
 	if err != nil || len(listed.Items) != 1 || !reflect.DeepEqual(listed.Items[0].RecordedBy, &by) {
 		t.Fatalf("list %+v %v", listed, err)
 	}
-	unknown, err := Open(filepath.Join(t.TempDir(), "learning"), time.Now).WithRecorder(origin.Origin{}.Known()).Add("what", "evidence", "next")
+	unknown, err := Open(filepath.Join(t.TempDir(), "learning"), time.Now).WithRecorder(origin.Origin{}.Known()).Add(io.Discard, "what", "evidence", "next")
 	raw, _ := json.Marshal(unknown)
 	if err != nil || unknown.RecordedBy != nil || strings.Contains(string(raw), "recorded_by") {
 		t.Fatalf("unknown recorder: %s %v", raw, err)
@@ -152,12 +153,12 @@ func TestTheSizeLimitLeavesOutRecordedBy(t *testing.T) {
 	by := origin.Origin{Agent: "planner", Actor: "claude:7b0a2d36-6c84-4a38-a8b2-6f0cbbd2d5e1", Assignments: []string{"ASSIGNMENT-7880", "ASSIGNMENT-7883"}}
 	dir := filepath.Join(t.TempDir(), "learning")
 	what := strings.Repeat("x", 32549)
-	plain, err := Open(dir, time.Now).Add(what, "e", "n")
+	plain, err := Open(dir, time.Now).Add(io.Discard, what, "e", "n")
 	if err != nil {
 		t.Fatalf("without recorder: %v", err)
 	}
 	s := Open(dir, time.Now).WithRecorder(by.Known())
-	recorded, err := s.Add(what, "e", "n")
+	recorded, err := s.Add(io.Discard, what, "e", "n")
 	if err != nil || !reflect.DeepEqual(recorded.RecordedBy, &by) {
 		t.Fatalf("with recorder: %+v %v", recorded.RecordedBy, err)
 	}
@@ -170,7 +171,7 @@ func TestTheSizeLimitLeavesOutRecordedBy(t *testing.T) {
 			t.Fatalf("listed %s recorded_by %+v", item.ID, item.RecordedBy)
 		}
 	}
-	if _, err := s.Add(strings.Repeat("x", 32*1024), "e", "n"); err == nil || !strings.Contains(err.Error(), "exceeds 32 KiB") {
+	if _, err := s.Add(io.Discard, strings.Repeat("x", 32*1024), "e", "n"); err == nil || !strings.Contains(err.Error(), "exceeds 32 KiB") {
 		t.Fatalf("a learning over the limit: %v", err)
 	}
 }

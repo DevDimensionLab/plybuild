@@ -125,7 +125,11 @@ func addShareCommands(command *cobra.Command, addFlags func(*cobra.Command) *cob
 			// lock, so two shares never create two workspaces with one label.
 			lock, err := lockShareWorkspace(state)
 			if err == nil {
-				defer lock.Release()
+				defer func() {
+					if releaseErr := lock.Release(); releaseErr != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not release the share workspace lock: %s\n", releaseErr)
+					}
+				}()
 				err = shareInWorkspace(cmd.Context(), find, &request, path.Agent)
 			}
 			if err != nil {

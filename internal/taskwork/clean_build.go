@@ -21,7 +21,7 @@ func CleanBuild(worktree string) (int, error) {
 	if err != nil || root == nil {
 		return 0, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }() // The directory handle has no buffered writes.
 	entries, err := readRootDirectory(root, ".")
 	if err != nil {
 		return 0, err
@@ -69,7 +69,7 @@ func readRootDirectory(root *os.Root, name string) ([]fs.DirEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }() // The directory handle has no buffered writes.
 	return dir.ReadDir(-1)
 }
 
@@ -121,7 +121,7 @@ func makeDirectoriesWritable(root *os.Root, name string) error {
 func makeBuildWritable(worktree string) error {
 	root, err := openBuild(worktree)
 	if err == nil && root != nil {
-		defer root.Close()
+		defer func() { _ = root.Close() }() // The directory handle has no buffered writes.
 		err = makeDirectoriesWritable(root, ".")
 	}
 	if err != nil {

@@ -55,8 +55,8 @@ func newClaudeModelFixture(t *testing.T, body string, timeout time.Duration) *cl
 	executable := fakeClaudeScript(t, f.dir, body)
 	f.readers = goalQuota(40, 60).readers(t)
 	f.readers.now, f.readers.record = func() time.Time { return f.now }, recordQuotaHistory
-	f.readers.claudeModels = func(ctx context.Context, state quota.State, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(string, quotahistory.Point)) ([]quota.Report, error) {
-		return state.ClaudeModelReports(ctx, quota.ClaudeUsageOptions{Executable: executable, Timeout: timeout}, policy, now, measure, maxAge, record)
+	f.readers.claudeModels = func(ctx context.Context, warnings io.Writer, state quota.State, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(string, quotahistory.Point)) ([]quota.Report, error) {
+		return state.ClaudeModelReports(ctx, quota.ClaudeUsageOptions{Executable: executable, Timeout: timeout, Warnings: warnings}, policy, now, measure, maxAge, record)
 	}
 	return f
 }
@@ -195,7 +195,7 @@ func TestAgentUsesNoReserveForAnEarlyResetOfAClaudeModelLimit(t *testing.T) {
 	f := newClaudeModelFixture(t, "", 0)
 	for _, r := range []quota.Reserve{{Provider: quota.SourceClaude, Kind: quota.ReserveWeekly}, {Provider: quota.SourceClaude, Kind: quota.ReserveModel, Model: "claude-fable-5-2"}} {
 		r.ExpiresAt = agentNow.Add(72 * time.Hour)
-		if _, err := quota.SystemState().AddReserve(r, agentNow); err != nil {
+		if _, err := quota.SystemState().AddReserve(io.Discard, r, agentNow); err != nil {
 			t.Fatal(err)
 		}
 	}

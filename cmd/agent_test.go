@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,9 +66,9 @@ func (f *agentFakes) readers(t *testing.T) agentQuotaReaders {
 	if policy == "" {
 		policy = quota.PolicyStore(t.TempDir())
 	}
-	var claudeModels func(context.Context, quota.State, quota.Policy, time.Time, quota.ClaudeMeasure, time.Duration, func(string, quotahistory.Point)) ([]quota.Report, error)
+	var claudeModels func(context.Context, io.Writer, quota.State, quota.Policy, time.Time, quota.ClaudeMeasure, time.Duration, func(string, quotahistory.Point)) ([]quota.Report, error)
 	if f.claudeModels != nil {
-		claudeModels = func(ctx context.Context, _ quota.State, _ quota.Policy, _ time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, _ func(string, quotahistory.Point)) ([]quota.Report, error) {
+		claudeModels = func(ctx context.Context, _ io.Writer, _ quota.State, _ quota.Policy, _ time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, _ func(string, quotahistory.Point)) ([]quota.Report, error) {
 			f.measures, f.maxAges = append(f.measures, measure), append(f.maxAges, maxAge)
 			return f.claudeModels(ctx)
 		}
@@ -455,7 +456,7 @@ func TestAgentShowsReserveInventoryAndExhaustedModelStock(t *testing.T) {
 		if kind == quota.ReserveModel {
 			model = "claude-fable-5-2"
 		}
-		r, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceClaude, Kind: kind, Model: model, ExpiresAt: agentNow.Add(time.Duration(i+1) * 24 * time.Hour)}, agentNow)
+		r, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{Provider: quota.SourceClaude, Kind: kind, Model: model, ExpiresAt: agentNow.Add(time.Duration(i+1) * 24 * time.Hour)}, agentNow)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -485,7 +486,7 @@ func TestAgentInventoryDistinguishesCountedAndSavedReserves(t *testing.T) {
 	quotaReportState(t)
 	var ids []string
 	for _, days := range []int{2, 3} {
-		r, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(time.Duration(days) * 24 * time.Hour)}, agentNow)
+		r, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(time.Duration(days) * 24 * time.Hour)}, agentNow)
 		if err != nil {
 			t.Fatal(err)
 		}

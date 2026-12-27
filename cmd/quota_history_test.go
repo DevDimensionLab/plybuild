@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -252,7 +253,7 @@ func (f *earlyResetFixture) addReserve(t *testing.T, expires string) quota.Reser
 	if f.source == quota.SourceCodex {
 		kind = quota.ReserveFull
 	}
-	r, err := quota.SystemState().AddReserve(quota.Reserve{Provider: f.source, Kind: kind, ExpiresAt: at}, f.now)
+	r, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{Provider: f.source, Kind: kind, ExpiresAt: at}, f.now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,10 +343,10 @@ func TestQuotaHistoryClassifiesTheJumpsOfEachSeries(t *testing.T) {
 	// An observed use of another point and a manual use are not linked.
 	other, reserveID := observedResetUse("claude.weekly", "2026-12-03T15:23:29Z"), observedResetUse("claude.weekly", "2026-12-10T04:59:48Z")
 	writeObservedResetUses(t, other, reserveID)
-	if _, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: now.Add(time.Hour)}, now); err != nil {
+	if _, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: now.Add(time.Hour)}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := quota.SystemState().UseReserve(quota.SourceCodex, quota.ReserveFull, "", "", now); err != nil {
+	if _, err := quota.SystemState().UseReserve(io.Discard, quota.SourceCodex, quota.ReserveFull, "", "", now); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runQuota(t, now, "history", "--since", "2026-12-01T00:00:00Z", "--format", "json")

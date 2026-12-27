@@ -46,8 +46,8 @@ func TestBacklogExportMatchesShowListAndGroup(t *testing.T) {
 		Kind          string           `json:"kind"`
 		SchemaVersion int              `json:"schema_version"`
 		Items         []map[string]any `json:"items"`
-		Archive []map[string]any `json:"archive"`
-		Invalid []map[string]any `json:"invalid"`
+		Archive       []map[string]any `json:"archive"`
+		Invalid       []map[string]any `json:"invalid"`
 	}
 	if err := json.Unmarshal([]byte(exported), &got); err != nil {
 		t.Fatal(err)

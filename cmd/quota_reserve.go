@@ -53,7 +53,7 @@ func newQuotaReserveRemoveCommand(env quotaEnv) *cobra.Command {
 			if id == "" {
 				return quotaInvalid("--id is required")
 			}
-			removed, err := env.state().RemoveReserve(id, env.now())
+			removed, err := env.state().RemoveReserve(c.ErrOrStderr(), id, env.now())
 			if err != nil {
 				return err
 			}
@@ -116,9 +116,9 @@ func newQuotaReserveAction(env quotaEnv, action string) *cobra.Command {
 			if parseErr != nil {
 				return quotaInvalid("--expires must be an RFC 3339 time")
 			}
-			r, err = env.state().AddReserve(quota.Reserve{Provider: source, Kind: kind, Model: model, ExpiresAt: at}, now)
+			r, err = env.state().AddReserve(c.ErrOrStderr(), quota.Reserve{Provider: source, Kind: kind, Model: model, ExpiresAt: at}, now)
 		} else {
-			r, err = env.state().UseReserve(source, kind, model, id, now)
+			r, err = env.state().UseReserve(c.ErrOrStderr(), source, kind, model, id, now)
 		}
 		if errors.Is(err, quota.ErrReserveExpired) {
 			return quotaInvalid(err.Error())

@@ -21,6 +21,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/detached"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -110,7 +111,8 @@ type agentRegisterDependencies struct {
 	now       func() time.Time
 	// syncHerdr is Herdr for the display sync, with a short time limit; nil
 	// means herdr.
-	syncHerdr agentHerdr
+	syncHerdr          agentHerdr
+	displayLockOptions filelock.Options
 	// detach starts ply with args from dir as a process that outlives this
 	// one; nil starts nothing.
 	detach func(dir string, args ...string) error
@@ -202,7 +204,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			for _, field := range []string{"project", "repo", "model", "effort"} {
 				supplied[field] = cmd.Flags().Changed(field)
 			}
-			agent, err := d.hello(agentregister.Record{Name: name, Role: role, Project: project, Repo: repo, Model: model, Effort: effort, StartedBy: agentregister.StartedByAgent}, supplied)
+			agent, err := d.hello(agentregister.Record{Name: name, Role: role, Project: project, Repo: repo, Model: model, Effort: effort, StartedBy: agentregister.StartedByAgent}, supplied, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -407,7 +409,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			removed, display, err := d.forget(store, actor)
+			removed, display, err := d.forget(store, actor, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -454,7 +456,7 @@ type agentHello struct {
 }
 
 // hello writes the post of this session and returns the agent as list shows it.
-func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[string]bool) (agentHello, error) {
+func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[string]bool, stderr io.Writer) (agentHello, error) {
 	provider, session, err := agentSession()
 	if err != nil {
 		return agentHello{}, err
@@ -550,7 +552,7 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	if created && invalidPlan {
 		warning = agentPlanEnv + " is not <project>:PLAN-<n>; the post gets no plan from it"
 	}
-	display := d.syncAgentDisplay(r.Actor)
+	display := d.syncAgentDisplay(r.Actor, stderr)
 	records, _, err := store.List()
 	if err != nil {
 		return agentHello{}, err

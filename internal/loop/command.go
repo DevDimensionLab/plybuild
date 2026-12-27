@@ -38,7 +38,8 @@ func (s Store) runPly(ctx context.Context, run *Run, job Job) {
 		run.Error = fail("command_failed", "cannot prepare the directory of the result file")
 		return
 	}
-	defer os.Remove(result)
+	// The receipt is optional and its path is unique to this run.
+	defer func() { _ = os.Remove(result) }()
 	command := exec.Command(path, job.Args...)
 	command.Dir = s.workspaceRoot
 	command.Env = append(jobEnviron(command), RunIDEnv+"="+run.ID, ResultEnv+"="+result)
@@ -81,7 +82,7 @@ func (s Store) commandReceipt(path string) (*Result, *Error) {
 	if err != nil {
 		return nil, fail("result_invalid", "cannot read the receipt file")
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // The file was opened for reading.
 	raw, err := io.ReadAll(io.LimitReader(file, receiptFileLimit+1))
 	if err != nil {
 		return nil, fail("result_invalid", "cannot read the receipt file")

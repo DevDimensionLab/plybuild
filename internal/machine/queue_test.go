@@ -856,10 +856,10 @@ func TestAwaitCommandPrefersTheEndOfTheCommandToItsTimeout(t *testing.T) {
 	expired := make(chan time.Time)
 	close(expired)
 	for range 100 {
-		done := make(chan error, 1)
-		done <- nil
-		if timedOut, err := awaitCommand(done, expired, nil, func(os.Signal) {}); timedOut || err != nil {
-			t.Fatalf("timed out %v, error %v, want the end of the command", timedOut, err)
+		done := make(chan struct{})
+		close(done)
+		if awaitCommandTimeout(done, expired, nil, func(os.Signal) {}) {
+			t.Fatal("timed out despite the command having ended")
 		}
 	}
 }
@@ -873,10 +873,10 @@ func TestOutsideTargetsAreKnownByPidAndStartTime(t *testing.T) {
 	table := strings.Join([]string{
 		"    1     0     1 Fri Nov 27 21:58:23 2026    ",
 		"  100    50   100 " + start,
-		"  101   100   101 " + start, // new descendant in its own group
-		"  102   100   100 " + start, // in the group: the group signal reaches it
+		"  101   100   101 " + start,                 // new descendant in its own group
+		"  102   100   100 " + start,                 // in the group: the group signal reaches it
 		"  103   100   103 Sun Dec 27 02:40:00 2026", // pid reused: was known with another start
-		"   50   100    50 " + start, // Ply's own pid under the leader
+		"   50   100    50 " + start,                 // Ply's own pid under the leader
 		"    0   100     0 " + start,
 		"   -5   100    -5 " + start,
 		"  bad   100   100 " + start,

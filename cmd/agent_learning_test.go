@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentlearning"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
@@ -237,7 +240,7 @@ func TestAgentLearningListDefaultAndExplicitLimit(t *testing.T) {
 	for i := 0; i < 21; i++ {
 		now = now.Add(time.Second)
 		var err error
-		newest, err = store.Add("what", "evidence", "next")
+		newest, err = store.Add(io.Discard, "what", "evidence", "next")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -267,5 +270,40 @@ func TestAgentLearningHelpNamesStorageDirectory(t *testing.T) {
 	out, err := runAgentLearning(t, "--help")
 	if err != nil || !strings.Contains(out, "<workspace>/agent-data/<project>/<name>/learning/<id>.json") {
 		t.Fatalf("storage help: %s %v", out, err)
+	}
+}
+
+func TestAgentLearningAddReportsStoredIDWhenLockReleaseFails(t *testing.T) {
+	root, _, _ := planAgentFixture(t)
+	lockOptions := filelock.Options{Fail: func(op string) error {
+		if op == "lock-close" {
+			return errors.New("injected learning lock close failure")
+		}
+		return nil
+	}}
+	command := newAgentLearningCommand(workspace.SystemDependencies(), func() time.Time { return registerNow }, lockOptions)
+	command.SilenceErrors, command.SilenceUsage = true, true
+	var out, stderr bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&stderr)
+	command.SetArgs([]string{"add", "planner", "--what", "observed", "--evidence", "fixture", "--next", "act", "--format", "json"})
+	err := command.Execute()
+	store, openErr := openAgentLearning(root, "a", "planner", time.Now)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	stored, listErr := store.List(20)
+	if listErr != nil || len(stored.Items) != 1 {
+		t.Fatalf("stored: %+v, %v", stored, listErr)
+	}
+	if err != nil {
+		t.Fatalf("add failed after storing %s: %v", stored.Items[0].ID, err)
+	}
+	var record agentlearning.Record
+	if err := json.Unmarshal(out.Bytes(), &record); err != nil || record.ID != stored.Items[0].ID {
+		t.Fatalf("add output %q, want ID %s, decode error %v", out.String(), stored.Items[0].ID, err)
+	}
+	if warning := stderr.String(); strings.Count(warning, "\n") != 1 || !strings.HasPrefix(warning, "warning: ") || !strings.Contains(warning, "injected learning lock close failure") {
+		t.Fatalf("stderr %q, want one release warning", warning)
 	}
 }

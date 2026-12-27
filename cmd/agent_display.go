@@ -183,25 +183,29 @@ func (d agentRegisterDependencies) lockDisplay() (*filelock.Lock, error) {
 	if err := os.MkdirAll(state, 0o755); err != nil {
 		return nil, err
 	}
-	return filelock.Acquire(filepath.Join(state, "agent-display.lock"), filelock.Options{})
+	return filelock.Acquire(filepath.Join(state, "agent-display.lock"), d.displayLockOptions)
 }
 
 // syncAgentDisplay reports the display agent of the pane the register binds
 // actor to, from its role and effective status. It returns nil when Ply has
 // no post of actor, the post belongs to another workspace, or the register
 // binds it to no pane Herdr shows.
-func (d agentRegisterDependencies) syncAgentDisplay(actor string) *agentDisplay {
-	return d.syncAgentDisplayWithWarning(actor, io.Discard)
+func (d agentRegisterDependencies) syncAgentDisplay(actor string, warning io.Writer) *agentDisplay {
+	return d.syncAgentDisplayWithWarning(actor, warning, false)
 }
 
 // syncAgentDisplayWithWarning preserves a delivered result when a source
 // cannot be read, while reporting why the display could not be synced.
-func (d agentRegisterDependencies) syncAgentDisplayWithWarning(actor string, warning io.Writer) *agentDisplay {
+func (d agentRegisterDependencies) syncAgentDisplayWithWarning(actor string, warning io.Writer, deliveredMessage bool) *agentDisplay {
 	lock, err := d.lockDisplay()
 	if err != nil {
 		return &agentDisplay{Error: "agent_display_lock_failed"}
 	}
-	defer lock.Release()
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			fmt.Fprintf(warning, "warning: could not release the agent display lock: %s\n", releaseErr)
+		}
+	}()
 	herdr := d.displayHerdr()
 	v, err := d.readCompleteRegister()
 	if err != nil {
@@ -217,7 +221,9 @@ func (d agentRegisterDependencies) syncAgentDisplayWithWarning(actor string, war
 		return nil
 	}
 	if err := d.readDisplaySources(&v); err != nil {
-		fmt.Fprintf(warning, "warning: delivered message, but could not sync the recipient display: %s\n", err)
+		if deliveredMessage {
+			fmt.Fprintf(warning, "warning: delivered message, but could not sync the recipient display: %s\n", err)
+		}
 		return &agentDisplay{Error: err.Error()}
 	}
 	if !v.local(*record) {
@@ -241,13 +247,17 @@ func (d agentRegisterDependencies) syncAgentDisplayWithWarning(actor string, war
 // the display is left to its time limit and the next Ply event. Both happen
 // under the display lock, so no sync reports in between. A display that
 // cannot be cleared never stops the removal.
-func (d agentRegisterDependencies) forget(store agentregister.Store, actor string) (bool, *agentDisplay, error) {
+func (d agentRegisterDependencies) forget(store agentregister.Store, actor string, warning io.Writer) (bool, *agentDisplay, error) {
 	lock, err := d.lockDisplay()
 	if err != nil {
 		removed, err := store.Forget(actor)
 		return removed, &agentDisplay{Error: "agent_display_lock_failed"}, err
 	}
-	defer lock.Release()
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			fmt.Fprintf(warning, "warning: could not release the agent display lock: %s\n", releaseErr)
+		}
+	}()
 	herdr := d.displayHerdr()
 	record, pane, display := d.boundPost(herdr, actor)
 	removed, err := store.Forget(actor)
@@ -301,5 +311,5 @@ func (d agentRegisterDependencies) displayQuestion(stderr io.Writer, root string
 		return
 	}
 	d.workspace = workspace.SystemDependenciesAt(root)
-	writeAgentDisplayFailure(stderr, d.syncAgentDisplay(q.Source.Provider+":"+*q.Source.SessionID))
+	writeAgentDisplayFailure(stderr, d.syncAgentDisplay(q.Source.Provider+":"+*q.Source.SessionID, stderr))
 }

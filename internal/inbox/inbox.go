@@ -313,16 +313,6 @@ func (f *fields) nullableStr(name string, target **string) bool {
 	return false
 }
 
-func (f *fields) boolean(name string, target *bool) bool {
-	value, ok := f.values[name].(bool)
-	if !ok {
-		f.problem = name + " must be a boolean"
-		return false
-	}
-	*target = value
-	return true
-}
-
 func (f *fields) integer(name string, want int64) bool {
 	value, ok := f.values[name].(int64)
 	if !ok || value != want {

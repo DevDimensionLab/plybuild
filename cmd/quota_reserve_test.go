@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,7 +116,7 @@ func TestQuotaReserveRemoveTakesTheEntryWithTheIDAndIsNoUse(t *testing.T) {
 	quotaReportState(t)
 	add := func(expires time.Time) quota.Reserve {
 		t.Helper()
-		r, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: expires}, reportNow)
+		r, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: expires}, reportNow)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -209,7 +210,7 @@ func TestQuotaReserveListShowsTheUsedResets(t *testing.T) {
 	writeObservedResetUses(t, seen)
 	var ids []string
 	for range 3 {
-		r, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: reportNow.Add(time.Duration(len(ids)+1) * time.Hour)}, reportNow)
+		r, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: reportNow.Add(time.Duration(len(ids)+1) * time.Hour)}, reportNow)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,7 +244,7 @@ func TestQuotaReserveAlertDryRunSelectsTightestReachedThreshold(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 	add := func(until time.Duration) string {
 		t.Helper()
-		r, err := quota.SystemState().AddReserve(quota.Reserve{
+		r, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{
 			Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: now.Add(until),
 		}, now.Add(-time.Hour))
 		if err != nil {

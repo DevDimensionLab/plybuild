@@ -1571,7 +1571,7 @@ func TestAgentStartWithNameIsUnchangedByFolderAndAgentSession(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "session-1")
 	t.Setenv("HERDR_WORKSPACE_ID", "")
 	t.Chdir(filepath.Join(root, "b/app"))
-	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--check")
+	_, _, err := runPlanAgentWithStderr(t, d, "planner", "--check")
 	if err == nil || !strings.Contains(err.Error(), "--herdr-workspace, --new-herdr-workspace or HERDR_WORKSPACE_ID is required") {
 		t.Fatalf("named check without Herdr workspace: %v", err)
 	}

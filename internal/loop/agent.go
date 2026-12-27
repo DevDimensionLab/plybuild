@@ -38,7 +38,8 @@ func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, l
 		if err := os.MkdirAll(filepath.Dir(outputPath), 0o700); err != nil {
 			return "", nil, fail("agent_failed", "cannot prepare Codex output directory")
 		}
-		defer os.Remove(outputPath)
+		// The path is unique to this run and Codex may never create it.
+		defer func() { _ = os.Remove(outputPath) }()
 		args = append(args, job.ProviderArgs...)
 		args = append(args, "-o", outputPath, "-")
 	}
@@ -87,7 +88,7 @@ func agentMessage(stdout []byte, outputPath string) (string, bool) {
 		if err != nil {
 			return "", false
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }() // The file was opened for reading.
 		body, err := io.ReadAll(io.LimitReader(file, outputLimit+1))
 		return string(body), err == nil && len(body) <= outputLimit
 	}
@@ -129,7 +130,7 @@ func runProcess(ctx context.Context, command *exec.Cmd, stream outputStream) ([]
 		return nil, nil, err
 	}
 	if pipe != nil {
-		defer pipe.Close()
+		defer func() { _ = pipe.Close() }() // Wait closes the pipe on exit. Also close it if Start fails.
 	}
 
 	group, err := startProcess(command)
@@ -140,7 +141,8 @@ func runProcess(ctx context.Context, command *exec.Cmd, stream outputStream) ([]
 
 	var output bytes.Buffer
 	var tail stderrTail
-	done := make(chan error, 1)
+	var processErr error
+	done := make(chan struct{})
 	go func() {
 		var readErr error
 		switch stream {
@@ -155,17 +157,19 @@ func runProcess(ctx context.Context, command *exec.Cmd, stream outputStream) ([]
 				readErr = nil
 			}
 		}
-		done <- errors.Join(readErr, command.Wait())
+		processErr = errors.Join(readErr, command.Wait())
+		close(done)
 	}()
 
 	select {
-	case err = <-done:
+	case <-done:
+		err = processErr
 	case <-ctx.Done():
 		group.kill()
 		if pipe != nil {
 			_ = pipe.Close()
 		}
-		<-done
+		<-done // Reap the process. Report the cancellation that caused its exit.
 		err = errors.Join(ctx.Err(), context.Cause(ctx))
 	}
 	exit := command.ProcessState.ExitCode()

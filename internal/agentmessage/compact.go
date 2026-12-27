@@ -361,7 +361,7 @@ func readRegular(path string, info fs.FileInfo) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // The file was opened for reading.
 	if opened, err := file.Stat(); err != nil || !os.SameFile(info, opened) {
 		return nil, errors.New("the file changed")
 	}

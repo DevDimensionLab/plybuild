@@ -541,6 +541,31 @@ func TestClaudeModelReportsPacedWaitAfterAFirstAttemptThatFailed(t *testing.T) {
 	}
 }
 
+func TestClaudeModelReportsKeepsReportsWhenLockReleaseFails(t *testing.T) {
+	state := State(t.TempDir())
+	exe, _ := fakeClaude(t, realUsage())
+	acquire := acquireClaudeModelLimitsLock
+	t.Cleanup(func() { acquireClaudeModelLimitsLock = acquire })
+	releaseFailure := errors.New("lock close failed")
+	acquireClaudeModelLimitsLock = func(path string) (*filelock.Lock, error) {
+		return filelock.Acquire(path, filelock.Options{Fail: func(op string) error {
+			if op == "lock-close" {
+				return releaseFailure
+			}
+			return nil
+		}})
+	}
+	var warnings strings.Builder
+	options := ClaudeUsageOptions{Executable: exe, Timeout: time.Minute, Warnings: &warnings}
+	got, err := state.ClaudeModelReports(t.Context(), options, DefaultPolicy(), usageNow, ClaudeMeasureUnpaced, ClaudeModelLimitsMaxAge, nil)
+	if err != nil || !reflect.DeepEqual(got, []Report{measuredFable(40, usageNow)}) {
+		t.Fatalf("measurement with failed lock release: %+v, %v", got, err)
+	}
+	if warning := warnings.String(); strings.Count(warning, "\n") != 1 || !strings.HasPrefix(warning, "warning: ") || !strings.Contains(warning, releaseFailure.Error()) {
+		t.Fatalf("warnings %q, want one release warning", warning)
+	}
+}
+
 // The test holds the lock of the measurement, so the call waits in it after
 // its first look at the store. What the test then stores is what another call
 // that held the lock would have stored, with that call's later clock.

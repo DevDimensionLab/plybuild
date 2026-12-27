@@ -12,12 +12,13 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentlearning"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
 )
 
-func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time) *cobra.Command {
+func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time, lockOptions filelock.Options) *cobra.Command {
 	var project, format, what, evidence, next string
 	var limit int
 	command := &cobra.Command{Use: "learning", Short: "Record, read, and remove an agent's learning",
@@ -50,14 +51,15 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time) *co
 				return agentlearning.Store{}, err
 			}
 		}
-		return openAgentLearning(root, p.ID, name, now)
+		s, err := openAgentLearning(root, p.ID, name, now)
+		return s.WithLockOptions(lockOptions), err
 	}
 	add := &cobra.Command{Use: "add <name>", Short: "Record learning for a defined agent", Args: validate, RunE: func(c *cobra.Command, args []string) error {
 		s, err := store(args[0], true)
 		if err != nil {
 			return err
 		}
-		record, err := s.WithRecorder(writeOrigin(d, systemAbsoluteStateDirectory)).Add(what, evidence, next)
+		record, err := s.WithRecorder(writeOrigin(d, systemAbsoluteStateDirectory)).Add(c.ErrOrStderr(), what, evidence, next)
 		if err != nil {
 			return err
 		}
@@ -84,7 +86,7 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time) *co
 			if err != nil {
 				return err
 			}
-			return s.Remove(args[1:])
+			return s.Remove(c.ErrOrStderr(), args[1:])
 		},
 	}
 	list := &cobra.Command{Use: "list <name>", Short: "Read learning, including after the definition is removed", Args: validate, RunE: func(c *cobra.Command, args []string) error {

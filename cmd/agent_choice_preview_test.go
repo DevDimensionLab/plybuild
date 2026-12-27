@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -43,10 +44,10 @@ func readChoicePreview(t *testing.T, fakes *agentFakes) choicePreview {
 // and a measured Fable with less quota than the Claude week.
 func previewQuota(t *testing.T) *agentFakes {
 	t.Helper()
-	if _, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(48 * time.Hour)}, agentNow); err != nil {
+	if _, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(48 * time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceClaude, Kind: quota.ReserveModel, Model: "claude-fable-5-2", ExpiresAt: agentNow.Add(72 * time.Hour)}, agentNow); err != nil {
+	if _, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{Provider: quota.SourceClaude, Kind: quota.ReserveModel, Model: "claude-fable-5-2", ExpiresAt: agentNow.Add(72 * time.Hour)}, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	fakes := goalQuota(20, 70)

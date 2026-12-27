@@ -137,7 +137,7 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "warning: needs_answer, but no question in ply workflow input waits for %s in Project %s. Ask with the ply-human-input skill so a card waits for the owner; if a card is not possible, say why in your chat. ply agent list shows %s until a question waits.\n", item.Actor, resolved.ID, agentregister.DeviationNeedsAnswerWithoutQuestion)
 				}
 			}
-			display := d.syncAgentDisplay(actor)
+			display := d.syncAgentDisplay(actor, cmd.ErrOrStderr())
 			if item.State == agentstatus.StateDone || item.State == agentStatusRestartReady {
 				d.closeWhenDone(cmd.ErrOrStderr(), resolved, actor, item.State)
 			}
@@ -180,7 +180,7 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			display := d.syncAgentDisplay(actor)
+			display := d.syncAgentDisplay(actor, cmd.ErrOrStderr())
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Kind          string              `json:"kind"`

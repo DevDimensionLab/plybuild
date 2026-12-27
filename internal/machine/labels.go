@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -83,33 +84,39 @@ func ListLabels(path string) ([]Label, error) {
 }
 
 // SetLabel adds or replaces the label for l.Name.
-func SetLabel(path string, l Label) (Label, error) {
+func SetLabel(warnings io.Writer, path string, l Label) (Label, error) {
 	if err := validLabel(l); err != nil {
 		return Label{}, err
 	}
-	return l, change(path, func(labels map[string]Label) { labels[l.Name] = l })
+	return l, change(warnings, path, func(labels map[string]Label) { labels[l.Name] = l })
 }
 
 // RemoveLabel removes the label for name; removed is false when there was none.
-func RemoveLabel(path, name string) (removed bool, err error) {
-	return removed, change(path, func(labels map[string]Label) {
+func RemoveLabel(warnings io.Writer, path, name string) (removed bool, err error) {
+	return removed, change(warnings, path, func(labels map[string]Label) {
 		_, removed = labels[name]
 		delete(labels, name)
 	})
 }
 
+var acquireLabelsLock = filelock.Acquire
+
 // change reads, edits and replaces the table under the lock beside it. A table
 // that cannot be read is left as it is.
-func change(path string, edit func(map[string]Label)) error {
+func change(warnings io.Writer, path string, edit func(map[string]Label)) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("%s: %v", codeWriteFailed, err)
 	}
-	lock, err := filelock.Acquire(filepath.Join(dir, labelsLock), filelock.Options{})
+	lock, err := acquireLabelsLock(filepath.Join(dir, labelsLock), filelock.Options{})
 	if err != nil {
 		return fmt.Errorf("%s: %v", codeWriteFailed, err)
 	}
-	defer lock.Release()
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			fmt.Fprintf(warnings, "warning: could not release the process labels lock: %s\n", releaseErr)
+		}
+	}()
 	labels, err := ReadLabels(path)
 	if err != nil {
 		return err

@@ -3,12 +3,16 @@ package quota
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/quotahistory"
 )
 
@@ -37,7 +41,7 @@ func TestReservesReadPerElementAndRefuseToOverwriteUnreadableFile(t *testing.T) 
 	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.AddReserve(Reserve{Provider: SourceClaude, Kind: ReserveWeekly, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err == nil {
+	if _, err := state.AddReserve(io.Discard, Reserve{Provider: SourceClaude, Kind: ReserveWeekly, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err == nil {
 		t.Fatal("overwrote unreadable file")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "{" {
@@ -50,21 +54,21 @@ func TestReserveUseSelectsExactModelAndID(t *testing.T) {
 	state := State(t.TempDir())
 	add := func(model string) Reserve {
 		t.Helper()
-		r, err := state.AddReserve(Reserve{Provider: SourceClaude, Kind: ReserveModel, Model: model, ExpiresAt: reportNow.Add(time.Hour)}, reportNow)
+		r, err := state.AddReserve(io.Discard, Reserve{Provider: SourceClaude, Kind: ReserveModel, Model: model, ExpiresAt: reportNow.Add(time.Hour)}, reportNow)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r
 	}
 	first, second := add("fable"), add("opus")
-	if _, err := state.UseReserve(SourceClaude, ReserveModel, "fable", second.ID, reportNow); err == nil {
+	if _, err := state.UseReserve(io.Discard, SourceClaude, ReserveModel, "fable", second.ID, reportNow); err == nil {
 		t.Fatal("used another model")
 	}
-	used, err := state.UseReserve(SourceClaude, ReserveModel, "fable", "", reportNow)
+	used, err := state.UseReserve(io.Discard, SourceClaude, ReserveModel, "fable", "", reportNow)
 	if err != nil || used.ID != first.ID {
 		t.Fatalf("use %+v %v", used, err)
 	}
-	if _, err := state.UseReserve(SourceClaude, ReserveModel, "fable", "", reportNow); err == nil {
+	if _, err := state.UseReserve(io.Discard, SourceClaude, ReserveModel, "fable", "", reportNow); err == nil {
 		t.Fatal("used absent reserve")
 	}
 	if got, err := state.ReadReserves(reportNow); err != nil || len(got) != 1 || got[0].ID != second.ID {
@@ -101,10 +105,10 @@ func TestReserveUseClearsTheReportsItResets(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := state.AddReserve(Reserve{Provider: tc.provider, Kind: tc.kind, Model: tc.model, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err != nil {
+			if _, err := state.AddReserve(io.Discard, Reserve{Provider: tc.provider, Kind: tc.kind, Model: tc.model, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := state.UseReserve(tc.provider, tc.kind, tc.model, "", reportNow); err != nil {
+			if _, err := state.UseReserve(io.Discard, tc.provider, tc.kind, tc.model, "", reportNow); err != nil {
 				t.Fatal(err)
 			}
 			got, err := state.ReadReports(reportNow)
@@ -134,7 +138,7 @@ func TestReserveUseWithoutAMatchKeepsTheReports(t *testing.T) {
 	if err := state.WriteReport(Report{Provider: SourceClaude, Model: "claude-fable-5-2", ReportedAt: reportNow, ResetsAt: reportNow.Add(time.Hour), Reporter: "test"}, reportNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.UseReserve(SourceClaude, ReserveWeekly, "", "", reportNow); err == nil {
+	if _, err := state.UseReserve(io.Discard, SourceClaude, ReserveWeekly, "", "", reportNow); err == nil {
 		t.Fatal("used absent reserve")
 	}
 	if got, err := state.ReadReports(reportNow); err != nil || len(got) != 1 {
@@ -147,7 +151,7 @@ func TestReserveAddRejectsExpiredWithoutWriting(t *testing.T) {
 		t.Run(expires.String(), func(t *testing.T) {
 			t.Parallel()
 			state := State(t.TempDir())
-			if r, err := state.AddReserve(Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: expires}, reportNow); err == nil || r.ID != "" {
+			if r, err := state.AddReserve(io.Discard, Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: expires}, reportNow); err == nil || r.ID != "" {
 				t.Fatalf("accepted expired reserve %+v: %v", r, err)
 			}
 			if _, err := os.Stat(state.reservesPath()); !os.IsNotExist(err) {
@@ -177,7 +181,7 @@ func TestReserveMutationsPreserveUnknownEntriesAndFields(t *testing.T) {
 			}
 			var addedID, removedID string
 			if action == "add" {
-				r, err := state.AddReserve(Reserve{Provider: SourceClaude, Kind: ReserveWeekly, ExpiresAt: reportNow.Add(time.Hour)}, reportNow)
+				r, err := state.AddReserve(io.Discard, Reserve{Provider: SourceClaude, Kind: ReserveWeekly, ExpiresAt: reportNow.Add(time.Hour)}, reportNow)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -189,7 +193,7 @@ func TestReserveMutationsPreserveUnknownEntriesAndFields(t *testing.T) {
 					id = "later"
 					removedID = id
 				}
-				r, err := state.UseReserve(SourceCodex, ReserveFull, "", id, reportNow)
+				r, err := state.UseReserve(io.Discard, SourceCodex, ReserveFull, "", id, reportNow)
 				if err != nil || r.ID != removedID {
 					t.Fatalf("use %+v %v", r, err)
 				}
@@ -260,7 +264,7 @@ func TestReserveMutationsRequireTheStoredFileKind(t *testing.T) {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := state.AddReserve(Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err == nil {
+		if _, err := state.AddReserve(io.Discard, Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: reportNow.Add(time.Hour)}, reportNow); err == nil {
 			t.Errorf("accepted file %s", data)
 		}
 		got, err := os.ReadFile(path)
@@ -309,7 +313,7 @@ func reserveIDs(t *testing.T, state State, now time.Time) (stored, used []string
 
 func addReserve(t *testing.T, state State, r Reserve, now time.Time) Reserve {
 	t.Helper()
-	added, err := state.AddReserve(r, now)
+	added, err := state.AddReserve(io.Discard, r, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +389,7 @@ func TestReserveUseIsLoggedAsManualWithTheStoredEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"first", "second"} {
-		if used, err := state.UseReserve(SourceCodex, ReserveFull, "", "", reportNow); err != nil || used.ID != id {
+		if used, err := state.UseReserve(io.Discard, SourceCodex, ReserveFull, "", "", reportNow); err != nil || used.ID != id {
 			t.Fatalf("use %+v %v, want %s", used, err, id)
 		}
 	}
@@ -434,7 +438,7 @@ func TestReserveRemoveTakesOnlyTheEntryWithTheID(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"live", "expired", "new-kind"} {
-		removed, err := state.RemoveReserve(id, reportNow)
+		removed, err := state.RemoveReserve(io.Discard, id, reportNow)
 		var entry struct {
 			ID string `json:"id"`
 		}
@@ -447,7 +451,7 @@ func TestReserveRemoveTakesOnlyTheEntryWithTheID(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"live", "absent", ""} {
-		if removed, err := state.RemoveReserve(id, reportNow); err == nil {
+		if removed, err := state.RemoveReserve(io.Discard, id, reportNow); err == nil {
 			t.Fatalf("removed %q: %s", id, removed)
 		}
 	}
@@ -473,7 +477,7 @@ func TestReserveRemoveKeepsTheUsedListAndListsTheRemovedEntry(t *testing.T) {
 	week := 7 * 24 * time.Hour
 	used := addReserve(t, state, Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: reportNow.Add(week)}, reportNow)
 	removed := addReserve(t, state, Reserve{Provider: SourceClaude, Kind: ReserveModel, Model: "claude-fable-5-2", ExpiresAt: reportNow.Add(week)}, reportNow)
-	if _, err := state.UseReserve(SourceCodex, ReserveFull, "", used.ID, reportNow); err != nil {
+	if _, err := state.UseReserve(io.Discard, SourceCodex, ReserveFull, "", used.ID, reportNow); err != nil {
 		t.Fatal(err)
 	}
 	before, err := state.ReadUsedReserves()
@@ -481,7 +485,7 @@ func TestReserveRemoveKeepsTheUsedListAndListsTheRemovedEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := reportNow.Add(90*time.Minute + 500*time.Millisecond)
-	if _, err := state.RemoveReserve(removed.ID, at); err != nil {
+	if _, err := state.RemoveReserve(io.Discard, removed.ID, at); err != nil {
 		t.Fatal(err)
 	}
 	if after, err := state.ReadUsedReserves(); err != nil || !reflect.DeepEqual(after, before) {
@@ -493,5 +497,36 @@ func TestReserveRemoveKeepsTheUsedListAndListsTheRemovedEntry(t *testing.T) {
 	}
 	if stored, _ := reserveIDs(t, state, reportNow); len(stored) != 0 {
 		t.Fatalf("stored %v", stored)
+	}
+}
+
+func TestUseReserveClearsReportsWhenLockReleaseFails(t *testing.T) {
+	state := State(t.TempDir())
+	reserve := addReserve(t, state, Reserve{Provider: SourceCodex, Kind: ReserveFull, ExpiresAt: reportNow.Add(time.Hour)}, reportNow)
+	report := Report{Provider: SourceCodex, Model: "gpt-6-astra", Reporter: "test", ReportedAt: reportNow, ResetsAt: reportNow.Add(time.Hour)}
+	if err := state.WriteReport(report, reportNow); err != nil {
+		t.Fatal(err)
+	}
+	acquire := acquireReservesLock
+	t.Cleanup(func() { acquireReservesLock = acquire })
+	acquireReservesLock = func(path string, opts filelock.Options) (*filelock.Lock, error) {
+		opts.Fail = func(op string) error {
+			if op == "lock-close" {
+				return errors.New("injected reserve lock close failure")
+			}
+			return nil
+		}
+		return acquire(path, opts)
+	}
+	var warnings strings.Builder
+	got, err := state.UseReserve(&warnings, SourceCodex, ReserveFull, "", reserve.ID, reportNow)
+	if err != nil || got.ID != reserve.ID {
+		t.Fatalf("use gave %+v, %v, want %s", got, err, reserve.ID)
+	}
+	if reports, err := state.ReadReports(reportNow); err != nil || len(reports) != 0 {
+		t.Fatalf("reports after using reserve: %+v, %v", reports, err)
+	}
+	if warning := warnings.String(); strings.Count(warning, "\n") != 1 || !strings.Contains(warning, "injected reserve lock close failure") {
+		t.Fatalf("warnings %q, want one release warning", warning)
 	}
 }

@@ -247,7 +247,7 @@ func (d agentMessageDependencies) delivered(stderr io.Writer, project workspace.
 			id, session, project.ID, agentStatusErrorClass(err))
 		return false
 	}
-	writeAgentDisplayFailure(stderr, d.register.syncAgentDisplayWithWarning(session, stderr))
+	writeAgentDisplayFailure(stderr, d.register.syncAgentDisplayWithWarning(session, stderr, true))
 	return true
 }
 

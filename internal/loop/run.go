@@ -125,7 +125,7 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 	if run.Status == Skipped {
 		return run, run.Error
 	}
-	status := OK
+	var status Status
 	switch job.Type {
 	case WakeJob:
 		status = s.runWake(&run, job, history)
@@ -175,7 +175,7 @@ func (s Store) runModel(ctx context.Context, run *Run, job Job, prompt *os.File,
 		epic = run.Worktree.Epic
 	}
 	if run.Error == nil {
-		defer prompt.Close()
+		defer func() { _ = prompt.Close() }()              // The file was opened for reading.
 		duration, _ := time.ParseDuration(job.MaxDuration) // validated when the job was added or updated
 		deadline, cancel := context.WithTimeout(ctx, duration)
 		defer cancel()
@@ -278,7 +278,7 @@ func openPrompt(job Job) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }() // The directory handle has no buffered writes.
 	info, err := root.Stat(path)
 	if err != nil {
 		return nil, err

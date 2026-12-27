@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -55,6 +56,7 @@ type ClaudeUsageOptions struct {
 	Executable string
 	Timeout    time.Duration
 	Home       string
+	Warnings   io.Writer
 }
 
 // claudeModelLimit is one model-scoped limit as Claude Code names it.
@@ -119,7 +121,15 @@ func (state State) ClaudeModelReports(ctx context.Context, opts ClaudeUsageOptio
 	if err != nil {
 		return nil, err
 	}
-	defer lock.Release()
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			warnings := opts.Warnings
+			if warnings == nil {
+				warnings = os.Stderr
+			}
+			fmt.Fprintf(warnings, "warning: could not release the Claude model limits lock: %s\n", releaseErr)
+		}
+	}()
 	read, err := measureClaudeModelLimitsLocked(ctx, executable, opts.Timeout, path, seen, now, measure, maxAge, record)
 	return read.reports(policy, now), err
 }

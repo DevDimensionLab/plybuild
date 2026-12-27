@@ -2,6 +2,8 @@ package machine
 
 import (
 	"fmt"
+	"io"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -35,24 +37,38 @@ var (
 // user, system, idle and nice.
 const processorCPULoadInfo = 2
 
+var deallocateMachResource = syscall_syscall
+
 // CPUTime sums the busy ticks of all cores (host_processor_info) and turns
 // them into seconds with the kernel's clock rate.
-func (system) CPUTime() (CPUTime, error) {
+func (system) CPUTime(warnings io.Writer) (CPUTime, error) {
 	clock, err := unix.SysctlClockinfo("kern.clockrate")
 	if err != nil || clock.Hz <= 0 {
 		return CPUTime{}, fmt.Errorf("kern.clockrate: %v", err)
 	}
 	task, _, _ := syscall_syscall(libc_task_self_trap_trampoline_addr, 0, 0, 0)
 	host, _, _ := syscall_syscall(libc_mach_host_self_trampoline_addr, 0, 0, 0)
-	defer syscall_syscall(libc_mach_port_deallocate_trampoline_addr, task, task, 0)
-	defer syscall_syscall(libc_mach_port_deallocate_trampoline_addr, task, host, 0)
+	var failures []string
+	defer func() {
+		if len(failures) != 0 {
+			fmt.Fprintf(warnings, "warning: could not release Mach CPU sampling resources: %s\n", strings.Join(failures, ", "))
+		}
+	}()
+	release := func(name string, fn, resource, size uintptr) {
+		status, _, _ := deallocateMachResource(fn, task, resource, size)
+		if int32(status) != 0 {
+			failures = append(failures, fmt.Sprintf("%s: kern_return %d", name, int32(status)))
+		}
+	}
+	defer release("mach_port_deallocate task", libc_mach_port_deallocate_trampoline_addr, task, 0)
+	defer release("mach_port_deallocate host", libc_mach_port_deallocate_trampoline_addr, host, 0)
 	var cores, count uint32
 	var info *uint32
 	if r, _, _ := syscall_syscall6(libc_host_processor_info_trampoline_addr, host, processorCPULoadInfo,
 		uintptr(unsafe.Pointer(&cores)), uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Pointer(&count)), 0); int32(r) != 0 {
 		return CPUTime{}, fmt.Errorf("host_processor_info: kern_return %d", int32(r))
 	}
-	defer syscall_syscall(libc_vm_deallocate_trampoline_addr, task, uintptr(unsafe.Pointer(info)), uintptr(count)*4)
+	defer release("vm_deallocate", libc_vm_deallocate_trampoline_addr, uintptr(unsafe.Pointer(info)), uintptr(count)*4)
 	if count < cores*4 {
 		return CPUTime{}, fmt.Errorf("host_processor_info: %d values for %d cores", count, cores)
 	}

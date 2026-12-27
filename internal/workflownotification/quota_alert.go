@@ -319,12 +319,12 @@ func sendNativeEvent(d Dependencies, requestedRoute string, event nativeEvent) (
 	if err != nil {
 		return "", nil, localError(err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }() // The directory handle has no buffered writes.
 	dir, err := stateDirectory(eventDir, true)
 	if err != nil {
 		return "", nil, localError(err)
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }() // The directory handle has no buffered writes.
 	unlock, err := lockState(dir)
 	if err != nil {
 		return "", nil, localError(err)

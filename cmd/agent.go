@@ -12,6 +12,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/quotahistory"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/sirupsen/logrus"
@@ -38,7 +39,7 @@ type agentQuotaReaders struct {
 	// than maxAge is used, and measure says when it may start Claude Code
 	// without one. It gives each limit of a new read to record. nil measures
 	// nothing.
-	claudeModels func(ctx context.Context, state quota.State, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(series string, p quotahistory.Point)) ([]quota.Report, error)
+	claudeModels func(ctx context.Context, warnings io.Writer, state quota.State, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(series string, p quotahistory.Point)) ([]quota.Report, error)
 	// claudeModelsMaxAge is the maxAge readQuotaReports gives claudeModels.
 	claudeModelsMaxAge time.Duration
 	now                func() time.Time
@@ -52,8 +53,8 @@ func systemAgentQuotaReaders() agentQuotaReaders {
 		policy: systemPolicyStore,
 		codex:  func(ctx context.Context) (*quota.Snapshot, error) { return quota.ReadCodex(ctx, quota.CodexOptions{}) },
 		claude: func() (*quota.Snapshot, error) { return quota.ReadClaude(quota.ClaudeOptions{}) },
-		claudeModels: func(ctx context.Context, state quota.State, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(string, quotahistory.Point)) ([]quota.Report, error) {
-			return state.ClaudeModelReports(ctx, quota.ClaudeUsageOptions{}, policy, now, measure, maxAge, record)
+		claudeModels: func(ctx context.Context, warnings io.Writer, state quota.State, policy quota.Policy, now time.Time, measure quota.ClaudeMeasure, maxAge time.Duration, record func(string, quotahistory.Point)) ([]quota.Report, error) {
+			return state.ClaudeModelReports(ctx, quota.ClaudeUsageOptions{Warnings: warnings}, policy, now, measure, maxAge, record)
 		},
 		claudeModelsMaxAge: quota.ClaudeModelLimitsMaxAge,
 		now:                time.Now,
@@ -135,7 +136,7 @@ func readQuotaReports(ctx context.Context, stderr io.Writer, readers agentQuotaR
 			logHistoryError(readers.record(series, p))
 		}
 	}
-	measured, err := readers.claudeModels(ctx, state, policy, now, measure, readers.claudeModelsMaxAge, record)
+	measured, err := readers.claudeModels(ctx, stderr, state, policy, now, measure, readers.claudeModelsMaxAge, record)
 	switch {
 	case errors.Is(err, quota.ErrClaudeModelLimitsNotStored):
 		fmt.Fprintln(stderr, "warning: Claude's model limits were measured but could not be stored; the measurement is used")
@@ -308,7 +309,7 @@ func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 	command.AddCommand(newAgentRegisterCommands(registerDependencies)...)
 	command.AddCommand(newAgentDefinitionCommands(workspace.SystemDependencies())...)
 	command.AddCommand(newAgentRenameCommand(registerDependencies))
-	command.AddCommand(newAgentLearningCommand(workspace.SystemDependencies(), readers.now))
+	command.AddCommand(newAgentLearningCommand(workspace.SystemDependencies(), readers.now, filelock.Options{}))
 	command.AddCommand(newAgentMessageCommand(systemAgentMessageDependencies()))
 	command.AddCommand(newAgentCompactCommand(systemAgentMessageDependencies()))
 	command.AddCommand(newAgentStopCommand(systemAgentMessageDependencies()))

@@ -96,14 +96,17 @@ func runCommand(r QueuedRun, signals <-chan os.Signal) (int, error) {
 	// The group has the pid of the command, and cannot get another leader while a member lives.
 	job := &jobProcesses{group: c.Process.Pid, outside: map[int]string{}, notice: r.Notice}
 	forward := job.signal
-	done := make(chan error, 1)
-	go func() { done <- c.Wait() }()
+	var err error
+	done := make(chan struct{})
+	go func() {
+		err = c.Wait()
+		close(done)
+	}()
 	var timeout <-chan time.Time
 	if r.Timeout > 0 {
 		timeout = r.After(r.Timeout)
 	}
-	timedOut, err := awaitCommand(done, timeout, signals, forward)
-	if timedOut {
+	if awaitCommandTimeout(done, timeout, signals, forward) {
 		fmt.Fprintf(r.Notice, "ply machine run: the command ran past --timeout %s; stopping it\n", r.Timeout)
 		r.stop(job, done, signals, forward)
 		return TimeoutExitCode, nil
@@ -121,22 +124,22 @@ func runCommand(r QueuedRun, signals <-chan os.Signal) (int, error) {
 	return exit.ExitCode(), nil
 }
 
-// awaitCommand passes signals on until the command ends or its timeout runs
+// awaitCommandTimeout passes signals on until the command ends or its timeout runs
 // out. A command that has ended when the timeout runs out is not timed out.
-func awaitCommand(done <-chan error, timeout <-chan time.Time, signals <-chan os.Signal, forward func(os.Signal)) (bool, error) {
+func awaitCommandTimeout(done <-chan struct{}, timeout <-chan time.Time, signals <-chan os.Signal, forward func(os.Signal)) bool {
 	for {
 		select {
 		case <-timeout:
 			select {
-			case err := <-done:
-				return false, err
+			case <-done:
+				return false
 			default:
-				return true, nil
+				return true
 			}
 		case s := <-signals:
 			forward(s)
-		case err := <-done:
-			return false, err
+		case <-done:
+			return false
 		}
 	}
 }
@@ -144,14 +147,14 @@ func awaitCommand(done <-chan error, timeout <-chan time.Time, signals <-chan os
 // stop ends a command that ran past its timeout with its process group and the
 // descendants outside it, and returns when the command has ended and they are
 // gone, or when they have been killed and the command has ended.
-func (r QueuedRun) stop(job *jobProcesses, done <-chan error, signals <-chan os.Signal, forward func(os.Signal)) {
+func (r QueuedRun) stop(job *jobProcesses, done <-chan struct{}, signals <-chan os.Signal, forward func(os.Signal)) {
 	forward(syscall.SIGTERM)
 	kill := r.After(r.KillAfter)
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
 	for ended := false; ; {
 		select {
-		case <-done:
+		case <-done: // The command is already classified as timed out.
 			ended, done = true, nil
 		case s := <-signals:
 			forward(s)
@@ -162,7 +165,7 @@ func (r QueuedRun) stop(job *jobProcesses, done <-chan error, signals <-chan os.
 		case <-kill:
 			forward(syscall.SIGKILL)
 			if !ended {
-				<-done
+				<-done // Wait for the killed command to be reaped.
 			}
 			return
 		}

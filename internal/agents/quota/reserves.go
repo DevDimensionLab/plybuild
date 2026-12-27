@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -204,7 +205,7 @@ func (state State) ReadRemovedReserves() ([]RemovedReserve, error) {
 	return removed, nil
 }
 
-func (state State) AddReserve(r Reserve, now time.Time) (Reserve, error) {
+func (state State) AddReserve(warnings io.Writer, r Reserve, now time.Time) (Reserve, error) {
 	if err := ValidateReserveType(r.Provider, r.Kind, r.Model); err != nil {
 		return Reserve{}, err
 	}
@@ -217,7 +218,7 @@ func (state State) AddReserve(r Reserve, now time.Time) (Reserve, error) {
 	if err != nil {
 		return Reserve{}, err
 	}
-	err = state.changeReserves(func(file *reserveFile) error {
+	err = state.changeReserves(warnings, func(file *reserveFile) error {
 		file.entries = append(file.entries, raw)
 		return nil
 	})
@@ -226,11 +227,11 @@ func (state State) AddReserve(r Reserve, now time.Time) (Reserve, error) {
 
 // UseReserve consumes the earliest matching reserve, or the requested ID, as
 // useReserve does.
-func (state State) UseReserve(provider Source, kind, model, id string, now time.Time) (Reserve, error) {
+func (state State) UseReserve(warnings io.Writer, provider Source, kind, model, id string, now time.Time) (Reserve, error) {
 	if err := ValidateReserveType(provider, kind, model); err != nil {
 		return Reserve{}, err
 	}
-	used, err := state.useReserve(provider, kind, model, id, ReserveUse{UsedAt: now.UTC().Truncate(time.Second), Reason: UsedManual}, now)
+	used, err := state.useReserve(warnings, provider, kind, model, id, ReserveUse{UsedAt: now.UTC().Truncate(time.Second), Reason: UsedManual}, now)
 	return used.Reserve, err
 }
 
@@ -265,9 +266,9 @@ func ClassifyJump(previous, next quotahistory.Point) string {
 // useReserve moves the earliest matching reserve, or the requested ID, to
 // the used list with its use, and removes the model reports the reset makes
 // void (backlog 20261210-041dfdef).
-func (state State) useReserve(provider Source, kind, model, id string, use ReserveUse, now time.Time) (UsedReserve, error) {
+func (state State) useReserve(warnings io.Writer, provider Source, kind, model, id string, use ReserveUse, now time.Time) (UsedReserve, error) {
 	used := UsedReserve{ReserveUse: use}
-	err := state.changeReserves(func(file *reserveFile) error {
+	err := state.changeReserves(warnings, func(file *reserveFile) error {
 		selected := -1
 		for i, raw := range file.entries {
 			var r Reserve
@@ -321,9 +322,9 @@ func entryWith(raw json.RawMessage, fields any) (json.RawMessage, error) {
 // of an unknown type, from the reserves to the removed list with removed_at
 // now, and returns the stored entry. It is no use: the entry is not added to
 // the used list and no model report is removed.
-func (state State) RemoveReserve(id string, now time.Time) (json.RawMessage, error) {
+func (state State) RemoveReserve(warnings io.Writer, id string, now time.Time) (json.RawMessage, error) {
 	var removed json.RawMessage
-	err := state.changeReserves(func(file *reserveFile) error {
+	err := state.changeReserves(warnings, func(file *reserveFile) error {
 		for i, raw := range file.entries {
 			var entry struct {
 				ID string `json:"id"`
@@ -346,16 +347,22 @@ func (state State) RemoveReserve(id string, now time.Time) (json.RawMessage, err
 	return removed, err
 }
 
-func (state State) changeReserves(change func(*reserveFile) error) error {
+var acquireReservesLock = filelock.Acquire
+
+func (state State) changeReserves(warnings io.Writer, change func(*reserveFile) error) error {
 	path := state.reservesPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	lock, err := filelock.Acquire(path+".lock", filelock.Options{})
+	lock, err := acquireReservesLock(path+".lock", filelock.Options{})
 	if err != nil {
 		return err
 	}
-	defer lock.Release()
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			fmt.Fprintf(warnings, "warning: could not release the quota reserves lock: %s\n", releaseErr)
+		}
+	}()
 	file, err := state.readReserveFile()
 	if err != nil {
 		return err

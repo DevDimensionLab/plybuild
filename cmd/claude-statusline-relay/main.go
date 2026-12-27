@@ -139,7 +139,7 @@ func transcriptUsage(path string) (float64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // The file was opened for reading.
 	tail := exec.Command("tail", "-n", "400")
 	tail.Stdin = file
 	data, err := tail.Output()

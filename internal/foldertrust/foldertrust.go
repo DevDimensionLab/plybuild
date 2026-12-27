@@ -169,7 +169,7 @@ func snapshot(path string) ([]byte, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // The file was opened for reading.
 	info, err = f.Stat()
 	if err != nil {
 		return nil, nil, err

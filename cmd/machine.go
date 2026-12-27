@@ -67,7 +67,7 @@ func newMachineHistoryCommand(read func() (machine.History, error), labelsPath f
 	return history
 }
 
-func newMachineRecordCommand(record func() (machine.RecordResult, error)) *cobra.Command {
+func newMachineRecordCommand(record func(io.Writer) (machine.RecordResult, error)) *cobra.Command {
 	format := "text"
 	c := &cobra.Command{
 		Use: "record", Short: "Store the CPU time each program used since the previous record", Args: cobra.NoArgs,
@@ -76,7 +76,7 @@ func newMachineRecordCommand(record func() (machine.RecordResult, error)) *cobra
 			if err := checkFormat(format); err != nil {
 				return err
 			}
-			r, err := record()
+			r, err := record(c.ErrOrStderr())
 			if errors.Is(err, filelock.ErrBusy) {
 				return errors.New("record_running: another ply machine record is running")
 			}
@@ -148,7 +148,7 @@ func newProcessLabelCommand(labelsPath func() (string, error)) *cobra.Command {
 			if c.Flags().Changed("category") {
 				l.Category = &category
 			}
-			if l, err = machine.SetLabel(path, l); err != nil {
+			if l, err = machine.SetLabel(c.ErrOrStderr(), path, l); err != nil {
 				return err
 			}
 			return writeMachine(c.OutOrStdout(), format, l, labelText(l))
@@ -161,7 +161,7 @@ func newProcessLabelCommand(labelsPath func() (string, error)) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			removed, err := machine.RemoveLabel(path, args[0])
+			removed, err := machine.RemoveLabel(c.ErrOrStderr(), path, args[0])
 			if err != nil {
 				return err
 			}
@@ -273,12 +273,12 @@ func init() {
 			return filepath.Join(home, filepath.FromSlash(machine.LabelsFile)), err
 		})
 	group.AddCommand(
-		newMachineRecordCommand(func() (machine.RecordResult, error) {
+		newMachineRecordCommand(func(warnings io.Writer) (machine.RecordResult, error) {
 			dir, err := timelineDir()
 			if err != nil {
 				return machine.RecordResult{}, err
 			}
-			return machine.Record(dir, system.(machine.TimelineSystem), time.Now())
+			return machine.Record(warnings, dir, system.(machine.TimelineSystem), time.Now())
 		}),
 		newMachineTimelineCommand(func(since, until time.Time) (machine.Timeline, error) {
 			dir, err := timelineDir()

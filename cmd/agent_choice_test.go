@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,7 +151,7 @@ func TestAgentChooseRejectsUnknownAuthorProviderBeforeReadingQuota(t *testing.T)
 
 func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
 	quotaReportState(t)
-	reserve, err := quota.SystemState().AddReserve(quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(2 * 24 * time.Hour)}, agentNow)
+	reserve, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{Provider: quota.SourceCodex, Kind: quota.ReserveFull, ExpiresAt: agentNow.Add(2 * 24 * time.Hour)}, agentNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +178,7 @@ func TestAgentChooseAndStartGuardReadTheSameReserves(t *testing.T) {
 	if err != nil || !strings.Contains(out, "105.0 %/day capacity") || !strings.Contains(out, reserve.ID) {
 		t.Fatalf("text %s %v", out, err)
 	}
-	if _, err := quota.SystemState().UseReserve(quota.SourceCodex, quota.ReserveFull, "", reserve.ID, agentNow); err != nil {
+	if _, err := quota.SystemState().UseReserve(io.Discard, quota.SourceCodex, quota.ReserveFull, "", reserve.ID, agentNow); err != nil {
 		t.Fatal(err)
 	}
 	out, _, err = runAgent(t, fakes, "agent", "choose", "--level", "expert", "--reason", "r", "--format", "json")

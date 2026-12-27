@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	recordKind     = "PlyAgentLearning@1"
-	listKind       = "PlyAgentLearningList@1"
+	recordKind = "PlyAgentLearning@1"
+	listKind   = "PlyAgentLearningList@1"
 	// maxRecordBytes limits a record without recorded_by: the learning itself.
 	maxRecordBytes = 32 * 1024
 	// maxFileBytes limits a stored record, room for recorded_by included.
@@ -60,7 +60,8 @@ type Store struct {
 	dir string
 	now func() time.Time
 	// recorder is stored as recorded_by on the records Add writes.
-	recorder *origin.Origin
+	recorder    *origin.Origin
+	lockOptions filelock.Options
 }
 
 // Open selects an absolute learning directory without creating it.
@@ -75,8 +76,14 @@ func (s Store) WithRecorder(recorder *origin.Origin) Store {
 	return s
 }
 
+// WithLockOptions selects the options for the learning write lock.
+func (s Store) WithLockOptions(opts filelock.Options) Store {
+	s.lockOptions = opts
+	return s
+}
+
 // Add assigns a fresh UUID and atomically writes a complete record.
-func (s Store) Add(what, evidence, next string) (Record, error) {
+func (s Store) Add(warnings io.Writer, what, evidence, next string) (Record, error) {
 	if !filepath.IsAbs(s.dir) {
 		return Record{}, fmt.Errorf("learning directory must be absolute")
 	}
@@ -114,7 +121,11 @@ func (s Store) Add(what, evidence, next string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	defer lock.Release()
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			fmt.Fprintf(warnings, "warning: could not release the learning lock: %s\n", releaseErr)
+		}
+	}()
 	path := filepath.Join(s.dir, r.ID+".json")
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		if err != nil {
@@ -129,11 +140,11 @@ func (s Store) Add(what, evidence, next string) (Record, error) {
 }
 
 func (s Store) lock() (*filelock.Lock, error) {
-	return filelock.Acquire(filepath.Join(s.dir, ".lock"), filelock.Options{})
+	return filelock.Acquire(filepath.Join(s.dir, ".lock"), s.lockOptions)
 }
 
 // Remove checks all requested IDs under the write lock before removing any.
-func (s Store) Remove(ids []string) error {
+func (s Store) Remove(warnings io.Writer, ids []string) error {
 	if !filepath.IsAbs(s.dir) {
 		return fmt.Errorf("learning directory must be absolute")
 	}
@@ -152,7 +163,11 @@ func (s Store) Remove(ids []string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Release()
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			fmt.Fprintf(warnings, "warning: could not release the learning lock: %s\n", releaseErr)
+		}
+	}()
 
 	paths := make([]string, 0, len(ids))
 	seen := make(map[string]bool, len(ids))
@@ -243,7 +258,7 @@ func (s Store) read(name string) (Record, error) {
 	if err != nil {
 		return r, fmt.Errorf("cannot read file")
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // The file was opened for reading.
 	raw, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	if err != nil {
 		return r, fmt.Errorf("cannot read file")

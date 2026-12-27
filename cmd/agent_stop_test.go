@@ -314,7 +314,7 @@ func TestAgentStopRequestAnsweredByTheAgentClosesNothing(t *testing.T) {
 // A request the agent answered reads at once as not closed, answered, at the
 // time of the answer; a logged close of the request goes before it.
 func TestAgentStopReadsAnAnsweredRequestAsNotClosed(t *testing.T) {
-	herdr, root, actor, id := stopRequested(t)
+	herdr, root, _, id := stopRequested(t)
 	if out, err := runMessage(t, herdr, root, "Kan ikke stoppe: ucommittet arbeid uten fullmakt.\n", "agent", "message", "reply", id, "--project", "a"); err != nil {
 		t.Fatalf("reply %q, %v", out, err)
 	}
@@ -340,7 +340,7 @@ func TestAgentStopReadsAnAnsweredRequestAsNotClosed(t *testing.T) {
 		t.Fatalf("read of a gone agent = %+v", gone.Close)
 	}
 
-	herdr, root, actor, id = stopRequested(t)
+	herdr, root, actor, id := stopRequested(t)
 	if _, err := runMessage(t, herdr, root, "Blokkert.\n", "agent", "message", "reply", id, "--project", "a"); err != nil {
 		t.Fatal(err)
 	}

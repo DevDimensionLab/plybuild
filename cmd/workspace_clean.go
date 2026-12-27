@@ -114,7 +114,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			if err != nil {
 				return err
 			}
-			defer dir.Close()
+			defer func() { _ = dir.Close() }() // The directory handle has no buffered writes.
 			result := workspaceCleanResult{
 				DryRun: dryRun, Failures: []workspaceCleanIssue{}, Areas: []workspaceCleanArea{}, Alerts: []workspaceCleanNotice{},
 			}
@@ -186,7 +186,7 @@ func (r *workspaceCleanResult) cleanTemp(root *os.Root, cutoff time.Time) {
 		area.Bytes = new(int64)
 		return
 	}
-	defer build.Close()
+	defer func() { _ = build.Close() }() // The directory handle has no buffered writes.
 	tmp, err := openCleanDirectory(build, "tmp", nil)
 	if err != nil {
 		r.failure(path, err)
@@ -196,7 +196,7 @@ func (r *workspaceCleanResult) cleanTemp(root *os.Root, cutoff time.Time) {
 		area.Bytes = new(int64)
 		return
 	}
-	defer tmp.Close()
+	defer func() { _ = tmp.Close() }() // The directory handle has no buffered writes.
 
 	dirs, err := fs.ReadDir(tmp.FS(), ".")
 	if err != nil {
@@ -361,7 +361,7 @@ func workspaceCleanTree(parent *os.Root, name string, info fs.FileInfo) (cleanTr
 	if err != nil {
 		return stat, err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }() // The directory handle has no buffered writes.
 	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {
 		return stat, err
@@ -448,7 +448,7 @@ func (r *workspaceCleanResult) measureBuild(locator, path string) *int64 {
 		r.failure(path, err)
 		return nil
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }() // The directory handle has no buffered writes.
 	build, err := openCleanDirectory(root, ".build", nil)
 	if err != nil {
 		r.failure(path, err)
@@ -457,7 +457,7 @@ func (r *workspaceCleanResult) measureBuild(locator, path string) *int64 {
 	if build == nil {
 		return new(int64)
 	}
-	defer build.Close()
+	defer func() { _ = build.Close() }() // The directory handle has no buffered writes.
 	return r.measureArea(build, path)
 }
 

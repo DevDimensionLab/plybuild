@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -164,7 +165,7 @@ func TestMachineStatusReadsThisMachineWithoutWorkspace(t *testing.T) {
 func TestMachineHistoryJSON(t *testing.T) {
 	labels := filepath.Join(t.TempDir(), "process-labels.json")
 	category := "browser"
-	if _, err := machine.SetLabel(labels, machine.Label{Name: "Browser Helper", DisplayName: "Browser tabs", Category: &category}); err != nil {
+	if _, err := machine.SetLabel(io.Discard, labels, machine.Label{Name: "Browser Helper", DisplayName: "Browser tabs", Category: &category}); err != nil {
 		t.Fatal(err)
 	}
 	read := func() (machine.History, error) {
@@ -228,7 +229,7 @@ func runCobra(t *testing.T, c *cobra.Command, args ...string) (string, error) {
 
 func TestMachineTimelineReadsTheLastDayByDefaultAndNamesPrograms(t *testing.T) {
 	labels := filepath.Join(t.TempDir(), "process-labels.json")
-	if _, err := machine.SetLabel(labels, machine.Label{Name: "wdavdaemon", DisplayName: "Defender"}); err != nil {
+	if _, err := machine.SetLabel(io.Discard, labels, machine.Label{Name: "wdavdaemon", DisplayName: "Defender"}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
@@ -278,7 +279,7 @@ func TestMachineTimelineReadsTheLastDayByDefaultAndNamesPrograms(t *testing.T) {
 
 func TestMachineRecordReportsWhatItStored(t *testing.T) {
 	reason := machine.BaselineFirst
-	c := newMachineRecordCommand(func() (machine.RecordResult, error) {
+	c := newMachineRecordCommand(func(io.Writer) (machine.RecordResult, error) {
 		return machine.RecordResult{Kind: machine.RecordKind, SchemaVersion: 1, ObservedAt: "2026-12-23T12:00:00Z", BaselineReason: &reason}, nil
 	})
 	out, err := runCobra(t, c)

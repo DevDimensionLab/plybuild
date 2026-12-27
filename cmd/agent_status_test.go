@@ -597,7 +597,7 @@ func TestAgentDisplaySyncHoldsTheLockUntilItHasReported(t *testing.T) {
 	}
 	herdr := &lockCheckingHerdr{fakeAgentHerdr: fake, t: t, path: filepath.Join(state, "agent-display.lock")}
 	d.herdr = herdr
-	if display := d.syncAgentDisplay("claude:s-1"); display == nil || display.Text != "🤖 agent-s-1" {
+	if display := d.syncAgentDisplay("claude:s-1", io.Discard); display == nil || display.Text != "🤖 agent-s-1" {
 		t.Fatalf("display %+v", display)
 	}
 	if !herdr.busyAtList || !herdr.busyAtReport || herdr.busy() {
@@ -761,5 +761,32 @@ func TestAgentStatusExplicitActorAndPaneOverrideSession(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	if _, err := runAgentStatusIn(t, h, root, "set", "--project", "a", "--state", "done", "--for", "1h"); err == nil || !strings.Contains(err.Error(), "--pane") {
 		t.Fatalf("missing registered pane: %v", err)
+	}
+}
+
+func TestAgentDisplayKeepsSuccessfulResultWhenLockReleaseFails(t *testing.T) {
+	root, fake := displayFixture(t, "developer")
+	if _, err := runAgentStatus(t, root, "set", "--project", "a", "--actor", "claude:s-1", "--pane", "w1:p1", "--state", "working", "--for", "1h"); err != nil {
+		t.Fatal(err)
+	}
+	d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, herdr: fake, workspace: workspace.SystemDependencies(), now: func() time.Time { return registerNow }}
+	d.displayLockOptions.Fail = func(op string) error {
+		if op == "lock-close" {
+			return errors.New("injected display lock close failure")
+		}
+		return nil
+	}
+	for actor, text := range map[string]string{"claude:s-1": "🤖 agent-s-1", "claude:missing": ""} {
+		var warning strings.Builder
+		display := d.syncAgentDisplayWithWarning(actor, &warning, true)
+		switch {
+		case text == "" && display != nil:
+			t.Fatalf("missing agent gave %+v, want nil", display)
+		case text != "" && (display == nil || display.Error != "" || display.Text != text):
+			t.Fatalf("display %+v, want %q without error", display, text)
+		}
+		if got := warning.String(); strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "warning: ") || !strings.Contains(got, "injected display lock close failure") {
+			t.Fatalf("warning %q, want one release warning", got)
+		}
 	}
 }

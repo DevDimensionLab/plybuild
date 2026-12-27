@@ -85,7 +85,9 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 		}
 		return err
 	}
-	flagError := func(cmd *cobra.Command, err error) error { return fail(cmd, inboxInvalidArguments(flagErrorDetail(err))) }
+	flagError := func(cmd *cobra.Command, err error) error {
+		return fail(cmd, inboxInvalidArguments(flagErrorDetail(err)))
+	}
 	render := func(cmd *cobra.Command, value any, text string) error {
 		if format == "json" {
 			return inbox.Encode(cmd.OutOrStdout(), value)

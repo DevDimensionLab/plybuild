@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -75,7 +76,7 @@ func newAgentRenameFixture(t *testing.T) agentRenameFixture {
 	}
 	learning, err := openAgentLearning(root, "a", "a-app", start.register.now)
 	must(err)
-	_, err = learning.Add("what", "evidence", "next")
+	_, err = learning.Add(io.Discard, "what", "evidence", "next")
 	must(err)
 
 	register, err := start.register.store()

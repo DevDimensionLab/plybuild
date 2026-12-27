@@ -387,8 +387,6 @@ func ensureDirectories(paths ...string) error {
 // now is the canonical current time.
 func (c *Conversations) nowUTC() string { return c.now().UTC().Format(canonicalLayout) }
 
-func identity(conversation, message string) string { return conversation + "_" + message }
-
 func validCompactTime(value string) bool {
 	parsed, err := time.Parse(compactLayout, value)
 	return err == nil && parsed.Format(compactLayout) == value
