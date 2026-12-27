@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/devdimensionlab/plybuild/cmd"
 	"github.com/devdimensionlab/plybuild/internal/privatestore"
+	"github.com/spf13/cobra"
 )
 
 func TestMainDelegatesToCommand(t *testing.T) {
@@ -93,6 +95,20 @@ func TestMainProcessHelper(t *testing.T) {
 		case "command":
 			cmd.RootCmd.SetArgs([]string{"workflow", "notification", "send"})
 			return cmd.ExecuteE()
+		case "loop-result":
+			args := []string{"quota", "reserve", "alert", "--route", filepath.Join(t.TempDir(), "absent.json")}
+			alert, _, err := cmd.RootCmd.Find(args)
+			if err != nil {
+				return err
+			}
+			cmd.RootCmd.SetArgs(args)
+			alert.PreRunE = func(*cobra.Command, []string) error {
+				if _, ok := os.LookupEnv("PLY_LOOP_RESULT"); ok {
+					t.Error("PLY_LOOP_RESULT is still present when the command starts")
+				}
+				return nil
+			}
+			return cmd.ExecuteE()
 		default:
 			code, err := strconv.Atoi(name)
 			if err != nil {
@@ -102,4 +118,22 @@ func TestMainProcessHelper(t *testing.T) {
 		}
 	}
 	main()
+}
+
+// Ply takes PLY_LOOP_RESULT at start and removes it from its environment:
+// the process ply loop started writes the receipt there, and a process it
+// starts, also another ply command, never sees the variable.
+func TestMainTakesTheLoopResultBeforeAnythingRuns(t *testing.T) {
+	result := filepath.Join(t.TempDir(), "result.json")
+	child := exec.Command(os.Args[0], "-test.run=^TestMainProcessHelper$")
+	child.Env = append(os.Environ(), "PLY_ENTRYPOINT_TEST_CASE=loop-result", "PLY_LOOP_RESULT="+result)
+	out, err := child.CombinedOutput()
+	if err != nil {
+		t.Fatalf("helper: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(result)
+	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Sendte varsler","value":0,"effect":"created"}]}` + "\n"
+	if err != nil || string(raw) != want {
+		t.Fatalf("receipt %q, %v", raw, err)
+	}
 }

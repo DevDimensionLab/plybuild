@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -94,14 +93,6 @@ func TestMainProcessHelper(t *testing.T) {
 		case "command":
 			cmd.RootCmd.SetArgs([]string{"workflow", "notification", "send"})
 			return cmd.ExecuteE()
-		case "loop-result":
-			seen, err := exec.Command("sh", "-c", `printf '%s' "${PLY_LOOP_RESULT-unset}"`).Output()
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(os.Stdout, "child PLY_LOOP_RESULT: %s\n", seen)
-			cmd.RootCmd.SetArgs([]string{"quota", "reserve", "alert", "--route", filepath.Join(t.TempDir(), "absent.json")})
-			return cmd.ExecuteE()
 		default:
 			code, err := strconv.Atoi(name)
 			if err != nil {
@@ -111,22 +102,4 @@ func TestMainProcessHelper(t *testing.T) {
 		}
 	}
 	main()
-}
-
-// Ply takes PLY_LOOP_RESULT at start and removes it from its environment:
-// the process ply loop started writes the receipt there, and a process it
-// starts, also another ply command, never sees the variable.
-func TestMainTakesTheLoopResultBeforeAnythingRuns(t *testing.T) {
-	result := filepath.Join(t.TempDir(), "result.json")
-	child := exec.Command(os.Args[0], "-test.run=^TestMainProcessHelper$")
-	child.Env = append(os.Environ(), "PLY_ENTRYPOINT_TEST_CASE=loop-result", "PLY_LOOP_RESULT="+result)
-	out, err := child.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "child PLY_LOOP_RESULT: unset\n") {
-		t.Fatalf("helper: %v\n%s", err, out)
-	}
-	raw, err := os.ReadFile(result)
-	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Sendte varsler","value":0,"effect":"created"}]}` + "\n"
-	if err != nil || string(raw) != want {
-		t.Fatalf("receipt %q, %v", raw, err)
-	}
 }

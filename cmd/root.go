@@ -67,6 +67,8 @@ var RootCmd = &cobra.Command{
 // boundary. Cobra's legacy diagnostic text is preserved without letting Cobra
 // select the process exit behavior.
 func ExecuteE() error {
+	TakeLoopResult()
+
 	silenceErrors := RootCmd.SilenceErrors
 	silenceUsage := RootCmd.SilenceUsage
 	RootCmd.SilenceErrors = true
