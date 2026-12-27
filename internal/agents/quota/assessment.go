@@ -17,11 +17,12 @@ type Assessment struct {
 
 type AssessedProvider struct {
 	GuardProvider
-	Selectable bool            `json:"selectable"`
-	Code       string          `json:"code,omitempty"`
-	Reports    []Report        `json:"reports"`
-	Models     []AssessedModel `json:"models"`
-	Preferred  bool            `json:"preferred"`
+	floorWindow *Window
+	Selectable  bool            `json:"selectable"`
+	Code        string          `json:"code,omitempty"`
+	Reports     []Report        `json:"reports"`
+	Models      []AssessedModel `json:"models"`
+	Preferred   bool            `json:"preferred"`
 }
 
 // AssessedModel's CapacityPerDay is the lower of its provider's capacity and
@@ -67,7 +68,10 @@ func Assess(readings map[Source]Reading, reports []Report, preference *Preferenc
 			for _, w := range readings[source].Snapshot.Windows {
 				if w.Pool == "" && w.Remaining() <= policy.MinRemainingPercent {
 					p.Selectable, p.Code = false, CodeFloor
-					break
+					// A retry must wait for every window at the floor to reset.
+					if p.floorWindow == nil || w.ResetsAt.After(*p.floorWindow.ResetsAt) {
+						p.floorWindow = &w
+					}
 				}
 			}
 		}

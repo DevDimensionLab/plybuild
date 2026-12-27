@@ -27,7 +27,7 @@ func applyCapacity(p *GuardProvider, reading Reading, reserves []Reserve, now ti
 		if !found || capacity < p.CapacityPerDay {
 			p.CapacityPerDay = capacity
 			p.CapacityRemainingPercent = w.Remaining()
-			p.CapacityResetsAt = w.ResetsAt.UTC().Format(time.RFC3339)
+			p.CapacityResetsAt = w.ResetsAt.UTC().Format(time.RFC3339Nano)
 		}
 		found = true
 	}

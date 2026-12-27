@@ -53,10 +53,11 @@ type GuardProvider struct {
 
 // Guard is the outcome of CheckStart. Providers lists Codex, then Claude.
 type Guard struct {
-	Status    string
-	Code      string
-	Report    *Report
-	Providers []GuardProvider
+	Status      string
+	Code        string
+	Report      *Report
+	FloorWindow *Window
+	Providers   []GuardProvider
 }
 
 // CheckStart uses the same assessed eligibility as Choose, including models
@@ -73,6 +74,14 @@ func CheckStart(a Assessment, provider Source, model string, review bool) Guard 
 	code, report := a.refusal(provider, model)
 	if code != "" && code != CodeProviderNotInstalled {
 		g.Status, g.Code, g.Report = GuardRefused, code, report
+		if code == CodeFloor {
+			for _, p := range a.Providers {
+				if p.Source == provider {
+					g.FloorWindow = p.floorWindow
+					break
+				}
+			}
+		}
 		return g
 	}
 	for _, p := range a.Providers {

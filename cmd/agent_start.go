@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -228,6 +227,74 @@ func (p agentStartPlan) launchMetadataEnv(env []string, name string) ([]string, 
 	raw, _ := json.Marshal(p.QuotaOverride)
 	audit := json.RawMessage(raw)
 	return append(env, agentQuotaOverrideEnv+"="+string(raw)), &audit
+}
+
+func agentStartQuotaRefusal(guard quota.Guard, choice quota.AgentChoice, definition workspacedef.Agent, now time.Time) string {
+	provider := choice.Provider
+	reason := fmt.Sprintf("%s %s is blocked by the quota guard", provider, choice.Model)
+	var reset time.Time
+	switch guard.Code {
+	case quota.CodeFloor:
+		if w := guard.FloorWindow; w != nil {
+			reason = fmt.Sprintf("%s has %.4g%% remaining in a window at or below the quota floor", provider, w.Remaining())
+			reset = *w.ResetsAt
+		}
+	case quota.CodeModelExhausted:
+		reason = fmt.Sprintf("%s %s is reported exhausted", provider, choice.Model)
+		if remaining := guard.Report.RemainingPercent; remaining != nil {
+			reason = fmt.Sprintf("%s %s is at %.4g%% (reported), at or below the floor", provider, choice.Model, *remaining)
+		}
+		reset = guard.Report.ResetsAt
+	case quota.CodeSkewed:
+		other := quota.SourceClaude
+		if provider == quota.SourceClaude {
+			other = quota.SourceCodex
+		}
+		var capacity, otherCapacity float64
+		for _, p := range guard.Providers {
+			switch p.Source {
+			case provider:
+				capacity = p.CapacityPerDay
+				reset, _ = time.Parse(time.RFC3339, p.CapacityResetsAt)
+			case other:
+				otherCapacity = p.CapacityPerDay
+			}
+		}
+		reason = fmt.Sprintf("%s has %.4g%%/day of quota capacity, less than one third of %s's %.4g%%/day", provider, capacity, other, otherCapacity)
+	}
+
+	message := fmt.Sprintf("%s: %s.", guard.Code, reason)
+	if !reset.IsZero() {
+		layout := "2006-01-02 15:04 UTC"
+		if reset.Second() != 0 || reset.Nanosecond() != 0 {
+			layout = "2006-01-02 15:04:05.999999999 UTC"
+		}
+		message += fmt.Sprintf("\nQuota resets %s", reset.UTC().Format(layout))
+		if left := reset.Sub(now); left > 0 {
+			switch {
+			case left < time.Minute:
+				message += " (in less than 1 min)"
+			case left < time.Hour:
+				message += fmt.Sprintf(" (in about %.0f min)", left.Minutes())
+			default:
+				message += fmt.Sprintf(" (in about %.0f h)", left.Hours())
+			}
+		}
+		message += ". Run the same command again after the reset."
+	}
+	message += `
+To start now, use --quota-override "<reason>".`
+	switch guard.Code {
+	case quota.CodeFloor, quota.CodeSkewed:
+		if definition.Provider != "" || definition.Model != "" {
+			message += "\nRemove provider and model from the definition and save it with ply agent define --file so Ply can choose another provider."
+		}
+	case quota.CodeModelExhausted:
+		if definition.Model != "" {
+			message += "\nRemove model from the definition and save it with ply agent define --file so Ply can choose by quota."
+		}
+	}
+	return message
 }
 
 func chooseDefinedAgent(a workspacedef.Agent, assessment quota.Assessment, policy quota.Policy) (quota.AgentChoice, error) {
@@ -483,8 +550,13 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 				}
 				p.QuotaOverride = &agentregister.QuotaOverride{Reason: override, Code: guard.Code, Rates: rates}
 			}
-			if !check && guard.Status == quota.GuardRefused && override == "" {
-				return fmt.Errorf("%s: %s %s is not advised; choose another definition or use --quota-override %s", guard.Code, p.Choice.Provider, p.Choice.Model, strconv.Quote("reason"))
+			if guard.Status == quota.GuardRefused {
+				message := agentStartQuotaRefusal(guard, p.Choice, p.definition, d.quota.now())
+				if check {
+					fmt.Fprintln(c.ErrOrStderr(), message)
+				} else if override == "" {
+					return errors.New(message)
+				}
 			}
 			warnUnknownQuota(c.ErrOrStderr(), guard)
 		}

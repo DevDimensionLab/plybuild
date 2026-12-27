@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -602,6 +603,91 @@ func TestAgentCheckShowsPinnedChoiceEvenWhenGuardRefuses(t *testing.T) {
 	_, err = runPlanAgent(t, d, "planner", "--project", "a", "--here")
 	if err == nil || !strings.Contains(err.Error(), quota.CodeFloor) {
 		t.Fatalf("unguarded pinned start %v", err)
+	}
+}
+
+func TestAgentStartExplainsQuotaRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, model, reason, renewal, advice string
+		remaining                                  *float64
+	}{
+		{
+			name: "floor", code: quota.CodeFloor, model: "gpt-6-astra",
+			reason:  "codex has 1% remaining in a window at or below the quota floor",
+			renewal: "2026-11-07 18:20 UTC (in about 20 min)",
+			advice:  "Remove provider and model from the definition and save it with ply agent define --file so Ply can choose another provider.",
+		},
+		{
+			name: "reported exhaustion", code: quota.CodeModelExhausted, model: "gpt-6-astra",
+			reason:  "codex gpt-6-astra is reported exhausted",
+			renewal: "2026-11-07 19:00:45 UTC (in about 1 h)",
+			advice:  "Remove model from the definition and save it with ply agent define --file so Ply can choose by quota.",
+		},
+		{
+			name: "reported remaining quota", code: quota.CodeModelExhausted, model: "gpt-6-astra",
+			reason:    "codex gpt-6-astra is at 1% (reported), at or below the floor",
+			renewal:   "2026-11-07 19:00:45 UTC (in about 1 h)",
+			advice:    "Remove model from the definition and save it with ply agent define --file so Ply can choose by quota.",
+			remaining: new(1.0),
+		},
+		{
+			name: "skew with reserve and only provider pinned", code: quota.CodeSkewed,
+			reason:  "codex has 25%/day of quota capacity, less than one third of claude's 125%/day",
+			renewal: "2026-11-08 18:00 UTC (in about 24 h)",
+			advice:  "Remove provider and model from the definition and save it with ply agent define --file so Ply can choose another provider.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, d, _ := planAgentFixture(t)
+			_, err := workspacedef.Apply(root, func(f *workspacedef.Definitions) (bool, error) {
+				a := &f.Projects[0].Agents[0]
+				a.Provider, a.Model = "codex", tc.model
+				return true, nil
+			}, func(workspacedef.Definitions) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			fakes := goalQuota(90, 90)
+			if tc.code == quota.CodeSkewed {
+				fakes = goalQuota(25, 25)
+				_, err := quota.SystemState().AddReserve(io.Discard, quota.Reserve{
+					Provider: quota.SourceClaude, Kind: quota.ReserveWeekly, ExpiresAt: *agentAt(48 * time.Hour),
+				}, agentNow)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.code == quota.CodeFloor {
+				fakes.codex = func(context.Context) (*quota.Snapshot, error) {
+					return &quota.Snapshot{Source: quota.SourceCodex, ObservedAt: agentNow, Windows: []quota.Window{
+						{ID: quota.Weekly, UsedPercent: 95, ResetsAt: agentAt(7 * 24 * time.Hour)},
+						{ID: quota.FiveHour, UsedPercent: 99, ResetsAt: agentAt(20 * time.Minute)},
+					}}, nil
+				}
+			}
+			if tc.code == quota.CodeModelExhausted {
+				err := quota.SystemState().WriteReport(quota.Report{
+					Provider: quota.SourceCodex, Model: tc.model, ReportedAt: agentNow, ResetsAt: *agentAt(time.Hour + 45*time.Second),
+					RemainingPercent: tc.remaining,
+				}, agentNow)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			d.quota = fakes.readers(t)
+
+			want := tc.code + ": " + tc.reason + ".\nQuota resets " + tc.renewal + ". Run the same command again after the reset." +
+				"\nTo start now, use --quota-override \"<reason>\"."
+			want += "\n" + tc.advice
+			_, err = runPlanAgent(t, d, "planner", "--project", "a", "--here")
+			if err == nil || err.Error() != want {
+				t.Errorf("start error:\n%v\nwant:\n%s", err, want)
+			}
+			out, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--project", "a", "--check")
+			if err != nil || !strings.Contains(out, `"status": "refused"`) || !strings.Contains(stderr, want+"\n") {
+				t.Errorf("check error %v, refused in JSON %t, stderr %q", err, strings.Contains(out, `"status": "refused"`), stderr)
+			}
+		})
 	}
 }
 
