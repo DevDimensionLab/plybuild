@@ -131,7 +131,8 @@ A wake job stored with title or text has an error on its row. Replace it with
 ply loop job update using job JSON without title or text.
 
 heartbeat is the last time a caller passed --heartbeat, with that caller's
-process ID (pid, null when unknown), or null. Only the scheduler (plyloop)
+process ID (pid, null when unknown) and the IANA name of its time zone
+(time_zone, null in a heartbeat stored before the field existed), or null. Only the scheduler (plyloop)
 passes --heartbeat; Ply stores one heartbeat per machine and does not judge
 whether the scheduler is alive. A list without --heartbeat writes nothing.`
 
@@ -333,7 +334,7 @@ func listLoopJobs(d workspace.Dependencies, state stateDirectory, only, owner st
 		return result, err
 	}
 	if heartbeat {
-		result.Heartbeat, err = loop.WriteHeartbeat(root, time.Now(), os.Getppid())
+		result.Heartbeat, err = loop.WriteHeartbeat(root, time.Now(), os.Getppid(), loop.LocalZoneName())
 	} else {
 		result.Heartbeat, err = loop.ReadHeartbeat(root)
 	}

@@ -97,8 +97,9 @@ func TestLoopJobListRecordsHeartbeatOnlyWhenAsked(t *testing.T) {
 	}
 	var list struct {
 		Heartbeat *struct {
-			At  time.Time `json:"at"`
-			PID *int      `json:"pid"`
+			At       time.Time `json:"at"`
+			PID      *int      `json:"pid"`
+			TimeZone *string   `json:"time_zone"`
 		} `json:"heartbeat"`
 	}
 	out, err := run()
@@ -116,6 +117,9 @@ func TestLoopJobListRecordsHeartbeatOnlyWhenAsked(t *testing.T) {
 	}
 	if list.Heartbeat.At.Before(before) || list.Heartbeat.PID == nil || *list.Heartbeat.PID != os.Getppid() {
 		t.Fatalf("heartbeat %+v, want at >= %s and the caller's pid %d", list.Heartbeat, before, os.Getppid())
+	}
+	if list.Heartbeat.TimeZone == nil || *list.Heartbeat.TimeZone == "" || *list.Heartbeat.TimeZone != loop.LocalZoneName() {
+		t.Fatalf("heartbeat time zone %v, want %q", list.Heartbeat.TimeZone, loop.LocalZoneName())
 	}
 	recorded := *list.Heartbeat
 

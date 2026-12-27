@@ -26517,7 +26517,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "List jobs across workspace projects, or in one with --project.\n\nUse --owner NAME to list jobs owned by that agent. Wake jobs\ninclude the skip count, first skip and flag reasons in wake.\nA wake job stored with title or text has an error on its row. Replace it with\nply loop job update using job JSON without title or text.\n\nheartbeat is the last time a caller passed --heartbeat, with that caller's\nprocess ID (pid, null when unknown), or null. Only the scheduler (plyloop)\npasses --heartbeat; Ply stores one heartbeat per machine and does not judge\nwhether the scheduler is alive. A list without --heartbeat writes nothing.",
+        "long": "List jobs across workspace projects, or in one with --project.\n\nUse --owner NAME to list jobs owned by that agent. Wake jobs\ninclude the skip count, first skip and flag reasons in wake.\nA wake job stored with title or text has an error on its row. Replace it with\nply loop job update using job JSON without title or text.\n\nheartbeat is the last time a caller passed --heartbeat, with that caller's\nprocess ID (pid, null when unknown) and the IANA name of its time zone\n(time_zone, null in a heartbeat stored before the field existed), or null. Only the scheduler (plyloop)\npasses --heartbeat; Ply stores one heartbeat per machine and does not judge\nwhether the scheduler is alive. A list without --heartbeat writes nothing.",
         "path": "ply loop job list",
         "runnable": true,
         "short": "List jobs across workspace projects",
