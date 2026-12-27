@@ -945,7 +945,7 @@ func TestDeliverStartsNoSessionUnlessTheNewestPostIsClosed(t *testing.T) {
 		})
 	}
 	t.Run("an older post without the mark", func(t *testing.T) {
-		d, _, calls := closedFixture(t, func() (Resumed, error) { return Resumed{Session: "codex:t2", Pane: "w2:p3"}, nil })
+		d, _, calls := closedFixture(t, func() (Resumed, error) { return Resumed{Session: "codex:t2", Pane: "w2:p3", State: "working"}, nil })
 		d.Records = append(d.Records, newer(true))
 		d.Records[0].ResumeWorkspace = ""
 		requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
@@ -1003,6 +1003,107 @@ func TestDeliverToAClosedRecipientWhoseStartFails(t *testing.T) {
 	}
 }
 
+// A session that started but was not shown working within the start's
+// budget may stand at a dialog of its own with the line not taken.
+func TestDeliverToAClosedRecipientNotShownWorkingIsUnknown(t *testing.T) {
+	d, _, _ := closedFixture(t, func() (Resumed, error) { return Resumed{Session: "codex:t2", Pane: "w2:p3", State: "idle"}, nil })
+	got := deliver(t, d)
+	requireOutcome(t, got, OutcomeUnknown, ReasonWorkingNotObserved)
+	requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Session: "codex:t2", Pane: "w2:p3", State: "idle", Outcome: OutcomeUnknown, Reason: ReasonWorkingNotObserved})
+}
+
+// A started session whose start ended uncertain has the message when the
+// recipient has taken it, or taken it and marked it done: it is delivered.
+// A take by another session leaves it unknown.
+func TestDeliverToAClosedRecipientThatTookTheMessageIsDelivered(t *testing.T) {
+	for _, c := range []struct {
+		name, actor     string
+		done            bool
+		outcome, reason string
+		state           assignment.State
+	}{
+		{"taken by the recipient", "claude:s1", false, OutcomeDelivered, "", assignment.StateTaken},
+		{"done by the recipient", "claude:s1", true, OutcomeDelivered, "", assignment.StateDone},
+		{"taken by another session", "claude:s9", false, OutcomeUnknown, ReasonWorkingNotObserved, assignment.StateTaken},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var d Delivery
+			d, _, _ = closedFixture(t, func() (Resumed, error) {
+				store := assignment.Open(d.Dir)
+				taken, err := store.Take("ASSIGNMENT-1", 0, c.actor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c.done {
+					if _, err := store.Done("ASSIGNMENT-1", taken.Holder.Claim); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return Resumed{Session: "claude:s1", Pane: "w1:p7", State: "idle"}, nil
+			})
+			got := deliver(t, d)
+			requireOutcome(t, got, c.outcome, c.reason)
+			if got.State != c.state || got.Retry {
+				t.Fatalf("result %+v, want state %s without retry", got, c.state)
+			}
+		})
+	}
+}
+
+// A message bound to a session (SessionRef) is delivered by an uncertain
+// start only when that session took it, not another session registered
+// with the recipient's name.
+func TestDeliverOfABoundMessageCountsOnlyTheBoundSessionsTake(t *testing.T) {
+	for _, c := range []struct {
+		actor           string
+		outcome, reason string
+	}{
+		{"claude:s1", OutcomeDelivered, ""},
+		{"claude:s2", OutcomeUnknown, ReasonWorkingNotObserved},
+	} {
+		t.Run(c.actor, func(t *testing.T) {
+			var d Delivery
+			d, _, _ = closedFixture(t, func() (Resumed, error) {
+				if _, err := assignment.Open(d.Dir).Take("ASSIGNMENT-2", 0, c.actor); err != nil {
+					t.Fatal(err)
+				}
+				return Resumed{Pane: "w1:p7", State: "idle"}, nil
+			})
+			other := post("claude", "s2", recipientName)
+			other.RegisteredAt = "2026-12-07T18:00:00Z"
+			d.Records = append(d.Records, other)
+			if _, err := assignment.Open(d.Dir).AddMessage("Bundet", "text\n", []string{"ply-planner"}, nil, recipientName, "ply:input-answer", SessionRef("claude:s1")); err != nil {
+				t.Fatal(err)
+			}
+			got, err := d.Deliver("ASSIGNMENT-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireOutcome(t, got, c.outcome, c.reason)
+		})
+	}
+}
+
+// A start for a message bound to a session that Herdr shows as another
+// session gave the line to that one: it is not delivered to the bound
+// session, also when the other one works.
+func TestDeliverOfABoundMessageStartedAsAnotherSessionIsNotDelivered(t *testing.T) {
+	d, _, _ := closedFixture(t, func() (Resumed, error) {
+		return Resumed{Session: "claude:s2", Pane: "w1:p7", State: "working"}, nil
+	})
+	if _, err := assignment.Open(d.Dir).AddMessage("Bundet", "text\n", []string{"ply-planner"}, nil, recipientName, "ply:input-answer", SessionRef("claude:s1")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.Deliver("ASSIGNMENT-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireOutcome(t, got, OutcomeUnknown, ReasonWorkingNotObserved)
+	if got.State != assignment.StateAvailable || got.Attempt.Session != "claude:s2" {
+		t.Fatalf("result %+v", got)
+	}
+}
+
 func TestTwoDeliveriesToAClosedRecipientAtOnceStartOneSession(t *testing.T) {
 	started := 0
 	var d Delivery
@@ -1012,7 +1113,7 @@ func TestTwoDeliveriesToAClosedRecipientAtOnceStartOneSession(t *testing.T) {
 		if started == 1 {
 			second = deliver(t, d)
 		}
-		return Resumed{Session: "claude:s1", Pane: "w1:p7"}, nil
+		return Resumed{Session: "claude:s1", Pane: "w1:p7", State: "working"}, nil
 	})
 	requireOutcome(t, deliver(t, d), OutcomeDelivered, "")
 	requireOutcome(t, second, OutcomeNotDelivered, ReasonDeliveryInProgress)

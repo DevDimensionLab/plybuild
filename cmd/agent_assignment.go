@@ -43,6 +43,9 @@ type delegateLaunch struct {
 	before  []string
 	prompt  string
 	timeout time.Duration
+	// status, when set, is the Herdr status the start waits for within
+	// timeout, as working for the session of a closed delegate.
+	status string
 }
 
 // start gives the agent its environment (the write locations, what ply agent
@@ -62,12 +65,12 @@ func (in delegateLaunch) start(ctx context.Context, stderr io.Writer, state stat
 	if in.role != "" {
 		env = append(env, agentRoleEnv+"="+in.role)
 	}
-	env = append(env, agentstart.StarterEnv(in.starter))
+	env = append(env, agentstart.StarterEnv(in.starter), agentCwdEnv+"="+in.cwd)
 	env = launchPlanEnv(env, in.plan)
 	ensureFolderTrust(ctx, stderr, state, config, in.provider, in.cwd, env)
 	result, err := start(ctx, agentlaunch.Request{Agent: in.provider, Herdr: in.herdr, Executable: in.executable,
 		Args: slices.Concat(in.before, agentstart.AgentFlags(in.provider, model, effort)), Cwd: in.cwd, Workspace: in.herdrWorkspace,
-		Label: in.label, Env: env, InitialPrompt: in.prompt, Timeout: in.timeout, WaitForSession: true})
+		Label: in.label, Env: env, InitialPrompt: in.prompt, Timeout: in.timeout, WaitForSession: true, WaitForStatus: in.status})
 	bindTemp(result.Terminal)
 	return result, err
 }
@@ -94,7 +97,7 @@ func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, state state
 	var timeout time.Duration
 	command := &cobra.Command{
 		Use: "assignment ASSIGNMENT-ID", Short: "Start Claude or Codex with the Assignment skill in a new visible Herdr tab",
-		Long: "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. --model and --effort, each optional, are passed to the agent CLI as goal-start does (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent's name in the register is --label in lower case, by default the Assignment ID in lower case (assignment-7); it must match " + agentregister.NamePattern.String() + " or the start is refused. The initial prompt passes it as --name, and the agent gets PLY_ACTOR=<name>, PLY_AGENT_STARTED_BY=ply and, when given, PLY_AGENT_MODEL and PLY_AGENT_EFFORT, which ply agent hello reads. After Herdr observes the agent, Ply waits within --timeout for its session ID and registers the delegate. JSON includes registered: true when it is registered. If the budget expires with the agent observed but without a session ID, the command succeeds with agent_observed and registered: false, and warns that the delegate must run ply agent hello. The first ref of the Assignment that names a plan (PLAN-<n> of --project or <project>:PLAN-<n>; PLAN-<n>/<step> does not) gives PLY_AGENT_PLAN=<project>:PLAN-<n>, which is stored as the agent's plan; when the Assignment cannot be read or that plan does not exist, the agent starts without it and one warning is written. A name that a live agent is registered with is refused before the tab opens; a gone post does not hold its name. The start is logged in the Project's agent choice log (ply agent choose log); --choice names the choice_id from ply agent choose it was made from, and an id the log does not hold as a choice gives a warning, never a stop. The agent is registered with role reviewer when --choice names a choice the log marks as a review (ply agent choose --author-provider and --author-model), and with role delegate otherwise; such a start gets PLY_AGENT_ROLE=reviewer, so its own ply agent hello --role delegate keeps reviewer, also when the start got no session ID. No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished." + folderTrustHelp,
+		Long: "Start one Claude (/ply-assignment) or Codex ($ply-assignment) process with the Assignment skill as its initial prompt. The skill reads and takes the Assignment in the workspace containing the current directory, passed as --workspace, so --cwd may be outside it. --model and --effort, each optional, are passed to the agent CLI as goal-start does (Claude --model and --effort, Codex --model and -c model_reasoning_effort) as native values the agent CLI checks at start. The agent's name in the register is --label in lower case, by default the Assignment ID in lower case (assignment-7); it must match " + agentregister.NamePattern.String() + " or the start is refused. The initial prompt passes it as --name, and the agent gets PLY_ACTOR=<name>, PLY_AGENT_STARTED_BY=ply, PLY_AGENT_CWD=<the physical --cwd> and, when given, PLY_AGENT_MODEL and PLY_AGENT_EFFORT, which ply agent hello reads. After Herdr observes the agent, Ply waits within --timeout for its session ID and registers the delegate. JSON includes registered: true when it is registered. If the budget expires with the agent observed but without a session ID, the command succeeds with agent_observed and registered: false, and warns that the delegate must run ply agent hello. The first ref of the Assignment that names a plan (PLAN-<n> of --project or <project>:PLAN-<n>; PLAN-<n>/<step> does not) gives PLY_AGENT_PLAN=<project>:PLAN-<n>, which is stored as the agent's plan; when the Assignment cannot be read or that plan does not exist, the agent starts without it and one warning is written. A name that a live agent is registered with is refused before the tab opens; a gone post does not hold its name. The start is logged in the Project's agent choice log (ply agent choose log); --choice names the choice_id from ply agent choose it was made from, and an id the log does not hold as a choice gives a warning, never a stop. The agent is registered with role reviewer when --choice names a choice the log marks as a review (ply agent choose --author-provider and --author-model), and with role delegate otherwise; such a start gets PLY_AGENT_ROLE=reviewer, so its own ply agent hello --role delegate keeps reviewer, also when the start got no session ID. No Task binding or durable launch receipt is created. Never retry an uncertain launch without inspecting the returned pane. The pilot supports sh/bash/zsh/fish; foreground shell observation does not prove shell initialization has finished." + folderTrustHelp,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !regexp.MustCompile(`^ASSIGNMENT-[1-9][0-9]*$`).MatchString(args[0]) {

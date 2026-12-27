@@ -1,10 +1,15 @@
 package filelock
 
 import (
+	"bufio"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -268,5 +273,147 @@ func assertError(t *testing.T, err error, op string, injected bool, path string,
 func remove(t *testing.T, path string) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// holdLockEnv names the lock file TestHelperHoldsLock holds in a helper
+// process.
+const holdLockEnv = "FILELOCK_TEST_HOLD"
+
+// TestHelperHoldsLock is the helper process of TestAWaitForAHeldLockSaysWhoHasItOpen:
+// it holds the lock, says held on stdout and releases the lock when stdin
+// closes.
+func TestHelperHoldsLock(t *testing.T) {
+	path := os.Getenv(holdLockEnv)
+	if path == "" {
+		t.Skip("helper process only")
+	}
+	lock, err := Acquire(path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("held")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// noticeWriter hands each line written to it to lines.
+type noticeWriter struct{ lines chan string }
+
+func (w noticeWriter) Write(p []byte) (int, error) {
+	w.lines <- string(p)
+	return len(p), nil
+}
+
+// lockHeldByHelper starts TestHelperHoldsLock in a process of its own and
+// returns once it holds the lock at path, with the helper and the function
+// that makes it release the lock and end.
+func lockHeldByHelper(t *testing.T, path string) (*exec.Cmd, func()) {
+	t.Helper()
+	helper := exec.Command(os.Args[0], "-test.run=^TestHelperHoldsLock$")
+	helper.Env = append(os.Environ(), holdLockEnv+"="+path)
+	stdin, err := helper.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := helper.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := helper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close(); _ = helper.Wait() })
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != "held\n" {
+		t.Fatalf("helper said %q, %v", line, err)
+	}
+	return helper, func() {
+		t.Helper()
+		if err := stdin.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := helper.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// noticesAfter sends the wait lines of the test to the returned channel and
+// writes them once a wait has lasted after.
+func noticesAfter(t *testing.T, after time.Duration) chan string {
+	t.Helper()
+	notices := noticeWriter{lines: make(chan string, 2)}
+	before, timeout, threshold := waitNotice, lsofTimeout, waitNoticeAfter
+	waitNotice, lsofTimeout, waitNoticeAfter = notices, time.Minute, after // lsof under machine load
+	t.Cleanup(func() { waitNotice, lsofTimeout, waitNoticeAfter = before, timeout, threshold })
+	return notices.lines
+}
+
+// A caller that still waits for a lock another process holds after the
+// threshold says on one line which lock it waits for and which processes
+// have it open, and waits on. Nothing writes the lock file.
+func TestAWaitForAHeldLockSaysWhoHasItOpen(t *testing.T) {
+	notices := noticesAfter(t, 0)
+	path := filepath.Join(t.TempDir(), "x.lock")
+	if err := os.WriteFile(path, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper, release := lockHeldByHelper(t, path)
+	next := acquireAsync(func() (*Lock, error) { return Acquire(path, Options{}) })
+	select {
+	case line := <-notices:
+		want := "ply: waiting for the lock " + path
+		if _, err := exec.LookPath("lsof"); err == nil {
+			want += fmt.Sprintf(", open by pid %d (", helper.Process.Pid)
+		}
+		if !strings.HasPrefix(line, want) || !strings.HasSuffix(line, "\n") || strings.Count(line, "pid ") > 1 {
+			t.Fatalf("notice %q, want %q...", line, want)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("no notice while the helper held the lock")
+	}
+	release()
+	result := <-next
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	if err := result.lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if contents, _ := os.ReadFile(path); err != nil || string(contents) != "kept" || !after.ModTime().Equal(written.ModTime()) {
+		t.Fatalf("lock file %q, modified %v (was %v), %v", contents, after.ModTime(), written.ModTime(), err)
+	}
+	if len(notices) != 0 {
+		t.Fatalf("more notices: %q", <-notices)
+	}
+}
+
+// A wait that ends before the threshold is silent.
+func TestAShortWaitForALockIsSilent(t *testing.T) {
+	notices := noticesAfter(t, time.Hour)
+	waits := make(chan struct{}, 1)
+	waiting = func() { waits <- struct{}{} }
+	t.Cleanup(func() { waiting = nil })
+	path := filepath.Join(t.TempDir(), "x.lock")
+	_, release := lockHeldByHelper(t, path)
+	next := acquireAsync(func() (*Lock, error) { return Acquire(path, Options{}) })
+	<-waits
+	release()
+	result := <-next
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	if err := result.lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) != 0 {
+		t.Fatalf("notice of a short wait: %q", <-notices)
 	}
 }

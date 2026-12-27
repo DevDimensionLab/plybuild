@@ -24,6 +24,11 @@ type Request struct {
 	Timeout time.Duration
 	// WaitForSession spends the remaining launch budget waiting for a session ID.
 	WaitForSession bool
+	// WaitForStatus, when set, spends the remaining launch budget waiting for
+	// Herdr to show the agent with this status; Result.AgentStatus is that
+	// status once Herdr showed it, before or after the session ID, and
+	// otherwise the status Herdr showed last.
+	WaitForStatus string
 }
 type Result struct {
 	State         string `json:"state"`
@@ -158,13 +163,17 @@ func launch(ctx context.Context, in Request, run runner, interval time.Duration)
 				e = errors.New("unexpected agent or foreground directory")
 			} else {
 				r.Agent = observed.Agent
-				r.AgentStatus = observed.Status
+				// The status waited for stays once Herdr has shown it, also
+				// when the session ID comes later.
+				if in.WaitForStatus == "" || r.AgentStatus != in.WaitForStatus {
+					r.AgentStatus = observed.Status
+				}
 				if s := observed.Session; s != nil && (!in.WaitForSession || (s.Agent == in.Agent && s.Kind == "id")) {
 					r.Session = s.Value
 				}
 				r.State = StateAgentObserved
 				r.EffectUnknown = false
-				if !in.WaitForSession || r.Session != "" {
+				if (!in.WaitForSession || r.Session != "") && (in.WaitForStatus == "" || r.AgentStatus == in.WaitForStatus) {
 					return r, nil
 				}
 			}

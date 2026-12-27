@@ -2097,3 +2097,55 @@ func TestAgentHelloTakesTheReviewerRoleOfAPlyStartFromItsEnvironmentOnlyAgainstD
 		})
 	}
 }
+
+// A delegate or reviewer Ply started keeps the directory Ply started it in,
+// which the start gives it as PLY_AGENT_CWD: its own hello from another
+// directory, before or after the start registered it, does not move it. A
+// planner, and a session without the variable, is where its hello runs.
+func TestAgentHelloOfAHelperKeepsTheDirectoryPlyStartedItIn(t *testing.T) {
+	for _, c := range []struct {
+		role, startCwd string
+		started        bool
+	}{
+		{"delegate", "a/app", true},
+		{"reviewer", "a/app", true},
+		{"planner", "a/lib", false},
+		{"delegate", "a/lib", false},
+	} {
+		t.Run(c.role+"/"+c.startCwd, func(t *testing.T) {
+			root := newAssignmentWorkspace(t)
+			registerSession(t, "s-live", "")
+			t.Setenv("PLY_AGENT_STARTED_BY", "ply")
+			t.Setenv("PLY_ACTOR", "helper")
+			if c.started {
+				t.Setenv("PLY_AGENT_CWD", filepath.Join(root, "a/app"))
+			}
+			for _, from := range []string{"a/lib", "b/app"} {
+				want := filepath.Join(root, from)
+				if c.started {
+					want = filepath.Join(root, c.startCwd)
+				}
+				r := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, from), "--name", "helper", "--role", c.role, "--project", "a").Agent
+				if r.Cwd != want {
+					t.Fatalf("hello from %s registered %s, want %s", from, r.Cwd, want)
+				}
+			}
+		})
+	}
+}
+
+// An agent started with --here from a delegate does not inherit the
+// delegate's start directory: its own hello registers where it runs.
+func TestAgentHelloOfAnAgentStartedHereFromADelegateIsWhereItRuns(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "s-live", "")
+	delegate := []string{"PLY_ACTOR=delegate", "PLY_AGENT_STARTED_BY=ply", agentCwdEnv + "=" + filepath.Join(root, "a/lib")}
+	for _, value := range agentHereEnv(delegate, "reviewer", nil) {
+		key, value, _ := strings.Cut(value, "=")
+		t.Setenv(key, value)
+	}
+	r := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a/app"), "--name", "reviewer", "--role", "reviewer", "--project", "a").Agent
+	if want := filepath.Join(root, "a/app"); r.Cwd != want {
+		t.Fatalf("hello registered %s, want %s", r.Cwd, want)
+	}
+}

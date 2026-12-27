@@ -515,7 +515,13 @@ func TestAssignmentConcurrentTakeProcesses(t *testing.T) {
 			won++
 			continue
 		}
-		if !strings.HasPrefix(stderr[i].String(), "assignment_conflict: ") {
+		// A process that waits for the lock longer than the notice
+		// threshold, as under machine load, says so first.
+		rest := stderr[i].String()
+		for strings.HasPrefix(rest, "ply: waiting for the lock ") {
+			_, rest, _ = strings.Cut(rest, "\n")
+		}
+		if !strings.HasPrefix(rest, "assignment_conflict: ") {
 			t.Fatalf("process %d: %q", i, stderr[i].String())
 		}
 	}

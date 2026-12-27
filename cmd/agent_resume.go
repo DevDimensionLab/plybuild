@@ -57,7 +57,8 @@ func (d agentMessageDependencies) resume(stderr io.Writer, project workspace.Pro
 // startClosed takes the mark of the closed post, so no later attempt starts
 // the session too, and starts the session in a new tab of the Herdr workspace
 // the mark names, in the directory and with the model and effort of the post
-// and with line as its prompt. Once Herdr shows the agent, the start is
+// and with line as its prompt, and waits within agentResumeBudget for Herdr
+// to show it working. Once Herdr shows the agent, the start is
 // logged as agent_resume for the message id and the session is registered
 // in its new pane. Herdr may show another session ID than the post's; then
 // the session gets a post of its own.
@@ -93,7 +94,7 @@ func (d agentMessageDependencies) startClosed(stderr io.Writer, project workspac
 		provider: closed.Provider, name: closed.Name, label: closed.Name, model: closed.Model, effort: closed.Effort,
 		cwd: closed.Cwd, workspaceRoot: observed.Root, herdrWorkspace: herdrWorkspace,
 		executable: executable, herdr: herdr, starter: closed.StartedByAgent, plan: closed.Plan,
-		before: resumeArguments(closed.Provider, session), prompt: line, timeout: agentResumeBudget,
+		before: resumeArguments(closed.Provider, session), prompt: line, timeout: agentResumeBudget, status: agentmessage.ResumeWorking,
 	}.start(context.Background(), stderr, d.register.state, d.trust, d.launch)
 	resumed := agentmessage.Resumed{Pane: result.Pane, State: result.AgentStatus}
 	switch {

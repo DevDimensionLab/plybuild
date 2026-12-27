@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -379,6 +380,45 @@ func TestDoneAgentThatWorksAgainIsNotClosed(t *testing.T) {
 			requireResumeMark(t, actor, "")
 		})
 	}
+}
+
+// A delegate's delivered message holds the tab whatever time its delivery
+// log holds, also one that cannot be read: the close is declined, as before
+// only a planner's close compared the times.
+func TestDoneAgentWithADeliveredMessageOfAnUnreadableTimeIsDeclined(t *testing.T) {
+	herdr, root, actor := doneAgent(t, "claude", "delegate")
+	line := "owner: message ASSIGNMENT-1: T. Run: ply assignment show ASSIGNMENT-1 --project a"
+	herdr.afterSend = []string{messageFieldEmpty + "\r\n" + line}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "") // the owner sends
+	if out, stderr, err := runMessageWithStderr(t, herdr, root, "text", "agent", "message", "send", "delegate", "--title", "T"); err != nil || !strings.HasSuffix(out, "\ndelivered\n") {
+		t.Fatalf("send %q, stderr %q, error %v", out, stderr, err)
+	}
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependencies(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Data().Assignments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".delivery", "ASSIGNMENT-1.json")
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreadable := regexp.MustCompile(`"at": "[^"]*"`).ReplaceAll(log, []byte(`"at": "an older form"`))
+	if err := os.WriteFile(path, unreadable, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	starts := setAgentState(t, herdr, root, actor, "done")
+	if len(starts) != 1 {
+		t.Fatalf("started %+v", starts)
+	}
+	idleWhenWaitedFor(herdr, nil)
+	if out, err := runDetached(t, herdr, starts[0]); out != "" || err == nil || !strings.Contains(err.Error(), "ASSIGNMENT-1 is delivered") || len(herdr.closedTabs) != 0 {
+		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+	}
+	requireCloseLog(t, root, "declined", "ASSIGNMENT-1")
 }
 
 // A follow-up queued to a working Claude is delivered and sets working; done
@@ -785,11 +825,11 @@ func TestMessageToAClosedDelegateStartsItsSessionAgain(t *testing.T) {
 			}
 			in := herdr.launched[0]
 			if in.Agent != provider || in.Executable != exe || in.Herdr != exe || in.Cwd != cwd || in.Workspace != "w1" || in.Label != "delegate" ||
-				in.InitialPrompt != closedDelegateLine || !in.WaitForSession || in.Timeout != agentResumeBudget ||
+				in.InitialPrompt != closedDelegateLine || !in.WaitForSession || in.WaitForStatus != "working" || in.Timeout != agentResumeBudget ||
 				!slices.Equal(in.Args, append(resume, agentstart.AgentFlags(provider, &model, &effort)...)) {
 				t.Fatalf("start %+v", in)
 			}
-			for _, want := range []string{"PLY_ACTOR=delegate", "PLY_AGENT_STARTED_BY=ply", agentModelEnv + "=model-1", agentEffortEnv + "=low", agentstart.StarterEnv(nil)} {
+			for _, want := range []string{"PLY_ACTOR=delegate", "PLY_AGENT_STARTED_BY=ply", agentModelEnv + "=model-1", agentEffortEnv + "=low", agentstart.StarterEnv(nil), agentCwdEnv + "=" + cwd} {
 				if !slices.Contains(in.Env, want) {
 					t.Fatalf("environment %q lacks %s", in.Env, want)
 				}
@@ -1029,7 +1069,7 @@ func TestMessageToAClosedDelegateWhoseStartFailsStartsItOnce(t *testing.T) {
 func TestMessageToAClosedDelegateStartedWithoutASessionIDIsDelivered(t *testing.T) {
 	herdr, root, actor := closedDelegate(t, "codex")
 	herdr.launch = func(agentlaunch.Request) (agentlaunch.Result, error) {
-		return agentlaunch.Result{State: agentlaunch.StateAgentObserved, Pane: "w1:p9", Tab: "w1:t9", Agent: "codex"}, nil
+		return agentlaunch.Result{State: agentlaunch.StateAgentObserved, Pane: "w1:p9", Tab: "w1:t9", Agent: "codex", AgentStatus: "working"}, nil
 	}
 	out, stderr, err := sendToDelegate(t, herdr, root)
 	if err != nil || out != "ASSIGNMENT-1\ndelivered\n" || !strings.Contains(stderr, "delegate has no session ID from Herdr") {
@@ -1041,5 +1081,56 @@ func TestMessageToAClosedDelegateStartedWithoutASessionIDIsDelivered(t *testing.
 	}
 	if len(delegateLog(t, root, agentchoice.EventAgentResume)) != 1 {
 		t.Fatalf("resume log %+v", delegateLog(t, root, agentchoice.EventAgentResume))
+	}
+}
+
+// A started session Herdr does not show working within the budget may stand
+// at a dialog of its own with the line not taken: the message is unknown
+// working_not_observed, and the session is registered and its start logged.
+func TestMessageToAClosedDelegateNotSeenWorkingIsUnknown(t *testing.T) {
+	herdr, root, actor := closedDelegate(t, "codex")
+	cwd := filepath.Join(root, "a", "app")
+	herdr.launch = func(in agentlaunch.Request) (agentlaunch.Result, error) {
+		started := herdrAgent("codex", "s-1", "w1:p9", "w1:t9", cwd)
+		started.Status = "idle"
+		herdr.agents = []agentwork.Observation{started}
+		return agentlaunch.Result{State: agentlaunch.StateAgentObserved, Pane: started.Pane, Tab: started.Tab, Terminal: started.Terminal, Agent: "codex", Session: started.Session, AgentStatus: started.Status}, nil
+	}
+	out, stderr, err := sendToDelegate(t, herdr, root)
+	if err == nil || out != "ASSIGNMENT-1\nunknown working_not_observed\n" || len(herdr.launched) != 1 {
+		t.Fatalf("send %q, stderr %q, error %v", out, stderr, err)
+	}
+	post, err := agentPost(agentregister.Open(registerDirectory(), func() time.Time { return registerNow }), actor)
+	if err != nil || post.RegisteredPane != "w1:p9" || post.ResumeWorkspace != "" {
+		t.Fatalf("post %+v, %v", post, err)
+	}
+	if len(delegateLog(t, root, agentchoice.EventAgentResume)) != 1 {
+		t.Fatalf("resume log %+v", delegateLog(t, root, agentchoice.EventAgentResume))
+	}
+}
+
+// A session started again for a message that takes it, marks it done and
+// reports done before the start returns keeps its own done post: the
+// delivery does not set it working.
+func TestMessageToAClosedDelegateKeepsTheStatusItReportsDuringTheStart(t *testing.T) {
+	herdr, root, actor := closedDelegate(t, "claude")
+	cwd := filepath.Join(root, "a", "app")
+	herdr.launch = func(in agentlaunch.Request) (agentlaunch.Result, error) {
+		started := herdrAgent("claude", "s-1", "w1:p9", "w1:t9", cwd)
+		started.Status = "idle"
+		herdr.agents = []agentwork.Observation{started}
+		asAgent(t, herdr, root, "s-1", "take", "ASSIGNMENT-1", "--revision", "0")
+		asAgent(t, herdr, root, "s-1", "done", "ASSIGNMENT-1")
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "") // the owner's send goes on
+		if _, stderr, err := setAgentStateWith(t, herdr, root, actor, "done", nil); err != nil {
+			t.Fatalf("done: %q, %v", stderr, err)
+		}
+		return agentlaunch.Result{State: agentlaunch.StateAgentObserved, Pane: started.Pane, Tab: started.Tab, Terminal: started.Terminal, Agent: "claude", Session: started.Session, AgentStatus: started.Status}, nil
+	}
+	if out, stderr, err := sendToDelegate(t, herdr, root); err != nil || out != "ASSIGNMENT-1\ndelivered\n" {
+		t.Fatalf("send %q, stderr %q, error %v", out, stderr, err)
+	}
+	if posts := messageStatusPosts(t, root, "a"); len(posts) != 1 || posts[0].State != "done" {
+		t.Fatalf("status posts %+v, want the agent's own done", posts)
 	}
 }

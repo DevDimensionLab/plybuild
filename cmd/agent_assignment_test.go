@@ -368,7 +368,7 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		}
 		return stderr.String()
 	}
-	if stderr := run(); len(got) != 1 || !slices.Equal(got[0], []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}) || strings.Count(stderr, "Warning: ") != 4 || !strings.Contains(stderr, cwd) {
+	if stderr := run(); len(got) != 1 || !slices.Equal(got[0], []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT=", "PLY_AGENT_CWD=" + cwd}) || strings.Count(stderr, "Warning: ") != 4 || !strings.Contains(stderr, cwd) {
 		t.Fatalf("no build dir ignored: env %q, stderr %q", got, stderr)
 	}
 	ignoreBuildDir(t, root)
@@ -391,13 +391,13 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 			wantStatus = plan + "\nRemoving the temp dir of a done agent: " + filepath.Join(tmp, filepath.Base(strings.TrimPrefix(got[1][0], "TMPDIR="))) + "\nRemoved 1 temp dir of done agents in Xs\n" + rest
 		}
 		stderr = removalSeconds.ReplaceAllString(stderr, "in Xs\n")
-		if len(got) != start+1 || len(got[start]) != 8 || stderr != wantStatus {
+		if len(got) != start+1 || len(got[start]) != 9 || stderr != wantStatus {
 			t.Fatalf("build dir ignored: env %q, stderr %q", got, stderr)
 		}
 		own := strings.TrimPrefix(got[start][0], "TMPDIR=")
 		id := filepath.Base(own)
 		want := []string{"TMPDIR=" + own, "GOTMPDIR=" + own, "CLAUDE_CODE_TMPDIR=" + own, "GOCACHE=" + filepath.Join(cwd, ".build", "go-build"),
-			"GIT_CEILING_DIRECTORIES=" + tmp, "PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}
+			"GIT_CEILING_DIRECTORIES=" + tmp, "PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT=", "PLY_AGENT_CWD=" + cwd}
 		if filepath.Dir(own) != tmp || len(id) != 8 || seen[id] || !slices.Equal(got[start], want) {
 			t.Fatalf("env %q; want %q", got[start], want)
 		}
@@ -499,8 +499,9 @@ func TestAgentAssignmentNamesTheAgentByItsLabel(t *testing.T) {
 		if want := c.mention + " ASSIGNMENT-7 --project a --workspace " + root + " --name " + c.name; in.InitialPrompt != want {
 			t.Fatalf("prompt %q; want %q", in.InitialPrompt, want)
 		}
-		if !slices.Equal(in.Env, c.env) {
-			t.Fatalf("env %q; want %q", in.Env, c.env)
+		// Without --cwd the agent starts in the workspace root.
+		if want := append(c.env, "PLY_AGENT_CWD="+root); !slices.Equal(in.Env, want) {
+			t.Fatalf("env %q; want %q", in.Env, want)
 		}
 		var answer struct {
 			Name  string `json:"name"`

@@ -667,3 +667,20 @@ func TestRenameAgentRenamesThePostsOfTheProjectAndTheStarterInEveryProject(t *te
 		t.Fatalf("repeated: %v %v", changed, err)
 	}
 }
+
+// A hello writes the directory it is given, also over a post Ply started:
+// the start's own registration sets the directory it started the session in,
+// whichever came first.
+func TestHelloWritesTheDirectoryItIsGiven(t *testing.T) {
+	s := testStore(t)
+	hello := planner()
+	hello.Cwd, hello.StartedBy = "/work/ply/plan", StartedByPly
+	if _, err := s.Put(hello); err != nil {
+		t.Fatal(err)
+	}
+	started := planner()
+	started.Cwd, started.StartedBy = "/work/ply/epic", StartedByPly
+	if got, _, err := s.Hello(started, nil); err != nil || got.Cwd != "/work/ply/epic" {
+		t.Fatalf("hello %+v %v", got, err)
+	}
+}

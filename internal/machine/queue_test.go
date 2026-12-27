@@ -488,6 +488,11 @@ func (r *queuedRun) line(from *bufio.Reader, stream string) string {
 func (r *queuedRun) notice(wantPrefix string) string {
 	r.t.Helper()
 	line := r.line(r.stderr, "stderr")
+	// A run that waits for the queue lock longer than the notice threshold,
+	// as under machine load, says so first.
+	for strings.HasPrefix(line, "ply: waiting for the lock ") {
+		line = r.line(r.stderr, "stderr")
+	}
 	if !strings.HasPrefix(line, wantPrefix) {
 		r.t.Fatalf("stderr %q, want it to begin %q", line, wantPrefix)
 	}

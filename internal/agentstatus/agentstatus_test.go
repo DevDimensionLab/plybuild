@@ -183,3 +183,36 @@ func BenchmarkListOfHundredPosts(b *testing.B) {
 		}
 	}
 }
+
+// SetUnlessChanged writes only over the post it read, or where it read none;
+// a post the actor wrote meanwhile, also an identical one in the same second,
+// stays.
+func TestSetUnlessChangedKeepsAPostWrittenMeanwhile(t *testing.T) {
+	s, _ := testStore(t)
+	if _, err := s.Set("claude:aa24", "w7:pCY", "done", "", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Versions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Set("claude:aa24", "w7:pCY", "done", "", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, set, err := s.SetUnlessChanged("claude:aa24", "w7:pCY", "working", "M-1", time.Hour, before["claude:aa24"]); err != nil || set {
+		t.Fatalf("over a post written meanwhile: set %t, %v", set, err)
+	}
+	if list, err := s.List(); err != nil || list.Items[0].State != "done" {
+		t.Fatalf("list %+v, %v", list, err)
+	}
+	now, err := s.Versions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, set, err := s.SetUnlessChanged("claude:aa24", "w7:pCY", "working", "M-1", time.Hour, now["claude:aa24"]); err != nil || !set {
+		t.Fatalf("over the post read: set %t, %v", set, err)
+	}
+	if _, set, err := s.SetUnlessChanged("claude:bb11", "w7:pCZ", "working", "M-2", time.Hour, now["claude:bb11"]); err != nil || !set {
+		t.Fatalf("where no post was read: set %t, %v", set, err)
+	}
+}

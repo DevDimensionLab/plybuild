@@ -42,6 +42,8 @@ const (
 	agentProjectEnv       = "PLY_AGENT_PROJECT"
 	agentRepoEnv          = "PLY_AGENT_REPO"
 	agentTaskEnv          = "PLY_AGENT_TASK"
+	// agentCwdEnv is the directory Ply started a delegate or reviewer in.
+	agentCwdEnv = "PLY_AGENT_CWD"
 )
 
 // agentListRows includes the workspace of each agent's observed Herdr pane
@@ -178,7 +180,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 		Use:   "hello --name <name> --role <role> [--project <project-id>] [--repo <repo-id>]",
 		Short: "Register this agent session on this machine",
 		Long: "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\n" +
-			"working directory from where the command runs. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n" +
+			"working directory from where the command runs; a delegate or reviewer Ply started (ply agent assignment, or a message that starts a closed session again) registers the directory Ply started it in, given as PLY_AGENT_CWD. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n" +
 			"~/.local/state); hello again from the same session replaces it. The name matches " + agentregister.NamePattern.String() + "; owner is reserved.\n" +
 			"Ply shows the status emoji of the agent's role and its name as Herdr's display agent of its pane (see ply agent-status).\n" +
 			"In a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\n" +
@@ -480,6 +482,11 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	// skill's hello as delegate, also when hello creates the post.
 	if startedByPly && os.Getenv(agentRoleEnv) == taskactor.RoleReviewer && r.Role == "delegate" {
 		r.Role = taskactor.RoleReviewer
+	}
+	// A delegate or reviewer is resumed in the directory Ply started it in,
+	// wherever its own hello runs.
+	if start := os.Getenv(agentCwdEnv); startedByPly && slices.Contains(agentCloseWhenDoneRoles, r.Role) && filepath.IsAbs(start) {
+		r.Cwd = start
 	}
 	// A working directory in no workspace is outside every registered path.
 	inRepo := func(string) bool { return false }

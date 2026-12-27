@@ -605,6 +605,7 @@ func agentHereEnv(inherited []string, name string, set []string) []string {
 		agentProjectEnv:          true,
 		agentRepoEnv:             true,
 		agentTaskEnv:             true,
+		agentCwdEnv:              true,
 
 		agentstart.StartedByAgentEnv: true,
 	}

@@ -147,8 +147,12 @@ type Delivery struct {
 	Sleep  func(time.Duration)
 }
 
+// ResumeWorking is the state Herdr shows a started session in once it works
+// on the line; a start of Resume waits for it within its budget.
+const ResumeWorking = "working"
+
 // Resumed is the session a start of Resume started and the pane of its new
-// tab, with the state Herdr showed. Session is "" when Herdr did not show
+// tab, with the state Herdr showed last. Session is "" when Herdr did not show
 // the session; Pane is set as far as the tab was created, also on an error.
 type Resumed struct{ Session, Pane, State string }
 
@@ -423,6 +427,16 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 		}
 		if start != nil {
 			attempt.Outcome, attempt.Reason = resume(start, &attempt)
+			// A message bound to a session that Herdr shows started as
+			// another session gave the line to that one.
+			if attempt.Outcome == OutcomeDelivered && d.session != "" && attempt.Session != "" && attempt.Session != d.session {
+				attempt.Outcome, attempt.Reason = OutcomeUnknown, ReasonWorkingNotObserved
+			}
+			if attempt.Outcome == OutcomeUnknown {
+				if result.State, err = d.takenByRecipient(store, message, &attempt); err != nil {
+					return Result{}, err
+				}
+			}
 		} else {
 			attempt.Outcome, attempt.Reason = d.send(target, &attempt, screen, mark, line)
 		}
@@ -445,7 +459,38 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Attempt: attempt, Attempted: true, State: result.State, Retry: Retries(attempt)}, nil
+	return Result{Attempt: attempt, Attempted: true, State: result.State, Retry: result.State == assignment.StateAvailable && Retries(attempt)}, nil
+}
+
+// takenByRecipient decides an uncertain start of a closed recipient from the
+// message itself: when a session registered with the recipient's name has
+// taken it, or taken it and marked it done, the line reached the session and
+// the attempt is delivered; for a message bound to a session (SessionRef),
+// only that session counts. It returns the message's state as it is now.
+func (d Delivery) takenByRecipient(store assignment.Store, message assignment.Assignment, attempt *Attempt) (assignment.State, error) {
+	lifecycle, err := store.Lifecycle(message.ID)
+	if err != nil {
+		return "", err
+	}
+	actor := ""
+	switch {
+	case lifecycle.Holder != nil:
+		actor = lifecycle.Holder.Actor
+	case lifecycle.Done != nil:
+		actor = lifecycle.Done.Actor
+	}
+	recipient := actor != "" && actor == attempt.Session
+	for _, r := range d.Records {
+		recipient = recipient || (actor != "" && r.Name == message.To && r.Actor == actor)
+	}
+	// A message bound to a session (SessionRef) reached only that session.
+	if d.session != "" {
+		recipient = actor == d.session
+	}
+	if recipient {
+		attempt.Outcome, attempt.Reason = OutcomeDelivered, ""
+	}
+	return lifecycle.State, nil
 }
 
 // absent is why a message to a recipient that does not run is not delivered:
@@ -484,7 +529,10 @@ func (d Delivery) absent(to, id, line string) (reason string, start func() (Resu
 
 // resume starts the session of a closed recipient with the line as its
 // prompt and returns the outcome with its reason. Delivered means Herdr
-// showed the agent in the new tab. A failed start leaves its error and the
+// showed the agent working in the new tab; a session it showed in another
+// state, such as one at a dialog of its own, may not have taken the line and
+// is unknown working_not_observed, unless the recipient has taken the
+// message (see takenByRecipient). A failed start leaves its error and the
 // pane of a tab it opened on the attempt.
 func resume(start func() (Resumed, error), attempt *Attempt) (string, string) {
 	resumed, err := start()
@@ -495,7 +543,7 @@ func resume(start func() (Resumed, error), attempt *Attempt) (string, string) {
 	switch {
 	case errors.Is(err, ErrNothingSent):
 		return OutcomeNotDelivered, ReasonRecipientGone
-	case err != nil:
+	case err != nil, resumed.State != ResumeWorking:
 		return OutcomeUnknown, ReasonWorkingNotObserved
 	}
 	return OutcomeDelivered, ""

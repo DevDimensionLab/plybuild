@@ -1721,3 +1721,30 @@ func defineMessageTestAgent(t *testing.T, root, project, repo, name string) {
 		}
 	})
 }
+
+// deliver --pending keeps the post the recipient wrote while the run
+// delivered to it: a later message of the same run does not set it working
+// either.
+func TestAgentMessageDeliverPendingKeepsTheStatusTheRecipientWritesDuringTheRun(t *testing.T) {
+	root, herdr := messageWorld(t)
+	herdr.screen = messageFieldTyped
+	for range 2 {
+		if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	herdr.screen = messageFieldEmpty
+	herdr.beforeSend = func() {
+		herdr.beforeSend = nil
+		if out, err := runAgentStatus(t, root, "set", "--project", "b", "--actor", "claude:"+messageRecipientID, "--pane", "w1:p2", "--state", "done", "--for", "1h"); err != nil {
+			t.Fatalf("done %q, %v", out, err)
+		}
+	}
+	out, stderr, err := runMessageWithStderr(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "b")
+	if err != nil || len(herdr.sent) != 2 {
+		t.Fatalf("pending %q, stderr %q, %v, sent %q", out, stderr, err, herdr.sent)
+	}
+	if posts := messageStatusPosts(t, root, "b"); len(posts) != 1 || posts[0].State != "done" {
+		t.Fatalf("status posts %+v, want the recipient's own done", posts)
+	}
+}

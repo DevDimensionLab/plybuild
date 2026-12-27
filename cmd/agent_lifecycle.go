@@ -58,7 +58,7 @@ func newAgentCloseCommand(d agentRegisterDependencies) *cobra.Command {
 			"By default, the agent must be idle or done, its Git worktree must be clean (a directory that is gone counts as clean), and the tab must contain only its pane.\n" +
 			"--force overrides the state, worktree and other-pane checks. Ply confirms that the tab is gone before reporting success.\n" +
 			"The registration stays visible as gone in ply agent list. Use ply agent forget to remove it.\n" +
-			"--when-idle is the close of an agent that has reported done, or of a planner that has prepared a stop: ply agent-status set --state done starts it, as a process of its own, for an agent with role delegate or reviewer, and ply agent-status set --state restart_ready for an agent with role planner with a stop request of ply agent stop it can use (see below), given as --stop-message, with --actor as the session that reported the state. A planner without --stop-message, and another role with it, is left at once. It waits until Herdr shows the agent idle or done, for at most 30 minutes, then takes the lock a message delivery to the agent holds and reads the register, the agent's status post and the messages to it again. The tab is left when the agent is no longer registered with the role it had when the close started, when the name is registered by another session than --actor, when the post does not say done (restart_ready for a planner) or has expired (a message was delivered, or the agent works again), and when a message delivered to the agent is not yet taken. For a planner it is also left unless the stop request was made for its session (the request carries the ref agent-stop-session:<actor>), is done by that session, is not answered with ply agent message reply (the agent says the stop is blocked) and has no logged close (a stop request is used once), and unless its input field is empty, so text the owner typed is not lost. Otherwise the tab is closed with the checks above. It cannot be combined with --force. A delegate or reviewer closed this way leaves the Herdr workspace of the tab on the agent's post, which ply agent list does not show: a new message to the agent starts its session again in a new tab there (see ply agent message send). A close without --when-idle, and the close of a planner, removes that workspace from the post, under the same lock as a delivery, and the agent is gone.\n" +
+			"--when-idle is the close of an agent that has reported done, or of a planner that has prepared a stop: ply agent-status set --state done starts it, as a process of its own, for an agent with role delegate or reviewer, and ply agent-status set --state restart_ready for an agent with role planner with a stop request of ply agent stop it can use (see below), given as --stop-message, with --actor as the session that reported the state. A planner without --stop-message, and another role with it, is left at once. It waits until Herdr shows the agent idle or done, for at most 30 minutes, then takes the lock a message delivery to the agent holds and reads the register, the agent's status post and the messages to it again. The tab is left when the agent is no longer registered with the role it had when the close started, when the name is registered by another session than --actor, when the post does not say done (restart_ready for a planner) or has expired (a message was delivered, or the agent works again), and when a message delivered to the agent is not yet taken (for a planner, one delivered since the stop request was made; an older one waits in Ply for the next start). For a planner it is also left unless the stop request was made for its session (the request carries the ref agent-stop-session:<actor>), is done by that session, is not answered with ply agent message reply (the agent says the stop is blocked) and has no logged close (a stop request is used once), and unless its input field is empty, so text the owner typed is not lost. Otherwise the tab is closed with the checks above. It cannot be combined with --force. A delegate or reviewer closed this way leaves the Herdr workspace of the tab on the agent's post, which ply agent list does not show: a new message to the agent starts its session again in a new tab there (see ply agent message send). A close without --when-idle, and the close of a planner, removes that workspace from the post, under the same lock as a delivery, and the agent is gone.\n" +
 			"A close with --when-idle is logged in the agent choice log (ply agent choose log --name <name>) as event agent_close with code closed, declined (the agent is left for one of the reasons above) or stopped (a check or the wait stopped it) and the reason, and with --stop-message that request as its message. When the agent is already gone, nothing is logged.\n" +
 			"A stopped close is also sent, with the delivery rules of ply agent message send, as a message from the agent to the agent that started it (started_by_agent in ply agent list), titled Ply lukket ikke <name>, with the reason and what the starter can do: fix the reason, or close the agent with ply agent close <name>. A declined close, and the close of an agent that no agent started, send nothing. The message does not change the outcome of the close; when it cannot be sent, ply agent close warns on stderr.",
 		Args: cobra.ExactArgs(1),
@@ -125,7 +125,8 @@ func newAgentCloseCommand(d agentRegisterDependencies) *cobra.Command {
 // with the role it had when the close started, one of agentCloseWhenDoneRoles
 // with a valid done post and no stop, or planner with a valid restart_ready
 // post and stop usable for its session (see checkStop), and no message
-// delivered to it waits to be taken. All of that is read under the
+// delivered to it waits to be taken; for a planner only one delivered since
+// stop was made counts (see stopRequestedAt). All of that is read under the
 // recipient's delivery lock, so no delivery sends while it is read and the
 // tab is closed. A delivery logs delivered before it releases that lock and
 // sets the post to working only afterwards, so the messages are read from the
@@ -216,6 +217,10 @@ func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, project, n
 	case post.Expired:
 		return agentCloseDeclined, closing, fmt.Errorf("the agent's %s post has expired", ready)
 	}
+	since, err := stopRequestedAt(directory, stop)
+	if err != nil {
+		return agentCloseStopped, closing, err
+	}
 	messages, err := assignment.Open(directory).ListView(assignment.ViewAvailable)
 	if err != nil {
 		return agentCloseStopped, closing, err
@@ -228,7 +233,19 @@ func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, project, n
 		if err != nil {
 			return agentCloseStopped, closing, err
 		}
-		if delivery.Outcome == agentmessage.OutcomeDelivered {
+		if delivery.Outcome != agentmessage.OutcomeDelivered {
+			continue
+		}
+		// Every delivered message holds a delegate or reviewer, whatever
+		// time its log holds.
+		if since.IsZero() {
+			return agentCloseDeclined, closing, fmt.Errorf("%s is delivered to the agent and not yet taken", message.ID)
+		}
+		at, err := time.Parse(time.RFC3339, delivery.At)
+		if err != nil {
+			return agentCloseStopped, closing, fmt.Errorf("read delivery time of %s: %w", message.ID, err)
+		}
+		if !at.Before(since) {
 			return agentCloseDeclined, closing, fmt.Errorf("%s is delivered to the agent and not yet taken", message.ID)
 		}
 	}
@@ -266,6 +283,31 @@ func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, project, n
 		}
 	}
 	return agentCloseClosed, closing, nil
+}
+
+// stopRequestedAt is when the stop request stop in the assignments directory
+// was made: only a message delivered since then holds the close of a planner,
+// as it may be lost when the tab closes; an older one waits in Ply for the
+// next start. Without stop (the close of a delegate or reviewer), or when it
+// is not found (checkStop declines it), every delivered message holds the
+// close.
+func stopRequestedAt(directory, stop string) (time.Time, error) {
+	if stop == "" {
+		return time.Time{}, nil
+	}
+	request, err := assignment.Open(directory).Read(stop)
+	var readErr *assignment.Error
+	switch {
+	case errors.As(err, &readErr) && (readErr.Class == assignment.ClassNotFound || readErr.Class == assignment.ClassInvalidArguments):
+		return time.Time{}, nil
+	case err != nil:
+		return time.Time{}, err
+	}
+	at, err := time.Parse(time.RFC3339, request.CreatedAt)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read creation time of %s: %w", stop, err)
+	}
+	return at, nil
 }
 
 // tellStarter sends why a check stopped the close of closing, the

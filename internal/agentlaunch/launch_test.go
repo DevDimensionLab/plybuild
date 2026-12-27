@@ -505,3 +505,70 @@ func TestResultSaysWhetherTheCommandMayHaveReachedTheTab(t *testing.T) {
 		})
 	}
 }
+
+// WaitForStatus spends the launch budget until Herdr shows the agent with
+// that status, and the result has the status Herdr last showed.
+func TestObservedAgentWaitsForTheStatus(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		idle, polls int
+		status      string
+		wholeBudget bool
+	}{
+		{"shown working after two idle reads", 2, 3, "working", false},
+		{"never shown working", -1, 0, "idle", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				observed := observedAgentRunner("claude")
+				polls := 0
+				run := func(ctx context.Context, args []string) (json.RawMessage, error) {
+					raw, err := observed(ctx, args)
+					if err != nil || !strings.Contains(string(raw), `"agent":`) {
+						return raw, err
+					}
+					polls++
+					if c.idle < 0 || polls <= c.idle {
+						raw = json.RawMessage(strings.Replace(string(raw), `"working"`, `"idle"`, 1))
+					}
+					return json.RawMessage(fmt.Sprintf(`%s,"agent_session":{"agent":"claude","kind":"id","value":"s1"}}}`, raw[:len(raw)-2])), nil
+				}
+				in := Request{Agent: "claude", Executable: "/bin/claude", Cwd: "/work", Workspace: "w", InitialPrompt: "hello", Timeout: time.Second, WaitForSession: true, WaitForStatus: "working"}
+				started := time.Now()
+				r, err := launch(context.Background(), in, run, time.Millisecond)
+				elapsed := time.Since(started)
+				if err != nil || r.State != "agent_observed" || r.Session != "s1" || r.AgentStatus != c.status || r.EffectUnknown ||
+					(c.polls != 0 && polls != c.polls) || (elapsed == in.Timeout) != c.wholeBudget {
+					t.Fatalf("%+v %v, %d observations after %v", r, err, polls, elapsed)
+				}
+			})
+		})
+	}
+}
+
+// A status Herdr showed before the session ID came counts: the start waits
+// on for the ID and returns the status it waited for, also when Herdr shows
+// another one by then.
+func TestObservedAgentKeepsTheStatusItSawBeforeTheSessionID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		observed := observedAgentRunner("claude")
+		polls := 0
+		run := func(ctx context.Context, args []string) (json.RawMessage, error) {
+			raw, err := observed(ctx, args)
+			if err != nil || !strings.Contains(string(raw), `"agent":`) {
+				return raw, err
+			}
+			polls++
+			if polls == 1 {
+				return raw, nil // working, without a session ID
+			}
+			idle := strings.Replace(string(raw), `"working"`, `"idle"`, 1)
+			return json.RawMessage(fmt.Sprintf(`%s,"agent_session":{"agent":"claude","kind":"id","value":"s1"}}}`, idle[:len(idle)-2])), nil
+		}
+		in := Request{Agent: "claude", Executable: "/bin/claude", Cwd: "/work", Workspace: "w", InitialPrompt: "hello", Timeout: time.Second, WaitForSession: true, WaitForStatus: "working"}
+		r, err := launch(context.Background(), in, run, time.Millisecond)
+		if err != nil || r.Session != "s1" || r.AgentStatus != "working" || polls != 2 {
+			t.Fatalf("%+v %v, %d observations", r, err, polls)
+		}
+	})
+}

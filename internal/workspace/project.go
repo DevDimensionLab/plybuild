@@ -465,10 +465,24 @@ func (d Dependencies) LocateContainingWorkspace(cwd string) (string, error) {
 	if d.Ceiling != nil {
 		ceiling = d.Ceiling()
 	}
-	return locateContainingWorkspace(d.Files, cwd, ceiling)
+	return locateContainingWorkspace(d.Files, cwd, ceiling, true)
 }
 
-func locateContainingWorkspace(files FileSystem, cwd, limit string) (string, error) {
+// FindContainingWorkspace is LocateContainingWorkspace that only reads: a
+// root with ply-workspace.json and no .ply is found without creating the
+// marker.
+func (d Dependencies) FindContainingWorkspace(cwd string) (string, error) {
+	var ceiling string
+	if d.Ceiling != nil {
+		ceiling = d.Ceiling()
+	}
+	return locateContainingWorkspace(d.Files, cwd, ceiling, false)
+}
+
+// locateContainingWorkspace finds the nearest workspace root above cwd. With
+// create, a root that has only its definitions gets its marker (see
+// definitionWorkspace).
+func locateContainingWorkspace(files FileSystem, cwd, limit string, create bool) (string, error) {
 	ceiling, err := workspaceCeiling(files, limit)
 	if err != nil {
 		return "", err
@@ -478,7 +492,7 @@ func locateContainingWorkspace(files FileSystem, cwd, limit string) (string, err
 		info, err := files.Lstat(reserved)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			if found, configErr := initDefinitionWorkspace(files, ancestor); configErr != nil {
+			if found, configErr := definitionWorkspace(files, ancestor, create); configErr != nil {
 				return "", configErr
 			} else if found {
 				return ancestor, nil

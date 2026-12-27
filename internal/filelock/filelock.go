@@ -2,10 +2,18 @@
 package filelock
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // ErrBusy means a nonblocking lock was held by another caller.
@@ -136,7 +144,7 @@ func lockOpened(file *os.File, path string, beforeIdentity func(*os.File), fail 
 		if fault := fail("lock"); fault != nil {
 			return &Error{Op: "lock", Injected: true, Path: path, Err: fault}
 		}
-		if err := platformLock(file, nonblocking); err != nil {
+		if err := lockWaiting(file, path, nonblocking); err != nil {
 			return &Error{Op: "lock", Path: path, Err: err}
 		}
 		return nil
@@ -145,6 +153,79 @@ func lockOpened(file *os.File, path string, beforeIdentity func(*os.File), fail 
 		_ = file.Close()
 	}
 	return lockErr
+}
+
+// waitNotice gets the line a caller writes when it has to wait for a lock.
+var waitNotice io.Writer = os.Stderr
+
+// waitNoticeAfter is how long a caller waits for a lock before it says so.
+var waitNoticeAfter = 2 * time.Second
+
+// waiting, when set, is called when a caller finds the lock held and starts
+// to wait (package-test seam).
+var waiting func()
+
+// lsofTimeout bounds the lookup of the processes that have a lock file open.
+var lsofTimeout = time.Second
+
+// lockWaiting locks file. A caller that still waits after waitNoticeAfter
+// says on one line which lock it waits for and which other processes have
+// the file open (the holder among them), and waits on; a shorter wait is
+// silent. The lock file is not written.
+func lockWaiting(file *os.File, path string, nonblocking bool) error {
+	if nonblocking {
+		return platformLock(file, true)
+	}
+	err := platformLock(file, true)
+	if !errors.Is(err, ErrBusy) {
+		return err
+	}
+	if waiting != nil {
+		waiting()
+	}
+	said := make(chan struct{})
+	notice := time.AfterFunc(waitNoticeAfter, func() {
+		defer close(said)
+		line := "ply: waiting for the lock " + path
+		if open := openBy(path); open != "" {
+			line += ", open by " + open
+		}
+		fmt.Fprintln(waitNotice, line)
+	})
+	err = platformLock(file, false)
+	if !notice.Stop() {
+		<-said // the line is written before the caller goes on
+	}
+	return err
+}
+
+// openBy lists the other processes lsof shows with path open, as
+// pid <n> (<command>), or "" when lsof fails, is missing or shows none.
+func openBy(path string) string {
+	lsof, err := exec.LookPath("lsof")
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lsofTimeout)
+	defer cancel()
+	// Without name lookups; -F pc gives one p<pid> and one c<command> line
+	// per process, followed by its f<descriptor> lines.
+	out, err := exec.CommandContext(ctx, lsof, "-n", "-P", "-F", "pc", "--", path).Output()
+	if err != nil {
+		return ""
+	}
+	var open []string
+	pid := 0
+	for scanner := bufio.NewScanner(bytes.NewReader(out)); scanner.Scan(); {
+		field := scanner.Text()
+		switch {
+		case strings.HasPrefix(field, "p"):
+			pid, _ = strconv.Atoi(field[1:])
+		case strings.HasPrefix(field, "c") && pid > 0 && pid != os.Getpid():
+			open = append(open, fmt.Sprintf("pid %d (%s)", pid, field[1:]))
+		}
+	}
+	return strings.Join(open, ", ")
 }
 
 // Path is the path the lock was acquired with.

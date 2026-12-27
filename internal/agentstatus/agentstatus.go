@@ -118,40 +118,86 @@ type document struct {
 
 // Set replaces the post of actor, expiring after duration, and returns it.
 func (s Store) Set(actor, pane, state, ref string, duration time.Duration) (Item, error) {
+	item, _, err := s.set(actor, pane, state, ref, duration, nil)
+	return item, err
+}
+
+// Version is the post file of an actor as it was read, or no post; every
+// Set writes a new file, so a later Set by anyone changes it.
+type Version struct{ info os.FileInfo }
+
+// Versions reads the version of every post, by actor.
+func (s Store) Versions() (map[string]Version, error) {
+	list, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	versions := make(map[string]Version, len(list.Items))
+	for _, item := range list.Items {
+		info, err := os.Lstat(s.path(item.Actor))
+		if err == nil {
+			versions[item.Actor] = Version{info}
+		}
+	}
+	return versions, nil
+}
+
+// SetUnlessChanged is Set when the post of actor is still the one before
+// was read from (no post when before is the zero Version); otherwise it
+// writes nothing and reports set false, so a post the actor wrote meanwhile
+// stays.
+func (s Store) SetUnlessChanged(actor, pane, state, ref string, duration time.Duration, before Version) (item Item, set bool, err error) {
+	return s.set(actor, pane, state, ref, duration, func() bool {
+		info, err := os.Lstat(s.path(actor))
+		if before.info == nil {
+			return errors.Is(err, fs.ErrNotExist)
+		}
+		return err == nil && os.SameFile(before.info, info)
+	})
+}
+
+// set writes the post of actor when unchanged, checked under the lock, is
+// nil or reports true.
+func (s Store) set(actor, pane, state, ref string, duration time.Duration, unchanged func() bool) (Item, bool, error) {
 	if err := s.checkDirectory(); err != nil {
-		return Item{}, err
+		return Item{}, false, err
 	}
 	if err := checkActor(actor); err != nil {
-		return Item{}, err
+		return Item{}, false, err
 	}
 	if !panePattern.MatchString(pane) {
-		return Item{}, invalidArguments("pane must be a Herdr pane such as w7:pT")
+		return Item{}, false, invalidArguments("pane must be a Herdr pane such as w7:pT")
 	}
 	limit, known := maxDuration[state]
 	if !known {
-		return Item{}, invalidArguments("state must be one of " + strings.Join(States, ", "))
+		return Item{}, false, invalidArguments("state must be one of " + strings.Join(States, ", "))
 	}
 	if ref != "" && !refPattern.MatchString(ref) {
-		return Item{}, invalidArguments("ref must be an ID of at most 80 letters, digits or . _ : / -")
+		return Item{}, false, invalidArguments("ref must be an ID of at most 80 letters, digits or . _ : / -")
 	}
 	if duration <= 0 || duration > limit {
-		return Item{}, invalidArguments(fmt.Sprintf("duration for %s must be above zero and at most %s", state, limit))
+		return Item{}, false, invalidArguments(fmt.Sprintf("duration for %s must be above zero and at most %s", state, limit))
 	}
 	now := s.now().UTC().Truncate(time.Second)
 	d := document{SchemaVersion: schemaVersion, Actor: actor, Pane: pane, State: state, Ref: ref,
 		ReportedAt: now.Format(timeLayout), ExpiresAt: now.Add(duration).Format(timeLayout)}
 	contents, err := encode(d)
 	if err != nil {
-		return Item{}, ioError("encode post", err)
+		return Item{}, false, ioError("encode post", err)
 	}
+	written := true
 	err = s.locked(func() error {
+		if unchanged != nil && !unchanged() {
+			written = false
+			return nil
+		}
 		s.prune(now, actor)
 		return atomicfile.Replace(s.path(actor), contents, 0o644)
 	})
 	if err != nil {
-		return Item{}, err
+		return Item{}, false, err
 	}
-	return d.item(now), nil
+	return d.item(now), written, nil
 }
 
 // Clear removes the post of actor and reports whether one was removed.

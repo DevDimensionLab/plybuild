@@ -548,3 +548,65 @@ func TestCloseWhenIdleLeavesAPlannerWithoutAStopMessage(t *testing.T) {
 	}
 	requireCloseLog(t, root, "declined", "--stop-message")
 }
+
+// sendToDelegateAt sends a message from the owner to delegate with the
+// delivery clock at at and returns its ID.
+func sendToDelegateAt(t *testing.T, herdr *fakeMessageHerdr, root string, at time.Time) string {
+	t.Helper()
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "") // the owner sends
+	d := messageDependencies(herdr, workspace.SystemDependenciesAt(root))
+	d.now = func() time.Time { return at }
+	agent := &cobra.Command{Use: "agent"}
+	agent.AddCommand(newAgentMessageCommand(d))
+	agent.SilenceUsage, agent.SilenceErrors = true, true // as RootCmd under ExecuteE
+	var stdout bytes.Buffer
+	agent.SetOut(&stdout)
+	agent.SetErr(&bytes.Buffer{})
+	agent.SetIn(strings.NewReader("text"))
+	agent.SetArgs([]string{"message", "send", "delegate", "--title", "T"})
+	if err := agent.Execute(); err != nil || !strings.HasSuffix(stdout.String(), "\ndelivered\n") {
+		t.Fatalf("send %q, error %v", stdout.String(), err)
+	}
+	id, _, _ := strings.Cut(stdout.String(), "\n")
+	return id
+}
+
+// Only a message delivered after the stop request was made holds a planner
+// that is ready: an older one, delivered and never taken, waits in Ply for
+// the next start.
+func TestAgentStopCountsOnlyMessagesDeliveredAfterTheRequest(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		offset time.Duration
+		closed bool
+	}{
+		{"an older message", -24 * time.Hour, true},
+		{"a message after the request", time.Second, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			herdr, root, actor, id := stopRequested(t)
+			requests := stopMessages(t)
+			if len(requests) != 1 {
+				t.Fatalf("stop messages %+v", requests)
+			}
+			created, err := time.Parse(time.RFC3339, requests[0].CreatedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			message := sendToDelegateAt(t, herdr, root, created.Add(c.offset))
+			starts := setAgentState(t, herdr, root, actor, "restart_ready")
+			asAgent(t, herdr, root, "s-1", "done", id)
+			idleWhenWaitedFor(herdr, nil)
+			out, err := runDetached(t, herdr, starts[0])
+			if c.closed {
+				if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
+					t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+				}
+				return
+			}
+			if out != "" || err == nil || !strings.Contains(err.Error(), message+" is delivered to the agent and not yet taken") || len(herdr.closedTabs) != 0 {
+				t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+			}
+		})
+	}
+}

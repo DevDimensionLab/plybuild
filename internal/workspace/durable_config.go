@@ -33,12 +33,14 @@ type definitionRootFiles struct {
 
 func (f definitionRootFiles) Getwd() (string, error) { return f.root, nil }
 
-// Config discovery can recreate only the workspace marker. Init retains its
-// existing atomic publication, ancestor validation and concurrent-init guards.
-func initDefinitionWorkspace(files FileSystem, root string) (bool, error) {
+// definitionWorkspace reports whether root has valid definitions, and with
+// create gives it the workspace marker. Config discovery can recreate only
+// the workspace marker. Init retains its existing atomic publication,
+// ancestor validation and concurrent-init guards.
+func definitionWorkspace(files FileSystem, root string, create bool) (bool, error) {
 	defs, _, err := ReadDefinitions(root)
-	if err != nil || defs == nil {
-		return false, err
+	if err != nil || defs == nil || !create {
+		return defs != nil && err == nil, err
 	}
 	_, err = Init(Dependencies{Files: definitionRootFiles{files, root}})
 	return err == nil, err
