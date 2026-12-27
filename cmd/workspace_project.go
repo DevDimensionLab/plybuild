@@ -293,7 +293,7 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	removeCommand := &cobra.Command{
 		Use:     "remove-member <project-id>",
 		Short:   "Remove a repository member from a project",
-		Long:    "Remove one registered repository member from the project definition, with its parts, the relations that touch it or one of them and their group membership; the output lists those relations and group members. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
+		Long:    "Remove one registered repository member from the project definition, with its parts, local relations and group memberships. The output lists the removed relations and group members. Incoming relations from other Projects remain registered. Run ply workspace repo check --project <source-project> to see their missing targets and removal commands. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
 		Example: "  ply workspace project remove-member ply --repo ply-observer",
 		Args: func(cmd *cobra.Command, args []string) error {
 			_, _, err := parseRemove(args)

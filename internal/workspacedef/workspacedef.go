@@ -4,6 +4,7 @@
 package workspacedef
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -63,7 +64,7 @@ type Project struct {
 	Repos      []Repo      `json:"repos"`
 	Companions []Companion `json:"companions,omitempty"`
 	Knowledge  *Knowledge  `json:"knowledge,omitempty"` // curated knowledge source; absent when not set
-	// Relations join nodes of the Project: its repositories and their parts.
+	// Relations start in a repository or part of the Project.
 	Relations []Relation `json:"relations,omitempty"`
 	// Groups gather nodes of the Project, in the order they are shown; a node
 	// is in at most one group.
@@ -144,11 +145,12 @@ type Node struct {
 	Repo     string `json:"repo,omitempty"`
 	Path     string `json:"path,omitempty"`
 	External string `json:"external,omitempty"`
+	Project  string `json:"project,omitempty"` // target Project of a relation, omitted for a local node
 }
 
 // Equal compares the known fields of two nodes.
 func (n Node) Equal(other Node) bool {
-	return n.Repo == other.Repo && n.Path == other.Path && n.External == other.External
+	return n.Repo == other.Repo && n.Path == other.Path && n.External == other.External && n.Project == other.Project
 }
 
 // String is the node as the command line writes it: repo or repo:path, and
@@ -164,7 +166,8 @@ func (n Node) String() string {
 }
 
 // Relation says that node From has the relation Type, one of RelationTypes,
-// to node To of the same Project. Type, From and To identify it. Strength is
+// to node To. To may name a repository or part in another Project.
+// Type, From and To identify the relation. Strength is
 // one of Strengths, and Label a short text shown with it; each is absent when
 // not set. Reading keeps any value as written.
 type Relation struct {
@@ -225,7 +228,7 @@ type GroupMember struct {
 // path when path is not empty.
 func (r Relation) touches(repo, path string) bool {
 	for _, n := range []Node{r.From, r.To} {
-		if n.Repo == repo && (path == "" || n.Path == path) {
+		if n.Project == "" && n.Repo == repo && (path == "" || n.Path == path) {
 			return true
 		}
 	}
@@ -619,50 +622,66 @@ func withoutRelations(relations []Relation, repo, path string) (kept, removed []
 	return kept, removed
 }
 
-// hasNode reports whether n is a repository of p, or a registered part of one.
-func (p *Project) hasNode(n Node) bool {
-	if n.External != "" {
-		return false
-	}
+// requireNode checks the registration of a repository or part in p.
+func (p *Project) requireNode(n Node) error {
 	for _, r := range p.Repos {
-		if r.ID == n.Repo {
-			return n.Path == "" || slices.ContainsFunc(r.Parts, func(part Part) bool { return part.Path == n.Path })
+		if r.ID == n.Repo && (n.Path == "" || slices.ContainsFunc(r.Parts, func(part Part) bool { return part.Path == n.Path })) {
+			return nil
 		}
 	}
-	return false
+	return &Error{Kind: KindNotFound, Detail: fmt.Sprintf("%s is no repository or registered part of Project %s", n, p.ID)}
 }
 
-// relationEnds refuses relation unless it starts in a repository of p or a
-// registered part of one, and ends in such a node or an external of p.
-func (p *Project) relationEnds(relation Relation) error {
+// inProject checks the Project qualifier and gives a local target its stored form.
+func (r Relation) inProject(project string) (Relation, error) {
+	if r.From.Project != "" {
+		return r, &Error{Kind: KindUsage, Detail: "only the target of a relation may name a Project"}
+	}
+	if r.To.Project != "" && r.To.External != "" {
+		return r, &Error{Kind: KindUsage, Detail: "an external relation target cannot name a Project"}
+	}
+	if r.To.Project == project {
+		r.To.Project = ""
+	}
+	return r, nil
+}
+
+// relationEnds checks both registrations in the same definitions snapshot.
+func (p *Project) relationEnds(d *Definitions, relation Relation) error {
 	if relation.From.External != "" {
 		return &Error{Kind: KindUsage, Detail: fmt.Sprintf("a relation starts in a repository or part, not in %s", relation.From)}
 	}
-	nodes := []Node{relation.From}
-	if to := relation.To.External; to == "" {
-		nodes = append(nodes, relation.To)
-	} else if !slices.ContainsFunc(p.Externals, func(e External) bool { return e.ID == to }) {
-		return &Error{Kind: KindNotFound, Detail: fmt.Sprintf("external %s is not defined in Project %s", to, p.ID)}
+	if err := p.requireNode(relation.From); err != nil {
+		return err
 	}
-	for _, n := range nodes {
-		if !p.hasNode(n) {
-			return &Error{Kind: KindNotFound, Detail: fmt.Sprintf("%s is no repository or registered part of Project %s", n, p.ID)}
+	if to := relation.To.External; to != "" {
+		if !slices.ContainsFunc(p.Externals, func(e External) bool { return e.ID == to }) {
+			return &Error{Kind: KindNotFound, Detail: fmt.Sprintf("external %s is not defined in Project %s", to, p.ID)}
 		}
+		return nil
 	}
-	return nil
+	target, err := definedProject(d, cmp.Or(relation.To.Project, p.ID))
+	if err != nil {
+		return err
+	}
+	return target.requireNode(relation.To)
 }
 
 // AddRelation gives project relation as a whole: a relation with its type and
 // nodes takes the strength and label of relation in its place, and another is
 // added last. From must be a repository of the Project or a registered part of
-// one, and To such a node or an external of the Project. The same relation is
-// no change.
+// one. To can also name a repository or part of another Project, or an external
+// of the owning Project. The same relation is no change.
 func AddRelation(d *Definitions, project string, relation Relation) (bool, error) {
 	p, err := definedProject(d, project)
 	if err != nil {
 		return false, err
 	}
-	if err := p.relationEnds(relation); err != nil {
+	relation, err = relation.inProject(project)
+	if err != nil {
+		return false, err
+	}
+	if err := p.relationEnds(d, relation); err != nil {
 		return false, err
 	}
 	i := slices.IndexFunc(p.Relations, relation.Is)
@@ -682,6 +701,10 @@ func AddRelation(d *Definitions, project string, relation Relation) (bool, error
 // relation. A relation that is not there is no change.
 func RemoveRelation(d *Definitions, project string, relation Relation) (bool, error) {
 	p, err := definedProject(d, project)
+	if err != nil {
+		return false, err
+	}
+	relation, err = relation.inProject(project)
 	if err != nil {
 		return false, err
 	}
@@ -706,11 +729,14 @@ func SetGroup(d *Definitions, project string, group Group) (bool, error) {
 		return false, err
 	}
 	for i, n := range group.Members {
+		if n.Project != "" {
+			return false, &Error{Kind: KindUsage, Detail: "a group member cannot name a Project"}
+		}
 		if n.External != "" {
 			return false, &Error{Kind: KindUsage, Detail: fmt.Sprintf("%s cannot be a group member", n)}
 		}
-		if !p.hasNode(n) {
-			return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("%s is no repository or registered part of Project %s", n, project)}
+		if err := p.requireNode(n); err != nil {
+			return false, err
 		}
 		if slices.ContainsFunc(group.Members[:i], n.Equal) {
 			return false, &Error{Kind: KindUsage, Detail: fmt.Sprintf("%s is named twice in group %s", n, group.ID)}
@@ -883,17 +909,15 @@ func MoveRepo(d *Definitions, project, id, newID, path, remote string) (bool, er
 		if r.ID == newID && r.Path == path && r.Remote == remote {
 			return false, nil
 		}
+		if newID != id {
+			if err := renameRelationRepo(d, project, id, newID); err != nil {
+				return false, err
+			}
+		}
 		r.ID, r.Path, r.Remote = newID, path, remote
 		for i := range p.Agents {
 			if p.Agents[i].Repo == id {
 				p.Agents[i].Repo = newID
-			}
-		}
-		for i := range p.Relations {
-			for _, n := range []*Node{&p.Relations[i].From, &p.Relations[i].To} {
-				if n.Repo == id {
-					n.Repo = newID
-				}
 			}
 		}
 		if slices.ContainsFunc(p.Groups, func(g Group) bool { return slices.ContainsFunc(g.Members, func(n Node) bool { return n.Repo == id }) }) {
@@ -911,6 +935,44 @@ func MoveRepo(d *Definitions, project, id, newID, path, remote string) (bool, er
 		return true, nil
 	}
 	return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("Project %s is not defined", project)}
+}
+
+// renameRelationRepo applies the rename only after all affected Projects accept it.
+func renameRelationRepo(d *Definitions, project, id, newID string) error {
+	updates := make([][]Relation, len(d.Projects))
+	for i, owner := range d.Projects {
+		relations, err := relationsRenamingRepo(owner, project, id, newID)
+		if err != nil {
+			return err
+		}
+		updates[i] = relations
+	}
+	for i, relations := range updates {
+		d.Projects[i].Relations = relations
+	}
+	return nil
+}
+
+// relationsRenamingRepo checks each new identity against the other relations of its owner.
+func relationsRenamingRepo(owner Project, project, id, newID string) ([]Relation, error) {
+	relations := slices.Clone(owner.Relations)
+	for i, r := range owner.Relations {
+		if owner.ID == project && r.From.Repo == id {
+			r.From.Repo = newID
+		}
+		targetProject := cmp.Or(r.To.Project, owner.ID)
+		if targetProject == project && r.To.Repo == id {
+			r.To.Repo = newID
+		}
+		if r.Is(owner.Relations[i]) {
+			continue
+		}
+		if slices.ContainsFunc(relations, r.Is) {
+			return nil, &Error{Kind: KindConflict, Detail: fmt.Sprintf("move would duplicate relation %s: %s -> %s (Project %s) in Project %s", r.Type, r.From, r.To, targetProject, owner.ID)}
+		}
+		relations[i] = r
+	}
+	return relations, nil
 }
 
 // RenameAgent gives the agent name of project the name newName; every other

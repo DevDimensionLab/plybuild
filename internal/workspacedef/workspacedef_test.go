@@ -1456,6 +1456,32 @@ func TestRemoveRepoRemovesItsRelations(t *testing.T) {
 	}
 }
 
+func TestMoveRepoRefusesConflictingIncomingRelations(t *testing.T) {
+	defs := graph()
+	r := Relation{Type: "installs", From: Node{Repo: "core2"}, To: Node{Repo: "cli", Project: "loop"}}
+	if _, err := AddRelation(&defs, "other", r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveRepo(&defs, "loop", "cli", "cli"); err != nil {
+		t.Fatal(err)
+	}
+	r.To.Repo, r.Strength = "core", "strong"
+	if _, err := AddRelation(&defs, "other", r); err != nil {
+		t.Fatal(err)
+	}
+	before := clone(defs)
+	changed, err := MoveRepo(&defs, "loop", "core", "cli", "core", "")
+	requireKind(t, err, KindConflict)
+	for _, want := range []string{"installs", "core2", "cli", "Project loop", "Project other"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("conflict %q does not name %q", err, want)
+		}
+	}
+	if changed || !reflect.DeepEqual(defs, before) {
+		t.Fatal("refused move changed the definitions")
+	}
+}
+
 // A repository that gets a new ID carries its parts, and the relations follow it.
 func TestMoveRepoCarriesPartsAndRewritesRelations(t *testing.T) {
 	defs := graph()
@@ -1786,4 +1812,56 @@ func TestOwnerWithoutDefinitionIsReadAndKept(t *testing.T) {
 	if err != nil || !result.Changed || !strings.Contains(string(stateOf(t, root).raw), `"owner": "gone-plan"`) {
 		t.Fatalf("update = %+v, %v: %s", result, err, stateOf(t, root).raw)
 	}
+}
+
+func TestRelationTargetProjectIsPartOfItsIdentity(t *testing.T) {
+	defs := graph()
+	local := defs.Projects[0].Relations[1]
+	qualified := local
+	qualified.To.Project = "loop"
+	if changed, err := AddRelation(&defs, "loop", qualified); changed || err != nil {
+		t.Fatalf("same local target: changed %v, err %v", changed, err)
+	}
+	if changed, err := RemoveRelation(&defs, "loop", qualified); !changed || err != nil {
+		t.Fatalf("remove local target by explicit Project: changed %v, err %v", changed, err)
+	}
+	if _, err := AddRelation(&defs, "loop", qualified); err != nil {
+		t.Fatal(err)
+	}
+	relations := defs.Projects[0].Relations
+	if got := relations[len(relations)-1]; !got.Equal(local) {
+		t.Fatalf("stored local relation = %+v", got)
+	}
+
+	// A dangling target may share an ID with a current local repository.
+	foreign := local
+	foreign.To.Project = "other"
+	defs.Projects[0].Relations = append(relations, foreign)
+	if got := RepoRelations(&defs, "loop", "core"); len(got) != len(relations) {
+		t.Fatalf("relations affected by local removal = %+v", got)
+	}
+	if _, err := MoveRepo(&defs, "loop", "core", "api", "api", ""); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := RemoveRelation(&defs, "loop", local); changed || err != nil {
+		t.Fatalf("local removal matched the foreign target: changed %v, err %v", changed, err)
+	}
+	if changed, err := RemoveRelation(&defs, "loop", foreign); !changed || err != nil {
+		t.Fatalf("remove dangling foreign target: changed %v, err %v", changed, err)
+	}
+}
+
+func TestOnlyRepositoryRelationTargetsCanNameAProject(t *testing.T) {
+	defs := graph()
+	for _, r := range []Relation{
+		{Type: "reads", From: Node{Repo: "web", Project: "loop"}, To: Node{Repo: "core"}},
+		{Type: "reads", From: Node{Repo: "web"}, To: Node{External: "maps", Project: "loop"}},
+	} {
+		_, err := AddRelation(&defs, "loop", r)
+		requireKind(t, err, KindUsage)
+		_, err = RemoveRelation(&defs, "loop", r)
+		requireKind(t, err, KindUsage)
+	}
+	_, err := SetGroup(&defs, "loop", Group{ID: "app", Area: "system", Members: []Node{{Repo: "web", Project: "loop"}}})
+	requireKind(t, err, KindUsage)
 }

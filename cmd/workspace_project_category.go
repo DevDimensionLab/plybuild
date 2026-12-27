@@ -74,18 +74,18 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 	}
 	part.AddCommand(partSet, partRemove)
 
-	relation := &cobra.Command{Use: "relation", Short: "Register how the repositories and parts of a Project relate", Long: "Manage the relations of a Project in ply-workspace.json. A relation joins two nodes with one of the types " + workspace.RelationTypeList() + ", and the type says how --from and --to relate. backend: --to is the backend of --from. contract_for: --from is the contract for --to. client_for: --from is a client for --to. infra_for: --from is infrastructure for --to. copy_of: --from is a copy of --to. runs: --from runs --to. reads: --from reads --to. shows: --from shows --to. tests_with: --from tests with --to. installs: --from installs --to. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>. A relation can instead end in an external, a node outside the Project registered with 'ply workspace project external set', given with --to-external <id>. Type, from and to identify a relation; its strength (" + workspace.StrengthList() + ") and label are optional, and project show gives a relation without strength the default of its type: strong for backend, loose for the others.", Example: "  ply workspace project relation add trainloop --type backend --from trainloop-web --to trainloop-core"}
+	relation := &cobra.Command{Use: "relation", Short: "Register how the repositories and parts of a Project relate", Long: "Manage the relations of a Project in ply-workspace.json. A relation joins two nodes with one of the types " + workspace.RelationTypeList() + ", and the type says how --from and --to relate. backend: --to is the backend of --from. contract_for: --from is the contract for --to. client_for: --from is a client for --to. infra_for: --from is infrastructure for --to. copy_of: --from is a copy of --to. runs: --from runs --to. reads: --from reads --to. shows: --from shows --to. tests_with: --from tests with --to. installs: --from installs --to. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>. Use --to-project <id> with --to for a repository or part in another Project. A relation can instead end in an external, a node outside the Project registered with 'ply workspace project external set', given with --to-external <id>. Type, from and to identify a relation; its strength (" + workspace.StrengthList() + ") and label are optional, and project show gives a relation without strength the default of its type: strong for backend, loose for the others.", Example: "  ply workspace project relation add trainloop --type backend --from trainloop-web --to trainloop-core"}
 	var relationType, from, strength, label string
-	var to, toExternal givenString
+	var to, toExternal, toProject givenString
 	parsed := func() (workspace.ProjectRelation, error) {
 		fromNode, err := workspace.ParseProjectNode(from)
 		if err != nil {
 			return workspace.ProjectRelation{}, err
 		}
-		toNode, err := parseRelationEnd(to, toExternal)
+		toNode, err := parseRelationEnd(to, toExternal, toProject)
 		return workspace.ProjectRelation{Type: relationType, Strength: strength, Label: label, From: fromNode, To: toNode}, err
 	}
-	relationAdd := newProjectChangeCommand("add", "Add a relation between two nodes of a Project, or replace its strength and label", " Both nodes must be a repository of the Project or a registered part of one, or --to-external a registered external. add gives the whole relation: when the Project has a relation with this type, from and to, its strength and label become those given, and a flag left out means not set.", "  ply workspace project relation add trainloop --type copy_of --from trainloop-web:contract --to trainloop-core:openapi\n  ply workspace project relation add plyapp --type runs --from plyapp-server --to ply --strength strong --label 'ply commands'\n  ply workspace project relation add trip --type reads --from trip-service --to-external maps", false,
+	relationAdd := newProjectChangeCommand("add", "Add a relation or replace its strength and label", " The relation starts in a repository or registered part of this Project. Give the target with --to, optionally in another Project with --to-project, or use --to-external for a registered external. add gives the whole relation: when the Project has a relation with this type, from and to, its strength and label become those given, and a flag left out means not set.", "  ply workspace project relation add trainloop --type copy_of --from trainloop-web:contract --to trainloop-core:openapi\n  ply workspace project relation add plyapp --type runs --from plyapp-server --to ply --strength strong --label 'ply commands'\n  ply workspace project relation add trip --type reads --from trip-service --to-external maps\n  ply workspace project relation add ply --type installs --from ply-setup --to ply-deps --to-project ply-spin-off", false,
 		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
 			r, err := parsed()
 			if err != nil {
@@ -104,7 +104,7 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 		})
 	relationAdd.Flags().StringVar(&strength, "strength", "", "how tightly the relation binds its nodes: "+workspace.StrengthList()+" (default: not set)")
 	relationAdd.Flags().StringVar(&label, "label", "", "short text shown with the relation, one line of at most 40 characters (default: not set)")
-	relationRemove := newProjectChangeCommand("remove", "Remove a relation between two nodes of a Project", "", "  ply workspace project relation remove trainloop --type backend --from trainloop-web --to trainloop-core", false,
+	relationRemove := newProjectChangeCommand("remove", "Remove a relation by its type, source and target", "", "  ply workspace project relation remove trainloop --type backend --from trainloop-web --to trainloop-core", false,
 		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
 			r, err := parsed()
 			if err != nil {
@@ -120,6 +120,7 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 		command.Flags().StringVar(&relationType, "type", "", "relation type: "+workspace.RelationTypeList())
 		command.Flags().StringVar(&from, "from", "", "node the relation starts in: <repo-id> or <repo-id>:<path>")
 		command.Flags().Var(&to, "to", "node the relation ends in: <repo-id> or <repo-id>:<path>")
+		command.Flags().Var(&toProject, "to-project", "Project containing the --to repository or part (default: the starting Project)")
 		command.Flags().Var(&toExternal, "to-external", "external the relation ends in, in place of --to: <external-id>")
 		for _, flag := range []string{"type", "from"} {
 			_ = command.MarkFlagRequired(flag)
@@ -251,8 +252,10 @@ func (s *givenString) Set(value string) error {
 
 // parseRelationEnd is the node a relation ends in: the node to, or the
 // external toExternal; exactly one of the flags is given, even when empty.
-func parseRelationEnd(to, toExternal givenString) (workspace.ProjectNode, error) {
+func parseRelationEnd(to, toExternal, toProject givenString) (workspace.ProjectNode, error) {
 	switch {
+	case toExternal.given && toProject.given:
+		return workspace.ProjectNode{}, workspace.ProjectInvalidArguments("--to-project cannot be used with --to-external")
 	case to.given && toExternal.given:
 		return workspace.ProjectNode{}, workspace.ProjectInvalidArguments("give --to or --to-external, not both")
 	case toExternal.given:
@@ -260,7 +263,11 @@ func parseRelationEnd(to, toExternal givenString) (workspace.ProjectNode, error)
 	case !to.given:
 		return workspace.ProjectNode{}, workspace.ProjectInvalidArguments("a relation ends in --to <node> or --to-external <id>")
 	}
-	return workspace.ParseProjectNode(to.value)
+	node, err := workspace.ParseProjectNode(to.value)
+	if err == nil && toProject.given {
+		node.Project, err = workspace.ParseProjectID(toProject.value)
+	}
+	return node, err
 }
 
 // newProjectChangeCommand is one change of a Project in ply-workspace.json:

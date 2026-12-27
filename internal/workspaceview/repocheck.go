@@ -1,6 +1,7 @@
 package workspaceview
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
 	"path/filepath"
@@ -195,15 +196,10 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 		}
 		add(row)
 	}
-	nodes := map[workspace.ProjectNode]bool{}
-	for _, repo := range shown.Repos {
-		nodes[workspace.ProjectNode{Repo: repo.ID}] = true
-		for _, part := range repo.Parts {
-			nodes[workspace.ProjectNode{Repo: repo.ID, Path: part.Path}] = true
-		}
-	}
+	nodesByProject := registeredNodes(defs)
+	nodes := nodesByProject[id]
 	fixes := map[string][]string{}
-	missingEnd := relationEndCheck(id, shown.Project, nodes)
+	missingEnd := relationEndCheck(id, shown.Project, nodesByProject)
 	for _, relation := range shown.Project.Relations {
 		if !workspacedef.ValidRelationType(relation.Type) {
 			fixes[RelationTypeUnknown] = append(fixes[RelationTypeUnknown], workspace.RemoveRelationFix(id, relation))
@@ -252,21 +248,44 @@ func CheckRepos(d taskwork.Dependencies, projectID string) (RepoCheckResult, err
 	return out, nil
 }
 
+// registeredNodes indexes repository and part registrations without opening their worktrees.
+func registeredNodes(defs *workspacedef.Definitions) map[workspace.ProjectID]map[workspace.ProjectNode]bool {
+	projects := map[workspace.ProjectID]map[workspace.ProjectNode]bool{}
+	if defs == nil {
+		return projects
+	}
+	for _, project := range defs.Projects {
+		nodes := map[workspace.ProjectNode]bool{}
+		for _, repo := range project.Repos {
+			id := workspace.RepoID(repo.ID)
+			nodes[workspace.ProjectNode{Repo: id}] = true
+			for _, part := range repo.Parts {
+				nodes[workspace.ProjectNode{Repo: id, Path: part.Path}] = true
+			}
+		}
+		projects[workspace.ProjectID(project.ID)] = nodes
+	}
+	return projects
+}
+
 // relationEndCheck is the check of the ends of the relations of project, whose
 // repositories and parts are nodes: a relation that starts in no node, or ends
 // in no node and no external, gives RelationNodeMissing with the command that
 // removes it; one that ends in an external project does not define gives
 // RelationExternalMissing with the command that registers the external, once
 // per external. A relation without such an end gives "".
-func relationEndCheck(id workspace.ProjectID, project workspace.ProjectRecord, nodes map[workspace.ProjectNode]bool) func(workspace.ProjectRelation) (string, string) {
+func relationEndCheck(id workspace.ProjectID, project workspace.ProjectRecord, nodes map[workspace.ProjectID]map[workspace.ProjectNode]bool) func(workspace.ProjectRelation) (string, string) {
 	externals, named := map[string]bool{}, map[string]bool{}
 	for _, e := range project.Externals {
 		externals[e.ID] = true
 	}
 	return func(relation workspace.ProjectRelation) (string, string) {
-		to := relation.To.External
+		target := relation.To
+		targetProject := cmp.Or(target.Project, id)
+		target.Project = "" // The outer map already identifies the Project.
+		to := target.External
 		switch {
-		case !nodes[relation.From] || to == "" && !nodes[relation.To]:
+		case !nodes[id][relation.From] || to == "" && !nodes[targetProject][target]:
 			return RelationNodeMissing, workspace.RemoveRelationFix(id, relation)
 		case to == "" || externals[to] || named[to]:
 			return "", ""

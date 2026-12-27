@@ -53,11 +53,12 @@ type partReadRecord struct {
 
 // nodeReadRecord is a repository, or its part Path, or an external. Path is
 // null for the repository itself, External null for a repository or part, and
-// Repo and Path null for an external.
+// Repo and Path null for an external. Project is set only for a cross-Project target.
 type nodeReadRecord struct {
 	Repo     *RepoID `json:"repo"`
 	Path     *string `json:"path"`
 	External *string `json:"external"`
+	Project  *string `json:"project"`
 }
 
 // externalReadRecord is an external of the Project.
@@ -98,7 +99,7 @@ func nodeRead(n ProjectNode) nodeReadRecord {
 	if n.External != "" {
 		return nodeReadRecord{External: &n.External}
 	}
-	return nodeReadRecord{Repo: &n.Repo, Path: optional(n.Path)}
+	return nodeReadRecord{Repo: &n.Repo, Path: optional(n.Path), Project: optional(string(n.Project))}
 }
 
 // externalsRead is externals as project show gives them, in their order;

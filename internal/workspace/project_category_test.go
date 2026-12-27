@@ -442,7 +442,7 @@ func TestProjectShowJSONHasPartsAndRelations(t *testing.T) {
 		t.Fatalf("repositories in %s", out)
 	}
 	node := func(repo string, path any) map[string]any {
-		return map[string]any{"repo": repo, "path": path, "external": nil}
+		return map[string]any{"repo": repo, "path": path, "external": nil, "project": nil}
 	}
 	want := []map[string]any{
 		{"type": "backend", "strength": "strong", "label": nil, "from": node("web", nil), "to": node("api", nil)},
@@ -530,7 +530,9 @@ func TestProjectShowJSONHasStrengthLabelAndGroups(t *testing.T) {
 	if err := json.Unmarshal(out, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	node := func(repo string, path any) any { return map[string]any{"repo": repo, "path": path, "external": nil} }
+	node := func(repo string, path any) any {
+		return map[string]any{"repo": repo, "path": path, "external": nil, "project": nil}
+	}
 	if r := decoded.Relations[0]; r["type"] != "backend" || r["strength"] != "loose" || r["label"] != "REST" {
 		t.Fatalf("stored strength and label: %v", r)
 	}
@@ -560,7 +562,7 @@ func take(t *testing.T, m map[string]any, key string, want any) {
 // A Project without purpose, externals or under construction is shown as in
 // stage 1, except that each repository and part has purpose null and
 // under_construction false, each group under_construction false, each node
-// external null, externals is an empty list and the owner of the project
+// external and project null, externals is an empty list and the owner of the project
 // null.
 func TestProjectShowJSONWithoutStepTwoDataIsStepOneWithDefaults(t *testing.T) {
 	t.Parallel()
@@ -594,12 +596,15 @@ func TestProjectShowJSONWithoutStepTwoDataIsStepOneWithDefaults(t *testing.T) {
 		}
 	}
 	for _, r := range got["relations"].([]any) {
+		take(t, r.(map[string]any)["from"].(map[string]any), "project", nil)
+		take(t, r.(map[string]any)["to"].(map[string]any), "project", nil)
 		take(t, r.(map[string]any)["from"].(map[string]any), "external", nil)
 		take(t, r.(map[string]any)["to"].(map[string]any), "external", nil)
 	}
 	for _, g := range got["groups"].([]any) {
 		take(t, g.(map[string]any), "under_construction", false)
 		for _, n := range g.(map[string]any)["members"].([]any) {
+			take(t, n.(map[string]any), "project", nil)
 			take(t, n.(map[string]any), "external", nil)
 		}
 	}
@@ -610,7 +615,7 @@ func TestProjectShowJSONWithoutStepTwoDataIsStepOneWithDefaults(t *testing.T) {
 
 // purpose and under_construction are shown on repositories, parts and
 // groups, externals in their order, and an end in an external as
-// {"repo": null, "path": null, "external": <id>}.
+// {"repo": null, "path": null, "external": <id>, "project": null}.
 func TestProjectShowJSONHasPurposeExternalsAndUnderConstruction(t *testing.T) {
 	t.Parallel()
 	d, _, _ := relationFixture(t)
@@ -662,7 +667,7 @@ func TestProjectShowJSONHasPurposeExternalsAndUnderConstruction(t *testing.T) {
 	if want := []map[string]any{{"id": "maps", "name": "Map service"}, {"id": "pay", "name": "Payments"}}; !reflect.DeepEqual(decoded.Externals, want) {
 		t.Fatalf("externals in %s", out)
 	}
-	want := map[string]any{"type": "reads", "strength": "strong", "label": nil, "from": map[string]any{"repo": "api", "path": nil, "external": nil}, "to": map[string]any{"repo": nil, "path": nil, "external": "maps"}}
+	want := map[string]any{"type": "reads", "strength": "strong", "label": nil, "from": map[string]any{"repo": "api", "path": nil, "external": nil, "project": nil}, "to": map[string]any{"repo": nil, "path": nil, "external": "maps", "project": nil}}
 	if !slices.ContainsFunc(decoded.Relations, func(r map[string]any) bool { return reflect.DeepEqual(r, want) }) {
 		t.Fatalf("relation to an external in %s", out)
 	}

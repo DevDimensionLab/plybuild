@@ -334,7 +334,7 @@ func TestWorkspaceRepoCheckReportsMissingNodesGroupsAndUnknownValues(t *testing.
 		}
 	}
 	shown, err := runWorkspaceView(t, d, "project", "show", "project", "--format", "json")
-	if err != nil || !strings.Contains(shown, `"strength":"tight"`) || !strings.Contains(shown, `"area":"core","kind":"lib"`) || !strings.Contains(shown, `{"repo":"gone","path":null,"external":null}`) {
+	if err != nil || !strings.Contains(shown, `"strength":"tight"`) || !strings.Contains(shown, `"area":"core","kind":"lib"`) || !strings.Contains(shown, `{"repo":"gone","path":null,"external":null,"project":null}`) {
 		t.Fatalf("project show keeps the values as written: %s %v", shown, err)
 	}
 }

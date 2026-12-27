@@ -46,11 +46,13 @@ func RemoveRelationFix(project ProjectID, relation ProjectRelation) string {
 }
 
 // relationFlags are the flags that name relation on the command line, each
-// after a space: its type, --from and --to, or --to-external for an external.
+// after a space: its type, --from and target, including the target Project when set.
 func relationFlags(relation ProjectRelation) string {
-	to := " --to " + shellWord(relation.To.String())
+	to := " --to " + shellWord(relation.To.definition().String())
 	if relation.To.External != "" {
 		to = " --to-external " + shellWord(relation.To.External)
+	} else if relation.To.Project != "" {
+		to += " --to-project " + shellWord(string(relation.To.Project))
 	}
 	return " --type " + shellWord(relation.Type) + " --from " + shellWord(relation.From.String()) + to
 }
@@ -246,11 +248,17 @@ type ProjectNode struct {
 	Repo     RepoID
 	Path     string
 	External string
+	Project  ProjectID
 }
 
-// String is the node as the command line writes it: repo or repo:path, and
-// "external <id>" for an external.
-func (n ProjectNode) String() string { return n.definition().String() }
+// String is the displayed node, qualified when its repository belongs to another Project.
+func (n ProjectNode) String() string {
+	name := n.definition().String()
+	if n.Project != "" {
+		return name + " (Project " + string(n.Project) + ")"
+	}
+	return name
+}
 
 // ProjectRelation says that From has the relation Type to To. Strength and
 // Label are as stored; each is empty when not set.
@@ -261,7 +269,7 @@ type ProjectRelation struct {
 }
 
 func (n ProjectNode) definition() workspacedef.Node {
-	return workspacedef.Node{Repo: string(n.Repo), Path: n.Path, External: n.External}
+	return workspacedef.Node{Repo: string(n.Repo), Path: n.Path, External: n.External, Project: string(n.Project)}
 }
 
 func (r ProjectRelation) definition() workspacedef.Relation {
@@ -453,8 +461,8 @@ func RemoveProjectPart(d Dependencies, id ProjectID, repo RepoID, part string) (
 
 // AddProjectRelation gives Project id relation as a whole: the relation with
 // its type and nodes takes its strength and label, an empty one not set. Its
-// type and strength must be of the fixed lists, its label one line, and both
-// nodes a repository of the Project or a registered part of one.
+// type and strength must be of the fixed lists and its label one line.
+// The target can belong to another Project or be a registered external.
 func AddProjectRelation(d Dependencies, id ProjectID, relation ProjectRelation) (ProjectMetadataMutation, error) {
 	if err := ValidateRelationType(relation.Type); err != nil {
 		return ProjectMetadataMutation{}, err
@@ -501,7 +509,7 @@ func RemoveProjectRelation(d Dependencies, id ProjectID, relation ProjectRelatio
 
 // projectNode is n as a node of a Project.
 func projectNode(n workspacedef.Node) ProjectNode {
-	return ProjectNode{RepoID(n.Repo), n.Path, n.External}
+	return ProjectNode{Repo: RepoID(n.Repo), Path: n.Path, External: n.External, Project: ProjectID(n.Project)}
 }
 
 // projectRelations is relations in the order given; nil when there are none.
@@ -550,7 +558,7 @@ func definitionExternals(p workspacedef.Project) []ProjectExternal {
 func sortProjectRelations(relations []ProjectRelation) {
 	slices.SortStableFunc(relations, func(a, b ProjectRelation) int {
 		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.From.Repo, b.From.Repo), cmp.Compare(a.From.Path, b.From.Path),
-			cmp.Compare(a.To.Repo, b.To.Repo), cmp.Compare(a.To.Path, b.To.Path), cmp.Compare(a.To.External, b.To.External))
+			cmp.Compare(a.To.Repo, b.To.Repo), cmp.Compare(a.To.Path, b.To.Path), cmp.Compare(a.To.External, b.To.External), cmp.Compare(a.To.Project, b.To.Project))
 	})
 }
 

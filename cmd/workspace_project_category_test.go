@@ -207,7 +207,7 @@ func TestWorkspaceProjectPartAndRelationCommands(t *testing.T) {
 	}
 	out := run("part", "remove", "trip", "--repo", "api", "--path", "openapi", "--format", "json")
 	node := func(repo string, path any) map[string]any {
-		return map[string]any{"repo": repo, "path": path, "external": nil}
+		return map[string]any{"repo": repo, "path": path, "external": nil, "project": nil}
 	}
 	if err := json.Unmarshal([]byte(out), &removal); err != nil || removal.Kind != workspace.ProjectReadbackKind || removal.Changed == nil || !*removal.Changed ||
 		!reflect.DeepEqual(removal.Removed, []map[string]any{{"type": "contract_for", "strength": "loose", "label": nil, "from": node("api", "openapi"), "to": node("api", nil)}}) ||
@@ -496,7 +496,7 @@ func TestWorkspaceProjectPurposeExternalAndUnderConstructionCommands(t *testing.
 		!reflect.DeepEqual(api["parts"], []any{map[string]any{"path": "openapi", "category": "contract", "purpose": "Trip API", "under_construction": true}}) {
 		t.Fatalf("repositories in %s", out)
 	}
-	wantRelation := map[string]any{"type": "reads", "strength": "strong", "label": nil, "from": map[string]any{"repo": "api", "path": nil, "external": nil}, "to": map[string]any{"repo": nil, "path": nil, "external": "maps"}}
+	wantRelation := map[string]any{"type": "reads", "strength": "strong", "label": nil, "from": map[string]any{"repo": "api", "path": nil, "external": nil, "project": nil}, "to": map[string]any{"repo": nil, "path": nil, "external": "maps", "project": nil}}
 	if !reflect.DeepEqual(shown.Relations, []map[string]any{wantRelation}) || !reflect.DeepEqual(shown.Externals, []map[string]any{{"id": "maps", "name": "Map service"}}) ||
 		shown.Groups[0]["under_construction"] != true {
 		t.Fatalf("relations, externals and groups in %s", out)
@@ -566,4 +566,72 @@ func TestWorkspaceProjectRelationHelpGivesTheDirectionOfEveryType(t *testing.T) 
 			t.Errorf("no sentence %q gives the direction of --from and --to in:\n%s", relationType+": …", relation.Long)
 		}
 	}
+}
+
+func TestWorkspaceProjectRelationToAnotherProject(t *testing.T) {
+	t.Parallel()
+	d, root := viewFixture(t)
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runWorkspaceView(t, d, args...)
+		if err != nil {
+			t.Fatalf("workspace %v: %v\n%s", args, err, out)
+		}
+		return out
+	}
+	web := filepath.Join(root, "client", "web")
+	fixtureRepo(t, web)
+	if err := os.WriteFile(filepath.Join(web, ".gitignore"), []byte(".build/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("project", "add", "project", "--name", "Client", "--wrapper", filepath.Dir(web), "--repo", "web="+web, "--category", "web=ui")
+	repo := filepath.Join(root, "services", "api")
+	fixtureRepo(t, repo)
+	if err := os.Mkdir(filepath.Join(repo, "spec"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run("project", "add", "services", "--name", "Services", "--wrapper", filepath.Dir(repo), "--repo", "api="+repo, "--category", "api=service")
+	run("project", "part", "set", "services", "--repo", "api", "--path", "spec", "--category", "contract")
+	run("project", "relation", "add", "project", "--type", "reads", "--from", "web", "--to", "api:spec", "--to-project", "services")
+	if got := run("project", "show", "project"); !strings.Contains(got, "  reads: web -> api:spec (Project services)\n") {
+		t.Fatal(got)
+	}
+	var shown struct {
+		Relations []struct{ To map[string]any }
+	}
+	got := run("project", "show", "project", "--format", "json")
+	if err := json.Unmarshal([]byte(got), &shown); err != nil || len(shown.Relations) != 1 || !reflect.DeepEqual(shown.Relations[0].To, map[string]any{"repo": "api", "path": "spec", "external": nil, "project": "services"}) {
+		t.Fatalf("project show: %s, %v", got, err)
+	}
+	for _, tc := range []struct {
+		flags []string
+		want  string
+	}{
+		{[]string{"--to", "api", "--to-project", "absent"}, "Project absent is not defined"},
+		{[]string{"--to", "web", "--to-project", "services"}, "no repository or registered part of Project services"},
+		{[]string{"--to", "api:other", "--to-project", "services"}, "no repository or registered part of Project services"},
+		{[]string{"--to-external", "maps", "--to-project", "services"}, "--to-project"},
+	} {
+		args := append([]string{"project", "relation", "add", "project", "--type", "reads", "--from", "web"}, tc.flags...)
+		if _, err := runWorkspaceView(t, d, args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("workspace %v: %v, want %q", args, err, tc.want)
+		}
+	}
+	run("project", "move-member", "services", "--repo", "api", "--to", "backend="+repo)
+	if got := run("project", "show", "project"); !strings.Contains(got, "  reads: web -> backend:spec (Project services)\n") {
+		t.Fatal(got)
+	}
+	run("repo", "check", "--project", "project")
+	run("project", "part", "remove", "services", "--repo", "backend", "--path", "spec")
+	out, err := runWorkspaceView(t, d, "repo", "check", "--project", "project", "--format", "json")
+	var check struct{ Fixes map[string]string }
+	if err == nil || json.Unmarshal([]byte(out), &check) != nil {
+		t.Fatalf("repo check: %s, %v", out, err)
+	}
+	fix := check.Fixes["relation_node_missing"]
+	if fix != "ply workspace project relation remove project --type reads --from web --to backend:spec --to-project services" {
+		t.Fatalf("unexpected removal command %q", fix)
+	}
+	run(strings.Fields(fix)[2:]...)
+	run("repo", "check", "--project", "project")
 }
