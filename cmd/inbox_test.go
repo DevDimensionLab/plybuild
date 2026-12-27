@@ -195,7 +195,7 @@ func TestInboxErrorsAreTypedAndLeakNothing(t *testing.T) {
 		class string
 	}{
 		{"flag error", with("message", "list", "--format", "json", "--limit", "secret-limit"), inbox.ClassInvalidArguments},
-		{"unknown flag", with("message", "list", "--format", "json", "--secret-flag=x"), inbox.ClassInvalidArguments},
+		{"unknown flag", with("message", "list", "--format", "json", "--unknown=secret-value"), inbox.ClassInvalidArguments},
 		{"missing owner", []string{"message", "list", "--format", "json", "--project", "a"}, inbox.ClassInvalidArguments},
 		{"missing project", []string{"message", "list", "--format", "json", "--owner", "owner-1"}, inbox.ClassInvalidArguments},
 		{"dot owner", []string{"message", "list", "--format", "json", "--project", "a", "--owner", ".."}, inbox.ClassInvalidArguments},

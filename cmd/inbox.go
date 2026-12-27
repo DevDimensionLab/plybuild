@@ -36,9 +36,9 @@ func newInboxCommand(dependencies workspace.Dependencies) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
 	command.PersistentFlags().StringVar(&root, "workspace", "", "physical workspace root (default: the workspace containing the current directory)")
-	// Flag errors from pflag repeat the raw input, so only a fixed detail is kept.
+	// Flag errors from pflag repeat the raw input, so the detail names only the flag.
 	command.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		return inboxInvalidArguments("invalid flag")
+		return inboxInvalidArguments(flagErrorDetail(err))
 	})
 	command.AddCommand(newInboxV2Commands(func(project string) (string, error) {
 		d := dependencies

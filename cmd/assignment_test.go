@@ -201,7 +201,7 @@ func TestAssignmentErrorForms(t *testing.T) {
 		"unknown project":   {root, []string{"list", "--project", "nope"}, "workspace_project_not_found: project nope is not registered"},
 		"invalid project":   {root, []string{"list", "--project", "Nope/../x"}, "workspace_project_invalid_arguments: could not resolve project Nope/../x"},
 		"no project at cwd": {root, []string{"list"}, "workspace_project_invalid_arguments: project is required: 0 projects contain the current directory"},
-		"unknown flag":      {a, []string{"list", "--secret=/abs/path"}, "assignment_invalid_arguments: invalid flag"},
+		"unknown flag":      {a, []string{"list", "--secret=/abs/path"}, "assignment_invalid_arguments: unknown flag: --secret"},
 		"bad format":        {a, []string{"list", "--format", "yaml"}, "assignment_invalid_arguments: --format must be text or json"},
 		"show without id":   {a, []string{"show"}, "assignment_invalid_arguments: expected 1 positional arguments, got 0"},
 		"list with args":    {a, []string{"list", "x"}, "assignment_invalid_arguments: expected 0 positional arguments, got 1"},
@@ -444,7 +444,7 @@ func TestAssignmentRefArgumentErrors(t *testing.T) {
 	}
 	for _, command := range []string{"show", "take", "done", "release"} {
 		_, err := runAssignment(t, a, "", command, "ASSIGNMENT-1", "--ref", "PLAN-1")
-		requireAssignmentError(t, err, "assignment_invalid_arguments: invalid flag")
+		requireAssignmentError(t, err, "assignment_invalid_arguments: unknown flag: --ref")
 	}
 }
 

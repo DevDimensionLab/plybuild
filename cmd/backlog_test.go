@@ -535,13 +535,13 @@ func TestBacklogStatusValuesAreValidatedBeforeProjectLookup(t *testing.T) {
 
 func TestBacklogFlagErrorsDoNotRepeatFlagInput(t *testing.T) {
 	f := newBacklogFixture(t, "ply")
-	for _, args := range [][]string{
-		{"list", "--project", "ply", "--secret=/abs/hemmelig-tekst"},
-		{"add", "--project", "ply", "--title"},
-		{"list", "--project", "ply", "-/abs/hemmelig-tekst"},
+	for args, want := range map[*[]string]string{
+		{"list", "--project", "ply", "--secret=/abs/hemmelig-tekst"}: "unknown flag: --secret",
+		{"add", "--project", "ply", "--title"}:                       "flag needs an argument: --title",
+		{"list", "--project", "ply", "-/abs/hemmelig-tekst"}:          "unknown shorthand flag: -/",
 	} {
-		if _, err := f.run("", args...); err == nil || err.Error() != backlog.ClassInvalidArguments+": invalid flag" {
-			t.Fatalf("backlog %v: err = %v", args, err)
+		if _, err := f.run("", (*args)...); err == nil || err.Error() != backlog.ClassInvalidArguments+": "+want {
+			t.Fatalf("backlog %v: err = %v", *args, err)
 		}
 	}
 }
@@ -1370,7 +1370,7 @@ func TestBacklogAssessRejectsInvalidInputWithoutWriting(t *testing.T) {
 		{name: "no agent", set: map[string]string{"--agent": ""}, want: "--agent <name> is required"},
 		{name: "bad checked", extra: []string{"--checked", "code"}, want: "checked must be <repo>@<commit> with 7 to 64 hexadecimal digits"},
 		{name: "long next", extra: []string{"--next", strings.Repeat("ø", 1001)}, want: "next must be UTF-8 of at most 1000 characters"},
-		{name: "clear", extra: []string{"--clear"}, want: "invalid flag"},
+		{name: "clear", extra: []string{"--clear"}, want: "unknown flag: --clear"},
 	} {
 		args := []string{"assess", item.ID, "--project", "ply"}
 		for _, flag := range []string{"--outcome", "--why", "--agent"} {
@@ -1494,7 +1494,7 @@ func TestBacklogLegacyWhenCommandAndFlagAreRejected(t *testing.T) {
 	for _, test := range []struct {
 		args []string
 		want string
-	}{{[]string{"when"}, "unknown backlog command"}, {[]string{"list", "--when", "night", "--project", "ply"}, "invalid flag"}} {
+	}{{[]string{"when"}, "unknown backlog command"}, {[]string{"list", "--when", "night", "--project", "ply"}, "unknown flag: --when"}} {
 		_, err := f.run("", test.args...)
 		if err == nil {
 			t.Errorf("%v was accepted", test.args)

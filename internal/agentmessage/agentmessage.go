@@ -217,6 +217,26 @@ func Recipient(records []agentregister.Record, name string) (project, repo strin
 	return project, repo, nil
 }
 
+// Defined is a Project an agent is defined in and the repo of its definition.
+type Defined struct{ Project, Repo string }
+
+// DefinedRecipient returns the Project a message to name is stored in and the
+// repo it concerns when no register post has the name, from the Projects name
+// is defined in: it must be defined in exactly one.
+func DefinedRecipient(defined []Defined, name string) (project, repo string, err error) {
+	switch len(defined) {
+	case 0:
+		return "", "", &assignment.Error{Class: ClassRecipientUnknown, Detail: "no agent is registered as " + name}
+	case 1:
+		return defined[0].Project, defined[0].Repo, nil
+	}
+	projects := make([]string, len(defined))
+	for i, d := range defined {
+		projects[i] = d.Project
+	}
+	return "", "", &assignment.Error{Class: ClassRecipientProject, Detail: name + " is registered nowhere and defined in several Projects: " + strings.Join(projects, ", ")}
+}
+
 // Log returns the attempts logged for one Assignment, oldest first; none when
 // nothing is logged. A file that is not a log (no attempts list, or an attempt
 // without time or outcome) fails this Assignment only; outcomes and reasons

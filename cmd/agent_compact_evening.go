@@ -129,7 +129,7 @@ func newAgentCompactEveningCommand(d agentMessageDependencies) *cobra.Command {
 			return d.compactEvening(cmd.OutOrStdout(), cmd.ErrOrStderr(), rule, dryRun, format)
 		},
 	}
-	command.SetFlagErrorFunc(func(*cobra.Command, error) error { return assignmentInvalidArguments("invalid flag") })
+	command.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return assignmentInvalidArguments(flagErrorDetail(err)) })
 	command.Flags().IntVar(&rule.threshold, "threshold", eveningThreshold, "minimum context use in percent for sending a preparation message")
 	command.Flags().IntVar(&rule.low, "low-threshold", eveningLow, "minimum context use in percent for sending a preparation message to a still agent")
 	command.Flags().DurationVar(&rule.idleFor, "idle-for", eveningIdleFor, "how long the agent's Ply status must be unchanged for --low-threshold")

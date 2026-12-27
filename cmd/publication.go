@@ -77,9 +77,9 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			return cmd.Help()
 		},
 	}
-	// Flag errors from pflag repeat the raw input, so only a fixed detail is kept.
-	command.SetFlagErrorFunc(func(*cobra.Command, error) error {
-		return publicationInvalidArguments("invalid flag")
+	// Flag errors from pflag repeat the raw input, so the detail names only the flag.
+	command.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return publicationInvalidArguments(flagErrorDetail(err))
 	})
 
 	var project, format string

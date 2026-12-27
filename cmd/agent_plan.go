@@ -89,7 +89,7 @@ func newAgentPlanCommand(d agentRegisterDependencies) *cobra.Command {
 		}
 		return write(cmd, r)
 	}
-	flagError := func(*cobra.Command, error) error { return agentRegisterInvalidArguments("invalid flag") }
+	flagError := func(_ *cobra.Command, err error) error { return agentRegisterInvalidArguments(flagErrorDetail(err)) }
 	set := &cobra.Command{
 		Use:   "set [<project>:]PLAN-<n>",
 		Short: "Set the plan of this session's post",
@@ -115,7 +115,7 @@ func newAgentPlanCommand(d agentRegisterDependencies) *cobra.Command {
 	}
 	for _, c := range []*cobra.Command{set, clearCommand} {
 		c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
-		// Flag errors from pflag repeat the raw input, so only a fixed detail is kept.
+		// Flag errors from pflag repeat the raw input, so the detail names only the flag.
 		c.SetFlagErrorFunc(flagError)
 		command.AddCommand(c)
 	}

@@ -223,9 +223,21 @@ they do not know.
 
 A directory of a repository that is something else than the repository, such as the API contract
 inside a service, is registered as a part with its own category, and relations say what the
-repositories and parts of a Project are to each other (`backend`, `contract_for`, `client_for`,
-`infra_for`, `copy_of`, `runs`, `reads`, `shows`, `tests_with`, `installs`; with the last five,
-`--from` is the node that runs, reads, shows, tests with or installs `--to`). A node is a
+repositories and parts of a Project are to each other. The type says how `--from` and `--to`
+relate:
+
+- `backend`: `--to` is the backend of `--from`.
+- `contract_for`: `--from` is the contract for `--to`.
+- `client_for`: `--from` is a client for `--to`.
+- `infra_for`: `--from` is infrastructure for `--to`.
+- `copy_of`: `--from` is a copy of `--to`.
+- `runs`: `--from` runs `--to`.
+- `reads`: `--from` reads `--to`.
+- `shows`: `--from` shows `--to`.
+- `tests_with`: `--from` tests with `--to`.
+- `installs`: `--from` installs `--to`.
+
+A node is a
 repository, `<repo-id>`, or a registered part, `<repo-id>:<path>`. A relation can instead end
 in an external, a node outside the Project such as a service of others, registered with an ID and
 a name and given as `--to-external <id>`; it never starts in one. Groups gather nodes under an
@@ -1508,6 +1520,9 @@ error it cannot resolve itself.
 
 `ply agent message send <name>` stores a message to a registered agent and types
 one line naming it into the agent's terminal (see `ply agent message --help`).
+An agent that is defined but has never registered gets the message stored in the
+one Project that defines it, with the repo of the definition, as `not_delivered
+recipient_not_running retry`; a name defined in several Projects is refused.
 A message that is not delivered for a reason that passes (the recipient is busy,
 blocked or not running, its input field has text, Herdr does not answer) is tried
 again by `ply agent message deliver --pending`, which a `ply loop` job runs for
@@ -1572,6 +1587,9 @@ An agent definition may have `"design": true` (set with `ply agent define`, show
 `ply agent definition list` and `show`, left out when false). It says the agent's work
 is design; `ply backlog pipeline` shows that agent's items in work as `design`.
 
+`ply agent definition list` and `show` write JSON only; `--format json` is accepted
+and any other format is refused. A Project without definitions lists `[]`.
+
 An agent Ply starts with `ply agent start` (also `--here`), `ply workflow goal-start
 --apply` or `ply agent assignment` writes below `.build/` where Git ignores `.build/`.
 Ply writes no ignore rule itself. Two parts are set independently:
@@ -1620,7 +1638,9 @@ Make's Go targets run through `scripts/with-go`, which requires `PLY_GO` to be
 the absolute path of a Go binary reporting the exact go.mod `toolchain` under
 `GOTOOLCHAIN=local`. It puts that binary first on `PATH`, so child `go` calls
 use it too, and fails before building on a missing or different Go. Use
-`PLY_GO=... scripts/with-go <command>` for direct `go test` or `go build` runs.
+`PLY_GO=... scripts/with-go go test ...` for direct `go test` or `go build` runs; a
+first argument that is a go subcommand (`scripts/with-go test ...`) is refused with
+exit 2.
 An explicit `GO=<path>` bypasses the selector and is a test seam only.
 
 Local, reproducible build output lives under `.build/` in the worktree that

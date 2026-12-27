@@ -248,7 +248,7 @@ func TestEveningValidatesRuleFlags(t *testing.T) {
 		{[]string{"--threshold", "15"}, "--low-threshold must not be above --threshold"},
 		{[]string{"--idle-for", "0s"}, "--idle-for must be above zero"},
 		{[]string{"--idle-for", "-5m"}, "--idle-for must be above zero"},
-		{[]string{"--idle-for", "soon"}, "invalid flag"},
+		{[]string{"--idle-for", "soon"}, "invalid value for --idle-for"},
 	} {
 		_, herdr := compactWorld(t)
 		_, err := runEvening(t, herdr, func() time.Time { return registerNow }, append(tc.args, "--dry-run")...)

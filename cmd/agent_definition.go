@@ -177,7 +177,11 @@ func newAgentDefinitionCommands(d workspace.Dependencies) []*cobra.Command {
 			args = cobra.NoArgs
 			use = op
 		}
-		definition.AddCommand(&cobra.Command{Use: use, Short: strings.ToUpper(op[:1]) + op[1:] + " agent definitions", Args: args, RunE: func(c *cobra.Command, args []string) error {
+		format := "json"
+		command := &cobra.Command{Use: use, Short: strings.ToUpper(op[:1]) + op[1:] + " agent definitions", Args: args, RunE: func(c *cobra.Command, args []string) error {
+			if format != "json" {
+				return fmt.Errorf("--format %s is not supported; agent definitions have only json", format)
+			}
 			root, defs, err := agentDefinitions(d)
 			if err != nil {
 				return err
@@ -199,7 +203,11 @@ func newAgentDefinitionCommands(d workspace.Dependencies) []*cobra.Command {
 				return err
 			}
 			if op == "list" {
-				return writeAssignmentJSON(c.OutOrStdout(), p.Agents)
+				agents := p.Agents
+				if agents == nil {
+					agents = []workspacedef.Agent{}
+				}
+				return writeAssignmentJSON(c.OutOrStdout(), agents)
 			}
 			a, err := findAgentDefinition(p, args[0])
 			if err != nil {
@@ -222,7 +230,11 @@ func newAgentDefinitionCommands(d workspace.Dependencies) []*cobra.Command {
 				return false, nil
 			}, func(workspacedef.Definitions) error { return nil })
 			return err
-		}})
+		}}
+		if op != "remove" {
+			command.Flags().StringVar(&format, "format", "json", "output format (only json)")
+		}
+		definition.AddCommand(command)
 	}
 	return []*cobra.Command{define, definition}
 }

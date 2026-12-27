@@ -3,6 +3,7 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -328,6 +329,13 @@ type sentMessage struct {
 func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentregister.Record, to, from, title string, body io.Reader, repos, refs []string, approval *assignment.Approval) (sentMessage, error) {
 	var sent sentMessage
 	recipientProject, repo, err := agentmessage.Recipient(records, to)
+	if unknown := (*assignment.Error)(nil); errors.As(err, &unknown) && unknown.Class == agentmessage.ClassRecipientUnknown {
+		// An agent that never registered is reached through its definition.
+		var defined []agentmessage.Defined
+		if defined, err = d.definedIn(to); err == nil {
+			recipientProject, repo, err = agentmessage.DefinedRecipient(defined, to)
+		}
+	}
 	if err != nil {
 		return sent, err
 	}
@@ -370,6 +378,23 @@ func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentr
 		return sent, err
 	}
 	return d.deliverStoredMessage(stderr, resolved, added)
+}
+
+// definedIn lists the Projects of the workspace that define an agent named name.
+func (d agentMessageDependencies) definedIn(name string) ([]agentmessage.Defined, error) {
+	_, defs, err := agentDefinitions(d.register.workspace)
+	if err != nil {
+		return nil, err
+	}
+	var defined []agentmessage.Defined
+	for _, p := range defs.Projects {
+		for _, agent := range p.Agents {
+			if agent.Name == name {
+				defined = append(defined, agentmessage.Defined{Project: p.ID, Repo: agent.Repo})
+			}
+		}
+	}
+	return defined, nil
 }
 
 // unprefixedRef matches an Assignment or PLAN ID without a "project:" prefix.
@@ -589,8 +614,8 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 	}
 	add := func(c *cobra.Command) *cobra.Command {
 		c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
-		// Flag errors from pflag repeat the raw input, so only a fixed detail is kept.
-		c.SetFlagErrorFunc(func(*cobra.Command, error) error { return assignmentInvalidArguments("invalid flag") })
+		// Flag errors from pflag repeat the raw input, so the detail names only the flag.
+		c.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return assignmentInvalidArguments(flagErrorDetail(err)) })
 		command.AddCommand(c)
 		return c
 	}
@@ -599,7 +624,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 		Use:   "send <name> --title <title> [--repo <repo-id>]... [--ref <ref>]... [--approval <hiq_id>=<option-id>]",
 		Short: "Store a message to the agent with that name and deliver it once",
 		Long: "The text is read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). <name> is the name the recipient is registered with (ply agent list); from is owner when no agent session is present, the registered name inside an agent session, or loop:<job> in a run of a ply loop job: Ply finds the job from PLY_LOOP_RUN_ID in its run records and refuses an ID that is not a running run whose job holds its run lock.\n" +
-			"The posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. The title is one line without control characters.\n" +
+			"The posts with the name must share one Project of this workspace; the message is stored there. Without --repo the repo of the recipient's post is used. When no post has the name, the agent definition decides: a name defined in exactly one Project is stored there with the repo of the definition and delivered when the agent runs, and a name defined in several Projects is refused. The title is one line without control characters.\n" +
 			"Each --ref is one free-text reference to what the message is about or answers, such as ASSIGNMENT-7 or plyapp:ASSIGNMENT-12, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters. Ply stores them and never resolves them; ply assignment list --ref finds the message. The line typed into the recipient's terminal does not change.\n" +
 			"The message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types «<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>».\n" +
 			"For a working Codex, Ply waits for the line to appear in the input field, presses Tab once, and checks that the field is empty and the line is queued or submitted.\n" +

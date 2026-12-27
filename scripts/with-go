@@ -12,6 +12,10 @@ fail() {
 }
 
 [[ $# -gt 0 ]] || fail 'usage: PLY_GO=/abs/sdk/bin/go scripts/with-go command [args...]'
+case $1 in
+test | build | vet | run | install | fmt | mod | list | env | get | generate | tool | version | clean | doc | work)
+	fail "$1 is a go subcommand; run scripts/with-go go $1 ..." ;;
+esac
 selected=${PLY_GO-}
 [[ $selected == /* && ${selected##*/} == go && -f $selected && -x $selected ]] ||
 	fail 'PLY_GO must be an absolute path to the selected go binary'

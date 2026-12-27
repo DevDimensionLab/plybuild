@@ -96,4 +96,17 @@ grep -Fq "with-go: cannot query the selected go: $failing_root/bin/go" "$run_roo
 	fail 'nonzero version probe did not explain the failed query'
 [[ ! -s "$run_root/failing" ]] || fail 'nonzero version probe ran the command'
 
-printf 'with-go contract: PASS (explicit go1.27.4 beats stale PATH, GOTOOLCHAIN, and GOROOT; missing, relative, and wrong selections and failed probes fail closed)\n'
+# A go subcommand without go in front would run another program, such as the
+# shell's test, and could pass without running Go at all.
+for subcommand in test build vet run install fmt mod list env get generate tool version clean doc work; do
+	: >"$calls_file"
+	status=0
+	env PLY_GO="$selected_root/bin/go" PATH="$stale_root/bin:/usr/bin:/bin" FAKE_GO_CALLS="$calls_file" \
+		"$wrapper" "$subcommand" ./pkg >"$run_root/sub-$subcommand" 2>"$run_root/sub-$subcommand.err" || status=$?
+	[[ $status -eq 2 ]] || fail "first argument $subcommand gave exit $status, want 2"
+	grep -Fxq "with-go: $subcommand is a go subcommand; run scripts/with-go go $subcommand ..." "$run_root/sub-$subcommand.err" ||
+		{ cat "$run_root/sub-$subcommand.err" >&2; fail "first argument $subcommand did not show the form with go"; }
+	[[ ! -s "$run_root/sub-$subcommand" && ! -s "$calls_file" ]] || fail "first argument $subcommand ran a command or any go"
+done
+
+printf 'with-go contract: PASS (explicit go1.27.4 beats stale PATH, GOTOOLCHAIN, and GOROOT; missing, relative, and wrong selections, failed probes and a go subcommand without go fail closed)\n'

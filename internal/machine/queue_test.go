@@ -298,7 +298,7 @@ func queueHelper(args []string) int {
 			return 99
 		}
 		return code
-	case "spawn": // spawn <parent> <child> <direct|orphan>: start a child, as go test starts a test binary, and wait; ignore makes the parent ignore SIGTERM; orphan starts the child through a process that ends before spawn says started
+	case "spawn": // spawn <parent> <child> <direct|orphan|own-group>: start a child, as go test starts a test binary, and wait; ignore makes the parent ignore SIGTERM; orphan starts the child through a process that ends before spawn says started; own-group starts it in a process group of its own and says its group first
 		if args[1] == "ignore" {
 			signal.Ignore(syscall.SIGTERM)
 		}
@@ -308,14 +308,14 @@ func queueHelper(args []string) int {
 			if err := middle.Run(); err != nil {
 				return 96
 			}
-		} else if code := startChild(args[2]); code != 0 {
+		} else if code := startChild(args[2], args[3] == "own-group"); code != 0 {
 			return code
 		}
 		fmt.Println("started in group", syscall.Getpgrp())
 		time.Sleep(2 * time.Minute)
 		return 0
 	case "middle": // middle <child>: start the child and end when it has set up its signals, as sh -c 'child & exit 0'
-		return startChild(args[1])
+		return startChild(args[1], false)
 	case "child": // child <ignore|trap|default|stay>: the child of spawn; it holds stdout until it ends
 		switch args[1] {
 		case "ignore":
@@ -387,18 +387,22 @@ func queueHelper(args []string) int {
 
 // startChild starts the child helper with mode and returns when it has set up
 // its signals.
-func startChild(mode string) int {
+func startChild(mode string, ownGroup bool) int {
 	ready, readyW, err := os.Pipe()
 	if err != nil {
 		return 97
 	}
 	child := exec.Command(os.Args[0], helperCommand("child", mode)[1:]...)
 	child.Stdout, child.Stderr, child.ExtraFiles = os.Stdout, os.Stderr, []*os.File{readyW}
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: ownGroup}
 	if err := child.Start(); err != nil {
 		return 96
 	}
 	_ = readyW.Close()
 	_, _ = io.Copy(io.Discard, ready)
+	if ownGroup {
+		fmt.Println("child in group", child.Process.Pid)
+	}
 	return 0
 }
 
@@ -504,6 +508,18 @@ func (r *queuedRun) outputEnds() {
 	if rest, err := io.ReadAll(r.stdout); err != nil || len(rest) != 0 {
 		r.t.Fatalf("stdout %q, %v, want it to end", rest, err)
 	}
+}
+
+// childGroup reads the line of a spawn own-group command that names the group
+// of its child and has the cleanup kill that group.
+func (r *queuedRun) childGroup() {
+	r.t.Helper()
+	line := r.line(r.stdout, "stdout")
+	group, err := strconv.Atoi(strings.TrimPrefix(line, "child in group "))
+	if err != nil {
+		r.t.Fatalf("stdout %q, want child in group <pgid>", line)
+	}
+	r.t.Cleanup(func() { _ = syscall.Kill(-group, syscall.SIGKILL) })
 }
 
 // started reads the line of a spawn command that it runs, checks that the
@@ -724,6 +740,22 @@ func TestQueuedRunPassesInterruptAndQuitToItsCommandOnce(t *testing.T) {
 	}
 }
 
+// A signal the run passes on reaches also a descendant of the command in a
+// process group of its own, once.
+func TestQueuedRunPassesTerminateToAChildInItsOwnProcessGroup(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	run := startRun(t, dir, "go-test", "", helperCommand("spawn", "default", "trap", "own-group"))
+	run.notice(noticeStarting)
+	run.childGroup()
+	run.started()
+	run.signal(syscall.SIGTERM)
+	run.output("child got terminated")
+	if code := run.wait().ExitCode(); code != 128+int(syscall.SIGTERM) {
+		t.Fatalf("exit %d, want %d", code, 128+int(syscall.SIGTERM))
+	}
+	run.outputEnds()
+}
+
 func TestQueuedRunWhoseCommandDiesOfASignalEndsWith128PlusTheSignal(t *testing.T) {
 	dir, file := filepath.Join(t.TempDir(), "queue"), filepath.Join(t.TempDir(), "held")
 	run := startHolding(t, dir, "go-test", file)
@@ -738,19 +770,26 @@ func TestQueuedRunWhoseCommandDiesOfASignalEndsWith128PlusTheSignal(t *testing.T
 
 // go test ends on SIGTERM without stopping the test binary it has started, so
 // the run stops the whole process group of the command, also a process whose
-// parent ended before the timeout, and kills it when it ignores SIGTERM. The
-// grace never runs out in these cases: the run ends because the group is gone.
+// parent ended before the timeout, and kills it when it ignores SIGTERM. A
+// descendant of the command in a process group of its own, as a server a test
+// starts, is stopped with the group. The grace never runs out in these cases:
+// the run ends because the group and that descendant are gone.
 func TestQueuedRunPastItsTimeoutStopsTheProcessGroupOfItsCommandAndEndsWith124(t *testing.T) {
 	for name, tc := range map[string]struct{ parent, child, start string }{
 		"the group ends on SIGTERM":                     {"default", "trap", "direct"},
 		"a child left without parent ends on SIGTERM":   {"default", "trap", "orphan"},
 		"a child left without parent ignores SIGTERM":   {"default", "ignore", "orphan"},
 		"the command and its child both ignore SIGTERM": {"ignore", "ignore", "direct"},
+		"a child in its own group ends on SIGTERM":      {"default", "trap", "own-group"},
+		"a child in its own group ignores SIGTERM":      {"default", "ignore", "own-group"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "queue")
 			run := startTimedRun(t, dir, helperCommand("spawn", tc.parent, tc.child, tc.start))
 			run.notice(noticeStarting)
+			if tc.start == "own-group" {
+				run.childGroup()
+			}
 			run.started()
 			run.signal(syscall.SIGUSR1)
 			run.notice("ply machine run: the command ran past --timeout 15m0s; stopping it")
@@ -817,5 +856,36 @@ func TestAwaitCommandPrefersTheEndOfTheCommandToItsTimeout(t *testing.T) {
 		if timedOut, err := awaitCommand(done, expired, nil, func(os.Signal) {}); timedOut || err != nil {
 			t.Fatalf("timed out %v, error %v, want the end of the command", timedOut, err)
 		}
+	}
+}
+
+// A descendant outside the group is known by pid and start time: a pid the
+// table shows with another start time is another process and gets no signal,
+// and pid 0, 1, negative pids and Ply's own pid are never descendants.
+func TestOutsideTargetsAreKnownByPidAndStartTime(t *testing.T) {
+	const leader, self = 100, 50
+	start := "Sun Dec 27 02:31:54 2026"
+	table := strings.Join([]string{
+		"    1     0     1 Fri Nov 27 21:58:23 2026    ",
+		"  100    50   100 " + start,
+		"  101   100   101 " + start, // new descendant in its own group
+		"  102   100   100 " + start, // in the group: the group signal reaches it
+		"  103   100   103 Sun Dec 27 02:40:00 2026", // pid reused: was known with another start
+		"   50   100    50 " + start, // Ply's own pid under the leader
+		"    0   100     0 " + start,
+		"   -5   100    -5 " + start,
+		"  bad   100   100 " + start,
+	}, "\n")
+	known := map[int]string{103: start, 104: start} // 104 is gone from the table
+	got := outsideTargets(table, leader, self, known)
+	if !reflect.DeepEqual(got, []int{101}) {
+		t.Fatalf("targets %v, want [101]", got)
+	}
+	if want := map[int]string{101: start}; !reflect.DeepEqual(known, want) {
+		t.Fatalf("known %v, want %v", known, want)
+	}
+	// A later table with 101 started again under the same pid sends nothing to it.
+	if got := outsideTargets("  101     1   101 Sun Dec 27 03:00:00 2026\n", leader, self, known); len(got) != 0 || len(known) != 0 {
+		t.Fatalf("targets %v, known %v, want none", got, known)
 	}
 }

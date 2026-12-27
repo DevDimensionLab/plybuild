@@ -396,7 +396,7 @@ func TestPlanRejectsInvalidArguments(t *testing.T) {
 		"show bad revision":       {"show", "PLAN-1", "--project", "a", "--revision", "0"},
 		"bad format":              {"list", "--project", "a", "--format", "xml"},
 		"bad status":              {"list", "--project", "a", "--status", "paused"},
-		"unknown flag":            {"list", "--project", "a", "--secret-input"},
+		"unknown flag":            {"list", "--project", "a", "--unknown=secret-input"},
 		"extra argument":          {"show", "PLAN-1", "PLAN-2", "--project", "a"},
 		"bad id":                  {"show", "PLAN-01", "--project", "a"},
 		"unknown subcommand":      {"remove"},

@@ -555,7 +555,15 @@ func TestAgentMessageSendWithRefsStoresThemAndTypesTheSameLine(t *testing.T) {
 func TestAssignmentAddHasNoRecipientFlag(t *testing.T) {
 	root, herdr := messageWorld(t)
 	_, err := runMessage(t, herdr, root, "tekst\n", "assignment", "add", "--to", "b-plan", "--title", "T", "--repo", "b-app", "--project", "b")
-	requireAssignmentError(t, err, "assignment_invalid_arguments: invalid flag")
+	requireAssignmentError(t, err, "assignment_invalid_arguments: unknown flag: --to")
+	requireNoMessages(t, herdr, root)
+}
+
+// A flag error names the flag, as for --project, which send does not have.
+func TestAgentMessageSendFlagErrorNamesTheFlag(t *testing.T) {
+	root, herdr := messageWorld(t)
+	_, err := runMessage(t, herdr, root+"/a/app", "tekst\n", "agent", "message", "send", "b-plan", "--title", "T", "--project", "b")
+	requireAssignmentError(t, err, "assignment_invalid_arguments: unknown flag: --project")
 	requireNoMessages(t, herdr, root)
 }
 
@@ -566,6 +574,47 @@ func TestAgentMessageSendTakesTheRepoFromTheFlagWhenThePostHasNone(t *testing.T)
 	out, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "c-plan", "--title", "T", "--repo", "b-app")
 	// c-plan has no live session: stored, delivered when it runs again.
 	if err != nil || out != "ASSIGNMENT-1\nnot_delivered recipient_not_running retry\n" {
+		t.Fatalf("out %q, %v", out, err)
+	}
+}
+
+// A defined agent that never registered gets the message stored in the
+// Project of its definition, and Ply delivers it when the agent runs.
+func TestAgentMessageSendToADefinedAgentWithoutRegisterPostStoresItForLater(t *testing.T) {
+	root, herdr := messageWorld(t)
+	defineMessageTestAgent(t, root, "b", "b-app", "c-plan")
+	out, err := runMessage(t, herdr, root+"/a/app", "tekst\n", "agent", "message", "send", "c-plan", "--title", "T")
+	if err != nil || out != "ASSIGNMENT-1\nnot_delivered recipient_not_running retry\n" {
+		t.Fatalf("out %q, %v", out, err)
+	}
+	if out, err := runMessage(t, herdr, root, "", "assignment", "show", "ASSIGNMENT-1", "--project", "b", "--format", "json"); err != nil || !strings.Contains(out, `"b-app"`) || !strings.Contains(out, `"to": "c-plan"`) {
+		t.Fatalf("show %q, %v", out, err)
+	}
+	const session = "c-plan-session"
+	registerPost(t, agentregister.Record{Actor: "claude:" + session, Name: "c-plan", Project: "b", Repo: "b-app", Cwd: filepath.Join(root, "b", "app")})
+	started := herdrAgent("claude", session, "w1:p3", "w1:t3", root)
+	started.Status = "idle"
+	herdr.agents = []agentwork.Observation{started}
+	if out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "b"); err != nil || len(herdr.sent) != 1 {
+		t.Fatalf("pending %q, %v, sent %q", out, err, herdr.sent)
+	}
+}
+
+func TestAgentMessageSendRefusesAnUnregisteredNameDefinedInSeveralProjects(t *testing.T) {
+	root, herdr := messageWorld(t)
+	defineMessageTestAgent(t, root, "a", "a-app", "c-plan")
+	defineMessageTestAgent(t, root, "b", "b-app", "c-plan")
+	_, err := runMessage(t, herdr, root+"/a/app", "tekst\n", "agent", "message", "send", "c-plan", "--title", "T")
+	requireAssignmentError(t, err, "recipient_project_invalid: c-plan is registered nowhere and defined in several Projects: a, b")
+	requireNoMessages(t, herdr, root)
+}
+
+// A register post decides the Project before a definition in another one.
+func TestAgentMessageSendPrefersTheRegisterPostToTheDefinition(t *testing.T) {
+	root, herdr := messageWorld(t)
+	defineMessageTestAgent(t, root, "a", "a-app", "b-plan")
+	out, err := runMessage(t, herdr, root+"/a/app", "tekst\n", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
+	if err != nil || !strings.Contains(out, `"project": "b"`) {
 		t.Fatalf("out %q, %v", out, err)
 	}
 }

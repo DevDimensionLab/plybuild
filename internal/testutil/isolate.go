@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,10 +22,27 @@ import (
 // The directory is removed afterwards. Every test package calls it from
 // TestMain: func TestMain(m *testing.M) { os.Exit(testutil.Isolate(m)) }.
 //
+// A new suite also drops the caller's agent session: every PLY_AGENT_*
+// variable and the other session variables Ply reads (sessionVariables), so a
+// test gives the same result in an agent's pane and in a plain terminal.
+//
 // A test binary that an isolated test starts again, such as a helper process,
 // keeps the directory and environment its parent gave it.
 func Isolate(m *testing.M) int {
+	// testenv marks the environment of a suite it isolates with this variable.
+	_, helper := os.LookupEnv("TESTKIT_ISOLATION")
 	return testenv.IsolateMain(func() int {
+		if !helper {
+			for _, entry := range os.Environ() {
+				name, _, _ := strings.Cut(entry, "=")
+				if strings.HasPrefix(name, "PLY_AGENT_") || slices.Contains(sessionVariables, name) {
+					if err := os.Unsetenv(name); err != nil {
+						fmt.Fprintf(os.Stderr, "testutil.Isolate: %v\n", err)
+						return 1
+					}
+				}
+			}
+		}
 		root := os.Getenv("TMPDIR")
 		for name, dir := range map[string]string{
 			"CLAUDE_CONFIG_DIR": "providers/claude",
@@ -51,6 +69,14 @@ func Isolate(m *testing.M) int {
 		}
 		return m.Run()
 	})
+}
+
+// sessionVariables are the variables besides PLY_AGENT_* that describe the
+// agent session, loop run or Herdr pane a suite is started from.
+var sessionVariables = []string{
+	"PLY_ACTOR", "PLY_LOOP_RUN_ID", "PLY_SLACK_WEBHOOK_URL",
+	"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
+	"HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_WORKSPACE_ID",
 }
 
 // within reports whether path is root or lies below it. A value a parent test

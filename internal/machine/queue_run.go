@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -46,12 +48,15 @@ type QueuedRun struct {
 // A run that waits handles no signal: its place goes with the process. The
 // command runs in a process group of its own. While it runs, INT, QUIT, TERM
 // and HUP are passed on to that group, once for each the run gets; the terminal
-// reaches only the run, which is in its foreground group.
+// reaches only the run, which is in its foreground group. Each signal reaches
+// also the descendants of the command in another process group, read from the
+// process tree before the signal is sent, and those found before.
 //
-// A command that runs past Timeout is stopped with its whole process group:
-// SIGTERM to the group, and SIGKILL to the group when it is not gone after
-// KillAfter. Signals are still passed on meanwhile. A process that has left
-// the group is not stopped.
+// A command that runs past Timeout is stopped with its whole process group and
+// those descendants: SIGTERM to them, and SIGKILL to them when they are not
+// gone after KillAfter. Signals are still passed on meanwhile. A process
+// outside the group whose parent ended before the stop is no longer in the
+// tree and is not stopped.
 func RunQueued(r QueuedRun) (int, error) {
 	queued := r.Now()
 	place, q, err := JoinQueue(r.Dir, r.Job, queued)
@@ -89,8 +94,8 @@ func runCommand(r QueuedRun, signals <-chan os.Signal) (int, error) {
 		return 0, fmt.Errorf("command_failed: %w", err)
 	}
 	// The group has the pid of the command, and cannot get another leader while a member lives.
-	group := c.Process.Pid
-	forward := func(s os.Signal) { _ = syscall.Kill(-group, s.(syscall.Signal)) }
+	job := &jobProcesses{group: c.Process.Pid, outside: map[int]string{}, notice: r.Notice}
+	forward := job.signal
 	done := make(chan error, 1)
 	go func() { done <- c.Wait() }()
 	var timeout <-chan time.Time
@@ -100,7 +105,7 @@ func runCommand(r QueuedRun, signals <-chan os.Signal) (int, error) {
 	timedOut, err := awaitCommand(done, timeout, signals, forward)
 	if timedOut {
 		fmt.Fprintf(r.Notice, "ply machine run: the command ran past --timeout %s; stopping it\n", r.Timeout)
-		r.stop(group, done, signals, forward)
+		r.stop(job, done, signals, forward)
 		return TimeoutExitCode, nil
 	}
 	var exit *exec.ExitError
@@ -136,10 +141,10 @@ func awaitCommand(done <-chan error, timeout <-chan time.Time, signals <-chan os
 	}
 }
 
-// stop ends a command that ran past its timeout with its process group, and
-// returns when the command has ended and the group is gone, or when the group
-// has been killed and the command has ended.
-func (r QueuedRun) stop(group int, done <-chan error, signals <-chan os.Signal, forward func(os.Signal)) {
+// stop ends a command that ran past its timeout with its process group and the
+// descendants outside it, and returns when the command has ended and they are
+// gone, or when they have been killed and the command has ended.
+func (r QueuedRun) stop(job *jobProcesses, done <-chan error, signals <-chan os.Signal, forward func(os.Signal)) {
 	forward(syscall.SIGTERM)
 	kill := r.After(r.KillAfter)
 	poll := time.NewTicker(100 * time.Millisecond)
@@ -151,8 +156,7 @@ func (r QueuedRun) stop(group int, done <-chan error, signals <-chan os.Signal, 
 		case s := <-signals:
 			forward(s)
 		case <-poll.C:
-			// Only ESRCH tells that no process is left; macOS may answer EPERM for a group of zombies.
-			if ended && errors.Is(syscall.Kill(-group, 0), syscall.ESRCH) {
+			if ended && job.gone() {
 				return
 			}
 		case <-kill:
@@ -163,6 +167,92 @@ func (r QueuedRun) stop(group int, done <-chan error, signals <-chan os.Signal, 
 			return
 		}
 	}
+}
+
+// jobProcesses are the processes of a command: its process group, whose
+// leader is the command, and the descendants outside the group found so far,
+// each with its start time as ps shows it.
+type jobProcesses struct {
+	group   int
+	outside map[int]string
+	notice  io.Writer
+}
+
+// signal sends s to the group and to the descendants outside it. They are read
+// before the group gets s, since a parent that ends on s leaves its children
+// out of the tree. A descendant gets s only while the table shows its pid with
+// the start time it was found with; without a table only the group gets s.
+func (j *jobProcesses) signal(s os.Signal) {
+	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,pgid=,lstart=").Output()
+	var targets []int
+	if err != nil {
+		fmt.Fprintf(j.notice, "ply machine run: the process tree was not read; only the process group of the command gets %s: %v\n", s, err)
+	} else {
+		targets = outsideTargets(string(out), j.group, os.Getpid(), j.outside)
+	}
+	_ = syscall.Kill(-j.group, s.(syscall.Signal))
+	for _, pid := range targets {
+		_ = syscall.Kill(pid, s.(syscall.Signal))
+	}
+}
+
+// gone reports whether no process of the group and none of the descendants
+// outside it is left.
+func (j *jobProcesses) gone() bool {
+	// Only ESRCH tells that no process is left; macOS may answer EPERM for a group of zombies.
+	if !errors.Is(syscall.Kill(-j.group, 0), syscall.ESRCH) {
+		return false
+	}
+	for pid := range j.outside {
+		if !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return false
+		}
+	}
+	return true
+}
+
+// outsideTargets reads "pid ppid pgid lstart" lines, adds the descendants of
+// leader in another process group to known with their start time, removes
+// from known each pid the table no longer shows with the same start time, and
+// returns the pids left in known, in order. Pid 0, 1, negative pids and self
+// are never descendants.
+func outsideTargets(ps string, leader, self int, known map[int]string) []int {
+	children := map[int][]int{}
+	groupOf, startOf := map[int]int{}, map[int]string{}
+	for line := range strings.Lines(ps) {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		var numbers [3]int
+		var err error
+		for i, field := range fields[:3] {
+			if numbers[i], err = strconv.Atoi(field); err != nil {
+				break
+			}
+		}
+		if pid := numbers[0]; err == nil && pid > 1 && pid != self {
+			children[numbers[1]] = append(children[numbers[1]], pid)
+			groupOf[pid], startOf[pid] = numbers[2], strings.Join(fields[3:], " ")
+		}
+	}
+	for next := children[leader]; len(next) > 0; {
+		pid := next[0]
+		next = append(next[1:], children[pid]...)
+		if _, seen := known[pid]; !seen && groupOf[pid] != leader {
+			known[pid] = startOf[pid]
+		}
+	}
+	targets := []int{}
+	for pid, start := range known {
+		if startOf[pid] != start {
+			delete(known, pid)
+			continue
+		}
+		targets = append(targets, pid)
+	}
+	slices.Sort(targets)
+	return targets
 }
 
 // waitNotice says who holds the places when a job has to wait. The job itself

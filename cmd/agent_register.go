@@ -147,7 +147,7 @@ var agentDeviationText = map[string]string{
 func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 	var format, name, role, project, repo, actor, model, effort string
 	var advice bool
-	flagError := func(*cobra.Command, error) error { return agentRegisterInvalidArguments("invalid flag") }
+	flagError := func(_ *cobra.Command, err error) error { return agentRegisterInvalidArguments(flagErrorDetail(err)) }
 	validate := func(required ...string) cobra.PositionalArgs {
 		return func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
@@ -166,7 +166,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 	}
 	prepare := func(c *cobra.Command) *cobra.Command {
 		c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
-		// Flag errors from pflag repeat the raw input, so only a fixed detail is kept.
+		// Flag errors from pflag repeat the raw input, so the detail names only the flag.
 		c.SetFlagErrorFunc(flagError)
 		return c
 	}

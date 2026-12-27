@@ -193,7 +193,6 @@ func TestAgentAssignmentWithoutASessionGivesAReviewChoiceTheReviewerRoleAtHello(
 				t.Fatalf("env %v", env)
 			}
 			// The agent's hello runs with what the start gave it.
-			clearAgentLaunchEnv(t)
 			for _, v := range env {
 				if name, value, _ := strings.Cut(v, "="); strings.HasPrefix(name, "PLY_") {
 					t.Setenv(name, value)

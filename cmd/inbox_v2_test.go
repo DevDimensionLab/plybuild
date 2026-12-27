@@ -262,7 +262,7 @@ func TestInboxV2ResolvesTheDefinedProjectAndTheWorkspaceFlag(t *testing.T) {
 	out, err := runInboxV2(t, root, "", "follow", "list", "--format", "json", "--bogus")
 	var flagError inbox.ErrorResult
 	decodeInboxJSON(t, out, &flagError)
-	if err == nil || flagError.Kind != inbox.ErrorKindV2 || flagError.Class != inbox.ClassInvalidArguments || flagError.Detail != "invalid flag" {
+	if err == nil || flagError.Kind != inbox.ErrorKindV2 || flagError.Class != inbox.ClassInvalidArguments || flagError.Detail != "unknown flag: --bogus" {
 		t.Fatalf("flag error %+v %v", flagError, err)
 	}
 	outside := t.TempDir()

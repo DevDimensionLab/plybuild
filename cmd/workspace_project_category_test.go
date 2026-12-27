@@ -11,6 +11,8 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
+	"github.com/spf13/cobra"
 )
 
 // categoryCommandFixture is a workspace whose Project trip has the members
@@ -538,5 +540,30 @@ func TestWorkspaceProjectPurposeExternalAndUnderConstructionCommands(t *testing.
 	}
 	if out := run("external", "remove", "trip", "--external", "maps", "--format", "json"); !strings.Contains(out, `"externals":[]`) || !strings.Contains(out, `"changed":true`) {
 		t.Fatalf("external remove = %s", out)
+	}
+}
+
+// relation help says, for every relation type, what --from is to --to.
+func TestWorkspaceProjectRelationHelpGivesTheDirectionOfEveryType(t *testing.T) {
+	var relation *cobra.Command
+	for _, c := range newWorkspaceProjectCategoryCommands(workspace.SystemDependencies()) {
+		if c.Name() == "relation" {
+			relation = c
+		}
+	}
+	if relation == nil {
+		t.Fatal("relation command missing")
+	}
+	sentences := strings.Split(relation.Long, ". ")
+	for _, relationType := range workspacedef.RelationTypes() {
+		found := false
+		for _, s := range sentences {
+			if strings.HasPrefix(s, relationType+": ") && strings.Contains(s, "--from") && strings.Contains(s, "--to") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no sentence %q gives the direction of --from and --to in:\n%s", relationType+": …", relation.Long)
+		}
 	}
 }

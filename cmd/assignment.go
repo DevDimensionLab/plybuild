@@ -54,9 +54,9 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			return cmd.Help()
 		},
 	}
-	// Flag errors from pflag repeat the raw input, so only a fixed detail is kept.
-	command.SetFlagErrorFunc(func(*cobra.Command, error) error {
-		return assignmentInvalidArguments("invalid flag")
+	// Flag errors from pflag repeat the raw input, so the detail names only the flag.
+	command.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return assignmentInvalidArguments(flagErrorDetail(err))
 	})
 
 	var root, project, format, title, actor, claim, reason, view, approval string

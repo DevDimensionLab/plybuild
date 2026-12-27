@@ -2030,7 +2030,6 @@ func TestAgentHelloTakesTheReviewerRoleOfAPlyStartFromItsEnvironmentOnlyAgainstD
 		t.Run(c.name, func(t *testing.T) {
 			root := newAssignmentWorkspace(t)
 			registerSession(t, "s-1", "")
-			clearAgentLaunchEnv(t)
 			t.Setenv("PLY_ACTOR", "agent")
 			t.Setenv("PLY_AGENT_STARTED_BY", c.startedBy)
 			t.Setenv("PLY_AGENT_ROLE", c.roleEnv)
@@ -2039,16 +2038,5 @@ func TestAgentHelloTakesTheReviewerRoleOfAPlyStartFromItsEnvironmentOnlyAgainstD
 				t.Fatalf("hello %+v", hello.Agent)
 			}
 		})
-	}
-}
-
-// clearAgentLaunchEnv removes the launch metadata the caller's own session
-// may have, so hello reads only what a test sets.
-func clearAgentLaunchEnv(t *testing.T) {
-	t.Helper()
-	for _, v := range os.Environ() {
-		if name, _, _ := strings.Cut(v, "="); strings.HasPrefix(name, "PLY_AGENT_") || name == "PLY_ACTOR" {
-			t.Setenv(name, "")
-		}
 	}
 }

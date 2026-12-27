@@ -49,6 +49,7 @@ func TestIsolateKeepsWhatTheParentGaveAHelperProcess(t *testing.T) {
 			"PLY_WORKSPACE_CEILING": os.Getenv("TMPDIR"),
 			"CLAUDE_CONFIG_DIR":     dir,
 			"CODEX_HOME":            dir,
+			"PLY_AGENT_ROLE":        "reviewer",
 		} {
 			if got := os.Getenv(name); got != value {
 				t.Errorf("%s = %q, want %q", name, got, value)
@@ -62,9 +63,46 @@ func TestIsolateKeepsWhatTheParentGaveAHelperProcess(t *testing.T) {
 	}
 	dir := filepath.Join(t.TempDir(), "providers")
 	cmd := exec.Command(executable, "-test.run=^TestIsolateKeepsWhatTheParentGaveAHelperProcess$")
-	cmd.Env = append(os.Environ(), want+"="+dir, "PLY_WORKSPACE_CEILING=", "CLAUDE_CONFIG_DIR="+dir, "CODEX_HOME="+dir)
+	cmd.Env = append(os.Environ(), want+"="+dir, "PLY_WORKSPACE_CEILING=", "CLAUDE_CONFIG_DIR="+dir, "CODEX_HOME="+dir, "PLY_AGENT_ROLE=reviewer")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("helper process: %v\n%s", err, out)
+	}
+}
+
+// callerSessionVariables are the variables a caller's own agent session sets and Ply
+// reads; a suite started from such a session must not see them.
+var callerSessionVariables = []string{
+	"PLY_AGENT_PLAN", "PLY_AGENT_ROLE", "PLY_AGENT_FUTURE", "PLY_ACTOR", "PLY_LOOP_RUN_ID", "PLY_SLACK_WEBHOOK_URL",
+	"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_WORKSPACE_ID",
+}
+
+func TestIsolateRemovesTheCallersAgentSession(t *testing.T) {
+	const child = "PLYTEST_SESSION_CHILD"
+	if os.Getenv(child) != "" {
+		for _, name := range callerSessionVariables {
+			if value, ok := os.LookupEnv(name); ok {
+				t.Errorf("%s = %q inherited from the caller", name, value)
+			}
+		}
+		return
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A new suite: the child does not inherit this suite's isolation.
+	cmd := exec.Command(executable, "-test.run=^TestIsolateRemovesTheCallersAgentSession$")
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "TESTKIT_ISOLATION=") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	cmd.Env = append(cmd.Env, child+"=1")
+	for _, name := range callerSessionVariables {
+		cmd.Env = append(cmd.Env, name+"=caller")
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("new suite: %v\n%s", err, out)
 	}
 }
 

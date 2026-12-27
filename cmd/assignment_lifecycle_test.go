@@ -409,7 +409,7 @@ func TestAssignmentLifecycleArgumentErrors(t *testing.T) {
 	}{
 		"take without revision":   {[]string{"take", "ASSIGNMENT-1", "--as", "a"}, "assignment_invalid_arguments: --revision is required"},
 		"take without as":         {[]string{"take", "ASSIGNMENT-1", "--revision", "0"}, "assignment_invalid_arguments: --as is required"},
-		"take bad revision":       {[]string{"take", "ASSIGNMENT-1", "--revision", "x", "--as", "a"}, "assignment_invalid_arguments: invalid flag"},
+		"take bad revision":       {[]string{"take", "ASSIGNMENT-1", "--revision", "x", "--as", "a"}, "assignment_invalid_arguments: invalid value for --revision"},
 		"take negative revision":  {[]string{"take", "ASSIGNMENT-1", "--revision", "-1", "--as", "a"}, "assignment_invalid_arguments: revision must be a non-negative integer"},
 		"take two-line actor":     {[]string{"take", "ASSIGNMENT-1", "--revision", "0", "--as", "a\nhemmelig"}, "assignment_invalid_arguments: actor must be one line of 1 to 100 characters without control characters"},
 		"take without id":         {[]string{"take", "--revision", "0", "--as", "a"}, "assignment_invalid_arguments: expected 1 positional arguments, got 0"},
@@ -424,7 +424,7 @@ func TestAssignmentLifecycleArgumentErrors(t *testing.T) {
 		"revoke without reason":   {[]string{"release", "ASSIGNMENT-1", "--revoke", "--revision", "1", "--as", "h"}, "assignment_invalid_arguments: --reason is required"},
 		"revoke long reason":      {[]string{"release", "ASSIGNMENT-1", "--revoke", "--revision", "1", "--as", "h", "--reason", strings.Repeat("r", 201)}, "assignment_invalid_arguments: reason must be one line of 1 to 200 characters without control characters"},
 		"bad view":                {[]string{"list", "--view", "done"}, "assignment_invalid_arguments: --view must be available, taken, archive or all"},
-		"show list flag":          {[]string{"show", "ASSIGNMENT-1", "--view", "all"}, "assignment_invalid_arguments: invalid flag"},
+		"show list flag":          {[]string{"show", "ASSIGNMENT-1", "--view", "all"}, "assignment_invalid_arguments: unknown flag: --view"},
 		"done missing":            {[]string{"done", "ASSIGNMENT-9", "--claim", claim}, "assignment_not_found: ASSIGNMENT-9"},
 		"release available":       {[]string{"release", "ASSIGNMENT-1", "--claim", claim}, "assignment_conflict: claim does not hold ASSIGNMENT-1"},
 		"revoke available":        {[]string{"release", "ASSIGNMENT-1", "--revoke", "--revision", "0", "--as", "hemmelig", "--reason", "hemmelig"}, "assignment_conflict: ASSIGNMENT-1 is not taken"},

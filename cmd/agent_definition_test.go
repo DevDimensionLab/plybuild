@@ -118,3 +118,36 @@ func TestAgentDefinitionDesignIsSavedShownAndOmittedWhenFalse(t *testing.T) {
 		t.Fatalf("show after design was left out: %s %v", out, err)
 	}
 }
+
+func TestAgentDefinitionListAndShowAcceptOnlyJSONFormat(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	file := filepath.Join(root, "agent.json")
+	if err := os.WriteFile(file, []byte(`{"name":"planner","role":"planner","repo":"a-app","work":"expert","enabled":true,"prompt":"Continue"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runAgentDefinition(t, "define", "--project", "a", "--file", file); err != nil {
+		t.Fatalf("define: %s %v", out, err)
+	}
+	for _, args := range [][]string{{"definition", "show", "planner", "--project", "a"}, {"definition", "list", "--project", "a"}} {
+		plain, err := runAgentDefinition(t, args...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		withFormat, err := runAgentDefinition(t, append(args, "--format", "json")...)
+		if err != nil || withFormat != plain {
+			t.Fatalf("%v --format json: %q %v, want %q", args, withFormat, err, plain)
+		}
+		_, err = runAgentDefinition(t, append(args, "--format", "text")...)
+		if err == nil || !strings.Contains(err.Error(), "only json") {
+			t.Fatalf("%v --format text: %v", args, err)
+		}
+	}
+}
+
+func TestAgentDefinitionListForProjectWithoutDefinitionsIsEmptyList(t *testing.T) {
+	newAssignmentWorkspace(t)
+	out, err := runAgentDefinition(t, "definition", "list", "--project", "a")
+	if err != nil || strings.TrimSpace(out) != "[]" {
+		t.Fatalf("list: %q %v", out, err)
+	}
+}

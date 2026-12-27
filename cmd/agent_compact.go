@@ -69,8 +69,8 @@ func newAgentCompactCommand(d agentMessageDependencies) *cobra.Command {
 			return nil
 		}
 		c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
-		// Flag errors from pflag repeat the raw input, so only a fixed detail is kept.
-		c.SetFlagErrorFunc(func(*cobra.Command, error) error { return assignmentInvalidArguments("invalid flag") })
+		// Flag errors from pflag repeat the raw input, so the detail names only the flag.
+		c.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return assignmentInvalidArguments(flagErrorDetail(err)) })
 		command.AddCommand(c)
 		return c
 	}

@@ -120,9 +120,9 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			return cmd.Help()
 		},
 	}
-	// Flag errors from pflag repeat the raw input, so only a fixed detail is kept.
+	// Flag errors from pflag repeat the raw input, so the detail names only the flag.
 	backlogCommand.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		return backlogInvalidArguments("invalid flag")
+		return backlogInvalidArguments(flagErrorDetail(err))
 	})
 
 	var project, format, title, value, filter, searchStatus, file, author, repoFilter, topicFilter string
