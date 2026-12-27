@@ -4,6 +4,9 @@
     "./cmd.ExecuteE: added",
     "./cmd.ExitCode: added",
     "./cmd.NewWorkflowNotificationCommand: added",
+    "./pkg/config.IssueSourceConfig: added",
+    "./pkg/config.LocalConfigDir.ReadIssueSources: added",
+    "./pkg/config.LocalConfiguration.IssueSources: added",
     "./pkg/config.LocalConfiguration.Projects: added",
     "./pkg/config.ProjectDataRoot: added",
     "./pkg/config.ProjectStorageConfig: added",
@@ -11,6 +14,8 @@
     "package github.com/devdimensionlab/plybuild/cmd/claude-statusline-relay: added",
     "package github.com/devdimensionlab/plybuild/cmd/ply-install: added",
     "package github.com/devdimensionlab/plybuild/cmd/ply: added",
+    "package github.com/devdimensionlab/plybuild/schemas/ply-delivery-list-v1: added",
+    "package github.com/devdimensionlab/plybuild/test/inboxv2seed: added",
     "package github.com/devdimensionlab/plybuild/test/notification-driver: added"
   ],
   "incompatible_changes": [

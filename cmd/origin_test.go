@@ -171,13 +171,13 @@ func TestAWriteWithAnUnknownOriginIsStoredWithoutIt(t *testing.T) {
 }
 
 // loopResultFile is the file Ply names in PLY_LOOP_RESULT for a ply job's
-// command, as TakeLoopResult takes it at start; readLoopResult reads what the
+// command, as takeLoopResult takes it at start; readLoopResult reads what the
 // command wrote there, "" for none.
 func loopResultFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "result.json")
 	t.Setenv(loop.ResultEnv, path)
-	TakeLoopResult()
+	takeLoopResult()
 	t.Cleanup(func() { loopResult = "" })
 	return path
 }

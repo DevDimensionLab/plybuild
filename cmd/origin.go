@@ -86,20 +86,20 @@ func heldAssignments(ws workspace.Dependencies) func(string, string) ([]string, 
 }
 
 // loopResult is the receipt file ply loop named for this process in
-// PLY_LOOP_RESULT; TakeLoopResult sets it.
+// PLY_LOOP_RESULT; takeLoopResult sets it.
 var loopResult string
 
-// TakeLoopResult reads PLY_LOOP_RESULT once, as the first thing Ply does,
+// takeLoopResult reads PLY_LOOP_RESULT once, as the first thing Ply does,
 // and removes it from the environment. Only the process ply loop started then
 // writes the receipt: no process it starts, also not another ply command,
 // inherits the variable.
-func TakeLoopResult() {
+func takeLoopResult() {
 	loopResult = os.Getenv(loop.ResultEnv)
 	_ = os.Unsetenv(loop.ResultEnv)
 }
 
 // writeLoopReceipt writes a command's PlyLoopResult@1 receipt of counts to
-// the file ply loop named for this process (see TakeLoopResult), which the
+// the file ply loop named for this process (see takeLoopResult), which the
 // run records as its result. Without one it writes nothing.
 func writeLoopReceipt(counts ...loop.Count) error {
 	if loopResult == "" {
