@@ -30,6 +30,27 @@ func (h HerdrRuntime) Tabs() ([]Tab, error) {
 	return *v.Tabs, nil
 }
 
+// Workspace is one Herdr workspace as workspace list reports it.
+type Workspace struct {
+	ID    string `json:"workspace_id"`
+	Label string `json:"label"`
+}
+
+// Workspaces reads every workspace.
+func (h HerdrRuntime) Workspaces() ([]Workspace, error) {
+	raw, e := h.call("workspace", "list")
+	if e != nil {
+		return nil, e
+	}
+	var v struct {
+		Workspaces *[]Workspace `json:"workspaces"`
+	}
+	if json.Unmarshal(raw, &v) != nil || v.Workspaces == nil {
+		return nil, fmt.Errorf("herdr_workspaces_invalid")
+	}
+	return *v.Workspaces, nil
+}
+
 // DisplayAgentSource is the metadata source Ply reports as. Herdr keeps one
 // value per source and shows the last one reported.
 const DisplayAgentSource = "ply"

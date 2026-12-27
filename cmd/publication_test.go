@@ -32,7 +32,7 @@ func runPublication(t *testing.T, cwd string, args ...string) (string, error) {
 
 func runPublicationWith(t *testing.T, cwd string, display questionDisplay, args ...string) (string, error) {
 	t.Helper()
-	command := newPublicationCommandWith(workspace.SystemDependenciesAt(cwd), systemAbsoluteStateDirectory, systemFolderTrustConfig, agentlaunch.Start, display)
+	command := newPublicationCommandWith(workspace.SystemDependenciesAt(cwd), systemAbsoluteStateDirectory, systemFolderTrustConfig, agentlaunch.Start, systemShareWorkspace, display)
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)

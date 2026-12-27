@@ -55,9 +55,16 @@ func fileSHA256(path string) (string, error) {
 
 func ResolveHerdr() (HerdrBinary, error) {
 	found, err := exec.LookPath("herdr")
-	if err == nil {
-		found, err = filepath.EvalSymlinks(found)
+	if err != nil {
+		return HerdrBinary{}, fmt.Errorf("herdr executable not found: %w", err)
 	}
+	return BindHerdr(found)
+}
+
+// BindHerdr binds the Herdr executable at path, through its links, to its
+// current digest.
+func BindHerdr(path string) (HerdrBinary, error) {
+	found, err := filepath.EvalSymlinks(path)
 	if err == nil {
 		found, err = filepath.Abs(found)
 	}

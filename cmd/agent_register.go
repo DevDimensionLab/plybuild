@@ -44,8 +44,9 @@ const (
 	agentTaskEnv          = "PLY_AGENT_TASK"
 )
 
-// agentListRows includes the workspace of each agent's observed Herdr pane.
-func agentListRows(agents []agentregister.Agent, observations []agentwork.Observation) []agentregister.Agent {
+// agentListRows includes the workspace of each agent's observed Herdr pane
+// and its label in labels.
+func agentListRows(agents []agentregister.Agent, observations []agentwork.Observation, labels map[string]string) []agentregister.Agent {
 	byPane := make(map[string][]int, len(observations))
 	for i, observation := range observations {
 		if observation.Pane != "" {
@@ -64,6 +65,7 @@ func agentListRows(agents []agentregister.Agent, observations []agentwork.Observ
 				continue
 			}
 			row.Observed.Workspace = observation.Workspace
+			row.Observed.WorkspaceLabel = labels[observation.Workspace]
 			break
 		}
 		rows = append(rows, row)
@@ -90,6 +92,7 @@ type agentListSource struct {
 type agentHerdr interface {
 	List() ([]agentwork.Observation, error)
 	Tabs() ([]agentwork.Tab, error)
+	Workspaces() ([]agentwork.Workspace, error)
 	PaneText(pane string, lines int, ansi bool) (string, error)
 	ReportDisplayAgent(pane, provider, text string, ttl time.Duration) error
 	ClearDisplayAgent(pane, provider string) error
@@ -242,7 +245,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"plan is the plan the agent works on now, {\"project\": \"<project-id>\", \"id\": \"PLAN-<n>\"} as ply agent plan set it or Ply gave it\n" +
 			"at start, or null, also for an agent without a post. It is not checked when listed: a plan that is done or removed stays until\n" +
 			"the agent changes it.\n" +
-			"observed (workspace, pane, tab_id, tab_label, foreground_cwd and state from Herdr, left\n" +
+			"observed (workspace, workspace_label, pane, tab_id, tab_label, foreground_cwd and state from Herdr, left\n" +
 			"out when unknown; error when a Herdr read failed;\n" +
 			"context_used_percent, read from the Claude relay's session observation (at most one hour old) or the Codex pane\n" +
 			"(«Context <n>% left», read within half a second), left out when unknown), status\n" +
@@ -351,7 +354,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 					Sources       []agentListSource           `json:"sources"`
 					Agents        []agentregister.Agent       `json:"agents"`
 					Invalid       []agentregister.InvalidFile `json:"invalid"`
-				}{agentRegisterListKind, agentRegisterSchemaVersion, agentTime(d.now()), sources, agentListRows(agents, herdr.agents), invalid})
+				}{agentRegisterListKind, agentRegisterSchemaVersion, agentTime(d.now()), sources, agentListRows(agents, herdr.agents, herdr.workspaceLabels(d.herdr)), invalid})
 			}
 			var out strings.Builder
 			for _, agent := range agents {
@@ -847,6 +850,23 @@ func (d agentRegisterDependencies) readHerdr() *agentHerdrReading {
 	reading.agents, reading.listed = agents, true
 	reading.readTabs(d.herdr)
 	return reading
+}
+
+// workspaceLabels are Herdr's workspace labels by workspace ID, read once;
+// none when Herdr did not list the agents or does not answer.
+func (r *agentHerdrReading) workspaceLabels(herdr agentHerdr) map[string]string {
+	labels := map[string]string{}
+	if !r.listed {
+		return labels
+	}
+	workspaces, err := herdr.Workspaces()
+	if err != nil {
+		return labels
+	}
+	for _, workspace := range workspaces {
+		labels[workspace.ID] = workspace.Label
+	}
+	return labels
 }
 
 func (r *agentHerdrReading) readTabs(herdr agentHerdr) {

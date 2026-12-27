@@ -3,9 +3,14 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentmessage"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
@@ -242,11 +247,15 @@ func inputWorkspace(d humaninput.Dependencies, override string) (root, cwd strin
 	return root, cwd, nil
 }
 
-func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay) *cobra.Command {
+// answerMessenger sends a newly recorded answer to the session that asked
+// and returns the agent name it was sent to, or "" with why it was not.
+type answerMessenger func(stderr io.Writer, root string, question humaninput.Question) (string, error)
+
+func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay, messageAsker answerMessenger) *cobra.Command {
 	input := &cobra.Command{
 		Use:   "input",
 		Short: "Publish and answer necessary human input for an ordinary cooperative agent",
-		Long:  "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-5 fixed choices plus Ply's Annet, or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Answer apply can request a wake job for linked backlog items. These commands start no agent and create no Task. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
+		Long:  "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-5 fixed choices plus Ply's Annet, or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Answer apply sends the answer as a Ply message to the registered, running session that asked and can request a wake job for linked backlog items. These commands start no agent and create no Task. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
 		Example: "  ply workflow input ask --publication review/export --activity-id export --activity-title 'Document export' --text 'What should the section be called?' --reason 'The section needs a name.' --format text\n" +
 			"  ply workflow input list --workspace /physical/workspace --project ply\n" +
 			"  ply workflow input wait QUESTION_ID --workspace /physical/workspace --timeout-seconds 300",
@@ -377,7 +386,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay)
 	apply := &cobra.Command{
 		Use:     "apply",
 		Short:   "Record one previewed answer request as the question's one winner",
-		Long:    "Apply only the complete unchanged request from answer preview. The same request again is an idempotent read of the same winner (state recorded, exit 0). Any other request, or the same request ID with other bytes, is refused without overwriting (state other_winner with winner). Refusals before any change are not_recorded with a reason. After a lost or interrupted reply, read answer status for the same request; never create a new request to retry. A nonzero exit still prints the status JSON when the request identity is known. A newly recorded answer with backlog_items requests wake jobs for the open items’ agents in the question’s Project. A request failure prints a warning on stderr and leaves the answer recorded.",
+		Long:    "Apply only the complete unchanged request from answer preview. The same request again is an idempotent read of the same winner (state recorded, exit 0). Any other request, or the same request ID with other bytes, is refused without overwriting (state other_winner with winner). Refusals before any change are not_recorded with a reason. After a lost or interrupted reply, read answer status for the same request; never create a new request to retry. A nonzero exit still prints the status JSON when the request identity is known. A newly recorded answer is sent as a Ply message from ply:input-answer, with the question ID and to-session:<provider>:<session> as its refs, so that every delivery attempt reaches only that session, to the agent registered in the question’s Project with the session that asked (source provider and session_id) when Herdr shows it running, delivered as ply agent message send does. A newly recorded answer with backlog_items requests wake jobs for the open items’ agents in the question’s Project, except the agent the message was delivered to or waits to be delivered to again. A message that is not delivered for another reason, or whose delivery is unknown, prints a warning on stderr with its Assignment ID and outcome; a message or request failure prints a warning and leaves the answer recorded.",
 		Example: "  ply workflow input answer apply --workspace /physical/workspace --file /absolute/answer-request.json --format json",
 		Args:    exactArgs(0, "apply takes no positional arguments"),
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -393,8 +402,10 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay)
 			}
 			deps := displayed(d, c, applyFlags.workspace, display)
 			deps.AnswerRecorded = func(question humaninput.Question) {
+				messaged, err := messageAsker(c.ErrOrStderr(), applyFlags.workspace, question)
+				warnWakeRequest(c.ErrOrStderr(), question.Scope.ProjectID, err)
 				if len(question.BacklogItems) != 0 {
-					err := requestAnswerWakes(d.Workspace.Dependencies, applyFlags.workspace, question)
+					err := requestAnswerWakes(d.Workspace.Dependencies, applyFlags.workspace, question, messaged)
 					warnWakeRequest(c.ErrOrStderr(), question.Scope.ProjectID, err)
 				}
 			}
@@ -555,7 +566,90 @@ func writeStatus(c *cobra.Command, s humaninput.AnswerStatus, e error) error {
 	return e
 }
 
-func requestAnswerWakes(d workspace.Dependencies, root string, question humaninput.Question) error {
+// answerSender is who the message with a recorded answer is from: Ply itself.
+const answerSender = "ply:input-answer"
+
+// messageAsker sends the recorded answer of question as a Ply message to the
+// agent registered in its Project with the session that asked, when Herdr
+// shows that session running. It returns the agent's name when the message
+// is delivered or waits for Ply to deliver it again; otherwise the error
+// names the message and its outcome.
+func (d agentMessageDependencies) messageAsker(stderr io.Writer, root string, question humaninput.Question) (string, error) {
+	if question.Source.SessionID == nil || *question.Source.SessionID == "" {
+		return "", errors.New("the question has no session to message")
+	}
+	actor := question.Source.Provider + ":" + *question.Source.SessionID
+	at, err := workspace.AtRoot(d.register.workspace, root)
+	if err != nil {
+		return "", err
+	}
+	d.register.workspace = at
+	records, err := d.records()
+	if err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(records, func(r agentregister.Record) bool {
+		return r.Actor == actor && r.Project == question.Scope.ProjectID
+	})
+	if i < 0 {
+		return "", fmt.Errorf("the session %s that asked %s is not registered in project %s", actor, question.QuestionID, question.Scope.ProjectID)
+	}
+	asker := records[i]
+	agents, err := d.register.herdr.List()
+	if err != nil {
+		return "", fmt.Errorf("could not read Herdr to message %s: %w", asker.Name, err)
+	}
+	if boundPane(records, agents, actor) == "" {
+		return "", fmt.Errorf("%s, which asked %s, is not running", asker.Name, question.QuestionID)
+	}
+	var repos []string
+	if asker.Repo != "" {
+		repos = []string{asker.Repo}
+	} else if question.Scope.RepoID != nil {
+		repos = []string{*question.Scope.RepoID}
+	}
+	title, text := answerMessage(question, root)
+	sent, err := d.sendMessage(stderr, records, asker.Name, answerSender, title, strings.NewReader(text), repos, []string{question.QuestionID, agentmessage.SessionRef(actor)}, nil)
+	if err != nil {
+		return "", err
+	}
+	// Delivered, or waiting for Ply to deliver it again: the asker needs no wake.
+	if r := sent.Delivery; r != nil && (r.Outcome == agentmessage.OutcomeDelivered || r.Outcome == agentmessage.OutcomeNotDelivered && r.Retry) {
+		return asker.Name, nil
+	}
+	outcome := "no delivery"
+	if r := sent.Delivery; r != nil {
+		outcome = strings.TrimSpace(r.Outcome + " " + r.Reason)
+	}
+	return "", fmt.Errorf("message %s to %s: %s", sent.Assignment.ID, asker.Name, outcome)
+}
+
+// answerMessage is the title and text of the message with the recorded
+// answer of question in the workspace root.
+func answerMessage(question humaninput.Question, root string) (title, text string) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Eieren har svart på avklaringen %s «%s».\n", question.QuestionID, question.Text)
+	if answer := question.Answer; answer != nil {
+		if answer.OptionID != nil {
+			label := ""
+			if i := slices.IndexFunc(question.Options, func(o humaninput.Option) bool { return o.ID == *answer.OptionID }); i >= 0 {
+				label = " (" + question.Options[i].Label + ")"
+			}
+			fmt.Fprintf(&b, "Valg: %s%s\n", *answer.OptionID, label)
+			if answer.Text != nil {
+				fmt.Fprintf(&b, "Kommentar: %s\n", *answer.Text)
+			}
+		} else if answer.Text != nil {
+			fmt.Fprintf(&b, "Svar: %s\n", *answer.Text)
+		}
+	}
+	fmt.Fprintf(&b, "Les svaret med ply workflow input show %s --workspace %s --format json og fortsett etter skillen ply-human-input.\n", question.QuestionID, root)
+	return "Avklaringen " + question.QuestionID + " er besvart", b.String()
+}
+
+// requestAnswerWakes requests a wake job for the agent of each open backlog
+// item of question, except messaged, which already got the answer.
+func requestAnswerWakes(d workspace.Dependencies, root string, question humaninput.Question, messaged string) error {
 	d, err := workspace.AtRoot(d, root)
 	if err != nil {
 		return err
@@ -584,7 +678,7 @@ func requestAnswerWakes(d workspace.Dependencies, root string, question humaninp
 			}
 			continue
 		}
-		if backlogItemCanRequestWake(item) && !seen[item.Agent] {
+		if backlogItemCanRequestWake(item) && !seen[item.Agent] && item.Agent != messaged {
 			seen[item.Agent] = true
 			failures = errors.Join(failures, jobs.RequestWake(item.Agent))
 		}

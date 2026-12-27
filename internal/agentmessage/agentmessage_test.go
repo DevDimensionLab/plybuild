@@ -1033,3 +1033,59 @@ func TestLockRecipientRefusesANameThatIsNotAnAgentName(t *testing.T) {
 		t.Fatalf("a lock file was made outside the delivery directory: %v", err)
 	}
 }
+
+// A message with a SessionRef is delivered only to that session, on every
+// attempt: another live session with the name gets nothing, and only the
+// bound session is started again when it was closed.
+func TestDeliverToABoundSessionOnly(t *testing.T) {
+	bound := func(t *testing.T, d Delivery, actor string) {
+		t.Helper()
+		store := assignment.Open(d.Dir)
+		if _, err := store.AddMessage("Bundet", "text\n", []string{"ply-planner"}, nil, recipientName, "ply:input-answer", SessionRef(actor)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("another live session with the name", func(t *testing.T) {
+		d, herdr, _ := fixture(t, "idle")
+		bound(t, d, "claude:s0")
+		d.Records = append(d.Records, post("claude", "s0", recipientName))
+		got, err := d.Deliver("ASSIGNMENT-2")
+		if err != nil || got.Outcome != OutcomeNotDelivered || got.Reason != ReasonRecipientNotRunning || len(herdr.sent) != 0 {
+			t.Fatalf("result %+v %v, sent %q", got, err, herdr.sent)
+		}
+	})
+	t.Run("the bound session is live", func(t *testing.T) {
+		d, herdr, _ := fixture(t, "idle")
+		bound(t, d, "claude:s1")
+		got, err := d.Deliver("ASSIGNMENT-2")
+		if err != nil || got.Outcome != OutcomeDelivered || len(herdr.sent) != 1 {
+			t.Fatalf("result %+v %v, sent %q", got, err, herdr.sent)
+		}
+	})
+	// A newer session with the name took the bound session's pane while Herdr
+	// still shows the old session ID there: Bind gives the pane to the newer
+	// post, so the bound session does not run and nothing is sent.
+	t.Run("a newer session took the pane", func(t *testing.T) {
+		d, herdr, _ := fixture(t, "idle")
+		bound(t, d, "claude:s1")
+		taker := post("claude", "s2", recipientName)
+		d.Records[0].RegisteredPane, d.Records[0].RegisteredAt = "w1:p1", "2026-12-07T19:00:00Z"
+		taker.RegisteredPane, taker.RegisteredAt = "w1:p1", "2026-12-07T19:05:00Z"
+		d.Records = append(d.Records, taker)
+		got, err := d.Deliver("ASSIGNMENT-2")
+		if err != nil || got.Outcome != OutcomeNotDelivered || got.Reason != ReasonRecipientNotRunning || len(herdr.sent) != 0 {
+			t.Fatalf("result %+v %v, sent %q", got, err, herdr.sent)
+		}
+	})
+	t.Run("a closed newest post of another session", func(t *testing.T) {
+		d, _, calls := closedFixture(t, func() (Resumed, error) {
+			t.Error("started a session")
+			return Resumed{}, nil
+		})
+		bound(t, d, "claude:s0")
+		got, err := d.Deliver("ASSIGNMENT-2")
+		if err != nil || got.Outcome != OutcomeNotDelivered || got.Reason != ReasonRecipientNotRegistered || len(*calls) != 0 {
+			t.Fatalf("result %+v %v, resume asked %+v", got, err, *calls)
+		}
+	})
+}

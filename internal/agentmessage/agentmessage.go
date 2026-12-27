@@ -123,9 +123,11 @@ type Result struct {
 // attempt reads the posts again right before it looks for the recipient, and
 // a register that cannot be read fails that message.
 type Delivery struct {
-	Dir      string
-	Project  string
-	Records  []agentregister.Record
+	Dir     string
+	Project string
+	Records []agentregister.Record
+	// session is the session the message is bound to (SessionRef), or "".
+	session  string
 	Register func() ([]agentregister.Record, error)
 	// Defined checks whether the recipient has an agent definition in this
 	// Project. Without a check, the ability to restart it is unknown.
@@ -177,6 +179,24 @@ const (
 type logFile struct {
 	Attempts      *[]Attempt `json:"attempts"`
 	LastCheckedAt string     `json:"last_checked_at,omitempty"`
+}
+
+// sessionRefPrefix marks the session a message is for (SessionRef).
+const sessionRefPrefix = "to-session:"
+
+// SessionRef is the ref that binds a message to the session actor
+// (<provider>:<session>): every delivery attempt reaches only that session,
+// never another one registered with the recipient's name.
+func SessionRef(actor string) string { return sessionRefPrefix + actor }
+
+// boundSession is the session a message is bound to by SessionRef, or "".
+func boundSession(message assignment.Assignment) string {
+	for _, ref := range message.Refs {
+		if actor, ok := strings.CutPrefix(ref, sessionRefPrefix); ok {
+			return actor
+		}
+	}
+	return ""
 }
 
 // plySenders are the prefixes of the senders of Ply's own messages: a ply
@@ -384,6 +404,8 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 	attempt := Attempt{At: d.at()}
 	mark := message.From + ": message " + message.ID + ": "
 	line := mark + message.Title + ". Run: ply assignment show " + message.ID + " --project " + d.Project
+	// Bind reads the whole register; only the bound session is chosen after it.
+	d.session = boundSession(message)
 	target, screen, reason := d.prepare(&attempt, message.To, mark)
 	var start func() (Resumed, error)
 	if reason == ReasonRecipientNotRunning {
@@ -439,7 +461,12 @@ func (d Delivery) absent(to, id, line string) (reason string, start func() (Resu
 			return "", nil, err
 		}
 	}
-	newest, registered, only := agentregister.Newest(d.Records, to)
+	records := d.Records
+	if d.session != "" {
+		// Only the bound session can be started again.
+		records = slices.DeleteFunc(slices.Clone(records), func(r agentregister.Record) bool { return r.Actor != d.session })
+	}
+	newest, registered, only := agentregister.Newest(records, to)
 	switch {
 	case !defined && !registered:
 		return ReasonRecipientNotRegistered, nil, nil
@@ -501,13 +528,17 @@ func (d Delivery) prepare(attempt *Attempt, to, messageMark string) (agentwork.I
 	var live []agentwork.Observation
 	var actor string
 	for _, r := range d.Records {
-		if binding, found := bound[r.Actor]; found && r.Name == to {
+		if binding, found := bound[r.Actor]; found && r.Name == to && (d.session == "" || r.Actor == d.session) {
 			for _, i := range binding.Indexes {
 				live, actor = append(live, agents[i]), r.Actor
 			}
 		}
 	}
 	switch {
+	case len(live) == 0 && d.session != "":
+		// Herdr shows the bound session nowhere, also when another session
+		// with the name took its pane.
+		return agentwork.Identity{}, "", ReasonRecipientNotRunning
 	case len(live) == 0:
 		return agentwork.Identity{}, "", d.unbound(attempt, to, agents)
 	case len(live) > 1:

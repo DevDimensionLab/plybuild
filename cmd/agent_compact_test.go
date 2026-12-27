@@ -50,6 +50,9 @@ func (f *fakeCompactHerdr) PaneText(string, int, bool) (string, error) {
 	return f.screen, nil
 }
 func (f *fakeCompactHerdr) Tabs() ([]agentwork.Tab, error) { return nil, nil }
+func (f *fakeCompactHerdr) Workspaces() ([]agentwork.Workspace, error) {
+	return nil, nil
+}
 func (f *fakeCompactHerdr) ReportDisplayAgent(string, string, string, time.Duration) error {
 	return nil
 }

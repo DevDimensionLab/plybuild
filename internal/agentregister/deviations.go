@@ -56,12 +56,14 @@ type Herdr struct {
 // Observed is what Herdr shows of an agent; fields Herdr did not give are
 // left out. Error is set when a Herdr read failed.
 type Observed struct {
-	Workspace     string `json:"workspace,omitempty"`
-	Pane          string `json:"pane,omitempty"`
-	TabID         string `json:"tab_id,omitempty"`
-	TabLabel      string `json:"tab_label,omitempty"`
-	ForegroundCwd string `json:"foreground_cwd,omitempty"`
-	State         string `json:"state,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	// WorkspaceLabel is Herdr's label of Workspace.
+	WorkspaceLabel string `json:"workspace_label,omitempty"`
+	Pane           string `json:"pane,omitempty"`
+	TabID          string `json:"tab_id,omitempty"`
+	TabLabel       string `json:"tab_label,omitempty"`
+	ForegroundCwd  string `json:"foreground_cwd,omitempty"`
+	State          string `json:"state,omitempty"`
 	// ContextUsedPercent is how much of its context the agent uses, read
 	// from its pane when the agents are listed.
 	ContextUsedPercent *int   `json:"context_used_percent,omitempty"`

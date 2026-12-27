@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/plan"
@@ -77,6 +78,9 @@ func hiStoreDirs(t *testing.T, root string) map[workspace.ProjectID]string {
 	return out
 }
 
+// noAnswerMessage sends no message to the session that asked.
+func noAnswerMessage(io.Writer, string, humaninput.Question) (string, error) { return "", nil }
+
 // noQuestionDisplay syncs no display.
 func noQuestionDisplay(io.Writer, string, humaninput.Question) {}
 
@@ -87,7 +91,7 @@ func hiRun(t *testing.T, d humaninput.Dependencies, args ...string) (json.RawMes
 
 func hiRunWith(t *testing.T, d humaninput.Dependencies, display questionDisplay, args ...string) (json.RawMessage, error) {
 	t.Helper()
-	c := newWorkflowInputCommand(d, display)
+	c := newWorkflowInputCommand(d, display, noAnswerMessage)
 	var out, errout bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&errout)
@@ -973,6 +977,131 @@ func TestAnswerRequestsBacklogWake(t *testing.T) {
 		t.Fatalf("repeat answer: %s, %v", out, err)
 	}
 	assertWakeRequested(t, "b", false)
+}
+
+// A newly recorded answer is sent as a Ply message to the registered, running
+// session that asked; that agent then gets no wake request for the same
+// answer. A session that is not registered or not running gets nothing, a
+// warning names why, and the answer is recorded all the same.
+func TestAnswerMessagesTheSessionThatAsked(t *testing.T) {
+	for _, scenario := range []string{"running", "not running", "not registered", "blocked", "unknown"} {
+		t.Run(scenario, func(t *testing.T) {
+			root, herdr := messageWorld(t)
+			asker := messageRecipientID
+			switch scenario {
+			case "not running":
+				herdr.agents = nil
+			case "not registered":
+				asker = "unknown-session"
+			case "blocked":
+				herdr.agents[0].Status = "blocked"
+			case "unknown":
+				herdr.promptErr = errors.New("lost reply")
+			}
+			id := addBacklogItem(t, "b-plan", backlog.StatusOpen)
+			q := askAgentQuestion(t, root, "b", "claude", asker, id)
+			d := humaninput.SystemDependencies()
+			answer := "JSON"
+			p, err := humaninput.PreviewAnswer(d, root, q.QuestionID, "answer-message", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: &answer})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(p.Request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(t.TempDir(), "request.json")
+			if err := os.WriteFile(file, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := executeLoop(t, wakeJobInput, "job", "add", "--project", "b"); err != nil {
+				t.Fatalf("add: %s, %v", out, err)
+			}
+			messages := messageDependencies(herdr, workspace.SystemDependenciesAt(root))
+			c := newWorkflowInputCommand(d, noQuestionDisplay, messages.messageAsker)
+			var out, stderr bytes.Buffer
+			c.SetOut(&out)
+			c.SetErr(&stderr)
+			c.SetArgs([]string{"answer", "apply", "--workspace", root, "--file", file})
+			c.SilenceErrors = true
+			if _, err := c.ExecuteC(); err != nil || hiField(t, out.Bytes(), "state") != humaninput.StatusRecorded {
+				t.Fatalf("record answer: %s, %v", out.String(), err)
+			}
+			project, err := resolveAssignmentProject(workspace.SystemDependenciesAt(root), "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, err := project.Data().Assignments()
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := assignment.Open(dir)
+			list, err := store.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "blocked":
+				// Ply delivers the stored message again by itself.
+				if len(list.Items) != 1 || len(herdr.sent) != 0 || stderr.Len() != 0 {
+					t.Fatalf("messages = %+v, sent = %q, stderr = %q", list.Items, herdr.sent, stderr.String())
+				}
+				assertWakeRequested(t, "b", false)
+				return
+			case "unknown":
+				lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+				if len(list.Items) != 1 || len(lines) != 1 || !strings.Contains(lines[0], list.Items[0].ID) || !strings.Contains(lines[0], "unknown") {
+					t.Fatalf("messages = %+v, stderr = %q, want one line naming the message and its outcome", list.Items, stderr.String())
+				}
+				assertWakeRequested(t, "b", true)
+				return
+			}
+			if scenario != "running" {
+				if len(list.Items) != 0 || len(herdr.sent) != 0 {
+					t.Fatalf("messages = %+v, sent = %q, want none", list.Items, herdr.sent)
+				}
+				if lines := strings.Split(strings.TrimSpace(stderr.String()), "\n"); len(lines) != 1 || !strings.HasPrefix(lines[0], "warning: ") {
+					t.Fatalf("stderr = %q, want one warning line", stderr.String())
+				}
+				assertWakeRequested(t, "b", true)
+				return
+			}
+			if len(list.Items) != 1 {
+				t.Fatalf("messages = %+v, want one; stderr %q", list.Items, stderr.String())
+			}
+			message, err := store.Read(list.Items[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if message.To != "b-plan" || message.From != "ply:input-answer" || !slices.Equal(message.Refs, []string{q.QuestionID, "to-session:claude:" + messageRecipientID}) ||
+				!strings.Contains(message.Title, q.QuestionID) || !strings.Contains(message.Text, q.QuestionID) || !strings.Contains(message.Text, "JSON") {
+				t.Fatalf("message = %+v", message)
+			}
+			if len(herdr.sent) != 1 {
+				t.Fatalf("sent = %q, want one delivery", herdr.sent)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q", stderr.String())
+			}
+			assertWakeRequested(t, "b", false)
+		})
+	}
+}
+
+func TestAnswerMessageNamesTheChosenOptionAndTheComment(t *testing.T) {
+	option, comment := "full", "Men kort."
+	q := humaninput.Question{QuestionID: "hiq_1", Text: "Hvor mye?", AnswerKind: humaninput.AnswerChoice,
+		Options: []humaninput.Option{{ID: "full", Label: "Alt"}, humaninput.OtherOption},
+		Answer:  &humaninput.Answer{AnswerKind: humaninput.AnswerChoice, OptionID: &option, Text: &comment}}
+	title, text := answerMessage(q, "/ws")
+	if title != "Avklaringen hiq_1 er besvart" {
+		t.Errorf("title = %q", title)
+	}
+	for _, want := range []string{"«Hvor mye?»", "Valg: full (Alt)", "Kommentar: Men kort.", "ply workflow input show hiq_1 --workspace /ws --format json"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text %q lacks %q", text, want)
+		}
+	}
 }
 
 // Asking, answering and withdrawing a question sync the display of the

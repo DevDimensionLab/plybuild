@@ -33,6 +33,11 @@ type fakeAgentHerdr struct {
 	tabs             []agentwork.Tab
 	listErr, tabsErr error
 	reads            int
+	// workspaces answer Workspaces, or workspacesErr; workspaceReads
+	// counts the calls.
+	workspaces     []agentwork.Workspace
+	workspacesErr  error
+	workspaceReads int
 	// screens are the pane reads by pane; a pane without one fails. A read
 	// of a pane in hang waits until the test ends.
 	screens map[string]string
@@ -134,6 +139,13 @@ func (f *fakeAgentHerdr) Tabs() ([]agentwork.Tab, error) {
 	defer f.mu.Unlock()
 	f.reads++
 	return append([]agentwork.Tab(nil), f.tabs...), f.tabsErr
+}
+
+func (f *fakeAgentHerdr) Workspaces() ([]agentwork.Workspace, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.workspaceReads++
+	return append([]agentwork.Workspace(nil), f.workspaces...), f.workspacesErr
 }
 
 func herdrAgent(provider, session, pane, tab, cwd string) agentwork.Observation {
@@ -868,6 +880,51 @@ func TestAgentListProjectsWorkspaceFromTheObservedPane(t *testing.T) {
 	}
 	if len(expected) != 0 {
 		t.Errorf("missing rows with an observed workspace: %v", expected)
+	}
+}
+
+func TestAgentListGivesTheHerdrLabelOfTheObservedWorkspace(t *testing.T) {
+	for _, scenario := range []string{"answered", "failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := newAssignmentWorkspace(t)
+			cwd := filepath.Join(root, "a", "app")
+			registerSession(t, "", "")
+			other := herdrAgent("codex", "other", "w2:p1", "w2:t1", cwd)
+			other.Workspace = "w2"
+			herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("codex", "one", "w1:p1", "w1:t1", cwd), other},
+				workspaces: []agentwork.Workspace{{ID: "w1", Label: "plybuild"}, {ID: "w2", Label: "plyapp-utvikling"}}}
+			want := map[string]string{"codex:one": "plybuild", "codex:other": "plyapp-utvikling"}
+			if scenario == "failed" {
+				herdr.workspacesErr = errors.New("herdr_response_invalid")
+				want = map[string]string{"codex:one": "", "codex:other": ""}
+			}
+			out, err := runAgentRegister(t, herdr, root, "list", "--format", "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var list struct {
+				Agents []struct {
+					Actor    string                     `json:"actor"`
+					Observed map[string]json.RawMessage `json:"observed"`
+				} `json:"agents"`
+			}
+			if err := json.Unmarshal([]byte(out), &list); err != nil || len(list.Agents) != 2 {
+				t.Fatalf("list: %s; %v", out, err)
+			}
+			for _, row := range list.Agents {
+				raw, found := row.Observed["workspace_label"]
+				var label string
+				if found && json.Unmarshal(raw, &label) != nil {
+					t.Fatalf("%s workspace_label = %s", row.Actor, raw)
+				}
+				if label != want[row.Actor] || found != (want[row.Actor] != "") {
+					t.Errorf("%s workspace_label = %s (present %v), want %q", row.Actor, raw, found, want[row.Actor])
+				}
+			}
+			if herdr.workspaceReads != 1 {
+				t.Errorf("workspace reads = %d, want 1 per run", herdr.workspaceReads)
+			}
+		})
 	}
 }
 

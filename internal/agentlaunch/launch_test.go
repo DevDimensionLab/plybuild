@@ -50,6 +50,97 @@ func TestWorkingAndSingleSubmission(t *testing.T) {
 		t.Fatalf("%+v %v calls=%d", r, err, calls)
 	}
 }
+
+// NewWorkspace starts the agent in the root tab of a new workspace with that
+// label and gives the tab the launch's label, as a new tab gets it.
+func TestNewWorkspaceStartsInItsRootTab(t *testing.T) {
+	var effects []string
+	submitted := false
+	run := func(ctx context.Context, args []string) (json.RawMessage, error) {
+		switch strings.Join(args[:2], " ") {
+		case "workspace create", "tab rename":
+			effects = append(effects, strings.Join(args, " "))
+			if args[0] == "tab" {
+				return json.RawMessage(`{"tab":{"tab_id":"w5:t1"}}`), nil
+			}
+			return json.RawMessage(`{"root_pane":{"pane_id":"w5:p1","tab_id":"w5:t1","workspace_id":"w5","terminal_id":"term5"}}`), nil
+		case "pane process-info":
+			return json.RawMessage(`{"process_info":{"pane_id":"w5:p1","shell_pid":42,"foreground_process_group_id":42,"foreground_processes":[{"pid":42,"name":"fish"}]}}`), nil
+		case "pane run":
+			submitted = true
+			return json.RawMessage(`{}`), nil
+		case "pane current":
+			agent := ""
+			if submitted {
+				agent = `,"agent":"claude","agent_status":"working","foreground_cwd":"/work"`
+			}
+			return json.RawMessage(`{"pane":{"pane_id":"w5:p1","tab_id":"w5:t1","workspace_id":"w5","terminal_id":"term5"` + agent + `}}`), nil
+		}
+		t.Fatalf("unexpected %v", args)
+		return nil, nil
+	}
+	r, err := launch(context.Background(), Request{Agent: "claude", Executable: "/bin/claude", Cwd: "/work", NewWorkspace: "ply-publication-share", Label: "share x",
+		Env: []string{"PLY_ACTOR=a"}, InitialPrompt: "hello", Timeout: time.Second}, run, time.Millisecond)
+	want := []string{"workspace create --cwd /work --label ply-publication-share --no-focus --env PLY_ACTOR=a", "tab rename w5:t1 share x"}
+	if err != nil || r.State != "agent_observed" || r.Pane != "w5:p1" || r.Tab != "w5:t1" || strings.Join(effects, "|") != strings.Join(want, "|") {
+		t.Fatalf("%+v %v effects %q", r, err, effects)
+	}
+	for _, in := range []Request{
+		{Agent: "claude", Executable: "/bin/claude", Cwd: "/work", Workspace: "w1", NewWorkspace: "x", InitialPrompt: "hello", Timeout: time.Second},
+		{Agent: "claude", Executable: "/bin/claude", Cwd: "/work", InitialPrompt: "hello", Timeout: time.Second},
+	} {
+		if err := validate(in); err == nil {
+			t.Errorf("validate(%+v) accepted", in)
+		}
+	}
+}
+
+// A workspace the launch created is closed again when the launch fails
+// before the agent's command is sent; after an unknown submission it stays.
+func TestNewWorkspaceIsClosedWhenNothingWasSent(t *testing.T) {
+	for _, failure := range []string{"tab rename", "pane process-info", "pane run"} {
+		t.Run(failure, func(t *testing.T) {
+			var effects []string
+			run := func(ctx context.Context, args []string) (json.RawMessage, error) {
+				call := strings.Join(args[:2], " ")
+				if call == failure {
+					return nil, errors.New("herdr failed")
+				}
+				switch call {
+				case "workspace create":
+					effects = append(effects, call)
+					return json.RawMessage(`{"root_pane":{"pane_id":"w5:p1","tab_id":"w5:t1","workspace_id":"w5","terminal_id":"term5"}}`), nil
+				case "tab rename":
+					return json.RawMessage(`{}`), nil
+				case "workspace close":
+					effects = append(effects, strings.Join(args, " "))
+					return json.RawMessage(`{}`), nil
+				case "pane process-info":
+					return json.RawMessage(`{"process_info":{"pane_id":"w5:p1","shell_pid":42,"foreground_process_group_id":42,"foreground_processes":[{"pid":42,"name":"fish"}]}}`), nil
+				case "pane current":
+					return json.RawMessage(`{"pane":{"pane_id":"w5:p1","tab_id":"w5:t1","workspace_id":"w5","terminal_id":"term5"}}`), nil
+				}
+				t.Fatalf("unexpected %v", args)
+				return nil, nil
+			}
+			r, err := launch(context.Background(), Request{Agent: "claude", Executable: "/bin/claude", Cwd: "/work", NewWorkspace: "ply-publication-share", Label: "share x",
+				InitialPrompt: "hello", Timeout: 50 * time.Millisecond}, run, time.Millisecond)
+			if err == nil {
+				t.Fatalf("launch succeeded: %+v", r)
+			}
+			if failure == "pane run" {
+				if !r.EffectUnknown || r.Pane != "w5:p1" || strings.Join(effects, "|") != "workspace create" {
+					t.Fatalf("%+v effects %q, want the workspace kept", r, effects)
+				}
+				return
+			}
+			if r.State != "not_started" || r.EffectUnknown || r.Pane != "" || strings.Join(effects, "|") != "workspace create|workspace close w5" {
+				t.Fatalf("%+v effects %q, want the workspace closed", r, effects)
+			}
+		})
+	}
+}
+
 func TestUnknownSendNotRetried(t *testing.T) {
 	calls := 0
 	run := func(ctx context.Context, args []string) (json.RawMessage, error) {
