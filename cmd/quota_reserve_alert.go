@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
 	"github.com/spf13/cobra"
 )
@@ -149,7 +150,19 @@ func newQuotaReserveAlertCommand(env quotaEnv) *cobra.Command {
 					break
 				}
 			}
-			return errors.Join(err, writeQuotaReserveAlerts(c, format, result))
+			if err != nil {
+				return errors.Join(err, writeQuotaReserveAlerts(c, format, result))
+			}
+			if err := writeQuotaReserveAlerts(c, format, result); err != nil {
+				return err
+			}
+			sent := 0
+			for _, alert := range result.Alerts {
+				if alert.Status == notification.QuotaAlertSent {
+					sent++
+				}
+			}
+			return writeLoopReceipt(loop.Count{Label: "Sendte varsler", Value: sent, Effect: loop.Created})
 		},
 	}
 	c.Flags().StringVar(&route, "route", "", "notification route JSON file (default ply-log)")

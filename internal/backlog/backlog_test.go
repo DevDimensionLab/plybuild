@@ -412,6 +412,7 @@ func TestPackageDependsOnlyOnAllowedPackages(t *testing.T) {
 	for _, dependency := range strings.Fields(string(output)) {
 		if dependency != "github.com/devdimensionlab/plybuild/internal/backlog" &&
 			dependency != "github.com/devdimensionlab/plybuild/internal/atomicfile" &&
+			dependency != "github.com/devdimensionlab/plybuild/internal/origin" &&
 			!strings.HasPrefix(dependency, "golang.org/x/sys/") {
 			t.Fatalf("unexpected dependency %s", dependency)
 		}

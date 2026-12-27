@@ -1185,3 +1185,41 @@ func TestTheHolderMarksDoneWithoutTheClaim(t *testing.T) {
 	_, err = s.DoneByHolder("nope", "claude:s1")
 	requireClass(t, err, ClassInvalidArguments)
 }
+
+// HeldBy gives the Assignments one actor holds now, by number, as the taken
+// view does: not one it gave back or finished, not one held by another
+// actor, and not one whose lifecycle or file cannot be read.
+func TestHeldByGivesTheAssignmentsAnActorHolds(t *testing.T) {
+	s, dir := lifecycleStore(t, 12)
+	for _, id := range []string{"ASSIGNMENT-2", "ASSIGNMENT-10", "ASSIGNMENT-3", "ASSIGNMENT-4", "ASSIGNMENT-5", "ASSIGNMENT-6"} {
+		mustTake(t, s, id, 0, "claude:a")
+	}
+	mustTake(t, s, "ASSIGNMENT-7", 0, "claude:b")
+	if _, err := s.Done("ASSIGNMENT-3", claim(t, s, "ASSIGNMENT-3")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Release("ASSIGNMENT-4", claim(t, s, "ASSIGNMENT-4")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recordPath(dir, "ASSIGNMENT-5"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "ASSIGNMENT-6.json")); err != nil {
+		t.Fatal(err)
+	}
+	held, err := s.HeldBy("claude:a")
+	if err != nil || !reflect.DeepEqual(held, []string{"ASSIGNMENT-2", "ASSIGNMENT-10"}) {
+		t.Fatalf("held = %v, %v", held, err)
+	}
+	if held, err := s.HeldBy("claude:c"); err != nil || len(held) != 0 {
+		t.Fatalf("no holder = %v, %v", held, err)
+	}
+	if held, err := Open(filepath.Join(t.TempDir(), "none")).HeldBy("claude:a"); err != nil || len(held) != 0 {
+		t.Fatalf("no store = %v, %v", held, err)
+	}
+}
+
+func claim(t *testing.T, s Store, id string) string {
+	t.Helper()
+	return mustLifecycle(t, s, id).Holder.Claim
+}

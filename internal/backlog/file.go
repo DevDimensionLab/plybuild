@@ -115,7 +115,7 @@ func (s Store) AddFileWithAgentAndPriority(title, source, agent string, priority
 			return Item{}, ioError("move file", err)
 		}
 		moved = true
-		item := Item{ID: id, Title: title, Text: "", CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, File: &File{Name: name, Size: size}, Repos: repos, Topics: topics, Agent: agent, Priority: priority, Type: itemType}
+		item := Item{ID: id, Title: title, Text: "", CreatedAt: now.Format(timestampStyle), CreatedBy: s.creator, Status: StatusOpen, Notes: []Note{}, File: &File{Name: name, Size: size}, Repos: repos, Topics: topics, Agent: agent, Priority: priority, Type: itemType}
 		if err := s.publish(item, directory); err != nil {
 			// Replaced=false does not prove absence; only a missing item file does.
 			if _, statErr := os.Lstat(s.path(id)); errors.Is(statErr, fs.ErrNotExist) {

@@ -72,7 +72,7 @@ func TestIsolateKeepsWhatTheParentGaveAHelperProcess(t *testing.T) {
 // callerSessionVariables are the variables a caller's own agent session sets and Ply
 // reads; a suite started from such a session must not see them.
 var callerSessionVariables = []string{
-	"PLY_AGENT_PLAN", "PLY_AGENT_ROLE", "PLY_AGENT_FUTURE", "PLY_ACTOR", "PLY_LOOP_RUN_ID", "PLY_SLACK_WEBHOOK_URL",
+	"PLY_AGENT_PLAN", "PLY_AGENT_ROLE", "PLY_AGENT_FUTURE", "PLY_ACTOR", "PLY_LOOP_RUN_ID", "PLY_LOOP_RESULT", "PLY_SLACK_WEBHOOK_URL",
 	"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_WORKSPACE_ID",
 }
 

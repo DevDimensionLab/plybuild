@@ -524,3 +524,32 @@ func TestWorkspaceCleanKeepsLinkedAgentPosts(t *testing.T) {
 		t.Fatalf("linked post removed: %v", err)
 	}
 }
+
+// In a run of a ply loop job clean writes a receipt of what it removed to the
+// file Ply names; its output is the same as outside a run.
+func TestWorkspaceCleanWritesAReceiptInALoopRun(t *testing.T) {
+	d, root := viewFixture(t)
+	old := filepath.Join(root, ".build", "tmp", "aabbccdd", "old.txt")
+	if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, []byte("abc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, path := range []string{old, filepath.Dir(old)} {
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.WorkClock = workspaceListClock{at.Add(72 * time.Hour)}
+	result := loopResultFile(t)
+	out, err := executeWorkspaceClean(t, d, workspaceCleanTestEnv(t))
+	if err != nil || !strings.HasPrefix(out, "Removed 1 entries") || strings.Contains(out, "PlyLoopResult") {
+		t.Fatalf("clean in a loop run %q, %v", out, err)
+	}
+	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"}]}` + "\n"
+	if got := readLoopResult(t, result); got != want {
+		t.Fatalf("receipt %q", got)
+	}
+}

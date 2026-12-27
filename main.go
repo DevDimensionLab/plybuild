@@ -22,6 +22,7 @@ import (
 var execute = cmd.ExecuteE
 
 func main() {
+	cmd.TakeLoopResult()
 	if err := execute(); err != nil {
 		os.Exit(cmd.ExitCode(err))
 	}

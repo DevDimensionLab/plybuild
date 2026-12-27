@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -27,6 +28,29 @@ func TestRunsRecoverInterruptedAndSortNewestFirst(t *testing.T) {
 	runs, err = store.Runs(job.ID, 20)
 	if err != nil || len(runs) != 3 || runs[1].Status != "interrupted" {
 		t.Fatalf("persisted interruption = %+v, %v", runs, err)
+	}
+}
+
+// A stored run is read tolerantly: a field a later Ply adds to a count, or an
+// effect value it adds, does not stop the history from being read. Only the
+// receipt from a job is read strictly.
+func TestRunsReadCountsWithFieldsThisPlyDoesNotKnow(t *testing.T) {
+	store, job := loopFixture(t)
+	stored := `{"kind":"PlyLoopRun@1","schema_version":1,"id":"later","project":"test","job":"` + job.ID + `","status":"ok","started_at":"2026-12-27T10:00:00Z","trigger":"manual",` +
+		`"result":{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Nye saker","value":2,"effect":"created","unit":"items"},{"label":"Flyttet","value":1,"effect":"moved"}]}}`
+	if err := os.MkdirAll(filepath.Join(store.root, "runs", job.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.root, "runs", job.ID, "later.json"), []byte(stored), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := store.Runs(job.ID, 1)
+	if err != nil || len(runs) != 1 || runs[0].Result == nil {
+		t.Fatalf("runs = %+v, %v", runs, err)
+	}
+	want := Counts{{Label: "Nye saker", Value: 2, Effect: Created}, {Label: "Flyttet", Value: 1, Effect: "moved"}}
+	if !slices.Equal(runs[0].Result.Counts, want) {
+		t.Fatalf("counts = %+v", runs[0].Result.Counts)
 	}
 }
 

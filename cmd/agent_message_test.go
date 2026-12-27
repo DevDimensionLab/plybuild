@@ -1308,6 +1308,26 @@ func TestAgentMessageDeliverPendingTriesTheWaitingMessagesOfEveryProject(t *test
 	}
 }
 
+// In a run of a ply loop job deliver --pending writes a receipt of the
+// messages it delivered to the file Ply names.
+func TestAgentMessageDeliverPendingWritesAReceiptInALoopRun(t *testing.T) {
+	root, herdr := messageWorld(t)
+	herdr.screen = messageFieldTyped
+	if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil {
+		t.Fatal(err)
+	}
+	herdr.screen = messageFieldEmpty
+	result := loopResultFile(t)
+	out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending")
+	if err != nil || out != "b ASSIGNMENT-1 to:b-plan delivered\n" {
+		t.Fatalf("pending %q, %v", out, err)
+	}
+	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Leverte meldinger","value":1,"effect":"changed"}]}` + "\n"
+	if got := readLoopResult(t, result); got != want {
+		t.Fatalf("receipt %q", got)
+	}
+}
+
 func TestAgentMessageDeliverTakesAnIDOrPending(t *testing.T) {
 	root, herdr := messageWorld(t)
 	_, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "ASSIGNMENT-1", "--pending", "--project", "b")

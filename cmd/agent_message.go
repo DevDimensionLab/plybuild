@@ -21,6 +21,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/machine"
+	"github.com/devdimensionlab/plybuild/internal/origin"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -72,33 +73,24 @@ func (d agentMessageDependencies) records() ([]agentregister.Record, error) {
 // loop run it comes from.
 type agentRequester struct{ name, actor, loopRunID, project string }
 
-// requester is the one rule for who asks. In a run of a ply loop job it is
-// loop:<job>: Ply finds the job from PLY_LOOP_RUN_ID, which it gives the job's
-// agent, in the run records of the workspace's Projects, and refuses an ID
-// that is not a running run whose job holds its run lock. Otherwise it is
-// the name this session is registered with.
+// requester is who asks. In a run of a ply loop job it is loop:<job>: Ply
+// finds the job from PLY_LOOP_RUN_ID, which it gives the job's agent, and
+// refuses an ID that is not a running run whose job holds its run lock.
+// Otherwise it is the name this session is registered with. The rule itself
+// is origin.Find.
 func (d agentMessageDependencies) requester(records []agentregister.Record) (agentRequester, error) {
-	if runID := os.Getenv(loop.RunIDEnv); runID != "" {
-		projects, err := dataUsageProjects(d.register.workspace, "")
-		if err != nil {
-			return agentRequester{}, err
-		}
-		for _, project := range projects {
-			store, err := loop.Open(string(project.ID), project.Data())
-			if err != nil {
-				return agentRequester{}, err
-			}
-			run, found, err := store.Running(runID)
-			if err != nil {
-				return agentRequester{}, err
-			}
-			if found {
-				return agentRequester{name: "loop:" + run.Job, loopRunID: runID, project: string(project.ID)}, nil
-			}
-		}
+	runID := os.Getenv(loop.RunIDEnv)
+	if runID == "" {
+		return registeredRequester(records)
+	}
+	found, err := origin.Find(origin.Surroundings{LoopRun: runID, Run: loopRunIn(d.register.workspace)})
+	if err != nil {
+		return agentRequester{}, err
+	}
+	if found.LoopRun == "" {
 		return agentRequester{}, assignmentInvalidArguments(loop.RunIDEnv + " names no running ply loop run in this workspace")
 	}
-	return registeredRequester(records)
+	return agentRequester{name: "loop:" + found.LoopJob, loopRunID: runID, project: found.LoopProject}, nil
 }
 
 func registeredRequester(records []agentregister.Record) (agentRequester, error) {
@@ -110,15 +102,16 @@ func registeredRequester(records []agentregister.Record) (agentRequester, error)
 }
 
 func requesterForSession(records []agentregister.Record, actor string) (agentRequester, error) {
-	for _, r := range records {
-		if r.Actor == actor {
-			if r.Name == agentregister.OwnerName {
-				return agentRequester{}, assignmentInvalidArguments("owner is reserved")
-			}
-			return agentRequester{name: r.Name, actor: r.Actor, project: r.Project}, nil
-		}
+	found, err := origin.Find(origin.Surroundings{Actor: actor, Post: postIn(records)})
+	switch {
+	case err != nil:
+		return agentRequester{}, err
+	case found.Agent == "":
+		return agentRequester{}, assignmentInvalidArguments("this session is not in the agent register; run ply agent hello first")
+	case found.Agent == agentregister.OwnerName:
+		return agentRequester{}, assignmentInvalidArguments("owner is reserved")
 	}
-	return agentRequester{}, assignmentInvalidArguments("this session is not in the agent register; run ply agent hello first")
+	return agentRequester{name: found.Agent, actor: actor, project: found.Project}, nil
 }
 
 // launchStarter uses the registered-session identity shared with message send.
@@ -780,6 +773,17 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 						}
 					}
 					_, err = io.WriteString(cmd.OutOrStdout(), out.String())
+				}
+				if err == nil && failed == nil {
+					delivered := 0
+					for _, p := range done {
+						for _, m := range p.Messages {
+							if m.Outcome == agentmessage.OutcomeDelivered {
+								delivered++
+							}
+						}
+					}
+					err = writeLoopReceipt(loop.Count{Label: "Leverte meldinger", Value: delivered, Effect: loop.Changed})
 				}
 				return cmp.Or(failed, err)
 			}

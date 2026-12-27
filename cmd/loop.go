@@ -22,8 +22,8 @@ One model job run costs one agent execution and uses the provider's quota. Ply p
 prompt on stdin in the job's cwd and stops the process group at max_duration.
 
 A ply job runs in the workspace root and executes this Ply binary with args and
-PLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok without a
-receipt. A nonzero exit gives
+PLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok, with the
+command's receipt as result when it writes one (see below). A nonzero exit gives
 command_failed with the last stderr line. max_duration bounds the process group.
 A ply job keeps its newest 200 runs; each run removes older ones.
 
@@ -102,7 +102,17 @@ The last nonempty line of a model job answer must be this JSON receipt:
 backlog_items lists IDs that exist in this project's backlog. since is the
 RFC 3339 starting timestamp used by the agent, or null.
 counts is optional and preserves the order of up to 32 entries, each with a
-one-line label of 1 to 100 characters and a nonnegative integer value.
+one-line label of 1 to 100 characters, a nonnegative integer value and an
+optional effect: created, changed, removed or read.
+
+A ply job's command gets PLY_LOOP_RUN_ID and PLY_LOOP_RESULT, the path of a
+file for its receipt. When the command exits 0 and has written a PlyLoopResult@1
+receipt of at most 64 KiB to that file, the run records it as result, read as a
+model job's receipt is; without the file, result is null. Ply never reads the
+command's stdout. agent message deliver --pending, workspace commit, workspace
+clean and quota reserve alert write such a receipt when PLY_LOOP_RESULT is set.
+Ply removes PLY_LOOP_RESULT from its environment at start, so a process the
+command starts, also another ply command, does not inherit it.
 
 Exit 0 means the run finished with status ok.`
 

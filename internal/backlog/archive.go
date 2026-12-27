@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
+	"github.com/devdimensionlab/plybuild/internal/origin"
 )
 
 // Archive error classes shared with the CLI contract.
@@ -42,6 +44,7 @@ type ArchivedItem struct {
 	Title         string                 `json:"title"`
 	Text          string                 `json:"text"`
 	CreatedAt     string                 `json:"created_at"`
+	CreatedBy     *origin.Origin         `json:"created_by,omitempty"`
 	StatusChanges []ArchivedStatusChange `json:"status_changes,omitempty"`
 	Notes         []ArchivedNote         `json:"notes"`
 	Repos         []string               `json:"repos,omitempty"`
@@ -509,7 +512,7 @@ func toArchived(item Item, at string) ArchivedItem {
 	for _, note := range item.Notes {
 		notes = append(notes, ArchivedNote(note))
 	}
-	archived := ArchivedItem{ID: item.ID, Title: item.Title, Text: item.Text, CreatedAt: item.CreatedAt, Notes: notes, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, WaitsOn: item.WaitsOn, ArchivedAt: at}
+	archived := ArchivedItem{ID: item.ID, Title: item.Title, Text: item.Text, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, Notes: notes, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, WaitsOn: item.WaitsOn, ArchivedAt: at}
 	for _, change := range item.StatusChanges {
 		archived.StatusChanges = append(archived.StatusChanges, ArchivedStatusChange(change))
 	}
@@ -524,7 +527,7 @@ func toArchived(item Item, at string) ArchivedItem {
 
 // sameArchived compares everything except archived_at, also the whole waits_on.
 func sameArchived(a, b ArchivedItem) bool {
-	return a.ID == b.ID && a.Title == b.Title && a.Text == b.Text && a.CreatedAt == b.CreatedAt && a.Agent == b.Agent && a.Priority == b.Priority && a.Type == b.Type &&
+	return a.ID == b.ID && a.Title == b.Title && a.Text == b.Text && a.CreatedAt == b.CreatedAt && reflect.DeepEqual(a.CreatedBy, b.CreatedBy) && a.Agent == b.Agent && a.Priority == b.Priority && a.Type == b.Type &&
 		slices.EqualFunc(a.Notes, b.Notes, sameArchivedNote) && slices.Equal(a.Repos, b.Repos) && slices.Equal(a.Topics, b.Topics) &&
 		slices.Equal(a.StatusChanges, b.StatusChanges) && slices.Equal(a.Assessments, b.Assessments) &&
 		(a.File == nil) == (b.File == nil) && (a.File == nil || *a.File == *b.File) &&

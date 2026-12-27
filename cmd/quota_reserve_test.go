@@ -297,3 +297,24 @@ func TestQuotaReserveAlertDryRunSelectsTightestReachedThreshold(t *testing.T) {
 		t.Fatalf("notification text: %+v", first)
 	}
 }
+
+// In a run of a ply loop job the alert writes a receipt of the notices it
+// sent to the file Ply names.
+func TestQuotaReserveAlertWritesAReceiptInALoopRun(t *testing.T) {
+	quotaReportState(t)
+	result := loopResultFile(t)
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	c := newQuotaCommand(quotaEnv{state: quota.SystemState, now: func() time.Time { return now }})
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(&bytes.Buffer{})
+	c.SilenceUsage, c.SilenceErrors = true, true
+	c.SetArgs([]string{"reserve", "alert", "--route", filepath.Join(t.TempDir(), "absent.json")})
+	if err := c.Execute(); err != nil || out.String() != "Reserves: 0\n" {
+		t.Fatalf("alert %q, %v", out.String(), err)
+	}
+	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Sendte varsler","value":0,"effect":"created"}]}` + "\n"
+	if got := readLoopResult(t, result); got != want {
+		t.Fatalf("receipt %q", got)
+	}
+}

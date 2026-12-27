@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -714,6 +715,48 @@ func (s Store) ListView(view View, refs ...string) (ViewResult, error) {
 	}
 	slices.SortFunc(result.Invalid, func(a, b InvalidFile) int { return strings.Compare(a.File, b.File) })
 	return result, nil
+}
+
+// HeldBy returns the IDs of the Assignments actor holds, by ascending
+// number, as the taken view gives them. It reads each lifecycle record once
+// and the Assignment file only of the records actor holds; a record or file
+// that cannot be read leaves its Assignment out, as in ListView.
+func (s Store) HeldBy(actor string) ([]string, error) {
+	path := filepath.Join(s.dir, lifecycleDir)
+	entries, err := os.ReadDir(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, ioError("read lifecycle directory", err)
+	}
+	type held struct {
+		id     string
+		number int
+	}
+	var found []held
+	for _, entry := range entries {
+		match := filePattern.FindStringSubmatch(entry.Name())
+		if match == nil {
+			continue
+		}
+		id := strings.TrimSuffix(entry.Name(), fileSuffix)
+		l, _, err := s.readLifecycle(id)
+		if err != nil || l.Holder == nil || l.Holder.Actor != actor {
+			continue
+		}
+		if _, err := s.read(id); err != nil {
+			continue
+		}
+		number, _ := strconv.Atoi(match[1])
+		found = append(found, held{id, number})
+	}
+	slices.SortFunc(found, func(a, b held) int { return a.number - b.number })
+	ids := make([]string, 0, len(found))
+	for _, h := range found {
+		ids = append(ids, h.id)
+	}
+	return ids, nil
 }
 
 type listedLifecycle struct {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -124,7 +125,10 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			result.cleanMachineState(env, d.WorkClock.Now().Add(-machineStateAge))
 			result.measureBuilds(d, root, projects)
 			result.addAlerts(env, root)
-			return writeWorkspaceClean(c, result)
+			if err := writeWorkspaceClean(c, result); err != nil {
+				return err
+			}
+			return writeLoopReceipt(loop.Count{Label: "Slettet", Value: result.Deleted.Entries, Effect: loop.Removed})
 		},
 	}
 	addViewFormat(c)

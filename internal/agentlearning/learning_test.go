@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/origin"
 	"github.com/devdimensionlab/plybuild/internal/testutil"
 )
 
@@ -124,5 +125,52 @@ func TestListAcceptsUUIDVersionsWithoutChangingRecords(t *testing.T) {
 	after, _ := os.ReadFile(path)
 	if string(after) != string(raw) {
 		t.Fatal("read changed the record")
+	}
+}
+
+func TestAddStoresWhoRecordedTheLearningAndListKeepsIt(t *testing.T) {
+	by := origin.Origin{Agent: "planner", Actor: "claude:s1", Assignments: []string{"ASSIGNMENT-2"}}
+	s := Open(filepath.Join(t.TempDir(), "learning"), time.Now).WithRecorder(by.Known())
+	record, err := s.Add("what", "evidence", "next")
+	if err != nil || !reflect.DeepEqual(record.RecordedBy, &by) || record.Kind != "PlyAgentLearning@1" || record.SchemaVersion != 1 {
+		t.Fatalf("add %+v %v", record, err)
+	}
+	listed, err := s.List(1)
+	if err != nil || len(listed.Items) != 1 || !reflect.DeepEqual(listed.Items[0].RecordedBy, &by) {
+		t.Fatalf("list %+v %v", listed, err)
+	}
+	unknown, err := Open(filepath.Join(t.TempDir(), "learning"), time.Now).WithRecorder(origin.Origin{}.Known()).Add("what", "evidence", "next")
+	raw, _ := json.Marshal(unknown)
+	if err != nil || unknown.RecordedBy != nil || strings.Contains(string(raw), "recorded_by") {
+		t.Fatalf("unknown recorder: %s %v", raw, err)
+	}
+}
+
+// The 32 KiB limit is for the learning itself: recorded_by does not count, so
+// a learning just under the limit is stored and read back with its recorder.
+func TestTheSizeLimitLeavesOutRecordedBy(t *testing.T) {
+	by := origin.Origin{Agent: "planner", Actor: "claude:7b0a2d36-6c84-4a38-a8b2-6f0cbbd2d5e1", Assignments: []string{"ASSIGNMENT-7880", "ASSIGNMENT-7883"}}
+	dir := filepath.Join(t.TempDir(), "learning")
+	what := strings.Repeat("x", 32549)
+	plain, err := Open(dir, time.Now).Add(what, "e", "n")
+	if err != nil {
+		t.Fatalf("without recorder: %v", err)
+	}
+	s := Open(dir, time.Now).WithRecorder(by.Known())
+	recorded, err := s.Add(what, "e", "n")
+	if err != nil || !reflect.DeepEqual(recorded.RecordedBy, &by) {
+		t.Fatalf("with recorder: %+v %v", recorded.RecordedBy, err)
+	}
+	listed, err := s.List(2)
+	if err != nil || len(listed.Items) != 2 || len(listed.Invalid) != 0 {
+		t.Fatalf("list %d items, invalid %+v, %v", len(listed.Items), listed.Invalid, err)
+	}
+	for _, item := range listed.Items {
+		if item.ID == recorded.ID && !reflect.DeepEqual(item.RecordedBy, &by) || item.ID == plain.ID && item.RecordedBy != nil {
+			t.Fatalf("listed %s recorded_by %+v", item.ID, item.RecordedBy)
+		}
+	}
+	if _, err := s.Add(strings.Repeat("x", 32*1024), "e", "n"); err == nil || !strings.Contains(err.Error(), "exceeds 32 KiB") {
+		t.Fatalf("a learning over the limit: %v", err)
 	}
 }

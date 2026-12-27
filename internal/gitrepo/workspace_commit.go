@@ -13,6 +13,8 @@ type WorkspaceCommit struct {
 	Commit *string `json:"commit"`
 	Pushed bool    `json:"pushed"`
 	Branch string  `json:"branch"`
+	// Files is how many files the commit records.
+	Files int `json:"-"`
 }
 
 // CommitWorkspace preserves unrelated index entries, including when a push
@@ -35,6 +37,11 @@ func CommitWorkspace(ctx context.Context, runner process.Runner, dir string, pus
 		_, _, code, err := git(ctx, runner, dir, append([]string{"diff", "--cached", "--quiet", "--"}, paths...)...)
 		switch {
 		case code == 1 && ctx.Err() == nil:
+			names, _, code, err := git(ctx, runner, dir, append([]string{"diff", "--cached", "--name-only", "-z", "--"}, paths...)...)
+			if err != nil {
+				return result, failed(ctx, "git diff --cached --name-only", code)
+			}
+			result.Files = strings.Count(strings.Trim(names, "\x00"), "\x00") + 1
 			_, _, code, err = git(ctx, runner, dir, append([]string{"commit", "--only", "-m", "Record workspace changes from Ply", "--"}, paths...)...)
 			if err != nil {
 				return result, failed(ctx, "git commit", code)

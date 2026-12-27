@@ -85,7 +85,7 @@ func (s Store) History(archive Archive, waiting, inWork Periods, now time.Time) 
 }
 
 func (item ArchivedItem) historySummary() Summary {
-	s := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, Repos: item.Repos, Agent: item.Agent, Status: StatusDone, WaitsOn: item.WaitsOn}
+	s := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, Repos: item.Repos, Agent: item.Agent, Status: StatusDone, WaitsOn: item.WaitsOn}
 	for _, v := range item.StatusChanges {
 		s.StatusChanges = append(s.StatusChanges, StatusChange(v))
 	}

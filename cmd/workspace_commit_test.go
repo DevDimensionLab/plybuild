@@ -78,6 +78,19 @@ func TestWorkspaceCommit(t *testing.T) {
 			t.Fatal(paths)
 		}
 	})
+	t.Run("receipt in a loop run", func(t *testing.T) {
+		result := loopResultFile(t)
+		write(t, "agent-data/agent", "changed state")
+		write(t, "ply-workspace.json", "{\n \"format_version\":1,\"projects\":[ ]\n}")
+		out, err := runWorkspaceView(t, d, "commit", "--push")
+		if err != nil || out != "branch ops, commit "+loopGit(t, root, "rev-parse", "HEAD")+", pushed true\n" {
+			t.Fatalf("commit in a loop run %q, %v", out, err)
+		}
+		want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Filer sjekket inn","value":2,"effect":"created"}]}` + "\n"
+		if got := readLoopResult(t, result); got != want {
+			t.Fatalf("receipt %q", got)
+		}
+	})
 	t.Run("remote advanced", func(t *testing.T) {
 		peer := t.TempDir()
 		loopGit(t, peer, "clone", remote, ".")

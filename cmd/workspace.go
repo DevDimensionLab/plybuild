@@ -8,6 +8,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/process"
 	"github.com/devdimensionlab/plybuild/internal/gitrepo"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -82,15 +83,20 @@ func newWorkspaceCommitCommand(d workspace.Dependencies) *cobra.Command {
 				return err
 			}
 			result, err := gitrepo.CommitWorkspace(c.Context(), process.SystemRunner().Runner, root, push)
+			var writeErr error
 			if viewFormat(c) == "json" {
-				return errors.Join(err, json.NewEncoder(c.OutOrStdout()).Encode(result))
+				writeErr = json.NewEncoder(c.OutOrStdout()).Encode(result)
+			} else {
+				sha := "null"
+				if result.Commit != nil {
+					sha = *result.Commit
+				}
+				_, writeErr = fmt.Fprintf(c.OutOrStdout(), "branch %s, commit %s, pushed %t\n", result.Branch, sha, result.Pushed)
 			}
-			sha := "null"
-			if result.Commit != nil {
-				sha = *result.Commit
+			if err != nil || writeErr != nil {
+				return errors.Join(err, writeErr)
 			}
-			_, writeErr := fmt.Fprintf(c.OutOrStdout(), "branch %s, commit %s, pushed %t\n", result.Branch, sha, result.Pushed)
-			return errors.Join(err, writeErr)
+			return writeLoopReceipt(loop.Count{Label: "Filer sjekket inn", Value: result.Files, Effect: loop.Created})
 		},
 	}
 	addViewFormat(c)

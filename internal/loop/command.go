@@ -3,6 +3,9 @@ package loop
 import (
 	"context"
 	"errors"
+	"io"
+	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -30,9 +33,15 @@ func (s Store) runPly(ctx context.Context, run *Run, job Job) {
 	duration, _ := time.ParseDuration(job.MaxDuration)
 	deadline, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
+	result := s.commandResult(run.ID)
+	if err := os.MkdirAll(filepath.Dir(result), 0o700); err != nil {
+		run.Error = fail("command_failed", "cannot prepare the directory of the result file")
+		return
+	}
+	defer os.Remove(result)
 	command := exec.Command(path, job.Args...)
 	command.Dir = s.workspaceRoot
-	command.Env = append(jobEnviron(command), RunIDEnv+"="+run.ID)
+	command.Env = append(jobEnviron(command), RunIDEnv+"="+run.ID, ResultEnv+"="+result)
 	stderr, exit, err := runProcess(deadline, command, commandStderr)
 	run.ExitCode = exit
 	switch {
@@ -46,7 +55,41 @@ func (s Store) runPly(ctx context.Context, run *Run, job Job) {
 			last = err.Error()
 		}
 		run.Error = fail("command_failed", truncateRunes(last, 500))
+	default:
+		run.Result, run.Error = s.commandReceipt(result)
 	}
+}
+
+// ResultEnv names the file a ply job's command writes its PlyLoopResult@1
+// receipt to. Ply reads it after a successful run and then removes it.
+const ResultEnv = "PLY_LOOP_RESULT"
+
+// receiptFileLimit bounds the receipt file of a ply job's command.
+const receiptFileLimit = 64 * 1024
+
+func (s Store) commandResult(runID string) string {
+	return filepath.Join(s.root, "tmp", runID+".result.json")
+}
+
+// commandReceipt reads the receipt a ply job's command wrote, as receipt
+// reads a model job's. No file is no receipt: the run has result null.
+func (s Store) commandReceipt(path string) (*Result, *Error) {
+	file, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fail("result_invalid", "cannot read the receipt file")
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, receiptFileLimit+1))
+	if err != nil {
+		return nil, fail("result_invalid", "cannot read the receipt file")
+	}
+	if len(raw) > receiptFileLimit {
+		return nil, fail("result_invalid", "the receipt file exceeds 64 KiB")
+	}
+	return s.receipt(string(raw))
 }
 
 // Keep enough stderr for a 500-character diagnostic even for a verbose command.

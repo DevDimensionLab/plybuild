@@ -21,7 +21,7 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time) *co
 	var project, format, what, evidence, next string
 	var limit int
 	command := &cobra.Command{Use: "learning", Short: "Record, read, and remove an agent's learning",
-		Long: "Record, read, and remove an agent's learning in <workspace>/agent-data/<project>/<name>/learning/<id>.json."}
+		Long: "Record, read, and remove an agent's learning in <workspace>/agent-data/<project>/<name>/learning/<id>.json. add stores who recorded it as recorded_by, in the form of created_by on a backlog item (see ply backlog --help)."}
 	command.PersistentFlags().StringVar(&project, "project", "", "Project ID (default: the named agent's Project)")
 	command.PersistentFlags().StringVar(&format, "format", "text", "output format (text or json)")
 	validate := func(c *cobra.Command, args []string) error {
@@ -57,7 +57,7 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time) *co
 		if err != nil {
 			return err
 		}
-		record, err := s.Add(what, evidence, next)
+		record, err := s.WithRecorder(writeOrigin(d, systemAbsoluteStateDirectory)).Add(what, evidence, next)
 		if err != nil {
 			return err
 		}

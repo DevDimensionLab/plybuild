@@ -17,12 +17,16 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/origin"
 )
 
 const (
 	recordKind     = "PlyAgentLearning@1"
 	listKind       = "PlyAgentLearningList@1"
+	// maxRecordBytes limits a record without recorded_by: the learning itself.
 	maxRecordBytes = 32 * 1024
+	// maxFileBytes limits a stored record, room for recorded_by included.
+	maxFileBytes = 64 * 1024
 )
 
 var idPattern = regexp.MustCompile(`^lrn-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -36,6 +40,8 @@ type Record struct {
 	What          string `json:"what"`
 	Evidence      string `json:"evidence"`
 	Next          string `json:"next"`
+	// RecordedBy is who recorded the learning, left out when unknown.
+	RecordedBy *origin.Origin `json:"recorded_by,omitempty"`
 }
 
 type InvalidFile struct {
@@ -53,11 +59,20 @@ type ListResult struct {
 type Store struct {
 	dir string
 	now func() time.Time
+	// recorder is stored as recorded_by on the records Add writes.
+	recorder *origin.Origin
 }
 
 // Open selects an absolute learning directory without creating it.
 func Open(directory string, now func() time.Time) Store {
 	return Store{dir: directory, now: now}
+}
+
+// WithRecorder stores recorder as recorded_by on each record it adds; nil,
+// as for an unknown origin, stores none.
+func (s Store) WithRecorder(recorder *origin.Origin) Store {
+	s.recorder = recorder
+	return s
 }
 
 // Add assigns a fresh UUID and atomically writes a complete record.
@@ -82,6 +97,15 @@ func (s Store) Add(what, evidence, next string) (Record, error) {
 	raw = append(raw, '\n')
 	if len(raw) > maxRecordBytes {
 		return Record{}, fmt.Errorf("learning record exceeds 32 KiB")
+	}
+	// recorded_by does not count against the limit; one too large to store
+	// is left out rather than refusing the learning.
+	if s.recorder != nil {
+		recorded := r
+		recorded.RecordedBy = s.recorder
+		if withRecorder, err := json.MarshalIndent(recorded, "", "  "); err == nil && len(withRecorder)+1 <= maxFileBytes {
+			r, raw = recorded, append(withRecorder, '\n')
+		}
 	}
 	if err := os.MkdirAll(s.dir, 0755); err != nil {
 		return Record{}, err
@@ -212,20 +236,20 @@ func (s Store) read(name string) (Record, error) {
 	if !info.Mode().IsRegular() {
 		return r, fmt.Errorf("not a regular file")
 	}
-	if info.Size() > maxRecordBytes {
-		return r, fmt.Errorf("record exceeds 32 KiB")
+	if info.Size() > maxFileBytes {
+		return r, fmt.Errorf("record exceeds 64 KiB")
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return r, fmt.Errorf("cannot read file")
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxRecordBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	if err != nil {
 		return r, fmt.Errorf("cannot read file")
 	}
-	if len(raw) > maxRecordBytes {
-		return r, fmt.Errorf("record exceeds 32 KiB")
+	if len(raw) > maxFileBytes {
+		return r, fmt.Errorf("record exceeds 64 KiB")
 	}
 	// Unmarshal tolerates unknown fields, but rejects trailing JSON or garbage.
 	if err := json.Unmarshal(raw, &r); err != nil {

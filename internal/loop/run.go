@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -31,34 +32,58 @@ type Result struct {
 type Counts []Count
 
 type Count struct {
-	Label string `json:"label"`
-	Value int    `json:"value"`
+	Label  string `json:"label"`
+	Value  int    `json:"value"`
+	Effect Effect `json:"effect,omitempty"`
 }
 
-func (c *Counts) UnmarshalJSON(data []byte) error {
+// Effect says what a count did: created, changed, removed or read.
+type Effect string
+
+const (
+	Created Effect = "created"
+	Changed Effect = "changed"
+	Removed Effect = "removed"
+	Read    Effect = "read"
+)
+
+// Effects are the valid values of Count.Effect.
+var Effects = []Effect{Created, Changed, Removed, Read}
+
+// decodeCounts reads the counts of a job's receipt strictly: at most 32
+// entries, each with exactly a one-line label, a nonnegative integer value
+// and an effect that is left out or one of Effects. A stored run is read without these checks.
+func decodeCounts(data []byte) (Counts, error) {
 	var entries []struct {
-		Label string `json:"label"`
-		Value *int   `json:"value"`
+		Label  string          `json:"label"`
+		Value  *int            `json:"value"`
+		Effect json.RawMessage `json:"effect"`
 	}
 	if err := decodeOne(bytes.NewReader(data), &entries); err != nil {
-		return err
+		return nil, err
 	}
 	if entries == nil || len(entries) > 32 {
-		return errors.New("counts must be a list of at most 32 entries")
+		return nil, errors.New("counts must be a list of at most 32 entries")
 	}
 	counts := make(Counts, 0, len(entries))
 	for _, entry := range entries {
 		if entry.Label == "" || utf8.RuneCountInString(entry.Label) > 100 ||
 			strings.ContainsAny(entry.Label, "\r\n\v\f\u0085\u2028\u2029") {
-			return errors.New("count label must be one line of 1 to 100 characters")
+			return nil, errors.New("count label must be one line of 1 to 100 characters")
 		}
 		if entry.Value == nil || *entry.Value < 0 {
-			return errors.New("count value must be a nonnegative integer")
+			return nil, errors.New("count value must be a nonnegative integer")
 		}
-		counts = append(counts, Count{Label: entry.Label, Value: *entry.Value})
+		count := Count{Label: entry.Label, Value: *entry.Value}
+		// An effect is left out or one of Effects; null is neither.
+		if entry.Effect != nil {
+			if json.Unmarshal(entry.Effect, &count.Effect) != nil || !slices.Contains(Effects, count.Effect) {
+				return nil, errors.New("count effect must be left out or be created, changed, removed or read")
+			}
+		}
+		counts = append(counts, count)
 	}
-	*c = counts
-	return nil
+	return counts, nil
 }
 
 // FailureNotifier reports the delivery outcome, or nil when a notice is pending.
@@ -317,10 +342,14 @@ func (s Store) receipt(message string) (*Result, *Error) {
 	_, last := splitReceipt(message)
 	var doc struct {
 		Result
-		Since json.RawMessage `json:"since"`
+		Since  json.RawMessage `json:"since"`
+		Counts json.RawMessage `json:"counts"`
 	}
-	if err := decodeOne(strings.NewReader(last), &doc); err != nil ||
-		doc.Kind != ResultKind || doc.SchemaVersion != 1 || doc.BacklogItems == nil ||
+	err := decodeOne(strings.NewReader(last), &doc)
+	if err == nil && doc.Counts != nil {
+		doc.Result.Counts, err = decodeCounts(doc.Counts)
+	}
+	if err != nil || doc.Kind != ResultKind || doc.SchemaVersion != 1 || doc.BacklogItems == nil ||
 		json.Unmarshal(doc.Since, &doc.Result.Since) != nil {
 		return nil, fail("result_invalid", "the last nonempty line must be a PlyLoopResult@1 receipt")
 	}

@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
+	"github.com/devdimensionlab/plybuild/internal/origin"
 )
 
 // Error classes shared with the CLI contract.
@@ -80,6 +81,7 @@ type Item struct {
 	Title         string         `json:"title"`
 	Text          string         `json:"text"`
 	CreatedAt     string         `json:"created_at"`
+	CreatedBy     *origin.Origin `json:"created_by,omitempty"`
 	Status        Status         `json:"status"`
 	StatusChanges []StatusChange `json:"status_changes,omitempty"`
 	Notes         []Note         `json:"notes"`
@@ -107,6 +109,7 @@ type Summary struct {
 	ID            string         `json:"id"`
 	Title         string         `json:"title"`
 	CreatedAt     string         `json:"created_at"`
+	CreatedBy     *origin.Origin `json:"created_by,omitempty"`
 	UpdatedAt     string         `json:"updated_at"`
 	NoteCount     int            `json:"note_count"`
 	Status        Status         `json:"status"`
@@ -145,6 +148,8 @@ type Store struct {
 	random  io.Reader
 	replace func(string, []byte, fs.FileMode) error
 	written func(Item)
+	// creator is stored as created_by on the items Add creates.
+	creator *origin.Origin
 	// projects opens the backlog of another Project; see WithProjects.
 	projects func(project string) (Store, error)
 }
@@ -153,6 +158,13 @@ type Store struct {
 // create it; Add creates it and missing parents.
 func Open(directory string) Store {
 	return Store{dir: directory, now: time.Now, random: rand.Reader, replace: atomicfile.Replace}
+}
+
+// WithCreator stores creator as created_by on each item it adds; nil, as
+// for an unknown origin, stores none.
+func (s Store) WithCreator(creator *origin.Origin) Store {
+	s.creator = creator
+	return s
 }
 
 // WithItemWritten observes each successful item write after the lock is released.
@@ -200,7 +212,7 @@ func (s Store) ListMatching(words []string, waiting, inWork map[string]bool) (Li
 		if len(item.Notes) > 0 {
 			updated = item.Notes[len(item.Notes)-1].At
 		}
-		summary := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, StatusChanges: item.StatusChanges, NoteTimes: noteTimes(item.Notes),
+		summary := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, StatusChanges: item.StatusChanges, NoteTimes: noteTimes(item.Notes),
 			Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Assessments: item.Assessments, WaitsOn: item.WaitsOn}
 		if latest, ok := item.LatestAssessment(); ok {
 			summary.Automation, summary.AutomationWhy = latest.Automation(), latest.Why
@@ -321,7 +333,7 @@ func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Prior
 		if taken {
 			continue
 		}
-		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), Status: StatusOpen, Notes: []Note{}, Repos: repos, Topics: topics, Agent: agent, Priority: priority, Type: itemType}
+		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), CreatedBy: s.creator, Status: StatusOpen, Notes: []Note{}, Repos: repos, Topics: topics, Agent: agent, Priority: priority, Type: itemType}
 		return item, s.write(item)
 	}
 	return Item{}, errNoUniqueID

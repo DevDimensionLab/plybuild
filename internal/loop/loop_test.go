@@ -288,6 +288,11 @@ func TestRunValidatesCounts(t *testing.T) {
 		{name: "missing value", counts: `[{"label":"Found"}]`},
 		{name: "null value", counts: `[{"label":"Found","value":null}]`},
 		{name: "unknown field", counts: `[{"label":"Found","value":0,"other":1}]`},
+		{name: "every effect", counts: `[{"label":"Nye saker","value":2,"effect":"created"},{"label":"Endret","value":1,"effect":"changed"},{"label":"Slettet","value":0,"effect":"removed"},{"label":"Lest","value":9,"effect":"read"}]`, valid: true},
+		{name: "unknown effect", counts: `[{"label":"Found","value":0,"effect":"made"}]`},
+		{name: "empty effect", counts: `[{"label":"Found","value":0,"effect":""}]`},
+		{name: "null effect", counts: `[{"label":"Found","value":0,"effect":null}]`},
+		{name: "non-string effect", counts: `[{"label":"Found","value":0,"effect":1}]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reply := receipt
@@ -508,6 +513,72 @@ exit "$COMMAND_EXIT"
 				t.Fatalf("failed command: %+v", run)
 			}
 		}
+	}
+}
+
+// A ply job's command reports its effects as a PlyLoopResult@1 receipt in
+// the file Ply names in PLY_LOOP_RESULT. Without the file the run has result
+// null; stdout is never read, also when it holds a receipt. An invalid or
+// oversized file fails the run as an invalid model receipt does.
+func TestPlyJobRecordsTheReceiptItsCommandWrites(t *testing.T) {
+	store, model := loopFixture(t)
+	path := filepath.Join(model.CWD, "fake-ply")
+	script := "#!/bin/sh\n" +
+		"case \"$PLY_LOOP_RESULT\" in \"$EXPECTED_DIR\"/*.json) ;; *) exit 9 ;; esac\n" +
+		"[ -n \"$COMMAND_RESULT\" ] && printf '%s\\n' \"$COMMAND_RESULT\" > \"$PLY_LOOP_RESULT\"\n" +
+		"printf '%s\\n' \"$COMMAND_STDOUT\"\n"
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EXPECTED_DIR", filepath.Join(store.root, "tmp"))
+	store = store.WithPlyCommand(model.CWD, func() (string, error) { return path, nil })
+	job, err := DecodeJob(strings.NewReader(`{"id":"clean","title":"Clean","enabled":true,"schedule":"0 3 * * *","type":"ply","args":["workspace","clean"],"max_duration":"1m"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	receipt := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":3,"effect":"removed"}]}`
+	for _, tc := range []struct {
+		name, file, stdout, result, code string
+	}{
+		{name: "receipt file", file: receipt, stdout: "removed a", result: receipt},
+		{name: "no file", stdout: "nothing to clean"},
+		{name: "receipt only on stdout", stdout: receipt},
+		{name: "invalid receipt", file: strings.Replace(receipt, "removed\"", "gone\"", 1), code: "result_invalid"},
+		{name: "not a receipt", file: "done", code: "result_invalid"},
+		{name: "oversized file", file: strings.Repeat(" ", receiptFileLimit) + receipt, code: "result_invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("COMMAND_RESULT", tc.file)
+			t.Setenv("COMMAND_STDOUT", tc.stdout)
+			run, err := store.Run(t.Context(), job.ID, "manual")
+			if tc.code != "" {
+				requireCode(t, err, tc.code)
+				if run.Status != Failed || run.Result != nil {
+					t.Fatalf("run = %+v", run)
+				}
+			} else {
+				if err != nil || run.Status != OK {
+					t.Fatalf("run = %+v, %v", run, err)
+				}
+				got := ""
+				if run.Result != nil {
+					raw, err := json.Marshal(run.Result)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got = string(raw)
+				}
+				if got != tc.result {
+					t.Fatalf("result = %s, want %s", got, tc.result)
+				}
+			}
+			if left, _ := filepath.Glob(filepath.Join(store.root, "tmp", "*")); len(left) != 0 {
+				t.Fatalf("left behind %v", left)
+			}
+		})
 	}
 }
 
