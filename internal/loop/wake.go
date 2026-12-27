@@ -86,7 +86,10 @@ type WakeResult struct {
 	Outcome  string
 	Detail   string
 	Delivery *Delivery
-	Messages *WakeMessages
+	// BacklogItems are the owner's open items in phase new or ready that the
+	// backlog message is about, or nil for any other message.
+	BacklogItems []string
+	Messages     *WakeMessages
 	// MachineBusyOverride: the machine was busy, but busySince is at least
 	// MachineBusyLimit ago, so the wake was sent.
 	MachineBusyOverride bool
@@ -193,6 +196,9 @@ func (s Store) runWake(run *Run, job Job, history []Run) Status {
 		result, err = s.wake(job, run.ID, machineBusySince(job, history))
 	}
 	run.Delivery = result.Delivery
+	if run.Delivery != nil && result.BacklogItems != nil {
+		run.Result = &Result{Kind: ResultKind, SchemaVersion: 1, BacklogItems: result.BacklogItems}
+	}
 	run.Outcome = result.Outcome
 	status, failure := wakeOutcome(result, err)
 	run.Error = failure

@@ -88,14 +88,14 @@ func TestWakeBacklogSkipsItemsWaitingOnAnotherItem(t *testing.T) {
 	if _, err := runProjectBacklog(t, "", "wait", item, "--on", target, "--project", "b"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := d.wakeBacklog(owner); err != nil || got != loop.BacklogWaitingOnOwner {
+	if got, items, err := d.wakeBacklog(owner); err != nil || got != loop.BacklogWaitingOnOwner || items != nil {
 		t.Fatalf("wakeBacklog = %q, %v", got, err)
 	}
 	if _, err := runProjectBacklog(t, "", "status", target, "--value", "done", "--project", "b"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := d.wakeBacklog(owner); err != nil || got != "" {
-		t.Fatalf("wakeBacklog after closure = %q, %v", got, err)
+	if got, items, err := d.wakeBacklog(owner); err != nil || got != "" || !slices.Equal(items, []string{item}) {
+		t.Fatalf("wakeBacklog after closure = %q, %q, %v", got, items, err)
 	}
 }
 
@@ -197,14 +197,14 @@ func TestWakeBacklogSkipsItemsWaitingOnAnItemInAnotherProject(t *testing.T) {
 	if _, err := runProjectBacklog(t, "", "wait", item, "--on", "a:"+target.ID, "--project", "b"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := d.wakeBacklog(owner); err != nil || got != loop.BacklogWaitingOnOwner {
+	if got, items, err := d.wakeBacklog(owner); err != nil || got != loop.BacklogWaitingOnOwner || items != nil {
 		t.Fatalf("wakeBacklog = %q, %v", got, err)
 	}
 	if _, err := backlog.Open(dir).SetStatus(target.ID, backlog.StatusDone); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := d.wakeBacklog(owner); err != nil || got != "" {
-		t.Fatalf("wakeBacklog after closure = %q, %v", got, err)
+	if got, items, err := d.wakeBacklog(owner); err != nil || got != "" || !slices.Equal(items, []string{item}) {
+		t.Fatalf("wakeBacklog after closure = %q, %q, %v", got, items, err)
 	}
 }
 

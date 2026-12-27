@@ -639,9 +639,12 @@ func TestLoopWakeRun(t *testing.T) {
 		{"one item waits", "ok", ""},
 		{"answered question", "ok", ""},
 		{"withdrawn question", "ok", ""},
+		{"several items", "ok", ""},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			root, h := messageWorld(t)
+			// want is the owner's open items in phase new or ready, in any order.
+			var want []string
 			switch tc.scenario {
 			case "item for another agent":
 				addBacklogItem(t, "a-plan", backlog.StatusOpen)
@@ -665,7 +668,7 @@ func TestLoopWakeRun(t *testing.T) {
 					askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
 				}
 			case "one item waits":
-				addBacklogItem(t, "b-plan", backlog.StatusOpen)
+				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
 				askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
 			case "only assessed items requiring follow-up", "ready item", "new note by another agent":
 				synctest.Test(t, func(t *testing.T) {
@@ -679,6 +682,9 @@ func TestLoopWakeRun(t *testing.T) {
 					}
 					for _, outcome := range outcomes {
 						id := addBacklogItem(t, "b-plan", backlog.StatusOpen)
+						if tc.scenario != "only assessed items requiring follow-up" {
+							want = append(want, id)
+						}
 						if _, err := store.Assess(id, backlog.Assessment{Outcome: outcome, Why: "Assessment", Agent: "b-plan"}); err != nil {
 							t.Fatal(err)
 						}
@@ -692,7 +698,8 @@ func TestLoopWakeRun(t *testing.T) {
 					}
 				})
 			case "answered question":
-				q := askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				q := askAgentQuestion(t, root, "b", "claude", "asker", want[0])
 				p, err := humaninput.PreviewAnswer(humaninput.SystemDependencies(), root, q.QuestionID, "request-wake-1", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: ptrTo("CSV")})
 				if err != nil {
 					t.Fatal(err)
@@ -701,12 +708,19 @@ func TestLoopWakeRun(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "withdrawn question":
-				q := askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				q := askAgentQuestion(t, root, "b", "claude", "asker", want[0])
 				if _, err := humaninput.Withdraw(humaninput.SystemDependencies(), root, q.QuestionID, "Not needed."); err != nil {
 					t.Fatal(err)
 				}
+			case "several items":
+				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				addBacklogItem(t, "a-plan", backlog.StatusOpen)
+				addBacklogItem(t, "b-plan", backlog.StatusDone)
+				askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
 			default:
-				addBacklogItem(t, "b-plan", backlog.StatusOpen)
+				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
 			}
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			actor := "claude:" + messageRecipientID
@@ -760,7 +774,7 @@ func TestLoopWakeRun(t *testing.T) {
 				if strings.HasPrefix(tc.scenario, "pending message") {
 					n = 1
 				}
-				if run.Delivery != nil || len(h.sent) != 0 || len(list.Items) != n {
+				if run.Delivery != nil || run.Result != nil || len(h.sent) != 0 || len(list.Items) != n {
 					t.Fatalf("skipped run sent a message: %s, %+v", out, list.Items)
 				}
 				// A wake with nothing to take is not part of a skip streak.
@@ -795,6 +809,20 @@ func TestLoopWakeRun(t *testing.T) {
 			}
 			if tc.status == "ok" && (len(h.sent) != 1 || run.Delivery.Outcome != "delivered") || tc.status == "failed" && (len(h.sent) != 0 || run.Delivery.Outcome != "not_delivered") {
 				t.Fatalf("sent %v, %s", h.sent, out)
+			}
+			// The attempted wake records the items in backlog list order.
+			items, err := backlog.Open(filepath.Join(root, "b", "data", "backlog")).List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ordered []string
+			for _, item := range items.Items {
+				if slices.Contains(want, item.ID) {
+					ordered = append(ordered, item.ID)
+				}
+			}
+			if len(ordered) != len(want) || run.Result == nil || run.Result.Kind != loop.ResultKind || run.Result.SchemaVersion != 1 || run.Result.Since != nil || run.Result.Counts != nil || !slices.Equal(run.Result.BacklogItems, ordered) {
+				t.Fatalf("result = %s, want backlog_items %q", out, ordered)
 			}
 		})
 	}
@@ -1315,7 +1343,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 					}
 					return
 				}
-				if err != nil || run.Status != loop.OK || run.Outcome != tc.outcome {
+				if err != nil || run.Status != loop.OK || run.Outcome != tc.outcome || tc.outcome != "" && run.Result != nil {
 					t.Fatalf("run = %s, %v, want ok %q", out, err, tc.outcome)
 				}
 				switch tc.outcome {
@@ -1437,8 +1465,8 @@ func TestLoopWakeForPendingEpic(t *testing.T) {
 	}
 	runWake("b", loop.NoBacklogItem)
 	wake := runWake("a", "")
-	if wake.Delivery == nil || wake.Delivery.Outcome != agentmessage.OutcomeDelivered {
-		t.Fatalf("delivery: %+v", wake.Delivery)
+	if wake.Delivery == nil || wake.Delivery.Outcome != agentmessage.OutcomeDelivered || wake.Result != nil {
+		t.Fatalf("delivery: %+v, result %+v", wake.Delivery, wake.Result)
 	}
 	store := assignment.Open(filepath.Join(f.root, "a", "data", "assignments"))
 	msg, err := store.Read(wake.Delivery.AssignmentID)

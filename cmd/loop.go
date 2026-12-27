@@ -62,6 +62,9 @@ At each scheduled or manual run, Ply checks these conditions in order:
 The first unmet condition gives a skipped run with the reason in error.code.
 After a delivery attempt, delivery records the outcome, reason and Assignment ID.
 For a work message, only delivered is ok.
+A backlog message's run also records result, a PlyLoopResult@1 with since null
+whose backlog_items are the owner's open items in phase new or ready at the
+time of the decision, in backlog list order. Every other wake run has result null.
 
 The schedule says when a job is due. A due job runs the next time the clock calls run.
 
