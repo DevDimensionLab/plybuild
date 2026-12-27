@@ -346,7 +346,7 @@ func errorCode(e error) string {
 
 var states = map[string]bool{StateWaiting: true, StateAnswered: true, StateReceived: true, StateContinued: true, StateWithdrawn: true}
 
-// WaitingQuestionActors reads the resolved Project's question inventory once.
+// WaitingQuestionActors reads only the questions that wait for an answer.
 // A failed read returns no actor set, since absence could not be established.
 func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) {
 	inv, err := openQuestionInventory(store{work})
@@ -354,7 +354,7 @@ func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) 
 		return nil, err
 	}
 	defer inv.close()
-	ids, err := inv.ids()
+	ids, err := inv.waitingIDs()
 	if err != nil {
 		return nil, err
 	}
@@ -371,13 +371,12 @@ func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) 
 	return actors, nil
 }
 
-// WaitingBacklogItems reads the resolved Project's question inventory once and
-// returns the backlog items of its questions that wait for an answer. Only a
-// question that names backlog items gets its state read, so the cost of the
-// others is one read each: ply backlog list and show call this every time.
+// WaitingBacklogItems returns the backlog items of the questions that wait for
+// an answer, reading only those questions: ply backlog list and show call this
+// every time.
 func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
 	items := make(map[string]bool)
-	err := eachLinkedQuestion(work, hasBacklogItems, func(q Question) error {
+	err := eachLinkedQuestion(work, questionInventory.waitingIDs, hasBacklogItems, func(q Question) error {
 		if q.State == StateWaiting {
 			for _, id := range q.BacklogItems {
 				items[id] = true
@@ -394,7 +393,7 @@ func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
 // BacklogQuestionPeriods reads the time each linked question spent waiting.
 func BacklogQuestionPeriods(work workspace.ProjectWork) (backlog.Periods, error) {
 	periods := backlog.Periods{}
-	err := eachLinkedQuestion(work, hasBacklogItems, func(q Question) error {
+	err := eachLinkedQuestion(work, questionInventory.ids, hasBacklogItems, func(q Question) error {
 		start, err := time.Parse(time.RFC3339Nano, q.CreatedAtUTC)
 		if err != nil {
 			return err
@@ -422,13 +421,13 @@ func BacklogQuestionPeriods(work workspace.ProjectWork) (backlog.Periods, error)
 
 func hasBacklogItems(r questionRecord) bool { return len(r.BacklogItems) > 0 }
 
-func eachLinkedQuestion(work workspace.ProjectWork, linked func(questionRecord) bool, visit func(Question) error) error {
+func eachLinkedQuestion(work workspace.ProjectWork, selected func(questionInventory) ([]string, error), linked func(questionRecord) bool, visit func(Question) error) error {
 	inv, err := openQuestionInventory(store{work})
 	if err != nil {
 		return err
 	}
 	defer inv.close()
-	ids, err := inv.ids()
+	ids, err := selected(inv)
 	if err != nil {
 		return err
 	}
@@ -502,45 +501,75 @@ func List(d Dependencies, root string, in ListQuery) (ListResult, error) {
 	if e != nil {
 		return out, e
 	}
-	ids := []string{}
-	var inv questionInventory
-	if found {
-		inv, e = openQuestionInventory(st)
+	if !found {
+		out.Complete = true
+		out.ObservedAtUTC = d.now()
+		return out, nil
+	}
+	inv, e := openQuestionInventory(st)
+	if e != nil {
+		return out, e
+	}
+	defer inv.close()
+	candidates, e := inv.listCandidates(in, since)
+	if e != nil {
+		return out, e
+	}
+	matches := func(q Question) bool {
+		if q.Scope.ProjectID != in.ProjectID || (in.State != nil && q.State != *in.State) {
+			return false
+		}
+		changedAt, _ := time.Parse(time.RFC3339Nano, q.ChangedAtUTC) // formatted by view
+		return in.ChangedSince == nil || !changedAt.Before(since)
+	}
+	for len(candidates) > 0 && len(out.Questions) < out.Limit {
+		q, e := inv.view(candidates[0])
 		if e != nil {
 			return out, e
 		}
-		defer inv.close()
-		if ids, e = inv.ids(); e != nil {
-			return out, e
+		candidates = candidates[1:]
+		if matches(q) {
+			out.Questions = append(out.Questions, q)
 		}
 	}
-	for _, id := range ids {
-		if in.Cursor != nil && id <= *in.Cursor {
-			continue
+	filtered := in.State != nil || in.ChangedSince != nil
+	if slices.ContainsFunc(candidates, func(id string) bool {
+		if !filtered {
+			return true
 		}
 		q, e := inv.view(id)
-		if e != nil {
-			return out, e
-		}
-		if q.Scope.ProjectID != in.ProjectID || (in.State != nil && q.State != *in.State) {
-			continue
-		}
-		if in.ChangedSince != nil {
-			changedAt, _ := time.Parse(time.RFC3339Nano, q.ChangedAtUTC) // formatted by view
-			if changedAt.Before(since) {
-				continue
-			}
-		}
-		if len(out.Questions) == out.Limit {
-			out.HasMore = true
-			out.NextCursor = ptr(out.Questions[len(out.Questions)-1].QuestionID)
-			break
-		}
-		out.Questions = append(out.Questions, q)
+		return e != nil || matches(q)
+	}) {
+		out.HasMore = true
+		out.NextCursor = ptr(out.Questions[len(out.Questions)-1].QuestionID)
 	}
 	out.Complete = !out.HasMore
 	out.ObservedAtUTC = d.now()
 	return out, nil
+}
+
+func (inv questionInventory) listCandidates(in ListQuery, since time.Time) ([]string, error) {
+	ids, err := inv.ids()
+	if err != nil {
+		return nil, err
+	}
+	if in.Cursor != nil {
+		ids = slices.DeleteFunc(ids, func(id string) bool { return id <= *in.Cursor })
+	}
+	if in.State == nil && in.ChangedSince == nil {
+		return ids, nil
+	}
+	dirs, err := inv.factDirs()
+	if err != nil {
+		return nil, err
+	}
+	entries := map[string]os.DirEntry{}
+	for _, entry := range inv.entries {
+		entries[strings.TrimSuffix(entry.Name(), ".json")] = entry
+	}
+	return slices.DeleteFunc(ids, func(id string) bool {
+		return (in.State != nil && !dirs.mayHaveState(id, *in.State)) || (in.ChangedSince != nil && !inv.mayHaveChangedSince(dirs, entries[id], since))
+	}), nil
 }
 
 func checkQuestionArgs(d Dependencies, root, id string) error {

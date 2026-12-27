@@ -153,10 +153,9 @@ func TestWaitingBacklogItemsCountsOnlyUnansweredQuestions(t *testing.T) {
 	}
 }
 
-// The backlog asks on every list, so a question that names no item costs one
-// read: its answer and other facts are not read, and a broken one cannot hide
-// which items wait.
-func TestWaitingBacklogItemsReadsNoStateOfQuestionsWithoutItems(t *testing.T) {
+// The backlog asks on every list, so only waiting questions are read: a broken
+// answered one cannot hide which items wait, and a broken waiting one fails.
+func TestWaitingBacklogItemsReadsOnlyWaitingQuestions(t *testing.T) {
 	f := newFixture(t)
 	waiting := f.backlogItem("ply")
 	linked := f.choice("linked/waiting")
@@ -175,14 +174,23 @@ func TestWaitingBacklogItemsReadsNoStateOfQuestionsWithoutItems(t *testing.T) {
 	if err != nil || len(items) != 1 || !items[waiting] {
 		t.Fatalf("waiting items: %v %v", items, err)
 	}
-	// A question that does name an item still gets its whole state read.
-	broken := f.choice("linked/broken")
+	answered := f.choice("linked/answered-broken")
+	answered.BacklogItems = []string{f.backlogItem("ply")}
+	answeredID := f.ask(answered).QuestionID
+	f.answer(answeredID, "request-linked-2", "short")
+	if err := os.WriteFile(answerPath(store{work}, answeredID), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if items, err := WaitingBacklogItems(work); err != nil || len(items) != 1 || !items[waiting] {
+		t.Fatalf("a broken answered question hid the waiting items: %v %v", items, err)
+	}
+	broken := f.choice("linked/waiting-broken")
 	broken.BacklogItems = []string{f.backlogItem("ply")}
-	if err := os.WriteFile(answerPath(store{work}, f.ask(broken).QuestionID), []byte("{"), 0o600); err != nil {
+	if err := os.WriteFile(questionPath(store{work}, f.ask(broken).QuestionID), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if items, err := WaitingBacklogItems(work); err == nil {
-		t.Fatalf("a broken answer of a question with items gave %v", items)
+		t.Fatalf("a broken waiting question with items gave %v", items)
 	}
 }
 

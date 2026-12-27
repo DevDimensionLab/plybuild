@@ -45,11 +45,18 @@ func WaitingPlanQuestions(work workspace.ProjectWork) (map[string][]string, []pl
 		return nil, []plan.InvalidFile{{File: "questions", Error: "cannot read question inventory"}}
 	}
 	defer inv.close()
+	dirs, err := inv.factDirs()
+	if err != nil {
+		return nil, []plan.InvalidFile{{File: "questions", Error: "cannot read question state inventory"}}
+	}
 	questions := make(map[string][]string)
 	var invalid []plan.InvalidFile
 	for _, entry := range inv.entries {
 		name := entry.Name()
 		card := strings.TrimSuffix(name, ".json")
+		if isQuestionFile(entry) && !dirs.mayHaveState(card, StateWaiting) {
+			continue
+		}
 		refs, problem := waitingPlanRefs(inv, entry, card)
 		if problem != "" {
 			invalid = append(invalid, plan.InvalidFile{File: "questions/" + name, Error: problem})

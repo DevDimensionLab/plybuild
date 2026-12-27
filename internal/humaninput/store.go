@@ -357,36 +357,118 @@ func isQuestionFile(entry os.DirEntry) bool {
 
 // ReadDir orders names. Incomplete publications are invisible to inventory readers.
 func openQuestionInventory(s store) (questionInventory, error) {
-	inv := questionInventory{store: s}
-	dir := filepath.Join(s.dir(), "questions")
+	root, entries, err := openFactDir(s, "questions")
+	return questionInventory{store: s, root: root, entries: entries}, err
+}
+
+func openFactDir(s store, kind string) (*os.Root, []os.DirEntry, error) {
+	name := "the " + strings.TrimSuffix(kind, "s") + " inventory"
+	dir := filepath.Join(s.dir(), kind)
 	e := privatestore.PhysicalPath(dir)
 	if os.IsNotExist(e) {
-		return inv, nil
+		return nil, nil, nil
 	}
 	if e != nil {
-		return inv, invalidState("unsafe question inventory: " + e.Error())
+		return nil, nil, invalidState("unsafe " + strings.TrimPrefix(name, "the ") + ": " + e.Error())
 	}
 	before, e := os.Lstat(dir)
 	if e != nil || !before.IsDir() || before.Mode().Perm()&0077 != 0 {
-		return inv, invalidState("the question inventory is not a private directory")
+		return nil, nil, invalidState(name + " is not a private directory")
 	}
 	root, e := privatestore.OpenPhysicalDir(dir)
 	if e != nil {
-		return inv, invalidState("the question inventory cannot be read")
+		return nil, nil, invalidState(name + " cannot be read")
 	}
 	info, e := root.Stat(".")
 	if e != nil || !os.SameFile(before, info) || info.Mode().Perm()&0077 != 0 {
 		_ = root.Close()
-		return inv, invalidState("the question inventory is not a private directory")
+		return nil, nil, invalidState(name + " is not a private directory")
 	}
 	entries, e := fs.ReadDir(root.FS(), ".")
 	if e != nil {
 		_ = root.Close()
-		return inv, invalidState("the question inventory cannot be read")
+		return nil, nil, invalidState(name + " cannot be read")
 	}
-	inv.root = root
-	inv.entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool { return strings.HasPrefix(entry.Name(), ".publish-") })
-	return inv, nil
+	entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool { return strings.HasPrefix(entry.Name(), ".publish-") })
+	return root, entries, nil
+}
+
+var stateKinds = []string{"answers", "receipts", "continuations", "withdrawals"}
+
+type factDirs map[string]map[string]os.DirEntry
+
+func (inv questionInventory) factDirs() (factDirs, error) {
+	dirs := factDirs{}
+	for _, kind := range stateKinds {
+		root, entries, err := openFactDir(inv.store, kind)
+		if err != nil {
+			return nil, err
+		}
+		if root != nil {
+			_ = root.Close()
+		}
+		dirs[kind] = map[string]os.DirEntry{}
+		for _, entry := range entries {
+			if inventoryName.MatchString(entry.Name()) {
+				dirs[kind][strings.TrimSuffix(entry.Name(), ".json")] = entry
+			}
+		}
+	}
+	return dirs, nil
+}
+
+func (dirs factDirs) has(kind, id string) bool {
+	_, found := dirs[kind][id]
+	return found
+}
+
+func (dirs factDirs) mayHaveState(id, state string) bool {
+	answered, received, continued, withdrawn := dirs.has("answers", id), dirs.has("receipts", id), dirs.has("continuations", id), dirs.has("withdrawals", id)
+	switch state {
+	case StateWaiting:
+		return !answered && !withdrawn
+	case StateAnswered:
+		return answered && !received && !continued
+	case StateReceived:
+		return received && !continued
+	case StateContinued:
+		return continued
+	default:
+		return withdrawn
+	}
+}
+
+const factClockTolerance = time.Minute
+
+func (inv questionInventory) mayHaveChangedSince(dirs factDirs, question os.DirEntry, since time.Time) bool {
+	cutoff := since.Add(-factClockTolerance)
+	if modifiedSince(question, cutoff) {
+		return true
+	}
+	id := strings.TrimSuffix(question.Name(), ".json")
+	for _, kind := range stateKinds {
+		if entry, found := dirs[kind][id]; found && modifiedSince(entry, cutoff) {
+			return true
+		}
+	}
+	return false
+}
+
+func modifiedSince(entry os.DirEntry, cutoff time.Time) bool {
+	info, err := entry.Info()
+	return err != nil || !info.ModTime().Before(cutoff)
+}
+
+func (inv questionInventory) waitingIDs() ([]string, error) {
+	ids, err := inv.ids()
+	if err != nil {
+		return nil, err
+	}
+	dirs, err := inv.factDirs()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return !dirs.mayHaveState(id, StateWaiting) }), nil
 }
 
 // publish writes one immutable fact under the held store lock.

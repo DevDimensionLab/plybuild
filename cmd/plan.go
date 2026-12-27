@@ -249,7 +249,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 		Use:   "show <PLAN-n> [--revision <r>] [--details]",
 		Short: "Show the latest revision of a plan",
 		Long: "The text view is short: title, status, goal, summary, owner, next action, attention and the ordered steps with their next action and attention. --details adds scope, details, results, decisions, learning, dependencies and refs.\n" +
-			"JSON holds the complete latest plan. waiting_questions lists unanswered cards linked to the plan or its steps. step_waiting_questions groups those linked to specific steps by step ID. A card linked to a removed step still counts toward the plan and is omitted from step_waiting_questions. Unreadable question files are listed under invalid. needs_human is true while at least one card waits. Only the latest revision can be shown.",
+			"JSON holds the complete latest plan. waiting_questions lists unanswered cards linked to the plan or its steps. step_waiting_questions groups those linked to specific steps by step ID. A card linked to a removed step still counts toward the plan and is omitted from step_waiting_questions. Invalid entries in the question directory and unreadable cards that wait for an answer are listed under invalid. needs_human is true while at least one card waits. Only the latest revision can be shown.",
 		Args: validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := open()
@@ -269,7 +269,7 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	listCommand := addFlags(&cobra.Command{
 		Use:   "list [--status <status>] [--ref <text>]...",
 		Short: "List the latest revision of every plan, most recently updated first",
-		Long: "Unreadable plans and question files are listed under invalid, also with --status and --ref. --ref matches refs on the plan or any step exactly; repeated values match when any one is present.\n" +
+		Long: "Unreadable plans, invalid entries in the question directory and unreadable cards that wait for an answer are listed under invalid, also with --status and --ref. --ref matches refs on the plan or any step exactly; repeated values match when any one is present.\n" +
 			"Text lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a linked card waits for an answer. Each JSON item lists these card IDs in waiting_questions.",
 		Args: validate(0),
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -78,6 +78,38 @@ func hiStoreDirs(t *testing.T, root string) map[workspace.ProjectID]string {
 	return out
 }
 
+func hiStampFactTimes(t *testing.T, d humaninput.Dependencies, root string, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		q, err := humaninput.Show(d, root, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		times := map[string]string{"questions": q.CreatedAtUTC}
+		if q.Answer != nil {
+			times["answers"] = q.Answer.RecordedAtUTC
+		}
+		if q.Receipt != nil {
+			times["receipts"] = q.Receipt.ReportedAtUTC
+		}
+		if q.Continuation != nil {
+			times["continuations"] = q.Continuation.ReportedAtUTC
+		}
+		if q.Withdrawal != nil {
+			times["withdrawals"] = q.Withdrawal.WithdrawnAtUTC
+		}
+		for kind, at := range times {
+			when, err := time.Parse(time.RFC3339Nano, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(filepath.Join(hiStoreDirs(t, root)[workspace.ProjectID(q.Scope.ProjectID)], kind, id+".json"), when, when); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // noAnswerMessage sends no message to the session that asked.
 func noAnswerMessage(io.Writer, string, humaninput.Question) (string, error) { return "", nil }
 
@@ -186,6 +218,7 @@ func hiJourney(t *testing.T, d humaninput.Dependencies, root, repo string) []hiE
 	changed.Text = "Which README section should this task write now?"
 	run("error-publication-conflict", "error", append([]string{"ask", "--file", file("changed.json", changed)}, ws...)...)
 	since := hiField(t, choice, "created_at_utc")
+	hiStampFactTimes(t, d, root, cid, tid)
 	run("list-first-page", "list", append([]string{"list", "--project", "ply", "--changed-since", since, "--limit", "1"}, ws...)...)
 	page := out[len(out)-1].Value
 	run("list-last-page", "list", append([]string{"list", "--project", "ply", "--changed-since", since, "--limit", "1", "--cursor", hiField(t, page, "next_cursor")}, ws...)...)
@@ -793,7 +826,7 @@ func TestWorkflowInputListChangedSince(t *testing.T) {
 		}
 		return q.QuestionID
 	}
-	asks("before", cutoff.Add(-time.Nanosecond))
+	before := asks("before", cutoff.Add(-time.Nanosecond))
 	equal := asks("equal", cutoff)
 	after := asks("after", cutoff.Add(time.Nanosecond))
 	withdrawn := asks("withdrawn", clock)
@@ -803,6 +836,7 @@ func TestWorkflowInputListChangedSince(t *testing.T) {
 	if equal > after {
 		equal, after = after, equal
 	}
+	hiStampFactTimes(t, d, root, before, equal, after, withdrawn)
 	since := "2026-10-18T20:00:00+02:00"
 	args := []string{"list", "--workspace", root, "--project", "ply", "--state", humaninput.StateWaiting, "--limit", "1", "--changed-since", since}
 	checkPage := func(args []string, id string, hasMore bool) humaninput.ListResult {
@@ -1259,9 +1293,17 @@ func TestWorkflowInputPlanLinksFollowUnansweredQuestions(t *testing.T) {
 		t.Fatalf("replay after step removal: %s, %v", replay, err)
 	}
 
-	t.Run("plan show reports a linked card with a broken answer", func(t *testing.T) {
+	t.Run("plan show reports a broken waiting card and not a broken answered one", func(t *testing.T) {
 		answer := filepath.Join(hiStoreDirs(t, root)["ply"], "answers", direct+".json")
 		if err := os.WriteFile(answer, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		asked, err := ask("broken", "PLAN-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		broken := hiField(t, asked, "question_id")
+		if err := os.WriteFile(filepath.Join(hiStoreDirs(t, root)["ply"], "questions", broken+".json"), []byte("{"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		out, err := runPlan(t, repo, "", "show", "PLAN-1", "--format", "json")
@@ -1272,8 +1314,8 @@ func TestWorkflowInputPlanLinksFollowUnansweredQuestions(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &result); err != nil {
 			t.Fatal(err)
 		}
-		if len(result.Invalid) != 1 || result.Invalid[0].File != "questions/"+direct+".json" || result.Invalid[0].Error == "" {
-			t.Fatalf("expected the linked card %s in invalid, got %+v", direct, result.Invalid)
+		if len(result.Invalid) != 1 || result.Invalid[0].File != "questions/"+broken+".json" || result.Invalid[0].Error == "" {
+			t.Fatalf("expected only the waiting card %s in invalid, got %+v", broken, result.Invalid)
 		}
 	})
 }

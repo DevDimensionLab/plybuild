@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/plan"
+	"github.com/devdimensionlab/plybuild/internal/projectdata"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
@@ -38,6 +40,7 @@ func TestQuestionChangedAtUsesLatestFact(t *testing.T) {
 		}
 	}
 	q := f.ask(f.choice("change-time/answered"))
+	first := q
 	check(q, StateWaiting, clock, nil)
 	clock = clock.Add(100 * time.Millisecond)
 	r := f.answer(q.QuestionID, "test-request-1", "short")
@@ -56,6 +59,8 @@ func TestQuestionChangedAtUsesLatestFact(t *testing.T) {
 	clock = clock.Add(2 * time.Second)
 	continued, err = Continue(f.d, f.root, q.QuestionID, r.RequestID, RequestSHA256(r), "Used the answer.")
 	check(continued, StateContinued, clock, err)
+	f.stampFactTimes(first.QuestionID)
+	f.stampFactTimes(q.QuestionID)
 	page, err := List(f.d, f.root, ListQuery{ProjectID: "ply", ChangedSince: ptr(clock.Format(time.RFC3339Nano))})
 	if err != nil || len(page.Questions) != 1 || page.Questions[0].QuestionID != q.QuestionID {
 		t.Fatalf("list should include the newly continued question: %+v %v", page, err)
@@ -1064,5 +1069,196 @@ func TestWaitingChangedSeesOnlyNewQuestionsAnswersAndWithdrawals(t *testing.T) {
 	}
 	if !slices.Equal(seen, want) {
 		t.Fatalf("seen %q, want %q", seen, want)
+	}
+}
+
+func (f *hiFixture) planID(project string) string {
+	f.t.Helper()
+	dir, err := projectdata.For(project, filepath.Join(f.root, project)).Plans()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	view, err := plan.Open(dir).Add([]byte(`{
+		"title":"Plan", "goal":"Goal", "scope":"Project", "owner":"fixture",
+		"selection":"selected", "status":"active", "summary":"In progress", "next_action":"Work",
+		"steps":[{"id":"work","title":"Work","outcome":"Done","owner":"fixture","status":"active","next_action":"Work"}]
+	}`), "fixture", "Start plan")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return view.ID
+}
+
+func (f *hiFixture) setFactTimes(id string, kind string, at string) {
+	f.t.Helper()
+	when, err := time.Parse(time.RFC3339Nano, at)
+	mustDo(f.t, err)
+	mustDo(f.t, os.Chtimes(factPath(f.store("ply"), kind, id), when, when))
+}
+
+func (f *hiFixture) stampFactTimes(id string) {
+	f.t.Helper()
+	q, err := Show(f.d, f.root, id)
+	mustDo(f.t, err)
+	f.setFactTimes(id, "questions", q.CreatedAtUTC)
+	if q.Answer != nil {
+		f.setFactTimes(id, "answers", q.Answer.RecordedAtUTC)
+	}
+	if q.Receipt != nil {
+		f.setFactTimes(id, "receipts", q.Receipt.ReportedAtUTC)
+	}
+	if q.Continuation != nil {
+		f.setFactTimes(id, "continuations", q.Continuation.ReportedAtUTC)
+	}
+	if q.Withdrawal != nil {
+		f.setFactTimes(id, "withdrawals", q.Withdrawal.WithdrawnAtUTC)
+	}
+}
+
+func idsOf(questions []Question) []string {
+	ids := []string{}
+	for _, q := range questions {
+		ids = append(ids, q.QuestionID)
+	}
+	return ids
+}
+
+func TestListPagesAreThoseOfEveryCardFilteredInIDOrder(t *testing.T) {
+	f := newFixture(t)
+	var all []string
+	for i := 0; i < 9; i++ {
+		all = append(all, f.ask(f.choice(fmt.Sprintf("same/%d", i))).QuestionID)
+	}
+	slices.Sort(all)
+	f.answer(all[0], "request-same-0", "short")
+	for _, i := range []int{1, 5} {
+		r := f.answer(all[i], fmt.Sprintf("request-same-%d", i), "full")
+		_, err := Acknowledge(f.d, f.root, all[i], r.RequestID, digestOf(r))
+		mustDo(t, err)
+	}
+	r := f.answer(all[2], "request-same-2", "full")
+	_, err := Acknowledge(f.d, f.root, all[2], r.RequestID, digestOf(r))
+	mustDo(t, err)
+	_, err = Continue(f.d, f.root, all[2], r.RequestID, digestOf(r), "Wrote the full version.")
+	mustDo(t, err)
+	for _, i := range []int{3, 7} {
+		_, err := Withdraw(f.d, f.root, all[i], "No longer needed.")
+		mustDo(t, err)
+	}
+	f.answer(all[8], "request-same-8", "short")
+	var cards []Question
+	for _, id := range all {
+		f.stampFactTimes(id)
+		q, err := Show(f.d, f.root, id)
+		mustDo(t, err)
+		cards = append(cards, q)
+	}
+	var cutoffs []*string
+	cutoffs = append(cutoffs, nil)
+	for _, q := range cards {
+		cutoffs = append(cutoffs, ptr(q.CreatedAtUTC), ptr(q.ChangedAtUTC))
+	}
+	states := []*string{nil}
+	for _, s := range []string{StateWaiting, StateAnswered, StateReceived, StateContinued, StateWithdrawn} {
+		states = append(states, ptr(s))
+	}
+	for _, state := range states {
+		for _, since := range cutoffs {
+			want := []string{}
+			for _, q := range cards {
+				if (state == nil || q.State == *state) && (since == nil || q.ChangedAtUTC >= *since) {
+					want = append(want, q.QuestionID)
+				}
+			}
+			for _, limit := range []int{1, 2, 20} {
+				got := []string{}
+				var cursor *string
+				for pages := 0; ; pages++ {
+					page, err := List(f.d, f.root, ListQuery{ProjectID: "ply", State: state, ChangedSince: since, Limit: limit, Cursor: cursor})
+					if err != nil || pages > len(all) {
+						t.Fatalf("state %v since %v limit %d: %+v %v", state, since, limit, page, err)
+					}
+					rows := min(limit, len(want)-len(got))
+					got = append(got, idsOf(page.Questions)...)
+					if len(page.Questions) != rows || page.HasMore != (len(got) < len(want)) || page.Complete == page.HasMore {
+						t.Fatalf("state %v since %v limit %d: page %v has_more %v, want %d rows of %v", state, since, limit, idsOf(page.Questions), page.HasMore, rows, want)
+					}
+					if !page.HasMore {
+						break
+					}
+					if *page.NextCursor != got[len(got)-1] {
+						t.Fatalf("next cursor %s, last row %s", *page.NextCursor, got[len(got)-1])
+					}
+					cursor = page.NextCursor
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("state %v since %v limit %d: got %v want %v", state, since, limit, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestBrokenCardFailsOnlyTheListsItIsIn(t *testing.T) {
+	f := newFixture(t)
+	keys := map[string]string{}
+	var ids []string
+	for _, key := range []string{"broken/a", "broken/b", "broken/c"} {
+		id := questionIDFor(f.root, "ply", key)
+		keys[id] = key
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	waiting, broken, withdrawn := ids[0], ids[1], ids[2]
+	brokenDraft := f.choice(keys[broken])
+	brokenDraft.BacklogItems = []string{f.backlogItem("ply")}
+	brokenDraft.Plans = []string{f.planID("ply")}
+	brokenDraft.SessionID = ptr("session-broken")
+	f.ask(f.choice(keys[waiting]))
+	f.ask(brokenDraft)
+	f.ask(f.choice(keys[withdrawn]))
+	f.answer(broken, "request-broken-1", "short")
+	answeredAt, err := Show(f.d, f.root, broken)
+	mustDo(t, err)
+	st := f.store("ply")
+	mustDo(t, os.WriteFile(answerPath(st, broken), []byte(`{"truncated":`), 0o600))
+	f.now = f.now.Add(time.Hour)
+	cutoff := f.d.Now().Format(time.RFC3339Nano)
+	_, err = Withdraw(f.d, f.root, withdrawn, "No longer needed.")
+	mustDo(t, err)
+	for _, id := range []string{waiting, withdrawn} {
+		f.stampFactTimes(id)
+	}
+	f.setFactTimes(broken, "questions", answeredAt.CreatedAtUTC)
+	f.setFactTimes(broken, "answers", answeredAt.Answer.RecordedAtUTC)
+
+	page, err := List(f.d, f.root, ListQuery{ProjectID: "ply", State: ptr(StateWaiting)})
+	if err != nil || !slices.Equal(idsOf(page.Questions), []string{waiting}) || page.HasMore {
+		t.Fatalf("waiting list: %v %v", idsOf(page.Questions), err)
+	}
+	page, err = List(f.d, f.root, ListQuery{ProjectID: "ply", ChangedSince: &cutoff})
+	if err != nil || !slices.Equal(idsOf(page.Questions), []string{withdrawn}) || page.HasMore {
+		t.Fatalf("changed since %s: %v %v", cutoff, idsOf(page.Questions), err)
+	}
+	page, err = List(f.d, f.root, ListQuery{ProjectID: "ply", Limit: 1})
+	if err != nil || !slices.Equal(idsOf(page.Questions), []string{waiting}) || !page.HasMore || *page.NextCursor != waiting {
+		t.Fatalf("first page: %+v %v", page, err)
+	}
+	_, err = List(f.d, f.root, ListQuery{ProjectID: "ply", Limit: 1, Cursor: &waiting})
+	wantCode(t, err, CodeStateInvalid)
+	_, err = List(f.d, f.root, ListQuery{ProjectID: "ply", State: ptr(StateAnswered)})
+	wantCode(t, err, CodeStateInvalid)
+
+	actors, err := WaitingQuestionActors(st.work)
+	if err != nil || len(actors) != 1 || !actors["claude:session-1"] {
+		t.Fatalf("waiting actors: %v %v", actors, err)
+	}
+	items, err := WaitingBacklogItems(st.work)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("waiting backlog items: %v %v", items, err)
+	}
+	plans, invalid := WaitingPlanQuestions(st.work)
+	if len(plans) != 0 || len(invalid) != 0 {
+		t.Fatalf("waiting plan questions: %v %v", plans, invalid)
 	}
 }
