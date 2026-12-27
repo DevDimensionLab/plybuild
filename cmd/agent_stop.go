@@ -39,6 +39,8 @@ func agentStopRef(name string) string { return "agent-stop:" + name }
 // the one that ran under the name when it was made.
 func agentStopSessionRef(actor string) string { return agentStopSessionPrefix + actor }
 
+func agentSessionChanged(name string) error { return fmt.Errorf("running session of %s changed", name) }
+
 const agentStopSessionPrefix = "agent-stop-session:"
 
 type agentStopClose struct {
@@ -48,13 +50,14 @@ type agentStopClose struct {
 }
 
 type agentStopResult struct {
-	Kind          string                 `json:"kind"`
-	SchemaVersion int                    `json:"schema_version"`
-	Name          string                 `json:"name"`
-	Project       workspace.ProjectID    `json:"project"`
-	Running       bool                   `json:"running"`
-	Request       *projectRefreshRequest `json:"request"`
-	Close         *agentStopClose        `json:"close"`
+	requestForSession bool                   // last request is for the observed running session
+	Kind              string                 `json:"kind"`
+	SchemaVersion     int                    `json:"schema_version"`
+	Name              string                 `json:"name"`
+	Project           workspace.ProjectID    `json:"project"`
+	Running           bool                   `json:"running"`
+	Request           *projectRefreshRequest `json:"request"`
+	Close             *agentStopClose        `json:"close"`
 }
 
 // newAgentStopCommand reads, and with --request asks for, the stop of a
@@ -105,6 +108,10 @@ func newAgentStopCommand(d agentMessageDependencies) *cobra.Command {
 }
 
 func (d agentMessageDependencies) stopAgent(cmd *cobra.Command, project, name string, request bool) (agentStopResult, error) {
+	return d.stopAgentFor(cmd, project, name, request, "")
+}
+
+func (d agentMessageDependencies) stopAgentFor(cmd *cobra.Command, project, name string, request bool, actor string) (agentStopResult, error) {
 	out := agentStopResult{Kind: agentStopKind, SchemaVersion: 1, Name: name}
 	_, defs, err := agentDefinitions(d.register.workspace)
 	if err != nil {
@@ -129,6 +136,9 @@ func (d agentMessageDependencies) stopAgent(cmd *cobra.Command, project, name st
 	case err != nil:
 		return out, err
 	default:
+		if actor != "" && session.Actor != actor {
+			return out, agentSessionChanged(name)
+		}
 		out.Running = true
 	}
 	dir, err := found.Data().Assignments()
@@ -149,16 +159,23 @@ func (d agentMessageDependencies) stopAgent(cmd *cobra.Command, project, name st
 			}
 		}
 	}
-	last, err := lastAgentStop(store, name)
-	if err != nil || last == nil {
-		return out, err
+	last, err := lastAgentStop(store, name, "")
+	if err != nil {
+		return out, agentObservationError{err}
+	}
+	if last == nil {
+		return out, nil
 	}
 	if out.Request, err = refreshRequest(dir, *last); err != nil {
-		return out, err
+		return out, agentObservationError{err}
 	}
+	out.requestForSession = out.Running && slices.Contains(last.Refs, agentStopSessionRef(session.Actor))
 	out.Request.Created = created
 	out.Close, err = d.stopClose(found, name, *last, out.Running)
-	return out, err
+	if err != nil {
+		return out, agentObservationError{err}
+	}
+	return out, nil
 }
 
 // stopClose is how the close after the stop request last ended: the last
@@ -289,8 +306,12 @@ func checkStop(project workspace.ProjectRecord, id, name, actor string, done boo
 }
 
 // lastAgentStop is the last stop request to name, or nil when there is none.
-func lastAgentStop(store assignment.Store, name string) (*assignment.ViewItem, error) {
-	list, err := store.ListView(assignment.ViewAll, agentStopRef(name))
+func lastAgentStop(store assignment.Store, name, actor string) (*assignment.ViewItem, error) {
+	refs := []string{agentStopRef(name)}
+	if actor != "" {
+		refs = append(refs, agentStopSessionRef(actor))
+	}
+	list, err := store.ListView(assignment.ViewAll, refs...)
 	if err != nil {
 		return nil, err
 	}

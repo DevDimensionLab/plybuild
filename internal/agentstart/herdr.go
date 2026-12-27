@@ -230,6 +230,8 @@ func tabArgs(in StartInput, starter *string) []string {
 	return append(args, envArgs(in, starter)...)
 }
 
+var ErrAmbiguousWorkspace = errors.New("herdr_workspace_ambiguous")
+
 // FindWorkspace returns the ID of the one Herdr workspace labelled label, or
 // "" when none is. Several such workspaces are an error, since a label does
 // not tell them apart.
@@ -255,7 +257,7 @@ func FindWorkspace(ctx context.Context, h HerdrBinary, label string) (string, er
 	}
 	switch {
 	case len(found) > 1:
-		return "", fmt.Errorf("herdr_workspace_ambiguous: %d Herdr workspaces are labelled %s; close or rename all but one", len(found), label)
+		return "", fmt.Errorf("%w: %d Herdr workspaces are labelled %s; close or rename all but one", ErrAmbiguousWorkspace, len(found), label)
 	case len(found) == 1 && !plain(found[0]):
 		return "", errors.New("herdr workspace list: invalid workspace ID")
 	case len(found) == 1:
@@ -265,7 +267,11 @@ func FindWorkspace(ctx context.Context, h HerdrBinary, label string) (string, er
 }
 
 func workspaceArgs(in StartInput, starter *string) []string {
-	args := []string{"workspace", "create", "--cwd", in.Cwd, "--label", in.Label}
+	label := in.WorkspaceLabel
+	if label == "" {
+		label = in.Label
+	}
+	args := []string{"workspace", "create", "--cwd", in.Cwd, "--label", label}
 	return append(args, envArgs(in, starter)...)
 }
 

@@ -1983,3 +1983,24 @@ func TestAgentStartWakeFailureLeavesNoTabOrAgent(t *testing.T) {
 		t.Fatalf("Herdr launched before the wake job check: %s", calls)
 	}
 }
+
+func TestAgentStartsInItsDefinedSpaceWithItsOwnTabName(t *testing.T) {
+	root, d, _ := planAgentFixture(t)
+	file := filepath.Join(root, "space.json")
+	if err := os.WriteFile(file, []byte(`{"name":"planner","space":"Team A","role":"planner","repo":"a-app","work":"expert","enabled":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runAgentDefinition(t, "define", "--file", file); err != nil {
+		t.Fatal(err)
+	}
+	binary, log := fakeHerdrBinary(t)
+	d.start = agentstart.StartAgent
+	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
+	if out, err := runPlanAgent(t, d, "planner", "--new-herdr-workspace"); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	calls := planAgentCalls(t, log)
+	if !strings.Contains(calls, "--label Team A ") || !strings.Contains(calls, "tab rename w1:t2 planner") {
+		t.Fatal(calls)
+	}
+}

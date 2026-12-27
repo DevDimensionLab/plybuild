@@ -33,10 +33,12 @@ type Definitions struct {
 	extensions
 	FormatVersion int       `json:"format_version"`
 	Projects      []Project `json:"projects"`
+	Profiles      []Profile `json:"profiles,omitempty"`
 }
 type Agent struct {
 	extensions
 	Name     string        `json:"name"`
+	Space    string        `json:"space,omitempty"`
 	Role     string        `json:"role"`
 	Repo     string        `json:"repo"`
 	Work     string        `json:"work"`
@@ -1001,6 +1003,7 @@ func RenameAgent(d *Definitions, project, name, newName string) (bool, error) {
 		return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("agent %s is not defined in Project %s", name, project)}
 	}
 	found.Name = newName
+	d.renameProfileMember(name, newName)
 	for i := range d.Projects {
 		if d.Projects[i].ID == project && d.Projects[i].Owner == name {
 			d.Projects[i].Owner = newName
@@ -1230,6 +1233,10 @@ func updateLocked(root, basis string, mutate func(*Definitions) (bool, error), c
 
 func clone(d Definitions) Definitions {
 	out := d
+	out.Profiles = slices.Clone(d.Profiles)
+	for i, p := range out.Profiles {
+		out.Profiles[i].Agents = slices.Clone(p.Agents)
+	}
 	out.Projects = make([]Project, len(d.Projects))
 	for i, p := range d.Projects {
 		// Keep nil and empty slices apart: they marshal as null and [].

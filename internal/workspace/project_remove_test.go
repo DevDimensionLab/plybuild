@@ -29,6 +29,13 @@ func TestRemoveLastProjectLeavesAnEmptyDefinitionAndPreservesData(t *testing.T) 
 		t.Fatal(err)
 	}
 
+	_, err = workspacedef.Apply(root, func(d *workspacedef.Definitions) (bool, error) {
+		d.Projects[0].Agents = []workspacedef.Agent{{Name: "agent"}}
+		return d.SaveProfile(workspacedef.Profile{ID: "day", Name: "Day", Agents: []string{"agent"}})
+	}, func(workspacedef.Definitions) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
 	checked := false
 	gotRoot, err := RemoveProject(deps, "empty", func(project ProjectRecord, got ProjectWork) ([]string, error) {
 		checked = true
@@ -41,7 +48,7 @@ func TestRemoveLastProjectLeavesAnEmptyDefinitionAndPreservesData(t *testing.T) 
 		t.Fatalf("remove = %q, %v, checked = %t", gotRoot, err, checked)
 	}
 	defs, _, err := workspacedef.Read(root)
-	if err != nil || defs == nil || defs.Projects == nil || len(defs.Projects) != 0 {
+	if err != nil || defs == nil || defs.Projects == nil || len(defs.Projects) != 0 || len(defs.Profiles) != 1 || len(defs.Profiles[0].Agents) != 0 {
 		t.Fatalf("remaining definitions = %#v, %v", defs, err)
 	}
 	if contents, err := os.ReadFile(kept); err != nil || string(contents) != "preserved" {

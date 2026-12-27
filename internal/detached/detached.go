@@ -10,11 +10,17 @@ import "os/exec"
 // Start runs name with args from dir and returns when the process has
 // started. The process inherits the environment.
 func Start(dir, name string, args ...string) error {
+	_, err := StartPID(dir, name, args...)
+	return err
+}
+
+// StartPID also returns the process ID for a caller that monitors startup.
+func StartPID(dir, name string, args ...string) (int, error) {
 	command := exec.Command(name, args...)
 	command.Dir = dir
 	ownSession(command)
 	if err := command.Start(); err != nil {
-		return err
+		return 0, err
 	}
-	return command.Process.Release()
+	return command.Process.Pid, command.Process.Release()
 }

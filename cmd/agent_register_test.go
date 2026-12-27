@@ -1291,7 +1291,7 @@ func TestAgentWithoutSubcommandIsStillTheQuotaView(t *testing.T) {
 	for _, sub := range command.Commands() {
 		names = append(names, sub.Name())
 	}
-	if !reflect.DeepEqual(names, []string{"assignment", "choose", "close", "compact", "define", "definition", "forget", "hello", "learning", "list", "message", "plan", "policy", "rename", "start", "stop", "wait"}) {
+	if !reflect.DeepEqual(names, []string{"assignment", "choose", "close", "compact", "define", "definition", "forget", "hello", "learning", "list", "message", "plan", "policy", "profile", "rename", "start", "stop", "wait"}) {
 		t.Fatalf("subcommands %v", names)
 	}
 	out, _, err := runAgent(t, fakes, "agent")

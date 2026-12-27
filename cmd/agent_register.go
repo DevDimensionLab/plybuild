@@ -133,11 +133,16 @@ func systemAgentRegisterDependencies() agentRegisterDependencies {
 // startDetachedPly starts this Ply with args from dir as a process of its own
 // session, without input or output.
 func startDetachedPly(dir string, args ...string) error {
+	_, err := startDetachedPlyPID(dir, args...)
+	return err
+}
+
+func startDetachedPlyPID(dir string, args ...string) (int, error) {
 	executable, err := os.Executable()
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return detached.Start(dir, executable, args...)
+	return detached.StartPID(dir, executable, args...)
 }
 
 // agentDeviationText says what each deviation means in the text of hello.

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -435,7 +436,7 @@ func TestMoveRepo(t *testing.T) {
 }
 
 func TestRenameAgent(t *testing.T) {
-	defs := Definitions{FormatVersion: 1, Projects: []Project{
+	defs := Definitions{FormatVersion: 1, Profiles: []Profile{{ID: "day", Agents: []string{"plyapp", "loop-plan"}}}, Projects: []Project{
 		{ID: "ply", Repos: []Repo{{ID: "plyapp", Path: "plyapp"}}, Agents: []Agent{{Name: "plyapp", Role: "planner", Repo: "plyapp"}, {Name: "ply-plan", Repo: "plyapp"}}},
 		{ID: "loop", Agents: []Agent{{Name: "loop-plan"}}},
 	}}
@@ -452,6 +453,9 @@ func TestRenameAgent(t *testing.T) {
 	}
 	if changed, err := RenameAgent(&defs, "ply", "plyapp", "plyapp-utvikling"); !changed || err != nil {
 		t.Fatalf("renamed: %v %v", changed, err)
+	}
+	if !slices.Equal(defs.Profiles[0].Agents, []string{"plyapp-utvikling", "loop-plan"}) {
+		t.Fatalf("profile members %v", defs.Profiles[0].Agents)
 	}
 	// The repository with the same ID as the old name keeps it.
 	want := []Agent{{Name: "plyapp-utvikling", Role: "planner", Repo: "plyapp"}, {Name: "ply-plan", Repo: "plyapp"}}
@@ -1864,4 +1868,20 @@ func TestOnlyRepositoryRelationTargetsCanNameAProject(t *testing.T) {
 	}
 	_, err := SetGroup(&defs, "loop", Group{ID: "app", Area: "system", Members: []Node{{Repo: "web", Project: "loop"}}})
 	requireKind(t, err, KindUsage)
+}
+
+func TestProfileIDsAndClone(t *testing.T) {
+	d := Definitions{}
+	for _, id := range []string{"-day", "day\nnight", strings.Repeat("x", 65)} {
+		if _, err := d.SaveProfile(Profile{ID: id, Name: "Day", Agents: []string{}}); err == nil {
+			t.Errorf("accepted id %q", id)
+		}
+	}
+	d.Profiles = []Profile{{ID: "day", Agents: []string{"one"}}}
+	copy := clone(d)
+	copy.Profiles[0].ID = "night"
+	copy.Profiles[0].Agents[0] = "two"
+	if d.Profiles[0].ID != "day" || d.Profiles[0].Agents[0] != "one" {
+		t.Fatalf("clone modified original %+v", d.Profiles)
+	}
 }

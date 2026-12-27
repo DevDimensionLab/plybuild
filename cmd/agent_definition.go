@@ -12,6 +12,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
@@ -27,6 +28,9 @@ func levelList() string {
 func validateAgentDefinition(a workspacedef.Agent, p workspacedef.Project) error {
 	if !agentregister.NamePattern.MatchString(a.Name) {
 		return fmt.Errorf("agent name must match %s", agentregister.NamePattern)
+	}
+	if a.Space != "" && !agentstart.ValidLabel(a.Space) {
+		return fmt.Errorf("space must be a valid Herdr label")
 	}
 	if strings.TrimSpace(a.Role) == "" || strings.ContainsFunc(a.Role, unicode.IsControl) {
 		return fmt.Errorf("agent role must be one nonempty line")
@@ -223,7 +227,8 @@ func newAgentDefinitionCommands(d workspace.Dependencies) []*cobra.Command {
 				}
 				for i, a := range p.Agents {
 					if a.Name == args[0] {
-						p.Agents = append(p.Agents[:i], p.Agents[i+1:]...)
+						p.Agents = slices.Delete(p.Agents, i, i+1)
+						fresh.RemoveProfileMember(a.Name)
 						return true, nil
 					}
 				}

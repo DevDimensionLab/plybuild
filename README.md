@@ -1616,6 +1616,24 @@ is design; `ply backlog pipeline` shows that agent's items in work as `design`.
 `ply agent definition list` and `show` write JSON only; `--format json` is accepted
 and any other format is refused. A Project without definitions lists `[]`.
 
+Agent definitions can set `space` to a Herdr workspace label. With
+`--new-herdr-workspace`, Ply uses that workspace or creates it. The default
+label and the tab label are the agent name.
+
+A workspace profile selects defined agents across Projects. Save a JSON file
+such as `{"id":"day","name":"Day","agents":["planner"]}` with
+`ply agent profile save --file profile.json`. Use `list`, `show <id>` and
+`remove <id>` under `ply agent profile` to manage the profiles.
+
+`ply agent profile use <id>` returns once the background switch is scheduled.
+It requests a saved stop from running defined agents outside the profile,
+starts missing members in their configured spaces and checks finished
+delegates and reviewers for closure. A running member in a different space
+stays there. Read `ply agent profile status --format json` for the last
+selection and the individual outcomes. A failed stop leaves the other
+operations running. The switch has 35 minutes from the original selection.
+If it shows `stalled`, repeating `use` with the same ID continues it.
+
 An agent Ply starts with `ply agent start` (also `--here`), `ply workflow goal-start
 --apply` or `ply agent assignment` writes below `.build/` where Git ignores `.build/`.
 Ply writes no ignore rule itself. Two parts are set independently:

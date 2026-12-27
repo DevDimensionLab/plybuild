@@ -14775,6 +14775,50 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for profile"
+          }
+        ],
+        "has_args_validator": false,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply agent profile",
+        "runnable": false,
+        "short": "Manage and select workspace agent profiles",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "profile"
+      },
+      "kind": "command_added",
+      "path": "ply agent profile"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for quota"
           }
         ],
@@ -14882,6 +14926,50 @@
       },
       "kind": "command_added",
       "path": "ply agent definition remove"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for remove"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply agent profile remove",
+        "runnable": true,
+        "short": "Remove a profile",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "remove <id>"
+      },
+      "kind": "command_added",
+      "path": "ply agent profile remove"
     },
     {
       "after": {
@@ -20807,6 +20895,63 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
+            "usage": "profile JSON file"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for save"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply agent profile save",
+        "runnable": true,
+        "short": "Save a named set of defined agents",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "save --file <profile.json>"
+      },
+      "kind": "command_added",
+      "path": "ply agent profile save"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "file",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
             "usage": "the filled draft, or - for stdin (required)"
           },
           {
@@ -21340,7 +21485,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "bool",
-            "usage": "start in a new Herdr workspace labelled with the agent name"
+            "usage": "use the workspace labelled with the defined space (default agent name), creating it when needed"
           },
           {
             "annotations": {},
@@ -21401,7 +21546,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "With a name the agent starts in a new Herdr tab. With --new-herdr-workspace it starts in the first tab of a new Herdr workspace labelled with its name, or in a new tab of the one workspace that already has that label; --resume continues in the workspace the start created. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt contains the definition and the files to read. Ply registers an observed session and supplies its Role plan. With --here or without an observed session ID, the prompt gives the hello command. A planner gets an hourly wake job if it has none. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed.\n\nBefore launch, Ply registers folder trust in ~/.claude.json (or $CLAUDE_CONFIG_DIR/.claude.json) for Claude and ~/.codex/config.toml (or $CODEX_HOME/config.toml) for Codex. On stderr it prints 'folder trust: present <path>', 'folder trust: written <path> (<file>)', or a warning with the file and reason. A warning allows launch to continue. If Ply reports trust_prompt during Codex startup, answer the folder trust question in the tab, then rerun the command with --resume.",
+        "long": "With a name the agent starts in a new Herdr tab. With --new-herdr-workspace it starts in the first tab of a new Herdr workspace labelled with its defined space (by default its name), or in a new tab of the one workspace that already has that label; --resume continues in the workspace the start created. Without a name the agent is the one defined for the repo that holds the working directory, and it starts in this shell. The initial prompt contains the definition and the files to read. Ply registers an observed session and supplies its Role plan. With --here or without an observed session ID, the prompt gives the hello command. A planner gets an hourly wake job if it has none. A new start is refused when the quota guard of ply workflow goal-start refuses it, unless --quota-override gives a reason; an agent whose definition has role reviewer and names its provider is not refused for quota_skewed.\n\nBefore launch, Ply registers folder trust in ~/.claude.json (or $CLAUDE_CONFIG_DIR/.claude.json) for Claude and ~/.codex/config.toml (or $CODEX_HOME/config.toml) for Codex. On stderr it prints 'folder trust: present <path>', 'folder trust: written <path> (<file>)', or a warning with the file and reason. A warning allows launch to continue. If Ply reports trust_prompt during Codex startup, answer the folder trust question in the tab, then rerun the command with --resume.",
         "path": "ply agent start",
         "runnable": true,
         "short": "Start a defined agent with quota and workspace checks",
@@ -21893,6 +22038,76 @@
             "default": "false",
             "deprecated": "",
             "hidden": false,
+            "name": "continue",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "continue the workspace's pending switch"
+          },
+          {
+            "annotations": {},
+            "default": "json",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for use"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": true,
+        "hidden": false,
+        "long": "",
+        "path": "ply agent profile use",
+        "runnable": true,
+        "short": "Select a profile and switch its agents in the background",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "use [id]"
+      },
+      "kind": "command_added",
+      "path": "ply agent profile use"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
             "name": "details",
             "no_opt_default": "true",
             "scope": "local",
@@ -22249,6 +22464,177 @@
       },
       "kind": "command_added",
       "path": "ply workspace clean"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "json",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": true,
+        "hidden": false,
+        "long": "",
+        "path": "ply agent profile list",
+        "runnable": true,
+        "short": "List workspace profiles",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list"
+      },
+      "kind": "command_added",
+      "path": "ply agent profile list"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "json",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for show"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": true,
+        "hidden": false,
+        "long": "",
+        "path": "ply agent profile show",
+        "runnable": true,
+        "short": "Show a workspace profile",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "show <id>"
+      },
+      "kind": "command_added",
+      "path": "ply agent profile show"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "json",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for status"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": true,
+        "hidden": false,
+        "long": "",
+        "path": "ply agent profile status",
+        "runnable": true,
+        "short": "Read the last selected profile and its switch",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "status"
+      },
+      "kind": "command_added",
+      "path": "ply agent profile status"
     },
     {
       "after": {

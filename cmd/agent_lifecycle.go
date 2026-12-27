@@ -44,6 +44,15 @@ const (
 	agentCloseStopped  = "stopped"
 )
 
+// agentObservationError marks a failed read that can be retried before an effect.
+type agentObservationError struct{ error }
+
+func (e agentObservationError) Unwrap() error { return e.error }
+func isAgentObservationError(err error) bool {
+	var observation agentObservationError
+	return errors.As(err, &observation)
+}
+
 // errNoLiveAgent says that Herdr shows no agent of a registered name.
 var errNoLiveAgent = errors.New("no live registered agent")
 
@@ -74,17 +83,7 @@ func newAgentCloseCommand(d agentRegisterDependencies) *cobra.Command {
 				if force {
 					return agentRegisterInvalidArguments("--when-idle cannot be combined with --force")
 				}
-				code, closing, err := d.closeWhenIdle(cmd.Context(), project, name, actor, stop)
-				if code != "" {
-					entry := agentchoice.Entry{Event: agentchoice.EventAgentClose, By: agentChoiceBy(""), Target: name, Code: code, Message: stop}
-					if err != nil {
-						entry.Reason = err.Error()
-					}
-					logAgentChoice(d.workspace, project, d.now(), cmd.ErrOrStderr(), entry)
-				}
-				if code == agentCloseStopped {
-					d.tellStarter(cmd.ErrOrStderr(), closing, err)
-				}
+				_, err := d.closeWhenIdleAndLog(cmd, project, name, actor, stop)
 				if err != nil {
 					return fmt.Errorf("close %s: %w", name, err)
 				}
@@ -104,6 +103,21 @@ func newAgentCloseCommand(d agentRegisterDependencies) *cobra.Command {
 	c.Flags().StringVar(&actor, "actor", "", "with --when-idle: the session that reported done, <provider>:<id>; an agent of another session is left")
 	c.Flags().StringVar(&stop, "stop-message", "", "with --when-idle: the stop request of ply agent stop the close of a planner is for, ASSIGNMENT-<n>")
 	return c
+}
+
+func (d agentRegisterDependencies) closeWhenIdleAndLog(cmd *cobra.Command, project, name, actor, stop string) (string, error) {
+	code, closing, err := d.closeWhenIdle(cmd.Context(), project, name, actor, stop)
+	if code != "" {
+		entry := agentchoice.Entry{Event: agentchoice.EventAgentClose, By: agentChoiceBy(""), Target: name, Code: code, Message: stop}
+		if err != nil {
+			entry.Reason = err.Error()
+		}
+		logAgentChoice(d.workspace, project, d.now(), cmd.ErrOrStderr(), entry)
+	}
+	if code == agentCloseStopped {
+		d.tellStarter(cmd.ErrOrStderr(), closing, err)
+	}
+	return code, err
 }
 
 // closeWhenIdle closes the tab of an agent that reported done, or of a
@@ -576,11 +590,11 @@ func (d agentRegisterDependencies) registeredHerdrAgent(project, name string, al
 	}
 	view, err := d.readCompleteRegister()
 	if err != nil {
-		return agentregister.Record{}, agentwork.Observation{}, err
+		return agentregister.Record{}, agentwork.Observation{}, agentObservationError{err}
 	}
 	agents, err := d.herdr.List()
 	if err != nil {
-		return agentregister.Record{}, agentwork.Observation{}, fmt.Errorf("could not read Herdr agents: %w", err)
+		return agentregister.Record{}, agentwork.Observation{}, agentObservationError{fmt.Errorf("could not read Herdr agents: %w", err)}
 	}
 	bound := agentregister.Bind(view.records, herdrLiveAgents(agents))
 	var record agentregister.Record
@@ -597,7 +611,7 @@ func (d agentRegisterDependencies) registeredHerdrAgent(project, name string, al
 			return agentregister.Record{}, agentwork.Observation{}, fmt.Errorf("%s identifies more than one Herdr agent in Project %s", name, found.ID)
 		}
 		if (!allowStale && binding.Stale) || agents[binding.Indexes[0]].Pane == "" {
-			return agentregister.Record{}, agentwork.Observation{}, fmt.Errorf("Herdr has not confirmed the current session of %s", name)
+			return agentregister.Record{}, agentwork.Observation{}, agentObservationError{fmt.Errorf("Herdr has not confirmed the current session of %s", name)}
 		}
 		record, observation = r, agents[binding.Indexes[0]]
 	}

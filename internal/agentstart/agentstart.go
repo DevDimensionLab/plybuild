@@ -87,11 +87,12 @@ type StartInput struct {
 	Cwd          string
 	Workspace    string
 	// NewWorkspace starts the agent in the root pane of a new Herdr workspace
-	// labelled Label instead of a new tab in Workspace, which is then empty.
-	NewWorkspace bool
-	Label        string
-	Env          []string
-	Prompt       string
+	// instead of a new tab in Workspace, which is then empty.
+	NewWorkspace   bool
+	WorkspaceLabel string // optional label of a newly created workspace, default Label
+	Label          string
+	Env            []string
+	Prompt         string
 	// SessionlessPrompt replaces Prompt only for a ready agent without a native
 	// session ID. Both instructions are bound to the receipt.
 	SessionlessPrompt string
@@ -178,6 +179,9 @@ func ResumeAgent(ctx context.Context, in StartInput) (Receipt, error) {
 	return continueStart(ctx, in, ops{call: callHerdr, text: callHerdrText, awaitTimeout: awaitReadyTimeout, pause: awaitReadyPause})
 }
 
+// ValidLabel reports whether a string can be passed to Herdr as a label.
+func ValidLabel(s string) bool { return plain(s) }
+
 // plain is a value that cannot be read as another CLI flag.
 func plain(s string) bool {
 	if s == "" || len(s) > 256 || !utf8.ValidString(s) || strings.HasPrefix(s, "-") {
@@ -203,6 +207,8 @@ func validate(in StartInput) error {
 		return invalid("provider must be claude or codex")
 	case !filepath.IsAbs(in.ReceiptPath) || !filepath.IsAbs(in.Cwd) || !filepath.IsAbs(in.Herdr.Path):
 		return invalid("receipt path, cwd and herdr path must be absolute")
+	case in.WorkspaceLabel != "" && !ValidLabel(in.WorkspaceLabel):
+		return invalid("invalid workspace label")
 	case in.NewWorkspace && in.Workspace != "":
 		return invalid("a start in a new workspace takes no workspace")
 	case !in.NewWorkspace && !plain(in.Workspace) || !plain(in.Label):
@@ -260,6 +266,9 @@ func inputDigest(in StartInput) (string, error) {
 	// Only a start in a new workspace names it, so earlier digests still hold.
 	if in.NewWorkspace {
 		fields = append(fields, canonicaljson.Member{Name: "new_workspace", Value: true})
+		if in.WorkspaceLabel != "" && in.WorkspaceLabel != in.Label {
+			fields = append(fields, canonicaljson.Member{Name: "workspace_label", Value: in.WorkspaceLabel})
+		}
 	}
 	raw, err := canonicaljson.Marshal(fields)
 	if err != nil {

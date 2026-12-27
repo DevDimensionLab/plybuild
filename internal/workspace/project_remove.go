@@ -50,6 +50,9 @@ func RemoveProject(d Dependencies, id ProjectID, blockers func(ProjectRecord, Pr
 		if len(remaining) > 0 {
 			return false, projectError(ErrorProjectConflict, fmt.Sprintf("project %s cannot be removed:\n  %s", id, strings.Join(remaining, "\n  ")), nil)
 		}
+		for _, a := range defs.Projects[index].Agents {
+			defs.RemoveProfileMember(a.Name)
+		}
 		defs.Projects = slices.Delete(defs.Projects, index, index+1)
 		return true, nil
 	}, validateDefinitions)

@@ -26,6 +26,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
 
 // Error classes shared with the CLI contract.
@@ -153,7 +154,7 @@ const (
 
 var (
 	// NamePattern is the rule for an agent's name.
-	NamePattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	NamePattern  = workspacedef.AgentNamePattern
 	actorPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,19}:[A-Za-z0-9._-]{1,80}$`)
 	filePattern  = regexp.MustCompile(`^[0-9a-f]{32}\.json$`)
 )
