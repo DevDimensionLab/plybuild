@@ -12,6 +12,10 @@ import (
 type ActiveEpic struct {
 	ID           EpicID
 	BacklogItems []string
+	// Worktree is set when the folder is in the Epic itself.
+	Worktree  EpicWorktreeBinding
+	RepoID    workspace.RepoID
+	ParentRef string
 }
 
 // EpicFolders are the working copies of a Project's active Epics: each
@@ -52,7 +56,12 @@ func newEpicFolders(registry WorkItemRegistry, project workspace.ProjectID, acti
 		}
 		epics[epic.ID] = ActiveEpic{ID: epic.ID, BacklogItems: epic.BacklogItems}
 		for _, binding := range epic.RepoBindings {
-			f.add(binding.Worktree.Locator, epics[epic.ID])
+			match := epics[epic.ID]
+			match.Worktree, match.RepoID = binding.Worktree, binding.RepoID
+			if op, _ := findEpicCreate(registry, epic.ID); op != nil && op.WorktreeID == binding.Worktree.ID {
+				match.ParentRef = op.Request.ParentRef
+			}
+			f.add(match.Worktree.Locator, match)
 		}
 	}
 	for _, task := range registry.Tasks {
@@ -81,7 +90,7 @@ func (f EpicFolders) Epic(dir string) (ActiveEpic, bool) {
 	dir = filepath.Clean(dir)
 	var found *epicFolder
 	for i, folder := range f.folders {
-		if (dir == folder.path || strings.HasPrefix(dir, folder.path+string(filepath.Separator))) && (found == nil || len(folder.path) > len(found.path)) {
+		if folder.contains(dir) && (found == nil || len(folder.path) > len(found.path)) {
 			found = &f.folders[i]
 		}
 	}
@@ -89,4 +98,24 @@ func (f EpicFolders) Epic(dir string) (ActiveEpic, bool) {
 		return ActiveEpic{}, false
 	}
 	return found.epic, true
+}
+
+// EpicWorktrees returns every active Epic whose own working copy contains dir.
+// A caller must verify dir's actual Git root before using the candidates.
+func (f EpicFolders) EpicWorktrees(dir string) []ActiveEpic {
+	if !filepath.IsAbs(dir) {
+		return nil
+	}
+	dir = filepath.Clean(dir)
+	var matches []ActiveEpic
+	for _, folder := range f.folders {
+		if folder.epic.Worktree.Locator != "" && folder.contains(dir) {
+			matches = append(matches, folder.epic)
+		}
+	}
+	return matches
+}
+
+func (f epicFolder) contains(dir string) bool {
+	return dir == f.path || strings.HasPrefix(dir, f.path+string(filepath.Separator))
 }

@@ -42,8 +42,8 @@ type PipelineFacts struct {
 	// registered; a zero time is unknown.
 	Review map[string]time.Time
 	// Test holds the items an active Epic names whose working copy a heavy
-	// job runs or waits in, with the earliest time one of them was queued; a
-	// zero time is unknown.
+	// job runs in with a clean working tree and commits beyond the target ref, with the earliest
+	// time one of the jobs started; a zero time is unknown.
 	Test map[string]time.Time
 }
 
@@ -57,18 +57,27 @@ type PipelineCounts struct {
 }
 
 type PipelineItem struct {
-	ID    string        `json:"id"`
-	Title string        `json:"title"`
-	Agent string        `json:"agent"`
-	Repos []string      `json:"repos"`
-	Phase PipelinePhase `json:"phase"`
-	Since *string       `json:"since"`
+	ID      string        `json:"id"`
+	Title   string        `json:"title"`
+	Agent   string        `json:"agent"`
+	Repos   []string      `json:"repos"`
+	Phase   PipelinePhase `json:"phase"`
+	Since   *string       `json:"since"`
+	WaitsOn *string       `json:"waits_on"`
+}
+
+// PipelineWait names an item in waiting_on_item and its open dependency.
+type PipelineWait struct {
+	Item    string `json:"item"`
+	Agent   string `json:"agent"`
+	WaitsOn string `json:"waits_on"`
 }
 
 // Pipeline counts every item in each phase and lists a selection of them.
 type Pipeline struct {
 	Counts PipelineCounts
 	Items  []PipelineItem
+	Waits  []PipelineWait
 }
 
 type pipelineEntry struct {
@@ -98,9 +107,11 @@ type pipelineEntry struct {
 // Items lists the limit first of queue by priority, 10 first and without a
 // priority last, the oldest first among equals; every item in design,
 // development, review and test, those whose start is unknown first; and the
-// limit latest of prod. Counts counts every item in the pipeline.
+// limit latest of prod. Counts counts every item in the pipeline. Waits
+// includes every item in waiting_on_item, regardless of the limit.
 func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
 	phases := map[PipelinePhase][]pipelineEntry{}
+	waits := []PipelineWait{}
 	for _, item := range items {
 		entry := pipelineEntry{item: PipelineItem{ID: item.ID, Title: item.Title, Agent: item.Agent, Repos: append([]string{}, item.Repos...)}}
 		switch delivered, ok := facts.Delivered[item.ID]; {
@@ -127,6 +138,11 @@ func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
 			entry.since = queuedSince(entry.created, item.StatusChanges, facts.Work[item.ID])
 			entry.priority, _ = strconv.Atoi(string(item.Priority))
 		}
+		if item.Phase == PhaseWaitingOnItem && item.WaitsOn != nil {
+			target := item.WaitsOn.String()
+			entry.item.WaitsOn = &target
+			waits = append(waits, PipelineWait{Item: item.ID, Agent: item.Agent, WaitsOn: target})
+		}
 		if !entry.since.IsZero() {
 			since := entry.since.UTC().Format(time.RFC3339)
 			entry.item.Since = &since
@@ -136,7 +152,7 @@ func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
 	result := Pipeline{Counts: PipelineCounts{
 		Queue: len(phases[PipelineQueue]), Design: len(phases[PipelineDesign]), Development: len(phases[PipelineDevelopment]),
 		Review: len(phases[PipelineReview]), Test: len(phases[PipelineTest]), Prod: len(phases[PipelineProd]),
-	}, Items: []PipelineItem{}}
+	}, Items: []PipelineItem{}, Waits: waits}
 	slices.SortFunc(phases[PipelineQueue], func(a, b pipelineEntry) int {
 		return cmp.Or(cmp.Compare(b.priority, a.priority), compareKnownFirst(a.created, b.created, false), cmp.Compare(a.item.ID, b.item.ID))
 	})
@@ -221,10 +237,21 @@ func queuedSince(created time.Time, changes []StatusChange, work []Period) time.
 // items named in delivered that are no longer active. Archive groups are read
 // only when one is needed. An item that is both, while an archive write
 // awaits removal of the active copy, is counted once.
-func (s Store) PipelineItems(archive Archive, delivered map[string]time.Time) ([]Summary, []InvalidFile, error) {
-	active, err := s.List()
+func (s Store) PipelineItems(archive Archive, facts PipelineFacts, readWaitingOnOwner func() map[string]bool) ([]Summary, []InvalidFile, error) {
+	inWork := make(map[string]bool, len(facts.Work))
+	for id, periods := range facts.Work {
+		inWork[id] = namedNow(periods)
+	}
+	active, err := s.ListMatching(nil, nil, inWork)
 	if err != nil {
 		return nil, nil, err
+	}
+	// Only an item already eligible to wait on another item can have its
+	// dependency hidden by a question to the owner.
+	if slices.ContainsFunc(active.Items, func(item Summary) bool { return item.Phase == PhaseWaitingOnItem }) {
+		if waiting := readWaitingOnOwner(); len(waiting) != 0 {
+			active.SetPhases(waiting, inWork)
+		}
 	}
 	items, invalid := active.Items, active.Invalid
 	known := make(map[string]bool, len(items))
@@ -232,7 +259,7 @@ func (s Store) PipelineItems(archive Archive, delivered map[string]time.Time) ([
 		known[item.ID] = true
 	}
 	missing := false
-	for id := range delivered {
+	for id := range facts.Delivered {
 		missing = missing || !known[id]
 	}
 	if !missing {
@@ -245,7 +272,7 @@ func (s Store) PipelineItems(archive Archive, delivered map[string]time.Time) ([
 	invalid = append(invalid, archiveInvalid...)
 	for _, group := range groups {
 		for _, item := range group.Items {
-			if _, ok := delivered[item.ID]; ok && !known[item.ID] {
+			if _, ok := facts.Delivered[item.ID]; ok && !known[item.ID] {
 				known[item.ID] = true
 				items = append(items, item.historySummary())
 			}

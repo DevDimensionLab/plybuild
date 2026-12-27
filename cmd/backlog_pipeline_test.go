@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,10 +109,11 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 	wantJSON := fmt.Sprintf(`{"kind":"PlyBacklogPipeline@1","schema_version":1,"project":"example","limit":10,
 		"counts":{"queue":1,"design":0,"development":1,"review":0,"test":0,"prod":2},
 		"items":[
-			{"id":%q,"title":"second","agent":"plan","repos":[],"phase":"queue","since":%q},
-			{"id":%q,"title":"first","agent":"plan","repos":[],"phase":"development","since":%q},
-			{"id":%q,"title":"Closed %s","agent":"plan","repos":["code"],"phase":"prod","since":%q},
-			{"id":%q,"title":"Closed %s","agent":"plan","repos":["code"],"phase":"prod","since":%q}],
+			{"id":%q,"title":"second","agent":"plan","repos":[],"phase":"queue","since":%q,"waits_on":null},
+			{"id":%q,"title":"first","agent":"plan","repos":[],"phase":"development","since":%q,"waits_on":null},
+			{"id":%q,"title":"Closed %s","agent":"plan","repos":["code"],"phase":"prod","since":%q,"waits_on":null},
+			{"id":%q,"title":"Closed %s","agent":"plan","repos":["code"],"phase":"prod","since":%q,"waits_on":null}],
+		"waits":[],
 		"sources":[{"source":"epics","status":"ok"},{"source":"deliveries","status":"ok"},{"source":"agents","status":"ok"},{"source":"machine-queue","status":"ok"}],
 		"invalid":[]}`, w.second, w.createdAt(t, w.second), w.first, pipelineAt(5), pushed, pushed, pipelineAt(8), installed, installed, pipelineAt(7))
 	if err := json.Unmarshal([]byte(wantJSON), &want); err != nil {
@@ -120,6 +122,227 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 	if !reflect.DeepEqual(got, want) {
 		gotJSON, _ := json.MarshalIndent(got, "", "  ")
 		t.Fatalf("pipeline =\n%s\nwant\n%s", gotJSON, wantJSON)
+	}
+}
+
+func TestBacklogPipelineReportsWaitsOutsideTheItemLimit(t *testing.T) {
+	w := newPipelineWorld(t)
+	visible, hidden, stale := w.second, w.addItem(t, "hidden"), w.addItem(t, "stale")
+	store := backlog.Open(w.backlogDir)
+	for _, item := range []string{visible, hidden, stale, w.first} {
+		if _, err := store.SetWait(item, "", w.addItem(t, "target "+item)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	visibleItem, err := store.Read(visible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hiddenItem, err := store.Read(hidden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleItem, err := store.Read(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.backlog(t, "status", "--project", "example", "--value", "done", staleItem.WaitsOn.Item)
+	w.backlog(t, "priority", "--project", "example", visible, "10")
+	w.backlog(t, "priority", "--project", "example", stale, "9")
+	out, _ := w.backlog(t, "pipeline", "--project", "example", "--limit", "2", "--format", "json")
+	var got struct {
+		Items []struct {
+			ID      string
+			WaitsOn json.RawMessage `json:"waits_on"`
+		}
+		Waits []map[string]string
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{visible: fmt.Sprintf("%q", visibleItem.WaitsOn.Item), stale: "null", w.first: "null"}
+	if len(got.Items) != len(want) {
+		t.Fatalf("pipeline items = %s", out)
+	}
+	for _, item := range got.Items {
+		if string(item.WaitsOn) != want[item.ID] || want[item.ID] == "" {
+			t.Errorf("item %s waits_on = %s, want %s", item.ID, item.WaitsOn, want[item.ID])
+		}
+	}
+	wantWaits := []map[string]string{
+		{"item": visible, "agent": "plan", "waits_on": visibleItem.WaitsOn.Item},
+		{"item": hidden, "agent": "plan", "waits_on": hiddenItem.WaitsOn.Item},
+	}
+	if len(got.Waits) != len(wantWaits) || !slices.ContainsFunc(got.Waits, func(w map[string]string) bool { return reflect.DeepEqual(w, wantWaits[0]) }) ||
+		!slices.ContainsFunc(got.Waits, func(w map[string]string) bool { return reflect.DeepEqual(w, wantWaits[1]) }) {
+		t.Errorf("waits = %v, want %v", got.Waits, wantWaits)
+	}
+	out, _ = w.backlog(t, "pipeline", "--project", "example", "--limit", "0")
+	if !strings.Contains(out, hidden+"  waits on "+hiddenItem.WaitsOn.Item) {
+		t.Errorf("pipeline text lacks hidden wait: %s", out)
+	}
+}
+
+func TestBacklogPipelineQualifiesCrossProjectWaits(t *testing.T) {
+	f := newBacklogFixture(t, "ply", "other")
+	add := func(project, title string) string {
+		return decodeBacklogItem(t, f.success(t, "details", "add", "--project", project, "--no-repo", "--agent", backlogTestAgent, "--title", title, "--format", "json")).ID
+	}
+	item, target := add("ply", "Dependent"), "other:"+add("other", "Target")
+	f.success(t, "", "wait", item, "--project", "ply", "--on", target)
+	raw := f.success(t, "", "pipeline", "--project", "ply", "--format", "json")
+	var out struct {
+		Items []backlog.PipelineItem
+		Waits []backlog.PipelineWait
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Items) != 1 || out.Items[0].WaitsOn == nil || *out.Items[0].WaitsOn != target ||
+		!slices.Equal(out.Waits, []backlog.PipelineWait{{Item: item, Agent: backlogTestAgent, WaitsOn: target}}) {
+		t.Errorf("pipeline did not qualify the dependency %s: %s", target, raw)
+	}
+	if text := f.success(t, "", "pipeline", "--project", "ply"); !strings.Contains(text, item+"  waits on "+target+"\n") {
+		t.Errorf("pipeline text did not qualify the dependency: %s", text)
+	}
+}
+
+func TestBacklogPipelineReadsQuestionsOnlyForOpenDependencies(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	add := func(title string) string {
+		return decodeBacklogItem(t, f.success(t, "details", "add", "--project", "ply", "--no-repo", "--agent", backlogTestAgent, "--title", title, "--format", "json")).ID
+	}
+	item, target := add("Dependent"), add("Target")
+	var calls int
+	f.questions = func() (map[string]bool, error) {
+		calls++
+		return nil, errors.New("unreadable questions")
+	}
+	pipeline := func() (string, error) { return f.run("", "pipeline", "--project", "ply", "--format", "json") }
+	if _, err := pipeline(); err != nil || calls != 0 {
+		t.Errorf("pipeline without wait links read questions %d times, error %v", calls, err)
+	}
+
+	f.success(t, "", "wait", item, "--project", "ply", "--on", target)
+	raw, err := pipeline()
+	if err != nil {
+		t.Errorf("pipeline with unreadable questions failed: %v", err)
+	} else {
+		var got struct {
+			Sources []agentListSource
+			Waits   []backlog.PipelineWait
+		}
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(got.Sources, func(source agentListSource) bool {
+			return source.Source == "questions" && source.Status == "unavailable" && source.Error != ""
+		}) || !slices.Equal(got.Waits, []backlog.PipelineWait{{Item: item, Agent: backlogTestAgent, WaitsOn: target}}) {
+			t.Errorf("pipeline did not retain the dependency and report the unreadable source: %s", raw)
+		}
+	}
+	f.questions = func() (map[string]bool, error) { return map[string]bool{item: true}, nil }
+	raw, err = pipeline()
+	if err != nil || strings.Contains(raw, `"waits_on": "`+target+`"`) {
+		t.Errorf("pipeline with waiting_on_owner = %s, %v", raw, err)
+	}
+
+	f.success(t, "", "status", "--project", "ply", "--value", "done", target)
+	calls = 0
+	f.questions = func() (map[string]bool, error) {
+		calls++
+		return nil, errors.New("unreadable questions")
+	}
+	if _, err := pipeline(); err != nil || calls != 0 {
+		t.Errorf("pipeline with a closed dependency read questions %d times, error %v", calls, err)
+	}
+}
+
+func commitPipelineChange(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	loopGit(t, dir, append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "-c", "core.hooksPath=" + os.DevNull, "commit", "-m", "Change"}, args...)...)
+}
+
+func TestBacklogPipelineTestRequiresCommitsBeyondTheCurrentParentRef(t *testing.T) {
+	w := newPipelineWorld(t)
+	epic := filepath.Join(w.root, "work")
+	started := pipelineAt(9)
+	w.readers.jobs = func() (machine.Queue, error) {
+		return machine.Queue{Running: []machine.QueueJob{{Cwd: &epic, StartedAt: &started}}}, nil
+	}
+	commitPipelineChange(t, w.repo, "--allow-empty")
+	loopGit(t, epic, "rebase", "refs/heads/main")
+	if phases, _ := w.pipelinePhases(t); phases[w.first] != "development "+pipelineAt(5) {
+		t.Errorf("rebase without commits beyond the parent: phase = %q", phases[w.first])
+	}
+
+	writeWorkspaceFile(t, epic, "work.txt", "Epic change\n")
+	loopGit(t, epic, "add", "work.txt")
+	commitPipelineChange(t, epic)
+	commitPipelineChange(t, w.repo, "--allow-empty")
+	if phases, _ := w.pipelinePhases(t); phases[w.first] != "test "+started {
+		t.Errorf("Epic and parent with distinct commits: phase = %q", phases[w.first])
+	}
+}
+
+func TestBacklogPipelineTestConsidersEveryEpicSharingAWorktree(t *testing.T) {
+	w := pipelineWorld{inWorkWorld: newInWorkWorld(t)}
+	loopGit(t, w.repo, "remote", "add", "origin", w.repo)
+	w.workspace(t, "project", "move-member", "example", "--repo", "code", "--to", "code="+w.repo)
+	loopGit(t, w.repo, "update-ref", "refs/remotes/origin/main", w.oid)
+	loopGit(t, w.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	shared := filepath.Join(w.root, "shared")
+	loopGit(t, w.repo, "worktree", "add", "-b", "shared", shared, "refs/heads/main")
+	for _, epic := range []string{"aa", "bb"} {
+		w.workspace(t, "epic", "adopt", epic, "--title", "Shared "+epic, "--project", "example",
+			"--repo", "code", "--worktree", shared, "--ref", "refs/heads/shared", "--expected-oid", w.oid)
+	}
+	w.workspace(t, "epic", "backlog-items", "aa", "--set", w.first)
+	w.workspace(t, "epic", "backlog-items", "bb", "--set", w.second)
+	writeWorkspaceFile(t, shared, "work.txt", "Epic change\n")
+	loopGit(t, shared, "add", "work.txt")
+	commitPipelineChange(t, shared)
+	started := pipelineAt(9)
+	w.readers.jobs = func() (machine.Queue, error) {
+		return machine.Queue{Running: []machine.QueueJob{{Cwd: &shared, StartedAt: &started}}}, nil
+	}
+	phases, _ := w.pipelinePhases(t)
+	if phases[w.first] != "test "+started || phases[w.second] != "test "+started {
+		t.Errorf("one running job in a clean worktree shared by both Epics: phases = %v", phases)
+	}
+	loopGit(t, w.repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+	phases, _ = w.pipelinePhases(t)
+	if !strings.HasPrefix(phases[w.first], "development ") || !strings.HasPrefix(phases[w.second], "development ") {
+		t.Errorf("adopted worktree with no known target branch: phases = %v", phases)
+	}
+	loopGit(t, w.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	loopGit(t, w.repo, "merge", "--ff-only", "refs/heads/shared")
+	phases, _ = w.pipelinePhases(t)
+	if !strings.HasPrefix(phases[w.first], "development ") || !strings.HasPrefix(phases[w.second], "development ") {
+		t.Errorf("local target contains the Epic commit while its tracking ref is stale: phases = %v", phases)
+	}
+}
+
+func TestBacklogPipelineTestUsesTheJobsGitRoot(t *testing.T) {
+	w := newPipelineWorld(t)
+	epic := filepath.Join(w.root, "work")
+	writeWorkspaceFile(t, epic, ".gitignore", "nested/\n")
+	loopGit(t, epic, "add", ".gitignore")
+	commitPipelineChange(t, epic)
+	dir := filepath.Join(epic, "nested")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	started := pipelineAt(9)
+	w.readers.jobs = func() (machine.Queue, error) {
+		return machine.Queue{Running: []machine.QueueJob{{Cwd: &dir, StartedAt: &started}}}, nil
+	}
+	if phases, _ := w.pipelinePhases(t); phases[w.first] != "test "+started {
+		t.Errorf("job in an ordinary subdirectory: phase = %q", phases[w.first])
+	}
+	loopGit(t, dir, "init")
+	if phases, _ := w.pipelinePhases(t); phases[w.first] != "development "+pipelineAt(5) {
+		t.Errorf("job in a nested Git repository: phase = %q", phases[w.first])
 	}
 }
 
@@ -198,9 +421,23 @@ func TestBacklogPipelineReviewAndTestComeFromReviewersAndJobsInTheEpicsWorkingCo
 		return agentregister.Agent{Record: agentregister.Record{Name: "r", Role: "reviewer", Cwd: registeredCwd, RegisteredAt: registered},
 			Observed: agentregister.Observed{ForegroundCwd: foregroundCwd}}
 	}
-	job := func(cwd, queued string) machine.QueueJob {
-		return machine.QueueJob{Kind: "go-test", Cwd: &cwd, QueuedAt: queued}
+	job := func(cwd string) machine.QueueJob {
+		started := pipelineAt(9)
+		return machine.QueueJob{Kind: "go-test", Cwd: &cwd, QueuedAt: pipelineAt(8), StartedAt: &started}
 	}
+	waiting := job(epic)
+	waiting.StartedAt = nil
+	w.readers.jobs = func() (machine.Queue, error) {
+		return machine.Queue{Running: []machine.QueueJob{job(epic)}}, nil
+	}
+	if phases, _ := w.pipelinePhases(t); phases[w.first] != "development "+pipelineAt(5) {
+		t.Errorf("running job with HEAD at the Epic base: phase = %q", phases[w.first])
+	}
+	writeWorkspaceFile(t, epic, ".gitignore", "ignored.txt\n")
+	writeWorkspaceFile(t, epic, "work.txt", "change\n")
+	loopGit(t, epic, "add", ".gitignore", "work.txt")
+	commitPipelineChange(t, epic)
+	writeWorkspaceFile(t, epic, "ignored.txt", "generated\n")
 	unreadable := errors.New("unreadable")
 	for _, c := range []struct {
 		name               string
@@ -215,12 +452,13 @@ func TestBacklogPipelineReviewAndTestComeFromReviewersAndJobsInTheEpicsWorkingCo
 		{"a reviewer elsewhere is development", []agentregister.Agent{reviewer(w.repo, "", pipelineAt(7))}, nil, machine.Queue{}, nil, "development " + pipelineAt(5), "ok", "ok"},
 		{"a reviewer seen in the Epic's working copy is review", []agentregister.Agent{reviewer(w.repo, epic, pipelineAt(7))}, nil, machine.Queue{}, nil, "review " + pipelineAt(7), "ok", "ok"},
 		{"a reviewer that moved out of the Epic's working copy is development", []agentregister.Agent{reviewer(epic, w.repo, pipelineAt(7))}, nil, machine.Queue{}, nil, "development " + pipelineAt(5), "ok", "ok"},
-		{"a job in the Epic's working copy is test", nil, nil, machine.Queue{Waiting: []machine.QueueJob{job(epic, pipelineAt(9))}, Running: []machine.QueueJob{job(epic, pipelineAt(8))}}, nil, "test " + pipelineAt(8), "ok", "ok"},
-		{"a job goes before a reviewer", []agentregister.Agent{reviewer(epic, "", pipelineAt(7))}, nil, machine.Queue{Running: []machine.QueueJob{job(epic, pipelineAt(8))}}, nil, "test " + pipelineAt(8), "ok", "ok"},
-		{"a job elsewhere is development", nil, nil, machine.Queue{Running: []machine.QueueJob{job(w.repo, pipelineAt(8)), {Kind: "go-test", QueuedAt: pipelineAt(8)}}}, nil, "development " + pipelineAt(5), "ok", "ok"},
+		{"a job in the Epic's working copy is test", nil, nil, machine.Queue{Waiting: []machine.QueueJob{waiting}, Running: []machine.QueueJob{job(epic)}}, nil, "test " + pipelineAt(9), "ok", "ok"},
+		{"a queued job falls back to development", nil, nil, machine.Queue{Waiting: []machine.QueueJob{waiting}}, nil, "development " + pipelineAt(5), "ok", "ok"},
+		{"a job goes before a reviewer", []agentregister.Agent{reviewer(epic, "", pipelineAt(7))}, nil, machine.Queue{Running: []machine.QueueJob{job(epic)}}, nil, "test " + pipelineAt(9), "ok", "ok"},
+		{"a job elsewhere is development", nil, nil, machine.Queue{Running: []machine.QueueJob{job(w.repo), {Kind: "go-test", QueuedAt: pipelineAt(8)}}}, nil, "development " + pipelineAt(5), "ok", "ok"},
 		{"unreadable agents fall back to development", []agentregister.Agent{reviewer(epic, "", pipelineAt(7))}, unreadable, machine.Queue{}, nil, "development " + pipelineAt(5), "unavailable", "ok"},
-		{"an unreadable queue falls back to review", []agentregister.Agent{reviewer(epic, "", pipelineAt(7))}, nil, machine.Queue{Running: []machine.QueueJob{job(epic, pipelineAt(8))}}, unreadable, "review " + pipelineAt(7), "ok", "unavailable"},
-		{"an unreadable live job falls back to review", []agentregister.Agent{reviewer(epic, "", pipelineAt(7))}, nil, machine.Queue{Running: []machine.QueueJob{job(epic, pipelineAt(8))}, Unreadable: []string{"000002.json"}}, nil, "review " + pipelineAt(7), "ok", "unavailable"},
+		{"an unreadable queue falls back to review", []agentregister.Agent{reviewer(epic, "", pipelineAt(7))}, nil, machine.Queue{Running: []machine.QueueJob{job(epic)}}, unreadable, "review " + pipelineAt(7), "ok", "unavailable"},
+		{"an unreadable live job falls back to review", []agentregister.Agent{reviewer(epic, "", pipelineAt(7))}, nil, machine.Queue{Running: []machine.QueueJob{job(epic)}, Unreadable: []string{"000002.json"}}, nil, "review " + pipelineAt(7), "ok", "unavailable"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w.readers = pipelineReaders{
@@ -233,6 +471,21 @@ func TestBacklogPipelineReviewAndTestComeFromReviewersAndJobsInTheEpicsWorkingCo
 			}
 		})
 	}
+	w.readers.jobs = func() (machine.Queue, error) {
+		return machine.Queue{Running: []machine.QueueJob{job(epic)}}, nil
+	}
+	w.readers.reviewers = func(workspace.ProjectRecord) ([]agentregister.Agent, error) {
+		return []agentregister.Agent{reviewer(epic, "", pipelineAt(7))}, nil
+	}
+	writeWorkspaceFile(t, epic, "untracked.txt", "work in progress\n")
+	if phases, _ := w.pipelinePhases(t); phases[w.first] != "review "+pipelineAt(7) {
+		t.Errorf("running job with an untracked file: phase = %q", phases[w.first])
+	}
+	loopGit(t, epic, "add", "untracked.txt")
+	if phases, _ := w.pipelinePhases(t); phases[w.first] != "review "+pipelineAt(7) {
+		t.Errorf("running job with a staged file: phase = %q", phases[w.first])
+	}
+
 }
 
 func TestLiveReviewersAreReviewerPostsHerdrKnowsThatHaveNotReportedDone(t *testing.T) {

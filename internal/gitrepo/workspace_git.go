@@ -82,6 +82,48 @@ func ReadWorkspace(ctx context.Context, runner process.Runner, dir string) (Work
 	return result, nil
 }
 
+// CleanWorktreeHead reads HEAD of a known worktree root when its branch is
+// checked out and the index and worktree have no tracked or unignored changes.
+func CleanWorktreeHead(ctx context.Context, runner process.Runner, root string) (ref, oid string, clean bool) {
+	status, _, _, err := readLocal(ctx, runner, root, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "--ignore-submodules=none", "-z")
+	if err != nil {
+		return "", "", false
+	}
+	var state WorkspaceGit
+	if parseWorkspaceStatus(status, &state) || state.Changes != 0 || state.Branch == nil {
+		return "", "", false
+	}
+	first, _, _ := bytes.Cut(status, []byte{0})
+	head, ok := strings.CutPrefix(string(first), "# branch.oid ")
+	return "refs/heads/" + *state.Branch, head, ok
+}
+
+// HasCommitsOutsideRef reports whether any commit at head is unreachable
+// from target as resolved locally now.
+func HasCommitsOutsideRef(ctx context.Context, runner process.Runner, root, head, target string) bool {
+	out, _, _, err := readLocal(ctx, runner, root, "rev-list", "--max-count=1", "--end-of-options", target+".."+head, "--")
+	return err == nil && len(out) != 0
+}
+
+// LocalOriginHead returns the local branch ref named by origin/HEAD when
+// origin matches the URL registered for this repository. It contacts no remote.
+func LocalOriginHead(ctx context.Context, runner process.Runner, dir, registeredURL string) string {
+	if registeredURL == "" {
+		return ""
+	}
+	url, _, _, err := readLocal(ctx, runner, dir, "config", "--get", "remote.origin.url")
+	if value, ok := SingleLine(url); err != nil || !ok || value != registeredURL {
+		return ""
+	}
+	head, _, _, err := readLocal(ctx, runner, dir, "symbolic-ref", "--quiet", "--no-recurse", "refs/remotes/origin/HEAD")
+	value, ok := SingleLine(head)
+	branch, tracking := strings.CutPrefix(value, "refs/remotes/origin/")
+	if err != nil || !ok || !tracking || branch == "" || branch == "HEAD" {
+		return ""
+	}
+	return "refs/heads/" + branch
+}
+
 // readLocal is Read that also keeps Git to what is local: no lazy fetch of
 // missing objects in a partial clone, and no automatic maintenance or gc.
 func readLocal(ctx context.Context, runner process.Runner, dir string, args ...string) ([]byte, string, int, error) {

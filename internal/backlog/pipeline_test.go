@@ -88,7 +88,7 @@ func TestPipelineSinceComesFromWhatDecidedThePhase(t *testing.T) {
 		{"overlapping Epics are one period", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(3), End: pipelineTime(7)}, {Start: pipelineTime(5)}}}}, pipelineStamp(3)},
 		{"an earlier separate period does not count", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2), End: pipelineTime(3)}, {Start: pipelineTime(5)}}}}, pipelineStamp(5)},
 		{"an unrecorded start is null", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{}}}}, nil},
-		{"test is the earliest queued job", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2)}}}, Test: map[string]time.Time{"x": pipelineTime(6)}, Review: map[string]time.Time{"x": pipelineTime(5)}}, pipelineStamp(6)},
+		{"test is the earliest started job", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2)}}}, Test: map[string]time.Time{"x": pipelineTime(6)}, Review: map[string]time.Time{"x": pipelineTime(5)}}, pipelineStamp(6)},
 		{"test without a readable time is null", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2)}}}, Test: map[string]time.Time{"x": {}}}, nil},
 		{"review is the earliest live reviewer", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2)}}}, Review: map[string]time.Time{"x": pipelineTime(5)}}, pipelineStamp(5)},
 		{"review without a readable time is null", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2)}}}, Review: map[string]time.Time{"x": {}}}, nil},
