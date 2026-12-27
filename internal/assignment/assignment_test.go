@@ -776,6 +776,22 @@ func TestAddMessageUnlessOpenAddsOnlyWhenNoneIsOpen(t *testing.T) {
 	}
 }
 
+// With several refs a message is open only with all of them: the same first
+// ref with another second ref adds one, and the refs are stored.
+func TestAddMessageUnlessOpenNeedsAllRefs(t *testing.T) {
+	s, _ := lifecycleStore(t, 0)
+	first, created, err := s.AddMessageUnlessOpen("T", "text", []string{"repo"}, "b-plan", "ply:x", "x:b", "session:1")
+	if err != nil || !created || !reflect.DeepEqual(first.Refs, []string{"x:b", "session:1"}) {
+		t.Fatalf("first %+v %v %v", first, created, err)
+	}
+	if again, created, err := s.AddMessageUnlessOpen("T", "text", []string{"repo"}, "b-plan", "ply:x", "x:b", "session:1"); err != nil || created || again.ID != first.ID {
+		t.Fatalf("again %+v %v %v", again, created, err)
+	}
+	if other, created, err := s.AddMessageUnlessOpen("T", "text", []string{"repo"}, "b-plan", "ply:x", "x:b", "session:2"); err != nil || !created || other.ID == first.ID {
+		t.Fatalf("another session %+v %v %v", other, created, err)
+	}
+}
+
 // Two overlapping calls add one message: the second, which reaches the lock
 // while the first is storing, finds the first one under the lock.
 func TestAddMessageUnlessOpenLooksAndAddsUnderOneLock(t *testing.T) {

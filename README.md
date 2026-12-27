@@ -1560,6 +1560,32 @@ ply agent compact run plybuild-plan
 ply agent compact log --project ply --format json
 ```
 
+`ply agent stop <name> --project <project> [--request] --format json`
+(`PlyAgentStop@1`) stops an agent defined in the Project after it has saved its
+work. Without `--request` it only reads: `running`, the last request to the agent
+(`request`, with the fields of `ply workspace project refresh`) and how Ply's close
+ended (`close`). With `--request`, while the agent runs and no request is open, Ply
+sends one message from `ply:agent-stop`, «Forbered stopp: lagre og meld klar», that
+names the section «Stop requested by Ply» of the skill `agent-restart` and carries
+the running session as the ref `agent-stop-session:<actor>`; the command answers
+once the first delivery is tried. When that session has taken or done the message
+and reports `restart_ready`, Ply runs `ply agent close --when-idle --stop-message <id>`:
+the tab is closed once the agent is idle and its input field is empty, with the checks
+of `--when-idle` and never `--force`, and the agent is gone as after `ply agent close`.
+A message delivered after `restart_ready`, another session with the name, a request
+the agent answered with `ply agent message reply`, and a request whose close is
+already logged leave the tab. The outcome is the `agent_close` entry
+in `ply agent choose log` with the request as its message: `close.outcome` is
+`closed` or `not_closed` with the logged reason. Without a logged close, a request
+the agent answered reads at once as `not_closed` `answered`, at the time of the
+answer. A request done 35 minutes ago without a logged close or an answer, while the
+agent runs, reads as `not_closed` `close_not_observed`; an agent gone without either
+has `close: null`.
+
+```sh
+ply agent stop plybuild-plan --project ply --request --format json
+```
+
 The sender of a message and `requested_by` of a compaction follow one rule. In a
 run of a `ply loop` job it is `loop:<job>`: Ply finds the job from
 `PLY_LOOP_RUN_ID`, which it sets for the job's agent, in its own run records, and

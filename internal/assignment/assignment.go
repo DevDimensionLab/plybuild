@@ -164,16 +164,16 @@ func (s Store) AddMessage(title, text string, repos, topics []string, to, from s
 	return s.add(title, text, repos, topics, to, from, refs)
 }
 
-// AddMessageUnlessOpen is AddMessage with the one ref ref, unless a message
-// from from to to with ref is open (not done): then it gives that one and
+// AddMessageUnlessOpen is AddMessage with refs, unless a message from from
+// to to with all of refs is open (not done): then it gives that one and
 // created false. The look and the add hold the assignments lock together, so
 // overlapping calls add one message. An unreadable Assignment fails the call.
-func (s Store) AddMessageUnlessOpen(title, text string, repos []string, to, from, ref string) (a Assignment, created bool, err error) {
+func (s Store) AddMessageUnlessOpen(title, text string, repos []string, to, from string, refs ...string) (a Assignment, created bool, err error) {
 	if !validLine(to, maxNameRunes) || !validLine(from, maxNameRunes) {
 		return Assignment{}, false, invalidArguments("to and from must be agent names of at most 64 characters")
 	}
 	open := func() (Assignment, bool, error) {
-		list, err := s.ListView(ViewAll, ref)
+		list, err := s.ListView(ViewAll, refs...)
 		if err != nil {
 			return Assignment{}, false, err
 		}
@@ -188,7 +188,7 @@ func (s Store) AddMessageUnlessOpen(title, text string, repos []string, to, from
 		}
 		return Assignment{}, false, nil
 	}
-	a, existing, err := s.addUnless(title, text, repos, nil, to, from, []string{ref}, open)
+	a, existing, err := s.addUnless(title, text, repos, nil, to, from, refs, open)
 	return a, !existing && err == nil, err
 }
 

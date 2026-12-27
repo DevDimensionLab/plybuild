@@ -253,7 +253,16 @@ func (c Compaction) recheck(target agentwork.Identity) string {
 	if reason := finished(target, seen); reason != "" {
 		return reason
 	}
-	screen, err := d.Herdr.PaneText(target.Pane, fieldLines, true)
+	return FieldReason(d.Herdr, target)
+}
+
+// FieldReason reads the input field of the agent at target once: "" when it
+// is empty or holds only a suggestion, ReasonInputHasText when it has text,
+// and ReasonInputUnreadable otherwise.
+func FieldReason(herdr interface {
+	PaneText(pane string, lines int, ansi bool) (string, error)
+}, target agentwork.Identity) string {
+	screen, err := herdr.PaneText(target.Pane, fieldLines, true)
 	if err != nil {
 		return ReasonInputUnreadable
 	}

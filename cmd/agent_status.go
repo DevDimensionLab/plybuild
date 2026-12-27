@@ -12,6 +12,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agenttab"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -92,7 +93,7 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		Long: "States: " + strings.Join(agentstatus.States, ", ") + ". --ref is an ID such as ASSIGNMENT-61, PLAN-36/arch or a backlog ID, never free text. --for is a Go duration such as 30m or 2h.\n" +
 			"Ply sets reported_at and expires_at. Set again to renew; clear when you continue, finish or restart.\n" +
 			"For needs_answer, set warns on stderr if no question waits for the actor in the Project or if questions could not be checked.\n" +
-			"done from an agent registered in the Project with role delegate or reviewer also starts ply agent close <name> --when-idle --actor <actor> as a process of its own, which closes the agent's tab when its turn has ended, unless a message delivered to it is not yet taken (see ply agent close). Other roles are never closed by a post.",
+			"done from an agent registered in the Project with role delegate or reviewer also starts ply agent close <name> --when-idle --actor <actor> as a process of its own, which closes the agent's tab when its turn has ended, unless a message delivered to it is not yet taken (see ply agent close). restart_ready from an agent with role planner starts the same close, with --stop-message, only when the last request of ply agent stop made for its session is taken or done by it, not answered and without a logged close; an ordinary restart_ready closes nothing. Other roles and states are never closed by a post.",
 		Args: validate("state", "for"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := sessionFlag(cmd, "actor", &actor, agentStatusInvalidArguments); err != nil {
@@ -137,8 +138,8 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 				}
 			}
 			display := d.syncAgentDisplay(actor)
-			if item.State == agentstatus.StateDone {
-				d.closeWhenDone(cmd.ErrOrStderr(), resolved, actor)
+			if item.State == agentstatus.StateDone || item.State == agentStatusRestartReady {
+				d.closeWhenDone(cmd.ErrOrStderr(), resolved, actor, item.State)
 			}
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
@@ -341,16 +342,19 @@ func resolveAgentStatusProject(d workspace.Dependencies, value string) (workspac
 }
 
 // agentCloseWhenDoneRoles are the roles whose done post closes the agent's
-// tab. A planner and every other role are never closed by Ply itself.
+// tab. A planner is closed only after a stop request (see closeWhenDone);
+// every other role is never closed by Ply itself.
 var agentCloseWhenDoneRoles = []string{"delegate", "reviewer"}
 
 // closeWhenDone starts ply agent close --when-idle, detached and from the
 // workspace root, for an actor registered in project with one of
-// agentCloseWhenDoneRoles. The agent runs set inside its turn, so the close
-// itself must wait for the turn to end and cannot run here; it gets the actor
-// and reads the role again when it closes. An actor without a register post
-// starts nothing; a start that fails is a warning.
-func (d agentRegisterDependencies) closeWhenDone(stderr io.Writer, project workspace.ProjectRecord, actor string) {
+// agentCloseWhenDoneRoles whose state is done, or with role planner whose
+// state is restart_ready while a stop request of ply agent stop can start
+// its close (readyStop), which the close gets. The agent runs set inside its turn, so
+// the close itself must wait for the turn to end and cannot run here; it gets
+// the actor and reads the role again when it closes. An actor without a
+// register post starts nothing; a start that fails is a warning.
+func (d agentRegisterDependencies) closeWhenDone(stderr io.Writer, project workspace.ProjectRecord, actor, state string) {
 	if d.detach == nil {
 		return
 	}
@@ -359,16 +363,47 @@ func (d agentRegisterDependencies) closeWhenDone(stderr io.Writer, project works
 		return
 	}
 	post, err := agentPost(store, actor)
-	if err != nil || post.Project != string(project.ID) || !slices.Contains(agentCloseWhenDoneRoles, post.Role) {
+	if err != nil || post.Project != string(project.ID) {
+		return
+	}
+	args := []string{"agent", "close", post.Name, "--when-idle", "--project", post.Project, "--actor", actor}
+	switch {
+	case state == agentstatus.StateDone && slices.Contains(agentCloseWhenDoneRoles, post.Role):
+	case state == agentStatusRestartReady && post.Role == agenttab.RolePlanner:
+		stop := readyStop(project, post.Name, actor)
+		if stop == "" {
+			return
+		}
+		args = append(args, "--stop-message", stop)
+	default:
 		return
 	}
 	root, err := d.workspaceRoot()
 	if err == nil {
-		err = d.detach(root, "agent", "close", post.Name, "--when-idle", "--project", post.Project, "--actor", actor)
+		err = d.detach(root, args...)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "warning: could not start the close of %s: %v\n", post.Name, err)
 	}
+}
+
+// readyStop is the last stop request to name in project made for actor, when
+// checkStop finds that it can start a close of actor, or "". A request that
+// cannot be read is none.
+func readyStop(project workspace.ProjectRecord, name, actor string) string {
+	dir, err := project.Data().Assignments()
+	if err != nil {
+		return ""
+	}
+	list, err := assignment.Open(dir).ListView(assignment.ViewAll, agentStopRef(name), agentStopSessionRef(actor))
+	if err != nil || len(list.Items) == 0 {
+		return ""
+	}
+	id := list.Items[len(list.Items)-1].ID
+	if reason, err := checkStop(project, id, name, actor, false); err != nil || reason != "" {
+		return ""
+	}
+	return id
 }
 
 // checkPlannerState refuses restart_ready for an actor registered with
