@@ -1690,8 +1690,7 @@ still rejects ignored files that remain.
 Older checkouts may still contain `./ply` or `dist/` from earlier builds;
 those are not removed by `make clean`.
 
-`make compat-cli`, and therefore also `make compatibility` and
-`make preflight`, and the `test-workspace-work-items`
+`make compat-cli`, `make compatibility`, `test-workspace-work-items`
 and `test-workspace-task-integration` targets require `PLY_ROUNDTRIP_ROOT=<dir>`
 for the roundtrip scripts in `test/` (Task queue, work items and Goal delivery), and so do
 `make test-quality` and `make test`, whose `test/makefile_quality_test.sh` keeps
@@ -1743,7 +1742,7 @@ used by both meta-tests to run copies of the checker in a fake worktree and
 check the owned root, the tool temp environment, a kept neighbour, the original
 exit on failure, with a failing `find` and on TERM, and the refusal of
 symlinked roots and reports directories. `test/makefile_roots_test.sh` does the
-same for the install, lint and preflight Makefile meta-tests and
+same for the install and lint Makefile meta-tests and
 `scripts/test-search-replace.sh`.
 
 ## Help

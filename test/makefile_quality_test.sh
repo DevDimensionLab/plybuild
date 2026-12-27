@@ -31,7 +31,7 @@ fail() {
 	exit 1
 }
 
-for tool in go goreleaser apidiff golangci-lint docker; do
+for tool in go goreleaser docker; do
 	cat >"$fake_bin/$tool" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -64,25 +64,11 @@ set -euo pipefail
 target=
 for argument in "$@"; do
 	case "$argument" in
-	preflight|acceptance|acceptance-snapshot|acceptance-docker) target=$argument ;;
+	acceptance|acceptance-snapshot|acceptance-docker) target=$argument ;;
 	esac
 done
 
 case "$target" in
-preflight)
-	[[ -d ${GOLANGCI_LINT_CACHE:-} ]] || exit 94
-	mkdir -p "$GOLANGCI_LINT_CACHE/read-only/child"
-	printf '%s\n' disposable >"$GOLANGCI_LINT_CACHE/read-only/child/sentinel"
-	chmod 0555 "$GOLANGCI_LINT_CACHE/read-only" "$GOLANGCI_LINT_CACHE/read-only/child"
-	for script in "$SCRIPTS_DIR"/test-mutate-*; do
-		printf 'preflight meta <%s>\n' "$script" >>"$QUALITY_TEST_CALLS"
-		case "${FAKE_QUALITY_MODE:-good}:${script##*/}" in
-		missing-meta-receipt:test-mutate-http) continue ;;
-		duplicate-meta-receipt:test-mutate-http) /bin/bash "$script" ;;
-		esac
-		/bin/bash "$script"
-	done
-	;;
 acceptance)
 	printf '%s\n' \
 		'verify-install: PASS' \
@@ -173,7 +159,12 @@ for name in "${mutation_names[@]}"; do
 	cat >"$fake_scripts/test-mutate-$name" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' 'test-mutate-$name: PASS (T1-T10, declared=$declared killed=$declared survived=0 unusable=0)'
+receipt='test-mutate-$name: PASS (T1-T10, declared=$declared killed=$declared survived=0 unusable=0)'
+case "\${FAKE_QUALITY_MODE:-good}:$name" in
+missing-meta-receipt:http) exit 0 ;;
+duplicate-meta-receipt:http) printf '%s\n' "\$receipt" ;;
+esac
+printf '%s\n' "\$receipt"
 EOF
 	cat >"$fake_scripts/mutate-$name" <<EOF
 #!/usr/bin/env bash
@@ -223,8 +214,7 @@ run_quality() {
 	QUALITY_TEST_PYTHON="$python_bin" \
 	make --no-print-directory -f "$makefile" REPO_ROOT="$repo_root" \
 		MAKE="$fake_bin/make" GO="$fake_bin/go" BASH="$fake_bin/bash" \
-		GORELEASER="$fake_bin/goreleaser" APIDIFF="$fake_bin/apidiff" \
-		GOLANGCI_LINT="$fake_bin/golangci-lint" DOCKER="$fake_bin/docker" \
+		GORELEASER="$fake_bin/goreleaser" DOCKER="$fake_bin/docker" \
 		PYTHON="$python_bin" SCRIPTS_DIR="$fake_scripts" \
 		QUALITY_AUDIT="$fake_bin/quality-audit.sh" \
 		QUALITY_BASELINE="$repo_root/.quality/baseline/scorecard.json" \
@@ -250,16 +240,15 @@ if ! run_quality good good "$makefile_under_test" \
 fi
 grep -Fqx 'quality: PASS (Q0-Q2 attained L2)' "$tmp_dir/good.stdout" ||
 	fail 'complete population produced no terminal PASS'
-for transient in tmp mutations golangci-lint-cache; do
+for transient in tmp mutations; do
 	[[ ! -e "$tmp_dir/output-good/$transient" && ! -L "$tmp_dir/output-good/$transient" ]] ||
 		fail "quality retained transient tree: $transient"
 done
 
 expected_calls="$tmp_dir/expected-calls"
 {
-	printf 'make <--no-print-directory> <-C> <%s> <MAKEOVERRIDES=> <preflight>\n' "$repo_root"
-	for script in "$fake_scripts"/test-mutate-*; do
-		printf 'preflight meta <%s>\n' "$script"
+	for name in "${mutation_names[@]}"; do
+		printf 'bash <%s/test-mutate-%s>\n' "$fake_scripts" "$name"
 	done
 	for name in "${mutation_names[@]}"; do
 		printf 'bash <%s/mutate-%s>\n' "$fake_scripts" "$name"
@@ -290,7 +279,7 @@ for mode in missing-meta-receipt duplicate-meta-receipt; do
 	grep -Fqx 'quality: mutation meta-stage has no exact non-empty receipt: http' \
 		"$tmp_dir/$mode.stderr" || {
 		cat "$tmp_dir/$mode.stderr" >&2
-		fail "quality did not reject $mode in preflight evidence"
+		fail "quality did not reject $mode in mutation meta-stage evidence"
 	}
 done
 

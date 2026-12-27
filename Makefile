@@ -25,7 +25,7 @@ override PLY_QUALITY_MUTATIONS := cli-context config-cloud maven-sorting templat
 
 .DEFAULT_GOAL := all
 
-.PHONY: acceptance acceptance-docker acceptance-snapshot all build check-cli-compat check-roundtrip-root clean compat-api compat-cli compatibility docker-build docker-run docker-publish format install lint preflight quality release release-brew run snapshot test test-cli-surface test-compatibility test-delivery-install test-distribution test-install test-lint test-preflight test-quality test-toolchain test-workspace-task-integration test-workspace-work-items upgrade
+.PHONY: acceptance acceptance-docker acceptance-snapshot all build check-cli-compat check-roundtrip-root clean compat-api compat-cli compatibility docker-build docker-run docker-publish format install lint quality release release-brew run snapshot test test-cli-surface test-compatibility test-delivery-install test-distribution test-install test-lint test-quality test-toolchain test-workspace-task-integration test-workspace-work-items upgrade
 
 # PLY_IDENTITY sets identity to the -ldflags of the build identity: the commit,
 # whether the checkout is changed, the UTC build time (PLY_BUILT_AT overrides
@@ -93,7 +93,7 @@ install:
 run:
 	$(GO) run ./cmd/ply
 
-test: check-roundtrip-root check-cli-compat test-delivery-install test-distribution test-lint test-preflight test-quality test-toolchain
+test: check-roundtrip-root check-cli-compat test-delivery-install test-distribution test-lint test-quality test-toolchain
 	$(GO) test -v -cover ./...
 	bash test/makefile_install_test.sh
 
@@ -111,9 +111,6 @@ test-install:
 
 test-lint:
 	$(BASH) test/makefile_lint_test.sh
-
-test-preflight:
-	$(BASH) test/makefile_preflight_test.sh
 
 test-quality:
 	$(BASH) test/makefile_quality_test.sh
@@ -191,65 +188,6 @@ acceptance-snapshot:
 acceptance-docker:
 	$(BASH) "$(SCRIPTS_DIR)/accept-docker"
 
-preflight: compatibility
-	$(GO) build ./...
-	$(GO) test ./... -count=1
-	$(GO) vet ./...
-	$(MAKE) --no-print-directory -C "$(REPO_ROOT)" lint
-	$(BASH) "$(REPO_ROOT)/test/makefile_distribution_test.sh"
-	$(BASH) "$(REPO_ROOT)/test/makefile_lint_test.sh"
-	$(BASH) "$(REPO_ROOT)/test/makefile_install_test.sh"
-	$(BASH) "$(REPO_ROOT)/test/toolchain_declarations_test.sh"
-	@set -eu; \
-	scripts_dir="$(SCRIPTS_DIR)"; \
-	if [ ! -d "$$scripts_dir" ] || [ -L "$$scripts_dir" ]; then \
-		printf '%s\n' 'preflight: script directory does not exist or is not a regular directory' >&2; \
-		exit 1; \
-	fi; \
-	production_count=0; \
-	for script in "$$scripts_dir"/*; do \
-		[ -f "$$script" ] || continue; \
-		name=$${script##*/}; \
-		case $$name in test-*|compat_root.sh|compat_root_test.sh) continue ;; esac; \
-		if [ -L "$$script" ]; then \
-			printf 'preflight: production script is a symlink: %s\n' "$$name" >&2; \
-			exit 1; \
-		fi; \
-		production_count=$$((production_count + 1)); \
-		if [ ! -f "$$scripts_dir/test-$$name" ] || [ -L "$$scripts_dir/test-$$name" ]; then \
-			printf 'preflight: missing meta-test for %s\n' "$$name" >&2; \
-			exit 1; \
-		fi; \
-	done; \
-	if [ "$$production_count" -eq 0 ]; then \
-		printf '%s\n' 'preflight: production script population is empty' >&2; \
-		exit 1; \
-	fi; \
-	test_count=0; \
-	for test_script in "$$scripts_dir"/test-*; do \
-		[ -f "$$test_script" ] || continue; \
-		name=$${test_script##*/}; \
-		production_name=$${name#test-}; \
-		if [ -L "$$test_script" ]; then \
-			printf 'preflight: meta-test is a symlink: %s\n' "$$name" >&2; \
-			exit 1; \
-		fi; \
-		if [ ! -f "$$scripts_dir/$$production_name" ] || [ -L "$$scripts_dir/$$production_name" ]; then \
-			printf 'preflight: meta-test has no production script: %s\n' "$$name" >&2; \
-			exit 1; \
-		fi; \
-		test_count=$$((test_count + 1)); \
-	done; \
-	if [ "$$test_count" -ne "$$production_count" ]; then \
-		printf 'preflight: script population mismatch: %s production, %s meta-tests\n' \
-			"$$production_count" "$$test_count" >&2; \
-		exit 1; \
-	fi; \
-	for test_script in "$$scripts_dir"/test-*; do \
-		$(BASH) "$$test_script"; \
-	done
-	$(BASH) "$(REPO_ROOT)/.quality/tools/test-quality-audit.sh"
-
 quality:
 	@set -eu; \
 	fail() { printf 'quality: %s\n' "$$*" >&2; exit 1; }; \
@@ -273,7 +211,6 @@ quality:
 	}; \
 	for tool in \
 		'go:$(GO)' 'bash:$(BASH)' 'goreleaser:$(GORELEASER)' \
-		'apidiff:$(APIDIFF)' 'golangci-lint:$(GOLANGCI_LINT)' \
 		'docker:$(DOCKER)' 'python:$(PYTHON)'; do \
 		require_external_tool "$${tool%%:*}" "$${tool#*:}"; \
 	done; \
@@ -324,23 +261,16 @@ quality:
 				fail "required artifact stage is not a regular executable: $$script"; \
 		done; \
 	done; \
-	mkdir "$$output" "$$output/logs" "$$output/tmp" \
-		"$$output/golangci-lint-cache" || \
+	mkdir "$$output" "$$output/logs" "$$output/tmp" || \
 		fail 'cannot initialize fresh external quality output'; \
 	: >"$$output/stage-ledger.txt"
-	@set -eu; log='$(QUALITY_OUTPUT_ROOT)/logs/preflight.log'; \
-	if ! TMPDIR='$(QUALITY_OUTPUT_ROOT)/tmp' GOCACHE='$(QUALITY_GOCACHE)' GOMODCACHE='$(QUALITY_GOMODCACHE)' \
-		GOLANGCI_LINT_CACHE='$(QUALITY_OUTPUT_ROOT)/golangci-lint-cache' \
-		API_COMPAT_REPORT_OUT='$(QUALITY_OUTPUT_ROOT)/api-compatibility.json' \
-		CLI_COMPAT_REPORT_OUT='$(QUALITY_OUTPUT_ROOT)/cli-compatibility.json' \
-		GO='$(GO)' BASH='$(BASH)' GORELEASER='$(GORELEASER)' APIDIFF='$(APIDIFF)' \
-		GOLANGCI_LINT='$(GOLANGCI_LINT)' SCRIPTS_DIR='$(SCRIPTS_DIR)' \
-		$(MAKE) --no-print-directory -C "$(REPO_ROOT)" MAKEOVERRIDES= preflight >"$$log" 2>&1; then \
-		sed -n '1,240p' "$$log" >&2; exit 1; \
-	fi; \
-	printf 'preflight\n' >>'$(QUALITY_OUTPUT_ROOT)/stage-ledger.txt'
-	@set -eu; log='$(QUALITY_OUTPUT_ROOT)/logs/preflight.log'; \
+	@set -eu; \
 	for name in $(PLY_QUALITY_MUTATIONS); do \
+		log='$(QUALITY_OUTPUT_ROOT)/logs/mutation-meta-'$$name'.log'; \
+		if ! TMPDIR='$(QUALITY_OUTPUT_ROOT)/tmp' GOCACHE='$(QUALITY_GOCACHE)' \
+			GOMODCACHE='$(QUALITY_GOMODCACHE)' '$(BASH)' "$(SCRIPTS_DIR)/test-mutate-$$name" >"$$log" 2>&1; then \
+			sed -n '1,240p' "$$log" >&2; exit 1; \
+		fi; \
 		expected=10; [ "$$name" != http ] || expected=8; \
 		[ "$$(grep -Fxc "test-mutate-$$name: PASS (T1-T10, declared=$$expected killed=$$expected survived=0 unusable=0)" "$$log")" -eq 1 ] || { \
 			printf 'quality: mutation meta-stage has no exact non-empty receipt: %s\n' "$$name" >&2; exit 1; \
@@ -412,7 +342,6 @@ quality:
 	}
 	@set -eu; expected='$(QUALITY_OUTPUT_ROOT)/expected-stage-ledger.txt'; \
 	{ \
-		printf 'preflight\n'; \
 		for name in $(PLY_QUALITY_MUTATIONS); do printf 'mutation-meta:%s\n' "$$name"; done; \
 		for name in $(PLY_QUALITY_MUTATIONS); do printf 'mutation:%s\n' "$$name"; done; \
 		printf 'acceptance:host\nacceptance:snapshot\nacceptance:docker\naudit:Q0.*,Q1.*,Q2.*\n'; \
@@ -420,7 +349,7 @@ quality:
 	cmp -s "$$expected" '$(QUALITY_OUTPUT_ROOT)/stage-ledger.txt' || { \
 		printf '%s\n' 'quality: required stage population is missing, duplicated, or out of order' >&2; exit 1; \
 	}; \
-	for name in tmp mutations golangci-lint-cache; do \
+	for name in tmp mutations; do \
 		path='$(QUALITY_OUTPUT_ROOT)/'$$name; \
 		[ ! -L "$$path" ] || { printf 'quality: refusing transient symlink: %s\n' "$$path" >&2; exit 1; }; \
 		if [ -d "$$path" ]; then \

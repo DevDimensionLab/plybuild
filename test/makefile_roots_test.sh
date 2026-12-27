@@ -18,9 +18,7 @@ cp "$repo_root/Makefile" "$repo_root/go.mod" "$repo_root/.gitignore" "$repo_root
 cp "$repo_root/scripts/compat_root.sh" "$repo_root/scripts/with-go" \
 	"$repo_root/scripts/search-replace.sh" "$repo_root/scripts/test-search-replace.sh" "$fake_repo/scripts/"
 cp "$repo_root/test/fixtures/recording-go" "$fake_repo/test/fixtures/"
-cp "$repo_root/test/roundtrip_root.sh" "$repo_root/test/roundtrip_root_check.sh" "$fake_repo/test/"
 printf 'package fixture\n' >"$fake_repo/fixture.go"
-# A fixed bash path: the preflight test puts its fake bash first in PATH.
 cat >"$temp_root/make-bin/make" <<FAKE
 #!/bin/bash
 set -euo pipefail
@@ -38,7 +36,7 @@ run_test() { PATH="$temp_root/$bin:$PATH" ${checker_exec:-} bash "$fake_repo/$te
 run_pass() { run_test; }
 run_fail() { FAKE_MODE=fail run_test; }
 compat_links='.build .build/compatibility'
-for name in install lint preflight; do
+for name in install lint; do
 	cp "$repo_root/test/makefile_${name}_test.sh" "$fake_repo/test/"
 	prefix=ply-makefile-$name test_script=test/makefile_${name}_test.sh bin=make-bin
 	pass_rc=0
@@ -47,4 +45,4 @@ done
 prefix=ply-search-replace test_script=scripts/test-search-replace.sh bin=awk-bin pass_rc=0
 check_compat_root
 
-printf 'makefile roots meta-test: PASS (install, lint, preflight, search-replace: owned root, temp, cleanup, exit, TERM, symlink refusal)\n'
+printf 'makefile roots meta-test: PASS (install, lint, search-replace: owned root, temp, cleanup, exit, TERM, symlink refusal)\n'
