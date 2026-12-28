@@ -73,7 +73,7 @@ func newAgentProfileCommand(s profileRuntime) *cobra.Command {
 		return s.use(cmd, store, args[0])
 	}}
 	use.Flags().BoolVar(&cont, "continue", false, "continue the workspace's pending switch")
-	status := &cobra.Command{Use: "status", Short: "Read the last selected profile and its switch", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	status := &cobra.Command{Use: "status", Short: "Read the active profile, from the last completed switch, and the latest switch", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		store, err := s.store()
 		if err != nil {
 			return err

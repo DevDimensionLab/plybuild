@@ -22628,7 +22628,7 @@
         "long": "",
         "path": "ply agent profile status",
         "runnable": true,
-        "short": "Read the last selected profile and its switch",
+        "short": "Read the active profile, from the last completed switch, and the latest switch",
         "suggest_for": null,
         "traverse_children": false,
         "use": "status"

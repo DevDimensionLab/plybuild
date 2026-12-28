@@ -71,6 +71,7 @@ type profileStatus struct {
 // after a crash without repeating a launch or sending a second stop message.
 type profileRequest struct {
 	Switch      profileSwitch
+	Active      string `json:",omitempty"`
 	Members     []string
 	Error       string `json:",omitempty"` // underlying inventory failure, when present
 	Initialized bool
@@ -186,7 +187,7 @@ func (store profileStore) status() (profileStatus, error) {
 		if err != nil || req == nil {
 			return err
 		}
-		out.Active, out.Switch = &req.Switch.Profile, &req.Switch
+		out.Active, out.Switch = req.active(), &req.Switch
 		if req.Switch.State == profileSwitching {
 			live, err := store.live(req)
 			if err != nil {
@@ -205,7 +206,7 @@ func (store profileStore) status() (profileStatus, error) {
 }
 
 func (s profileRuntime) use(cmd *cobra.Command, store profileStore, id string) error {
-	var selected *profileSwitch
+	var selected *profileRequest
 	err := privatestore.WithPrivateLock(store.dir, func() error {
 		req, err := store.read()
 		if err != nil {
@@ -219,7 +220,7 @@ func (s profileRuntime) use(cmd *cobra.Command, store profileStore, id string) e
 			if err != nil {
 				return err
 			}
-			selected = &req.Switch
+			selected = req
 			if live {
 				return nil
 			}
@@ -232,8 +233,13 @@ func (s profileRuntime) use(cmd *cobra.Command, store profileStore, id string) e
 			if err != nil {
 				return err
 			}
+			active := ""
+			if req != nil {
+				active = req.Active
+			}
 			req = newProfileRequest(*profile, defs, s.messages.now())
-			selected = &req.Switch
+			req.Active = active
+			selected = req
 		}
 		req.PID, req.Running, req.Switch.Reason = 0, false, nil
 		if err := store.save(req); err != nil {
@@ -249,7 +255,7 @@ func (s profileRuntime) use(cmd *cobra.Command, store profileStore, id string) e
 	if err != nil {
 		return err
 	}
-	return writeAssignmentJSON(cmd.OutOrStdout(), profileStatus{Kind: "PlyAgentProfileStatus@1", SchemaVersion: 1, Active: &selected.Profile, Switch: selected})
+	return writeAssignmentJSON(cmd.OutOrStdout(), profileStatus{Kind: "PlyAgentProfileStatus@1", SchemaVersion: 1, Active: selected.active(), Switch: &selected.Switch})
 }
 
 func newProfileRequest(p workspacedef.Profile, d *workspacedef.Definitions, now time.Time) *profileRequest {
@@ -377,7 +383,16 @@ func (req *profileRequest) finish(now time.Time) {
 	req.Switch.State, req.Switch.EndedAt = state, &end
 	if state == profileFailed {
 		req.Switch.Reason = optionalString("agents_failed")
+	} else {
+		req.Active = req.Switch.Profile
 	}
+}
+
+func (req *profileRequest) active() *string {
+	if req.Active == "" {
+		return nil
+	}
+	return &req.Active
 }
 
 func (req *profileRequest) fail(reason string, now time.Time) {

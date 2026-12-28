@@ -292,7 +292,7 @@ func TestProfileStartsTheNextMemberAfterAStartFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := report.Switch.Agents
-	if *report.Active != "work" || report.Switch.State != "failed" || len(rows) != 2 || rows[0].State != "failed" || (rows[0].Reason == nil || !strings.Contains(*rows[0].Reason, "agent_disabled")) || rows[1] != (profileAgent{Name: "planner", Action: "start", State: "done"}) {
+	if report.Active != nil || report.Switch.State != "failed" || len(rows) != 2 || rows[0].State != "failed" || (rows[0].Reason == nil || !strings.Contains(*rows[0].Reason, "agent_disabled")) || rows[1] != (profileAgent{Name: "planner", Action: "start", State: "done"}) {
 		t.Fatalf("switch %+v", report.Switch)
 	}
 	if calls := planAgentCalls(t, log); !strings.Contains(calls, "tab create --workspace w1 ") || !strings.Contains(calls, "--label planner ") || strings.Contains(calls, "workspace create") {
@@ -494,7 +494,7 @@ func TestProfileUseReturnsStatusAndWholeSeconds(t *testing.T) {
 	}
 	var got profileStatus
 	decodeAssignmentJSON(t, out, &got)
-	if got.Kind != "PlyAgentProfileStatus@1" || got.Active == nil || *got.Active != "day" || got.Switch == nil || got.Switch.RequestedAt.Nanosecond() != 0 {
+	if got.Kind != "PlyAgentProfileStatus@1" || got.Active != nil || got.Switch == nil || got.Switch.Profile != "day" || got.Switch.RequestedAt.Nanosecond() != 0 {
 		t.Fatal(out)
 	}
 	if _, err := runProfile(t, s, "use", "--continue"); err != nil {
@@ -507,6 +507,49 @@ func TestProfileUseReturnsStatusAndWholeSeconds(t *testing.T) {
 	decodeAssignmentJSON(t, out, &got)
 	if got.Switch.EndedAt == nil || got.Switch.EndedAt.Nanosecond() != 0 {
 		t.Fatal(out)
+	}
+}
+
+func TestProfileActiveStaysTheLastCompletedSwitch(t *testing.T) {
+	h, root, _ := doneAgent(t, "claude", "developer")
+	s := fixtureProfileRuntime(t, root, h)
+	store := selectFixtureProfile(t, s, "day")
+	if _, err := runProfile(t, s, "use", "--continue"); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateProfiles(s.messages.register.workspace, func(d *workspacedef.Definitions) (bool, error) {
+		return d.SaveProfile(workspacedef.Profile{ID: "night", Name: "night", Agents: []string{}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runProfile(t, s, "use", "night")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selected profileStatus
+	decodeAssignmentJSON(t, out, &selected)
+	if selected.Active == nil || *selected.Active != "day" || selected.Switch.Profile != "night" || selected.Switch.State != profileSwitching {
+		t.Fatal(out)
+	}
+	req, err := store.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Running = true
+	if err := store.save(req); err != nil {
+		t.Fatal(err)
+	}
+	stalled, err := store.status()
+	if err != nil || stalled.Active == nil || *stalled.Active != "day" || stalled.Switch.State != "stalled" {
+		t.Fatalf("%+v %v", stalled, err)
+	}
+	req.fail("agents_failed", registerNow)
+	if err := store.save(req); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := store.status()
+	if err != nil || failed.Active == nil || *failed.Active != "day" || failed.Switch.Profile != "night" || failed.Switch.State != profileFailed {
+		t.Fatalf("%+v %v", failed, err)
 	}
 }
 
