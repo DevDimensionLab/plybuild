@@ -539,13 +539,7 @@ func (d agentMessageDependencies) hasWorkInProgress(name, actor string) (bool, e
 	if err != nil {
 		return false, err
 	}
-	reading := agentHerdrReading{agents: observed, listed: true}
-	for _, agent := range agentregister.Merge(records, reading.register(), nil, nil) {
-		if agent.StartedByAgent != nil && *agent.StartedByAgent == name && agent.Observed.Pane != "" {
-			return true, nil
-		}
-	}
-	return false, nil
+	return len(liveDelegatesOf(name, records, observed)) > 0, nil
 }
 
 func agentRecordIndex(records []agentregister.Record, actor string) int {

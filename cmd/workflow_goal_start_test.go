@@ -309,6 +309,7 @@ case "$1 $2" in
     p=$a
   done
   echo '{"result":{"root_pane":{"pane_id":"w1:p2","tab_id":"w1:t2","terminal_id":"term-2","workspace_id":"w1"}}}';;
+"agent list") cat "$state/agents" 2>/dev/null || echo '{"result":{"agents":[]}}';;
 "pane list") echo '{"result":{"panes":[]}}';;
 "workspace list") cat $state/workspaces 2>/dev/null || echo '{"result":{"workspaces":[]}}';;
 "pane process-info") echo '{"result":{"process_info":{"pane_id":"w1:p2","shell_pid":40,"foreground_process_group_id":40,"foreground_processes":[{"pid":40}]}}}';;
@@ -1253,29 +1254,27 @@ func helloFromGoalTab(t *testing.T, log string, receipt agentstart.Receipt, work
 	agentHelloJSON(t, &fakeAgentHerdr{}, worktree, "--name", "moved", "--role", "developer")
 }
 
-func TestGoalStartRegisterFailureWarnsWithoutFailingStart(t *testing.T) {
+func TestGoalStartRefusesWhenTheStarterRegisterCannotBeRead(t *testing.T) {
 	d, _, _, _, _ := goalStartFixture(t)
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	fakeHerdrOnPath(t)
-	state, _ := stateDirectory(systemAbsoluteStateDirectory).plyDir()
+	registerSession(t, "planner-session", "")
+	log := fakeHerdrOnPath(t)
+	state, err := stateDirectory(systemAbsoluteStateDirectory).plyDir()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(state, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(state, "agents"), []byte("occupied"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
-	var out, stderr bytes.Buffer
-	c.SetOut(&out)
-	c.SetErr(&stderr)
-	c.SilenceErrors = true
-	c.SilenceUsage = true
-	c.SetArgs([]string{"moved", "--spec", "moved-v1", "--revision", "1", "--herdr-workspace", "w1", "--apply"})
-	if err := c.Execute(); err != nil {
-		t.Fatalf("successful start became error: %v", err)
+	receipt, startErr := applyGoalStart(t, d, "1")
+	calls, err := os.ReadFile(log)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "prompt_submitted") || !strings.Contains(stderr.String(), "register") {
-		t.Fatalf("result %s stderr %s", out.String(), stderr.String())
+	if startErr == nil || !strings.Contains(startErr.Error(), "could not read the agent register to identify the starter") || strings.Contains(string(calls), "tab create") {
+		t.Fatalf("unreadable register must prevent launch, receipt=%+v, error=%v, Herdr calls=%s", receipt, startErr, calls)
 	}
 }
 
@@ -1550,5 +1549,52 @@ func TestGoalStartRefusedResumeKeepsThePost(t *testing.T) {
 	}
 	if records, _, _ = store.List(); len(records) != 1 || !reflect.DeepEqual(records[0], stored) {
 		t.Fatalf("refused resume changed the post: %+v, want %+v", records, stored)
+	}
+}
+
+func TestGoalStartLimitsLiveDelegatesBeforeOpeningATab(t *testing.T) {
+	for _, tc := range []struct {
+		name, role    string
+		openDelegates int
+		wantRefusal   bool
+	}{
+		{name: "fourth delegate", role: taskactor.RoleDeveloper, openDelegates: 3, wantRefusal: true},
+		{name: "one delegate closed", role: taskactor.RoleDeveloper, openDelegates: 2},
+		{name: "reviewer", role: taskactor.RoleReviewer, openDelegates: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _, worktree, _, _ := goalStartFixture(t, "--role", tc.role)
+			live := liveDelegatesForTest(t, worktree, agentregister.RolePlanner, tc.openDelegates)
+			log := fakeHerdrOnPath(t)
+			var agents []map[string]any
+			for _, a := range live {
+				agents = append(agents, map[string]any{
+					"agent": a.Provider, "agent_status": a.Status, "pane_id": a.Pane, "tab_id": a.Tab, "workspace_id": a.Workspace,
+					"agent_session": map[string]string{"agent": a.Provider, "kind": "id", "value": a.Session},
+				})
+			}
+			raw, err := json.Marshal(map[string]any{"result": map[string]any{"agents": agents}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(filepath.Dir(log), "agents"), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			receipt, err := applyGoalStart(t, d, "1")
+			if !tc.wantRefusal {
+				if err != nil || receipt.Reached != agentstart.ReachedPromptSubmitted {
+					t.Fatalf("delegate slot or reviewer must be allowed: %+v %v", receipt, err)
+				}
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), "at most 3 live delegates") || !strings.Contains(err.Error(), "alpha, bravo, charlie") {
+				t.Fatalf("fourth delegate must be refused with the live names: %v", err)
+			}
+			calls, err := os.ReadFile(log)
+			if err != nil || strings.Contains(string(calls), "tab create") {
+				t.Fatalf("the refusal must occur before tab create, Herdr calls: %s %v", calls, err)
+			}
+		})
 	}
 }

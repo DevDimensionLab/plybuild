@@ -527,14 +527,15 @@ func eveningRow(t *testing.T, out string, err error, name string) eveningAgentRe
 
 func TestEveningSkipsAgentWithWorkInProgress(t *testing.T) {
 	for _, tc := range []struct {
-		name, status, outcome, reason string
-		statusFor, after              time.Duration
-		delegate, liveDelegate        bool
+		name, status, outcome, reason      string
+		statusFor, after                   time.Duration
+		delegate, liveDelegate, missingTab bool
 	}{
 		{name: "waiting for background work", status: "waiting_background", statusFor: time.Hour, outcome: "skipped", reason: "work_in_progress"},
 		{name: "background work expired", status: "waiting_background", statusFor: time.Minute, after: time.Minute, outcome: "skipped", reason: "preparation_pending"},
 		{name: "done", status: "done", statusFor: time.Hour, outcome: "skipped", reason: "preparation_pending"},
 		{name: "live delegate", delegate: true, liveDelegate: true, outcome: "skipped", reason: "work_in_progress"},
+		{name: "delegate pane without tab", delegate: true, liveDelegate: true, missingTab: true, outcome: "skipped", reason: "preparation_pending"},
 		{name: "delegate without session", delegate: true, outcome: "skipped", reason: "preparation_pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -544,6 +545,9 @@ func TestEveningSkipsAgentWithWorkInProgress(t *testing.T) {
 			recordTestClaudeContext(t, messageRecipientID, &percent, registerNow)
 			if tc.delegate {
 				startDelegate(t, herdr, root, tc.liveDelegate)
+				if tc.missingTab {
+					herdr.agents[len(herdr.agents)-1].Tab = ""
+				}
 			}
 			eveningLoop(t)
 			synctest.Test(t, func(t *testing.T) {

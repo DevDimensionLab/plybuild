@@ -222,7 +222,7 @@ func (s Store) RepairStart(r Record) (stored Record, written bool, err error) {
 
 // The roles Hello keeps apart for a post Ply started.
 const (
-	roleDelegate = "delegate"
+	RoleDelegate = "delegate"
 	roleReviewer = "reviewer"
 )
 
@@ -242,7 +242,7 @@ func (s Store) Hello(r Record, supplied map[string]bool) (stored Record, created
 			// The plan of a post stays; only a hello that creates the post sets it.
 			r.Task, r.StartedBy, r.QuotaOverride, r.Plan = old.Task, old.StartedBy, old.QuotaOverride, old.Plan
 			// A reviewer Ply started stays one when its hello says delegate.
-			if old.StartedBy == StartedByPly && old.Role == roleReviewer && r.Role == roleDelegate {
+			if old.StartedBy == StartedByPly && old.Role == roleReviewer && r.Role == RoleDelegate {
 				r.Role = old.Role
 			}
 			r.StartedByAgent = old.StartedByAgent

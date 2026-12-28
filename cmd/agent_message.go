@@ -116,6 +116,11 @@ func requesterForSession(records []agentregister.Record, actor string) (agentReq
 
 // launchStarter uses the registered-session identity shared with message send.
 func (d agentRegisterDependencies) launchStarter() (*string, error) {
+	starter, err := d.launchStarterRecord()
+	return launchStarterName(starter), err
+}
+
+func (d agentRegisterDependencies) launchStarterRecord() (*agentregister.Record, error) {
 	store, err := d.store()
 	if err != nil {
 		return nil, err
@@ -128,7 +133,19 @@ func (d agentRegisterDependencies) launchStarter() (*string, error) {
 	if err != nil {
 		return nil, nil
 	}
-	return &caller.name, nil
+	for _, record := range records {
+		if record.Actor == caller.actor {
+			return &record, nil
+		}
+	}
+	return nil, nil
+}
+
+func launchStarterName(starter *agentregister.Record) *string {
+	if starter == nil {
+		return nil
+	}
+	return &starter.Name
 }
 
 func (d agentMessageDependencies) messageSender(records []agentregister.Record) (agentRequester, error) {
