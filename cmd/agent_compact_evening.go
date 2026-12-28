@@ -12,7 +12,6 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
-	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/loop"
@@ -532,14 +531,14 @@ func (d agentMessageDependencies) hasWorkInProgress(name, actor string) (bool, e
 	if err != nil {
 		return false, err
 	}
-	if status, found := statuses[actor]; found && status.State == agentstatus.StateWaitingBackground && !status.Expired {
+	if agentHasWorkInProgress(name, statuses[actor], nil, nil) {
 		return true, nil
 	}
 	observed, err := d.register.herdr.List()
 	if err != nil {
 		return false, err
 	}
-	return len(liveDelegatesOf(name, records, observed)) > 0, nil
+	return agentHasWorkInProgress(name, statuses[actor], records, observed), nil
 }
 
 func agentRecordIndex(records []agentregister.Record, actor string) int {

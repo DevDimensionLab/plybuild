@@ -760,6 +760,11 @@ func agentStatusPosts(project workspace.ProjectRecord) ([]agentregister.Status, 
 	return posts, result.Invalid, nil
 }
 
+func agentHasWorkInProgress(name string, status agentregister.Status, records []agentregister.Record, observed []agentwork.Observation) bool {
+	return status.State == agentstatus.StateWaitingBackground && !status.Expired ||
+		len(liveDelegatesOf(name, records, observed)) > 0
+}
+
 // agentStatuses picks the status post of each actor: the one in the Project
 // the actor is registered in, else the one reported last.
 func agentStatuses(records []agentregister.Record, posts []agentregister.Status) map[string]agentregister.Status {

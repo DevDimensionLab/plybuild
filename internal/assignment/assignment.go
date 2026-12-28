@@ -163,6 +163,27 @@ func (s Store) AddMessage(title, text string, repos, topics []string, to, from s
 	return s.add(title, text, repos, topics, to, from, refs)
 }
 
+func (s Store) AddMessageIf(title, text string, repos []string, to, from string, allowed func([]Summary) bool, refs ...string) error {
+	if !validLine(to, maxNameRunes) || !validLine(from, maxNameRunes) {
+		return invalidArguments("to and from must be agent names of at most 64 characters")
+	}
+	_, _, err := s.addUnless(title, text, repos, nil, to, from, refs, func() (Assignment, bool, error) {
+		list, err := s.ListAll(Filter{})
+		if err != nil {
+			return Assignment{}, false, err
+		}
+		if len(list.Invalid) != 0 {
+			return Assignment{}, false, &Error{Class: ClassIOError, Detail: "read assignments: " + list.Invalid[0].File + ": " + list.Invalid[0].Error}
+		}
+		summaries := make([]Summary, len(list.Items))
+		for i, item := range list.Items {
+			summaries[i] = item.Summary
+		}
+		return Assignment{}, !allowed(summaries), nil
+	})
+	return err
+}
+
 // AddMessageUnlessOpen is AddMessage with refs, unless a message from from
 // to to with all of refs is open (not done): then it gives that one and
 // created false. The look and the add hold the assignments lock together, so

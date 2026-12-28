@@ -294,7 +294,7 @@ func (d agentMessageDependencies) deliverPending(stderr io.Writer, project strin
 		}
 	}
 	done := []pendingProject{}
-	var failed error
+	failed := d.queueSilentDelegateMessages(projects)
 	for _, project := range projects {
 		directory, err := project.Data().Assignments()
 		if err != nil {
@@ -764,7 +764,8 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 		Long: "Make one delivery attempt for a stored message, under the rules of send. It sends only when the message is still available and its last attempt is not delivered; otherwise it prints <id> not sent (<state>): <last outcome> and exits 0. After unknown the line may already be in the recipient's terminal: look before you deliver again.\n" +
 			"It prints <id> <outcome> [<reason>] and exits with " + classNotDelivered + " when the attempt did not end as delivered; the error ends with the command to run again.\n" +
 			"Without --project the single Project whose wrapper contains the current directory is used; the ID is the one send printed, in the recipient's Project.\n" +
-			"--pending takes no ID and tries every message that waits: available, to an agent, and either never attempted or not delivered for a reason that passes (see send), oldest first. When a message to a recipient is not delivered, the later ones to it wait for the next run and print waits. Whether a message is tried is decided under the recipient's lock from its log as it stands then, so a line another delivery may have sent is not sent again. Every attempt reads the agent register again, and a register with a post that cannot be read fails the message. The recipient's status is set as each message is delivered. An attempt that ends like the last logged one is not logged again; the log keeps last_checked_at. Without --project it covers every Project of the workspace, so a ply loop job with args [\"agent\", \"message\", \"deliver\", \"--pending\"] delivers what waits. It prints <project> <id> to:<name> <outcome> [<reason>] [retry] per message and exits 0 also when messages still wait; it fails only when a Project, an Assignment, a delivery log or the agent register cannot be read, after the others were tried.",
+			"--pending takes no ID and tries every message that waits: available, to an agent, and either never attempted or not delivered for a reason that passes (see send), oldest first. When a message to a recipient is not delivered, the later ones to it wait for the next run and print waits. Whether a message is tried is decided under the recipient's lock from its log as it stands then, so a line another delivery may have sent is not sent again. Every attempt reads the agent register again, and a register with a post that cannot be read fails the message. The recipient's status is set as each message is delivered. An attempt that ends like the last logged one is not logged again; the log keeps last_checked_at. Without --project it covers every Project of the workspace, so a ply loop job with args [\"agent\", \"message\", \"deliver\", \"--pending\"] delivers what waits. It prints <project> <id> to:<name> <outcome> [<reason>] [retry] per message and exits 0 also when messages still wait.\n" +
+			"Before attempting delivery, --pending queues a Ply message to the agent that started a delegate that is idle or done without a message back since it started or received its next assignment. One alert waits or is delivered per silent period, until the delegate sends the starter a message.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if !pending {
 				return validate(cmd, args)
