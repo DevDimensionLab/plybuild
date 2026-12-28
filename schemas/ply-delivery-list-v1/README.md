@@ -28,6 +28,10 @@ One delivery carries one Epic repository binding to its target branch:
   `checked_oid` is the Epic commit that was checked and delivered: the
   approved commit, or a merge of the target into it.
 - `backlog_items` is empty until deliveries close backlog items.
+- `held_open` lists the backlog items the delivery left open because a note
+  from outside the work came after an Epic first named them and after their
+  agent last assessed them, with the note's number and author. It is absent
+  when there are none.
 
 ## Recipe (`PlyDeliveryRecipe@1`)
 

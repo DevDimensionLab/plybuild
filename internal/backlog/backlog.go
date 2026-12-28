@@ -372,20 +372,20 @@ func (s Store) AddNoteAs(id, text, author string) (Item, error) {
 // to the item's status changes and returns the whole item.
 // When the item already has that status, no item file is written.
 func (s Store) SetStatus(id string, status Status) (Item, error) {
-	return s.setStatus(id, status, "", "")
+	return s.setStatus(id, status, "", "", "")
 }
 
-// SetStatusWithNote changes the status and appends the note in one write.
-// A note already recorded for this change makes a retry a no-op. If
+// SetStatusWithNote changes the status and appends the note by author in one
+// write. A note already recorded for this change makes a retry a no-op. If
 // previousNote is given, only the status change that wrote it can be undone.
-func (s Store) SetStatusWithNote(id string, status Status, note, previousNote string) (Item, error) {
+func (s Store) SetStatusWithNote(id string, status Status, note, previousNote, author string) (Item, error) {
 	if err := checkText(note); err != nil {
 		return Item{}, err
 	}
-	return s.setStatus(id, status, note, previousNote)
+	return s.setStatus(id, status, note, previousNote, author)
 }
 
-func (s Store) setStatus(id string, status Status, note, previousNote string) (Item, error) {
+func (s Store) setStatus(id string, status Status, note, previousNote, author string) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
 	}
@@ -423,7 +423,7 @@ func (s Store) setStatus(id string, status Status, note, previousNote string) (I
 		}
 		// Identify the change and its note even among updates in the same second.
 		at = now.Format(time.RFC3339Nano)
-		item.appendNote(Note{At: at, Text: note})
+		item.appendNote(Note{At: at, Text: note, Author: author})
 	}
 	item.Status = status
 	item.StatusChanges = append(item.StatusChanges, StatusChange{At: at, Value: status})

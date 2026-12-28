@@ -167,7 +167,9 @@ func (f *fixture) ports(t *testing.T) Ports {
 			}
 			return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 		},
-		Squashes: func() ([]Squash, error) { return f.squashes, nil },
+		Squashes:           func() ([]Squash, error) { return f.squashes, nil },
+		BacklogWorkStarted: func() (map[string]time.Time, error) { return map[string]time.Time{}, nil },
+		StartedAgents:      func(string) (map[string]bool, error) { return nil, nil },
 		Turn: func() (func(), error) {
 			f.turns++
 			if f.turnErr != nil {
@@ -897,5 +899,132 @@ func TestRecordWithoutCheckedCommitIsRefused(t *testing.T) {
 	}
 	if _, err := List(f.dir); err == nil {
 		t.Fatal("a record without checked_oid was listed")
+	}
+}
+
+func TestAcceptHoldsItemOpenAfterALateNoteFromOutsideTheWork(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, false)
+	store := backlog.Open(filepath.Join(f.root, "backlog"))
+	before, after := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	started := map[string]time.Time{}
+	type noteCase struct {
+		name, author string
+		workStarted  time.Time
+		assessedBy   string
+		held         bool
+	}
+	cases := []noteCase{
+		{"item agent after start", "planner", after, "", false},
+		{"delegate after start", "delegate", after, "", false},
+		{"other agent after start", "other", after, "", true},
+		{"no author after start", "", after, "", true},
+		{"loop job after start", "loop:sort", after, "", false},
+		{"ply after start", "ply:input-answer", after, "", false},
+		{"other agent before start", "other", before, "", false},
+		{"no author before start", "", before, "", false},
+		{"other agent before the item agent's assessment", "other", after, "planner", false},
+		{"other agent before another agent's assessment", "other", after, "other", true},
+	}
+	ids := []string{}
+	for _, c := range cases {
+		item, err := store.Add(c.name, "Epic work", "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AddNoteAs(item.ID, "A new requirement", c.author); err != nil {
+			t.Fatal(err)
+		}
+		if c.assessedBy != "" {
+			if _, err := store.Assess(item.ID, backlog.Assessment{Outcome: backlog.OutcomeReady, Why: "Read the note", Agent: c.assessedBy}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		started[item.ID] = c.workStarted
+		ids = append(ids, item.ID)
+	}
+	ports := f.ports(t)
+	ports.Backlog = func() (backlog.Store, error) { return store, nil }
+	ports.BacklogWorkStarted = func() (map[string]time.Time, error) { return started, nil }
+	ports.StartedAgents = func(agent string) (map[string]bool, error) {
+		if agent != "planner" {
+			return nil, fmt.Errorf("asked for the agents %s started", agent)
+		}
+		return map[string]bool{"delegate": true}, nil
+	}
+	in := f.input("")
+	in.BacklogItems = ids
+	rec, err := Accept(in, ports)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	delivered := fmt.Sprintf("Delivered in Epic epic at commit %s.", rec.IntegratedOID)
+	var held []HeldOpen
+	for i, c := range cases {
+		item, err := store.Read(ids[i])
+		if err != nil || len(item.Notes) != 2 {
+			t.Fatalf("%s: %+v, %v", c.name, item, err)
+		}
+		last := item.Notes[1]
+		if last.Author != "ply:delivery" {
+			t.Errorf("%s: delivery note by %q, want ply:delivery", c.name, last.Author)
+		}
+		if !c.held {
+			if item.Status != backlog.StatusDone || last.Text != delivered {
+				t.Errorf("%s: %s with %q, want done with %q", c.name, item.Status, last.Text, delivered)
+			}
+			continue
+		}
+		author := c.author
+		if author == "" {
+			author = "an unknown author"
+		}
+		want := fmt.Sprintf("Held open: note 1 by %s came after the work started in Epic epic. Delivered in Epic epic at commit %s.", author, rec.IntegratedOID)
+		if item.Status != backlog.StatusOpen || last.Text != want {
+			t.Errorf("%s: %s with %q, want open with %q", c.name, item.Status, last.Text, want)
+		}
+		held = append(held, HeldOpen{Item: ids[i], Note: 1, Author: c.author})
+	}
+	if !reflect.DeepEqual(rec.HeldOpen, held) {
+		t.Fatalf("record held_open = %+v, want %+v", rec.HeldOpen, held)
+	}
+	stored, err := Load(f.dir, rec.ID)
+	if err != nil || !reflect.DeepEqual(stored.HeldOpen, held) {
+		t.Fatalf("stored held_open = %+v, %v, want %+v", stored.HeldOpen, err, held)
+	}
+}
+
+func TestAcceptRecordsALateNoteOnAnItemAnotherEpicKeepsOpen(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, false)
+	store := backlog.Open(filepath.Join(f.root, "backlog"))
+	item, err := store.Add("Shared work", "Work in two Epics", "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddNoteAs(item.ID, "A new requirement", "other"); err != nil {
+		t.Fatal(err)
+	}
+	ports := f.ports(t)
+	ports.Backlog = func() (backlog.Store, error) { return store, nil }
+	ports.PendingBacklogItems = func() (map[string]bool, error) { return map[string]bool{item.ID: true}, nil }
+	ports.BacklogWorkStarted = func() (map[string]time.Time, error) {
+		return map[string]time.Time{item.ID: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}, nil
+	}
+	in := f.input("")
+	in.BacklogItems = []string{item.ID}
+	rec, err := Accept(in, ports)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := fmt.Sprintf("Held open: note 1 by other came after the work started in Epic epic. Delivered part of this item in Epic epic at commit %s.", rec.IntegratedOID)
+	got, err := store.Read(item.ID)
+	if err != nil || got.Status != backlog.StatusOpen || len(got.Notes) != 2 || got.Notes[1].Text != want || got.Notes[1].Author != "ply:delivery" {
+		t.Fatalf("item = %+v, %v, want open with the note %q by ply:delivery", got, err, want)
+	}
+	if held := []HeldOpen{{Item: item.ID, Note: 1, Author: "other"}}; !reflect.DeepEqual(rec.HeldOpen, held) {
+		t.Fatalf("held_open = %+v, want %+v", rec.HeldOpen, held)
 	}
 }

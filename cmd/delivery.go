@@ -40,7 +40,7 @@ func newDeliveryAcceptCommand(d taskwork.Dependencies, q machineQueue) *cobra.Co
 			"Then the recipe's check runs once in the Epic worktree with its output in <project wrapper>/data/deliveries/checks/<delivery-id>.log. A check that fails (delivery_check_failed) or runs past check_timeout (delivery_check_timeout) stops accept with the path of that output; the target is untouched and the Epic worktree stays, with the merge on its branch, and accept again on the same card continues from there. A check that exits 0 but leaves the Epic worktree with changes Git sees, or with another commit checked out, counts as failed: it did not check the commit that would be delivered. After a failed check the target branch's own check runs too, in a temporary worktree of the target commit that is removed afterwards, and the error says whether the target alone is green, is red (output in <delivery-id>.main.log) or has no check; a check that needs local setup a new worktree lacks is red there, and so is one that exits 0 but changes what Git sees in that worktree. SIGINT, SIGQUIT, SIGTERM or SIGHUP to accept while the check runs is passed on to the check, which is then stopped with its whole process group as at check_timeout (SIGTERM, and SIGKILL to what is left after " + machine.TimeoutKillAfter.String() + "); only then does accept end, with delivery_check_interrupted, and free its place. SIGKILL on accept frees the place while the check keeps running. Nothing is run again by itself. Each accept that reaches the check adds one line to data/deliveries/checks/<UTC day>.jsonl. The record's approved_oid is the commit the approval or mandate covered, and checked_oid the commit that was checked and delivered.\n" +
 			"Then the Epic is squashed onto the target with --message (default: the Epic title), the recipe installs it in the repository's checkout, installed_commit must report the integrated commit, and the target branch is pushed to the registered remote; only then is the delivery recorded as installed. A failed install is recorded as install_failed and nothing is pushed; an install counts only when it exits 0 and installed_commit then reports the commit. accept again continues an interrupted or failed delivery; it checks the current answer on the supplied card. If the original card is missing after install_failed, the recorded approval for that commit applies. A new godta card after a stopped install is passed to the recipe as PLY_DELIVERY_REAPPROVED=1. After a delivery the Epic worktree and branch are retired as with epic retire, unless --keep-worktree is given.\n" +
 			"Each Epic can be delivered once per repository. After a completed delivery, accept returns the stored record if the Epic branch is unchanged, retired, or has the same content as the delivered squash or the target branch. To deliver new changes, create a new Epic from the target branch and bring the new commits into it. To retry a failed install, the Epic branch must point to the checked commit; the card may be the first one or a new godta card for the checked commit.\n" +
-			"After the push, accept adds a note naming the Epic and delivered commit to each linked open backlog item. An item stays open while another active Epic naming it has no completed delivery. The delivery record lists the linked items.",
+			"After the push, accept adds a note by ply:delivery naming the Epic and delivered commit to each linked open backlog item. An item stays open while another active Epic naming it has no completed delivery. An item also stays open when a note from outside the work came after an Epic of the Project, active or archived, first named it and after the item's agent last assessed it (ply backlog assess): a note in the second the Epic named it or later, and after the second of that assessment, whose author is not the item's agent, not an agent in the Project that the item's agent started (started_by_agent in ply agent list on this machine) and not ply:<name> or loop:<job>; a note without an author is from outside. The note on the item then says which note and author held it open, and so do held_open in the delivery record and a line held open <item>: note <n> by <author> came after the work started in the output. The delivery record lists the linked items.",
 		Example: "  ply delivery accept b2-delivery --repo ply --approval hiq_0123\n  ply delivery accept b2-delivery --repo ply --mandate --message 'Fix the backlog list order'",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -63,6 +63,10 @@ func newDeliveryAcceptCommand(d taskwork.Dependencies, q machineQueue) *cobra.Co
 			ports.Turn = func() (func(), error) { return deliveryTurn(q, target, cmd.ErrOrStderr()) }
 			ports.PendingBacklogItems = func() (map[string]bool, error) {
 				return pendingDeliveryBacklogItems(dir, target.Work, epic)
+			}
+			ports.BacklogWorkStarted = func() (map[string]time.Time, error) { return taskwork.BacklogWorkStarted(target.Work) }
+			ports.StartedAgents = func(agent string) (map[string]bool, error) {
+				return agentsStartedBy(systemAgentRegisterDependencies(), string(target.Project.ID), agent)
 			}
 			ports.Integrate = func(ref, targetOID, epicOID, message string) (string, error) {
 				in := taskwork.EpicIntegrateInput{EpicID: epic, RepoID: target.Repo.ID, TargetRef: ref, ExpectedTargetOID: targetOID, ExpectedEpicOID: epicOID, Squash: true, Message: &message, Apply: true}
@@ -297,6 +301,26 @@ func deliveryPorts(d taskwork.Dependencies, project workspace.ProjectRecord, rep
 	}, nil
 }
 
+// agentsStartedBy reads the names of the agents in project that agent
+// started, as the register of this machine has them.
+func agentsStartedBy(d agentRegisterDependencies, project, agent string) (map[string]bool, error) {
+	store, err := d.store()
+	if err != nil {
+		return nil, err
+	}
+	records, _, err := store.List()
+	if err != nil {
+		return nil, err
+	}
+	started := map[string]bool{}
+	for _, r := range records {
+		if r.Project == project && r.StartedByAgent != nil && *r.StartedByAgent == agent {
+			started[r.Name] = true
+		}
+	}
+	return started, nil
+}
+
 func writeDelivery(out io.Writer, format string, rec delivery.Record) error {
 	if format == "json" {
 		return writeAssignmentJSON(out, struct {
@@ -309,8 +333,15 @@ func writeDelivery(out io.Writer, format string, rec delivery.Record) error {
 	if rec.RevertOID != nil {
 		commit = *rec.RevertOID
 	}
-	_, err := fmt.Fprintf(out, "%s %s %s %s at %s\n", rec.ID, rec.Status, rec.Basis, rec.TargetRef, commit)
-	return err
+	if _, err := fmt.Fprintf(out, "%s %s %s %s at %s\n", rec.ID, rec.Status, rec.Basis, rec.TargetRef, commit); err != nil {
+		return err
+	}
+	for _, held := range rec.HeldOpen {
+		if _, err := fmt.Fprintf(out, "held open %s: note %d by %s came after the work started\n", held.Item, held.Note, held.AuthorName()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func init() {

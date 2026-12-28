@@ -29,11 +29,15 @@ type Ports struct {
 	Backlog             func() (backlog.Store, error)
 	ArchivedBacklogItem func(id string) (backlog.ArchivedItem, error)
 	PendingBacklogItems func() (map[string]bool, error)
-	Now                 func() time.Time
-	After               func(time.Duration) <-chan time.Time
-	Turn                func() (leave func(), err error)
-	Squashes            func() ([]Squash, error)
-	Log                 io.Writer // output of the recipe commands and delivery warnings
+	// BacklogWorkStarted gives when an Epic first named each backlog item.
+	BacklogWorkStarted func() (map[string]time.Time, error)
+	// StartedAgents gives the names of the agents that agent started.
+	StartedAgents func(agent string) (map[string]bool, error)
+	Now           func() time.Time
+	After         func(time.Duration) <-chan time.Time
+	Turn          func() (leave func(), err error)
+	Squashes      func() ([]Squash, error)
+	Log           io.Writer // output of the recipe commands and delivery warnings
 }
 
 // Squash is one squash integration the Epic binding recorded before its
@@ -357,39 +361,62 @@ func recordCompletion(dir string, rec *Record, p Ports) error {
 		return err
 	}
 	defer unlock()
-	if err := updateBacklog(p, *rec); err != nil {
+	if err := updateBacklog(p, rec); err != nil {
 		return err
 	}
 	return save(dir, rec, p.Now())
 }
 
-func updateBacklog(p Ports, rec Record) error {
+// deliveryAuthor is the author of the notes a delivery writes.
+const deliveryAuthor = "ply:delivery"
+
+func updateBacklog(p Ports, rec *Record) error {
 	if len(rec.BacklogItems) == 0 {
 		return nil
 	}
 	note := fmt.Sprintf("Delivered in Epic %s at commit %s.", rec.EpicID, rec.IntegratedOID)
 	status, previousNote := backlog.StatusDone, ""
 	var pendingItems map[string]bool
+	var late lateNotes
 	if rec.Status == StatusReverted {
 		status, previousNote = backlog.StatusOpen, note
 		note = fmt.Sprintf("Reverted delivery of Epic %s at commit %s.", rec.EpicID, *rec.RevertOID)
-	} else if p.PendingBacklogItems != nil {
+	} else {
+		rec.HeldOpen = nil
 		var err error
-		pendingItems, err = p.PendingBacklogItems()
-		if err != nil {
-			return fmt.Errorf("read pending Epics for delivery %s: %w", rec.ID, err)
+		if p.PendingBacklogItems != nil {
+			if pendingItems, err = p.PendingBacklogItems(); err != nil {
+				return fmt.Errorf("read pending Epics for delivery %s: %w", rec.ID, err)
+			}
 		}
+		if late.started, err = p.BacklogWorkStarted(); err != nil {
+			return fmt.Errorf("read when Epics first named the backlog items of delivery %s: %w", rec.ID, err)
+		}
+		late.startedBy = p.StartedAgents
 	}
 	store, err := p.Backlog()
 	if err != nil {
-		return backlogUpdateError(p, rec, fmt.Errorf("update backlog items %s for delivery %s: %w", strings.Join(rec.BacklogItems, ", "), rec.ID, err))
+		return backlogUpdateError(p, *rec, fmt.Errorf("update backlog items %s for delivery %s: %w", strings.Join(rec.BacklogItems, ", "), rec.ID, err))
 	}
 	for _, id := range rec.BacklogItems {
 		var err error
+		var held *HeldOpen
+		if rec.Status != StatusReverted {
+			held, err = late.find(store, id)
+		}
+		delivered := note
 		if pendingItems[id] {
-			_, err = store.NoteOpenItemOnce(id, fmt.Sprintf("Delivered part of this item in Epic %s at commit %s.", rec.EpicID, rec.IntegratedOID))
-		} else {
-			_, err = store.SetStatusWithNote(id, status, note, previousNote)
+			delivered = fmt.Sprintf("Delivered part of this item in Epic %s at commit %s.", rec.EpicID, rec.IntegratedOID)
+		}
+		switch {
+		case err != nil:
+		case held != nil:
+			rec.HeldOpen = append(rec.HeldOpen, *held)
+			_, err = store.NoteOpenItemOnce(id, fmt.Sprintf("Held open: note %d by %s came after the work started in Epic %s. %s", held.Note, held.AuthorName(), rec.EpicID, delivered), deliveryAuthor)
+		case pendingItems[id]:
+			_, err = store.NoteOpenItemOnce(id, delivered, deliveryAuthor)
+		default:
+			_, err = store.SetStatusWithNote(id, status, note, previousNote, deliveryAuthor)
 		}
 		if e, ok := errors.AsType[*backlog.Error](err); ok && e.Class == backlog.ClassItemNotFound {
 			archived, archiveErr := p.ArchivedBacklogItem(id)
@@ -399,13 +426,69 @@ func updateBacklog(p Ports, rec Record) error {
 			}
 		}
 		if err != nil {
-			err = backlogUpdateError(p, rec, fmt.Errorf("update backlog item %s for delivery %s: %w", id, rec.ID, err))
+			err = backlogUpdateError(p, *rec, fmt.Errorf("update backlog item %s for delivery %s: %w", id, rec.ID, err))
 			if err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// lateNotes finds a note from outside the work that came after an Epic first
+// named an open item and after its agent last assessed it.
+type lateNotes struct {
+	started   map[string]time.Time
+	startedBy func(agent string) (map[string]bool, error)
+}
+
+func (l lateNotes) find(store backlog.Store, id string) (*HeldOpen, error) {
+	item, err := store.Read(id)
+	if err != nil || item.Status != backlog.StatusOpen {
+		return nil, err
+	}
+	workStarted := l.started[id].Truncate(time.Second)
+	if seen, found := lastAssessedBy(item); found && !seen.Before(workStarted) {
+		workStarted = seen.Add(time.Second)
+	}
+	var delegates map[string]bool
+	inside := func(author string) (bool, error) {
+		switch {
+		case strings.HasPrefix(author, "ply:"), strings.HasPrefix(author, "loop:"), author != "" && author == item.Agent:
+			return true, nil
+		case author == "", item.Agent == "":
+			return false, nil
+		case delegates == nil:
+			if delegates, err = l.startedBy(item.Agent); err != nil {
+				return false, fmt.Errorf("read the agents %s started: %w", item.Agent, err)
+			}
+		}
+		return delegates[author], nil
+	}
+	for i, n := range item.Notes {
+		if at, err := time.Parse(time.RFC3339Nano, n.At); err == nil && at.Before(workStarted) {
+			continue
+		}
+		in, err := inside(n.Author)
+		if err != nil {
+			return nil, err
+		}
+		if !in {
+			return &HeldOpen{Item: id, Note: i + 1, Author: n.Author}, nil
+		}
+	}
+	return nil, nil
+}
+
+// lastAssessedBy is the time of the item agent's latest assessment.
+func lastAssessedBy(item backlog.Item) (time.Time, bool) {
+	for i := len(item.Assessments) - 1; i >= 0; i-- {
+		if a := item.Assessments[i]; a.Agent == item.Agent && item.Agent != "" {
+			at, err := time.Parse(time.RFC3339, a.At)
+			return at, err == nil
+		}
+	}
+	return time.Time{}, false
 }
 
 func backlogUpdateError(p Ports, rec Record, err error) error {

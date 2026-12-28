@@ -51,8 +51,10 @@ func (s Store) AddNoteTagged(id, text, author string, repos, topics []string) (I
 	return s.addNote(id, text, author, repos, topics, false)
 }
 
-func (s Store) NoteOpenItemOnce(id, text string) (Item, error) {
-	return s.addNote(id, text, "", nil, nil, true)
+// NoteOpenItemOnce adds the note by author to an open item that has no note
+// with the same text.
+func (s Store) NoteOpenItemOnce(id, text, author string) (Item, error) {
+	return s.addNote(id, text, author, nil, nil, true)
 }
 
 func (s Store) addNote(id, text, author string, repos, topics []string, openOnce bool) (Item, error) {

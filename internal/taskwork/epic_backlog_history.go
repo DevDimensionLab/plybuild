@@ -21,6 +21,30 @@ func EpicBacklogPeriods(work workspace.ProjectWork) (backlog.Periods, error) {
 	return epicBacklogPeriods(registry, lifecycle, work.Project), nil
 }
 
+// BacklogWorkStarted reads when an Epic of work's Project, active or
+// archived, first named each backlog item.
+func BacklogWorkStarted(work workspace.ProjectWork) (map[string]time.Time, error) {
+	registry, err := newSystemWorkItemStore().snapshotHistory(work)
+	if err != nil {
+		return nil, err
+	}
+	started := map[string]time.Time{}
+	for _, epic := range registry.Epics {
+		if epic.ProjectID != work.Project {
+			continue
+		}
+		for _, change := range epic.BacklogItemChanges {
+			at, _ := time.Parse(time.RFC3339Nano, change.At) // validated by the registry reader
+			for _, id := range change.Items {
+				if first, found := started[id]; !found || at.Before(first) {
+					started[id] = at
+				}
+			}
+		}
+	}
+	return started, nil
+}
+
 func epicBacklogPeriods(registry WorkItemRegistry, lifecycle WorkItemLifecycleSnapshot, project workspace.ProjectID) backlog.Periods {
 	events := map[EpicID][]WorkItemLifecycleEvent{}
 	for _, event := range lifecycle.Events {

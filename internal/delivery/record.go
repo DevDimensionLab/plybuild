@@ -64,10 +64,27 @@ type Record struct {
 	Status          Status        `json:"status"`
 	Failure         *string       `json:"failure"`
 	BacklogItems    []string      `json:"backlog_items"`
+	HeldOpen        []HeldOpen    `json:"held_open,omitempty"`
 	IntegratedAt    string        `json:"integrated_at"`
 	InstalledAt     *string       `json:"installed_at"`
 	RevertedAt      *string       `json:"reverted_at"`
 	UpdatedAt       string        `json:"updated_at"`
+}
+
+// HeldOpen is a backlog item the delivery left open because note Note (1-based)
+// by Author, "" when it has none, came after the work started.
+type HeldOpen struct {
+	Item   string `json:"item"`
+	Note   int    `json:"note"`
+	Author string `json:"author"`
+}
+
+// AuthorName is Author, or "an unknown author" for a note without one.
+func (h HeldOpen) AuthorName() string {
+	if h.Author == "" {
+		return "an unknown author"
+	}
+	return h.Author
 }
 
 type storedRecord struct {

@@ -55,6 +55,7 @@
         "status": {"enum": ["integrated", "installed", "install_failed", "reverted"], "description": "integrated, installed and reverted are written only after the push."},
         "failure": {"type": ["string", "null"], "description": "Why the last install failed; null otherwise."},
         "backlog_items": {"type": "array", "items": {"type": "string"}},
+        "held_open": {"type": "array", "description": "Backlog items the delivery left open because a note from outside the work came after an Epic first named them and after their agent last assessed them; absent when none.", "items": {"type": "object", "required": ["item", "note", "author"], "properties": {"item": {"type": "string"}, "note": {"type": "integer", "minimum": 1, "description": "1-based number of the first such note."}, "author": {"type": "string", "description": "The note's author; empty when it has none."}}, "additionalProperties": false}},
         "integrated_at": {"$ref": "#/$defs/time"},
         "installed_at": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]},
         "reverted_at": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]},

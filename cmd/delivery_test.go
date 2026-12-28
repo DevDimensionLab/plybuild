@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/delivery"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
@@ -578,4 +579,130 @@ func jsonType(value any) string {
 		return "number"
 	}
 	return "unknown"
+}
+
+func TestDeliveryAcceptHoldsItemOpenAfterALateNoteFromOutsideTheWork(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	add := func(title string) backlog.Item {
+		t.Helper()
+		item, err := f.backlog.Add(title, "Epic work", "late-planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	byDelegate, byOther := add("Delegate note"), add("Other note")
+	if _, err := taskwork.SetEpicBacklogItems(f.d, "epic", []string{byDelegate.ID, byOther.ID}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := systemAbsoluteStateDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	starter := "late-planner"
+	delegate := agentregister.Record{Actor: "claude:late-delegate", Name: "late-delegate", Role: "delegate", Project: "project", Cwd: f.root, Provider: "claude", StartedBy: agentregister.StartedByAgent, StartedByAgent: &starter}
+	if _, err := agentregister.OpenState(state, time.Now).Put(delegate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.backlog.AddNoteAs(byDelegate.ID, "Found while testing", "late-delegate"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.backlog.AddNoteAs(byOther.ID, "A new requirement", "late-other"); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := f.delivery(t, "accept", "epic", "--repo", "repo", "--mandate", "--keep-worktree")
+	if want := "held open " + byOther.ID + ": note 1 by late-other came after the work started\n"; err != nil || !strings.Contains(out, want) || strings.Contains(out, byDelegate.ID) {
+		t.Fatalf("accept output = %q, %v, want the line %q", out, err, want)
+	}
+	for id, status := range map[string]backlog.Status{byDelegate.ID: backlog.StatusDone, byOther.ID: backlog.StatusOpen} {
+		if item, err := f.backlog.Read(id); err != nil || item.Status != status {
+			t.Errorf("item %s = %+v, %v, want %s", id, item, err, status)
+		}
+	}
+}
+
+func TestDeliveryAcceptCountsALateNoteFromTheFirstEpicThatNamedTheItem(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	item, err := f.backlog.Add("Shared work", "Work delivered in two Epics", "late-first-planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := taskwork.SetEpicBacklogItems(f.d, "epic", []string{item.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.backlog.AddNoteAs(item.ID, "A new requirement", "late-first-other"); err != nil {
+		t.Fatal(err)
+	}
+	followup := filepath.Join(f.root, "followup")
+	loopGit(t, f.repo, "worktree", "add", "-b", "followup", followup)
+	if _, err := taskwork.AdoptEpic(f.d, taskwork.EpicAdoptInput{EpicID: "followup", Title: "Follow-up", ProjectID: "project", RepoID: "repo", Worktree: followup, Ref: "refs/heads/followup", ExpectedOID: f.base}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := taskwork.SetEpicBacklogItems(f.d, "followup", []string{item.ID}); err != nil {
+		t.Fatal(err)
+	}
+	accept := func(epic string) {
+		t.Helper()
+		out, err := f.delivery(t, "accept", epic, "--repo", "repo", "--mandate")
+		if want := "held open " + item.ID + ": note 1 by late-first-other came after the work started\n"; err != nil || !strings.Contains(out, want) {
+			t.Fatalf("accept %s = %q, %v, want the line %q", epic, out, err, want)
+		}
+	}
+
+	accept("epic")
+	loopGit(t, followup, "merge", "--ff-only", "main")
+	if err := os.WriteFile(filepath.Join(followup, "followup.txt"), []byte("follow-up\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loopGit(t, followup, "add", "followup.txt")
+	loopGit(t, followup, "commit", "-m", "follow-up")
+	accept("followup")
+	if got, err := f.backlog.Read(item.ID); err != nil || got.Status != backlog.StatusOpen {
+		t.Fatalf("item = %+v, %v, want open", got, err)
+	}
+}
+
+func TestDeliveryAcceptClosesAHeldItemAfterItsAgentAssessedItAgain(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	item, err := f.backlog.Add("Held work", "Work continued in a new Epic", "late-reassessing-planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := taskwork.SetEpicBacklogItems(f.d, "epic", []string{item.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.backlog.AddNoteAs(item.ID, "A new requirement", "late-reassessing-other"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.delivery(t, "accept", "epic", "--repo", "repo", "--mandate"); err != nil || !strings.Contains(out, "held open "+item.ID) {
+		t.Fatalf("first accept = %q, %v, want %s held open", out, err, item.ID)
+	}
+	if _, err := f.backlog.Assess(item.ID, backlog.Assessment{Outcome: backlog.OutcomeReady, Why: "The new requirement is the next Epic", Agent: "late-reassessing-planner"}); err != nil {
+		t.Fatal(err)
+	}
+	followup := filepath.Join(f.root, "followup")
+	loopGit(t, f.repo, "worktree", "add", "-b", "followup", followup, f.base)
+	if _, err := taskwork.AdoptEpic(f.d, taskwork.EpicAdoptInput{EpicID: "followup", Title: "Follow-up", ProjectID: "project", RepoID: "repo", Worktree: followup, Ref: "refs/heads/followup", ExpectedOID: f.base}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := taskwork.SetEpicBacklogItems(f.d, "followup", []string{item.ID}); err != nil {
+		t.Fatal(err)
+	}
+	loopGit(t, followup, "merge", "--ff-only", "main")
+	if err := os.WriteFile(filepath.Join(followup, "followup.txt"), []byte("follow-up\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loopGit(t, followup, "add", "followup.txt")
+	loopGit(t, followup, "commit", "-m", "follow-up")
+
+	if out, err := f.delivery(t, "accept", "followup", "--repo", "repo", "--mandate"); err != nil || strings.Contains(out, "held open") {
+		t.Fatalf("second accept = %q, %v, want no held item", out, err)
+	}
+	if got, err := f.backlog.Read(item.ID); err != nil || got.Status != backlog.StatusDone {
+		t.Fatalf("item = %+v, %v, want done", got, err)
+	}
 }
