@@ -750,16 +750,8 @@ type Filter struct {
 	Refs     []string
 }
 
-// keeps tells whether the filter keeps the Assignment s with started, its
-// started agent or nil. From matches the sender of a message or the agent
-// that started the started agent.
-func (f Filter) keeps(s Summary, started *StartedAgent) bool {
-	return f.keepsBeforeLifecycle(s) && (f.From == "" || s.From == f.From || started != nil && started.By == f.From)
-}
-
-// keepsBeforeLifecycle is keeps for what the Assignment file alone settles.
-func (f Filter) keepsBeforeLifecycle(s Summary) bool {
-	return (f.To == "" || s.To == f.To) && s.hasRefs(f.Refs)
+func (f Filter) keeps(s Summary) bool {
+	return (f.To == "" || s.To == f.To) && (f.From == "" || s.From == f.From) && s.hasRefs(f.Refs)
 }
 
 func (f Filter) shows(state State) bool {
@@ -896,7 +888,7 @@ func (s Store) viewItem(id string, withoutDone bool, filter Filter, report func(
 			return ViewItem{}, false
 		}
 	} else {
-		if a, stored = s.listedAssignment(id, withoutDone, report); !stored || !filter.keepsBeforeLifecycle(a.summary()) {
+		if a, stored = s.listedAssignment(id, withoutDone, report); !stored || !filter.keeps(a.summary()) {
 			return ViewItem{}, false
 		}
 		if l, r, stored = s.listedLifecycle(id, report); !stored || s.removedAfterItWasRead(id, r) {
@@ -904,7 +896,7 @@ func (s Store) viewItem(id string, withoutDone bool, filter Filter, report func(
 		}
 	}
 	summary := a.summary()
-	if !filter.keeps(summary, l.StartedAgent) || !filter.shows(l.State) {
+	if !filter.keeps(summary) || !filter.shows(l.State) {
 		return ViewItem{}, false
 	}
 	item := ViewItem{Summary: summary, State: l.State, Revision: l.Revision, ReadAt: l.ReadAt, StartedAgent: l.StartedAgent,

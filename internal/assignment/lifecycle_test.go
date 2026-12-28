@@ -1540,9 +1540,10 @@ func TestListReadsNoRecordOfAnAssignmentTheFilterLeavesOut(t *testing.T) {
 		want    string
 		leftOut []string
 	}{
-		"to":  {Filter{To: "c"}, toC, []string{toB, fromD, plain}},
-		"ref": {Filter{Refs: []string{"PLAN-1"}}, toB, []string{toC, fromD, plain}},
-		"all": {Filter{To: "b", From: "a", Refs: []string{"PLAN-1", toB}}, toB, []string{toC, fromD, plain}},
+		"to":   {Filter{To: "c"}, toC, []string{toB, fromD, plain}},
+		"from": {Filter{From: "d"}, fromD, []string{toB, toC, plain}},
+		"ref":  {Filter{Refs: []string{"PLAN-1"}}, toB, []string{toC, fromD, plain}},
+		"all":  {Filter{To: "b", From: "a", Refs: []string{"PLAN-1", toB}}, toB, []string{toC, fromD, plain}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, id := range tc.leftOut {
@@ -1658,34 +1659,5 @@ func TestARecordWithOnlyAStartedAgentIsAvailable(t *testing.T) {
 	_, err := s.Lifecycle("ASSIGNMENT-1")
 	if e := requireClass(t, err, ClassLifecycleInvalid); e.Detail != "invalid started agent" {
 		t.Fatalf("detail %q", e.Detail)
-	}
-}
-
-func TestListFromIncludesTheAssignmentsTheAgentStartedAnAgentFor(t *testing.T) {
-	s, _ := lifecycleStore(t, 0)
-	sent, err := s.AddMessage("T", "x", []string{"ply"}, nil, "b", "p")
-	if err != nil {
-		t.Fatal(err)
-	}
-	started := mustAdd(t, s, "started").ID
-	byOther := mustAdd(t, s, "by other").ID
-	byNobody := mustAdd(t, s, "by nobody").ID
-	for id, by := range map[string]string{started: "p", byOther: "q", byNobody: ""} {
-		if _, err := s.SetStartedAgent(id, StartedAgent{Name: "d", Project: "a", Actor: "codex:child", By: by}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	want := []string{sent.ID, started}
-	for name, list := range map[string]func(Filter) (ViewResult, error){"open": s.ListOpen, "all": s.ListAll} {
-		if got := itemIDs(mustList(t, list, Filter{View: ViewAvailable, From: "p"})); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s from p = %v, want %v", name, got, want)
-		}
-	}
-	mustTake(t, s, started, 0, "codex:child")
-	if _, err := s.Done(started, claim1); err != nil {
-		t.Fatal(err)
-	}
-	if got := itemIDs(mustList(t, s.ListAll, Filter{View: ViewArchive, From: "p"})); !reflect.DeepEqual(got, []string{started}) {
-		t.Fatalf("archive from p = %v", got)
 	}
 }
