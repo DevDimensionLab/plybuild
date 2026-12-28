@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"github.com/devdimensionlab/plybuild/internal/deliveryid"
 	"os/exec"
 	"strings"
 )
@@ -27,7 +28,7 @@ type RevertIntent struct {
 // reverted. The intent is recorded first, so a revert that stopped continues
 // with its own commit on the next call.
 func Revert(in RevertInput, p Ports) (Record, error) {
-	if !validID(in.ID) {
+	if !deliveryid.Valid(in.ID) {
 		return Record{}, fail(ClassInvalidArguments, "%q is not a delivery ID (<epic>.<repo>)", in.ID)
 	}
 	_, repo, _ := strings.Cut(in.ID, ".")

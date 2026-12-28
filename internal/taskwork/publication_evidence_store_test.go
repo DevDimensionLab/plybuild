@@ -317,7 +317,10 @@ func TestPublicationEvidencePreservesExactHistoricalBytes(t *testing.T) {
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if status, _ := CheckReadViewBasis(f.dependencies, basis); status != "unknown" {
+	if status, _ := CheckReadViewBasis(f.dependencies, basis); status != "fresh" {
+		t.Fatal("read view verified its publication evidence a second time")
+	}
+	if _, err := ReadViewBasis(f.dependencies); err == nil {
 		t.Fatal("read view accepted publication mode corruption")
 	}
 }

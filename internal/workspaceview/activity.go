@@ -131,7 +131,9 @@ func processFactsFromJournal(s taskjournal.Snapshot) ProcessFacts {
 	events := map[string]taskjournal.Event{}
 	for _, e := range s.Events {
 		events[e.EventID] = e
-		f.LastActivityUTC = latestTime(f.LastActivityUTC, e.RecordedAt)
+		if e.Type != "lifecycle_changed" || e.Actor == nil || taskwork.LifecycleActivity(e.Actor.ID) {
+			f.LastActivityUTC = latestTime(f.LastActivityUTC, e.RecordedAt)
+		}
 		if e.Origin == "contribution" || strings.HasPrefix(e.Type, "run_") || strings.HasPrefix(e.Type, "task_result_") || e.Type == "human_qa" || e.Type == "integration" {
 			f.HasProgress = true
 		}

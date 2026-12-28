@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 func TestWorkspaceEpicCreateRendersEffectsOfEarlyRejection(t *testing.T) {
@@ -46,4 +47,29 @@ func TestWorkspaceEpicCreateHelpPromisesOnlyWhatItWrites(t *testing.T) {
 			t.Errorf("help lacks %q: %s", present, long)
 		}
 	}
+}
+
+func writeDeliveryRecordName(t *testing.T, root string, project workspace.ProjectID, id string) {
+	t.Helper()
+	projects, err := workspace.DefinedProjects(workspace.SystemDependenciesAt(root), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range projects.Projects {
+		if p.ID != project {
+			continue
+		}
+		dir, err := p.Data().Deliveries()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatalf("Project %s is not defined", project)
 }

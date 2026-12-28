@@ -86,6 +86,11 @@ type workspaceCleanDeletions struct {
 	WouldDelete *int `json:"would_delete,omitempty"`
 }
 
+type workspaceCleanArchives struct {
+	Archived     int  `json:"archived"`
+	WouldArchive *int `json:"would_archive,omitempty"`
+}
+
 type workspaceCleanResult struct {
 	DryRun      bool                    `json:"dry_run"`
 	Deleted     workspaceCleanCount     `json:"deleted"`
@@ -94,6 +99,7 @@ type workspaceCleanResult struct {
 	Unanswered  workspaceCleanDeletions `json:"unanswered_messages"`
 	Cards       workspaceCleanDeletions `json:"cards"`
 	LoopRuns    workspaceCleanDeletions `json:"loop_runs"`
+	Tasks       workspaceCleanArchives  `json:"archived_tasks"`
 	Failures    []workspaceCleanIssue   `json:"failures"`
 	Areas       []workspaceCleanArea    `json:"areas"`
 	DiskUsed    *float64                `json:"disk_used_percent"`
@@ -112,6 +118,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			"Delete available messages to delegates, developers and reviewers when both the message and the observed absence of its recipient are more than two days old. Keep messages to defined agents. " +
 			"Delete cards more than 48 hours after their answer or withdrawal. Keep linked backlog waiting periods. " +
 			"Delete Loop runs that ended more than 48 hours ago, except each job's newest run, newest successful run and newest run with a worktree. " +
+			"Archive Tasks whose worktree was removed; this archiving is not counted as activity. " +
 			"Remove symbolic links without following them. Report deletions, errors and the sizes of workspace temp and repository .build directories. " +
 			"Notify once per day for a workspace disk above 80% used or a repository .build directory above 50 GB. Use --dry-run to preview.",
 		Args: viewNoArgs,
@@ -142,11 +149,13 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 				result.Unanswered.WouldDelete = new(int)
 				result.Cards.WouldDelete = new(int)
 				result.LoopRuns.WouldDelete = new(int)
+				result.Tasks.WouldArchive = new(int)
 			}
 			now := d.WorkClock.Now()
 			result.cleanTemp(dir, now.Add(-workspaceCleanAge))
 			result.cleanCards(root, projects.Projects, now.Add(-humaninput.Retention))
 			result.cleanLoopRuns(projects.Projects, now.Add(-workspaceCleanAge))
+			result.archiveSettledTasks(d, root)
 			result.cleanProjectData(env, root, projects.Projects, d.WorkClock.Now)
 			result.measureBuilds(d, root, projects)
 			result.addAlerts(env, root)
@@ -159,6 +168,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 				loop.Count{Label: "Slettede ubesvarte meldinger", Value: result.Unanswered.Deleted, Effect: loop.Removed},
 				loop.Count{Label: "Slettede kort", Value: result.Cards.Deleted, Effect: loop.Removed},
 				loop.Count{Label: "Slettede kjøringer", Value: result.LoopRuns.Deleted, Effect: loop.Removed},
+				loop.Count{Label: "Arkiverte Tasks", Value: result.Tasks.Archived, Effect: loop.Changed},
 			)
 		},
 	}
@@ -294,6 +304,26 @@ func (r *workspaceCleanResult) cleanLoopRuns(projects []workspace.ProjectRecord,
 			*r.LoopRuns.WouldDelete += count
 		} else {
 			r.LoopRuns.Deleted += count
+		}
+	}
+}
+
+func (r *workspaceCleanResult) archiveSettledTasks(d taskwork.Dependencies, root string) {
+	works, err := workspace.DefinedWork(root)
+	if err != nil {
+		r.failure(root, err)
+		return
+	}
+	for _, work := range works {
+		settled, err := taskwork.ArchiveSettledTasks(d, work, !r.DryRun)
+		if err != nil {
+			r.failure(work.Dir, err)
+			continue
+		}
+		if r.DryRun {
+			*r.Tasks.WouldArchive += len(settled)
+		} else {
+			r.Tasks.Archived += len(settled)
 		}
 	}
 }
@@ -680,10 +710,10 @@ func writeWorkspaceClean(c *cobra.Command, r workspaceCleanResult) error {
 	if r.DryRun {
 		lines = append(lines, fmt.Sprintf("Would remove %d entries (%d bytes)", r.WouldDelete.Entries, r.WouldDelete.Bytes))
 		lines = append(lines, r.WouldDelete.Paths...)
-		lines = append(lines, fmt.Sprintf("Would remove %d done assignments", *r.Assignments.WouldDelete), fmt.Sprintf("Would remove %d unanswered messages", *r.Unanswered.WouldDelete), fmt.Sprintf("Would remove %d cards", *r.Cards.WouldDelete), fmt.Sprintf("Would remove %d loop runs", *r.LoopRuns.WouldDelete))
+		lines = append(lines, fmt.Sprintf("Would remove %d done assignments", *r.Assignments.WouldDelete), fmt.Sprintf("Would remove %d unanswered messages", *r.Unanswered.WouldDelete), fmt.Sprintf("Would remove %d cards", *r.Cards.WouldDelete), fmt.Sprintf("Would remove %d loop runs", *r.LoopRuns.WouldDelete), fmt.Sprintf("Would archive %d Tasks with a removed worktree", *r.Tasks.WouldArchive))
 	} else {
 		lines = append(lines, fmt.Sprintf("Removed %d entries (%d bytes)", r.Deleted.Entries, r.Deleted.Bytes))
-		lines = append(lines, fmt.Sprintf("Removed %d done assignments", r.Assignments.Deleted), fmt.Sprintf("Removed %d unanswered messages", r.Unanswered.Deleted), fmt.Sprintf("Removed %d cards", r.Cards.Deleted), fmt.Sprintf("Removed %d loop runs", r.LoopRuns.Deleted))
+		lines = append(lines, fmt.Sprintf("Removed %d done assignments", r.Assignments.Deleted), fmt.Sprintf("Removed %d unanswered messages", r.Unanswered.Deleted), fmt.Sprintf("Removed %d cards", r.Cards.Deleted), fmt.Sprintf("Removed %d loop runs", r.LoopRuns.Deleted), fmt.Sprintf("Archived %d Tasks with a removed worktree", r.Tasks.Archived))
 	}
 	for _, issue := range r.Failures {
 		lines = append(lines, fmt.Sprintf("%s: %s", issue.Path, issue.Error))

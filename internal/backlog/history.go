@@ -67,7 +67,7 @@ func (s Store) History(archive Archive, waiting, inWork Periods, now time.Time) 
 		if item.WaitsOn != nil && item.WaitsOn.Project == "" {
 			dependency = items[item.WaitsOn.Item].openPeriods(item.WaitsOn.At)
 		}
-		changes, err := item.history(from, now, append(slices.Clip(waiting[item.ID]), item.ownerWaits...), inWork[item.ID], dependency)
+		changes, err := item.history(from, now, append(slices.Clip(waiting[item.ID]), item.ownerWaits...), append(slices.Clip(inWork[item.ID]), item.inWork...), dependency)
 		if err != nil {
 			result.Invalid = append(result.Invalid, InvalidFile{File: file, Error: item.ID + ": " + err.Error()})
 			return
@@ -90,7 +90,7 @@ func (s Store) History(archive Archive, waiting, inWork Periods, now time.Time) 
 }
 
 func (item ArchivedItem) historySummary() Summary {
-	s := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, Repos: item.Repos, Agent: item.Agent, Type: item.Type, Status: StatusDone, WaitsOn: item.WaitsOn, ownerWaits: item.OwnerWaits}
+	s := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, Repos: item.Repos, Agent: item.Agent, Type: item.Type, Status: StatusDone, WaitsOn: item.WaitsOn, ownerWaits: item.OwnerWaits, inWork: item.InWork}
 	for _, v := range item.StatusChanges {
 		s.StatusChanges = append(s.StatusChanges, StatusChange(v))
 	}
@@ -247,6 +247,14 @@ func (item Summary) openPeriods(since string) []Period {
 }
 
 func (s Store) KeepOwnerWait(archive Archive, id string, period Period, apply bool) error {
+	return s.keepPeriod(archive, id, period, apply, "cleaning its question", func(item *Item) *[]Period { return &item.OwnerWaits }, func(item *ArchivedItem) *[]Period { return &item.OwnerWaits })
+}
+
+func (s Store) KeepInWork(archive Archive, id string, period Period, apply bool) error {
+	return s.keepPeriod(archive, id, period, apply, "deleting its Epic", func(item *Item) *[]Period { return &item.InWork }, func(item *ArchivedItem) *[]Period { return &item.InWork })
+}
+
+func (s Store) keepPeriod(archive Archive, id string, period Period, apply bool, purpose string, active func(*Item) *[]Period, archived func(*ArchivedItem) *[]Period) error {
 	if apply {
 		if err := s.checkDirectory(); err != nil {
 			return err
@@ -278,12 +286,13 @@ func (s Store) KeepOwnerWait(archive Archive, id string, period Period, apply bo
 			continue
 		}
 		if readErr == nil {
-			return archiveConflict("complete the interrupted archive of " + id + " before cleaning its question")
+			return archiveConflict("complete the interrupted archive of " + id + " before " + purpose)
 		}
-		if !apply || slices.Contains(group.Items[i].OwnerWaits, period) {
+		periods := archived(&group.Items[i])
+		if !apply || slices.Contains(*periods, period) {
 			return nil
 		}
-		group.Items[i].OwnerWaits = append(group.Items[i].OwnerWaits, period)
+		*periods = append(*periods, period)
 		raw, err := encodeIndented(group)
 		if err != nil {
 			return err
@@ -293,9 +302,10 @@ func (s Store) KeepOwnerWait(archive Archive, id string, period Period, apply bo
 	if readErr != nil {
 		return readErr
 	}
-	if !apply || slices.Contains(item.OwnerWaits, period) {
+	periods := active(&item)
+	if !apply || slices.Contains(*periods, period) {
 		return nil
 	}
-	item.OwnerWaits = append(item.OwnerWaits, period)
+	*periods = append(*periods, period)
 	return s.write(item)
 }

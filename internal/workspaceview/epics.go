@@ -123,7 +123,7 @@ func epicsFromTasks(s *Snapshot, filters EpicFilters, tasks TaskList) EpicList {
 			row.LastActivityUTC = latestTime(row.LastActivityUTC, task.Progress.LastActivityUTC)
 		}
 		for _, event := range s.Lifecycle.Events() {
-			if event.SubjectKind == "epic" && event.SubjectID == string(epic.ID) {
+			if event.SubjectKind == "epic" && event.SubjectID == string(epic.ID) && event.Activity() {
 				row.LastActivityUTC = latestTime(row.LastActivityUTC, &event.RecordedAtUTC)
 			}
 		}

@@ -78,6 +78,10 @@ func (l WorkItemLifecycles) State(kind, id string) LifecycleState {
 func (l WorkItemLifecycles) Task(id TaskID) LifecycleState { return l.State("task", string(id)) }
 func (l WorkItemLifecycles) Epic(id EpicID) LifecycleState { return l.State("epic", string(id)) }
 
+func (l WorkItemLifecycles) Archived(task TaskRecord) bool {
+	return l.Task(task.ID) == LifecycleArchived || l.Epic(task.ParentEpicID) == LifecycleArchived
+}
+
 // Events are the lifecycle events of all Projects, Project by Project.
 func (l WorkItemLifecycles) Events() []WorkItemLifecycleEvent {
 	out := []WorkItemLifecycleEvent{}

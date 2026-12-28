@@ -10,12 +10,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
+	"github.com/devdimensionlab/plybuild/internal/deliveryid"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 )
 
@@ -96,24 +96,18 @@ func fail(class, format string, args ...any) error {
 	return &Error{Class: class, Detail: fmt.Sprintf(format, args...)}
 }
 
-var idPart = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
-
 // RecordID names the delivery of an Epic to one repository.
 func RecordID(epic, repo string) (string, error) {
-	if !idPart.MatchString(epic) || !idPart.MatchString(repo) {
+	id, ok := deliveryid.Of(epic, repo)
+	if !ok {
 		return "", fail(ClassInvalidArguments, "Epic %q and repository %q must be plain IDs", epic, repo)
 	}
-	return epic + "." + repo, nil
-}
-
-func validID(id string) bool {
-	epic, repo, ok := strings.Cut(id, ".")
-	return ok && idPart.MatchString(epic) && idPart.MatchString(repo)
+	return id, nil
 }
 
 // Load reads one record from the Project's delivery directory.
 func Load(dir, id string) (Record, error) {
-	if !validID(id) {
+	if !deliveryid.Valid(id) {
 		return Record{}, fail(ClassInvalidArguments, "%q is not a delivery ID (<epic>.<repo>)", id)
 	}
 	rec, found, err := load(dir, id)

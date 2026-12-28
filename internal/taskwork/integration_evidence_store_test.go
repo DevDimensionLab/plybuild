@@ -382,8 +382,8 @@ func TestIntegrationEvidenceReaderFreshnessAndNoGitReplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if status, _ := CheckReadViewBasis(f.dependencies, basis); status != "unknown" {
-				t.Fatal("read view lost its evidence but remains fresh")
+			if status, _ := CheckReadViewBasis(f.dependencies, basis); status != "fresh" {
+				t.Fatal("read view verified its evidence a second time")
 			}
 			if _, err := ReadTaskJournalBasis(f.dependencies, "task"); err == nil {
 				t.Fatal("journal accepted missing evidence")

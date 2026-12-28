@@ -135,8 +135,8 @@ func (store *systemWorkItemStore) decodeStoredRegistry(work workspace.ProjectWor
 	if err != nil {
 		return WorkItemRegistry{}, err
 	}
-	storage := evidenceStorage(store)
 	var refs []string
+	var slots []**yaml.Node
 	for _, name := range integrationEvidenceCollections {
 		collection := registryNodeField(logical, name)
 		if collection == nil {
@@ -150,16 +150,21 @@ func (store *systemWorkItemStore) decodeStoredRegistry(work workspace.ProjectWor
 				return WorkItemRegistry{}, fmt.Errorf("invalid %s evidence reference", name)
 			}
 			refs = append(refs, ref.Value)
-			payload, err := storage.Read(work, integrationEvidenceKind, ref.Value)
-			if err != nil {
-				return WorkItemRegistry{}, err
-			}
-			record, err := parseRegistryYAML(payload)
-			if err != nil {
-				return WorkItemRegistry{}, err
-			}
-			collection.Content[i] = record
+			slots = append(slots, &collection.Content[i])
 		}
+	}
+	next := 0
+	err = evidenceStorage(store).ReadEach(work, integrationEvidenceKind, refs, func(payload []byte) error {
+		record, err := parseRegistryYAML(payload)
+		if err != nil {
+			return err
+		}
+		*slots[next] = record
+		next++
+		return nil
+	})
+	if err != nil {
+		return WorkItemRegistry{}, err
 	}
 	registry, err := decodeWorkItemRegistryNode(logical)
 	if err != nil {

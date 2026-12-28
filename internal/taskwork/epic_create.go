@@ -339,6 +339,9 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 		if ep, _ := findEpic(r, in.EpicID); ep != nil {
 			return workspace.WorkError(workspace.ErrorWorkIdentityConflict, "Epic ID already registered; use epic show or select a new ID", nil)
 		}
+		if e = refuseDeliveredEpicID(projects.Projects, in.EpicID); e != nil {
+			return e
+		}
 		if exists {
 			return workspace.WorkError(workspace.ErrorWorkPathConflict, "target already exists; select a vacant leaf without moving or deleting it", nil)
 		}

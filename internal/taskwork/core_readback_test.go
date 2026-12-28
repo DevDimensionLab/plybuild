@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRegisteredTaskListTitleFactsAndReadOnlyDependencies(t *testing.T) {
@@ -101,6 +102,45 @@ func TestRegisteredTaskListTitleFactsAndReadOnlyDependencies(t *testing.T) {
 	}
 	if revised.OutcomeRef == nil {
 		t.Fatal("fixture did not revise current problem")
+	}
+}
+
+func TestTaskTitlesOfArchivedWorkComeFromRegistrationWithoutContent(t *testing.T) {
+	t.Parallel()
+	for _, subject := range []string{"task", "epic"} {
+		t.Run(subject, func(t *testing.T) {
+			t.Parallel()
+			f := newWorkItemJourneyFixture(t)
+			f.dependencies.WorkClock = fixedWorkClock{value: time.Date(2026, 10, 2, 8, 0, 0, 0, time.UTC)}
+			if _, err := RecordTaskProblem(f.dependencies, contentFixtureProblem(t, f, "fixture/archived-title")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := SetWorkItemLifecycle(f.dependencies, WorkItemLifecycleInput{SubjectKind: subject, SubjectID: subject, State: LifecycleArchived, ActorClaim: "fixture owner"}); err != nil {
+				t.Fatal(err)
+			}
+			f.dependencies.TaskContent = &TaskContentStorage{fault: func(point string) error {
+				if point == "managed-read" {
+					return errors.New("archived content was read")
+				}
+				return nil
+			}}
+			list, err := ListTasksWithFilters(f.dependencies, TaskListFilters{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			basis, err := ReadViewBasis(f.dependencies)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, title := range map[string]TaskListTitle{"list": list.Titles["task"], "view": basis.Titles["task"]} {
+				if title.Title == nil || *title.Title != "Task" || title.Source != "registration" || title.Status != "available" {
+					t.Fatalf("%s title of archived Task: %+v", name, title)
+				}
+			}
+			if _, current := list.CurrentTitles["task"]; current {
+				t.Fatal("archived Task got a current problem title")
+			}
+		})
 	}
 }
 

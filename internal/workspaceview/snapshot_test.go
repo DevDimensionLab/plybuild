@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -274,6 +275,35 @@ func TestLiveRegistriesLeaveArchivedWorkOut(t *testing.T) {
 			}
 			if len(items.registry.Tasks) != 1 {
 				t.Fatal("live registries changed the registration")
+			}
+		})
+	}
+}
+
+func TestSettledTaskArchiveIsNoActivity(t *testing.T) {
+	for _, tc := range []struct {
+		actor    string
+		activity bool
+	}{{taskwork.SettledTaskArchiveActor, false}, {"fixture owner", true}} {
+		t.Run(tc.actor, func(t *testing.T) {
+			d, _, _ := viewDiskFixture(t)
+			d.WorkClock = activityClock{time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)}
+			if _, err := taskwork.SetWorkItemLifecycle(withViewLocks(d), taskwork.WorkItemLifecycleInput{SubjectKind: "task", SubjectID: "task", State: taskwork.LifecycleArchived, ActorClaim: tc.actor}); err != nil {
+				t.Fatal(err)
+			}
+			epics, err := ReadEpics(d, EpicFilters{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tasks, err := ReadTaskList(d, taskwork.TaskListFilters{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := epics.Epics[0].LastActivityUTC != nil; got != tc.activity {
+				t.Fatalf("Epic activity %v, want %v", epics.Epics[0].LastActivityUTC, tc.activity)
+			}
+			if got := tasks.Tasks[0].Progress.LastActivityUTC != nil; got != tc.activity {
+				t.Fatalf("Task activity %v, want %v", tasks.Tasks[0].Progress.LastActivityUTC, tc.activity)
 			}
 		})
 	}

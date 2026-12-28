@@ -156,7 +156,7 @@ func BuildTaskList(s *Snapshot, filters taskwork.TaskListFilters, process map[ta
 		}
 		p := buildProgress(task, facts[task.ID], process[task.ID], s.Freshness, s.Reasons)
 		for _, event := range s.Lifecycle.Events() {
-			if event.SubjectKind == "task" && event.SubjectID == string(task.ID) {
+			if event.SubjectKind == "task" && event.SubjectID == string(task.ID) && event.Activity() {
 				p.LastActivityUTC = latestTime(p.LastActivityUTC, &event.RecordedAtUTC)
 			}
 		}

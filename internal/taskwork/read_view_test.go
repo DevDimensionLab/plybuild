@@ -97,3 +97,43 @@ func TestReadViewRejectsSymlinkSourcesAndDetectsReplacedFiles(t *testing.T) {
 		t.Fatal("project source symlink accepted")
 	}
 }
+
+type readCountingFiles struct {
+	workspace.FileSystem
+	reads map[string]int
+}
+
+func (f readCountingFiles) ReadFile(path string) ([]byte, error) {
+	f.reads[path]++
+	return f.FileSystem.ReadFile(path)
+}
+
+func TestReadViewFreshnessDoesNotRereadTheRegistry(t *testing.T) {
+	t.Parallel()
+	f := newWorkItemJourneyFixture(t)
+	files := readCountingFiles{f.dependencies.Files, map[string]int{}}
+	d := f.dependencies
+	d.Files = files
+	b, err := ReadViewBasis(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := testWork(t, b.Workspace.Root).Registry()
+	before := files.reads[registry]
+	if fresh, reasons := CheckReadViewBasis(d, b); fresh != "fresh" || len(reasons) != 0 {
+		t.Fatalf("stable registry marked %s: %v", fresh, reasons)
+	}
+	if files.reads[registry] != before {
+		t.Fatalf("freshness reread the registry %d times", files.reads[registry]-before)
+	}
+	data, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(registry, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if fresh, _ := CheckReadViewBasis(d, b); fresh != "unknown" {
+		t.Fatal("changed registry reported fresh")
+	}
+}

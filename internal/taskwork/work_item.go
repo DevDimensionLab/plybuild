@@ -539,6 +539,9 @@ func adoptEpicAtRoot(dependencies Dependencies, input EpicAdoptInput, root strin
 					}
 					return workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("Epic %s is already registered with different identity or binding", input.EpicID), nil)
 				}
+				if err := refuseDeliveredEpicID(projects.Projects, input.EpicID); err != nil {
+					return err
+				}
 				observation, err := validateEpicAdoptionObservation(dependencies, repository, locator, input.Ref, input.ExpectedOID)
 				if err != nil {
 					return err
@@ -1018,7 +1021,7 @@ func ListTasksWithFilters(dependencies Dependencies, filters TaskListFilters) (T
 			(filters.RepoID == nil || task.RepoID == *filters.RepoID) {
 			result.Tasks = append(result.Tasks, task)
 			owner, _ := registryOf(registries, task.ProjectID)
-			title := readTaskListTitle(dependencies, owner.Work, owner.Registry, task)
+			title := readTaskListTitle(dependencies, owner.Work, owner.Registry, task, lifecycles)
 			if title.Source == "problem_revision" {
 				if title.Title != nil {
 					result.CurrentTitles[task.ID] = *title.Title

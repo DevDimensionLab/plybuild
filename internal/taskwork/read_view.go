@@ -3,6 +3,7 @@ package taskwork
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 
 	"github.com/devdimensionlab/plybuild/internal/repohistory"
@@ -19,6 +20,8 @@ type ReadViewBasisSnapshot struct {
 	Registry   WorkItemRegistry  // all registries merged, for listing
 	Titles     map[TaskID]TaskListTitle
 	Sources    map[string]string
+	registries map[string]fs.FileInfo
+	evidence   map[string]bool
 }
 
 // TaskJournal is the journal basis of a Task in its own Project's registry.
@@ -46,6 +49,18 @@ func ReadViewBasis(d Dependencies) (ReadViewBasisSnapshot, error) {
 	if err != nil {
 		return out, err
 	}
+	works, err := workspace.DefinedWork(ws.Root)
+	if err != nil {
+		return out, err
+	}
+	out.registries, out.evidence = map[string]fs.FileInfo{}, map[string]bool{}
+	for _, work := range works {
+		info, err := d.Files.Lstat(work.Registry())
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return out, err
+		}
+		out.registries[work.Registry()] = info
+	}
 	out.Registries, err = SnapshotWorkspace(d, ws.Root)
 	if err != nil {
 		return out, err
@@ -70,9 +85,10 @@ func ReadViewBasis(d Dependencies) (ReadViewBasisSnapshot, error) {
 		}
 		for _, source := range IntegrationEvidenceSources(owner.Work, owner.Registry) {
 			out.Sources[source.Locator] = source.SHA256
+			out.evidence[source.Locator] = true
 		}
 		for _, task := range owner.Registry.Tasks {
-			title := readTaskListTitle(d, owner.Work, owner.Registry, task)
+			title := readTaskListTitle(d, owner.Work, owner.Registry, task, lifecycles)
 			out.Titles[task.ID] = title
 			if title.Source == "problem_revision" && title.Status == "available" {
 				if head := taskContentState(owner.Registry, task.ID).ProblemHead; head != nil {
@@ -87,13 +103,17 @@ func ReadViewBasis(d Dependencies) (ReadViewBasisSnapshot, error) {
 // CheckReadViewBasis detects register drift without decoding the registers a
 // second time, taking locks, or claiming a transaction across independent files.
 func CheckReadViewBasis(d Dependencies, b ReadViewBasisSnapshot) (string, []string) {
-	for _, owner := range b.Registries {
-		if err := newSystemWorkItemStore().verifyIntegrationEvidence(owner.Work, owner.Registry); err != nil {
-			return "unknown", []string{"registration_sources_changed_or_unavailable"}
-		}
-	}
 	reasons := []string{}
 	for path, expected := range b.Sources {
+		if b.evidence[path] {
+			continue
+		}
+		if read, registry := b.registries[path]; registry {
+			if !sameRegistryFile(d, path, read) {
+				reasons = append(reasons, "registration_sources_changed_or_unavailable")
+			}
+			continue
+		}
 		actual, err := readViewSource(d, path)
 		if err != nil || actual != expected {
 			reasons = append(reasons, "registration_sources_changed_or_unavailable")
@@ -103,6 +123,14 @@ func CheckReadViewBasis(d Dependencies, b ReadViewBasisSnapshot) (string, []stri
 		return "unknown", sortedReasons(reasons)
 	}
 	return "fresh", reasons
+}
+
+func sameRegistryFile(d Dependencies, path string, read fs.FileInfo) bool {
+	now, err := d.Files.Lstat(path)
+	if read == nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	return err == nil && now.Mode().IsRegular() && os.SameFile(read, now) && sameRegistryFileState(read, now)
 }
 
 func readViewSource(d Dependencies, path string) (string, error) {
@@ -126,11 +154,11 @@ func readViewSource(d Dependencies, path string) (string, error) {
 	return digestTaskBytes(b), nil
 }
 
-func readTaskListTitle(d Dependencies, work workspace.ProjectWork, registry WorkItemRegistry, task TaskRecord) TaskListTitle {
+func readTaskListTitle(d Dependencies, work workspace.ProjectWork, registry WorkItemRegistry, task TaskRecord, lifecycles WorkItemLifecycles) TaskListTitle {
 	title := task.Title
 	result := TaskListTitle{Title: &title, Source: "registration", Status: "available"}
 	head := taskContentState(registry, task.ID).ProblemHead
-	if head == nil {
+	if head == nil || lifecycles.Archived(task) {
 		return result
 	}
 	result = TaskListTitle{Source: "problem_revision", Status: "unavailable"}

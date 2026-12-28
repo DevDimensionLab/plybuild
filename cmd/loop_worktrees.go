@@ -94,10 +94,14 @@ func (w loopWorktrees) Create(r loop.WorktreeRequest) (loop.RunWorktree, error) 
 }
 
 // freeEpicID is prefix, or prefix-2, -3 and so on: the first ID that is not
-// registered as an Epic or Epic create in the workspace, in any state, and
-// whose branch and path do not exist.
+// registered as an Epic or Epic create in the workspace, in any state, that
+// no delivery names, and whose branch and path do not exist.
 func (w loopWorktrees) freeEpicID(repo workspace.RepoID, prefix, parent string) (string, error) {
 	registered, err := taskwork.ListEpics(w.d)
+	if err != nil {
+		return "", err
+	}
+	projects, err := workspace.DefinedProjects(w.d.Dependencies, registered.Workspace)
 	if err != nil {
 		return "", err
 	}
@@ -114,6 +118,13 @@ func (w loopWorktrees) freeEpicID(repo workspace.RepoID, prefix, parent string) 
 			id = fmt.Sprintf("%s-%d", prefix, n)
 		}
 		if taken[taskwork.EpicID(id)] {
+			continue
+		}
+		delivered, err := taskwork.EpicIDDelivered(projects.Projects, taskwork.EpicID(id))
+		if err != nil {
+			return "", err
+		}
+		if delivered {
 			continue
 		}
 		branch, err := taskwork.ObserveProjectRef(w.d, w.project, repo, "refs/heads/"+id)

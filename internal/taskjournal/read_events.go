@@ -26,9 +26,10 @@ type EventBatch struct {
 }
 
 type sourceRead struct {
-	kind string
-	hash string
-	err  error
+	kind     string
+	hash     string
+	err      error
+	verified bool
 }
 type sourceKey struct {
 	path string
@@ -74,6 +75,11 @@ func ReadEventBatch(d taskwork.Dependencies, in EventBatchInput) (EventBatch, er
 func (s Service) readEventBatch(in EventBatchInput) (EventBatch, error) {
 	out := EventBatch{Tasks: map[taskwork.TaskID]Snapshot{}, EpicEvents: map[taskwork.EpicID][]Event{}, EpicSources: map[taskwork.EpicID][]Source{}, Reasons: []Reason{}}
 	reader := &eventBatchReader{lifecycles: in.Lifecycles, sources: sourceCache{}}
+	for _, owner := range in.Registries {
+		for _, source := range taskwork.IntegrationEvidenceSources(owner.Work, owner.Registry) {
+			reader.sources[sourceKey{path: source.Locator, work: owner.Work}] = sourceRead{kind: source.Kind, hash: strings.TrimPrefix(source.SHA256, "sha256:"), verified: true}
+		}
+	}
 	s.readBatch = reader
 	for _, owner := range in.Registries {
 		if err := s.readProjectEvents(in, reader, owner, &out); err != nil {
@@ -87,7 +93,7 @@ func (s Service) readEventBatch(in EventBatchInput) (EventBatch, error) {
 	}
 	changed := map[sourceKey]bool{}
 	for key, before := range reader.sources {
-		if before.err != nil {
+		if before.err != nil || before.verified {
 			continue
 		}
 		after, err := journalSourceHash(in.Workspace.Root, before.kind, key)

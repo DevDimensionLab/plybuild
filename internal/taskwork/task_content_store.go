@@ -80,12 +80,30 @@ func (s *TaskContentStorage) directories(work workspace.ProjectWork, kind string
 	}
 	return nil
 }
-func (s *TaskContentStorage) Read(work workspace.ProjectWork, kind, digest string) (out []byte, err error) {
-	defer func() {
+func (s *TaskContentStorage) Read(work workspace.ProjectWork, kind, digest string) ([]byte, error) {
+	var out []byte
+	err := s.ReadEach(work, kind, []string{digest}, func(b []byte) error {
+		out = b
+		return nil
+	})
+	return out, err
+}
+
+func (s *TaskContentStorage) ReadEach(work workspace.ProjectWork, kind string, digests []string, use func([]byte) error) error {
+	physical := false
+	for _, digest := range digests {
+		b, err := s.readManaged(work, kind, digest, &physical)
 		if err != nil {
-			err = contentArtifactError(work, kind, digest, "read content", err)
+			return contentArtifactError(work, kind, digest, "read content", err)
 		}
-	}()
+		if err := use(b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *TaskContentStorage) readManaged(work workspace.ProjectWork, kind, digest string, physical *bool) ([]byte, error) {
 	if s != nil && s.readCaptured != nil {
 		return s.readCaptured(work, kind, digest)
 	}
@@ -95,8 +113,11 @@ func (s *TaskContentStorage) Read(work workspace.ProjectWork, kind, digest strin
 	if e := s.check("managed-read"); e != nil {
 		return nil, e
 	}
-	if e := s.directories(work, kind, false); e != nil {
-		return nil, e
+	if !*physical {
+		if e := s.directories(work, kind, false); e != nil {
+			return nil, e
+		}
+		*physical = true
 	}
 	limit := taskManifestLimit
 	if kind == "objects" {
@@ -105,7 +126,7 @@ func (s *TaskContentStorage) Read(work workspace.ProjectWork, kind, digest strin
 	if kind == integrationEvidenceKind {
 		limit = integrationEvidenceLimit
 	}
-	b, e := contentReadBounded(taskContentPath(work, kind, digest), limit, true)
+	b, e := contentReadInPhysicalDirectory(taskContentPath(work, kind, digest), limit, true)
 	if e != nil {
 		return nil, e
 	}

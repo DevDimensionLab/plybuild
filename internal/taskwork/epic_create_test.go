@@ -662,3 +662,38 @@ func TestWorktreeCreateRefusesRegisteredPathOfUnavailableMember(t *testing.T) {
 		t.Fatalf("Project snapshot: %v", err)
 	}
 }
+
+func TestEpicRegistrationRefusesTheIDOfADelivery(t *testing.T) {
+	t.Parallel()
+	f, in := epicCreateFixture(t)
+	projects, err := workspace.DefinedProjects(f.dependencies.Dependencies, filepath.Dir(f.wrapper))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := projects.Projects[0].Data().Deliveries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "new-epic.ply.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := CreateEpic(f.dependencies, in)
+	if err == nil || !strings.Contains(err.Error(), "Epic ID new-epic was delivered") || result.Effects.Worktree != "not_attempted" {
+		t.Fatalf("create = %+v %v", result, err)
+	}
+	r, err := f.dependencies.WorkItems.Snapshot(testWork(t, filepath.Dir(f.wrapper)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := r.Epics[0].RepoBindings[0].Worktree
+	adopt := EpicAdoptInput{EpicID: "new-epic", Title: "New Epic", ProjectID: "ply", RepoID: "ply", Worktree: parent.Locator, Ref: parent.Ref, ExpectedOID: parent.OID}
+	if _, err := AdoptEpic(f.dependencies, adopt); err == nil || !strings.Contains(err.Error(), "Epic ID new-epic was delivered") {
+		t.Fatalf("adopt = %v", err)
+	}
+	if _, err := os.Lstat(in.Path); !os.IsNotExist(err) {
+		t.Fatalf("refused create left a worktree: %v", err)
+	}
+}

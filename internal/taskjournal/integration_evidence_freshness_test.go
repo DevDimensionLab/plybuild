@@ -163,7 +163,7 @@ func TestIntegrationEvidenceJournalBatchCapturedSnapshot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertJournalEvidenceDowngraded(t, batch.Tasks["task"], path)
+			assertJournalEvidenceFromRegistryRead(t, s, batch.Tasks["task"], path)
 		})
 	}
 }
@@ -192,11 +192,30 @@ func TestIntegrationEvidenceJournalBatchFinalFreshness(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertJournalEvidenceDowngraded(t, batch.Tasks["task"], path)
-			if len(batch.Reasons) == 0 {
-				t.Fatal("batch omitted its freshness failure")
+			assertJournalEvidenceFromRegistryRead(t, s, batch.Tasks["task"], path)
+			if len(batch.Reasons) != 0 {
+				t.Fatalf("batch verified evidence a second time: %+v", batch.Reasons)
 			}
 		})
+	}
+}
+
+func assertJournalEvidenceFromRegistryRead(t *testing.T, s Service, snap Snapshot, path string) {
+	t.Helper()
+	found := false
+	for _, src := range snap.Sources {
+		if src.Locator == path {
+			found = true
+			if src.Status != "valid" {
+				t.Fatalf("evidence verified by the registry read was read again: %+v", src)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("integration object omitted from source provenance")
+	}
+	if _, err := taskwork.ReadViewBasis(s.Workspace); err == nil {
+		t.Fatal("next registry read accepted invalid evidence")
 	}
 }
 

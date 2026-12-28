@@ -408,8 +408,8 @@ func TestLoopWorktreeJobRunsOnItsOwnBranch(t *testing.T) {
 	}
 }
 
-// The Epic ID is taken when it is registered in any state, or its branch or
-// path exists. An archived Epic is never reused.
+// The Epic ID is taken when it is registered in any state, a delivery names
+// it, or its branch or path exists. An archived Epic is never reused.
 func TestLoopWorktreeEpicIDSkipsTakenIDs(t *testing.T) {
 	f := newLoopWorktreeFixture(t)
 	w := loopWorktrees{d: taskwork.SystemDependencies(), project: "a"}
@@ -436,6 +436,8 @@ func TestLoopWorktreeEpicIDSkipsTakenIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	create("sweep-20260101-6")
+	writeDeliveryRecordName(t, f.root, "a", "sweep-20260101-7.a-app")
+	create("sweep-20260101-8")
 	if pending, err := w.Pending("sweep-20260101-unknown"); err != nil || pending {
 		t.Fatalf("unknown Epic pending = %v, %v", pending, err)
 	}

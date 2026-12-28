@@ -139,7 +139,7 @@ func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
 		default:
 			entry.item.Phase = PipelineQueue
 			entry.created, _ = time.Parse(time.RFC3339Nano, item.CreatedAt)
-			entry.since = queuedSince(entry.created, item.StatusChanges, facts.Work[item.ID])
+			entry.since = queuedSince(entry.created, item.StatusChanges, append(slices.Clip(facts.Work[item.ID]), item.inWork...))
 			entry.priority, _ = strconv.Atoi(string(item.Priority))
 		}
 		if item.Phase == PhaseWaitingOnItem && item.WaitsOn != nil {

@@ -41,10 +41,21 @@ func contentReadBounded(path string, limit int, immutable bool) ([]byte, error) 
 	})
 }
 
-func contentReadBoundedWith(path string, limit int, immutable bool, ops contentReadOps) (data []byte, err error) {
-	if err = contentPhysical(path); err != nil {
+func contentReadBoundedWith(path string, limit int, immutable bool, ops contentReadOps) ([]byte, error) {
+	if err := contentPhysical(path); err != nil {
 		return nil, err
 	}
+	return contentReadFileBounded(path, limit, immutable, ops)
+}
+
+func contentReadInPhysicalDirectory(path string, limit int, immutable bool) ([]byte, error) {
+	return contentReadFileBounded(path, limit, immutable, contentReadOps{
+		lstat: os.Lstat,
+		open:  func(path string) (contentReadFile, error) { return os.Open(path) },
+	})
+}
+
+func contentReadFileBounded(path string, limit int, immutable bool, ops contentReadOps) (data []byte, err error) {
 	before, err := ops.lstat(path)
 	if err != nil {
 		return nil, err
