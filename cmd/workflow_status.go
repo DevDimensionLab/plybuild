@@ -59,7 +59,7 @@ func newWorkflowStatusCommandWithReader(read func(workspaceview.WorkflowStatusOp
 	}
 	command.Flags().StringVar(&format, "format", "text", "output format (text or json); --json is a local result shortcut")
 	command.Flags().IntVar(&schemaVersion, "schema-version", 1, "read schema (1 or 2)")
-	command.Flags().BoolVar(&includeAll, "all", false, "include untouched backlog, inactive work and registered completed work")
+	command.Flags().BoolVar(&includeAll, "all", false, "include untouched backlog, inactive work, registered completed work and the archived Epics in the archive")
 	command.Flags().String("project", "", "exact registered project ID")
 	command.Flags().String("repo", "", "exact registered repository ID")
 	command.Flags().String("epic", "", "exact registered Epic ID")

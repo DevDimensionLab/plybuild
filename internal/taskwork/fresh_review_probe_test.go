@@ -41,7 +41,7 @@ func TestFreshReviewFilteredTaskListSurvivesMissingCheckout(t *testing.T) {
 func TestFreshReviewRegisteredViewSurvivesMissingCheckout(t *testing.T) {
 	t.Parallel()
 	root, repo, d := durableFixture(t)
-	if _, err := ListEpics(d); err != nil {
+	if _, err := ListEpics(d, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(repo, repo+"-offline"); err != nil {

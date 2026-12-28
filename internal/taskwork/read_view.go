@@ -30,7 +30,17 @@ func (b ReadViewBasisSnapshot) TaskJournal(task TaskRecord) TaskJournalBasis {
 	return TaskJournalBasis{Workspace: b.Workspace, Task: task, Registry: owner.Registry, Work: owner.Work}
 }
 
+// ReadViewBasis reads the registries, without the archives.
 func ReadViewBasis(d Dependencies) (ReadViewBasisSnapshot, error) {
+	return readViewBasis(d, SnapshotWorkspace)
+}
+
+// ReadHistoryViewBasis is ReadViewBasis with the archives joined.
+func ReadHistoryViewBasis(d Dependencies) (ReadViewBasisSnapshot, error) {
+	return readViewBasis(d, SnapshotWorkspaceHistory)
+}
+
+func readViewBasis(d Dependencies, snapshot func(Dependencies, string) ([]ProjectRegistry, error)) (ReadViewBasisSnapshot, error) {
 	var out ReadViewBasisSnapshot
 	root, err := containingRegistrationWorkspace(d)
 	if err != nil {
@@ -61,7 +71,7 @@ func ReadViewBasis(d Dependencies) (ReadViewBasisSnapshot, error) {
 		}
 		out.registries[work.Registry()] = info
 	}
-	out.Registries, err = SnapshotWorkspace(d, ws.Root)
+	out.Registries, err = snapshot(d, ws.Root)
 	if err != nil {
 		return out, err
 	}

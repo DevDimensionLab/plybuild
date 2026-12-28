@@ -521,7 +521,11 @@ func adoptEpicAtRoot(dependencies Dependencies, input EpicAdoptInput, root strin
 				if err != nil {
 					return err
 				}
-				if err := epicCreateReservation(registry, repository.GitCommonDir, input.Ref, locator, input.EpicID); err != nil {
+				reserved, err := withArchive(dependencies, work, registry)
+				if err != nil {
+					return err
+				}
+				if err := epicCreateReservation(reserved, repository.GitCommonDir, input.Ref, locator, input.EpicID); err != nil {
 					return err
 				}
 				if existing, _ := findEpic(registry, input.EpicID); existing != nil {
@@ -546,7 +550,7 @@ func adoptEpicAtRoot(dependencies Dependencies, input EpicAdoptInput, root strin
 				if err != nil {
 					return err
 				}
-				if err := nativeReceiptReservation(registry, repository.GitCommonDir, input.Ref, locator); err != nil {
+				if err := nativeReceiptReservation(reserved, repository.GitCommonDir, input.Ref, locator); err != nil {
 					return err
 				}
 				// Several logical Epics may share one clean integration base. Only
@@ -963,12 +967,18 @@ func reconciliationError(taskID TaskID) error {
 	return workspace.WorkError(workspace.ErrorWorkReconciliation, fmt.Sprintf("Task %s worktree state requires reconciliation. Run `ply workspace task show %s --format json` to inspect the preserved intent and observation.", taskID, taskID), nil)
 }
 
-func ListEpics(dependencies Dependencies) (EpicListResult, error) {
+// ListEpics lists the Epics in the registries, and with all also the Epics in
+// the archives.
+func ListEpics(dependencies Dependencies, all bool) (EpicListResult, error) {
 	root, err := containingRegistrationWorkspace(dependencies)
 	if err != nil {
 		return EpicListResult{}, err
 	}
-	registries, err := SnapshotWorkspace(dependencies, root)
+	snapshot := SnapshotWorkspace
+	if all {
+		snapshot = SnapshotWorkspaceHistory
+	}
+	registries, err := snapshot(dependencies, root)
 	if err != nil {
 		return EpicListResult{}, err
 	}
@@ -989,7 +999,11 @@ func ListTasksWithFilters(dependencies Dependencies, filters TaskListFilters) (T
 	if err != nil {
 		return TaskListResult{}, err
 	}
-	registries, err := SnapshotWorkspace(dependencies, root)
+	snapshot := SnapshotWorkspace
+	if filters.All {
+		snapshot = SnapshotWorkspaceHistory
+	}
+	registries, err := snapshot(dependencies, root)
 	if err != nil {
 		return TaskListResult{}, err
 	}
@@ -1096,10 +1110,18 @@ func createTaskWorktreeLocked(dependencies Dependencies, root string, projects w
 		if err := memberPathConflict(dependencies.Files, projects, target); err != nil {
 			return err
 		}
-		if err := nativeReceiptReservation(registry, repository.GitCommonDir, sourceRef, target); err != nil {
+		work, err := workspace.DefinedProjectWork(root, task.ProjectID)
+		if err != nil {
 			return err
 		}
-		if err := epicCreateReservation(registry, repository.GitCommonDir, sourceRef, target, ""); err != nil {
+		reserved, err := withArchive(dependencies, work, registry)
+		if err != nil {
+			return err
+		}
+		if err := nativeReceiptReservation(reserved, repository.GitCommonDir, sourceRef, target); err != nil {
+			return err
+		}
+		if err := epicCreateReservation(reserved, repository.GitCommonDir, sourceRef, target, ""); err != nil {
 			return err
 		}
 		if targetExists {

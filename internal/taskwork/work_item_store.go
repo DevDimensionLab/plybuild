@@ -25,6 +25,7 @@ import (
 type WorkItemStore interface {
 	Snapshot(workspace.ProjectWork) (WorkItemRegistry, error)
 	SnapshotRegistrations(workspace.ProjectWork) (WorkItemRegistry, error)
+	SnapshotArchive(workspace.ProjectWork) ([]WorkItemRegistry, error)
 	WithLock(workspace.ProjectWork, func(WorkItemStoreSession) error) error
 }
 
@@ -106,6 +107,12 @@ func (session *systemWorkItemStoreSession) Snapshot() (WorkItemRegistry, error) 
 	return registry, nil
 }
 func (session *systemWorkItemStoreSession) Publish(registry WorkItemRegistry) error {
+	return session.publishChecked(registry, true)
+}
+
+// publishChecked publishes registry, with the checks that existing records
+// stay unchanged when transitions is set.
+func (session *systemWorkItemStoreSession) publishChecked(registry WorkItemRegistry, transitions bool) error {
 	if session.closed {
 		return workspace.WorkError(workspace.ErrorWorkStoreConflict, "work-item session lock period has ended", nil)
 	}
@@ -116,7 +123,7 @@ func (session *systemWorkItemStoreSession) Publish(registry WorkItemRegistry) er
 	if digest != session.definitionsDigest {
 		return workspace.WorkError(workspace.ErrorWorkStoreConflict, "definitions changed while holding runtime lock; retry", nil)
 	}
-	err = session.publish(registry)
+	err = session.publish(registry, transitions)
 	if err != nil {
 		session.confirmed, session.observed = nil, nil
 	}
@@ -273,7 +280,7 @@ func (store *systemWorkItemStore) readRegistryAs(work workspace.ProjectWork, dec
 	return registry, nil
 }
 
-func (session *systemWorkItemStoreSession) publish(registry WorkItemRegistry) error {
+func (session *systemWorkItemStoreSession) publish(registry WorkItemRegistry, transitions bool) error {
 	store, work := session.store, session.work
 	if store.contentScope != nil && store.contentScope.task == "" {
 		return queueError("task_goal_execution_conflict", "operation content dependencies are not bound")
@@ -282,14 +289,16 @@ func (session *systemWorkItemStoreSession) publish(registry WorkItemRegistry) er
 	if err != nil {
 		return err
 	}
-	if err := validateEpicCreateTransition(old, registry); err != nil {
-		return err
-	}
-	if err := validateQueueTransition(old, registry); err != nil {
-		return workspace.WorkError(workspace.ErrorWorkStoreConflict, err.Error(), err)
-	}
-	if err := validateTaskScopeTransition(old, registry, store.scope); err != nil {
-		return err
+	if transitions {
+		if err := validateEpicCreateTransition(old, registry); err != nil {
+			return err
+		}
+		if err := validateQueueTransition(old, registry); err != nil {
+			return workspace.WorkError(workspace.ErrorWorkStoreConflict, err.Error(), err)
+		}
+		if err := validateTaskScopeTransition(old, registry, store.scope); err != nil {
+			return err
+		}
 	}
 	contents, err := store.encodeStoredRegistry(work, &registry, old)
 	if err != nil {

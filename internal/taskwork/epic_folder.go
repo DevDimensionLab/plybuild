@@ -34,7 +34,7 @@ type epicFolder struct {
 // Project, what EpicBacklogPeriods gives and the working copies of its active
 // Epics.
 func EpicBacklogWork(work workspace.ProjectWork) (backlog.Periods, EpicFolders, error) {
-	registry, err := newSystemWorkItemStore().SnapshotRegistrations(work)
+	registry, err := newSystemWorkItemStore().snapshotHistory(work)
 	if err != nil {
 		return nil, EpicFolders{}, err
 	}

@@ -82,6 +82,23 @@ func TestWorkspaceTaskIntegratePassesExplicitRefreshParent(t *testing.T) {
 
 func boolCommandPointer(value bool) *bool { return &value }
 
+func TestWorkspaceTaskListAllReadsTheArchive(t *testing.T) {
+	var asked []bool
+	services := workspaceTaskServices{list: func(filters taskwork.TaskListFilters) (taskwork.TaskListResult, error) {
+		asked = append(asked, filters.All)
+		return taskwork.TaskListResult{Workspace: "/workspace"}, nil
+	}}
+	if _, err := executeTaskCommand(t, services, "list"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeTaskCommand(t, services, "list", "--all"); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 2 || asked[0] || !asked[1] {
+		t.Fatalf("list asked for the archive %v", asked)
+	}
+}
+
 func executeTaskCommand(t *testing.T, services workspaceTaskServices, args ...string) (string, error) {
 	t.Helper()
 	command := newWorkspaceTaskCommandWithServices(services)

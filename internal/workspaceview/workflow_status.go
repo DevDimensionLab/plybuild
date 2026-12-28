@@ -15,7 +15,11 @@ func ReadWorkflowStatus(d taskwork.Dependencies, o WorkflowStatusOptions) (Workf
 	if err := o.Filters.Validate(); err != nil {
 		return WorkflowStatus{}, err
 	}
-	s, err := LoadSnapshot(d)
+	load := LoadSnapshot
+	if o.IncludeAll {
+		load = LoadHistorySnapshot
+	}
+	s, err := load(d)
 	if err != nil {
 		return WorkflowStatus{}, err
 	}

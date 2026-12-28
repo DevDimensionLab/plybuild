@@ -5327,7 +5327,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "bool",
-            "usage": "include untouched backlog, inactive work and registered completed work"
+            "usage": "include untouched backlog, inactive work, registered completed work and the archived Epics in the archive"
           },
           {
             "annotations": {},
@@ -6789,8 +6789,21 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workspace epic list\n  ply workspace epic list --format json\n  ply workspace epic list --project ply",
+        "example": "  ply workspace epic list\n  ply workspace epic list --all\n  ply workspace epic list --format json\n  ply workspace epic list --project ply",
         "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "all",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "also list the archived Epics in the archive"
+          },
           {
             "annotations": {},
             "default": "text",
@@ -6841,7 +6854,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "List Epics registered in the containing Ply workspace. JSON includes current registered bases, worktrees, lifecycle and Task progress counts, including empty Epics. No live Git checks are performed.",
+        "long": "List Epics registered in the containing Ply workspace; --all also lists the archived Epics that ply workspace clean moved to the archive. JSON includes current registered bases, worktrees, lifecycle and Task progress counts, including empty Epics. No live Git checks are performed.",
         "path": "ply workspace epic list",
         "runnable": true,
         "short": "List registered Epics",
@@ -11891,6 +11904,19 @@
         "flags": [
           {
             "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "all",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "also list the Tasks of archived Epics in the archive"
+          },
+          {
+            "annotations": {},
             "default": "",
             "deprecated": "",
             "hidden": false,
@@ -12004,7 +12030,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "List all Tasks registered in the containing Ply workspace. Project, repository and Epic filters work independently and combine as exact AND filters, without an implicit working-directory selection. Use --ready for the prioritized queue; an explicit queue target requires all three of --project, --repo and --epic. Use --progress for a versioned registered progress projection with explicit lifecycle and provenance; the ordinary mode keeps its existing contract.",
+        "long": "List the Tasks registered in the containing Ply workspace; --all also lists the Tasks of archived Epics that ply workspace clean moved to the archive. Project, repository and Epic filters work independently and combine as exact AND filters, without an implicit working-directory selection. Use --ready for the prioritized queue; an explicit queue target requires all three of --project, --repo and --epic. Use --progress for a versioned registered progress projection with explicit lifecycle and provenance; the ordinary mode keeps its existing contract.",
         "path": "ply workspace task list",
         "runnable": true,
         "short": "List registered Tasks",
@@ -22612,7 +22638,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Remove entries under each agent's workspace .build/tmp directory when their newest file or directory modification is at least two days old. In the machine state, remove a post in $XDG_STATE_HOME/ply/agents when Herdr does not know its session and the post has not changed for 30 days; when Herdr cannot be read, every post is kept, and a linked directory or post is never followed or removed. In every Project, delete the Assignments that were marked done more than two days ago, each with its lifecycle and delivery log. Delete available messages to delegates, developers and reviewers when both the message and the observed absence of its recipient are more than two days old. Keep messages to defined agents. Delete cards more than 48 hours after their answer or withdrawal. Keep linked backlog waiting periods. Delete Loop runs that ended more than 48 hours ago, except each job's newest run, newest successful run and newest run with a worktree. Archive Tasks whose worktree was removed; this archiving is not counted as activity. Remove symbolic links without following them. Report deletions, errors and the sizes of workspace temp and repository .build directories. Notify once per day for a workspace disk above 80% used or a repository .build directory above 50 GB. Use --dry-run to preview.",
+        "long": "Remove entries under each agent's workspace .build/tmp directory when their newest file or directory modification is at least two days old. In the machine state, remove a post in $XDG_STATE_HOME/ply/agents when Herdr does not know its session and the post has not changed for 30 days; when Herdr cannot be read, every post is kept, and a linked directory or post is never followed or removed. In every Project, delete the Assignments that were marked done more than two days ago, each with its lifecycle and delivery log. Delete available messages to delegates, developers and reviewers when both the message and the observed absence of its recipient are more than two days old. Keep messages to defined agents. Delete cards more than 48 hours after their answer or withdrawal. Keep linked backlog waiting periods. Delete Loop runs that ended more than 48 hours ago, except each job's newest run, newest successful run and newest run with a worktree. Archive Tasks whose worktree was removed; this archiving is not counted as activity. Move each archived Epic that has nothing left to do (no open creation, base update or integration, no Task worktree, every Task with a lifecycle of its own archived), with its Tasks and records, from the registry to the archive (data/work/archive/epics), which only show, --all and history reads open; setting the Epic's lifecycle to another state brings it back. Remove symbolic links without following them. Report deletions, errors and the sizes of workspace temp and repository .build directories. Notify once per day for a workspace disk above 80% used or a repository .build directory above 50 GB. Use --dry-run to preview.",
         "path": "ply workspace clean",
         "runnable": true,
         "short": "Remove stale agent temporary files and report disk usage",

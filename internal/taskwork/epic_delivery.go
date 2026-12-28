@@ -33,24 +33,48 @@ func LocateEpicDelivery(d Dependencies, epicID EpicID, repoID workspace.RepoID) 
 		if err != nil {
 			return err
 		}
-		epic, _ := findEpic(registry, epicID)
-		if epic == nil {
-			return workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Epic %s is not registered", epicID), nil)
-		}
-		binding, _ := findEpicRepo(*epic, repoID)
-		if binding == nil {
-			return workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Epic %s has no binding for repository %s", epicID, repoID), nil)
-		}
-		out.Project, out.Repo, err = projectAndRepo(projects, work.Project, repoID)
-		out.Work = work
-		out.Title, out.Binding = epic.Title, *binding
-		out.BacklogItems = epic.BacklogItems
+		out, err = epicDeliveryTarget(projects, work, registry, epicID, repoID)
 		return err
 	})
+	if isWorkNotFound(err) {
+		err = archivedEpicDeliveryTarget(d, root, epicID, repoID, &out)
+	}
 	if err != nil {
 		return EpicDeliveryTarget{}, mapMutationError(err)
 	}
 	return out, nil
+}
+
+// archivedEpicDeliveryTarget reads the target of an Epic in the archive, so a
+// completed delivery can be read again; nothing in the archive is changed.
+func archivedEpicDeliveryTarget(d Dependencies, root string, epicID EpicID, repoID workspace.RepoID, out *EpicDeliveryTarget) error {
+	work, registry, _, err := locateEpicHistory(d, root, epicID)
+	if err != nil {
+		return err
+	}
+	return d.ProjectLocks.WithSnapshotLock(root, func(projects workspace.ProjectSnapshot) error {
+		target, err := epicDeliveryTarget(projects, work, registry, epicID, repoID)
+		*out = target
+		return err
+	})
+}
+
+func epicDeliveryTarget(projects workspace.ProjectSnapshot, work workspace.ProjectWork, registry WorkItemRegistry, epicID EpicID, repoID workspace.RepoID) (EpicDeliveryTarget, error) {
+	var out EpicDeliveryTarget
+	epic, _ := findEpic(registry, epicID)
+	if epic == nil {
+		return out, workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Epic %s is not registered", epicID), nil)
+	}
+	binding, _ := findEpicRepo(*epic, repoID)
+	if binding == nil {
+		return out, workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Epic %s has no binding for repository %s", epicID, repoID), nil)
+	}
+	var err error
+	out.Project, out.Repo, err = projectAndRepo(projects, work.Project, repoID)
+	out.Work = work
+	out.Title, out.Binding = epic.Title, *binding
+	out.BacklogItems = epic.BacklogItems
+	return out, err
 }
 
 // LocateProjectRepo reads a registered repository of a Project with its

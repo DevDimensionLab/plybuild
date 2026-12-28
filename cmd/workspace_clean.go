@@ -17,6 +17,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/delivery"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -91,6 +92,11 @@ type workspaceCleanArchives struct {
 	WouldArchive *int `json:"would_archive,omitempty"`
 }
 
+type workspaceCleanMoves struct {
+	Moved     int  `json:"moved"`
+	WouldMove *int `json:"would_move,omitempty"`
+}
+
 type workspaceCleanResult struct {
 	DryRun      bool                    `json:"dry_run"`
 	Deleted     workspaceCleanCount     `json:"deleted"`
@@ -100,6 +106,7 @@ type workspaceCleanResult struct {
 	Cards       workspaceCleanDeletions `json:"cards"`
 	LoopRuns    workspaceCleanDeletions `json:"loop_runs"`
 	Tasks       workspaceCleanArchives  `json:"archived_tasks"`
+	Epics       workspaceCleanMoves     `json:"moved_epics"`
 	Failures    []workspaceCleanIssue   `json:"failures"`
 	Areas       []workspaceCleanArea    `json:"areas"`
 	DiskUsed    *float64                `json:"disk_used_percent"`
@@ -119,6 +126,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			"Delete cards more than 48 hours after their answer or withdrawal. Keep linked backlog waiting periods. " +
 			"Delete Loop runs that ended more than 48 hours ago, except each job's newest run, newest successful run and newest run with a worktree. " +
 			"Archive Tasks whose worktree was removed; this archiving is not counted as activity. " +
+			"Move each archived Epic that has nothing left to do (no open creation, base update or integration, no Task worktree, every Task with a lifecycle of its own archived), with its Tasks and records, from the registry to the archive (data/work/archive/epics), which only show, --all and history reads open; setting the Epic's lifecycle to another state brings it back. " +
 			"Remove symbolic links without following them. Report deletions, errors and the sizes of workspace temp and repository .build directories. " +
 			"Notify once per day for a workspace disk above 80% used or a repository .build directory above 50 GB. Use --dry-run to preview.",
 		Args: viewNoArgs,
@@ -150,12 +158,14 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 				result.Cards.WouldDelete = new(int)
 				result.LoopRuns.WouldDelete = new(int)
 				result.Tasks.WouldArchive = new(int)
+				result.Epics.WouldMove = new(int)
 			}
 			now := d.WorkClock.Now()
 			result.cleanTemp(dir, now.Add(-workspaceCleanAge))
 			result.cleanCards(root, projects.Projects, now.Add(-humaninput.Retention))
 			result.cleanLoopRuns(projects.Projects, now.Add(-workspaceCleanAge))
 			result.archiveSettledTasks(d, root)
+			result.moveSettledEpics(d, root, projects.Projects)
 			result.cleanProjectData(env, root, projects.Projects, d.WorkClock.Now)
 			result.measureBuilds(d, root, projects)
 			result.addAlerts(env, root)
@@ -169,6 +179,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 				loop.Count{Label: "Slettede kort", Value: result.Cards.Deleted, Effect: loop.Removed},
 				loop.Count{Label: "Slettede kjøringer", Value: result.LoopRuns.Deleted, Effect: loop.Removed},
 				loop.Count{Label: "Arkiverte Tasks", Value: result.Tasks.Archived, Effect: loop.Changed},
+				loop.Count{Label: "Epics flyttet til arkivet", Value: result.Epics.Moved, Effect: loop.Changed},
 			)
 		},
 	}
@@ -326,6 +337,89 @@ func (r *workspaceCleanResult) archiveSettledTasks(d taskwork.Dependencies, root
 			r.Tasks.Archived += len(settled)
 		}
 	}
+}
+
+func (r *workspaceCleanResult) moveSettledEpics(d taskwork.Dependencies, root string, projects []workspace.ProjectRecord) {
+	for _, project := range projects {
+		work, err := project.Work(root)
+		if err != nil {
+			r.failure(string(project.ID), err)
+			continue
+		}
+		settled, err := taskwork.ArchiveSettledEpics(d, work, !r.DryRun, epicGuard(d, root, project, work))
+		if err != nil {
+			r.failure(work.Dir, err)
+			continue
+		}
+		if r.DryRun {
+			*r.Epics.WouldMove += len(settled)
+		} else {
+			r.Epics.Moved += len(settled)
+		}
+	}
+}
+
+// epicGuard reads what is open elsewhere for the archived Epics of project
+// and decides under the store lock of its questions, so no question is
+// created between the read and the move.
+func epicGuard(d taskwork.Dependencies, root string, project workspace.ProjectRecord, work workspace.ProjectWork) taskwork.EpicGuard {
+	return func(decide func(taskwork.EpicOpenElsewhere) error) error {
+		return humaninput.WithStoreLock(work, func() error {
+			elsewhere, err := epicsOpenElsewhere(d, root, project)
+			if err != nil {
+				return err
+			}
+			return decide(elsewhere)
+		})
+	}
+}
+
+// epicsOpenElsewhere is what keeps archived Epics of project in the registry
+// outside it: cards that wait for an answer about an Epic or one of its
+// Tasks, and deliveries of the Epic that are not installed, integrated or
+// reverted.
+func epicsOpenElsewhere(d taskwork.Dependencies, root string, project workspace.ProjectRecord) (taskwork.EpicOpenElsewhere, error) {
+	waiting := map[string]bool{}
+	state := humaninput.StateWaiting
+	query := humaninput.ListQuery{ProjectID: string(project.ID), State: &state, Limit: humaninput.MaxListLimit}
+	for {
+		page, err := humaninput.List(humaninput.Dependencies{Workspace: d}, root, query)
+		if err != nil {
+			return nil, err
+		}
+		for _, question := range page.Questions {
+			if question.Scope.TaskID != nil {
+				waiting[*question.Scope.TaskID] = true
+			}
+			waiting[question.Scope.ActivityID] = true
+		}
+		if page.NextCursor == nil {
+			break
+		}
+		query.Cursor = page.NextCursor
+	}
+	dir, err := project.Data().Deliveries()
+	if err != nil {
+		return nil, err
+	}
+	records, err := delivery.List(dir)
+	if err != nil {
+		return nil, err
+	}
+	unfinished := map[string]bool{}
+	for _, record := range records {
+		switch record.Status {
+		case delivery.StatusInstalled, delivery.StatusIntegrated, delivery.StatusReverted:
+		default:
+			unfinished[record.EpicID] = true
+		}
+	}
+	return func(epic taskwork.EpicID, tasks []taskwork.TaskID) bool {
+		if unfinished[string(epic)] || waiting[string(epic)] {
+			return true
+		}
+		return slices.ContainsFunc(tasks, func(task taskwork.TaskID) bool { return waiting[string(task)] })
+	}, nil
 }
 
 func (r *workspaceCleanResult) cleanAssignments(projects []workspace.ProjectRecord, doneBefore time.Time, recipients map[string][]agentregister.Record) {
@@ -710,10 +804,10 @@ func writeWorkspaceClean(c *cobra.Command, r workspaceCleanResult) error {
 	if r.DryRun {
 		lines = append(lines, fmt.Sprintf("Would remove %d entries (%d bytes)", r.WouldDelete.Entries, r.WouldDelete.Bytes))
 		lines = append(lines, r.WouldDelete.Paths...)
-		lines = append(lines, fmt.Sprintf("Would remove %d done assignments", *r.Assignments.WouldDelete), fmt.Sprintf("Would remove %d unanswered messages", *r.Unanswered.WouldDelete), fmt.Sprintf("Would remove %d cards", *r.Cards.WouldDelete), fmt.Sprintf("Would remove %d loop runs", *r.LoopRuns.WouldDelete), fmt.Sprintf("Would archive %d Tasks with a removed worktree", *r.Tasks.WouldArchive))
+		lines = append(lines, fmt.Sprintf("Would remove %d done assignments", *r.Assignments.WouldDelete), fmt.Sprintf("Would remove %d unanswered messages", *r.Unanswered.WouldDelete), fmt.Sprintf("Would remove %d cards", *r.Cards.WouldDelete), fmt.Sprintf("Would remove %d loop runs", *r.LoopRuns.WouldDelete), fmt.Sprintf("Would archive %d Tasks with a removed worktree", *r.Tasks.WouldArchive), fmt.Sprintf("Would move %d archived Epics to the archive", *r.Epics.WouldMove))
 	} else {
 		lines = append(lines, fmt.Sprintf("Removed %d entries (%d bytes)", r.Deleted.Entries, r.Deleted.Bytes))
-		lines = append(lines, fmt.Sprintf("Removed %d done assignments", r.Assignments.Deleted), fmt.Sprintf("Removed %d unanswered messages", r.Unanswered.Deleted), fmt.Sprintf("Removed %d cards", r.Cards.Deleted), fmt.Sprintf("Removed %d loop runs", r.LoopRuns.Deleted), fmt.Sprintf("Archived %d Tasks with a removed worktree", r.Tasks.Archived))
+		lines = append(lines, fmt.Sprintf("Removed %d done assignments", r.Assignments.Deleted), fmt.Sprintf("Removed %d unanswered messages", r.Unanswered.Deleted), fmt.Sprintf("Removed %d cards", r.Cards.Deleted), fmt.Sprintf("Removed %d loop runs", r.LoopRuns.Deleted), fmt.Sprintf("Archived %d Tasks with a removed worktree", r.Tasks.Archived), fmt.Sprintf("Moved %d archived Epics to the archive", r.Epics.Moved))
 	}
 	for _, issue := range r.Failures {
 		lines = append(lines, fmt.Sprintf("%s: %s", issue.Path, issue.Error))

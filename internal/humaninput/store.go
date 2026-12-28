@@ -489,6 +489,12 @@ func publish(path string, v any) error {
 	return privatestore.PrivateWriteOnce(path, canonical(v))
 }
 
+// WithStoreLock runs fn under the store lock of work's questions; no question
+// is created, answered or removed meanwhile.
+func WithStoreLock(work workspace.ProjectWork, fn func() error) error {
+	return withLock(store{work}, fn)
+}
+
 // withLock holds the store lock of s. The Project's work directory is made
 // first, so a missing wrapper is never created.
 func withLock(s store, fn func() error) error {

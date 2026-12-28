@@ -100,7 +100,7 @@ func (w loopWorktrees) Create(r loop.WorktreeRequest) (loop.RunWorktree, error) 
 // registered as an Epic or Epic create in the workspace, in any state, that
 // no delivery names, and whose branch and path do not exist.
 func (w loopWorktrees) freeEpicID(repo workspace.RepoID, prefix, parent string) (string, error) {
-	registered, err := taskwork.ListEpics(w.d)
+	registered, err := taskwork.ListEpics(w.d, true)
 	if err != nil {
 		return "", err
 	}

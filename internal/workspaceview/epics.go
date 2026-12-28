@@ -11,6 +11,7 @@ const EpicListKind = "WorkspaceEpicListReadback@2"
 
 type EpicFilters struct {
 	ProjectID *workspace.ProjectID `json:"project_id"`
+	All       bool                 `json:"-"` // also the Epics in the archives
 }
 
 type EpicBase struct {
@@ -67,7 +68,11 @@ func ReadEpics(d taskwork.Dependencies, filters EpicFilters) (EpicList, error) {
 	if err := (taskwork.TaskListFilters{ProjectID: filters.ProjectID}).Validate(); err != nil {
 		return EpicList{}, err
 	}
-	s, err := LoadSnapshot(d)
+	load := LoadSnapshot
+	if filters.All {
+		load = LoadHistorySnapshot
+	}
+	s, err := load(d)
 	if err != nil {
 		return EpicList{}, err
 	}

@@ -179,8 +179,9 @@ func newWorkspaceTaskCommandWithServices(services workspaceTaskServices) *cobra.
 	show.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	setWorkFlagErrors(show)
 	var filterEpic, filterProject, filterRepo, listFormat string
+	var listAll bool
 	filters := func(cmd *cobra.Command) taskwork.TaskListFilters {
-		var f taskwork.TaskListFilters
+		f := taskwork.TaskListFilters{All: listAll}
 		if cmd.Flags().Changed("project") {
 			id := workspace.ProjectID(filterProject)
 			f.ProjectID = &id
@@ -195,7 +196,7 @@ func newWorkspaceTaskCommandWithServices(services workspaceTaskServices) *cobra.
 		}
 		return f
 	}
-	list := &cobra.Command{Use: "list", Short: "List registered Tasks", Long: "List all Tasks registered in the containing Ply workspace. Project, repository and Epic filters work independently and combine as exact AND filters, without an implicit working-directory selection.", Example: "  ply workspace task list\n  ply workspace task list --project ply --repo ply\n  ply workspace task list --epic ply-agentic-workflow-support --format json", Args: func(cmd *cobra.Command, args []string) error {
+	list := &cobra.Command{Use: "list", Short: "List registered Tasks", Long: "List the Tasks registered in the containing Ply workspace; --all also lists the Tasks of archived Epics that ply workspace clean moved to the archive. Project, repository and Epic filters work independently and combine as exact AND filters, without an implicit working-directory selection.", Example: "  ply workspace task list\n  ply workspace task list --project ply --repo ply\n  ply workspace task list --epic ply-agentic-workflow-support --format json", Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) != 0 {
 			return workspace.WorkInvalidArguments(fmt.Sprintf("expected no positional arguments, got %d", len(args)))
 		}
@@ -230,6 +231,7 @@ func newWorkspaceTaskCommandWithServices(services workspaceTaskServices) *cobra.
 	list.Flags().StringVar(&filterProject, "project", "", "filter by Project ID; with --ready, requires --repo and --epic")
 	list.Flags().StringVar(&filterRepo, "repo", "", "filter by repository ID; with --ready, requires --project and --epic")
 	list.Flags().StringVar(&listFormat, "format", "text", "output format (text or json)")
+	list.Flags().BoolVar(&listAll, "all", false, "also list the Tasks of archived Epics in the archive")
 	setWorkFlagErrors(list)
 	worktree := newWorkspaceTaskWorktreeCommand(services)
 	command.AddCommand(create, show, list, worktree, newWorkspaceTaskIntegrateCommand(services))

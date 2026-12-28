@@ -103,7 +103,7 @@ func TestTaskShowAndListFindItemsInEitherProject(t *testing.T) {
 	if err != nil || len(tasks.Tasks) != 2 || tasks.Tasks[0].ID != "alpha-task" || tasks.Tasks[1].ID != "beta-task" {
 		t.Fatalf("list: %+v %v", tasks.Tasks, err)
 	}
-	epics, err := ListEpics(d)
+	epics, err := ListEpics(d, false)
 	if err != nil || len(epics.Epics) != 2 {
 		t.Fatalf("Epic list: %+v %v", epics.Epics, err)
 	}

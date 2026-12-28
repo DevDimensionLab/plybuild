@@ -375,7 +375,15 @@ func syncTaskRegistry(work workspace.ProjectWork) error {
 func publishTaskContent(d Dependencies, work workspace.ProjectWork, session WorkItemStoreSession, r WorkItemRegistry, task TaskRecord, projects workspace.ProjectSnapshot, draft canonicaljson.Object, operation string, request []byte, result *TaskContentMutationResult, creating bool) error {
 	m := contentFields(draft)
 	key := result.PublicationKey
-	if existing := taskPublication(r, key); existing != nil {
+	if existing := taskPublication(r, key); existing == nil {
+		reserved, e := withArchive(d, work, r)
+		if e != nil {
+			return e
+		}
+		if taskPublication(reserved, key) != nil {
+			return contentError("task_content_publication_conflict", "publication key already identifies a publication of an archived Epic", nil)
+		}
+	} else {
 		if existing.TaskID != task.ID || existing.IntentSHA256 != result.IntentSHA256 {
 			return contentError("task_content_publication_conflict", "publication key already identifies different input", nil)
 		}

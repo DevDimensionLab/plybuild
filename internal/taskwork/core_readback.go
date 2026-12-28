@@ -15,6 +15,7 @@ type TaskListFilters struct {
 	ProjectID *workspace.ProjectID `json:"project_id"`
 	RepoID    *workspace.RepoID    `json:"repo_id"`
 	EpicID    *EpicID              `json:"epic_id"`
+	All       bool                 `json:"-"` // also the Tasks of archived Epics in the archive
 }
 
 func (f TaskListFilters) Validate() error {

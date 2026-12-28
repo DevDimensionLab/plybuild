@@ -348,7 +348,15 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 		if e = memberPathConflict(d.Files, projects, target); e != nil {
 			return e
 		}
-		if e = epicCreateReservation(r, repo.GitCommonDir, "refs/heads/"+in.Branch, target, in.EpicID); e != nil {
+		work, e := workspace.DefinedProjectWork(root, in.ProjectID)
+		if e != nil {
+			return e
+		}
+		reserved, e := withArchive(d, work, r)
+		if e != nil {
+			return e
+		}
+		if e = epicCreateReservation(reserved, repo.GitCommonDir, "refs/heads/"+in.Branch, target, in.EpicID); e != nil {
 			return e
 		}
 		parent, e := d.WorkGit.ObserveRef(repo, in.ParentRef)
@@ -358,23 +366,23 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 		if !parent.Exists || parent.OID != in.ExpectedParentOID {
 			return workspace.WorkError(workspace.ErrorWorkParentStale, fmt.Sprintf("explicit parent %s must point at the expected OID; inspect git show-ref", in.ParentRef), nil)
 		}
-		if e = epicCreateReservation(r, repo.GitCommonDir, in.ParentRef, "", in.EpicID); e != nil {
+		if e = epicCreateReservation(reserved, repo.GitCommonDir, in.ParentRef, "", in.EpicID); e != nil {
 			return e
 		}
-		for _, ep := range r.Epics {
+		for _, ep := range reserved.Epics {
 			for _, b := range ep.RepoBindings {
 				if b.GitCommonDir == repo.GitCommonDir && (b.Worktree.Ref == in.ParentRef || b.Worktree.Ref == "refs/heads/"+in.Branch || workspace.PathOverlap(b.Worktree.Locator, target)) {
 					return workspace.WorkError(workspace.ErrorWorkIdentityConflict, "parent or target belongs to an Epic; select an ordinary parent and vacant target", nil)
 				}
 			}
 		}
-		if e = nativeReceiptReservation(r, repo.GitCommonDir, in.ParentRef, ""); e != nil {
+		if e = nativeReceiptReservation(reserved, repo.GitCommonDir, in.ParentRef, ""); e != nil {
 			return e
 		}
-		if e = nativeReceiptReservation(r, repo.GitCommonDir, "refs/heads/"+in.Branch, target); e != nil {
+		if e = nativeReceiptReservation(reserved, repo.GitCommonDir, "refs/heads/"+in.Branch, target); e != nil {
 			return e
 		}
-		for _, t := range r.WorktreeOperations {
+		for _, t := range reserved.WorktreeOperations {
 			if t.GitCommonDir == repo.GitCommonDir && (t.SourceRef == in.ParentRef || t.SourceRef == "refs/heads/"+in.Branch || workspace.PathOverlap(t.TargetLocator, target)) {
 				return workspace.WorkError(workspace.ErrorWorkIdentityConflict, "parent or target reserved by a Task; inspect task show", nil)
 			}

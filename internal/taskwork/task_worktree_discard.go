@@ -126,7 +126,7 @@ func discardTaskWorktreeLocked(d Dependencies, projects workspace.ProjectSnapsho
 	}
 	if result.Lifecycle != LifecycleArchived {
 		var archived WorkItemLifecycleMutation
-		if err = publishLifecycle(d, work, archive, workspaceMetadataPublisher{}, &archived); err != nil {
+		if err = publishLifecycle(d, work, archive, workspaceMetadataPublisher{}, &archived, func() error { return nil }); err != nil {
 			return err
 		}
 		result.Lifecycle = archived.Lifecycle

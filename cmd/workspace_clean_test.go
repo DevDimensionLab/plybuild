@@ -20,6 +20,8 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/delivery"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -554,7 +556,7 @@ func TestWorkspaceCleanWritesAReceiptInALoopRun(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "Removed 1 entries") || !strings.Contains(out, "\nArchived 0 Tasks with a removed worktree\n") || strings.Contains(out, "PlyLoopResult") {
 		t.Fatalf("clean in a loop run %q, %v", out, err)
 	}
-	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"},{"label":"Slettede oppdrag","value":0,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"},{"label":"Slettede kjøringer","value":0,"effect":"removed"},{"label":"Arkiverte Tasks","value":0,"effect":"changed"}]}` + "\n"
+	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"},{"label":"Slettede oppdrag","value":0,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"},{"label":"Slettede kjøringer","value":0,"effect":"removed"},{"label":"Arkiverte Tasks","value":0,"effect":"changed"},{"label":"Epics flyttet til arkivet","value":0,"effect":"changed"}]}` + "\n"
 	if got := readLoopResult(t, result); got != want {
 		t.Fatalf("receipt %q", got)
 	}
@@ -657,7 +659,7 @@ func TestWorkspaceCleanRemovesAssignmentsDoneForMoreThanFortyEightHours(t *testi
 					t.Errorf("%s ASSIGNMENT-%d stored %v, want %v", filepath.Base(filepath.Dir(filepath.Dir(check.directory))), check.number, got, check.want)
 				}
 			}
-			want := fmt.Sprintf(`{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":0,"effect":"removed"},{"label":"Slettede oppdrag","value":%d,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"},{"label":"Slettede kjøringer","value":0,"effect":"removed"},{"label":"Arkiverte Tasks","value":0,"effect":"changed"}]}`, removedCount) + "\n"
+			want := fmt.Sprintf(`{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":0,"effect":"removed"},{"label":"Slettede oppdrag","value":%d,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"},{"label":"Slettede kjøringer","value":0,"effect":"removed"},{"label":"Arkiverte Tasks","value":0,"effect":"changed"},{"label":"Epics flyttet til arkivet","value":0,"effect":"changed"}]}`, removedCount) + "\n"
 			if got := readLoopResult(t, receipt); got != want {
 				t.Fatalf("receipt %q, want %q", got, want)
 			}
@@ -921,5 +923,76 @@ func TestWorkspaceCleanRemovesLoopRunsEndedMoreThanFortyEightHoursAgo(t *testing
 	runs, err := store.Runs("record", loop.MaxLimit)
 	if err != nil || len(runs) != 2 || runs[0].ID != "newest" || runs[1].ID != "boundary" {
 		t.Fatalf("kept %+v, %v", runs, err)
+	}
+}
+
+func TestWorkspaceCleanKeepsArchivedEpicsWithACardOrAnUnfinishedDelivery(t *testing.T) {
+	w := newInWorkWorld(t)
+	shown, err := workspace.ShowProject(w.d.Dependencies, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := shown.Project
+	writePublicationDeliveryRecord(t, project, delivery.Record{ID: "failed.code", Status: delivery.StatusInstallFailed, Basis: delivery.BasisMandate})
+	writePublicationDeliveryRecord(t, project, delivery.Record{ID: "installed.code", Status: delivery.StatusInstalled, Basis: delivery.BasisMandate})
+	if _, err := w.createEpic("work"); err != nil {
+		t.Fatal(err)
+	}
+	w.workspace(t, "task", "create", "asked-task", "--title", "Asked", "--description", "Asked about", "--epic", "work", "--project", "example", "--repo", "code")
+	d := humaninput.SystemDependencies()
+	d.Now = func() time.Time { return historyTime(1) }
+	task := "asked-task"
+	ask := humaninput.QuestionDraft{Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, PublicationKey: "clean/asked", ActivityID: "asked", ActivityTitle: "Asked", ProjectID: "example", Provider: "codex", OriginCWD: w.repo, Text: "Which format?", Reason: "Choose a format.", AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{}, BacklogItems: []string{}}
+	if _, err := humaninput.AskDraft(d, w.root, ask); err != nil {
+		t.Fatal(err)
+	}
+	repo := "code"
+	ask.PublicationKey, ask.ActivityID, ask.TaskID, ask.RepoID = "clean/task", "other", &task, &repo
+	if _, err := humaninput.AskDraft(d, w.root, ask); err != nil {
+		t.Fatal(err)
+	}
+	open, err := epicsOpenElsewhere(w.d, w.root, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		epic  taskwork.EpicID
+		tasks []taskwork.TaskID
+		want  bool
+	}{
+		{"failed", nil, true},
+		{"installed", nil, false},
+		{"asked", nil, true},
+		{"quiet", []taskwork.TaskID{"asked-task"}, true},
+		{"quiet", []taskwork.TaskID{"other-task"}, false},
+	} {
+		if got := open(c.epic, c.tasks); got != c.want {
+			t.Errorf("open(%s, %v) = %v, want %v", c.epic, c.tasks, got, c.want)
+		}
+	}
+}
+
+func TestWorkspaceCleanDecidesUnderTheQuestionStoreLock(t *testing.T) {
+	w := newInWorkWorld(t)
+	shown, err := workspace.ShowProject(w.d.Dependencies, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := shown.Project.Work(w.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var busy []bool
+	err = epicGuard(w.d, w.root, shown.Project, work)(func(taskwork.EpicOpenElsewhere) error {
+		lock, err := filelock.Acquire(filepath.Join(work.HumanInput(), "store.lock"), filelock.Options{Nonblocking: true})
+		if err == nil {
+			busy = append(busy, false)
+			return lock.Release()
+		}
+		busy = append(busy, errors.Is(err, filelock.ErrBusy))
+		return nil
+	})
+	if err != nil || !slices.Equal(busy, []bool{true}) {
+		t.Fatalf("decided without the question store lock: %v %v", busy, err)
 	}
 }

@@ -71,7 +71,11 @@ func ReadTaskList(d taskwork.Dependencies, filters taskwork.TaskListFilters) (Ta
 	if err := filters.Validate(); err != nil {
 		return TaskList{}, err
 	}
-	s, err := LoadSnapshot(d)
+	load := LoadSnapshot
+	if filters.All {
+		load = LoadHistorySnapshot
+	}
+	s, err := load(d)
 	if err != nil {
 		return TaskList{}, err
 	}
@@ -83,6 +87,15 @@ func ReadTaskList(d taskwork.Dependencies, filters taskwork.TaskListFilters) (Ta
 	return BuildTaskList(s, filters, process)
 }
 
+func snapshotHasTask(s *Snapshot, id taskwork.TaskID) bool {
+	for _, task := range s.Registry.Tasks {
+		if task.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func ReadTask(d taskwork.Dependencies, id taskwork.TaskID) (TaskReadback, error) {
 	if _, err := taskwork.ParseTaskID(string(id)); err != nil {
 		return TaskReadback{}, err
@@ -91,11 +104,12 @@ func ReadTask(d taskwork.Dependencies, id taskwork.TaskID) (TaskReadback, error)
 	if err != nil {
 		return TaskReadback{}, err
 	}
-	found := false
-	for _, task := range s.Registry.Tasks {
-		found = found || task.ID == id
+	if !snapshotHasTask(s, id) {
+		if s, err = LoadHistorySnapshot(d); err != nil {
+			return TaskReadback{}, err
+		}
 	}
-	if !found {
+	if !snapshotHasTask(s, id) {
 		return TaskReadback{}, notFound("Task", string(id))
 	}
 	process := readProgressProcess(d, s, false)

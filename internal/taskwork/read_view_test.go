@@ -9,7 +9,12 @@ import (
 
 type countingViewWorkItems struct {
 	WorkItemStore
-	snapshots, registrations, locks int
+	snapshots, registrations, locks, archives int
+}
+
+func (s *countingViewWorkItems) SnapshotArchive(root workspace.ProjectWork) ([]WorkItemRegistry, error) {
+	s.archives++
+	return s.WorkItemStore.SnapshotArchive(root)
 }
 
 func (s *countingViewWorkItems) Snapshot(root workspace.ProjectWork) (WorkItemRegistry, error) {

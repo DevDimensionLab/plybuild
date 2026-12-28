@@ -316,7 +316,9 @@ func addWorkspaceTaskProgressCommands(task *cobra.Command, d taskwork.Dependenci
 				}
 				return writeView(c, r, "Registered Task progress in Ply workspace "+r.Workspace.Root+":", []string{fmt.Sprintf("%s: %s (%s; %s)", r.Task.TaskID, viewTitle(r.Task.Title), r.Task.Progress.State, r.Task.Lifecycle)})
 			}
-			r, err := workspaceview.ReadTaskList(d, viewTaskFilters(c))
+			filters := viewTaskFilters(c)
+			filters.All, _ = c.Flags().GetBool("all")
+			r, err := workspaceview.ReadTaskList(d, filters)
 			if err != nil {
 				return err
 			}
@@ -349,7 +351,8 @@ func addWorkspaceEpicReadCommands(epic *cobra.Command, d taskwork.Dependencies) 
 			if viewFormat(c) == "text" && !c.Flags().Changed("project") {
 				return originalRun(c, args)
 			}
-			r, err := workspaceview.ReadEpics(d, workspaceview.EpicFilters{ProjectID: viewTaskFilters(c).ProjectID})
+			all, _ := c.Flags().GetBool("all")
+			r, err := workspaceview.ReadEpics(d, workspaceview.EpicFilters{ProjectID: viewTaskFilters(c).ProjectID, All: all})
 			if err != nil {
 				return err
 			}

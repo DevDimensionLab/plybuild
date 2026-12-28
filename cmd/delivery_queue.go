@@ -90,7 +90,7 @@ func newDeliveryQueueCommand(d taskwork.Dependencies, q machineQueue) *cobra.Com
 			if err != nil {
 				return err
 			}
-			epics, err := taskwork.ListEpics(d)
+			epics, err := taskwork.ListEpics(d, false)
 			if err != nil {
 				return err
 			}

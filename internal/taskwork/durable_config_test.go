@@ -84,7 +84,7 @@ func TestDurableConfigGuards(t *testing.T) {
 func TestDurableConfigAuthorityAndStableReadback(t *testing.T) {
 	t.Parallel()
 	root, _, d := durableFixture(t)
-	first, err := ListEpics(d)
+	first, err := ListEpics(d, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestDurableConfigAuthorityAndStableReadback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := ListEpics(d)
+	again, err := ListEpics(d, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func (s definitionRegistrationReader) Snapshot(workspace.ProjectWork) (WorkItemR
 func TestDurableConfigViewsKeepRegistrationOnlyRead(t *testing.T) {
 	t.Parallel()
 	_, _, d := durableFixture(t)
-	if _, err := ListEpics(d); err != nil {
+	if _, err := ListEpics(d, false); err != nil {
 		t.Fatal(err)
 	}
 	d.WorkItems = definitionRegistrationReader{d.WorkItems}

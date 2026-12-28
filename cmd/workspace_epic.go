@@ -13,7 +13,7 @@ import (
 type workspaceEpicServices struct {
 	adopt func(taskwork.EpicAdoptInput) (taskwork.EpicMutationResult, error)
 	show  func(taskwork.EpicID) (taskwork.EpicReadbackResult, error)
-	list  func() (taskwork.EpicListResult, error)
+	list  func(all bool) (taskwork.EpicListResult, error)
 }
 
 func newWorkspaceEpicCommand(dependencies taskwork.Dependencies) *cobra.Command {
@@ -21,7 +21,7 @@ func newWorkspaceEpicCommand(dependencies taskwork.Dependencies) *cobra.Command 
 		return taskwork.AdoptEpic(dependencies, input)
 	}, show: func(id taskwork.EpicID) (taskwork.EpicReadbackResult, error) {
 		return taskwork.ShowEpic(dependencies, id)
-	}, list: func() (taskwork.EpicListResult, error) { return taskwork.ListEpics(dependencies) }})
+	}, list: func(all bool) (taskwork.EpicListResult, error) { return taskwork.ListEpics(dependencies, all) }})
 	command.AddCommand(newWorkspaceEpicCreateCommand(dependencies))
 	command.AddCommand(newWorkspaceEpicBacklogItemsCommand(dependencies))
 	command.AddCommand(newWorkspaceEpicIntegrateCommand(dependencies))
@@ -97,13 +97,14 @@ func newWorkspaceEpicCommandWithServices(services workspaceEpicServices) *cobra.
 	}}
 	show.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	setWorkFlagErrors(show)
-	list := &cobra.Command{Use: "list", Short: "List registered Epics", Long: "List Epics registered in the containing Ply workspace.", Example: "  ply workspace epic list", Args: func(cmd *cobra.Command, args []string) error {
+	list := &cobra.Command{Use: "list", Short: "List registered Epics", Long: "List Epics registered in the containing Ply workspace; --all also lists the archived Epics that ply workspace clean moved to the archive.", Example: "  ply workspace epic list\n  ply workspace epic list --all", Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) != 0 {
 			return workspace.WorkInvalidArguments(fmt.Sprintf("expected no positional arguments, got %d", len(args)))
 		}
 		return nil
 	}, RunE: func(cmd *cobra.Command, args []string) error {
-		result, err := services.list()
+		all, _ := cmd.Flags().GetBool("all")
+		result, err := services.list(all)
 		if err != nil {
 			return err
 		}
@@ -133,6 +134,7 @@ func newWorkspaceEpicCommandWithServices(services workspaceEpicServices) *cobra.
 		}
 		return nil
 	}}
+	list.Flags().Bool("all", false, "also list the archived Epics in the archive")
 	setWorkFlagErrors(list)
 	command.AddCommand(adopt, show, list)
 	return command

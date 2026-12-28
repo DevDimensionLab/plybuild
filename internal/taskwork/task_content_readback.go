@@ -66,16 +66,17 @@ func readContentStart(d Dependencies, q TaskContentQuery, missingTask bool) (wor
 	if d.WorkItems == nil {
 		return workspace.ProjectWork{Workspace: root}, WorkItemRegistry{}, nil, contentError("task_content_observation_unknown", "registry reader unavailable", nil)
 	}
-	work, e := LocateTask(d, root, q.TaskID)
+	work, r, archived, e := locateTaskHistory(d, root, q.TaskID)
 	if missingTask && isWorkNotFound(e) {
 		return workspace.ProjectWork{Workspace: root}, emptyWorkItemRegistry(), nil, nil
 	}
 	if e != nil {
 		return workspace.ProjectWork{Workspace: root}, WorkItemRegistry{}, nil, e
 	}
-	r, e := d.WorkItems.Snapshot(work)
-	if e != nil {
-		return work, r, nil, e
+	if !archived {
+		if r, e = d.WorkItems.Snapshot(work); e != nil {
+			return work, r, nil, e
+		}
 	}
 	t, _ := findTask(r, q.TaskID)
 	if t == nil && !missingTask {
@@ -88,10 +89,19 @@ func contentReadFreshness(d Dependencies, work workspace.ProjectWork, r WorkItem
 		return "fresh" // No Project holds the Task, so there is no registry to change.
 	}
 	after, e := d.WorkItems.Snapshot(work)
-	if e != nil || after.RawSHA256 != r.RawSHA256 {
+	if e == nil && after.RawSHA256 == r.RawSHA256 {
+		return "fresh"
+	}
+	if e != nil || len(r.Epics) != 1 {
 		return "unknown"
 	}
-	return "fresh"
+	parts, e := d.WorkItems.SnapshotArchive(work)
+	for _, part := range parts {
+		if e == nil && part.Epics[0].ID == r.Epics[0].ID && part.RawSHA256 == r.RawSHA256 {
+			return "fresh"
+		}
+	}
+	return "unknown"
 }
 func contentReadEnvelope(kind string, m map[string]canonicaljson.Value) TaskContentReadbackResult {
 	m["next_transition_authorized"] = false

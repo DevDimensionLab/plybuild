@@ -22,6 +22,15 @@ func Read(d taskwork.Dependencies, taskID string) (Result, error) {
 	return read(d, taskID, nil)
 }
 
+func basisTask(basis taskwork.ReadViewBasisSnapshot, id taskwork.TaskID) *taskwork.TaskRecord {
+	for i := range basis.Registry.Tasks {
+		if basis.Registry.Tasks[i].ID == id {
+			return &basis.Registry.Tasks[i]
+		}
+	}
+	return nil
+}
+
 func read(d taskwork.Dependencies, taskID string, afterHistory func()) (Result, error) {
 	id, err := taskwork.ParseTaskID(taskID)
 	if err != nil {
@@ -31,12 +40,12 @@ func read(d taskwork.Dependencies, taskID string, afterHistory func()) (Result, 
 	if err != nil {
 		return Result{}, err
 	}
-	var task *taskwork.TaskRecord
-	for i := range basis.Registry.Tasks {
-		if basis.Registry.Tasks[i].ID == id {
-			task = &basis.Registry.Tasks[i]
-			break
+	task := basisTask(basis, id)
+	if task == nil {
+		if basis, err = taskwork.ReadHistoryViewBasis(d); err != nil {
+			return Result{}, err
 		}
+		task = basisTask(basis, id)
 	}
 	if task == nil {
 		return Result{}, fmt.Errorf("workflow_trace_task_not_found: Task %s is not registered", taskID)

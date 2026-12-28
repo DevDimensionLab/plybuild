@@ -19,7 +19,7 @@ func TestWorkspaceEpicCommandsRenderMutationAndCanonicalJSON(t *testing.T) {
 		show: func(id taskwork.EpicID) (taskwork.EpicReadbackResult, error) {
 			return taskwork.EpicReadbackResult{Workspace: "/workspace", Epic: epic, Observed: []taskwork.EpicObservedRepo{{RepoID: "ply"}}, Freshness: []taskwork.EpicFreshnessRepo{{RepoID: "ply", Locator: "unknown", Ref: "unknown", OID: "unknown", Tree: "unknown", GitCommonDir: "unknown", Clean: "unknown", InventoryMatch: "unknown"}}, Reasons: []string{"epic_observation_unknown"}}, nil
 		},
-		list: func() (taskwork.EpicListResult, error) {
+		list: func(all bool) (taskwork.EpicListResult, error) {
 			return taskwork.EpicListResult{Workspace: "/workspace", Epics: []taskwork.EpicRecord{epic}}, nil
 		},
 	}
@@ -34,6 +34,23 @@ func TestWorkspaceEpicCommandsRenderMutationAndCanonicalJSON(t *testing.T) {
 	stdout, err = executeEpicCommand(t, services, "list")
 	if err != nil || stdout != "Epics in Ply workspace /workspace:\n  epic: Epic (Project ply; repositories: ply)\n" {
 		t.Fatalf("list stdout=%q error=%v", stdout, err)
+	}
+}
+
+func TestWorkspaceEpicListAllReadsTheArchive(t *testing.T) {
+	var asked []bool
+	services := workspaceEpicServices{list: func(all bool) (taskwork.EpicListResult, error) {
+		asked = append(asked, all)
+		return taskwork.EpicListResult{Workspace: "/workspace"}, nil
+	}}
+	if _, err := executeEpicCommand(t, services, "list"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeEpicCommand(t, services, "list", "--all"); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 2 || asked[0] || !asked[1] {
+		t.Fatalf("list asked for the archive %v", asked)
 	}
 }
 

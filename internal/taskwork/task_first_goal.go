@@ -178,7 +178,11 @@ func RegisterFirstGoal(d Dependencies, in FirstGoalInput, apply bool, confirmati
 			}
 			task = *existing
 		}
-		for _, s := range r.TaskSpecRevisions {
+		reserved, err := withArchive(d, work, r)
+		if err != nil {
+			return err
+		}
+		for _, s := range reserved.TaskSpecRevisions {
 			if s.SpecID == in.SpecID && s.TaskID != in.TaskID {
 				return queueError("first_goal_identity_conflict", "Spec ID belongs to another Task")
 			}

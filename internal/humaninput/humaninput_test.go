@@ -1262,3 +1262,36 @@ func TestBrokenCardFailsOnlyTheListsItIsIn(t *testing.T) {
 		t.Fatalf("waiting plan questions: %v %v", plans, invalid)
 	}
 }
+
+// vanishingTask is a work-item store where Task "task" is gone from the
+// second read of its Project on, as after ply workspace clean moved its Epic.
+type vanishingTask struct {
+	taskwork.WorkItemStore
+	reads map[string]int
+}
+
+func (v *vanishingTask) SnapshotRegistrations(work workspace.ProjectWork) (taskwork.WorkItemRegistry, error) {
+	r, err := v.WorkItemStore.SnapshotRegistrations(work)
+	v.reads[work.Dir]++
+	if v.reads[work.Dir] > 1 {
+		r.Tasks = slices.DeleteFunc(slices.Clone(r.Tasks), func(task taskwork.TaskRecord) bool { return task.ID == "task" })
+	}
+	return r, err
+}
+
+// A question about a Task checks the Task again under the store lock, which
+// ply workspace clean holds while it moves archived Epics.
+func TestAskRefusesATaskThatMovedBeforeTheStoreLock(t *testing.T) {
+	f := newFixture(t)
+	f.d.Workspace.WorkItems = &vanishingTask{WorkItemStore: f.d.Workspace.WorkItems, reads: map[string]int{}}
+	draft := f.choice("moved/task")
+	draft.RepoID, draft.TaskID = ptr("ply"), ptr("task")
+	_, err := AskDraft(f.d, f.root, draft)
+	if errorCode(err) != CodeScopeInvalid {
+		t.Fatalf("ask about a Task that moved = %v", err)
+	}
+	list, err := List(f.d, f.root, ListQuery{ProjectID: draft.ProjectID})
+	if err != nil || len(list.Questions) != 0 {
+		t.Fatalf("a question was stored for a Task that moved: %+v %v", list.Questions, err)
+	}
+}

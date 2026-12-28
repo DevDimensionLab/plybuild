@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"maps"
 	"strings"
 	"time"
 )
@@ -58,6 +59,23 @@ func (s WorkItemLifecycleSnapshot) State(kind, id string) LifecycleState {
 		return state
 	}
 	return LifecycleActive
+}
+
+// withArchivedTasks is s with tasks archived, as a run that archives them
+// would leave it.
+func (s WorkItemLifecycleSnapshot) withArchivedTasks(tasks []TaskID) WorkItemLifecycleSnapshot {
+	states := maps.Clone(s.states)
+	for _, id := range tasks {
+		states["task/"+string(id)] = LifecycleArchived
+	}
+	s.states = states
+	return s
+}
+
+// recorded reports whether the subject has a lifecycle event of its own.
+func (s WorkItemLifecycleSnapshot) recorded(kind, id string) bool {
+	_, ok := s.states[kind+"/"+id]
+	return ok
 }
 func (s WorkItemLifecycleSnapshot) Task(id TaskID) LifecycleState { return s.State("task", string(id)) }
 func (s WorkItemLifecycleSnapshot) Epic(id EpicID) LifecycleState { return s.State("epic", string(id)) }
@@ -206,7 +224,7 @@ func ShowWorkItemLifecycle(d Dependencies, kind, id string) (WorkItemLifecycleRe
 // showWorkItemLifecycleIn reads the lifecycle in workspace root, for a caller
 // whose working directory may be gone, such as a retired Epic worktree.
 func showWorkItemLifecycleIn(d Dependencies, root, kind, id string) (WorkItemLifecycleReadback, error) {
-	work, err := registeredLifecycleSubject(d, root, kind, id)
+	work, _, err := registeredLifecycleSubject(d, root, kind, id)
 	if err != nil {
 		return WorkItemLifecycleReadback{}, err
 	}
@@ -217,19 +235,28 @@ func showWorkItemLifecycleIn(d Dependencies, root, kind, id string) (WorkItemLif
 	return lifecycleReadback(root, kind, id, snapshot), nil
 }
 
-// registeredLifecycleSubject is the work of the Project whose registry holds
-// the Epic or Task.
-func registeredLifecycleSubject(d Dependencies, root, kind, id string) (workspace.ProjectWork, error) {
+// registeredLifecycleSubject is the work of the Project whose registry or
+// archive holds the Epic or Task, and the archived Epic that holds it, if any.
+func registeredLifecycleSubject(d Dependencies, root, kind, id string) (workspace.ProjectWork, *EpicID, error) {
 	if d.WorkItems == nil {
-		return workspace.ProjectWork{}, workspace.WorkError(workspace.ErrorWorkIO, "work-item store dependency is required", nil)
+		return workspace.ProjectWork{}, nil, workspace.WorkError(workspace.ErrorWorkIO, "work-item store dependency is required", nil)
 	}
+	var work workspace.ProjectWork
+	var registry WorkItemRegistry
+	var archived bool
+	var err error
 	switch kind {
 	case "task":
-		return LocateTask(d, root, TaskID(id))
+		work, registry, archived, err = locateTaskHistory(d, root, TaskID(id))
 	case "epic":
-		return LocateEpic(d, root, EpicID(id))
+		work, registry, archived, err = locateEpicHistory(d, root, EpicID(id))
+	default:
+		return workspace.ProjectWork{}, nil, workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("%s %s is not registered", kind, id), nil)
 	}
-	return workspace.ProjectWork{}, workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("%s %s is not registered", kind, id), nil)
+	if err != nil || !archived {
+		return work, nil, err
+	}
+	return work, &registry.Epics[0].ID, nil
 }
 
 func SetWorkItemLifecycle(d Dependencies, input WorkItemLifecycleInput) (WorkItemLifecycleMutation, error) {
@@ -253,15 +280,57 @@ func setWorkItemLifecycle(d Dependencies, input WorkItemLifecycleInput, publishe
 	}
 	// Each Project's lifecycle file lives in its work, written under that
 	// Project's work lock. A subject never moves to another Project.
-	work, err := registeredLifecycleSubject(d, root, input.SubjectKind, input.SubjectID)
+	work, _, err := registeredLifecycleSubject(d, root, input.SubjectKind, input.SubjectID)
 	if err != nil {
 		return result, err
 	}
-	err = d.WorkItems.WithLock(work, func(WorkItemStoreSession) error { return publishLifecycle(d, work, input, publisher, &result) })
+	err = withWorkIDsLock(root, func() error {
+		return d.WorkItems.WithLock(work, func(session WorkItemStoreSession) error {
+			archived, err := archivedPlacement(d, work, input.SubjectKind, input.SubjectID)
+			if err != nil {
+				return err
+			}
+			return publishLifecycle(d, work, input, publisher, &result, func() error {
+				if archived == nil {
+					return nil
+				}
+				if input.SubjectKind == "task" {
+					return archivedWorkError("Task "+input.SubjectID, *archived)
+				}
+				return restoreArchivedEpic(work, session, *archived)
+			})
+		})
+	})
 	return result, err
 }
 
-func publishLifecycle(d Dependencies, work workspace.ProjectWork, input WorkItemLifecycleInput, publisher workspaceMetadataPublisher, result *WorkItemLifecycleMutation) error {
+// archivedPlacement is the archived Epic in work's archive that holds the Epic
+// or Task, or nil when work's registry holds it. The caller holds the work
+// lock, so a move cannot come between this read and the change.
+func archivedPlacement(d Dependencies, work workspace.ProjectWork, kind, id string) (*EpicID, error) {
+	holds := func(r WorkItemRegistry) bool { return hasTask(r, TaskID(id)) }
+	if kind == "epic" {
+		holds = func(r WorkItemRegistry) bool { return hasEpic(r, EpicID(id)) }
+	}
+	registry, err := d.WorkItems.Snapshot(work)
+	if err != nil || holds(registry) {
+		return nil, err
+	}
+	parts, err := d.WorkItems.SnapshotArchive(work)
+	if err != nil {
+		return nil, err
+	}
+	for _, part := range parts {
+		if holds(part) {
+			return &part.Epics[0].ID, nil
+		}
+	}
+	return nil, workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("%s %s is not registered", kind, id), nil)
+}
+
+// publishLifecycle records input's state. beforeChange runs after every
+// refusal and only when the state changes.
+func publishLifecycle(d Dependencies, work workspace.ProjectWork, input WorkItemLifecycleInput, publisher workspaceMetadataPublisher, result *WorkItemLifecycleMutation, beforeChange func() error) error {
 	root := work.Workspace
 	snapshot, err := readWorkItemLifecycle(work)
 	if err != nil {
@@ -274,6 +343,9 @@ func publishLifecycle(d Dependencies, work workspace.ProjectWork, input WorkItem
 	}
 	if result.Lifecycle == input.State {
 		return nil
+	}
+	if err := beforeChange(); err != nil {
+		return err
 	}
 	event := WorkItemLifecycleEvent{Sequence: snapshot.Revision + 1, SubjectKind: input.SubjectKind, SubjectID: input.SubjectID, From: result.Lifecycle, To: input.State, ActorClaim: input.ActorClaim, RecordedAtUTC: d.WorkClock.Now().UTC().Format(time.RFC3339Nano)}
 	event.ID = lifecycleEventID(event)

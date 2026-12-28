@@ -83,13 +83,14 @@ func ShowEpic(dependencies Dependencies, id EpicID) (EpicReadbackResult, error) 
 	if dependencies.WorkItems == nil {
 		return EpicReadbackResult{}, workspace.WorkError(workspace.ErrorWorkIO, "work-item store dependency is required", nil)
 	}
-	work, err := LocateEpic(dependencies, root, id)
+	work, registry, archived, err := locateEpicHistory(dependencies, root, id)
 	if err != nil {
 		return EpicReadbackResult{}, err
 	}
-	registry, err := dependencies.WorkItems.Snapshot(work)
-	if err != nil {
-		return EpicReadbackResult{}, err
+	if !archived {
+		if registry, err = dependencies.WorkItems.Snapshot(work); err != nil {
+			return EpicReadbackResult{}, err
+		}
 	}
 	epic, _ := findEpic(registry, id)
 	if epic == nil {
@@ -200,13 +201,14 @@ func showTask(dependencies Dependencies, id TaskID, fullReadback bool) (TaskRead
 	if dependencies.WorkItems == nil {
 		return TaskReadbackResult{}, workspace.WorkError(workspace.ErrorWorkIO, "work-item store dependency is required", nil)
 	}
-	work, err := LocateTask(dependencies, root, id)
+	work, registry, archived, err := locateTaskHistory(dependencies, root, id)
 	if err != nil {
 		return TaskReadbackResult{}, err
 	}
-	registry, err := dependencies.WorkItems.Snapshot(work)
-	if err != nil {
-		return TaskReadbackResult{}, err
+	if !archived {
+		if registry, err = dependencies.WorkItems.Snapshot(work); err != nil {
+			return TaskReadbackResult{}, err
+		}
 	}
 	task, _ := findTask(registry, id)
 	if task == nil {

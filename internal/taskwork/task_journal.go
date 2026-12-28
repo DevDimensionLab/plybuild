@@ -20,17 +20,19 @@ func ReadTaskJournalBasis(d Dependencies, id TaskID) (TaskJournalBasis, error) {
 	if err != nil {
 		return out, err
 	}
-	work, err := LocateTask(d, ws.Root, id)
+	work, r, archived, err := locateTaskHistory(d, ws.Root, id)
 	if err != nil {
 		return out, err
 	}
-	b, err := contentReadBounded(work.Registry(), 32<<20, false)
-	if err != nil {
-		return out, err
-	}
-	r, err := newSystemWorkItemStore().decodeStoredRegistry(work, b)
-	if err != nil {
-		return out, err
+	if !archived {
+		b, err := contentReadBounded(work.Registry(), 32<<20, false)
+		if err != nil {
+			return out, err
+		}
+		if r, err = newSystemWorkItemStore().decodeStoredRegistry(work, b); err != nil {
+			return out, err
+		}
+		r.RawSHA256 = digestTaskBytes(b)
 	}
 	t, _ := findTask(r, id)
 	if t == nil {
@@ -47,7 +49,6 @@ func ReadTaskJournalBasis(d Dependencies, id TaskID) (TaskJournalBasis, error) {
 	if repo.GitCommonDir != t.GitCommonDir {
 		return out, workspace.WorkError(workspace.ErrorWorkIdentityConflict, "Task repository binding differs", nil)
 	}
-	r.RawSHA256 = digestTaskBytes(b)
 	return TaskJournalBasis{ws, *t, r, work}, nil
 }
 

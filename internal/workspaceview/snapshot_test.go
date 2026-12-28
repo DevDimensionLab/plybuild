@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,8 +22,17 @@ type viewTestFiles struct {
 func (f viewTestFiles) Getwd() (string, error) { return f.root, nil }
 
 type viewTestItems struct {
-	registry                taskwork.WorkItemRegistry
-	reads, fullReads, locks int
+	registry                          taskwork.WorkItemRegistry
+	archive                           []taskwork.WorkItemRegistry // of Project "project"
+	reads, fullReads, locks, archives int
+}
+
+func (s *viewTestItems) SnapshotArchive(work workspace.ProjectWork) ([]taskwork.WorkItemRegistry, error) {
+	s.archives++
+	if work.Project != "project" {
+		return nil, nil
+	}
+	return s.archive, nil
 }
 
 func (s *viewTestItems) Snapshot(work workspace.ProjectWork) (taskwork.WorkItemRegistry, error) {
@@ -190,6 +200,40 @@ func TestSnapshotUsesOneTypedReadAndDetectsLaterRegisterDrift(t *testing.T) {
 	s.RefreshFreshness(d)
 	if s.Freshness != "unknown" || len(s.Reasons) == 0 || items.reads != 1 || projects.reads != 0 || items.locks != 0 {
 		t.Fatalf("drift not observed without a reload: %+v", s)
+	}
+}
+
+func TestSnapshotLeavesArchivedSubjectsToTheArchive(t *testing.T) {
+	d, items, _ := viewDiskFixture(t)
+	for _, subject := range []string{"task", "epic"} {
+		if _, err := taskwork.SetWorkItemLifecycle(withViewLocks(d), taskwork.WorkItemLifecycleInput{SubjectKind: subject, SubjectID: subject, State: taskwork.LifecycleArchived, ActorClaim: "fixture owner"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items.archive = []taskwork.WorkItemRegistry{items.of("project")}
+	items.registry = taskwork.WorkItemRegistry{}
+	s, err := LoadSnapshot(d)
+	if err != nil || len(s.Registry.Epics) != 0 || items.archives != 0 {
+		t.Fatalf("active snapshot = %+v %v; archive reads %d", s, err, items.archives)
+	}
+	s, err = LoadHistorySnapshot(d)
+	if err != nil || len(s.Registry.Epics) != 1 || len(s.Registry.Tasks) != 1 {
+		t.Fatalf("history snapshot = %+v %v", s, err)
+	}
+	items.archive = nil
+	if _, err = LoadHistorySnapshot(d); err == nil || !strings.Contains(err.Error(), "unregistered subject") {
+		t.Fatalf("history without the archived subjects = %v", err)
+	}
+}
+
+func TestSnapshotRefusesALifecycleSubjectThatIsNotArchivedAndNotRegistered(t *testing.T) {
+	d, items, _ := viewDiskFixture(t)
+	if _, err := taskwork.SetWorkItemLifecycle(withViewLocks(d), taskwork.WorkItemLifecycleInput{SubjectKind: "epic", SubjectID: "epic", State: taskwork.LifecycleParked, ActorClaim: "fixture owner"}); err != nil {
+		t.Fatal(err)
+	}
+	items.registry = taskwork.WorkItemRegistry{}
+	if _, err := LoadSnapshot(d); err == nil || !strings.Contains(err.Error(), "unregistered subject") {
+		t.Fatalf("snapshot = %v", err)
 	}
 }
 

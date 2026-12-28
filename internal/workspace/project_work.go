@@ -38,6 +38,10 @@ func (w ProjectWork) Content() string { return filepath.Join(w.Dir, "task-conten
 // Lifecycle is the path of the Project's work-item lifecycle history.
 func (w ProjectWork) Lifecycle() string { return filepath.Join(w.Dir, WorkItemLifecycleFile) }
 
+// Archive is the directory of the Project's archived Epics, one registry file
+// per Epic with everything it owns.
+func (w ProjectWork) Archive() string { return filepath.Join(w.Dir, "archive", "epics") }
+
 // HumanInput is the directory of the Project's human-input questions and
 // their answers.
 func (w ProjectWork) HumanInput() string { return filepath.Join(w.Dir, "human-input", "v1") }

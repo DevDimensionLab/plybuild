@@ -10,7 +10,7 @@ import (
 
 // EpicBacklogPeriods returns the intervals in which an active Epic named an item.
 func EpicBacklogPeriods(work workspace.ProjectWork) (backlog.Periods, error) {
-	registry, err := newSystemWorkItemStore().SnapshotRegistrations(work)
+	registry, err := newSystemWorkItemStore().snapshotHistory(work)
 	if err != nil {
 		return nil, err
 	}

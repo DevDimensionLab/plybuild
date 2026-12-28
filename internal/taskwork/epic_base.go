@@ -430,24 +430,47 @@ func locateBaseEpic(d Dependencies, id EpicID) (workspace.ProjectWork, error) {
 	return work, e
 }
 func ShowEpicBase(d Dependencies, in EpicBaseInput) (EpicBaseResult, error) {
-	work, e := locateBaseEpic(d, in.EpicID)
+	root, e := containingRegistrationWorkspace(d)
+	if e != nil {
+		return EpicBaseResult{}, e
+	}
+	work, _, archived, e := locateEpicHistory(d, root, in.EpicID)
+	if isWorkNotFound(e) {
+		return EpicBaseResult{}, queueError("epic_not_found", "Epic is not registered")
+	}
 	if e != nil {
 		return EpicBaseResult{}, e
 	}
 	var out EpicBaseResult
-	e = WithTaskSpecSnapshot(d, work, func(s *TaskSpecSession) error {
-		ep, _ := findEpic(s.Registry, in.EpicID)
+	e = withBaseRead(d, work, archived, func(registry WorkItemRegistry, projects workspace.ProjectSnapshot) error {
+		ep, _ := findEpic(registry, in.EpicID)
 		if ep == nil {
 			return queueError("epic_not_found", "Epic is not registered")
 		}
-		t, _, e := resolveQueueTarget(d, work, s.Registry, s.Projects, QueueTargetInput{ep.ProjectID, in.RepoID, in.EpicID})
+		t, _, e := resolveQueueTarget(d, work, registry, projects, QueueTargetInput{ep.ProjectID, in.RepoID, in.EpicID})
 		if e != nil {
 			return e
 		}
-		out = baseResult(d, work, s.Registry, t)
+		out = baseResult(d, work, registry, t)
 		return nil
 	})
 	return out, e
+}
+
+// withBaseRead runs read with the registry of work under its lock, joined
+// with the archive when archived, so the base of an Epic in the archive reads
+// as before it moved.
+func withBaseRead(d Dependencies, work workspace.ProjectWork, archived bool, read func(WorkItemRegistry, workspace.ProjectSnapshot) error) error {
+	return WithTaskSpecSnapshot(d, work, func(s *TaskSpecSession) error {
+		if !archived {
+			return read(s.Registry, s.Projects)
+		}
+		registry, err := withArchive(d, work, s.Registry)
+		if err != nil {
+			return err
+		}
+		return read(registry, s.Projects)
+	})
 }
 func UpdateEpicBase(d Dependencies, in EpicBaseInput) (EpicBaseResult, error) {
 	work, e := locateBaseEpic(d, in.EpicID)
@@ -583,7 +606,7 @@ func ShowEpicBaseOperation(d Dependencies, id string) (EpicBaseResult, error) {
 	if e != nil {
 		return EpicBaseResult{}, e
 	}
-	work, e := locate(d, root, "base request "+id, func(r WorkItemRegistry) bool {
+	work, _, archived, e := locateHistory(d, root, "base request "+id, func(r WorkItemRegistry) bool {
 		for _, u := range r.EpicBaseUpdates {
 			if u.ID == id {
 				return true
@@ -598,10 +621,10 @@ func ShowEpicBaseOperation(d Dependencies, id string) (EpicBaseResult, error) {
 		return EpicBaseResult{}, e
 	}
 	var out EpicBaseResult
-	e = WithTaskSpecSnapshot(d, work, func(s *TaskSpecSession) error {
-		for _, u := range s.Registry.EpicBaseUpdates {
+	e = withBaseRead(d, work, archived, func(registry WorkItemRegistry, _ workspace.ProjectSnapshot) error {
+		for _, u := range registry.EpicBaseUpdates {
 			if u.ID == id {
-				out = baseResult(d, work, s.Registry, u.Plan.Target)
+				out = baseResult(d, work, registry, u.Plan.Target)
 				out.Operation = &u
 				out.State = u.Phase
 				if u.Phase == "intent" {

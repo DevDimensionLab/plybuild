@@ -295,6 +295,9 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 			out = q
 			return e
 		}
+		if e := scopeStillRegistered(d, root, draft); e != nil {
+			return e
+		}
 		for _, kind := range stateKinds {
 			if _, err := os.Lstat(factPath(st, kind, record.QuestionID)); !os.IsNotExist(err) {
 				return invalidState("question " + record.QuestionID + " has remaining state; run workspace clean before publishing it again")
@@ -315,6 +318,18 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 		d.waitingChanged(out)
 	}
 	return out, e
+}
+
+// scopeStillRegistered checks the scope of draft again under the store lock,
+// which ply workspace clean holds while it moves archived Epics, so a question
+// about a Task is never created for a Task that has just moved.
+func scopeStillRegistered(d Dependencies, root string, draft QuestionDraft) error {
+	regs, e := readRegistrations(d, root)
+	if e != nil {
+		return e
+	}
+	_, _, e = regs.draftScope(draft)
+	return e
 }
 
 // checkBacklogItems requires every ID to name an item in project's backlog.

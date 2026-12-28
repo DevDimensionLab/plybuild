@@ -47,8 +47,21 @@ type ProcessWaiting struct {
 	SinceUTC                     *string
 }
 
+// LoadSnapshot reads the registries without the archives. A lifecycle event
+// may name a subject in the archive, which is archived itself or a Task of an
+// archived Epic there.
 func LoadSnapshot(d taskwork.Dependencies) (*Snapshot, error) {
-	basis, err := taskwork.ReadViewBasis(d)
+	return loadSnapshot(d, taskwork.ReadViewBasis, false)
+}
+
+// LoadHistorySnapshot is LoadSnapshot with the archives joined; every subject
+// of a lifecycle event must be registered.
+func LoadHistorySnapshot(d taskwork.Dependencies) (*Snapshot, error) {
+	return loadSnapshot(d, taskwork.ReadHistoryViewBasis, true)
+}
+
+func loadSnapshot(d taskwork.Dependencies, read func(taskwork.Dependencies) (taskwork.ReadViewBasisSnapshot, error), history bool) (*Snapshot, error) {
+	basis, err := read(d)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +79,8 @@ func LoadSnapshot(d taskwork.Dependencies) (*Snapshot, error) {
 		known["epic/"+string(epic.ID)] = true
 	}
 	for _, event := range lifecycle.Events() {
-		if !known[event.SubjectKind+"/"+event.SubjectID] {
+		archived := !history && lifecycle.State(event.SubjectKind, event.SubjectID) == taskwork.LifecycleArchived
+		if !known[event.SubjectKind+"/"+event.SubjectID] && !archived {
 			return nil, &workspace.WorkItemError{Class: workspace.ErrorWorkStoreConflict, Detail: "lifecycle history refers to an unregistered subject"}
 		}
 	}
