@@ -62,7 +62,7 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 
 	var root, project, format, title, actor, claim, reason, view, approval string
 	var to, from, since string
-	var repos, topics, refs []string
+	var repos, topics, refs, projects []string
 	var revision int
 	var revoke, undelivered bool
 	command.PersistentFlags().StringVar(&root, "workspace", "", "physical workspace root (default: the workspace containing the current directory)")
@@ -87,14 +87,21 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 	var directory string
 	// rooted is d at --workspace, once open has run.
 	rooted := d
-	open := func() (assignment.Store, error) {
-		if root != "" {
-			var err error
-			if rooted, err = workspace.AtRoot(d, root); err != nil {
-				return assignment.Store{}, assignmentInvalidArguments("workspace must be its physical root")
-			}
+	rootedAt := func() (workspace.Dependencies, error) {
+		if root == "" {
+			return d, nil
 		}
+		at, err := workspace.AtRoot(d, root)
+		if err != nil {
+			return at, assignmentInvalidArguments("workspace must be its physical root")
+		}
+		return at, nil
+	}
+	open := func() (assignment.Store, error) {
 		var err error
+		if rooted, err = rootedAt(); err != nil {
+			return assignment.Store{}, err
+		}
 		if resolved, err = resolveAssignmentProject(rooted, project); err != nil {
 			return assignment.Store{}, err
 		}
@@ -386,7 +393,7 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 	markCommand.Flags().BoolVar(&read, "read", false, "mark as read")
 	markCommand.Flags().BoolVar(&unread, "unread", false, "mark as unread")
 
-	listCommand := addFlags(&cobra.Command{
+	listCommand := &cobra.Command{
 		Use:   "list [--view available|taken|archive|all] [--ref <ref>]... [--to <name>] [--from <name>] [--since <RFC3339>] [--undelivered]",
 		Short: "List Assignments by number, and files that cannot be read",
 		Long: "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view.\n" +
@@ -395,7 +402,8 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 			"JSON items have read_at (RFC3339 or null). Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp. updated_at is the latest of the lifecycle change, the read mark and, for a message, its last logged delivery attempt (delivery.at); a run that only moves last_checked_at does not change it.\n" +
 			"JSON items have delivery, null unless the item is a message: outcome and reason of the last delivery attempt, at, last_checked_at (the last time Ply tried with the same result), attempts and retry, true when Ply tries again by itself. outcome is delivered, not_delivered, unknown, stored_for_owner, stored_for_ply, none (no attempt logged) or log_unreadable. Readers must accept outcomes and reasons they do not know.\n" +
 			"--undelivered keeps the available messages that have not reached their recipient's terminal: outcome is not delivered or stored_for_owner. Their text lines have delivery:<outcome>[:<reason>] before to:. With --from <name> it is what a sender still waits to get delivered; --view taken --from <name> is what was taken and is not done.\n" +
-			"With --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
+			"With --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.\n" +
+			"With --project repeated, the Assignments of every Project are listed in the order given, each as its own list would show it, and the filters apply to all: JSON has projects instead of project, and every item and invalid entry has project_id. A Project whose Assignments cannot be read has one invalid entry with an empty file. Text lines start with the Project ID.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
 				return err
@@ -406,37 +414,24 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var cutoff time.Time
+			list := assignmentListing{filter: assignment.Filter{View: assignment.View(view), To: to, From: from, Refs: refs}, undelivered: undelivered}
 			if cmd.Flags().Changed("since") {
 				var err error
-				cutoff, err = time.Parse(time.RFC3339, since)
-				if err != nil {
+				if list.since, err = time.Parse(time.RFC3339, since); err != nil {
 					return assignmentInvalidArguments("--since must be an RFC3339 timestamp")
 				}
+				list.bySince = true
 			}
-			store, err := open()
-			if err != nil {
+			if len(projects) > 1 {
+				return listAssignmentsOfProjects(cmd.OutOrStdout(), rootedAt, projects, list, format)
+			}
+			project = strings.Join(projects, "")
+			if _, err := open(); err != nil {
 				return err
 			}
-			filter := assignment.Filter{View: assignment.View(view), To: to, From: from, Refs: refs}
-			var result assignment.ViewResult
-			if filter.View == assignment.ViewAvailable || filter.View == assignment.ViewTaken {
-				result, err = store.ListOpen(filter)
-			} else {
-				result, err = store.ListAll(filter)
-			}
+			result, items, err := list.of(directory)
 			if err != nil {
 				return err
-			}
-			items := []listedAssignment{}
-			for _, item := range result.Items {
-				listed, updated, stored := listedWithDelivery(directory, item)
-				if !stored || since != "" && !updated.After(cutoff) {
-					continue
-				}
-				if !undelivered || listed.undelivered() {
-					items = append(items, listed)
-				}
 			}
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
@@ -447,39 +442,14 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 				}{resolved.ID, result.View, items, result.Invalid})
 			}
 			var out strings.Builder
-			for _, listed := range items {
-				item := listed.ViewItem
-				title := item.Title
-				if len(item.Refs) > 0 {
-					title = "refs:" + strings.Join(item.Refs, ",") + " " + title
-				}
-				if item.To != "" {
-					title = "to:" + item.To + " from:" + item.From + " " + title
-				}
-				if listed.undelivered() {
-					delivery := "delivery:" + listed.Delivery.Outcome
-					if listed.Delivery.Reason != "" {
-						delivery += ":" + listed.Delivery.Reason
-					}
-					title = delivery + " " + title
-				}
-				if item.To == agentregister.OwnerName {
-					title = "read_at:" + assignmentReadAtText(item.ReadAt) + " " + title
-				}
-				if result.View == assignment.ViewAvailable {
-					fmt.Fprintf(&out, "%s %s %s %s\n", item.ID, item.CreatedAt, strings.Join(item.Repos, ","), title)
-					continue
-				}
-				at := cmp.Or(item.DoneAt, item.TakenAt, "-")
-				fmt.Fprintf(&out, "%s %s %s %s %s %s\n", item.ID, item.CreatedAt, strings.Join(item.Repos, ","), item.State, at, title)
-			}
-			for _, invalid := range result.Invalid {
-				fmt.Fprintf(&out, "invalid: %s: %s\n", invalid.File, invalid.Error)
-			}
+			writeAssignmentListText(&out, "", result.View, items, result.Invalid)
 			_, err = io.WriteString(cmd.OutOrStdout(), out.String())
 			return err
 		},
-	})
+	}
+	listCommand.Flags().StringArrayVar(&projects, "project", nil, "Project ID, repeatable (default: the Project whose wrapper contains the current directory)")
+	listCommand.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	command.AddCommand(listCommand)
 	listCommand.Flags().StringVar(&to, "to", "", "only messages to this recipient")
 	listCommand.Flags().StringVar(&from, "from", "", "only messages from this sender")
 	listCommand.Flags().StringVar(&since, "since", "", "only Assignments updated after this RFC3339 timestamp")
@@ -487,6 +457,138 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 	listCommand.Flags().StringVar(&view, "view", string(assignment.ViewAvailable), "available, taken, archive or all")
 	listCommand.Flags().StringArrayVar(&refs, "ref", nil, "only Assignments that carry this ref or have it as ID (repeatable: all must be present)")
 	return command
+}
+
+// assignmentListing is what list keeps of one Project's Assignments.
+type assignmentListing struct {
+	filter      assignment.Filter
+	since       time.Time
+	bySince     bool
+	undelivered bool
+}
+
+func (l assignmentListing) of(directory string) (assignment.ViewResult, []listedAssignment, error) {
+	store := assignment.Open(directory)
+	var result assignment.ViewResult
+	var err error
+	if l.filter.View == assignment.ViewAvailable || l.filter.View == assignment.ViewTaken {
+		result, err = store.ListOpen(l.filter)
+	} else {
+		result, err = store.ListAll(l.filter)
+	}
+	if err != nil {
+		return result, nil, err
+	}
+	items := []listedAssignment{}
+	for _, item := range result.Items {
+		listed, updated, stored := listedWithDelivery(directory, item)
+		if !stored || l.bySince && !updated.After(l.since) {
+			continue
+		}
+		if !l.undelivered || listed.undelivered() {
+			items = append(items, listed)
+		}
+	}
+	return result, items, nil
+}
+
+// projectListedAssignment and projectInvalidFile are the rows of a list of
+// several Projects.
+type projectListedAssignment struct {
+	ProjectID workspace.ProjectID `json:"project_id"`
+	listedAssignment
+}
+
+type projectInvalidFile struct {
+	ProjectID workspace.ProjectID `json:"project_id"`
+	assignment.InvalidFile
+}
+
+func listAssignmentsOfProjects(stdout io.Writer, rootedAt func() (workspace.Dependencies, error), projects []string, list assignmentListing, format string) error {
+	d, err := rootedAt()
+	if err != nil {
+		return err
+	}
+	records := make([]workspace.ProjectRecord, 0, len(projects))
+	for _, project := range projects {
+		record, err := resolveAssignmentProject(d, project)
+		if err != nil {
+			return err
+		}
+		records = append(records, record)
+	}
+	ids := []workspace.ProjectID{}
+	items := []projectListedAssignment{}
+	invalid := []projectInvalidFile{}
+	var out strings.Builder
+	for _, record := range records {
+		ids = append(ids, record.ID)
+		result, listed, err := listProjectAssignments(record, list)
+		var refused *assignment.Error
+		if errors.As(err, &refused) && refused.Class == assignment.ClassInvalidArguments {
+			return err
+		}
+		if err != nil {
+			result.Invalid, listed = []assignment.InvalidFile{{Error: err.Error()}}, nil
+		}
+		for _, item := range listed {
+			items = append(items, projectListedAssignment{record.ID, item})
+		}
+		for _, file := range result.Invalid {
+			invalid = append(invalid, projectInvalidFile{record.ID, file})
+		}
+		writeAssignmentListText(&out, string(record.ID)+" ", list.filter.View, listed, result.Invalid)
+	}
+	if format == "json" {
+		return writeAssignmentJSON(stdout, struct {
+			Projects []workspace.ProjectID     `json:"projects"`
+			View     assignment.View           `json:"view"`
+			Items    []projectListedAssignment `json:"items"`
+			Invalid  []projectInvalidFile      `json:"invalid"`
+		}{ids, list.filter.View, items, invalid})
+	}
+	_, err = io.WriteString(stdout, out.String())
+	return err
+}
+
+func listProjectAssignments(record workspace.ProjectRecord, list assignmentListing) (assignment.ViewResult, []listedAssignment, error) {
+	directory, err := record.Data().Assignments()
+	if err != nil {
+		return assignment.ViewResult{}, nil, err
+	}
+	return list.of(directory)
+}
+
+func writeAssignmentListText(out *strings.Builder, prefix string, view assignment.View, items []listedAssignment, invalid []assignment.InvalidFile) {
+	for _, listed := range items {
+		item := listed.ViewItem
+		title := item.Title
+		if len(item.Refs) > 0 {
+			title = "refs:" + strings.Join(item.Refs, ",") + " " + title
+		}
+		if item.To != "" {
+			title = "to:" + item.To + " from:" + item.From + " " + title
+		}
+		if listed.undelivered() {
+			delivery := "delivery:" + listed.Delivery.Outcome
+			if listed.Delivery.Reason != "" {
+				delivery += ":" + listed.Delivery.Reason
+			}
+			title = delivery + " " + title
+		}
+		if item.To == agentregister.OwnerName {
+			title = "read_at:" + assignmentReadAtText(item.ReadAt) + " " + title
+		}
+		if view == assignment.ViewAvailable {
+			fmt.Fprintf(out, "%s%s %s %s %s\n", prefix, item.ID, item.CreatedAt, strings.Join(item.Repos, ","), title)
+			continue
+		}
+		at := cmp.Or(item.DoneAt, item.TakenAt, "-")
+		fmt.Fprintf(out, "%s%s %s %s %s %s %s\n", prefix, item.ID, item.CreatedAt, strings.Join(item.Repos, ","), item.State, at, title)
+	}
+	for _, file := range invalid {
+		fmt.Fprintf(out, "%sinvalid: %s: %s\n", prefix, file.File, file.Error)
+	}
 }
 
 // listedAssignment is one item of list: the Assignment with its state and,

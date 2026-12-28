@@ -226,7 +226,13 @@ func (s Store) Clear(actor string) (bool, error) {
 
 // List returns every readable post sorted by actor; it takes no lock.
 func (s Store) List() (ListResult, error) {
-	now := s.now().UTC().Truncate(time.Second)
+	return s.ListAt(s.now())
+}
+
+// ListAt is List with expiry computed at now, so lists of several Projects
+// share one observed_at.
+func (s Store) ListAt(now time.Time) (ListResult, error) {
+	now = now.UTC().Truncate(time.Second)
 	result := ListResult{ObservedAt: now.Format(timeLayout), Items: []Item{}, Invalid: []InvalidFile{}}
 	documents, invalid, err := s.readAll()
 	if err != nil {

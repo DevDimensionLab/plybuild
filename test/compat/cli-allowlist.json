@@ -24191,7 +24191,7 @@
           },
           {
             "annotations": {},
-            "default": "",
+            "default": "[]",
             "deprecated": "",
             "hidden": false,
             "name": "project",
@@ -24199,8 +24199,8 @@
             "scope": "local",
             "shorthand": "",
             "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+            "type": "stringArray",
+            "usage": "Project ID, repeatable (default: the Project whose wrapper contains the current directory)"
           }
         ],
         "has_args_validator": true,
@@ -24209,7 +24209,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Files that cannot be read are listed under invalid. Text lines are <actor> <state> <pane> [<ref>] until <expires_at>, with (expired) when it has passed.",
+        "long": "Files that cannot be read are listed under invalid. Text lines are <actor> <state> <pane> [<ref>] until <expires_at>, with (expired) when it has passed.\nWith --project repeated, the posts of every Project are listed in the order given, with one observed_at: JSON has projects instead of project, and every item and invalid entry has project_id. A Project whose posts cannot be read has one invalid entry with an empty file. Text lines start with the Project ID.",
         "path": "ply agent-status list",
         "runnable": true,
         "short": "List every post of the Project by actor, with expiry computed now",
@@ -26553,7 +26553,7 @@
           },
           {
             "annotations": {},
-            "default": "",
+            "default": "[]",
             "deprecated": "",
             "hidden": false,
             "name": "project",
@@ -26561,8 +26561,8 @@
             "scope": "local",
             "shorthand": "",
             "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+            "type": "stringArray",
+            "usage": "Project ID, repeatable (default: the Project whose wrapper contains the current directory)"
           },
           {
             "annotations": {},
@@ -26636,7 +26636,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view.\ninvalid lists the files the list read and could not use. A list reads only what it needs: the available and taken views read only open Assignments, and --to, --from and --ref leave out an Assignment before its lifecycle is read. A lifecycle or delivery file whose Assignment is gone is ignored.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\nJSON items have read_at (RFC3339 or null). Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp. updated_at is the latest of the lifecycle change, the read mark and, for a message, its last logged delivery attempt (delivery.at); a run that only moves last_checked_at does not change it.\nJSON items have delivery, null unless the item is a message: outcome and reason of the last delivery attempt, at, last_checked_at (the last time Ply tried with the same result), attempts and retry, true when Ply tries again by itself. outcome is delivered, not_delivered, unknown, stored_for_owner, stored_for_ply, none (no attempt logged) or log_unreadable. Readers must accept outcomes and reasons they do not know.\n--undelivered keeps the available messages that have not reached their recipient's terminal: outcome is not delivered or stored_for_owner. Their text lines have delivery:<outcome>[:<reason>] before to:. With --from <name> it is what a sender still waits to get delivered; --view taken --from <name> is what was taken and is not done.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.",
+        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view.\ninvalid lists the files the list read and could not use. A list reads only what it needs: the available and taken views read only open Assignments, and --to, --from and --ref leave out an Assignment before its lifecycle is read. A lifecycle or delivery file whose Assignment is gone is ignored.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\nJSON items have read_at (RFC3339 or null). Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp. updated_at is the latest of the lifecycle change, the read mark and, for a message, its last logged delivery attempt (delivery.at); a run that only moves last_checked_at does not change it.\nJSON items have delivery, null unless the item is a message: outcome and reason of the last delivery attempt, at, last_checked_at (the last time Ply tried with the same result), attempts and retry, true when Ply tries again by itself. outcome is delivered, not_delivered, unknown, stored_for_owner, stored_for_ply, none (no attempt logged) or log_unreadable. Readers must accept outcomes and reasons they do not know.\n--undelivered keeps the available messages that have not reached their recipient's terminal: outcome is not delivered or stored_for_owner. Their text lines have delivery:<outcome>[:<reason>] before to:. With --from <name> it is what a sender still waits to get delivered; --view taken --from <name> is what was taken and is not done.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.\nWith --project repeated, the Assignments of every Project are listed in the order given, each as its own list would show it, and the filters apply to all: JSON has projects instead of project, and every item and invalid entry has project_id. A Project whose Assignments cannot be read has one invalid entry with an empty file. Text lines start with the Project ID.",
         "path": "ply assignment list",
         "runnable": true,
         "short": "List Assignments by number, and files that cannot be read",

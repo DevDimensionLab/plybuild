@@ -1107,3 +1107,154 @@ func TestAssignmentListSinceDoesNotDependOnFileTimes(t *testing.T) {
 		t.Fatalf("list %q %v", out, err)
 	}
 }
+
+// multiProjectRows decodes a list answer of several Projects into its rows
+// by project_id, each without project_id, as the answer of one Project has them.
+func multiProjectRows(t *testing.T, out, key string) (order []string, rows map[string][]map[string]any) {
+	t.Helper()
+	var listed map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &listed); err != nil {
+		t.Fatalf("json %q: %v", out, err)
+	}
+	var all []map[string]any
+	if err := json.Unmarshal(listed[key], &all); err != nil {
+		t.Fatalf("%s %q: %v", key, out, err)
+	}
+	rows = map[string][]map[string]any{}
+	for _, row := range all {
+		project, ok := row["project_id"].(string)
+		if !ok {
+			t.Fatalf("row without project_id: %v", row)
+		}
+		delete(row, "project_id")
+		if len(order) == 0 || order[len(order)-1] != project {
+			order = append(order, project)
+		}
+		rows[project] = append(rows[project], row)
+	}
+	return order, rows
+}
+
+func singleProjectRows(t *testing.T, out, key string) []map[string]any {
+	t.Helper()
+	var listed map[string]json.RawMessage
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(out), &listed); err != nil || json.Unmarshal(listed[key], &rows) != nil {
+		t.Fatalf("json %q: %v", out, err)
+	}
+	return rows
+}
+
+func TestAssignmentListOfSeveralProjectsIsTheirSingleListsInTheGivenOrder(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	for _, args := range [][]string{
+		{"add", "--project", "a", "--title", "A1", "--repo", "a-app"},
+		{"add", "--project", "a", "--title", "A3", "--repo", "a-app"},
+		{"add", "--project", "b", "--title", "B1", "--repo", "b-app"},
+	} {
+		if _, err := runAssignment(t, root, "x", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "data", "assignments", "ASSIGNMENT-9.json"), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []string{"available", "all"} {
+		out, err := runAssignment(t, root, "", "list", "--project", "b", "--project", "a", "--view", view, "--format", "json")
+		if err != nil {
+			t.Fatalf("list %v", err)
+		}
+		if keys := planKeys(t, out); !reflect.DeepEqual(keys, []string{"projects", "view", "items", "invalid"}) {
+			t.Fatalf("keys %v", keys)
+		}
+		order, items := multiProjectRows(t, out, "items")
+		if !reflect.DeepEqual(order, []string{"b", "a"}) {
+			t.Fatalf("project order %v in %s", order, out)
+		}
+		_, invalid := multiProjectRows(t, out, "invalid")
+		for _, project := range []string{"a", "b"} {
+			single, err := runAssignment(t, root, "", "list", "--project", project, "--view", view, "--format", "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := singleProjectRows(t, single, "items"); !reflect.DeepEqual(items[project], want) {
+				t.Fatalf("%s %s items %v, want %v", view, project, items[project], want)
+			}
+			if want := singleProjectRows(t, single, "invalid"); len(want) != len(invalid[project]) || len(want) > 0 && !reflect.DeepEqual(invalid[project], want) {
+				t.Fatalf("%s %s invalid %v, want %v", view, project, invalid[project], want)
+			}
+		}
+		if len(invalid["a"]) != 1 {
+			t.Fatalf("broken file of a not in invalid: %s", out)
+		}
+	}
+	text, err := runAssignment(t, root, "", "list", "--project", "b", "--project", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	if len(lines) != 4 || !strings.HasPrefix(lines[0], "b ASSIGNMENT-1 ") || !strings.HasPrefix(lines[1], "a ASSIGNMENT-1 ") ||
+		!strings.HasPrefix(lines[2], "a ASSIGNMENT-2 ") || lines[3] != "a invalid: ASSIGNMENT-9.json: invalid JSON" {
+		t.Fatalf("text %q", text)
+	}
+}
+
+func TestAssignmentListOfSeveralProjectsReportsAnUnreadableProjectUnderInvalid(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	if _, err := runAssignment(t, root, "x", "add", "--project", "a", "--title", "A1", "--repo", "a-app"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "b", "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "b", "data", "assignments"), []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runAssignment(t, root, "", "list", "--project", "b", "--format", "json"); err == nil {
+		t.Fatal("single list of the unreadable Project succeeded")
+	}
+	out, err := runAssignment(t, root, "", "list", "--project", "a", "--project", "b", "--format", "json")
+	if err != nil {
+		t.Fatalf("list %v", err)
+	}
+	_, items := multiProjectRows(t, out, "items")
+	_, invalid := multiProjectRows(t, out, "invalid")
+	if len(items["a"]) != 1 || len(items["b"]) != 0 || len(invalid["b"]) != 1 || invalid["b"][0]["file"] != "" ||
+		!strings.HasPrefix(invalid["b"][0]["error"].(string), "assignment_io_error: ") {
+		t.Fatalf("list %s", out)
+	}
+}
+
+func TestAssignmentListOfSeveralProjectsRefusesAnUnknownProject(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	out, err := runAssignment(t, root, "", "list", "--project", "a", "--project", "nope", "--format", "json")
+	requireAssignmentError(t, err, "workspace_project_not_found: project nope is not registered")
+	if out != "" {
+		t.Fatalf("output %q", out)
+	}
+}
+
+func TestAssignmentListOfSeveralProjectsRefusesInvalidArgumentsBeforeReading(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	if _, err := runAssignment(t, root, "x", "add", "--project", "a", "--title", "A1", "--repo", "a-app"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--ref", ""},
+		{"--ref", strings.Repeat("r", 201)},
+		{"--ref", "a\nb"},
+		{"--since", "yesterday"},
+		{"--view", "everything"},
+		{"--format", "yaml"},
+	} {
+		out, err := runAssignment(t, root, "", append([]string{"list", "--project", "a", "--project", "b", "--format", "json"}, args...)...)
+		var e *assignment.Error
+		if !errors.As(err, &e) || e.Class != assignment.ClassInvalidArguments || out != "" {
+			t.Fatalf("%q: %q %v", args, out, err)
+		}
+	}
+}

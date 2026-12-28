@@ -790,3 +790,91 @@ func TestAgentDisplayKeepsSuccessfulResultWhenLockReleaseFails(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentStatusListOfSeveralProjectsIsTheirSingleListsInTheGivenOrder(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	for _, post := range [][]string{
+		{"a", "claude:a2", "w1:p2"}, {"a", "claude:a1", "w1:p1"}, {"b", "codex:b1", "w2:p1"},
+	} {
+		if _, err := runAgentStatus(t, root, "set", "--project", post[0], "--actor", post[1], "--pane", post[2], "--state", "working", "--for", "30m"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "data", "agent-status", "broken.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "b", "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runAgentStatus(t, root, "list", "--project", "b", "--project", "a", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := planKeys(t, out); !reflect.DeepEqual(keys, []string{"kind", "schema_version", "projects", "observed_at", "items", "invalid"}) {
+		t.Fatalf("keys %v", keys)
+	}
+	order, items := multiProjectRows(t, out, "items")
+	_, invalid := multiProjectRows(t, out, "invalid")
+	if !reflect.DeepEqual(order, []string{"b", "a"}) {
+		t.Fatalf("project order %v in %s", order, out)
+	}
+	for _, project := range []string{"a", "b"} {
+		single, err := runAgentStatus(t, root, "list", "--project", project, "--format", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := singleProjectRows(t, single, "items"); !reflect.DeepEqual(items[project], want) {
+			t.Fatalf("%s items %v, want %v", project, items[project], want)
+		}
+		if want := singleProjectRows(t, single, "invalid"); len(want) != len(invalid[project]) || len(want) > 0 && !reflect.DeepEqual(invalid[project], want) {
+			t.Fatalf("%s invalid %v, want %v", project, invalid[project], want)
+		}
+	}
+	if len(invalid["a"]) != 1 {
+		t.Fatalf("broken file of a not in invalid: %s", out)
+	}
+	text, err := runAgentStatus(t, root, "list", "--project", "b", "--project", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	if len(lines) != 4 || !strings.HasPrefix(lines[0], "b codex:b1 working w2:p1 until ") || !strings.HasPrefix(lines[1], "a claude:a1 ") ||
+		!strings.HasPrefix(lines[2], "a claude:a2 ") || !strings.HasPrefix(lines[3], "a invalid broken.json: ") {
+		t.Fatalf("text %q", text)
+	}
+}
+
+func TestAgentStatusListOfSeveralProjectsReportsAnUnreadableProjectUnderInvalid(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	if err := os.MkdirAll(filepath.Join(root, "b", "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "b", "data", "agent-status"), []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runAgentStatus(t, root, "list", "--project", "a", "--project", "b", "--format", "json")
+	if err != nil {
+		t.Fatalf("list %v", err)
+	}
+	_, invalid := multiProjectRows(t, out, "invalid")
+	if len(invalid["b"]) != 1 || invalid["b"][0]["file"] != "" || !strings.HasPrefix(invalid["b"][0]["error"].(string), "agent_status_io_error: ") {
+		t.Fatalf("list %s", out)
+	}
+	if _, err := runAgentStatus(t, root, "list", "--project", "a", "--project", "nope"); err == nil {
+		t.Fatal("unknown Project accepted")
+	}
+}
+
+func TestAgentStatusListOfSeveralProjectsRefusesInvalidArguments(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	for _, args := range [][]string{{"--format", "yaml"}, {"extra"}} {
+		out, err := runAgentStatus(t, root, append([]string{"list", "--project", "a", "--project", "b"}, args...)...)
+		var e *agentstatus.Error
+		if !errors.As(err, &e) || e.Class != agentstatus.ClassInvalidArguments || out != "" {
+			t.Fatalf("%q: %q %v", args, out, err)
+		}
+	}
+}
