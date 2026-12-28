@@ -21,6 +21,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -51,6 +52,19 @@ func doneAgent(t *testing.T, provider, role string) (herdr *fakeMessageHerdr, ro
 	}}
 	agentHelloJSON(t, &herdr.fakeAgentHerdr, cwd, "--name", "delegate", "--role", role, "--project", "a", "--repo", "a-app")
 	return herdr, root, provider + ":s-1"
+}
+
+func adoptAgentWorktree(t *testing.T, cwd string) {
+	t.Helper()
+	loopGit(t, cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+		"-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "Fixture")
+	oid := loopGit(t, cwd, "rev-parse", "HEAD")
+	ref := loopGit(t, cwd, "symbolic-ref", "HEAD")
+	out, err := runWorkspaceView(t, taskwork.SystemDependencies(), "epic", "adopt", "work",
+		"--title", "Work", "--project", "a", "--repo", "a-app", "--worktree", cwd, "--ref", ref, "--expected-oid", oid)
+	if err != nil {
+		t.Fatalf("epic adopt: %v\n%s", err, out)
+	}
 }
 
 // setAgentState runs ply agent-status set for actor from the agent's worktree
@@ -553,7 +567,9 @@ func TestDoneAgentIsNotClosedWhenACheckStopsIt(t *testing.T) {
 		arrange                  func(t *testing.T, herdr *fakeMessageHerdr, root string)
 	}{
 		{"uncommitted work", "uncommitted changes", "stopped", func(t *testing.T, herdr *fakeMessageHerdr, root string) {
-			if err := os.WriteFile(filepath.Join(root, "a", "app", "untracked"), []byte("work"), 0o644); err != nil {
+			cwd := filepath.Join(root, "a", "app")
+			adoptAgentWorktree(t, cwd)
+			if err := os.WriteFile(filepath.Join(cwd, "untracked"), []byte("work"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			idleWhenWaitedFor(herdr, nil)
@@ -610,13 +626,17 @@ func TestStoppedCloseOfADelegateIsToldToItsStarter(t *testing.T) {
 		told                                    bool
 	}{
 		{"stopped by uncommitted work", "starter", "stopped", "uncommitted changes", "stopped", func(t *testing.T, herdr *fakeMessageHerdr, root, _ string) {
-			if err := os.WriteFile(filepath.Join(root, "a", "app", "untracked"), []byte("work"), 0o644); err != nil {
+			cwd := filepath.Join(root, "a", "app")
+			adoptAgentWorktree(t, cwd)
+			if err := os.WriteFile(filepath.Join(cwd, "untracked"), []byte("work"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			idleWhenWaitedFor(herdr, nil)
 		}, true},
 		{"stopped without a starter", "", "stopped", "uncommitted changes", "stopped", func(t *testing.T, herdr *fakeMessageHerdr, root, _ string) {
-			if err := os.WriteFile(filepath.Join(root, "a", "app", "untracked"), []byte("work"), 0o644); err != nil {
+			cwd := filepath.Join(root, "a", "app")
+			adoptAgentWorktree(t, cwd)
+			if err := os.WriteFile(filepath.Join(cwd, "untracked"), []byte("work"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			idleWhenWaitedFor(herdr, nil)
@@ -698,6 +718,7 @@ func TestStoppedCloseIsToldToTheStarterOfTheClosedRegistration(t *testing.T) {
 			if starts := setAgentState(t, herdr, root, actor, "done"); len(starts) != 1 {
 				t.Fatalf("started %+v", starts)
 			}
+			adoptAgentWorktree(t, cwd)
 			if err := os.WriteFile(filepath.Join(cwd, "untracked"), []byte("work"), 0o644); err != nil {
 				t.Fatal(err)
 			}

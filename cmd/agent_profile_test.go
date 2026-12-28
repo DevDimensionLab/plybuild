@@ -177,7 +177,9 @@ func TestProfileClosesOnlyLiveWorkersWithCurrentDonePostsAndSafeTabs(t *testing.
 				setAgentState(t, h, root, actor, tc.post)
 			}
 			if tc.dirty {
-				if err := os.WriteFile(filepath.Join(root, "a", "app", "unfinished"), []byte("work"), 0600); err != nil {
+				cwd := filepath.Join(root, "a", "app")
+				adoptAgentWorktree(t, cwd)
+				if err := os.WriteFile(filepath.Join(cwd, "unfinished"), []byte("work"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -6,12 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/process"
@@ -81,7 +78,7 @@ func newAgentCloseCommand(d agentRegisterDependencies) *cobra.Command {
 		Short: "Close the Herdr tab of a registered agent",
 		Long: "Close the Herdr tab of the named agent in the selected Project (by default the Project of the current directory).\n" +
 			"The name comes from ply agent list. The name and session must identify one live Herdr pane.\n" +
-			"By default, the agent must be idle or done, its Git worktree must be clean (a directory that is gone counts as clean), and the tab must contain only its pane.\n" +
+			"By default, the agent must be idle or done and the tab must contain only its pane. If the registered start directory is inside an active Epic or Task worktree, that worktree must be clean.\n" +
 			"--force overrides the state, worktree and other-pane checks. Ply confirms that the tab is gone before reporting success.\n" +
 			"The registration stays visible as gone in ply agent list. Use ply agent forget to remove it.\n" +
 			"--when-idle is the close of an agent that has reported done, or of a planner that has prepared a stop: ply agent-status set --state done starts it, as a process of its own, for an agent with role delegate or reviewer, and ply agent-status set --state restart_ready for an agent with role planner with a stop request of ply agent stop it can use (see below), given as --stop-message, with --actor as the session that reported the state. A planner without --stop-message, and another role with it, is left at once. It waits until Herdr shows the agent idle or done, for at most 30 minutes, then takes the lock a message delivery to the agent holds and reads the register, the agent's status post and the messages to it again. The tab is left when the agent is no longer registered with the role it had when the close started, when the name is registered by another session than --actor, when the post does not say done (restart_ready for a planner) or has expired (a message was delivered, or the agent works again), and when a message delivered to the agent is not yet taken (for a planner, one delivered since the stop request was made; an older one waits in Ply for the next start). For a planner it is also left unless the stop request was made for its session (the request carries the ref agent-stop-session:<actor>), is done by that session, is not answered with ply agent message reply (the agent says the stop is blocked) and has no logged close (a stop request is used once), and unless its input field is empty, so text the owner typed is not lost. Otherwise the tab is closed with the checks above. It cannot be combined with --force. A delegate or reviewer closed this way leaves the Herdr workspace of the tab on the agent's post, which ply agent list does not show: a new message to the agent starts its session again in a new tab there (see ply agent message send). A close without --when-idle, and the close of a planner, removes that workspace from the post, under the same lock as a delivery, and the agent is gone.\n" +
@@ -380,24 +377,8 @@ func (d agentRegisterDependencies) closeAgentTab(ctx context.Context, record age
 		return fmt.Errorf("Herdr did not report the agent's tab")
 	}
 	if !force {
-		root, err := d.workspaceRoot()
-		if err != nil {
+		if err := d.checkAgentWorktree(ctx, record); err != nil {
 			return err
-		}
-		// The workspace root is no agent's work: an agent may register
-		// there, and the root can itself be a Git repository.
-		folders := d.epicFolders(record.Project)
-		cwds := []string{record.Cwd}
-		if agent.ForegroundCwd != "" && agent.ForegroundCwd != record.Cwd {
-			cwds = append(cwds, agent.ForegroundCwd)
-		}
-		for _, cwd := range cwds {
-			if physical, err := filepath.EvalSymlinks(cwd); err == nil && physical == root {
-				continue
-			}
-			if err := checkAgentWorktree(ctx, cwd, root, folders); err != nil {
-				return err
-			}
 		}
 		if err := d.checkOtherPanes(agent.Identity); err != nil {
 			return err
@@ -420,9 +401,6 @@ func (d agentRegisterDependencies) closeAgentTab(ctx context.Context, record age
 	}
 	if !force && current.Status != "idle" && current.Status != "done" {
 		return fmt.Errorf("agent state is %q; wait for idle or done, or use --force", current.Status)
-	}
-	if !force && current.ForegroundCwd != agent.ForegroundCwd {
-		return fmt.Errorf("the agent's working directory changed; run close again")
 	}
 	if field {
 		switch agentmessage.FieldReason(d.herdr, agent.Identity) {
@@ -459,10 +437,6 @@ func (d agentRegisterDependencies) checkOtherPanes(target agentwork.Identity) er
 	return nil
 }
 
-// workspaceRoot is the physical root of the workspace. Close passes
-// agentTempRoot of it as the GIT_CEILING_DIRECTORIES ply agent start gives an
-// agent: Ply's own Git calls drop the caller's GIT_ variables, and without it a
-// cwd in a temp dir would be checked as the workspace repository above it.
 func (d agentRegisterDependencies) workspaceRoot() (string, error) {
 	observed, err := workspace.ObserveContaining(d.workspace)
 	if err != nil {
@@ -475,38 +449,34 @@ func (d agentRegisterDependencies) workspaceRoot() (string, error) {
 	return physical, nil
 }
 
-func checkAgentWorktree(ctx context.Context, cwd, root string, folders func() (taskwork.EpicFolders, error)) error {
+func (d agentRegisterDependencies) checkAgentWorktree(ctx context.Context, agent agentregister.Record) error {
 	unknown := fmt.Errorf("could not check the agent's Git worktree; check it or use --force")
-	ceiling := agentTempRoot(root)
-	runner := process.SystemRunner().Runner
-	if _, err := os.Lstat(cwd); errors.Is(err, fs.ErrNotExist) {
-		// A directory that is gone, such as a worktree ply workspace epic
-		// integrate removed, holds no work to lose, unless it was in the
-		// working copy of an active Epic or Task that still exists: then that
-		// working copy is checked.
-		epics, err := folders()
-		if err != nil {
-			return unknown
-		}
-		working, found := epics.WorkingCopy(cwd)
-		if !found {
-			return nil
-		}
-		physical, err := filepath.EvalSymlinks(working)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return nil
-		case err != nil:
-			return unknown
-		case physical == root:
-			return nil
-		}
-		cwd = physical
-	}
-	if id, err := gitrepo.IdentifyWithin(ctx, runner, cwd, ceiling); err != nil || !id.Worktree {
+	project, root, err := workspace.ResolveDefinedProjectWithRoot(d.workspace, workspace.ProjectID(agent.Project))
+	if err != nil {
 		return unknown
 	}
-	status, _, code, err := gitrepo.Read(ctx, runner, cwd, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+	work, err := project.Work(root)
+	if err != nil {
+		return unknown
+	}
+	_, folders, err := taskwork.EpicBacklogWork(work)
+	if err != nil {
+		return unknown
+	}
+	working, found := folders.WorkingCopy(agent.Cwd)
+	if !found {
+		return nil
+	}
+	physical, err := filepath.EvalSymlinks(working)
+	if err != nil {
+		return unknown
+	}
+	runner := process.SystemRunner().Runner
+	id, err := gitrepo.Identify(ctx, runner, physical)
+	if err != nil || !id.Worktree || id.Toplevel != physical {
+		return unknown
+	}
+	status, _, code, err := gitrepo.Read(ctx, runner, physical, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 	if err != nil || code != 0 {
 		return unknown
 	}
@@ -514,21 +484,6 @@ func checkAgentWorktree(ctx context.Context, cwd, root string, folders func() (t
 		return fmt.Errorf("the agent's worktree has uncommitted changes; commit them or use --force")
 	}
 	return nil
-}
-
-func (d agentRegisterDependencies) epicFolders(project string) func() (taskwork.EpicFolders, error) {
-	return sync.OnceValues(func() (taskwork.EpicFolders, error) {
-		record, root, err := workspace.ResolveDefinedProjectWithRoot(d.workspace, workspace.ProjectID(project))
-		if err != nil {
-			return taskwork.EpicFolders{}, err
-		}
-		work, err := record.Work(root)
-		if err != nil {
-			return taskwork.EpicFolders{}, err
-		}
-		_, folders, err := taskwork.EpicBacklogWork(work)
-		return folders, err
-	})
 }
 
 func newAgentWaitCommand(d agentRegisterDependencies) *cobra.Command {

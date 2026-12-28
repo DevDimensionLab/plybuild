@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -200,6 +202,9 @@ func TestAgentStopRefusesAnAgentWithoutDefinition(t *testing.T) {
 // one a message starts again, and the read says closed.
 func TestAgentStopClosesThePlannerWhenItIsReady(t *testing.T) {
 	herdr, root, actor, id := stopRequested(t)
+	if err := os.WriteFile(filepath.Join(root, "a", "app", "untracked"), []byte("work"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	taken := stopJSON(t, herdr, root, registerNow)
 	if taken.Request == nil || taken.Request.State != "taken" || taken.Request.TakenAt == nil || taken.Close != nil || !taken.Running {
 		t.Fatalf("taken = %+v", taken)

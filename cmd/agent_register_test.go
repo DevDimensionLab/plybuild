@@ -20,6 +20,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
@@ -284,6 +285,7 @@ func registerAgentWithTab(t *testing.T) (*fakeAgentHerdr, string) {
 func TestAgentCloseChecksWorkAndKeepsTheGoneRegistration(t *testing.T) {
 	herdr, cwd := registerAgentWithTab(t)
 	loopGit(t, cwd, "init")
+	adoptAgentWorktree(t, cwd)
 	closeAgent := func(wantError string, extra ...string) {
 		t.Helper()
 		out, err := runAgentRegister(t, herdr, cwd, append([]string{"close", "delegate", "--project", "a"}, extra...)...)
@@ -367,139 +369,122 @@ func TestAgentCloseRechecksTheAgentBeforeClosing(t *testing.T) {
 	}
 }
 
-func TestAgentCloseChecksTheForegroundWorktree(t *testing.T) {
-	herdr, cwd := registerAgentWithTab(t)
-	loopGit(t, cwd, "init")
-	foreground := filepath.Join(filepath.Dir(cwd), "lib")
-	loopGit(t, foreground, "init")
-	if err := os.WriteFile(filepath.Join(foreground, "untracked"), []byte("work"), 0o644); err != nil {
-		t.Fatal(err)
+func requireAgentClosed(t *testing.T, herdr *fakeAgentHerdr, cwd string) {
+	t.Helper()
+	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate")
+	if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
+		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
 	}
-	herdr.agents[0].Status = "done"
-	herdr.agents[0].ForegroundCwd = foreground
-	requireAgentCloseRefusal(t, herdr, cwd, "uncommitted changes")
 }
 
-func TestAgentCloseInTempDirDoesNotCheckTheWorkspaceRepo(t *testing.T) {
+func TestAgentCloseIgnoresATempStartDirectory(t *testing.T) {
 	herdr, cwd := registerAgentWithTab(t)
-	loopGit(t, cwd, "init")
 	root := filepath.Dir(filepath.Dir(cwd))
 	loopGit(t, root, "init")
-	if err := os.WriteFile(filepath.Join(root, "untracked"), []byte("work"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	temp := filepath.Join(root, ".build", "tmp", "agent-test")
 	if err := os.MkdirAll(temp, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	agentHelloJSON(t, herdr, temp, "--name", "delegate", "--role", "delegate", "--project", "a", "--repo", "a-app")
 	herdr.agents[0].Status = "done"
 	herdr.agents[0].ForegroundCwd = temp
-	requireAgentCloseRefusal(t, herdr, cwd, "could not check the agent's Git worktree")
+	requireAgentClosed(t, herdr, cwd)
 }
 
-func TestAgentCloseDoesNotCheckTheWorkspaceRootWhereTheAgentRegistered(t *testing.T) {
+func TestAgentCloseIgnoresForegroundWorkAtAWorkspaceRootRegistration(t *testing.T) {
 	herdr, cwd := registerAgentWithTab(t)
-	loopGit(t, cwd, "init")
 	root := filepath.Dir(filepath.Dir(cwd))
 	loopGit(t, root, "init")
-	if err := os.WriteFile(filepath.Join(root, "untracked"), []byte("work"), 0o644); err != nil {
+	loopGit(t, cwd, "init")
+	if err := os.WriteFile(filepath.Join(cwd, "untracked"), []byte("work"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	agentHelloJSON(t, herdr, root, "--name", "delegate", "--role", "delegate", "--project", "a", "--repo", "a-app")
 	herdr.agents[0].Status = "done"
-	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate")
-	if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
-		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
-	}
+	requireAgentClosed(t, herdr, cwd)
 }
 
-// A worktree removed by ply workspace epic integrate holds no work to lose.
-func TestAgentCloseClosesWhenTheAgentsWorktreeIsGone(t *testing.T) {
-	herdr, cwd := registerAgentWithTab(t)
-	worktree := filepath.Join(filepath.Dir(cwd), "epic")
-	if err := os.MkdirAll(worktree, 0o755); err != nil {
+func TestAgentCloseIgnoresForegroundAfterAnEpicWorktreeIsRemoved(t *testing.T) {
+	w := newInWorkWorld(t)
+	if out, err := w.createEpic("work", w.first); err != nil {
+		t.Fatalf("epic create: %v\n%s", err, out)
+	}
+	epic := filepath.Join(w.root, "work")
+	herdr := registerWorktreeAgent(t, w, epic)
+	w.workspace(t, "epic", "discard", "work", "--repo", "code", "--expected-oid", w.oid, "--actor", "test", "--apply")
+	if err := os.WriteFile(filepath.Join(w.repo, "untracked"), []byte("work"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	loopGit(t, worktree, "init")
-	herdr.agents[0].Status = "done"
-	herdr.agents[0].ForegroundCwd = worktree
-	if err := os.RemoveAll(worktree); err != nil {
-		t.Fatal(err)
-	}
-	loopGit(t, cwd, "init")
-	outside := filepath.Dir(filepath.Dir(filepath.Dir(cwd)))
-	loopGit(t, outside, "init")
-	if err := os.WriteFile(filepath.Join(outside, "untracked"), []byte("work"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate")
-	if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
-		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
-	}
+	herdr.agents[0].ForegroundCwd = w.repo
+	requireAgentClosed(t, herdr, w.root)
 }
 
-func TestAgentCloseClosesWhenTheAgentsWorktreeIsGoneBelowADirtyWorkspaceRoot(t *testing.T) {
+func TestAgentCloseIgnoresADirtyAncestorAfterTheStartDirectoryIsRemoved(t *testing.T) {
 	herdr, cwd := registerAgentWithTab(t)
-	loopGit(t, cwd, "init")
 	root := filepath.Dir(filepath.Dir(cwd))
 	loopGit(t, root, "init")
-	if err := os.WriteFile(filepath.Join(root, "untracked"), []byte("work"), 0o644); err != nil {
+	start := filepath.Join(root, "a", "epic")
+	if err := os.Mkdir(start, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agentHelloJSON(t, herdr, start, "--name", "delegate", "--role", "delegate", "--project", "a", "--repo", "a-app")
+	if err := os.Remove(start); err != nil {
 		t.Fatal(err)
 	}
 	herdr.agents[0].Status = "done"
-	herdr.agents[0].ForegroundCwd = filepath.Join(filepath.Dir(cwd), "projects", "epic")
-	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate")
-	if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
-		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
-	}
+	herdr.agents[0].ForegroundCwd = filepath.Dir(start)
+	requireAgentClosed(t, herdr, cwd)
 }
 
-func TestAgentCloseClosesWhenTheAgentsWorktreeIsGoneDirectlyBelowAnotherRepository(t *testing.T) {
-	herdr, cwd := registerAgentWithTab(t)
-	loopGit(t, cwd, "init")
-	other := filepath.Join(filepath.Dir(filepath.Dir(cwd)), "b", "app")
-	loopGit(t, other, "init")
-	if err := os.WriteFile(filepath.Join(other, "untracked"), []byte("work"), 0o644); err != nil {
-		t.Fatal(err)
+func registerWorktreeAgent(t *testing.T, w inWorkWorld, cwd string) *fakeAgentHerdr {
+	t.Helper()
+	registerSession(t, "s-1", "")
+	herdr := &fakeAgentHerdr{
+		agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd)},
+		tabs:   []agentwork.Tab{{Workspace: "w1", ID: "w1:t1"}},
+		panes:  []agentwork.Pane{{ID: "w1:p1", Tab: "w1:t1"}},
 	}
+	agentHelloJSON(t, herdr, cwd, "--name", "delegate", "--role", "delegate", "--project", "example", "--repo", "code")
 	herdr.agents[0].Status = "done"
-	herdr.agents[0].ForegroundCwd = filepath.Join(other, "epic")
-	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate")
-	if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
-		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
-	}
+	return herdr
 }
 
-// A removed directory in the working copy of an active Epic leaves the work
-// in the Epic's working copy to check, however deep the directory was.
-func TestAgentCloseChecksTheEpicWorkingCopyAboveARemovedDirectory(t *testing.T) {
-	for _, removed := range []string{"sub", filepath.Join("a", "b")} {
-		t.Run(removed, func(t *testing.T) {
+func TestAgentCloseChecksTheRegisteredWorktreeAboveARemovedDirectory(t *testing.T) {
+	for _, kind := range []string{"epic", "task"} {
+		t.Run(kind, func(t *testing.T) {
 			w := newInWorkWorld(t)
 			if out, err := w.createEpic("work", w.first); err != nil {
 				t.Fatalf("epic create: %v\n%s", err, out)
 			}
-			epic := filepath.Join(w.root, "work")
-			gone := filepath.Join(epic, removed)
-			if err := os.MkdirAll(gone, 0o755); err != nil {
+			worktree := filepath.Join(w.root, "work")
+			if kind == "task" {
+				if _, err := taskwork.CreateTask(w.d, taskwork.TaskCreateInput{
+					TaskID: "task", Title: "Task", Description: "Fixture", ParentEpicID: "work", ProjectID: "example", RepoID: "code",
+				}); err != nil {
+					t.Fatal(err)
+				}
+				worktree = filepath.Join(w.root, "task")
+				w.workspace(t, "task", "worktree", "create", "task", "--branch", "task", "--path", worktree, "--expected-parent-oid", w.oid)
+			}
+
+			start := filepath.Join(worktree, "sub")
+			if err := os.Mkdir(start, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Remove(gone); err != nil {
+			herdr := registerWorktreeAgent(t, w, start)
+			if err := os.Remove(start); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(epic, "untracked"), []byte("work"), 0o644); err != nil {
+			dirty := filepath.Join(worktree, "untracked")
+			if err := os.WriteFile(dirty, []byte("work"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			registerSession(t, "s-1", "")
-			herdr := &fakeAgentHerdr{
-				agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", w.root)},
-				tabs:   []agentwork.Tab{{Workspace: "w1", ID: "w1:t1"}},
-				panes:  []agentwork.Pane{{ID: "w1:p1", Tab: "w1:t1"}},
-			}
-			agentHelloJSON(t, herdr, w.root, "--name", "delegate", "--role", "delegate", "--project", "example", "--repo", "code")
-			herdr.agents[0].Status = "done"
-			herdr.agents[0].ForegroundCwd = gone
+			herdr.agents[0].ForegroundCwd = w.repo
 			requireAgentCloseRefusal(t, herdr, w.root, "uncommitted changes")
+			if err := os.Remove(dirty); err != nil {
+				t.Fatal(err)
+			}
+			requireAgentClosed(t, herdr, w.root)
 		})
 	}
 }
