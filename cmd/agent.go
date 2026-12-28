@@ -185,8 +185,10 @@ type agentError struct {
 	Description string `json:"description"`
 }
 
-const agentLong = `Show the remaining subscription quota reported for Codex and Claude on this
-machine. This is the provider-reported account quota, not Task usage, tokens
+const agentLong = `Manage agents: start, list, wait, send messages, and choose a model.
+
+Run ply agent without a subcommand to show the remaining subscription quota
+reported for Codex and Claude on this machine. This is the provider-reported account quota, not Task usage, tokens
 left in a conversation, money or a guarantee that the next model call succeeds.
 
 Codex is read directly: a short-lived 'codex app-server' answers
@@ -244,7 +246,7 @@ agent) prints one schema_version 1 document; raw provider data is never shown.`
 func newAgentCommand(readers agentQuotaReaders) *cobra.Command {
 	command := &cobra.Command{
 		Use:               "agent",
-		Short:             "Show remaining Codex and Claude subscription quota",
+		Short:             "Manage agents and choose models",
 		Long:              agentLong,
 		Example:           "  ply agent\n  ply agent --json",
 		Args:              cobra.NoArgs,
