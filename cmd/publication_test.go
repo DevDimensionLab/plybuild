@@ -537,6 +537,111 @@ func TestPublicationPublishReviewLinksDeliveriesWithoutQuestion(t *testing.T) {
 	}
 }
 
+func TestDeliveryListFiltersReposAndFindsExistingReviews(t *testing.T) {
+	registerSession(t, "", "review-publisher")
+	root := createWorkspaceWithQuestionRepos(t)
+	origin := filepath.Join(root, "a", "app")
+	t.Chdir(origin)
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backlogDir, err := project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := backlog.Open(backlogDir).Add("Delivered change", "Review the change", "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := producerDir(t, root, "review", map[string]string{
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
+	args := []string{"--repo", "a-app", "--category", "review", "--dir", dir, "--entry", "review.json"}
+	synctest.Test(t, func(t *testing.T) {
+		base := append([]string{"publish", "--project", "a", "--format", "json"}, args...)
+		publishCard := func(title string) publication.View {
+			t.Helper()
+			out, err := runPublication(t, origin, append(slices.Clone(base), "--title", title, "--backlog-item", item.ID,
+				"--activity-id", "review", "--activity-title", title, "--text", "Godta?", "--reason", "Saken venter.")...)
+			var view publication.View
+			if err != nil || json.Unmarshal([]byte(out), &view) != nil || view.Run == "" {
+				t.Fatalf("publish review: %s, %v", out, err)
+			}
+			return view
+		}
+		removed := publishCard("Deleted review")
+		if err := os.RemoveAll(removed.Path); err != nil {
+			t.Fatal(err)
+		}
+		card := publishCard("Card review")
+		approved := publishCard("Approval review")
+		approvedKey := publication.ReviewKey(approved.Run)
+		writePublicationDeliveryRecord(t, project, delivery.Record{ID: "first.a-app", Status: delivery.StatusIntegrated, BacklogItems: []string{item.ID}, PublicationKey: &approvedKey})
+		writePublicationDeliveryRecord(t, project, delivery.Record{ID: "second.a-lib", Status: delivery.StatusIntegrated, BacklogItems: []string{item.ID}})
+		writePublicationDeliveryRecord(t, project, delivery.Record{ID: "other.other", Status: delivery.StatusIntegrated})
+		direct := publishJSON(t, origin, append(slices.Clone(args), "--title", "Linked review", "--delivery", "second.a-lib")...)
+		if _, err := runPublication(t, origin, "withdraw", "--project", "a", "--repo", "a-app", "--category", "review"); err != nil {
+			t.Fatal(err)
+		}
+
+		var out bytes.Buffer
+		cmd := newDeliveryListCommand(taskwork.Dependencies{Dependencies: workspace.SystemDependenciesAt(origin)})
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"--project", "a", "--repo", "a-app", "--repo", "a-lib", "--format", "json"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Deliveries []struct {
+				ID           string
+				Title        json.RawMessage
+				Publications []struct{ Key, Title string }
+			}
+		}
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil || len(got.Deliveries) != 2 {
+			t.Fatalf("delivery list: %s, %v", out.String(), err)
+		}
+		want := map[string]map[string]string{
+			"first.a-app":  {approvedKey: "Approval review", publication.ReviewKey(card.Run): "Card review"},
+			"second.a-lib": {publication.ReviewKey(direct.Run): "Linked review", publication.ReviewKey(card.Run): "Card review", approvedKey: "Approval review"},
+		}
+		for _, rec := range got.Deliveries {
+			packages := map[string]string{}
+			for _, pub := range rec.Publications {
+				packages[pub.Key] = pub.Title
+			}
+			if string(rec.Title) != "null" || len(packages) != len(rec.Publications) || !reflect.DeepEqual(packages, want[rec.ID]) {
+				t.Errorf("delivery %s: title %s, reviews %v, want %v", rec.ID, rec.Title, rec.Publications, want[rec.ID])
+			}
+			delete(want, rec.ID)
+		}
+	})
+}
+
+func TestPublicationRetentionKeepsTheReviewNamedByDeliveryApproval(t *testing.T) {
+	root := createWorkspaceWithQuestionRepos(t)
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := producerDir(t, root, "review", map[string]string{"review.json": `{"format_version":2,"title":"Review"}`})
+	args := []string{"--category", "review", "--dir", dir, "--entry", "review.json", "--title", "Review"}
+	review := publishJSON(t, root, args...)
+	key := publication.ReviewKey(review.Run)
+	writePublicationDeliveryRecord(t, project, delivery.Record{ID: "approved.a-lib", Status: delivery.StatusInstalled, Basis: delivery.BasisApproval, PublicationKey: &key})
+	pruned := publishJSON(t, root, args...)
+	for range 2 {
+		publishJSON(t, root, args...)
+	}
+	if _, err := os.Stat(review.Path); err != nil {
+		t.Errorf("approval review was removed: %v", err)
+	}
+	if _, err := os.Stat(pruned.Path); !os.IsNotExist(err) {
+		t.Errorf("ordinary review was retained: %v", err)
+	}
+}
+
 func TestPublicationPublishReviewChecksDeliveryAndBacklogLinks(t *testing.T) {
 	root := createWorkspaceWithQuestionRepos(t)
 	project, err := workspace.ResolveDefinedProject(workspace.SystemDependenciesAt(root), "a")

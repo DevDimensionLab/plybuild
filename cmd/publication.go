@@ -121,6 +121,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 		}
 		return publication.Open(directory).
 			WithPlanDone(publicationPlanDone(resolved)).
+			WithApprovedDeliveries(func() (map[string][]string, error) { return approvedDeliveriesByKey(resolved) }).
 			WithReviewQuestionPending(func(key string) (bool, error) {
 				work, err := resolved.Work(root)
 				if err != nil {

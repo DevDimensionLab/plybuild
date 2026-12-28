@@ -1,7 +1,8 @@
 # Delivery list (`PlyDeliveryList@1`)
 
 `ply delivery list --project <project> --format json` lists the Project's
-deliveries, oldest integration first. The schema is
+deliveries, oldest integration first. Repeat `--repo <repo-id>` to select
+deliveries from several repositories. The schema is
 [ply-delivery-list-v1.schema.json](ply-delivery-list-v1.schema.json).
 
 One delivery carries one Epic repository binding to its target branch:
@@ -15,8 +16,14 @@ One delivery carries one Epic repository binding to its target branch:
 - `installed_commit` is what the recipe's `installed_commit` last reported, the
   commit that runs. During `install_failed` it may differ from
   `integrated_oid`.
-- `basis` is `approval` (with `question_id` and `publication_key`) or
-  `mandate` (both null).
+- `title` is the Epic title recorded at delivery. Older records may return
+  null.
+- `basis` is `approval` or `mandate`. `question_id` names the approving card
+  when present. `publication_key` identifies the directly linked review run
+  from the approving card or from a publication linked to the delivery.
+- `publications` lists existing review packages as `{key, title}`, once per
+  key. It includes the directly linked package and packages of cards that
+  name at least one of the delivery's `backlog_items`.
 - `approved_oid` is the Epic commit the approval or mandate covered;
   `checked_oid` is the Epic commit that was checked and delivered: the
   approved commit, or a merge of the target into it.

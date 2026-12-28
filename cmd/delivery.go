@@ -94,7 +94,7 @@ func newDeliveryAcceptCommand(d taskwork.Dependencies, q machineQueue) *cobra.Co
 				}
 				return squashes, nil
 			}
-			rec, err := delivery.Accept(delivery.AcceptInput{Dir: dir, ProjectID: string(target.Project.ID), RepoID: string(target.Repo.ID), EpicID: args[0], EpicWorktree: target.Binding.Worktree.Locator, EpicRef: target.Binding.Worktree.Ref, Target: target.Repo.Locator, Remote: target.Repo.Remote, BacklogItems: target.BacklogItems, Approval: approval, Mandate: mandate, Message: message}, ports)
+			rec, err := delivery.Accept(delivery.AcceptInput{Dir: dir, ProjectID: string(target.Project.ID), RepoID: string(target.Repo.ID), EpicID: args[0], Title: target.Title, EpicWorktree: target.Binding.Worktree.Locator, EpicRef: target.Binding.Worktree.Ref, Target: target.Repo.Locator, Remote: target.Repo.Remote, BacklogItems: target.BacklogItems, Approval: approval, Mandate: mandate, Message: message}, ports)
 			if err != nil {
 				return err
 			}
@@ -179,19 +179,20 @@ func newDeliveryRevertCommand(d taskwork.Dependencies) *cobra.Command {
 
 func newDeliveryListCommand(d taskwork.Dependencies) *cobra.Command {
 	var project, format string
+	var repos []string
 	c := &cobra.Command{
 		Use:     "list",
 		Short:   "List the Project's deliveries, oldest first",
-		Long:    "JSON is " + delivery.ListKind + " (schemas/ply-delivery-list-v1). status is integrated, installed, install_failed or reverted; installed_commit is what installed_commit reported, the commit that runs. publication_key identifies the linked review run, including reviews published after delivery.",
-		Example: "  ply delivery list --project ply --format json",
+		Long:    "JSON is " + delivery.ListKind + " (schemas/ply-delivery-list-v1). Repeat --repo to select deliveries for several repositories. title is the Epic title recorded at delivery, or null when unavailable. publications lists the existing review packages linked directly or through a card that names a delivery backlog item. publication_key identifies the directly linked review run, including reviews published after delivery. status is integrated, installed, install_failed or reverted. installed_commit is what installed_commit reported, the commit that runs.",
+		Example: "  ply delivery list --project ply --repo plyapp-pwa --repo plyapp-server --format json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateWorkFormat(format); err != nil {
 				return err
 			}
-			resolved, err := resolveAssignmentProject(d.Dependencies, project)
+			resolved, root, err := workspace.ResolveDefinedProjectWithRoot(d.Dependencies, workspace.ProjectID(project))
 			if err != nil {
-				return err
+				return assignmentProjectError(project, err)
 			}
 			dir, err := resolved.Data().Deliveries()
 			if err != nil {
@@ -201,15 +202,20 @@ func newDeliveryListCommand(d taskwork.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if slices.ContainsFunc(records, func(rec delivery.Record) bool { return rec.PublicationKey == nil }) {
+			if len(repos) != 0 {
+				records = slices.DeleteFunc(records, func(rec delivery.Record) bool { return !slices.Contains(repos, rec.RepoID) })
+			}
+			var titles map[string]string
+			if len(records) != 0 && (format == "json" || slices.ContainsFunc(records, func(rec delivery.Record) bool { return rec.PublicationKey == nil })) {
 				publications, err := resolved.Data().Publications()
 				if err != nil {
 					return err
 				}
-				keys, err := publication.Open(publications).ReviewDeliveryKeys(string(resolved.ID))
+				keys, reviewTitles, err := publication.Open(publications).ReviewLinks(string(resolved.ID))
 				if err != nil {
 					return err
 				}
+				titles = reviewTitles
 				for i := range records {
 					if key, linked := keys[records[i].ID]; linked && records[i].PublicationKey == nil {
 						records[i].PublicationKey = &key
@@ -217,12 +223,16 @@ func newDeliveryListCommand(d taskwork.Dependencies) *cobra.Command {
 				}
 			}
 			if format == "json" {
+				deliveries, err := deliveryListEntries(resolved, root, records, titles)
+				if err != nil {
+					return err
+				}
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
-					Kind          string            `json:"kind"`
-					SchemaVersion int               `json:"schema_version"`
-					ProjectID     string            `json:"project_id"`
-					Deliveries    []delivery.Record `json:"deliveries"`
-				}{delivery.ListKind, 1, string(resolved.ID), records})
+					Kind          string              `json:"kind"`
+					SchemaVersion int                 `json:"schema_version"`
+					ProjectID     string              `json:"project_id"`
+					Deliveries    []deliveryListEntry `json:"deliveries"`
+				}{delivery.ListKind, 1, string(resolved.ID), deliveries})
 			}
 			for _, rec := range records {
 				if err := writeDelivery(cmd.OutOrStdout(), "text", rec); err != nil {
@@ -243,6 +253,7 @@ func newDeliveryListCommand(d taskwork.Dependencies) *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
+	c.Flags().StringArrayVar(&repos, "repo", nil, "repository ID to include (repeatable)")
 	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	return c
 }

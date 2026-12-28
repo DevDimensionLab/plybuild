@@ -459,7 +459,7 @@ func TestDeliveryRevertPushesToTheRegisteredRemote(t *testing.T) {
 func TestDeliveryListMatchesSchema(t *testing.T) {
 	t.Parallel()
 	f := newDeliveryFixture(t)
-	if _, err := f.delivery(t, "accept", "epic", "--repo", "repo", "--mandate", "--keep-worktree"); err != nil {
+	if _, err := f.delivery(t, "accept", "epic", "--repo", "repo", "--mandate", "--keep-worktree", "--message", "Custom squash message"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.delivery(t, "revert", "epic.repo", "--project", "project"); err != nil {
@@ -474,8 +474,16 @@ func TestDeliveryListMatchesSchema(t *testing.T) {
 		t.Fatalf("decode %s", out)
 	}
 	root := schema.(map[string]any)
-	if deliveries := list.(map[string]any)["deliveries"].([]any); len(deliveries) != 1 {
+	deliveries := list.(map[string]any)["deliveries"].([]any)
+	if len(deliveries) != 1 {
 		t.Fatalf("list %s", out)
+	}
+	rec := deliveries[0].(map[string]any)
+	if rec["title"] != "Epic" {
+		t.Errorf("title = %v, want Epic", rec["title"])
+	}
+	if publications, ok := rec["publications"].([]any); !ok || len(publications) != 0 {
+		t.Errorf("publications = %v, want empty array", rec["publications"])
 	}
 	for _, problem := range schemaProblems(root, root, list, "$") {
 		t.Error(problem)

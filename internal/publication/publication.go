@@ -166,6 +166,7 @@ type Store struct {
 	now                   func() time.Time
 	planDone              func(id string) bool
 	reviewQuestionPending func(key string) (bool, error)
+	approvedDeliveries    func() (map[string][]string, error)
 }
 
 // Open returns the store for root, the absolute publications directory.
@@ -182,6 +183,11 @@ func (s Store) WithPlanDone(done func(id string) bool) Store {
 
 func (s Store) WithReviewQuestionPending(pending func(key string) (bool, error)) Store {
 	s.reviewQuestionPending = pending
+	return s
+}
+
+func (s Store) WithApprovedDeliveries(read func() (map[string][]string, error)) Store {
+	s.approvedDeliveries = read
 	return s
 }
 
@@ -455,7 +461,7 @@ func (s Store) store(r Request, relative string, files []sourceFile, withCommit 
 		return View{}, err
 	}
 	v := newView(p, filepath.Join(directory, run))
-	if err := s.prune(directory); err != nil {
+	if err := s.prune(directory, r.Category); err != nil {
 		return v, &Error{Class: ClassIOError, Detail: fmt.Sprintf("run %s was stored; removing older runs failed: %s", run, err)}
 	}
 	return v, nil
@@ -621,16 +627,26 @@ func after(runs []string, through string) []string {
 	return visible
 }
 
-func (s Store) prune(directory string) error {
+func (s Store) prune(directory, category string) error {
 	runs, err := runNames(directory)
 	if err != nil {
 		return err
+	}
+	var approved map[string][]string
+	if category == ReviewCategory && len(runs) > keepWithout && s.approvedDeliveries != nil {
+		approved, err = s.approvedDeliveries()
+		if err != nil {
+			return ioError("read approved deliveries", err)
+		}
 	}
 	kept := 0
 	for i := len(runs) - 1; i >= 0; i-- {
 		p, err := decodeMetadata(filepath.Join(directory, runs[i]))
 		if err != nil || len(p.Deliveries) != 0 || (p.Plan != "" && (s.planDone == nil || !s.planDone(p.Plan))) {
 			continue // an unreadable run is reported by list, never removed
+		}
+		if len(approved[ReviewKey(p.Run)]) != 0 {
+			continue
 		}
 		if kept++; kept <= keepWithout {
 			continue

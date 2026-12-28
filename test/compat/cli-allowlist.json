@@ -1290,7 +1290,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply delivery list --project ply --format json",
+        "example": "  ply delivery list --project ply --repo plyapp-pwa --repo plyapp-server --format json",
         "flags": [
           {
             "annotations": {},
@@ -1334,6 +1334,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "repo",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "repository ID to include (repeatable)"
           }
         ],
         "has_args_validator": true,
@@ -1342,7 +1355,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "JSON is PlyDeliveryList@1 (schemas/ply-delivery-list-v1). status is integrated, installed, install_failed or reverted; installed_commit is what installed_commit reported, the commit that runs. publication_key identifies the linked review run, including reviews published after delivery.",
+        "long": "JSON is PlyDeliveryList@1 (schemas/ply-delivery-list-v1). Repeat --repo to select deliveries for several repositories. title is the Epic title recorded at delivery, or null when unavailable. publications lists the existing review packages linked directly or through a card that names a delivery backlog item. publication_key identifies the directly linked review run, including reviews published after delivery. status is integrated, installed, install_failed or reverted. installed_commit is what installed_commit reported, the commit that runs.",
         "path": "ply delivery list",
         "runnable": true,
         "short": "List the Project's deliveries, oldest first",

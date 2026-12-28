@@ -18,7 +18,7 @@ func publishWithDeliveries(s publication.Store, project workspace.ProjectRecord,
 		return publication.View{}, err
 	}
 	return s.PublishWithCommit(request, func(commit func() error) error {
-		keys, err := s.ReviewDeliveryKeys(request.Project)
+		keys, _, err := s.ReviewLinks(request.Project)
 		if err != nil {
 			return err
 		}
@@ -64,19 +64,9 @@ func addApprovedDeliveries(project workspace.ProjectRecord, views []publication.
 	if !slices.ContainsFunc(views, func(v publication.View) bool { return v.Category == publication.ReviewCategory }) {
 		return nil
 	}
-	dir, err := project.Data().Deliveries()
+	idsByKey, err := approvedDeliveriesByKey(project)
 	if err != nil {
 		return err
-	}
-	records, err := delivery.List(dir)
-	if err != nil {
-		return err
-	}
-	idsByKey := make(map[string][]string)
-	for _, rec := range records {
-		if rec.ProjectID == string(project.ID) && rec.PublicationKey != nil {
-			idsByKey[*rec.PublicationKey] = append(idsByKey[*rec.PublicationKey], rec.ID)
-		}
 	}
 	for i := range views {
 		v := &views[i]
@@ -87,6 +77,24 @@ func addApprovedDeliveries(project workspace.ProjectRecord, views []publication.
 		}
 	}
 	return nil
+}
+
+func approvedDeliveriesByKey(project workspace.ProjectRecord) (map[string][]string, error) {
+	dir, err := project.Data().Deliveries()
+	if err != nil {
+		return nil, err
+	}
+	records, err := delivery.List(dir)
+	if err != nil {
+		return nil, err
+	}
+	idsByKey := make(map[string][]string)
+	for _, rec := range records {
+		if rec.ProjectID == string(project.ID) && rec.PublicationKey != nil {
+			idsByKey[*rec.PublicationKey] = append(idsByKey[*rec.PublicationKey], rec.ID)
+		}
+	}
+	return idsByKey, nil
 }
 
 func writePublicationLinks(out *strings.Builder, v publication.View) {

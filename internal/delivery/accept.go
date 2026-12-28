@@ -48,6 +48,7 @@ type AcceptInput struct {
 	ProjectID    string
 	RepoID       string
 	EpicID       string
+	Title        string
 	EpicWorktree string
 	EpicRef      string
 	Target       string
@@ -140,6 +141,9 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 		return Record{}, fail(ClassState, "the Epic moved from %s to %s while accept waited for its turn; --mandate covers the commit accept started with, so run accept again", startedWith, epic.oid)
 	}
 	rec = Record{ID: id, ProjectID: in.ProjectID, RepoID: in.RepoID, EpicID: in.EpicID, TargetRef: targetRef, BacklogItems: append([]string{}, in.BacklogItems...)}
+	if in.Title != "" {
+		rec.Title = ptr(in.Title)
+	}
 	squash, resumed, err := integratedBefore(in, p, target, epic.oid)
 	if err != nil {
 		return Record{}, err

@@ -49,6 +49,7 @@ type Record struct {
 	ProjectID       string        `json:"project_id"`
 	RepoID          string        `json:"repo_id"`
 	EpicID          string        `json:"epic_id"`
+	Title           *string       `json:"title"`
 	TargetRef       string        `json:"target_ref"`
 	QuestionID      *string       `json:"question_id"`
 	PublicationKey  *string       `json:"publication_key"`
