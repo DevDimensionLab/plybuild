@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -841,7 +840,7 @@ func TestAgentMessageSendRefusesALoopRunThatIsNotRunning(t *testing.T) {
 	}
 }
 
-func TestAgentCanSendMultipleRepliesToOwner(t *testing.T) {
+func TestAgentReplyToOwnerIsIdempotent(t *testing.T) {
 	root, herdr := messageWorld(t)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	run := func(body string, args ...string) string {
@@ -879,37 +878,24 @@ func TestAgentCanSendMultipleRepliesToOwner(t *testing.T) {
 	if shown.Lifecycle.State != assignment.StateDone {
 		t.Fatal(shown)
 	}
-	choiceArgs := []string{"agent", "message", "reply", id, "--format", "json",
-		"--question", "Skal jeg levere?", "--choice", "Ja", "--choice", "Vent"}
-	var followUp, changedChoice, repeatedChoice, retriedChoice, repeatedText, retriedText sentMessage
-	decodeAssignmentJSON(t, run("", choiceArgs...), &followUp)
-	if followUp.Assignment.ID == a.ID || followUp.Assignment.To != "owner" ||
-		!slices.Equal(followUp.Assignment.Refs, []string{id}) ||
-		!strings.Contains(followUp.Assignment.Text, "Skal jeg levere?") ||
-		followUp.Delivery.Outcome != "stored_for_owner" || len(herdr.sent) != 1 {
-		t.Fatalf("follow-up: %+v, sent %v", followUp, herdr.sent)
+	var retried sentMessage
+	decodeAssignmentJSON(t, run("Svar\n", "agent", "message", "reply", id, "--format", "json"), &retried)
+	if !reflect.DeepEqual(retried.Assignment, a) {
+		t.Fatalf("retry returned %+v, want %+v", retried.Assignment, a)
 	}
-	changedArgs := slices.Clone(choiceArgs)
-	changedArgs[len(changedArgs)-1] = "Avbryt"
-	decodeAssignmentJSON(t, run("", changedArgs...), &changedChoice)
-	if changedChoice.Assignment.ID == followUp.Assignment.ID || !slices.Equal(changedChoice.Assignment.Refs, []string{id}) ||
-		!strings.Contains(changedChoice.Assignment.Text, "Avbryt") {
-		t.Fatalf("changed choices: %+v", changedChoice)
+	for _, changed := range []struct{ text, title string }{
+		{"Et annet svar", a.Title},
+		{a.Text, "En annen tittel"},
+	} {
+		_, err := runMessage(t, herdr, root+"/b/app", changed.text, "agent", "message", "reply", id, "--title", changed.title)
+		if err == nil || !strings.Contains(err.Error(), "assignment_conflict") || !strings.Contains(err.Error(), a.ID) {
+			t.Fatalf("changed reply: %v, want conflict naming %s", err, a.ID)
+		}
 	}
-	decodeAssignmentJSON(t, run("", choiceArgs...), &repeatedChoice)
-	if repeatedChoice.Assignment.ID == followUp.Assignment.ID || repeatedChoice.Assignment.ID == changedChoice.Assignment.ID ||
-		repeatedChoice.Assignment.Text == followUp.Assignment.Text ||
-		!agentmessage.SameChoiceReplyText(repeatedChoice.Assignment.Text, followUp.Assignment.Text) {
-		t.Fatalf("repeated question must create a new card: %+v", repeatedChoice)
-	}
-	decodeAssignmentJSON(t, run("", choiceArgs...), &retriedChoice)
-	decodeAssignmentJSON(t, run("Svar\n", "agent", "message", "reply", id, "--format", "json"), &repeatedText)
-	if repeatedText.Assignment.ID == a.ID || repeatedText.Assignment.Text != a.Text {
-		t.Fatalf("repeated text must create a new reply: %+v", repeatedText)
-	}
-	decodeAssignmentJSON(t, run("Svar\n", "agent", "message", "reply", id, "--format", "json"), &retriedText)
-	if !reflect.DeepEqual(retriedChoice.Assignment, repeatedChoice.Assignment) || !reflect.DeepEqual(retriedText.Assignment, repeatedText.Assignment) {
-		t.Fatalf("retries: %+v, %+v", retriedChoice, retriedText)
+	var messages struct{ Items []assignment.ViewItem }
+	decodeAssignmentJSON(t, run("", "assignment", "list", "--view", "all", "--format", "json"), &messages)
+	if len(messages.Items) != 2 {
+		t.Fatalf("stored messages: %+v", messages.Items)
 	}
 
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
@@ -959,94 +945,13 @@ func TestAgentReplyWithTitle(t *testing.T) {
 	}
 }
 
-func TestAgentReplyWithChoices(t *testing.T) {
+func TestAgentReplyRejectsRemovedChoiceFlags(t *testing.T) {
 	root, herdr := messageWorld(t)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	var sent sentMessage
-	out, err := runMessage(t, herdr, root, "question", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	decodeAssignmentJSON(t, out, &sent)
-	id := sent.Assignment.ID
-	t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
-	if _, err := runMessage(t, herdr, root, "", "assignment", "take", id, "--project", "b", "--as", "claude:"+messageRecipientID, "--revision", "0"); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, flags := range [][]string{
-		{"--question", "x"},
-		{"--choice", "a", "--choice", "b"},
-		{"--question", "", "--choice", "a", "--choice", "b"},
-		{"--question", " x", "--choice", "a", "--choice", "b"},
-		{"--question", "x", "--choice", "same", "--choice", "same"},
-		{"--question", "x", "--choice", "only"},
-		{"--question", "x", "--choice", "a", "--choice", "b", "--choice", "c", "--choice", "d", "--choice", "e"},
-		{"--question", strings.Repeat("x", 241), "--choice", "a", "--choice", "b"},
-		{"--question", "x", "--choice", strings.Repeat("x", 121), "--choice", "b"},
-		{"--question", strings.Repeat("😀", 240), "--choice", strings.Repeat("😀", 120), "--choice", strings.Repeat("b", 120)},
-		{"--question", "x", "--choice", "a", "--choice", "a\ufeff"},
-	} {
-		_, err := runMessage(t, herdr, root, "", append([]string{"agent", "message", "reply", id, "--project", "b"}, flags...)...)
-		if err == nil || !strings.HasPrefix(err.Error(), "assignment_invalid_arguments: ") {
-			t.Fatalf("reply with %q: %v", flags, err)
+	for _, flag := range []string{"--question", "--choice"} {
+		_, err := runMessage(t, herdr, root, "", "agent", "message", "reply", "ASSIGNMENT-1", "--project", "b", flag, "x")
+		if err == nil || !strings.Contains(err.Error(), "unknown flag: "+flag) {
+			t.Fatalf("reply with %s: %v", flag, err)
 		}
-	}
-	for _, character := range []string{"\x00", "\u0085", "\ufffd", "\xed\xa0\x80", "\n"} {
-		_, err := runMessage(t, herdr, root, "", "agent", "message", "reply", id, "--project", "b", "--question", "a"+character+"b", "--choice", "a", "--choice", "b")
-		if err == nil || !strings.HasPrefix(err.Error(), "assignment_invalid_arguments: ") {
-			t.Fatalf("reply with %q: %v", character, err)
-		}
-	}
-
-	out, err = runMessage(t, herdr, root, "", "agent", "message", "reply", id, "--project", "b", "--format", "json",
-		"--question", "Use the server workspace?", "--choice", "Yes, use server", "--choice", "No, use frontend")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reply sentMessage
-	decodeAssignmentJSON(t, out, &reply)
-	want := "^PLYAPP_REPLY_V1\n" + regexp.QuoteMeta(`{"id":"`) + "[a-z][a-z0-9-]{0,31}" +
-		regexp.QuoteMeta(`","question":"Use the server workspace?","options":["Yes, use server","No, use frontend"]}`) +
-		"\nEND_PLYAPP_REPLY_V1$"
-	if reply.Assignment.ID != "ASSIGNMENT-2" || !regexp.MustCompile(want).MatchString(reply.Assignment.Text) {
-		t.Fatal(out)
-	}
-}
-
-// Text on stdin is not sent with the choices, so the reply is refused and
-// nothing is stored.
-func TestAgentReplyWithChoicesRefusesTextOnStdin(t *testing.T) {
-	root, herdr := messageWorld(t)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	var sent sentMessage
-	out, err := runMessage(t, herdr, root, "question", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	decodeAssignmentJSON(t, out, &sent)
-	id := sent.Assignment.ID
-	t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
-	if _, err := runMessage(t, herdr, root, "", "assignment", "take", id, "--project", "b", "--as", "claude:"+messageRecipientID, "--revision", "0"); err != nil {
-		t.Fatal(err)
-	}
-	_, err = runMessage(t, herdr, root, " The explanation\n", "agent", "message", "reply", id, "--project", "b",
-		"--question", "Use the server workspace?", "--choice", "Yes", "--choice", "No")
-	if err == nil || !strings.HasPrefix(err.Error(), "assignment_invalid_arguments: ") || !strings.Contains(err.Error(), "without --question") {
-		t.Fatalf("reply with text on stdin: %v", err)
-	}
-	out, err = runMessage(t, herdr, root, "", "assignment", "list", "--project", "b", "--view", "all", "--format", "json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var list struct{ Items []map[string]any }
-	decodeAssignmentJSON(t, out, &list)
-	if len(list.Items) != 1 || list.Items[0]["state"] != "taken" {
-		t.Fatal(out)
-	}
-	if _, err := runMessage(t, herdr, root, " \n", "agent", "message", "reply", id, "--project", "b",
-		"--question", "Use the server workspace?", "--choice", "Yes", "--choice", "No"); err != nil {
-		t.Fatalf("reply with blank stdin: %v", err)
 	}
 }
 
@@ -1083,7 +988,7 @@ func TestAssignmentListBySenderRecipientAndChange(t *testing.T) {
 	}
 }
 
-func TestAgentCanStoreMultipleRepliesForPly(t *testing.T) {
+func TestAgentReplyIsStoredForPly(t *testing.T) {
 	for _, sender := range []string{"loop:wake-b-plan", "ply:backlog"} {
 		t.Run(sender, func(t *testing.T) {
 			root, herdr := messageWorld(t)
@@ -1104,26 +1009,24 @@ func TestAgentCanStoreMultipleRepliesForPly(t *testing.T) {
 			if _, err := runMessage(t, herdr, root, "", "assignment", "take", original.ID, "--project", "b", "--revision", "0"); err != nil {
 				t.Fatal(err)
 			}
-			var latest assignment.Assignment
-			for _, body := range []string{"Ingen sak klar.\n", "Nå er en sak klar.\n"} {
-				out, err := runMessage(t, herdr, root, body, "agent", "message", "reply", original.ID, "--project", "b", "--format", "json")
-				if err != nil {
-					t.Fatalf("reply %s, %v", out, err)
-				}
-				var reply sentMessage
-				decodeAssignmentJSON(t, out, &reply)
-				if reply.Assignment.ID == latest.ID || reply.Assignment.To != sender || reply.Assignment.Text != body ||
-					!slices.Equal(reply.Assignment.Refs, []string{original.ID}) ||
-					reply.Delivery == nil || reply.Delivery.Outcome != agentmessage.OutcomeStoredForPly || len(herdr.sent) != 0 {
-					t.Fatalf("reply %s, sent %v", out, herdr.sent)
-				}
-				latest = reply.Assignment
+
+			const body = "Ingen sak klar.\n"
+			out, err := runMessage(t, herdr, root, body, "agent", "message", "reply", original.ID, "--project", "b", "--format", "json")
+			if err != nil {
+				t.Fatalf("reply %s, %v", out, err)
+			}
+			var reply sentMessage
+			decodeAssignmentJSON(t, out, &reply)
+			if reply.Assignment.To != sender || reply.Assignment.Text != body ||
+				!slices.Equal(reply.Assignment.Refs, []string{original.ID}) ||
+				reply.Delivery == nil || reply.Delivery.Outcome != agentmessage.OutcomeStoredForPly || len(herdr.sent) != 0 {
+				t.Fatalf("reply %s, sent %v", out, herdr.sent)
 			}
 			items, err := store.ListAll(assignment.Filter{})
-			if err != nil || len(items.Items) != 3 {
+			if err != nil || len(items.Items) != 2 {
 				t.Fatalf("stored messages: %+v, %v", items, err)
 			}
-			text, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", latest.ID, "--project", "b")
+			text, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", reply.Assignment.ID, "--project", "b")
 			if err != nil || !strings.Contains(text, agentmessage.OutcomeStoredForPly) {
 				t.Fatalf("deliver %q, %v", text, err)
 			}

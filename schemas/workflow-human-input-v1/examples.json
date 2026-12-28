@@ -28,7 +28,7 @@
         "origin_cwd": "/private/tmp/hi01-example-workspace/ply/main",
         "project_id": "ply",
         "provider": "claude",
-        "publication_key": "docs-export/format",
+        "publication_key": "review/20261228t060000000z-00000003",
         "reason": "The goal leaves the scope of the README change open.",
         "repo_id": "ply",
         "schema_version": 1,
@@ -51,7 +51,7 @@
         "origin_cwd": "/private/tmp/hi01-example-workspace/ply/main",
         "project_id": "ply",
         "provider": "codex",
-        "publication_key": "docs-export/heading",
+        "publication_key": "review/20261228t060000000z-00000001",
         "reason": "The goal leaves the scope of the README change open.",
         "repo_id": "ply",
         "schema_version": 1,
@@ -91,9 +91,9 @@
           }
         ],
         "plans": [],
-        "publication_key": "docs-export/format",
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-        "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+        "publication_key": "review/20261228t060000000z-00000003",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+        "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": null,
         "schema_version": 1,
@@ -147,9 +147,9 @@
           }
         ],
         "plans": [],
-        "publication_key": "docs-export/format",
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-        "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+        "publication_key": "review/20261228t060000000z-00000003",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+        "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": null,
         "schema_version": 1,
@@ -192,9 +192,9 @@
         },
         "options": [],
         "plans": [],
-        "publication_key": "docs-export/heading",
-        "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-        "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+        "publication_key": "review/20261228t060000000z-00000001",
+        "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+        "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": null,
         "schema_version": 1,
@@ -254,9 +254,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -278,7 +278,7 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "schema_version": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -296,7 +296,7 @@
         "kind": "ply.workflow.human-input-list",
         "limit": 1,
         "mode": "cooperative_agent_v1",
-        "next_cursor": "hiq_46320dca9c67033536c4b962ba5dd32a",
+        "next_cursor": "hiq_516752a095941a6c3d8ee5f529e6bdab",
         "observed_at_utc": "2026-10-18T18:00:03Z",
         "project_id": "ply",
         "questions": [
@@ -315,9 +315,9 @@
             },
             "options": [],
             "plans": [],
-            "publication_key": "docs-export/heading",
-            "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-            "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+            "publication_key": "review/20261228t060000000z-00000001",
+            "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+            "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
             "reason": "The goal leaves the scope of the README change open.",
             "receipt": null,
             "schema_version": 1,
@@ -348,12 +348,12 @@
     {
       "name": "list-last-page",
       "definition": "list",
-      "command": "ply workflow input list --project ply --changed-since 2026-10-18T18:00:01Z --limit 1 --cursor hiq_46320dca9c67033536c4b962ba5dd32a --workspace $WORKSPACE",
+      "command": "ply workflow input list --project ply --changed-since 2026-10-18T18:00:01Z --limit 1 --cursor hiq_516752a095941a6c3d8ee5f529e6bdab --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "changed_since": "2026-10-18T18:00:01Z",
         "complete": true,
-        "cursor": "hiq_46320dca9c67033536c4b962ba5dd32a",
+        "cursor": "hiq_516752a095941a6c3d8ee5f529e6bdab",
         "has_more": false,
         "kind": "ply.workflow.human-input-list",
         "limit": 1,
@@ -388,9 +388,9 @@
               }
             ],
             "plans": [],
-            "publication_key": "docs-export/format",
-            "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-            "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+            "publication_key": "review/20261228t060000000z-00000003",
+            "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+            "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
             "reason": "The goal leaves the scope of the README change open.",
             "receipt": null,
             "schema_version": 1,
@@ -421,7 +421,7 @@
     {
       "name": "wait-timeout-still-waiting",
       "definition": "wait",
-      "command": "ply workflow input wait hiq_def36bfdf584e1912033f71c538f4480 --timeout-seconds 1 --workspace $WORKSPACE",
+      "command": "ply workflow input wait hiq_9a9724346cb142f0d5c8a9c46f138a51 --timeout-seconds 1 --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-wait",
@@ -454,9 +454,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -478,7 +478,7 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "schema_version": 1,
         "timeout_seconds": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
@@ -487,7 +487,7 @@
     {
       "name": "status-not-recorded",
       "definition": "status",
-      "command": "ply workflow input answer status app-choice-0001 --question-id hiq_def36bfdf584e1912033f71c538f4480 --workspace $WORKSPACE",
+      "command": "ply workflow input answer status app-choice-0001 --question-id hiq_9a9724346cb142f0d5c8a9c46f138a51 --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-answer-status",
@@ -519,9 +519,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -543,7 +543,7 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "reasons": [],
         "request_id": "app-choice-0001",
         "request_sha256": null,
@@ -556,7 +556,7 @@
     {
       "name": "error-invalid-answer-option",
       "definition": "error",
-      "command": "ply workflow input answer preview hiq_def36bfdf584e1912033f71c538f4480 --request-id app-choice-0001 --option-id medium --workspace $WORKSPACE",
+      "command": "ply workflow input answer preview hiq_9a9724346cb142f0d5c8a9c46f138a51 --request-id app-choice-0001 --option-id medium --workspace $WORKSPACE",
       "exit": 1,
       "value": {
         "code": "human_input_invalid_answer",
@@ -590,9 +590,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -614,7 +614,7 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "schema_version": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -622,7 +622,7 @@
     {
       "name": "preview-choice",
       "definition": "preview",
-      "command": "ply workflow input answer preview hiq_def36bfdf584e1912033f71c538f4480 --request-id app-choice-0001 --option-id full --workspace $WORKSPACE",
+      "command": "ply workflow input answer preview hiq_9a9724346cb142f0d5c8a9c46f138a51 --request-id app-choice-0001 --option-id full --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-answer-preview",
@@ -654,9 +654,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -684,12 +684,12 @@
             "option_id": "full",
             "text": null
           },
-          "binding_sha256": "sha256:97f90c62f2b7470d972f61be1337a0fb6ada473d0c528d7be6700060f7be8739",
+          "binding_sha256": "sha256:ee525b6d31bc02f4189823d5356c5a66a0f3c4895df5b66064547c54c5e81c1d",
           "kind": "ply.workflow.human-input-answer-request",
           "mode": "cooperative_agent_v1",
           "purpose": "human_input_answer_v1",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "request_id": "app-choice-0001",
           "schema_version": 1,
           "scope": {
@@ -701,7 +701,7 @@
           },
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+        "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
         "schema_version": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -717,12 +717,12 @@
           "option_id": "full",
           "text": null
         },
-        "binding_sha256": "sha256:97f90c62f2b7470d972f61be1337a0fb6ada473d0c528d7be6700060f7be8739",
+        "binding_sha256": "sha256:ee525b6d31bc02f4189823d5356c5a66a0f3c4895df5b66064547c54c5e81c1d",
         "kind": "ply.workflow.human-input-answer-request",
         "mode": "cooperative_agent_v1",
         "purpose": "human_input_answer_v1",
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-        "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+        "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
         "request_id": "app-choice-0001",
         "schema_version": 1,
         "scope": {
@@ -738,7 +738,7 @@
     {
       "name": "preview-choice-competing",
       "definition": "preview",
-      "command": "ply workflow input answer preview hiq_def36bfdf584e1912033f71c538f4480 --request-id app-choice-0002 --option-id short --workspace $WORKSPACE",
+      "command": "ply workflow input answer preview hiq_9a9724346cb142f0d5c8a9c46f138a51 --request-id app-choice-0002 --option-id short --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-answer-preview",
@@ -770,9 +770,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -800,12 +800,12 @@
             "option_id": "short",
             "text": null
           },
-          "binding_sha256": "sha256:bf0882ffd96ac118502961068f5efe471423ad40595091c78d96b5f40d2d6429",
+          "binding_sha256": "sha256:4a1d9c90f9f6c5a215b49f9618001d432e56032bc111b30f16e01f2185dcd998",
           "kind": "ply.workflow.human-input-answer-request",
           "mode": "cooperative_agent_v1",
           "purpose": "human_input_answer_v1",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "request_id": "app-choice-0002",
           "schema_version": 1,
           "scope": {
@@ -817,7 +817,7 @@
           },
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "request_sha256": "sha256:d97b21da1114a6900d90ee16174aedf32f13bd8a5ff1d61b4cebfa7b92a4ba51",
+        "request_sha256": "sha256:ba0bfa0ec8588deb3a709cea67f86378e379651bcca3efe4d48fd8bdcd92fd96",
         "schema_version": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -837,7 +837,7 @@
             "option_id": "full",
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
-            "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+            "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
             "text": null
           },
           "answer_kind": "choice",
@@ -864,9 +864,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -888,15 +888,15 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "reasons": [],
         "request_id": "app-choice-0001",
-        "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+        "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
         "schema_version": 1,
         "state": "recorded",
         "winner": {
           "request_id": "app-choice-0001",
-          "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800"
+          "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9"
         },
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -916,7 +916,7 @@
             "option_id": "full",
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
-            "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+            "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
             "text": null
           },
           "answer_kind": "choice",
@@ -943,9 +943,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -967,15 +967,15 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "reasons": [],
         "request_id": "app-choice-0001",
-        "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+        "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
         "schema_version": 1,
         "state": "recorded",
         "winner": {
           "request_id": "app-choice-0001",
-          "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800"
+          "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9"
         },
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -995,7 +995,7 @@
             "option_id": "full",
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
-            "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+            "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
             "text": null
           },
           "answer_kind": "choice",
@@ -1022,9 +1022,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -1046,7 +1046,7 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "reasons": [
           {
             "code": "human_input_already_answered",
@@ -1059,7 +1059,7 @@
         "state": "other_winner",
         "winner": {
           "request_id": "app-choice-0001",
-          "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800"
+          "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9"
         },
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -1074,7 +1074,7 @@
         "mode": "cooperative_agent_v1",
         "observed_at_utc": "2026-10-18T18:00:13Z",
         "question": null,
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "reasons": [
           {
             "code": "human_input_request_mismatch",
@@ -1104,7 +1104,7 @@
             "option_id": "full",
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
-            "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+            "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
             "text": null
           },
           "answer_kind": "choice",
@@ -1131,9 +1131,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -1155,7 +1155,7 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "reasons": [
           {
             "code": "human_input_request_conflict",
@@ -1168,7 +1168,7 @@
         "state": "other_winner",
         "winner": {
           "request_id": "app-choice-0001",
-          "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800"
+          "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9"
         },
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -1176,7 +1176,7 @@
     {
       "name": "status-recorded",
       "definition": "status",
-      "command": "ply workflow input answer status app-choice-0001 --question-id hiq_def36bfdf584e1912033f71c538f4480 --workspace $WORKSPACE",
+      "command": "ply workflow input answer status app-choice-0001 --question-id hiq_9a9724346cb142f0d5c8a9c46f138a51 --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-answer-status",
@@ -1188,7 +1188,7 @@
             "option_id": "full",
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
-            "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+            "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
             "text": null
           },
           "answer_kind": "choice",
@@ -1215,9 +1215,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -1239,15 +1239,15 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "reasons": [],
         "request_id": "app-choice-0001",
-        "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+        "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
         "schema_version": 1,
         "state": "recorded",
         "winner": {
           "request_id": "app-choice-0001",
-          "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800"
+          "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9"
         },
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -1255,7 +1255,7 @@
     {
       "name": "status-other-winner",
       "definition": "status",
-      "command": "ply workflow input answer status app-choice-0002 --question-id hiq_def36bfdf584e1912033f71c538f4480 --workspace $WORKSPACE",
+      "command": "ply workflow input answer status app-choice-0002 --question-id hiq_9a9724346cb142f0d5c8a9c46f138a51 --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-answer-status",
@@ -1267,7 +1267,7 @@
             "option_id": "full",
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
-            "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+            "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
             "text": null
           },
           "answer_kind": "choice",
@@ -1294,9 +1294,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -1318,7 +1318,7 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "reasons": [],
         "request_id": "app-choice-0002",
         "request_sha256": null,
@@ -1326,7 +1326,7 @@
         "state": "other_winner",
         "winner": {
           "request_id": "app-choice-0001",
-          "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800"
+          "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9"
         },
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -1334,7 +1334,7 @@
     {
       "name": "error-already-answered",
       "definition": "error",
-      "command": "ply workflow input answer preview hiq_def36bfdf584e1912033f71c538f4480 --request-id app-choice-0003 --option-id short --workspace $WORKSPACE",
+      "command": "ply workflow input answer preview hiq_9a9724346cb142f0d5c8a9c46f138a51 --request-id app-choice-0003 --option-id short --workspace $WORKSPACE",
       "exit": 1,
       "value": {
         "code": "human_input_already_answered",
@@ -1348,7 +1348,7 @@
             "option_id": "full",
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
-            "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+            "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
             "text": null
           },
           "answer_kind": "choice",
@@ -1375,9 +1375,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -1399,7 +1399,7 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "schema_version": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -1407,7 +1407,7 @@
     {
       "name": "wait-answered",
       "definition": "wait",
-      "command": "ply workflow input wait hiq_def36bfdf584e1912033f71c538f4480 --timeout-seconds 1 --workspace $WORKSPACE",
+      "command": "ply workflow input wait hiq_9a9724346cb142f0d5c8a9c46f138a51 --timeout-seconds 1 --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-wait",
@@ -1420,7 +1420,7 @@
             "option_id": "full",
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
-            "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+            "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
             "text": null
           },
           "answer_kind": "choice",
@@ -1447,9 +1447,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -1471,7 +1471,7 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "schema_version": 1,
         "timeout_seconds": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
@@ -1480,7 +1480,7 @@
     {
       "name": "acknowledge-received",
       "definition": "question",
-      "command": "ply workflow input acknowledge hiq_def36bfdf584e1912033f71c538f4480 --request-id app-choice-0001 --request-sha256 sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800 --workspace $WORKSPACE",
+      "command": "ply workflow input acknowledge hiq_9a9724346cb142f0d5c8a9c46f138a51 --request-id app-choice-0001 --request-sha256 sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9 --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "answer": {
@@ -1488,7 +1488,7 @@
           "option_id": "full",
           "recorded_at_utc": "2026-10-18T18:00:10Z",
           "request_id": "app-choice-0001",
-          "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+          "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
           "text": null
         },
         "answer_kind": "choice",
@@ -1515,15 +1515,15 @@
           }
         ],
         "plans": [],
-        "publication_key": "docs-export/format",
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-        "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+        "publication_key": "review/20261228t060000000z-00000003",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+        "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": {
           "provenance": "reported_by_agent",
           "reported_at_utc": "2026-10-18T18:00:19Z",
           "request_id": "app-choice-0001",
-          "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800"
+          "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9"
         },
         "schema_version": 1,
         "scope": {
@@ -1548,7 +1548,7 @@
     {
       "name": "continue-reported",
       "definition": "question",
-      "command": "ply workflow input continue hiq_def36bfdf584e1912033f71c538f4480 --request-id app-choice-0001 --request-sha256 sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800 --summary Wrote the full reference section into README.md. --workspace $WORKSPACE",
+      "command": "ply workflow input continue hiq_9a9724346cb142f0d5c8a9c46f138a51 --request-id app-choice-0001 --request-sha256 sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9 --summary Wrote the full reference section into README.md. --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "answer": {
@@ -1556,7 +1556,7 @@
           "option_id": "full",
           "recorded_at_utc": "2026-10-18T18:00:10Z",
           "request_id": "app-choice-0001",
-          "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+          "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
           "text": null
         },
         "answer_kind": "choice",
@@ -1566,7 +1566,7 @@
           "provenance": "reported_by_agent",
           "reported_at_utc": "2026-10-18T18:00:21Z",
           "request_id": "app-choice-0001",
-          "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+          "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
           "summary": "Wrote the full reference section into README.md."
         },
         "created_at_utc": "2026-10-18T18:00:01Z",
@@ -1589,15 +1589,15 @@
           }
         ],
         "plans": [],
-        "publication_key": "docs-export/format",
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-        "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+        "publication_key": "review/20261228t060000000z-00000003",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+        "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": {
           "provenance": "reported_by_agent",
           "reported_at_utc": "2026-10-18T18:00:19Z",
           "request_id": "app-choice-0001",
-          "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800"
+          "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9"
         },
         "schema_version": 1,
         "scope": {
@@ -1622,7 +1622,7 @@
     {
       "name": "preview-text-exact",
       "definition": "preview",
-      "command": "ply workflow input answer preview hiq_46320dca9c67033536c4b962ba5dd32a --request-id app-text-0001 --text-file $WORKSPACE/inputs/answer.txt --workspace $WORKSPACE",
+      "command": "ply workflow input answer preview hiq_516752a095941a6c3d8ee5f529e6bdab --request-id app-text-0001 --text-file $WORKSPACE/inputs/answer.txt --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-answer-preview",
@@ -1643,9 +1643,9 @@
           },
           "options": [],
           "plans": [],
-          "publication_key": "docs-export/heading",
-          "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-          "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+          "publication_key": "review/20261228t060000000z-00000001",
+          "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+          "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -1673,12 +1673,12 @@
             "option_id": null,
             "text": "Export format\r\n  (v1) \n"
           },
-          "binding_sha256": "sha256:bbe9bebf185345b725d84c5b34a94e7e03acf79f9a974731d2cbadc716521ec7",
+          "binding_sha256": "sha256:f7a25100baf2126ed11b5ae619cdaefffbefcecc9f101938d7ae379aff9f8b20",
           "kind": "ply.workflow.human-input-answer-request",
           "mode": "cooperative_agent_v1",
           "purpose": "human_input_answer_v1",
-          "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-          "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+          "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+          "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
           "request_id": "app-text-0001",
           "schema_version": 1,
           "scope": {
@@ -1690,7 +1690,7 @@
           },
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232",
+        "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
         "schema_version": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -1706,12 +1706,12 @@
           "option_id": null,
           "text": "Export format\r\n  (v1) \n"
         },
-        "binding_sha256": "sha256:bbe9bebf185345b725d84c5b34a94e7e03acf79f9a974731d2cbadc716521ec7",
+        "binding_sha256": "sha256:f7a25100baf2126ed11b5ae619cdaefffbefcecc9f101938d7ae379aff9f8b20",
         "kind": "ply.workflow.human-input-answer-request",
         "mode": "cooperative_agent_v1",
         "purpose": "human_input_answer_v1",
-        "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-        "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+        "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+        "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
         "request_id": "app-text-0001",
         "schema_version": 1,
         "scope": {
@@ -1727,7 +1727,7 @@
     {
       "name": "preview-text-4000-codepoints-16000-bytes-boundary",
       "definition": "preview",
-      "command": "ply workflow input answer preview hiq_46320dca9c67033536c4b962ba5dd32a --request-id app-text-max-0001 --text-file $WORKSPACE/inputs/answer-max.txt --workspace $WORKSPACE",
+      "command": "ply workflow input answer preview hiq_516752a095941a6c3d8ee5f529e6bdab --request-id app-text-max-0001 --text-file $WORKSPACE/inputs/answer-max.txt --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-answer-preview",
@@ -1748,9 +1748,9 @@
           },
           "options": [],
           "plans": [],
-          "publication_key": "docs-export/heading",
-          "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-          "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+          "publication_key": "review/20261228t060000000z-00000001",
+          "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+          "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -1778,12 +1778,12 @@
             "option_id": null,
             "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
           },
-          "binding_sha256": "sha256:ef40aeed55e458f58e581fc45457adafa84374a6c0753780f51e86b5370608b1",
+          "binding_sha256": "sha256:125be477962f9b572a191b9c91236aa721d09f26cdf2be86ef8b40ee99af94a3",
           "kind": "ply.workflow.human-input-answer-request",
           "mode": "cooperative_agent_v1",
           "purpose": "human_input_answer_v1",
-          "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-          "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+          "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+          "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
           "request_id": "app-text-max-0001",
           "schema_version": 1,
           "scope": {
@@ -1795,7 +1795,7 @@
           },
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "request_sha256": "sha256:a0ea438976958cf0696da07f7ee8cf22fd909124bdf73adf99950ea065853fe4",
+        "request_sha256": "sha256:278fe0cf16a40d9b15fd2cac996d05981409e2991009394630917a417571d84b",
         "schema_version": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -1803,7 +1803,7 @@
     {
       "name": "error-invalid-answer-blank-text",
       "definition": "error",
-      "command": "ply workflow input answer preview hiq_46320dca9c67033536c4b962ba5dd32a --request-id app-text-0002 --text-file $WORKSPACE/inputs/blank.txt --workspace $WORKSPACE",
+      "command": "ply workflow input answer preview hiq_516752a095941a6c3d8ee5f529e6bdab --request-id app-text-0002 --text-file $WORKSPACE/inputs/blank.txt --workspace $WORKSPACE",
       "exit": 1,
       "value": {
         "code": "human_input_invalid_answer",
@@ -1832,7 +1832,7 @@
             "option_id": null,
             "recorded_at_utc": "2026-10-18T18:00:25Z",
             "request_id": "app-text-0001",
-            "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232",
+            "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
             "text": "Export format\r\n  (v1) \n"
           },
           "answer_kind": "text",
@@ -1848,9 +1848,9 @@
           },
           "options": [],
           "plans": [],
-          "publication_key": "docs-export/heading",
-          "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-          "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+          "publication_key": "review/20261228t060000000z-00000001",
+          "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+          "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -1872,15 +1872,15 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
+        "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
         "reasons": [],
         "request_id": "app-text-0001",
-        "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232",
+        "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
         "schema_version": 1,
         "state": "recorded",
         "winner": {
           "request_id": "app-text-0001",
-          "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232"
+          "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e"
         },
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -1888,7 +1888,7 @@
     {
       "name": "show-text-answered",
       "definition": "question",
-      "command": "ply workflow input show hiq_46320dca9c67033536c4b962ba5dd32a --workspace $WORKSPACE",
+      "command": "ply workflow input show hiq_516752a095941a6c3d8ee5f529e6bdab --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "answer": {
@@ -1896,7 +1896,7 @@
           "option_id": null,
           "recorded_at_utc": "2026-10-18T18:00:25Z",
           "request_id": "app-text-0001",
-          "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232",
+          "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
           "text": "Export format\r\n  (v1) \n"
         },
         "answer_kind": "text",
@@ -1912,9 +1912,9 @@
         },
         "options": [],
         "plans": [],
-        "publication_key": "docs-export/heading",
-        "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-        "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+        "publication_key": "review/20261228t060000000z-00000001",
+        "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+        "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": null,
         "schema_version": 1,
@@ -1940,7 +1940,7 @@
     {
       "name": "continue-without-receipt",
       "definition": "question",
-      "command": "ply workflow input continue hiq_46320dca9c67033536c4b962ba5dd32a --request-id app-text-0001 --request-sha256 sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232 --summary Used the exact text answer. --workspace $WORKSPACE",
+      "command": "ply workflow input continue hiq_516752a095941a6c3d8ee5f529e6bdab --request-id app-text-0001 --request-sha256 sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e --summary Used the exact text answer. --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "answer": {
@@ -1948,7 +1948,7 @@
           "option_id": null,
           "recorded_at_utc": "2026-10-18T18:00:25Z",
           "request_id": "app-text-0001",
-          "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232",
+          "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
           "text": "Export format\r\n  (v1) \n"
         },
         "answer_kind": "text",
@@ -1958,7 +1958,7 @@
           "provenance": "reported_by_agent",
           "reported_at_utc": "2026-10-18T18:00:27Z",
           "request_id": "app-text-0001",
-          "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232",
+          "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
           "summary": "Used the exact text answer."
         },
         "created_at_utc": "2026-10-18T18:00:02Z",
@@ -1970,9 +1970,9 @@
         },
         "options": [],
         "plans": [],
-        "publication_key": "docs-export/heading",
-        "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-        "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+        "publication_key": "review/20261228t060000000z-00000001",
+        "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+        "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": null,
         "schema_version": 1,
@@ -2026,9 +2026,9 @@
           }
         ],
         "plans": [],
-        "publication_key": "docs-export/obsolete",
-        "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
-        "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
+        "publication_key": "review/20261228t060000000z-00000002",
+        "question_id": "hiq_6a45dcbf8dc78384d06fa568dd4f0c10",
+        "question_sha256": "sha256:210920bd9d8f5acc7cea8cfaaa994ced76ca10146030be489e842ef689d00c46",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": null,
         "schema_version": 1,
@@ -2054,7 +2054,7 @@
     {
       "name": "preview-before-withdrawal",
       "definition": "preview",
-      "command": "ply workflow input answer preview hiq_48819b4abb8c00be5caf7b192e19c7c9 --request-id app-gone-0001 --option-id short --workspace $WORKSPACE",
+      "command": "ply workflow input answer preview hiq_6a45dcbf8dc78384d06fa568dd4f0c10 --request-id app-gone-0001 --option-id short --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-answer-preview",
@@ -2086,9 +2086,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/obsolete",
-          "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
-          "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
+          "publication_key": "review/20261228t060000000z-00000002",
+          "question_id": "hiq_6a45dcbf8dc78384d06fa568dd4f0c10",
+          "question_sha256": "sha256:210920bd9d8f5acc7cea8cfaaa994ced76ca10146030be489e842ef689d00c46",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -2116,12 +2116,12 @@
             "option_id": "short",
             "text": null
           },
-          "binding_sha256": "sha256:7cd763ec4428a3a6b1942ecc42174abac44e3ac27e6b714910f2dabef9219142",
+          "binding_sha256": "sha256:78a27b75d63dea61c2588da9107ed858b9c3a32a048e84659ec4e4524d9cf7c6",
           "kind": "ply.workflow.human-input-answer-request",
           "mode": "cooperative_agent_v1",
           "purpose": "human_input_answer_v1",
-          "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
-          "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
+          "question_id": "hiq_6a45dcbf8dc78384d06fa568dd4f0c10",
+          "question_sha256": "sha256:210920bd9d8f5acc7cea8cfaaa994ced76ca10146030be489e842ef689d00c46",
           "request_id": "app-gone-0001",
           "schema_version": 1,
           "scope": {
@@ -2133,7 +2133,7 @@
           },
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "request_sha256": "sha256:c77b34482750fc3389447d27310b4bda3bd7c5f1f1a14ce5f48e042fee91d777",
+        "request_sha256": "sha256:56a1d4bb02478c8e0f6606114ce498cdee9461b1dcb356a6d1c82c9e895cac6d",
         "schema_version": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
       }
@@ -2141,7 +2141,7 @@
     {
       "name": "withdraw",
       "definition": "question",
-      "command": "ply workflow input withdraw hiq_48819b4abb8c00be5caf7b192e19c7c9 --reason The goal already answers this. --workspace $WORKSPACE",
+      "command": "ply workflow input withdraw hiq_6a45dcbf8dc78384d06fa568dd4f0c10 --reason The goal already answers this. --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "answer": null,
@@ -2169,9 +2169,9 @@
           }
         ],
         "plans": [],
-        "publication_key": "docs-export/obsolete",
-        "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
-        "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
+        "publication_key": "review/20261228t060000000z-00000002",
+        "question_id": "hiq_6a45dcbf8dc78384d06fa568dd4f0c10",
+        "question_sha256": "sha256:210920bd9d8f5acc7cea8cfaaa994ced76ca10146030be489e842ef689d00c46",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": null,
         "schema_version": 1,
@@ -2233,9 +2233,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/obsolete",
-          "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
-          "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
+          "publication_key": "review/20261228t060000000z-00000002",
+          "question_id": "hiq_6a45dcbf8dc78384d06fa568dd4f0c10",
+          "question_sha256": "sha256:210920bd9d8f5acc7cea8cfaaa994ced76ca10146030be489e842ef689d00c46",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -2261,7 +2261,7 @@
           },
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
+        "question_id": "hiq_6a45dcbf8dc78384d06fa568dd4f0c10",
         "reasons": [
           {
             "code": "human_input_withdrawn",
@@ -2279,7 +2279,7 @@
     {
       "name": "wait-withdrawn",
       "definition": "wait",
-      "command": "ply workflow input wait hiq_48819b4abb8c00be5caf7b192e19c7c9 --timeout-seconds 1 --workspace $WORKSPACE",
+      "command": "ply workflow input wait hiq_6a45dcbf8dc78384d06fa568dd4f0c10 --timeout-seconds 1 --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-wait",
@@ -2312,9 +2312,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/obsolete",
-          "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
-          "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
+          "publication_key": "review/20261228t060000000z-00000002",
+          "question_id": "hiq_6a45dcbf8dc78384d06fa568dd4f0c10",
+          "question_sha256": "sha256:210920bd9d8f5acc7cea8cfaaa994ced76ca10146030be489e842ef689d00c46",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -2340,7 +2340,7 @@
           },
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
+        "question_id": "hiq_6a45dcbf8dc78384d06fa568dd4f0c10",
         "schema_version": 1,
         "timeout_seconds": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
@@ -2369,7 +2369,7 @@
               "option_id": null,
               "recorded_at_utc": "2026-10-18T18:00:25Z",
               "request_id": "app-text-0001",
-              "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232",
+              "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
               "text": "Export format\r\n  (v1) \n"
             },
             "answer_kind": "text",
@@ -2379,7 +2379,7 @@
               "provenance": "reported_by_agent",
               "reported_at_utc": "2026-10-18T18:00:27Z",
               "request_id": "app-text-0001",
-              "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232",
+              "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
               "summary": "Used the exact text answer."
             },
             "created_at_utc": "2026-10-18T18:00:02Z",
@@ -2391,9 +2391,9 @@
             },
             "options": [],
             "plans": [],
-            "publication_key": "docs-export/heading",
-            "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-            "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+            "publication_key": "review/20261228t060000000z-00000001",
+            "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+            "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
             "reason": "The goal leaves the scope of the README change open.",
             "receipt": null,
             "schema_version": 1,
@@ -2441,9 +2441,9 @@
               }
             ],
             "plans": [],
-            "publication_key": "docs-export/obsolete",
-            "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
-            "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
+            "publication_key": "review/20261228t060000000z-00000002",
+            "question_id": "hiq_6a45dcbf8dc78384d06fa568dd4f0c10",
+            "question_sha256": "sha256:210920bd9d8f5acc7cea8cfaaa994ced76ca10146030be489e842ef689d00c46",
             "reason": "The goal leaves the scope of the README change open.",
             "receipt": null,
             "schema_version": 1,
@@ -2475,7 +2475,7 @@
               "option_id": "full",
               "recorded_at_utc": "2026-10-18T18:00:10Z",
               "request_id": "app-choice-0001",
-              "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+              "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
               "text": null
             },
             "answer_kind": "choice",
@@ -2485,7 +2485,7 @@
               "provenance": "reported_by_agent",
               "reported_at_utc": "2026-10-18T18:00:21Z",
               "request_id": "app-choice-0001",
-              "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+              "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
               "summary": "Wrote the full reference section into README.md."
             },
             "created_at_utc": "2026-10-18T18:00:01Z",
@@ -2508,15 +2508,15 @@
               }
             ],
             "plans": [],
-            "publication_key": "docs-export/format",
-            "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-            "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+            "publication_key": "review/20261228t060000000z-00000003",
+            "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+            "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
             "reason": "The goal leaves the scope of the README change open.",
             "receipt": {
               "provenance": "reported_by_agent",
               "reported_at_utc": "2026-10-18T18:00:19Z",
               "request_id": "app-choice-0001",
-              "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800"
+              "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9"
             },
             "schema_version": 1,
             "scope": {
@@ -2588,18 +2588,18 @@
     {
       "name": "status-unknown",
       "definition": "status",
-      "command": "ply workflow input answer status app-text-0001 --question-id hiq_46320dca9c67033536c4b962ba5dd32a --workspace $WORKSPACE",
+      "command": "ply workflow input answer status app-text-0001 --question-id hiq_516752a095941a6c3d8ee5f529e6bdab --workspace $WORKSPACE",
       "exit": 0,
       "value": {
         "kind": "ply.workflow.human-input-answer-status",
         "mode": "cooperative_agent_v1",
         "observed_at_utc": "2026-10-18T18:00:36Z",
         "question": null,
-        "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
+        "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
         "reasons": [
           {
             "code": "human_input_state_invalid",
-            "detail": "malformed human-input file answers/hiq_46320dca9c67033536c4b962ba5dd32a.json; nothing was repaired or changed"
+            "detail": "malformed human-input file answers/hiq_516752a095941a6c3d8ee5f529e6bdab.json; nothing was repaired or changed"
           }
         ],
         "request_id": "app-text-0001",
@@ -2613,11 +2613,11 @@
     {
       "name": "error-state-invalid",
       "definition": "error",
-      "command": "ply workflow input show hiq_46320dca9c67033536c4b962ba5dd32a --workspace $WORKSPACE",
+      "command": "ply workflow input show hiq_516752a095941a6c3d8ee5f529e6bdab --workspace $WORKSPACE",
       "exit": 1,
       "value": {
         "code": "human_input_state_invalid",
-        "detail": "malformed human-input file answers/hiq_46320dca9c67033536c4b962ba5dd32a.json; nothing was repaired or changed",
+        "detail": "malformed human-input file answers/hiq_516752a095941a6c3d8ee5f529e6bdab.json; nothing was repaired or changed",
         "kind": "ply.workflow.human-input-error",
         "mode": "cooperative_agent_v1",
         "observed_at_utc": "2026-10-30T22:21:42.101355Z",
@@ -2638,12 +2638,12 @@
           "option_id": null,
           "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
         },
-        "binding_sha256": "sha256:ef40aeed55e458f58e581fc45457adafa84374a6c0753780f51e86b5370608b1",
+        "binding_sha256": "sha256:125be477962f9b572a191b9c91236aa721d09f26cdf2be86ef8b40ee99af94a3",
         "kind": "ply.workflow.human-input-answer-request",
         "mode": "cooperative_agent_v1",
         "purpose": "human_input_answer_v1",
-        "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-        "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+        "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+        "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
         "request_id": "app-text-max-0001",
         "schema_version": 1,
         "scope": {
@@ -2689,9 +2689,9 @@
           }
         ],
         "plans": [],
-        "publication_key": "docs-export/format",
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-        "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+        "publication_key": "review/20261228t060000000z-00000003",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+        "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": null,
         "schema_version": 1,
@@ -2745,9 +2745,9 @@
           }
         ],
         "plans": [],
-        "publication_key": "docs-export/format",
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-        "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+        "publication_key": "review/20261228t060000000z-00000003",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+        "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": null,
         "schema_version": 1,
@@ -2801,9 +2801,9 @@
           }
         ],
         "plans": [],
-        "publication_key": "docs-export/format",
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-        "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+        "publication_key": "review/20261228t060000000z-00000003",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+        "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
         "reason": "The goal leaves the scope of the README change open.",
         "receipt": null,
         "schema_version": 1,
@@ -2841,7 +2841,7 @@
             "option_id": "full",
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
-            "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+            "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
             "text": null
           },
           "answer_kind": "choice",
@@ -2868,9 +2868,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -2892,10 +2892,10 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "reasons": [],
         "request_id": "app-choice-0001",
-        "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+        "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
         "schema_version": 1,
         "state": "recorded",
         "winner": null,
@@ -2912,11 +2912,11 @@
         "mode": "cooperative_agent_v1",
         "observed_at_utc": "2026-10-18T18:00:36Z",
         "question": null,
-        "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
+        "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
         "reasons": [
           {
             "code": "human_input_state_invalid",
-            "detail": "malformed human-input file answers/hiq_46320dca9c67033536c4b962ba5dd32a.json; nothing was repaired or changed"
+            "detail": "malformed human-input file answers/hiq_516752a095941a6c3d8ee5f529e6bdab.json; nothing was repaired or changed"
           }
         ],
         "request_id": "app-text-0001",
@@ -2941,8 +2941,8 @@
         "kind": "ply.workflow.human-input-answer-request",
         "mode": "cooperative_agent_v1",
         "purpose": "human_input_answer_v1",
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-        "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+        "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
         "request_id": "app-choice-0001",
         "schema_version": 1,
         "scope": {
@@ -2966,12 +2966,12 @@
           "option_id": "full",
           "text": null
         },
-        "binding_sha256": "sha256:97f90c62f2b7470d972f61be1337a0fb6ada473d0c528d7be6700060f7be8739",
+        "binding_sha256": "sha256:ee525b6d31bc02f4189823d5356c5a66a0f3c4895df5b66064547c54c5e81c1d",
         "kind": "ply.workflow.human-input-answer-request",
         "mode": "cooperative_agent_v1",
         "purpose": "product_answer_v1",
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-        "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+        "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
         "request_id": "app-choice-0001",
         "schema_version": 1,
         "scope": {
@@ -2995,12 +2995,12 @@
           "option_id": "short",
           "text": "Export format\r\n  (v1) \n"
         },
-        "binding_sha256": "sha256:bbe9bebf185345b725d84c5b34a94e7e03acf79f9a974731d2cbadc716521ec7",
+        "binding_sha256": "sha256:f7a25100baf2126ed11b5ae619cdaefffbefcecc9f101938d7ae379aff9f8b20",
         "kind": "ply.workflow.human-input-answer-request",
         "mode": "cooperative_agent_v1",
         "purpose": "human_input_answer_v1",
-        "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-        "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+        "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+        "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
         "request_id": "app-text-0001",
         "schema_version": 1,
         "scope": {
@@ -3024,12 +3024,12 @@
           "option_id": null,
           "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         },
-        "binding_sha256": "sha256:bbe9bebf185345b725d84c5b34a94e7e03acf79f9a974731d2cbadc716521ec7",
+        "binding_sha256": "sha256:f7a25100baf2126ed11b5ae619cdaefffbefcecc9f101938d7ae379aff9f8b20",
         "kind": "ply.workflow.human-input-answer-request",
         "mode": "cooperative_agent_v1",
         "purpose": "human_input_answer_v1",
-        "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-        "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+        "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+        "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
         "request_id": "app-text-0001",
         "schema_version": 1,
         "scope": {
@@ -3062,7 +3062,7 @@
         "origin_cwd": "/private/tmp/hi01-example-workspace/ply/main",
         "project_id": "ply",
         "provider": "claude",
-        "publication_key": "docs-export/format",
+        "publication_key": "review/20261228t060000000z-00000003",
         "reason": "The goal leaves the scope of the README change open.",
         "repo_id": "ply",
         "schema_version": 1,
@@ -3096,7 +3096,7 @@
         "origin_cwd": "/private/tmp/hi01-example-workspace/ply/main",
         "project_id": "ply",
         "provider": "codex",
-        "publication_key": "docs-export/heading",
+        "publication_key": "review/20261228t060000000z-00000001",
         "reason": "The goal leaves the scope of the README change open.",
         "repo_id": "ply",
         "schema_version": 1,
@@ -3128,7 +3128,7 @@
               "option_id": null,
               "recorded_at_utc": "2026-10-18T18:00:25Z",
               "request_id": "app-text-0001",
-              "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232",
+              "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
               "text": "Export format\r\n  (v1) \n"
             },
             "answer_kind": "text",
@@ -3138,7 +3138,7 @@
               "provenance": "reported_by_agent",
               "reported_at_utc": "2026-10-18T18:00:27Z",
               "request_id": "app-text-0001",
-              "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232",
+              "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
               "summary": "Used the exact text answer."
             },
             "created_at_utc": "2026-10-18T18:00:02Z",
@@ -3150,9 +3150,9 @@
             },
             "options": [],
             "plans": [],
-            "publication_key": "docs-export/heading",
-            "question_id": "hiq_46320dca9c67033536c4b962ba5dd32a",
-            "question_sha256": "sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78",
+            "publication_key": "review/20261228t060000000z-00000001",
+            "question_id": "hiq_516752a095941a6c3d8ee5f529e6bdab",
+            "question_sha256": "sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2",
             "reason": "The goal leaves the scope of the README change open.",
             "receipt": null,
             "schema_version": 1,
@@ -3200,9 +3200,9 @@
               }
             ],
             "plans": [],
-            "publication_key": "docs-export/obsolete",
-            "question_id": "hiq_48819b4abb8c00be5caf7b192e19c7c9",
-            "question_sha256": "sha256:84bceafc91cbe07f100b96f6d9c1e96554e5087d629d5b7d0fbce060d3df8f59",
+            "publication_key": "review/20261228t060000000z-00000002",
+            "question_id": "hiq_6a45dcbf8dc78384d06fa568dd4f0c10",
+            "question_sha256": "sha256:210920bd9d8f5acc7cea8cfaaa994ced76ca10146030be489e842ef689d00c46",
             "reason": "The goal leaves the scope of the README change open.",
             "receipt": null,
             "schema_version": 1,
@@ -3234,7 +3234,7 @@
               "option_id": "full",
               "recorded_at_utc": "2026-10-18T18:00:10Z",
               "request_id": "app-choice-0001",
-              "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+              "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
               "text": null
             },
             "answer_kind": "choice",
@@ -3244,7 +3244,7 @@
               "provenance": "reported_by_agent",
               "reported_at_utc": "2026-10-18T18:00:21Z",
               "request_id": "app-choice-0001",
-              "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+              "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
               "summary": "Wrote the full reference section into README.md."
             },
             "created_at_utc": "2026-10-18T18:00:01Z",
@@ -3267,15 +3267,15 @@
               }
             ],
             "plans": [],
-            "publication_key": "docs-export/format",
-            "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-            "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+            "publication_key": "review/20261228t060000000z-00000003",
+            "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+            "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
             "reason": "The goal leaves the scope of the README change open.",
             "receipt": {
               "provenance": "reported_by_agent",
               "reported_at_utc": "2026-10-18T18:00:19Z",
               "request_id": "app-choice-0001",
-              "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800"
+              "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9"
             },
             "schema_version": 1,
             "scope": {
@@ -3318,7 +3318,7 @@
             "option_id": "full",
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
-            "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800",
+            "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
             "text": null
           },
           "answer_kind": "choice",
@@ -3345,9 +3345,9 @@
             }
           ],
           "plans": [],
-          "publication_key": "docs-export/format",
-          "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
-          "question_sha256": "sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d",
+          "publication_key": "review/20261228t060000000z-00000003",
+          "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
+          "question_sha256": "sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4",
           "reason": "The goal leaves the scope of the README change open.",
           "receipt": null,
           "schema_version": 1,
@@ -3369,7 +3369,7 @@
           "withdrawal": null,
           "workspace": "/private/tmp/hi01-example-workspace"
         },
-        "question_id": "hiq_def36bfdf584e1912033f71c538f4480",
+        "question_id": "hiq_9a9724346cb142f0d5c8a9c46f138a51",
         "schema_version": 1,
         "timeout_seconds": 1,
         "workspace": "/private/tmp/hi01-example-workspace"
@@ -3379,13 +3379,13 @@
   "canonical_request_vectors": [
     {
       "name": "request-choice",
-      "canonical_utf8": "{\"answer\":{\"answer_kind\":\"choice\",\"option_id\":\"full\",\"text\":null},\"binding_sha256\":\"sha256:97f90c62f2b7470d972f61be1337a0fb6ada473d0c528d7be6700060f7be8739\",\"kind\":\"ply.workflow.human-input-answer-request\",\"mode\":\"cooperative_agent_v1\",\"purpose\":\"human_input_answer_v1\",\"question_id\":\"hiq_def36bfdf584e1912033f71c538f4480\",\"question_sha256\":\"sha256:750fbcfb0a726d81c836fe88464e80e8129b1d8a27780d737b7b1d9b4f4dcb9d\",\"request_id\":\"app-choice-0001\",\"schema_version\":1,\"scope\":{\"activity_id\":\"conversation/docs-export\",\"activity_title\":\"Document the export format\",\"project_id\":\"ply\",\"repo_id\":\"ply\",\"task_id\":null},\"workspace\":\"/private/tmp/hi01-example-workspace\"}",
-      "request_sha256": "sha256:970342233597a53e746dbbb4ec34508419489dc0ac21aca88fadb8cc9f717800"
+      "canonical_utf8": "{\"answer\":{\"answer_kind\":\"choice\",\"option_id\":\"full\",\"text\":null},\"binding_sha256\":\"sha256:ee525b6d31bc02f4189823d5356c5a66a0f3c4895df5b66064547c54c5e81c1d\",\"kind\":\"ply.workflow.human-input-answer-request\",\"mode\":\"cooperative_agent_v1\",\"purpose\":\"human_input_answer_v1\",\"question_id\":\"hiq_9a9724346cb142f0d5c8a9c46f138a51\",\"question_sha256\":\"sha256:6351ebc0a2b8c3ea4935e74d5fe5b8df1d7171d4912c750b081cd4b1e36d77c4\",\"request_id\":\"app-choice-0001\",\"schema_version\":1,\"scope\":{\"activity_id\":\"conversation/docs-export\",\"activity_title\":\"Document the export format\",\"project_id\":\"ply\",\"repo_id\":\"ply\",\"task_id\":null},\"workspace\":\"/private/tmp/hi01-example-workspace\"}",
+      "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9"
     },
     {
       "name": "request-text",
-      "canonical_utf8": "{\"answer\":{\"answer_kind\":\"text\",\"option_id\":null,\"text\":\"Export format\\r\\n  (v1) \\n\"},\"binding_sha256\":\"sha256:bbe9bebf185345b725d84c5b34a94e7e03acf79f9a974731d2cbadc716521ec7\",\"kind\":\"ply.workflow.human-input-answer-request\",\"mode\":\"cooperative_agent_v1\",\"purpose\":\"human_input_answer_v1\",\"question_id\":\"hiq_46320dca9c67033536c4b962ba5dd32a\",\"question_sha256\":\"sha256:813b2ea0d68e002ba6d8a69bff9569f6e6c020dc2477b936ec9647cc9a7b2d78\",\"request_id\":\"app-text-0001\",\"schema_version\":1,\"scope\":{\"activity_id\":\"conversation/docs-export\",\"activity_title\":\"Document the export format\",\"project_id\":\"ply\",\"repo_id\":\"ply\",\"task_id\":null},\"workspace\":\"/private/tmp/hi01-example-workspace\"}",
-      "request_sha256": "sha256:cdbb7aa8b991302e6a975ce737066d5e73476d5ce60d626d1434aca77ef2f232"
+      "canonical_utf8": "{\"answer\":{\"answer_kind\":\"text\",\"option_id\":null,\"text\":\"Export format\\r\\n  (v1) \\n\"},\"binding_sha256\":\"sha256:f7a25100baf2126ed11b5ae619cdaefffbefcecc9f101938d7ae379aff9f8b20\",\"kind\":\"ply.workflow.human-input-answer-request\",\"mode\":\"cooperative_agent_v1\",\"purpose\":\"human_input_answer_v1\",\"question_id\":\"hiq_516752a095941a6c3d8ee5f529e6bdab\",\"question_sha256\":\"sha256:7cf7c3392db210e2508c5a074146b750f5285a135bd028343ee7877271a49ff2\",\"request_id\":\"app-text-0001\",\"schema_version\":1,\"scope\":{\"activity_id\":\"conversation/docs-export\",\"activity_title\":\"Document the export format\",\"project_id\":\"ply\",\"repo_id\":\"ply\",\"task_id\":null},\"workspace\":\"/private/tmp/hi01-example-workspace\"}",
+      "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e"
     }
   ]
 }

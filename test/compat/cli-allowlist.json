@@ -4083,7 +4083,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "stable lowercase publication key"
+            "usage": "review/<run> with the lowercase run ID"
           },
           {
             "annotations": {},
@@ -4157,10 +4157,10 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Publish a question with --publication, --activity-id, --activity-title, --text and --reason. For a choice question, repeat --option, --label and --consequence 2\u20135 times each. The first ID, label and consequence form the first option, and so on. Ply adds the option annet (Annet) last; its answer carries the human's text. The ID annet and the label Annet are reserved. Omit all three for an exact text answer. The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. Repeat --plan PLAN-n or --plan PLAN-n/step for up to 32 distinct plan or step references in the Project that wait on this question (plans in a JSON draft). Repeating the same key and content returns the original question. Changed content needs a new key. Use --format text for one question_id line, or --format json for the full result. An explicit --file requires --workspace and takes a schema 1 JSON draft instead of the question flags. Both output formats print the full JSON result with --file.",
+        "long": "Publish a question with --publication review/<run>, --activity-id, --activity-title, --text and --reason. Use the lowercase run ID of the review package. For a choice question, repeat --option, --label and --consequence 2\u20135 times each. The first ID, label and consequence form the first option, and so on. Ply adds the option annet (Annet) last; its answer carries the human's text. The ID annet and the label Annet are reserved. Omit all three for an exact text answer. The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. Repeat --plan PLAN-n or --plan PLAN-n/step for up to 32 distinct plan or step references in the Project that wait on this question (plans in a JSON draft). Repeating the same key and content returns the original question. Changed content needs a new key. Use --format text for one question_id line, or --format json for the full result. An explicit --file requires --workspace and takes a schema 1 JSON draft with publication_key set to review/<run> instead of the question flags. Both output formats print the full JSON result with --file.",
         "path": "ply workflow input ask",
         "runnable": true,
-        "short": "Publish, or find again, one question from a stable publication key",
+        "short": "Publish, or find again, one question for a review package",
         "suggest_for": null,
         "traverse_children": false,
         "use": "ask"
@@ -16298,7 +16298,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Copy every regular file under --dir as a new run of the repo (--repo) or the whole Project (no --repo), the category and optionally the agent.\n--entry names the file to open; --plan links the run to a plan of the Project, which must exist; --source is a short producer ID such as a commit.\n--category review requires review.json with format_version 2 and a non-empty title. Optional images must list .png or .svg files at the root of --dir and include every inline image in a Markdown entry. Optional video and poster must name files at the root of --dir. A video must be a readable mp4 of at least 6 seconds; optional video_steps (a positive integer, requires video) raises that to 6 seconds per step. Optional image_density maps a listed .png file name to 1, 2 or 3 (pixels per displayed point; unlisted images have 1).\nWith --category review, --epic fills changes in the stored review.json from every repository bound to that Epic. The source review.json must omit changes.\nWith --category review, --text, --reason, --activity-id and --activity-title ask a question scoped to the publication's Project and repository. Repeat --option, --label and --consequence for 2\u20135 custom choices, or omit them for Godta and Avvis. Ply adds Annet as the last choice. Repeat --backlog-item for up to 32 backlog items in the Project that wait on the answer. With --plan the question also waits on that plan, so ply plan show lists it until it is answered. The question requires CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID and adds question_id to the result.\nSymlinks, publication.json at the top, and more than 1000 files are refused before anything is stored. The actor is --actor or PLY_ACTOR.\nThe stored run is recorded as material on the ply loop run it belongs to (see ply loop runs --help).",
+        "long": "Copy every regular file under --dir as a new run of the repo (--repo) or the whole Project (no --repo), the category and optionally the agent.\n--entry names the file to open; --plan links the run to a plan of the Project, which must exist; --source is a short producer ID such as a commit.\n--category review requires review.json with format_version 2 and a non-empty title. Optional images must list .png or .svg files at the root of --dir and include every inline image in a Markdown entry. Optional video and poster must name files at the root of --dir. A video must be a readable mp4 of at least 6 seconds; optional video_steps (a positive integer, requires video) raises that to 6 seconds per step. Optional image_density maps a listed .png file name to 1, 2 or 3 (pixels per displayed point; unlisted images have 1).\nWith --category review, --epic fills changes in the stored review.json from every repository bound to that Epic. The source review.json must omit changes.\nWith --category review, --text, --reason, --activity-id and --activity-title ask a question scoped to the publication's Project and repository with the key review/<run>. Repeat --option, --label and --consequence for 2\u20135 custom choices, or omit them for Godta and Avvis. Ply adds Annet as the last choice. Repeat --backlog-item for up to 32 backlog items in the Project that wait on the answer. With --plan the question also waits on that plan, so ply plan show lists it until it is answered. The question requires CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID and adds question_id to the result.\nSymlinks, publication.json at the top, and more than 1000 files are refused before anything is stored. The actor is --actor or PLY_ACTOR.\nThe stored run is recorded as material on the ply loop run it belongs to (see ply loop runs --help).",
         "path": "ply publication publish",
         "runnable": true,
         "short": "Store the files of a directory as a new run",
@@ -21262,115 +21262,6 @@
             "default": "[]",
             "deprecated": "",
             "hidden": false,
-            "name": "choice",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "stringArray",
-            "usage": "reply choice (repeat two to four times)"
-          },
-          {
-            "annotations": {},
-            "default": "text",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (text or json)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for reply"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Project containing the original message"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "question",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "question to display with reply choices"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "title",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "one-line reply title (default: Svar: <original title>)"
-          }
-        ],
-        "has_args_validator": true,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "Read the answer from stdin under the same text rules as send, or use --question with two to four distinct --choice values to build a PLYAPP_REPLY_V1 answer for plyapp. Both flags must be used together. With these flags the reply is refused, and nothing stored, when stdin has text that is not blank, since that text is not sent with the choices; stdin is not read when it is a terminal. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. The session that holds the message or marked it done answers it; a session that marked it done stores the reply without a new lifecycle event. A message can receive multiple replies. Repeating the latest reply with the same title and text, or the same title, question and choices, prints that stored reply. A reply that differs from the latest stores a new reply. Store the reply in the original Project with the original ID as its ref. When the original's sender is registered in another Project, store the reply there, as send stores a message to the sender, with <original Project>:<original ID> as its ref and the sender's repos. An answer to owner returns stored_for_owner, and an answer to a sender of Ply's own (loop:<job>, ply:<command>) stored_for_ply, without a terminal delivery. An answer to an agent uses the delivery rules of send.",
-        "path": "ply agent message reply",
-        "runnable": true,
-        "short": "Answer a message held by this session and mark it done",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "reply <ASSIGNMENT-n> [--project <project>] [--title <title>] [--question <text> --choice <text> --choice <text> ...]"
-      },
-      "kind": "command_added",
-      "path": "ply agent message reply"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "[]",
-            "deprecated": "",
-            "hidden": false,
             "name": "conversation",
             "no_opt_default": "",
             "scope": "local",
@@ -24906,6 +24797,89 @@
       },
       "kind": "command_added",
       "path": "ply machine process-label remove"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for reply"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "Project containing the original message"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "title",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "one-line reply title (default: Svar: <original title>)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read the answer from stdin under the same text rules as send. --title follows the same rules as send: one non-empty line of at most 200 characters without control characters. Omit it for Svar: <original title>. The session that holds the message or marked it done answers it; a session that marked it done stores the reply without a new lifecycle event. A message gets one reply: replying again with the same title and text prints the stored reply, and other title or text is a conflict that names it. Store the reply in the original Project with the original ID as its ref. When the original's sender is registered in another Project, store the reply there, as send stores a message to the sender, with <original Project>:<original ID> as its ref and the sender's repos. An answer to owner returns stored_for_owner, and an answer to a sender of Ply's own (loop:<job>, ply:<command>) stored_for_ply, without a terminal delivery. An answer to an agent uses the delivery rules of send.",
+        "path": "ply agent message reply",
+        "runnable": true,
+        "short": "Answer a message held by this session and mark it done",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "reply <ASSIGNMENT-n> [--project <project>] [--title <title>]"
+      },
+      "kind": "command_added",
+      "path": "ply agent message reply"
     },
     {
       "after": {

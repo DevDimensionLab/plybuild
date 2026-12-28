@@ -18,27 +18,21 @@ type Destination struct {
 	Repos []string
 }
 
-type ReplyContent struct {
-	Title    *string
-	Text     string
-	SameText func(stored, requested string) bool
-}
-
 // Reply stores the response and completes the holder's claim under the same
 // lock as take, release and done. Delivery starts only after both writes.
-func (s Store) Reply(id, actor, name string, content ReplyContent) (Assignment, error) {
-	return s.reply(id, actor, name, content, nil)
+func (s Store) Reply(id, actor, name, text string, requestedTitle *string) (Assignment, error) {
+	return s.reply(id, actor, name, text, requestedTitle, nil)
 }
 
 // ReplyIn stores the response in another Project's store, then completes the
 // holder's claim. Each write takes only its own store's lock, so two replies
 // across Projects in opposite directions never wait for each other. A retry
 // after a failure between the writes finds the stored reply.
-func (s Store) ReplyIn(to Destination, id, actor, name string, content ReplyContent) (Assignment, error) {
-	return s.reply(id, actor, name, content, &to)
+func (s Store) ReplyIn(to Destination, id, actor, name, text string, requestedTitle *string) (Assignment, error) {
+	return s.reply(id, actor, name, text, requestedTitle, &to)
 }
 
-func (s Store) reply(id, actor, name string, content ReplyContent, to *Destination) (reply Assignment, err error) {
+func (s Store) reply(id, actor, name, text string, requestedTitle *string, to *Destination) (reply Assignment, err error) {
 	if err := checkTransition(s, id, 0); err != nil {
 		return Assignment{}, err
 	}
@@ -50,13 +44,13 @@ func (s Store) reply(id, actor, name string, content ReplyContent, to *Destinati
 		return Assignment{}, invalidArguments(id + " is not a message")
 	}
 	var titleText string
-	if content.Title == nil {
+	if requestedTitle == nil {
 		title := []rune("Svar: " + original.Title)
 		titleText = string(title[:min(len(title), maxTitleRunes)])
 	} else {
-		titleText = *content.Title
+		titleText = *requestedTitle
 	}
-	if err := ValidateMessageContent(titleText, content.Text); err != nil {
+	if err := ValidateMessageContent(titleText, text); err != nil {
 		return Assignment{}, invalidArguments(err.Error())
 	}
 	titleText = strings.TrimSpace(titleText)
@@ -71,17 +65,17 @@ func (s Store) reply(id, actor, name string, content ReplyContent, to *Destinati
 		return nil
 	}
 	if to != nil {
-		answer := Assignment{Title: titleText, Text: content.Text, To: original.From, From: name, Repos: to.Repos, Refs: []string{to.Ref}}
-		return s.replyIn(*to, original, actor, answer, content.SameText, held)
+		answer := Assignment{Title: titleText, Text: text, To: original.From, From: name, Repos: to.Repos, Refs: []string{to.Ref}}
+		return s.replyIn(*to, original, actor, answer, held)
 	}
 	_, err = s.transition(id, func(l Lifecycle) (*Event, error) {
 		if err := held(l); err != nil {
 			return nil, err
 		}
 		var storeErr error
-		answer := Assignment{Title: titleText, Text: content.Text, To: original.From, From: name, Repos: original.Repos, Refs: []string{original.ID}, replyRevision: l.Revision}
+		answer := Assignment{Title: titleText, Text: text, To: original.From, From: name, Repos: original.Repos, Refs: []string{original.ID}, replyRevision: l.Revision}
 		first, _ := strconv.Atoi(strings.TrimPrefix(original.ID, "ASSIGNMENT-"))
-		reply, storeErr = s.storeReplyLocked(answer, first, content.SameText)
+		reply, storeErr = s.storeReplyLocked(answer, first)
 		if storeErr != nil || l.State == StateDone {
 			return nil, storeErr
 		}
@@ -90,7 +84,7 @@ func (s Store) reply(id, actor, name string, content ReplyContent, to *Destinati
 	return reply, err
 }
 
-func (s Store) replyIn(to Destination, original Assignment, actor string, answer Assignment, sameText func(string, string) bool, held func(Lifecycle) error) (Assignment, error) {
+func (s Store) replyIn(to Destination, original Assignment, actor string, answer Assignment, held func(Lifecycle) error) (Assignment, error) {
 	if len(answer.Repos) == 0 || !validTags(answer.Repos, validRepo) || !replyRefPattern.MatchString(answer.Refs[0]) {
 		return Assignment{}, invalidArguments("a reply in another Project needs valid repos and a <project>:ASSIGNMENT-n ref")
 	}
@@ -102,7 +96,7 @@ func (s Store) replyIn(to Destination, original Assignment, actor string, answer
 		return Assignment{}, err
 	}
 	answer.replyRevision = l.Revision
-	reply, err := to.Store.storeReply(answer, sameText)
+	reply, err := to.Store.storeReply(answer)
 	if err != nil {
 		return Assignment{}, err
 	}
@@ -123,7 +117,7 @@ func (s Store) replyIn(to Destination, original Assignment, actor string, answer
 }
 
 // storeReply is storeReplyLocked under this store's lock.
-func (s Store) storeReply(answer Assignment, sameText func(string, string) bool) (Assignment, error) {
+func (s Store) storeReply(answer Assignment) (Assignment, error) {
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return Assignment{}, ioError("create assignments directory", err)
 	}
@@ -131,27 +125,25 @@ func (s Store) storeReply(answer Assignment, sameText func(string, string) bool)
 	if err != nil {
 		return Assignment{}, &Error{Class: ClassIOError, Detail: "lock assignments"}
 	}
-	stored, err := s.storeReplyLocked(answer, 0, sameText)
+	stored, err := s.storeReplyLocked(answer, 0)
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
 		return Assignment{}, ioError("release assignments lock after writing "+stored.ID, releaseErr)
 	}
 	return stored, err
 }
 
-func (s Store) storeReplyLocked(answer Assignment, after int, sameText func(string, string) bool) (Assignment, error) {
+func (s Store) storeReplyLocked(answer Assignment, after int) (Assignment, error) {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return Assignment{}, ioError("read assignments directory", err)
 	}
-	var latest Assignment
-	latestNumber := after
 	for _, entry := range entries {
 		match := filePattern.FindStringSubmatch(entry.Name())
 		if match == nil {
 			continue
 		}
 		number, _ := strconv.Atoi(match[1])
-		if number <= latestNumber {
+		if number <= after {
 			continue
 		}
 		a, err := s.read(strings.TrimSuffix(entry.Name(), fileSuffix))
@@ -159,13 +151,11 @@ func (s Store) storeReplyLocked(answer Assignment, after int, sameText func(stri
 			return Assignment{}, err
 		}
 		if a.replyRevision > 0 && a.Refs[0] == answer.Refs[0] {
-			latest = a
-			latestNumber = number
+			if a.Text != answer.Text || a.Title != answer.Title {
+				return Assignment{}, conflict("an earlier reply to " + answer.Refs[0] + " is already stored as " + a.ID)
+			}
+			return a, nil
 		}
-	}
-	if latest.ID != "" && latest.Title == answer.Title &&
-		(latest.Text == answer.Text || sameText != nil && sameText(latest.Text, answer.Text)) {
-		return latest, nil
 	}
 	return s.addLocked(answer)
 }

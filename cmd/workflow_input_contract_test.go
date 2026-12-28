@@ -204,9 +204,9 @@ func hiJourney(t *testing.T, d humaninput.Dependencies, root, repo string) []hiE
 		return p
 	}
 	ws := []string{"--workspace", root}
-	choiceDraft := humaninput.QuestionDraft{Kind: humaninput.DraftKind, SchemaVersion: 1, PublicationKey: "docs-export/format", ProjectID: "ply", RepoID: ptrTo("ply"), TaskID: nil, ActivityID: "conversation/docs-export", ActivityTitle: "Document the export format", Provider: "claude", SessionID: ptrTo("3087ad01-0000-4000-8000-000000000001"), OriginCWD: repo, Text: "Which README section should this task write?", Reason: "The goal leaves the scope of the README change open.", AnswerKind: humaninput.AnswerChoice, Options: []humaninput.Option{{ID: "short", Label: "Short usage note", Consequence: "One paragraph under Usage."}, {ID: "full", Label: "Full reference", Consequence: "A new section with every flag."}}}
+	choiceDraft := humaninput.QuestionDraft{Kind: humaninput.DraftKind, SchemaVersion: 1, PublicationKey: "review/20261228t060000000z-00000003", ProjectID: "ply", RepoID: ptrTo("ply"), TaskID: nil, ActivityID: "conversation/docs-export", ActivityTitle: "Document the export format", Provider: "claude", SessionID: ptrTo("3087ad01-0000-4000-8000-000000000001"), OriginCWD: repo, Text: "Which README section should this task write?", Reason: "The goal leaves the scope of the README change open.", AnswerKind: humaninput.AnswerChoice, Options: []humaninput.Option{{ID: "short", Label: "Short usage note", Consequence: "One paragraph under Usage."}, {ID: "full", Label: "Full reference", Consequence: "A new section with every flag."}}}
 	textDraft := choiceDraft
-	textDraft.PublicationKey, textDraft.AnswerKind, textDraft.Options, textDraft.Text, textDraft.SessionID = "docs-export/heading", humaninput.AnswerText, []humaninput.Option{}, "What exact heading should the new section use?", nil
+	textDraft.PublicationKey, textDraft.AnswerKind, textDraft.Options, textDraft.Text, textDraft.SessionID = "review/20261228t060000000z-00000001", humaninput.AnswerText, []humaninput.Option{}, "What exact heading should the new section use?", nil
 	textDraft.Provider = "codex"
 	out = append(out, hiExample{"draft-choice", "question_draft", nil, nil, mustRaw(t, choiceDraft)}, hiExample{"draft-text", "question_draft", nil, nil, mustRaw(t, textDraft)})
 	choice := run("ask-choice-waiting", "question", append([]string{"ask", "--file", file("choice.json", choiceDraft)}, ws...)...)
@@ -261,7 +261,7 @@ func hiJourney(t *testing.T, d humaninput.Dependencies, root, repo string) []hiE
 	run("show-text-answered", "question", append([]string{"show", tid}, ws...)...)
 	run("continue-without-receipt", "question", append([]string{"continue", tid, "--request-id", "app-text-0001", "--request-sha256", tpreview.RequestSHA256, "--summary", "Used the exact text answer."}, ws...)...)
 	gone := choiceDraft
-	gone.PublicationKey = "docs-export/obsolete"
+	gone.PublicationKey = "review/20261228t060000000z-00000002"
 	gq := run("ask-to-withdraw", "question", append([]string{"ask", "--file", file("gone.json", gone)}, ws...)...)
 	gid := hiField(t, gq, "question_id")
 	gp := run("preview-before-withdrawal", "preview", append([]string{"answer", "preview", gid, "--request-id", "app-gone-0001", "--option-id", "short"}, ws...)...)
@@ -427,9 +427,9 @@ print(len(items),'checked')
 // of the same definitions.
 func TestHI07ContractBundleIsLockedAndMatchesActualOutput(t *testing.T) {
 	locked := map[string]string{
-		"README.md":                           "516450926f9ab06e0a2f1b4ae44adfd2efe6cb6db8e1139e4c43f9f906c5bb40",
+		"README.md":                           "63028fe0bd8443923ea6bbc72e2746c825c59b99b68732fc37ebdf0a67e6b433",
 		"workflow-human-input-v1.schema.json": "88dfa190c531342821cee0ce4145184f9b096a827566e3dde4c1545ec6da6c1a",
-		"examples.json":                       "02e6e11b3552a4e0c4771a38f4c7a2406c38276e1e81f4fdeaab6553e0dc5458",
+		"examples.json":                       "e522e37abe2992893582b65bb468c32ee73d0a7b8d6906dc086c0d036e67eccc",
 	}
 	for name, want := range locked {
 		b, err := os.ReadFile(filepath.Join(hiBundle, name))
@@ -636,6 +636,40 @@ func TestHI07ArgumentErrorsPrintNoResult(t *testing.T) {
 		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("argument errors created human-input state")
 		}
+	}
+}
+
+func TestWorkflowInputAskRequiresReviewPublicationKey(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, repo := hiWorkspace(t, root)
+	t.Chdir(repo)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "3087ad01-0000-4000-8000-000000000001")
+	for _, key := range []string{"other/package", "review/", "review/run/extra"} {
+		t.Run(key, func(t *testing.T) {
+			_, err := hiRun(t, d, "ask", "--publication", key, "--activity-id", "export",
+				"--activity-title", "Export", "--text", "Which format?", "--reason", "Choose a format.")
+			if err == nil || !strings.Contains(err.Error(), "review/<run>") {
+				t.Errorf("ask with --publication: %v", err)
+			}
+			draft := humaninput.QuestionDraft{
+				Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, PublicationKey: key,
+				ProjectID: "ply", ActivityID: "export", ActivityTitle: "Export",
+				Provider: "codex", OriginCWD: repo, Text: "Which format?", Reason: "Choose a format.",
+				AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{},
+			}
+			file := filepath.Join(t.TempDir(), "question.json")
+			if err := os.WriteFile(file, mustRaw(t, draft), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = hiRun(t, d, "ask", "--workspace", root, "--file", file)
+			if err == nil || !strings.Contains(err.Error(), "review/<run>") {
+				t.Errorf("ask with --file: %v", err)
+			}
+		})
 	}
 }
 
@@ -1166,11 +1200,11 @@ func TestWorkflowInputQuestionEventsSyncTheDisplayOfTheAsker(t *testing.T) {
 	ask := func(key string) string {
 		return hiField(t, run("ask", "--publication", key, "--activity-id", "review", "--activity-title", "Review", "--text", "Which format?", "--reason", "Choose a format."), "question_id")
 	}
-	withdrawn := ask("withdrawn")
-	ask("withdrawn")
+	withdrawn := ask("review/withdrawn")
+	ask("review/withdrawn")
 	run("withdraw", withdrawn, "--workspace", root, "--reason", "Not needed.")
 	run("withdraw", withdrawn, "--workspace", root, "--reason", "Not needed.")
-	answered := ask("answered")
+	answered := ask("review/answered")
 	answer := "JSON"
 	preview, err := humaninput.PreviewAnswer(d, root, answered, "answer-display", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: &answer})
 	if err != nil {
@@ -1212,12 +1246,12 @@ func TestWorkflowInputPlanLinksFollowUnansweredQuestions(t *testing.T) {
 		}
 		return hiRun(t, d, args...)
 	}
-	first, err := ask("direct", "PLAN-1")
+	first, err := ask("review/direct", "PLAN-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	direct := hiField(t, first, "question_id")
-	second, err := ask("review", "PLAN-1/review", "PLAN-1/spec")
+	second, err := ask("review/linked", "PLAN-1/review", "PLAN-1/spec")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1227,11 +1261,11 @@ func TestWorkflowInputPlanLinksFollowUnansweredQuestions(t *testing.T) {
 	if err != nil || json.Unmarshal(shown, &q) != nil || !slices.Equal(q.Plans, []string{"PLAN-1/review", "PLAN-1/spec"}) {
 		t.Fatalf("stored links: %s, %v", shown, err)
 	}
-	if _, err := ask("review", "PLAN-1"); err == nil || !strings.Contains(err.Error(), humaninput.CodePublicationConflict) {
+	if _, err := ask("review/linked", "PLAN-1"); err == nil || !strings.Contains(err.Error(), humaninput.CodePublicationConflict) {
 		t.Fatalf("changed links on replay: %v", err)
 	}
 	for _, ref := range []string{"PLAN-2", "PLAN-1/unknown", "PLAN-1/"} {
-		if _, err := ask("invalid", ref); err == nil {
+		if _, err := ask("review/invalid", ref); err == nil {
 			t.Fatalf("accepted %q", ref)
 		}
 	}
@@ -1288,7 +1322,7 @@ func TestWorkflowInputPlanLinksFollowUnansweredQuestions(t *testing.T) {
 	if _, err := runPlan(t, repo, snapshot, "update", "PLAN-1", "--revision", "1", "--actor", "planner", "--reason", "Review renamed"); err != nil {
 		t.Fatal(err)
 	}
-	replay, err := ask("review", "PLAN-1/review", "PLAN-1/spec")
+	replay, err := ask("review/linked", "PLAN-1/review", "PLAN-1/spec")
 	if err != nil || hiField(t, replay, "question_id") != review || hiField(t, replay, "state") != humaninput.StateWithdrawn {
 		t.Fatalf("replay after step removal: %s, %v", replay, err)
 	}
@@ -1298,7 +1332,7 @@ func TestWorkflowInputPlanLinksFollowUnansweredQuestions(t *testing.T) {
 		if err := os.WriteFile(answer, []byte("{"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		asked, err := ask("broken", "PLAN-1")
+		asked, err := ask("review/broken", "PLAN-1")
 		if err != nil {
 			t.Fatal(err)
 		}

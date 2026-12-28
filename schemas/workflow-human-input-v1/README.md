@@ -34,7 +34,7 @@ the same JSON in both formats.
 
 | Command | Effect | Result |
 | --- | --- | --- |
-| `ask --publication KEY --activity-id ID --activity-title TITLE --text TEXT --reason REASON [--project ID] [--repo ID]` | `human_input_question_publication` | `question` |
+| `ask --publication review/<run> --activity-id ID --activity-title TITLE --text TEXT --reason REASON [--project ID] [--repo ID]` | `human_input_question_publication` | `question` |
 | `ask --workspace WS --file ABS_DRAFT` | `human_input_question_publication` | `question` |
 | `list --workspace WS --project ID [--state S] [--changed-since TIMESTAMP] [--limit 1-20] [--cursor C]` | `read` | `list` |
 | `show QUESTION_ID --workspace WS` | `read` | `question` |
@@ -45,6 +45,9 @@ the same JSON in both formats.
 | `acknowledge QUESTION_ID [--workspace WS] [--request-id ID --request-sha256 D]` | `agent_reported_receipt` | `question` |
 | `continue QUESTION_ID --summary TEXT [--workspace WS] [--request-id ID --request-sha256 D]` | `agent_reported_continuation` | `question` |
 | `withdraw QUESTION_ID --workspace WS --reason TEXT` | `human_input_question_withdrawal` | `question` |
+
+With `ask --file`, set the draft's `publication_key` to `review/<run>`.
+Use the lowercase run ID of the review package in either form.
 
 Exit and output:
 
