@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestEpicFoldersFindTheActiveEpicAFolderBelongsTo(t *testing.T) {
+func TestEpicFoldersFindTheActiveEpicAndWorkingCopyAFolderBelongsTo(t *testing.T) {
 	registry := WorkItemRegistry{
 		Epics: []EpicRecord{
 			{ID: "epic-a", ProjectID: "ply", BacklogItems: []string{"20261226-aaaaaaaa"}, RepoBindings: []EpicRepoBinding{
@@ -42,29 +42,33 @@ func TestEpicFoldersFindTheActiveEpicAFolderBelongsTo(t *testing.T) {
 		name, dir string
 		epic      EpicID
 		items     []string
+		copy      string
 	}{
-		{"the Epic's working copy", "/w/ply/epic-a", "epic-a", []string{"20261226-aaaaaaaa"}},
-		{"the Epic's working copy in another repository", "/w/plan/epic-a", "epic-a", []string{"20261226-aaaaaaaa"}},
-		{"a subfolder of the Epic's working copy", "/w/ply/epic-a/internal/backlog", "epic-a", []string{"20261226-aaaaaaaa"}},
-		{"a Task's working copy", "/w/ply/task-a/", "epic-a", []string{"20261226-aaaaaaaa"}},
-		{"a subfolder of a Task's working copy", "/w/ply/task-a/cmd", "epic-a", []string{"20261226-aaaaaaaa"}},
-		{"a Task's working copy inside an Epic that is not active", "/w/ply/epic-done/task/cmd", "epic-a", []string{"20261226-aaaaaaaa"}},
-		{"the deepest of two active working copies decides", "/w/ply/epic-b/task/cmd", "epic-a", []string{"20261226-aaaaaaaa"}},
-		{"the outer active working copy beside the deeper one", "/w/ply/epic-b/cmd", "epic-b", []string{"20261226-bbbbbbbb"}},
-		{"an Epic that is not active", "/w/ply/epic-done", "", nil},
-		{"a Task under an Epic that is not active", "/w/ply/task-done", "", nil},
-		{"a retired Task's working copy", "/w/ply/task-retired", "", nil},
-		{"another Project's Epic", "/w/other/epic", "", nil},
-		{"a folder outside every working copy", "/w/ply/main", "", nil},
-		{"a folder whose name only begins like a working copy", "/w/ply/epic-a-copy", "", nil},
-		{"a parent of a working copy", "/w/ply", "", nil},
-		{"a relative folder", "w/ply/epic-a", "", nil},
-		{"no folder", "", "", nil},
+		{"the Epic's working copy", "/w/ply/epic-a", "epic-a", []string{"20261226-aaaaaaaa"}, "/w/ply/epic-a"},
+		{"the Epic's working copy in another repository", "/w/plan/epic-a", "epic-a", []string{"20261226-aaaaaaaa"}, "/w/plan/epic-a"},
+		{"a subfolder of the Epic's working copy", "/w/ply/epic-a/internal/backlog", "epic-a", []string{"20261226-aaaaaaaa"}, "/w/ply/epic-a"},
+		{"a Task's working copy", "/w/ply/task-a/", "epic-a", []string{"20261226-aaaaaaaa"}, "/w/ply/task-a"},
+		{"a subfolder of a Task's working copy", "/w/ply/task-a/cmd", "epic-a", []string{"20261226-aaaaaaaa"}, "/w/ply/task-a"},
+		{"a Task's working copy inside an Epic that is not active", "/w/ply/epic-done/task/cmd", "epic-a", []string{"20261226-aaaaaaaa"}, "/w/ply/epic-done/task"},
+		{"the deepest of two active working copies decides", "/w/ply/epic-b/task/cmd", "epic-a", []string{"20261226-aaaaaaaa"}, "/w/ply/epic-b/task"},
+		{"the outer active working copy beside the deeper one", "/w/ply/epic-b/cmd", "epic-b", []string{"20261226-bbbbbbbb"}, "/w/ply/epic-b"},
+		{"an Epic that is not active", "/w/ply/epic-done", "", nil, ""},
+		{"a Task under an Epic that is not active", "/w/ply/task-done", "", nil, ""},
+		{"a retired Task's working copy", "/w/ply/task-retired", "", nil, ""},
+		{"another Project's Epic", "/w/other/epic", "", nil, ""},
+		{"a folder outside every working copy", "/w/ply/main", "", nil, ""},
+		{"a folder whose name only begins like a working copy", "/w/ply/epic-a-copy", "", nil, ""},
+		{"a parent of a working copy", "/w/ply", "", nil, ""},
+		{"a relative folder", "w/ply/epic-a", "", nil, ""},
+		{"no folder", "", "", nil, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			epic, found := folders.Epic(c.dir)
 			if found != (c.epic != "") || epic.ID != c.epic || !slices.Equal(epic.BacklogItems, c.items) {
 				t.Fatalf("Epic(%q) = %+v, %v; want %q with %v", c.dir, epic, found, c.epic, c.items)
+			}
+			if working, found := folders.WorkingCopy(c.dir); found != (c.copy != "") || working != c.copy {
+				t.Fatalf("WorkingCopy(%q) = %q, %v; want %q", c.dir, working, found, c.copy)
 			}
 		})
 	}

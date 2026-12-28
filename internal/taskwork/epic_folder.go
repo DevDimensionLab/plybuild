@@ -84,8 +84,27 @@ func (f *EpicFolders) add(locator string, epic ActiveEpic) {
 // Epic is the active Epic whose working copy holds dir, itself or a folder
 // below it; the deepest working copy decides. dir must be absolute.
 func (f EpicFolders) Epic(dir string) (ActiveEpic, bool) {
-	if !filepath.IsAbs(dir) {
+	found := f.deepest(dir)
+	if found == nil {
 		return ActiveEpic{}, false
+	}
+	return found.epic, true
+}
+
+// WorkingCopy is the registered working copy of an active Epic or its Task
+// that holds dir, itself or a folder below it; the deepest one decides. dir
+// must be absolute and need not exist.
+func (f EpicFolders) WorkingCopy(dir string) (string, bool) {
+	found := f.deepest(dir)
+	if found == nil {
+		return "", false
+	}
+	return found.path, true
+}
+
+func (f EpicFolders) deepest(dir string) *epicFolder {
+	if !filepath.IsAbs(dir) {
+		return nil
 	}
 	dir = filepath.Clean(dir)
 	var found *epicFolder
@@ -94,10 +113,7 @@ func (f EpicFolders) Epic(dir string) (ActiveEpic, bool) {
 			found = &f.folders[i]
 		}
 	}
-	if found == nil {
-		return ActiveEpic{}, false
-	}
-	return found.epic, true
+	return found
 }
 
 // EpicWorktrees returns every active Epic whose own working copy contains dir.

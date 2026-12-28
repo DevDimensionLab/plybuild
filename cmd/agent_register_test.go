@@ -427,43 +427,81 @@ func TestAgentCloseClosesWhenTheAgentsWorktreeIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	loopGit(t, cwd, "init")
+	outside := filepath.Dir(filepath.Dir(filepath.Dir(cwd)))
+	loopGit(t, outside, "init")
+	if err := os.WriteFile(filepath.Join(outside, "untracked"), []byte("work"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate")
 	if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
 		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
 	}
 }
 
-// Only the agent's subdirectory is gone; the worktree above it still holds work.
-func TestAgentCloseChecksTheWorktreeAboveARemovedDirectory(t *testing.T) {
+func TestAgentCloseClosesWhenTheAgentsWorktreeIsGoneBelowADirtyWorkspaceRoot(t *testing.T) {
 	herdr, cwd := registerAgentWithTab(t)
 	loopGit(t, cwd, "init")
-	worktree := filepath.Join(filepath.Dir(cwd), "epic")
-	if err := os.MkdirAll(filepath.Join(worktree, "sub"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	loopGit(t, worktree, "init")
-	if err := os.WriteFile(filepath.Join(worktree, "untracked"), []byte("work"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(filepath.Join(worktree, "sub")); err != nil {
+	root := filepath.Dir(filepath.Dir(cwd))
+	loopGit(t, root, "init")
+	if err := os.WriteFile(filepath.Join(root, "untracked"), []byte("work"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	herdr.agents[0].Status = "done"
-	herdr.agents[0].ForegroundCwd = filepath.Join(worktree, "sub")
-	requireAgentCloseRefusal(t, herdr, cwd, "uncommitted changes")
+	herdr.agents[0].ForegroundCwd = filepath.Join(filepath.Dir(cwd), "projects", "epic")
+	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate")
+	if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
+		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+	}
 }
 
-// A removed directory below a dangling symlink cannot be judged.
-func TestAgentCloseRefusesARemovedDirectoryBelowADanglingLink(t *testing.T) {
+func TestAgentCloseClosesWhenTheAgentsWorktreeIsGoneDirectlyBelowAnotherRepository(t *testing.T) {
 	herdr, cwd := registerAgentWithTab(t)
 	loopGit(t, cwd, "init")
-	link := filepath.Join(filepath.Dir(cwd), "gone-link")
-	if err := os.Symlink(filepath.Join(filepath.Dir(cwd), "missing"), link); err != nil {
+	other := filepath.Join(filepath.Dir(filepath.Dir(cwd)), "b", "app")
+	loopGit(t, other, "init")
+	if err := os.WriteFile(filepath.Join(other, "untracked"), []byte("work"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	herdr.agents[0].Status = "done"
-	herdr.agents[0].ForegroundCwd = filepath.Join(link, "sub")
-	requireAgentCloseRefusal(t, herdr, cwd, "could not check the agent's Git worktree")
+	herdr.agents[0].ForegroundCwd = filepath.Join(other, "epic")
+	out, err := runAgentRegister(t, herdr, cwd, "close", "delegate")
+	if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
+		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+	}
+}
+
+// A removed directory in the working copy of an active Epic leaves the work
+// in the Epic's working copy to check, however deep the directory was.
+func TestAgentCloseChecksTheEpicWorkingCopyAboveARemovedDirectory(t *testing.T) {
+	for _, removed := range []string{"sub", filepath.Join("a", "b")} {
+		t.Run(removed, func(t *testing.T) {
+			w := newInWorkWorld(t)
+			if out, err := w.createEpic("work", w.first); err != nil {
+				t.Fatalf("epic create: %v\n%s", err, out)
+			}
+			epic := filepath.Join(w.root, "work")
+			gone := filepath.Join(epic, removed)
+			if err := os.MkdirAll(gone, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(gone); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(epic, "untracked"), []byte("work"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			registerSession(t, "s-1", "")
+			herdr := &fakeAgentHerdr{
+				agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", w.root)},
+				tabs:   []agentwork.Tab{{Workspace: "w1", ID: "w1:t1"}},
+				panes:  []agentwork.Pane{{ID: "w1:p1", Tab: "w1:t1"}},
+			}
+			agentHelloJSON(t, herdr, w.root, "--name", "delegate", "--role", "delegate", "--project", "example", "--repo", "code")
+			herdr.agents[0].Status = "done"
+			herdr.agents[0].ForegroundCwd = gone
+			requireAgentCloseRefusal(t, herdr, w.root, "uncommitted changes")
+		})
+	}
 }
 
 func TestAgentCloseRefusesAnAmbiguousBindingEvenWithForce(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/adapter/process"
@@ -22,6 +23,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/gitrepo"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -384,6 +386,7 @@ func (d agentRegisterDependencies) closeAgentTab(ctx context.Context, record age
 		}
 		// The workspace root is no agent's work: an agent may register
 		// there, and the root can itself be a Git repository.
+		folders := d.epicFolders(record.Project)
 		cwds := []string{record.Cwd}
 		if agent.ForegroundCwd != "" && agent.ForegroundCwd != record.Cwd {
 			cwds = append(cwds, agent.ForegroundCwd)
@@ -392,7 +395,7 @@ func (d agentRegisterDependencies) closeAgentTab(ctx context.Context, record age
 			if physical, err := filepath.EvalSymlinks(cwd); err == nil && physical == root {
 				continue
 			}
-			if err := checkAgentWorktree(ctx, cwd, root); err != nil {
+			if err := checkAgentWorktree(ctx, cwd, root, folders); err != nil {
 				return err
 			}
 		}
@@ -472,29 +475,33 @@ func (d agentRegisterDependencies) workspaceRoot() (string, error) {
 	return physical, nil
 }
 
-func checkAgentWorktree(ctx context.Context, cwd, root string) error {
+func checkAgentWorktree(ctx context.Context, cwd, root string, folders func() (taskwork.EpicFolders, error)) error {
 	unknown := fmt.Errorf("could not check the agent's Git worktree; check it or use --force")
 	ceiling := agentTempRoot(root)
 	runner := process.SystemRunner().Runner
 	if _, err := os.Lstat(cwd); errors.Is(err, fs.ErrNotExist) {
 		// A directory that is gone, such as a worktree ply workspace epic
-		// integrate removed, holds no work to lose, unless a worktree that
-		// still exists contains it: then that worktree is checked.
-		dir, err := nearestExistingDirectory(cwd)
+		// integrate removed, holds no work to lose, unless it was in the
+		// working copy of an active Epic or Task that still exists: then that
+		// working copy is checked.
+		epics, err := folders()
 		if err != nil {
 			return unknown
 		}
-		id, err := gitrepo.IdentifyWithin(ctx, runner, dir, ceiling)
+		working, found := epics.WorkingCopy(cwd)
+		if !found {
+			return nil
+		}
+		physical, err := filepath.EvalSymlinks(working)
 		switch {
-		case errors.Is(err, gitrepo.ErrNotRepository), err == nil && !id.Worktree:
+		case errors.Is(err, fs.ErrNotExist):
 			return nil
 		case err != nil:
 			return unknown
+		case physical == root:
+			return nil
 		}
-		if top, err := filepath.EvalSymlinks(id.Toplevel); err == nil && top == root {
-			return nil // the workspace root is no agent's work
-		}
-		cwd = dir
+		cwd = physical
 	}
 	if id, err := gitrepo.IdentifyWithin(ctx, runner, cwd, ceiling); err != nil || !id.Worktree {
 		return unknown
@@ -509,18 +516,19 @@ func checkAgentWorktree(ctx context.Context, cwd, root string) error {
 	return nil
 }
 
-// nearestExistingDirectory is the closest ancestor of the missing path that
-// exists; it must be a real directory, so a dangling link is not passed over.
-func nearestExistingDirectory(path string) (string, error) {
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		info, err := os.Lstat(dir)
-		switch {
-		case err == nil && info.IsDir():
-			return dir, nil
-		case err == nil || !errors.Is(err, fs.ErrNotExist) || dir == filepath.Dir(dir):
-			return "", fmt.Errorf("no real directory above %s", path)
+func (d agentRegisterDependencies) epicFolders(project string) func() (taskwork.EpicFolders, error) {
+	return sync.OnceValues(func() (taskwork.EpicFolders, error) {
+		record, root, err := workspace.ResolveDefinedProjectWithRoot(d.workspace, workspace.ProjectID(project))
+		if err != nil {
+			return taskwork.EpicFolders{}, err
 		}
-	}
+		work, err := record.Work(root)
+		if err != nil {
+			return taskwork.EpicFolders{}, err
+		}
+		_, folders, err := taskwork.EpicBacklogWork(work)
+		return folders, err
+	})
 }
 
 func newAgentWaitCommand(d agentRegisterDependencies) *cobra.Command {
