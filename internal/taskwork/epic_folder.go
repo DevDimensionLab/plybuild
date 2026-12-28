@@ -2,6 +2,7 @@ package taskwork
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
@@ -79,6 +80,23 @@ func (f *EpicFolders) add(locator string, epic ActiveEpic) {
 	if filepath.IsAbs(locator) {
 		f.folders = append(f.folders, epicFolder{path: filepath.Clean(locator), epic: epic})
 	}
+}
+
+func (f EpicFolders) BacklogRepos() map[string][]string {
+	repos := map[string][]string{}
+	for _, folder := range f.folders {
+		if folder.epic.RepoID == "" {
+			continue
+		}
+		for _, item := range folder.epic.BacklogItems {
+			repos[item] = append(repos[item], string(folder.epic.RepoID))
+		}
+	}
+	for item, ids := range repos {
+		slices.Sort(ids)
+		repos[item] = slices.Compact(ids)
+	}
+	return repos
 }
 
 // Epic is the active Epic whose working copy holds dir, itself or a folder

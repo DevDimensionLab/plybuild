@@ -1167,6 +1167,7 @@ func pipelineFacts(ctx context.Context, paths backlogPaths, project string) (bac
 	if paths.work != nil {
 		if work, err := paths.work(); err == nil {
 			if facts.Work, folders, err = taskwork.EpicBacklogWork(work); err == nil {
+				facts.EpicRepos = folders.BacklogRepos()
 				failure = ""
 			}
 		}

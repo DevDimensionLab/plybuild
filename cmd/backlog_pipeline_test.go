@@ -116,7 +116,7 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 		"planning":[],
 		"items":[
 			{"id":%q,"title":"second","type":null,"agent":"plan","repos":[],"phase":"queue","since":%q,"waits_on":null},
-			{"id":%q,"title":"first","type":"funksjon","agent":"plan","repos":[],"phase":"development","since":%q,"waits_on":null},
+			{"id":%q,"title":"first","type":"funksjon","agent":"plan","repos":["code"],"phase":"development","since":%q,"waits_on":null},
 			{"id":%q,"title":"Closed %s","type":null,"agent":"plan","repos":["code"],"phase":"prod","since":%q,"waits_on":null},
 			{"id":%q,"title":"Closed %s","type":"feil","agent":"plan","repos":["code"],"phase":"prod","since":%q,"waits_on":null}],
 		"waits":[],
@@ -129,6 +129,38 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 	if !reflect.DeepEqual(got, want) {
 		gotJSON, _ := json.MarshalIndent(got, "", "  ")
 		t.Fatalf("pipeline =\n%s\nwant\n%s", gotJSON, wantJSON)
+	}
+}
+
+func TestBacklogPipelineUsesEpicReposForItemsWithoutRepos(t *testing.T) {
+	w := newPipelineWorld(t)
+	if out, err := w.createEpic("more-work", w.first, w.second); err != nil {
+		t.Fatalf("epic create: %v\n%s", err, out)
+	}
+	store := backlog.Open(w.backlogDir)
+	if _, err := store.SetTags(w.second, []string{"explicit"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _ := w.backlog(t, "pipeline", "--project", "example", "--format", "json")
+	var got backlog.Pipeline
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	repos := map[string][]string{}
+	for _, item := range got.Items {
+		repos[item.ID] = item.Repos
+	}
+	want := map[string][]string{w.first: {"code"}, w.second: {"explicit"}}
+	if !reflect.DeepEqual(repos, want) {
+		t.Errorf("pipeline repos = %v, want %v", repos, want)
+	}
+	stored, err := store.Read(w.first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Repos) != 0 {
+		t.Errorf("stored repos = %v, want none", stored.Repos)
 	}
 }
 

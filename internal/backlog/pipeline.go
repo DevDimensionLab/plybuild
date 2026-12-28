@@ -32,7 +32,8 @@ type PipelineFacts struct {
 	// Work holds the periods in which an active Epic of the Project named
 	// an item, as ply backlog history reads them; a period with a zero end
 	// is open, so an Epic names the item now.
-	Work Periods
+	Work      Periods
+	EpicRepos map[string][]string
 	// Delivered holds the items a completed delivery names, with the time
 	// the latest of them completed; a zero time is unknown.
 	Delivered map[string]time.Time
@@ -116,7 +117,11 @@ func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
 	phases := map[PipelinePhase][]pipelineEntry{}
 	waits := []PipelineWait{}
 	for _, item := range items {
-		entry := pipelineEntry{item: PipelineItem{ID: item.ID, Title: item.Title, Agent: item.Agent, Repos: append([]string{}, item.Repos...)}}
+		repos := item.Repos
+		if len(repos) == 0 {
+			repos = facts.EpicRepos[item.ID]
+		}
+		entry := pipelineEntry{item: PipelineItem{ID: item.ID, Title: item.Title, Agent: item.Agent, Repos: append([]string{}, repos...)}}
 		if item.Type != "" {
 			entry.item.Type = &item.Type
 		}
