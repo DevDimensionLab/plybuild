@@ -92,6 +92,22 @@ ply agent message send <agent-name> --title '<title>' < message.txt
 ply machine run --kind <name> -- <command>
 ```
 
+## Claude status line
+
+To show the model, context usage and working directory in Claude Code, build the
+relay from the Ply checkout. Put the Go version listed under [Install](#install)
+on your PATH and choose a permanent absolute path for the binary.
+
+```sh
+go build -o /absolute/stable/path/claude-statusline-relay ./cmd/claude-statusline-relay
+```
+
+Set `statusLine` in `~/.claude/settings.json`, substituting the path you chose.
+
+```json
+{"statusLine": {"type": "command", "command": "'/absolute/stable/path/claude-statusline-relay'"}}
+```
+
 ## Build and test
 
 ```shell

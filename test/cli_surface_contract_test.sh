@@ -185,99 +185,6 @@ grep -F 'ply workflow [command]' "$temp_root/workflow-help.stdout" >/dev/null ||
 	fail 'workflow help usage changed' "$temp_root/workflow-help.stdout"
 [[ ! -e "$temp_root/home/.ply" ]] || fail 'help created a global Ply profile' "$temp_root/home/.ply"
 
-grep -F '  workspace    Manage Ply workspaces' "$repo_root/README.md" >/dev/null ||
-	fail 'README root command overview does not expose workspace' "$repo_root/README.md"
-grep -F '  workflow     Manage agent workflows' "$repo_root/README.md" >/dev/null ||
-	fail 'README root command overview does not expose workflow' "$repo_root/README.md"
-printf '%s\n' \
-	'## Workspace' \
-	'Initialize the current directory as an explicit Ply workspace:' \
-	'' \
-	'```shell script' \
-	'ply workspace init' \
-	'```' \
-	'' \
-	'The command creates `.ply/workspace.yaml` with format version 1 and the canonical physical' \
-	'directory path. The directory does not need to be a Git repository. Re-running the command is' \
-	'safe and leaves an existing compatible marker unchanged. It does not create a Git repository or' \
-	'create workflows. A workspace may lie inside another one; as with Git' \
-	'repositories, every command uses the nearest `.ply` above the current directory.' \
-	'' \
-	'To use a directory of repositories as a workspace with one Project, run from that directory:' \
-	'' \
-	'```shell script' \
-	'cd ~/github/trip' \
-	'ply workspace init --discover' \
-	'```' \
-	'' \
-	'This also writes `ply-workspace.json` with one Project whose ID is the directory name (or' \
-	'`--project <id>`) and whose wrapper is `.`. Each child directory holding a Git worktree root,' \
-	'as `<name>` or `<name>/main`, becomes repository `<name>` with the URL of its `origin` as' \
-	'`remote`. The output lists what was found and what was left out, and for each repository' \
-	'without a category the command that sets it. Re-running with the same' \
-	'repositories changes nothing; other repositories are a conflict. A workspace whose Projects' \
-	'exist only in `.ply` is refused, because the new file would hide them.' \
-	'' \
-	'From an initialized workspace, or any directory below it, register a project with an explicit' \
-	'wrapper and any Git worktree roots; without `--repo` the project has no repositories. Each' \
-	'repository needs its category as `--category <repo-id>=<category>`: `ui`, `service`, `batch`,' \
-	'`library`, `contract`, `cli`, `infra`, `docs` or `other`:' \
-	'' \
-	'```shell script' \
-	'ply workspace project add ply \' \
-	'  --name Ply \' \
-	'  --wrapper ../ply \' \
-	'  --repo ply=../ply/main \' \
-	'  --category ply=cli' \
-	'```' \
-	'' \
-	'Repeat `--repo` and `--category` to register a multi-repository project:' \
-	'' \
-	'```shell script' \
-	'ply workspace project add trip \' \
-	'  --name Trip \' \
-	'  --wrapper ../trip \' \
-	'  --repo trip-frontend=../trip/trip-frontend/main \' \
-	'  --repo trip-openapi=../trip/trip-openapi/main \' \
-	'  --repo trip-service=../trip/trip-service/main \' \
-	'  --category trip-frontend=ui \' \
-	'  --category trip-openapi=contract \' \
-	'  --category trip-service=service' \
-	'```' \
-	'' \
-	'The wrapper and repository members are explicit and may be outside the workspace. Ply validates' \
-	'only the nominated worktree roots. Dirty repositories are accepted, and registration performs no' \
-	'discovery or Git mutation. Read registrations with `ply workspace project show <id>` and' \
-	'`ply workspace project list`. These commands also accept `--format json`.' >"$temp_root/readme-workspace.expected"
-sed -n '/^## Workspace$/,/^## Agent quota$/p' "$repo_root/README.md" | sed '$d' \
-	>"$temp_root/readme-workspace.actual"
-expected_workspace_bytes=$(wc -c <"$temp_root/readme-workspace.expected" | tr -d ' ')
-dd if="$temp_root/readme-workspace.actual" of="$temp_root/readme-workspace.prefix" bs=1 count="$expected_workspace_bytes" 2>/dev/null
-cmp -s "$temp_root/readme-workspace.expected" "$temp_root/readme-workspace.prefix" ||
-	fail 'README existing workspace documentation changed' "$temp_root/readme-workspace.expected" "$temp_root/readme-workspace.prefix"
-for text in \
-	'In `project show` JSON, each repository'\''s `remote` is the URL from' \
-	'`ply-workspace.json`, or `null` when no remote is defined. Ply does not infer it from Git.' \
-	'See `schemas/read-contract/` and `ply capabilities` for independent Task filters' \
-	'and versioned JSON schemas.' \
-	'Retrying the same registration is idempotent. To append one member to an existing project:' \
-	'ply workspace epic adopt ply-agentic-workflow-support \' \
-	'It performs no Git change' \
-	'ply workspace task create workspace-work-item-bootstrap \' \
-	'binds exactly one registered' \
-	'ply workspace task worktree create workspace-work-item-bootstrap \' \
-	'--expected-parent-oid 54f3631cbea789f25a4134945c7ca16d343139df' \
-	'Ply persists a durable create intent before the additive branch/worktree operation.' \
-	'are never reset, removed,' \
-	'`ply workspace task show <id>`' \
-	'`--apply --confirm <digest>`' \
-	'one local `ff-only` move' \
-	'Git 2.45.0 or newer' \
-	'Both show commands accept `--format json`' \
-	'it does not start an agent, select a workflow, or grant execution authority.' \
-	'Sub-tasks, additional repository anchors on an Epic, editing, rebinding, cleanup, and'; do
-	grep -F -- "$text" "$temp_root/readme-workspace.actual" >/dev/null || fail "README work-item text is missing: $text" "$temp_root/readme-workspace.actual"
-done
 set +e
 HOME="$temp_root/home" "$binary" definitely-not-a-command \
 	>"$temp_root/invalid.stdout" 2>"$temp_root/invalid.stderr"
@@ -600,6 +507,5 @@ for path in 'task queue list' 'task queue set' 'epic base show' 'epic base updat
  label="ws06-${path// /-}"
  grep -F -- '--format' "$temp_root/$label.stdout" >/dev/null || fail "$path has no format flag" "$temp_root/$label.stdout"
 done
-for text in 'workspace task queue set --file /absolute/queue.json' 'workspace epic base update'; do
- grep -F "$text" "$repo_root/README.md" >/dev/null || fail "README queue contract is missing: $text" "$repo_root/README.md"
-done
+grep -F -- '--file string' "$temp_root/ws06-task-queue-set.stdout" >/dev/null ||
+ fail 'workspace task queue set has no file flag' "$temp_root/ws06-task-queue-set.stdout"

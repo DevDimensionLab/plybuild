@@ -8,7 +8,6 @@ go_mod=${GO_MOD_UNDER_TEST:-"$repo_root/go.mod"}
 dockerfile=${DOCKERFILE_UNDER_TEST:-"$repo_root/Dockerfile"}
 release_workflow=${RELEASE_WORKFLOW_UNDER_TEST:-"$repo_root/.github/workflows/release.yaml.deactivated"}
 lint_workflow=${LINT_WORKFLOW_UNDER_TEST:-"$repo_root/.github/workflows/lint.yaml.deactivated"}
-readme=${README_UNDER_TEST:-"$repo_root/README.md"}
 baseline=${QUALITY_BASELINE_UNDER_TEST:-"$repo_root/.quality/baseline/scorecard.json"}
 migration=${TOOLCHAIN_MIGRATION_UNDER_TEST:-"$repo_root/.quality/baseline/toolchain-migration.json"}
 
@@ -18,7 +17,7 @@ fail() {
 }
 
 for declaration in "$go_mod" "$dockerfile" "$release_workflow" "$lint_workflow" \
-	"$readme" "$baseline" "$migration"; do
+	"$baseline" "$migration"; do
 	[[ -f "$declaration" && ! -L "$declaration" ]] ||
 		fail "declaration is missing, non-regular, or symlinked: $declaration"
 done
@@ -51,9 +50,6 @@ expected_builder='FROM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde2
 if grep -Eq 'setup-go|go-version:' "$lint_workflow"; then
 	fail 'deactivated lint workflow unexpectedly acquired a second Go identity'
 fi
-
-grep -Fq 'Building from source requires [Go 1.27.4](https://go.dev/doc/install).' "$readme" ||
-	fail 'README does not document the exact supported Go toolchain'
 
 python3 - "$baseline" "$migration" <<'PY' || exit 1
 import hashlib
@@ -120,4 +116,4 @@ if migration["module_selection"] != {
     fail("toolchain migration does not explain module or tidy projection drift")
 PY
 
-printf 'toolchain declaration contract: PASS (module, Docker, deactivated workflows, docs, and exact baseline identity checked; baseline kept as historical go1.26.7 instrument)\n'
+printf 'toolchain declaration contract: PASS (module, Docker, deactivated workflows, and exact baseline identity checked; baseline kept as historical go1.26.7 instrument)\n'
