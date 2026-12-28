@@ -12,8 +12,13 @@ import (
 
 const receiptMode fs.FileMode = 0600
 
-type stored struct {
+type receiptDocument struct {
 	Receipt
+	PrivateStartID string `json:"start_id,omitempty"`
+}
+
+type stored struct {
+	receiptDocument
 	Plan  json.RawMessage `json:"plan"`
 	State string          `json:"state"`
 	Error string          `json:"error"`
@@ -38,6 +43,7 @@ func ReadReceipt(path string) (Receipt, error) {
 	}
 	if s.InputSHA256 != "" && s.Reached != "" {
 		s.Receipt.Legacy = false
+		s.Receipt.StartID = s.PrivateStartID
 		return s.Receipt, nil
 	}
 	if state, ok := legacyStates[s.State]; ok && len(s.Plan) > 0 && s.InputSHA256 == "" {
@@ -51,7 +57,7 @@ func ReadReceipt(path string) (Receipt, error) {
 }
 
 func writeReceipt(path string, r Receipt) error {
-	raw, err := json.Marshal(r)
+	raw, err := json.Marshal(receiptDocument{Receipt: r, PrivateStartID: r.StartID})
 	if err != nil {
 		return err
 	}

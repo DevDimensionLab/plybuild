@@ -233,7 +233,7 @@ func TestHelloRepairsOnlyItsOwnUnreadablePost(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := s.Hello(r, nil); err != nil {
+	if _, err := s.Hello(r, nil, HelloStart{}); err != nil {
 		t.Fatal(err)
 	}
 	records, invalid, err := s.List()
@@ -246,11 +246,11 @@ func TestHelloReplacesTheRegisteredPaneAndAnEmptyOneClearsIt(t *testing.T) {
 	s := testStore(t)
 	r := planner()
 	r.RegisteredPane = "w1:p1"
-	if _, _, err := s.Hello(r, nil); err != nil {
+	if _, err := s.Hello(r, nil, HelloStart{}); err != nil {
 		t.Fatal(err)
 	}
 	r.RegisteredPane = ""
-	got, _, err := s.Hello(r, nil)
+	got, err := s.Hello(r, nil, HelloStart{})
 	if err != nil || got.RegisteredPane != "" {
 		t.Fatalf("hello %+v %v", got, err)
 	}
@@ -269,27 +269,44 @@ func TestRegisterStartOnResumeAndHelloKeepThePlan(t *testing.T) {
 	}
 	started := planner()
 	started.Plan = &Plan{Project: "ply", ID: "PLAN-9"}
-	got, err := s.RegisterStart(started, true)
+	got, err := s.RegisterStart(started, true, "")
 	if err != nil || got.Plan == nil || *got.Plan != *r.Plan {
 		t.Fatalf("resume %+v %v", got, err)
 	}
 	hello := planner()
 	hello.Plan = &Plan{Project: "ply", ID: "PLAN-9"}
-	if got, _, err = s.Hello(hello, nil); err != nil || got.Plan == nil || *got.Plan != *r.Plan {
+	if got, err = s.Hello(hello, nil, HelloStart{}); err != nil || got.Plan == nil || *got.Plan != *r.Plan {
 		t.Fatalf("hello %+v %v", got, err)
 	}
 	if _, err = s.SetPlan(r.Actor, nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, err = s.Hello(hello, nil); err != nil || got.Plan != nil {
+	if got, err = s.Hello(hello, nil, HelloStart{}); err != nil || got.Plan != nil {
 		t.Fatalf("hello after clear %+v %v", got, err)
 	}
-	if got, err = s.RegisterStart(started, true); err != nil || got.Plan == nil || *got.Plan != *started.Plan {
+	if got, err = s.RegisterStart(started, true, ""); err != nil || got.Plan == nil || *got.Plan != *started.Plan {
 		t.Fatalf("resume of a post without plan %+v %v", got, err)
 	}
 	// A start of the same session keeps the plan it already set.
-	if got, err = s.RegisterStart(planner(), false); err != nil || got.Plan == nil || *got.Plan != *started.Plan {
+	if got, err = s.RegisterStart(planner(), false, ""); err != nil || got.Plan == nil || *got.Plan != *started.Plan {
 		t.Fatalf("new start %+v %v", got, err)
+	}
+}
+
+func TestRegisterStartKeepsRepoModelAndEffortReportedBeforeTheStartCompletes(t *testing.T) {
+	s := testStore(t)
+	launch := planner().BindStart("s-1", "w1:p1")
+	launch.Model, launch.Effort, launch.Repo = "launch-model", "high", ""
+	reported := launch
+	reported.RegisteredPane = ""
+	reported.Model, reported.Effort, reported.Repo = "switched-model", "", "ply-planner"
+	const startID = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	if _, err := s.RegisterStart(reported, false, startID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RegisterStart(launch, false, startID)
+	if err != nil || got.Model != reported.Model || got.Effort != reported.Effort || got.Repo != reported.Repo || got.RegisteredPane != launch.RegisteredPane {
+		t.Fatalf("post after start completed: %+v, %v", got, err)
 	}
 }
 
@@ -297,14 +314,14 @@ func TestRegisterStartGivesThePlanOnlyToAPostWithoutOne(t *testing.T) {
 	s := testStore(t)
 	launch := planner()
 	launch.Plan = &Plan{Project: "ply", ID: "PLAN-5"}
-	got, err := s.RegisterStart(launch, false)
+	got, err := s.RegisterStart(launch, false, "")
 	if err != nil || got.Plan == nil || *got.Plan != *launch.Plan {
 		t.Fatalf("first start %+v %v", got, err)
 	}
 	if _, err = s.SetPlan(launch.Actor, nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got, err = s.RegisterStart(launch, false); err != nil || got.Plan == nil || *got.Plan != *launch.Plan {
+	if got, err = s.RegisterStart(launch, false, ""); err != nil || got.Plan == nil || *got.Plan != *launch.Plan {
 		t.Fatalf("post without plan %+v %v", got, err)
 	}
 }
@@ -313,7 +330,7 @@ func TestRepairStartWritesOnlyAMissingPost(t *testing.T) {
 	s := testStore(t)
 	launch := planner()
 	launch.Plan = &Plan{Project: "ply", ID: "PLAN-5"}
-	got, written, err := s.RepairStart(launch)
+	got, written, err := s.RepairStart(launch, "")
 	if err != nil || !written || got.Plan == nil || *got.Plan != *launch.Plan {
 		t.Fatalf("missing post %+v %t %v", got, written, err)
 	}
@@ -325,22 +342,12 @@ func TestRepairStartWritesOnlyAMissingPost(t *testing.T) {
 	changed := launch
 	changed.Model, changed.Name = "other-model", "other"
 	s.now = func() time.Time { return storeNow.Add(time.Hour) }
-	if got, written, err = s.RepairStart(changed); err != nil || written || !reflect.DeepEqual(got, stored) {
+	if got, written, err = s.RepairStart(changed, ""); err != nil || written || !reflect.DeepEqual(got, stored) {
 		t.Fatalf("existing post %+v %t %v, want %+v", got, written, err, stored)
 	}
 	records, _, err := s.List()
 	if err != nil || len(records) != 1 || !reflect.DeepEqual(records[0], stored) {
 		t.Fatalf("list %+v %v", records, err)
-	}
-}
-
-func TestHelloSaysWhetherItCreatedThePost(t *testing.T) {
-	s := testStore(t)
-	if _, created, err := s.Hello(planner(), nil); err != nil || !created {
-		t.Fatalf("first hello %t %v", created, err)
-	}
-	if _, created, err := s.Hello(planner(), nil); err != nil || created {
-		t.Fatalf("second hello %t %v", created, err)
 	}
 }
 
@@ -363,7 +370,7 @@ func TestHelloCreatingThePostStoresItsPlan(t *testing.T) {
 	s := testStore(t)
 	r := planner()
 	r.Plan = &Plan{Project: "ply", ID: "PLAN-3"}
-	got, _, err := s.Hello(r, nil)
+	got, err := s.Hello(r, nil, HelloStart{})
 	if err != nil || got.Plan == nil || *got.Plan != *r.Plan {
 		t.Fatalf("hello %+v %v", got, err)
 	}
@@ -592,9 +599,9 @@ func TestClearResumeRemovesTheMark(t *testing.T) {
 // again: hello and a start by Ply clear the mark.
 func TestHelloAndAStartClearTheResumeMark(t *testing.T) {
 	for name, register := range map[string]func(Store, Record) error{
-		"hello":           func(s Store, r Record) error { _, _, err := s.Hello(r, nil); return err },
-		"start":           func(s Store, r Record) error { _, err := s.RegisterStart(r, false); return err },
-		"start on resume": func(s Store, r Record) error { _, err := s.RegisterStart(r, true); return err },
+		"hello":           func(s Store, r Record) error { _, err := s.Hello(r, nil, HelloStart{}); return err },
+		"start":           func(s Store, r Record) error { _, err := s.RegisterStart(r, false, ""); return err },
+		"start on resume": func(s Store, r Record) error { _, err := s.RegisterStart(r, true, ""); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := testStore(t)
@@ -668,19 +675,16 @@ func TestRenameAgentRenamesThePostsOfTheProjectAndTheStarterInEveryProject(t *te
 	}
 }
 
-// A hello writes the directory it is given, also over a post Ply started:
-// the start's own registration sets the directory it started the session in,
-// whichever came first.
-func TestHelloWritesTheDirectoryItIsGiven(t *testing.T) {
+func TestHelloKeepsTheDirectoryGivenByThePlyStart(t *testing.T) {
 	s := testStore(t)
-	hello := planner()
-	hello.Cwd, hello.StartedBy = "/work/ply/plan", StartedByPly
-	if _, err := s.Put(hello); err != nil {
+	started := planner()
+	started.StartedBy = StartedByPly
+	if _, err := s.RegisterStart(started, false, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"); err != nil {
 		t.Fatal(err)
 	}
-	started := planner()
-	started.Cwd, started.StartedBy = "/work/ply/epic", StartedByPly
-	if got, _, err := s.Hello(started, nil); err != nil || got.Cwd != "/work/ply/epic" {
+	hello := planner()
+	hello.Cwd = "/another/directory"
+	if got, err := s.Hello(hello, nil, HelloStart{}); err != nil || got.Cwd != started.Cwd {
 		t.Fatalf("hello %+v %v", got, err)
 	}
 }

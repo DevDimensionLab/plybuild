@@ -11,11 +11,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const (
-	agentPlanKind = "PlyAgentPlan@1"
-	// agentPlanEnv gives an agent Ply starts its plan as <project>:PLAN-<n>.
-	agentPlanEnv = "PLY_AGENT_PLAN"
-)
+const agentPlanKind = "PlyAgentPlan@1"
 
 // newAgentPlanCommand is ply agent plan: set and clear the plan of this
 // session's post.
@@ -182,11 +178,4 @@ func launchPlan(d workspace.Dependencies, project string, refs []string) (*agent
 		}
 	}
 	return nil, nil
-}
-
-func launchPlanEnv(env []string, plan *agentregister.Plan) []string {
-	if plan != nil {
-		return append(env, agentPlanEnv+"="+plan.String())
-	}
-	return env
 }

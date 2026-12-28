@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -178,8 +179,16 @@ func (s Store) Put(r Record) (Record, error) {
 // RegisterStart records a launch, preserving session-reported choices on
 // resume. A plan the session has already set stays: r.Plan is given only to a
 // post without one.
-func (s Store) RegisterStart(r Record, resume bool) (Record, error) {
+func (s Store) RegisterStart(r Record, resume bool, startID string) (Record, error) {
 	return s.writeLocked(func() (Record, error) {
+		sameStart := false
+		if startID != "" {
+			var err error
+			sameStart, err = s.bindStart(startID, r.Actor)
+			if err != nil {
+				return Record{}, err
+			}
+		}
 		if _, err := os.Lstat(s.path(r.Actor)); err == nil {
 			old, detail := s.read(fileName(r.Actor))
 			switch {
@@ -189,7 +198,13 @@ func (s Store) RegisterStart(r Record, resume bool) (Record, error) {
 				// A new start replaces an unreadable post, as before.
 			default:
 				if resume {
-					r.Model, r.Effort, r.QuotaOverride = old.Model, old.Effort, old.QuotaOverride
+					r.QuotaOverride = old.QuotaOverride
+				}
+				if resume || (old.StartedBy == StartedByPly && (old.RegisteredPane == "" || old.RegisteredPane == r.RegisteredPane)) {
+					r.Model, r.Effort = old.Model, old.Effort
+				}
+				if sameStart && r.Repo == "" {
+					r.Repo = old.Repo
 				}
 				if old.Plan != nil {
 					r.Plan = old.Plan
@@ -205,8 +220,13 @@ func (s Store) RegisterStart(r Record, resume bool) (Record, error) {
 // RepairStart writes r only when the session has no post, as a repeated start
 // of a finished launch does; an existing post stays as it is and is returned.
 // written says whether r was written.
-func (s Store) RepairStart(r Record) (stored Record, written bool, err error) {
+func (s Store) RepairStart(r Record, startID string) (stored Record, written bool, err error) {
 	stored, err = s.writeLocked(func() (Record, error) {
+		if startID != "" {
+			if _, err := s.bindStart(startID, r.Actor); err != nil {
+				return Record{}, err
+			}
+		}
 		if _, err := os.Lstat(s.path(r.Actor)); err == nil {
 			old, detail := s.read(fileName(r.Actor))
 			if detail != "" {
@@ -222,31 +242,78 @@ func (s Store) RepairStart(r Record) (stored Record, written bool, err error) {
 	return stored, written && err == nil, err
 }
 
-// The roles Hello keeps apart for a post Ply started.
 const (
 	RoleDelegate = "delegate"
 	roleReviewer = "reviewer"
 )
 
-// Hello changes only fields supplied by the session, preserving launch
-// metadata. A post Ply started as reviewer keeps that role when r says
-// delegate; stored has the role kept. created says whether hello wrote a new
-// post (or replaced an unreadable one) rather than changing a post it read.
-func (s Store) Hello(r Record, supplied map[string]bool) (stored Record, created bool, err error) {
-	stored, err = s.writeLocked(func() (Record, error) {
-		created = true
+type HelloStart struct {
+	StartedByPly bool
+	Record       string
+	Observed     []LiveAgent
+	CheckRepo    func(project, repo string) error
+	PrepareHand  func(*Record) error
+}
+
+func (s Store) Hello(r Record, supplied map[string]bool, start HelloStart) (Record, error) {
+	return s.writeLocked(func() (Record, error) {
+		var old Record
+		var found bool
 		if _, err := os.Lstat(s.path(r.Actor)); err == nil {
-			old, detail := s.read(fileName(r.Actor))
-			if detail != "" {
-				return s.put(r)
+			var detail string
+			old, detail = s.read(fileName(r.Actor))
+			if detail != "" && start.StartedByPly {
+				return Record{}, ioError("read existing post", errors.New(detail))
 			}
-			created = false
-			// The plan of a post stays; only a hello that creates the post sets it.
+			found = detail == ""
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return Record{}, ioError("read existing post", err)
+		}
+		if old.StartedBy == StartedByPly {
+			var launch startRecord
+			_ = json.Unmarshal([]byte(start.Record), &launch)
+			if err := s.CheckStartBinding(r.Actor, launch.ID); err != nil {
+				return Record{}, err
+			}
+			id := ""
+			if start.StartedByPly && launch.Provider == old.Provider && launch.Name == old.Name && startIDPattern.MatchString(launch.ID) {
+				bound, err := s.startBinding(launch.ID)
+				if err != nil {
+					return Record{}, err
+				}
+				if bound == "" {
+					id = launch.ID
+				}
+			}
+			return s.bindHello(r, supplied, start, old, id, true)
+		}
+		if !found && start.StartedByPly {
+			var launch startRecord
+			if start.Record == "" {
+				return Record{}, invalidArguments("Ply started this session but its start record is missing; use a new start")
+			}
+			if err := json.Unmarshal([]byte(start.Record), &launch); err != nil {
+				return Record{}, invalidArguments("the Ply start record is invalid; use a new start")
+			}
+			if launch.ID == "" {
+				return Record{}, invalidArguments("the Ply start record has no start ID; use a new start")
+			}
+			bound, err := s.startBinding(launch.ID)
+			if err != nil {
+				return Record{}, err
+			}
+			if launch.Provider == r.Provider && (bound == "" || bound == r.Actor) {
+				_, session, _ := strings.Cut(r.Actor, ":")
+				return s.bindHello(r, supplied, start, launch.Record.BindStart(session, ""), launch.ID, false)
+			}
+		}
+		if start.PrepareHand != nil {
+			if err := start.PrepareHand(&r); err != nil {
+				return Record{}, err
+			}
+		}
+		if found {
 			r.Task, r.StartedBy, r.QuotaOverride, r.Plan = old.Task, old.StartedBy, old.QuotaOverride, old.Plan
-			// A reviewer Ply started stays one when its hello says delegate.
-			if old.StartedBy == StartedByPly && old.Role == roleReviewer && r.Role == RoleDelegate {
-				r.Role = old.Role
-			}
 			r.StartedByAgent = old.StartedByAgent
 			if !supplied["project"] {
 				r.Project = old.Project
@@ -260,12 +327,66 @@ func (s Store) Hello(r Record, supplied map[string]bool) (stored Record, created
 			if !supplied["effort"] {
 				r.Effort = old.Effort
 			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return Record{}, ioError("read existing post", err)
 		}
 		return s.put(r)
 	})
-	return stored, created && err == nil, err
+}
+
+func (s Store) bindHello(r Record, supplied map[string]bool, start HelloStart, record Record, startID string, existing bool) (Record, error) {
+	role := r.Role
+	if role == RoleDelegate && record.Role == roleReviewer {
+		role = record.Role
+	}
+	for _, field := range []struct{ flag, asked, started string }{
+		{"name", r.Name, record.Name}, {"role", role, record.Role},
+		{"project", r.Project, record.Project}, {"repo", r.Repo, record.Repo},
+	} {
+		if field.flag == "repo" && field.started == "" {
+			continue
+		}
+		if supplied[field.flag] && field.asked != field.started {
+			return Record{}, invalidArguments(fmt.Sprintf("--%s conflicts with the Ply start, which registered %q; omit the flag or use that value", field.flag, field.started))
+		}
+	}
+	previous := record
+	if supplied["repo"] && record.Repo == "" && r.Repo != "" {
+		if start.CheckRepo != nil {
+			if err := start.CheckRepo(record.Project, r.Repo); err != nil {
+				return Record{}, err
+			}
+		}
+		record.Repo = r.Repo
+	}
+	if supplied["model"] {
+		record.Model = r.Model
+	}
+	if supplied["effort"] {
+		record.Effort = r.Effort
+	}
+	if pane := r.RegisteredPane; pane != "" && (pane != record.RegisteredPane || record.ResumeWorkspace != "") {
+		for _, a := range start.Observed {
+			if a.Pane != pane || a.Provider == "" || a.Session == "" {
+				continue
+			}
+			if a.Provider+":"+a.Session != record.Actor {
+				return Record{}, invalidArguments(fmt.Sprintf("Herdr shows a different session in pane %q; check the pane and run ply agent hello again", pane))
+			}
+			record.RegisteredPane, record.HerdrSessionAtRegister, record.ResumeWorkspace = pane, "", ""
+			break
+		}
+	}
+	if startID != "" {
+		if _, err := s.bindStart(startID, record.Actor); err != nil {
+			return Record{}, err
+		}
+	}
+	if !existing {
+		return s.put(record)
+	}
+	if record == previous {
+		return record, nil
+	}
+	return s.write(record)
 }
 
 // SetPlan sets the plan of the post of actor, or clears it when plan is nil.

@@ -15,14 +15,6 @@ import (
 
 var rolePlanMarker = regexp.MustCompile(`\bRole plan:[ \t]+(PLAN-[1-9][0-9]*)\b`)
 
-// launchedAgent binds launch metadata to the observed session and pane.
-func launchedAgent(session, pane string, record agentregister.Record) agentregister.Record {
-	record.Actor = record.Provider + ":" + session
-	record.RegisteredPane = pane
-	record.StartedBy = agentregister.StartedByPly
-	return record
-}
-
 func (p agentStartPlan) ensureWake(d workspace.Dependencies) error {
 	if p.definition.Role != agenttab.RolePlanner {
 		return nil
@@ -42,12 +34,7 @@ func (p agentStartPlan) startupPrompt(needsHello bool) string {
 	var prompt strings.Builder
 	prompt.WriteString(p.prompt())
 	if needsHello {
-		// Role is free text. Single-quote it when it is not a simple name.
-		role := p.definition.Role
-		if !agentregister.NamePattern.MatchString(role) {
-			role = "'" + strings.ReplaceAll(role, "'", "'\\''") + "'"
-		}
-		fmt.Fprintf(&prompt, "\nRun: ply agent hello --name %s --role %s --project %s --repo %s", p.Name, role, p.Project, p.definition.Repo)
+		prompt.WriteString("\nRun: ply agent hello")
 	}
 	prompt.WriteString("\nReport working with the ply-agent-status skill.")
 	if p.earlierStartUnknown {
@@ -66,20 +53,32 @@ func (p agentStartPlan) startupPrompt(needsHello bool) string {
 	return prompt.String()
 }
 
-func (d agentStartDependencies) registerStarted(p agentStartPlan, receipt agentstart.Receipt, resume bool) error {
+func (p agentStartPlan) startRecord() agentregister.Record {
+	return agentregister.Record{
+		Name: p.Name, Role: p.definition.Role, Project: p.Project, Repo: p.definition.Repo,
+		Cwd: p.Cwd, Provider: string(p.Choice.Provider), Model: p.Choice.Model, Effort: p.Choice.Effort,
+		Plan: p.rolePlan, QuotaOverride: p.QuotaOverride,
+	}
+}
+
+func (d agentStartDependencies) registerStarted(record agentregister.Record, receipt agentstart.Receipt, resume bool) error {
 	store, err := d.register.store()
 	if err != nil {
 		return err
 	}
-	r := launchedAgent(receipt.Session, receipt.Pane, agentregister.Record{
-		Name: p.Name, Role: p.definition.Role, Project: p.Project, Repo: p.definition.Repo,
-		Cwd: p.Cwd, Provider: string(p.Choice.Provider), Model: p.Choice.Model, Effort: p.Choice.Effort,
-		Plan: p.rolePlan, QuotaOverride: p.QuotaOverride, StartedByAgent: receipt.StartedByAgent,
-	})
-	if receipt.Read {
-		_, _, err = store.RepairStart(r)
+	record.StartedByAgent = receipt.StartedByAgent
+	return registerAgentStart(store, record, receipt.Session, receipt.Pane, receipt.StartID, resume, receipt.Read)
+}
+
+func registerAgentStart(store agentregister.Store, record agentregister.Record, session, pane, startID string, resume, repair bool) error {
+	if startID == "" {
+		return fmt.Errorf("Ply start has no start ID; use a new start")
+	}
+	r := record.BindStart(session, pane)
+	if repair {
+		_, _, err := store.RepairStart(r, startID)
 		return err
 	}
-	_, err = store.RegisterStart(r, resume)
+	_, err := store.RegisterStart(r, resume, startID)
 	return err
 }

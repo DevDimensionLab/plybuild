@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,7 +16,6 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentinput"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
-	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/detached"
@@ -33,18 +31,6 @@ const (
 	agentRegisterListKind      = "PlyAgentList@1"
 	agentRegisterForgetKind    = "PlyAgentForget@1"
 	agentRegisterSchemaVersion = 1
-)
-
-const (
-	agentModelEnv         = "PLY_AGENT_MODEL"
-	agentRoleEnv          = "PLY_AGENT_ROLE"
-	agentEffortEnv        = "PLY_AGENT_EFFORT"
-	agentQuotaOverrideEnv = "PLY_AGENT_QUOTA_OVERRIDE"
-	agentProjectEnv       = "PLY_AGENT_PROJECT"
-	agentRepoEnv          = "PLY_AGENT_REPO"
-	agentTaskEnv          = "PLY_AGENT_TASK"
-	// agentCwdEnv is the directory Ply started a delegate or reviewer in.
-	agentCwdEnv = "PLY_AGENT_CWD"
 )
 
 // agentListRows includes the workspace of each agent's observed Herdr pane
@@ -184,37 +170,30 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 	}
 
 	hello := prepare(&cobra.Command{
-		Use:   "hello --name <name> --role <role> [--project <project-id>] [--repo <repo-id>]",
+		Use:   "hello [--name <name>] [--role <role>] [--project <project-id>] [--repo <repo-id>]",
 		Short: "Register this agent session on this machine",
-		Long: "The agent tells who it is. The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set) and the\n" +
-			"working directory from where the command runs; a delegate or reviewer Ply started (ply agent assignment, or a message that starts a closed session again) registers the directory Ply started it in, given as PLY_AGENT_CWD. The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below\n" +
-			"~/.local/state); hello again from the same session replaces it. The name matches " + agentregister.NamePattern.String() + "; owner is reserved.\n" +
-			"Ply shows the status emoji of the agent's role and its name as Herdr's display agent of its pane (see ply agent-status).\n" +
+		Long: "The session comes from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID (exactly one must be set).\n" +
+			"For an agent Ply started, run ply agent hello. Herdr must confirm a new pane binding.\n" +
+			"Flags --name, --role and --project must match the start. --repo can fill in a missing repository. A reviewer keeps that role if hello says --role delegate, with a role_kept warning.\n" +
+			"Use --model and --effort to report changes during the session.\n" +
+			"For an agent started by hand, --name and --role are required. The working directory is where hello runs. The name matches " + agentregister.NamePattern.String() + "; owner is reserved.\n" +
 			"In a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\n" +
-			"Hello reads launch metadata when PLY_AGENT_STARTED_BY=ply and PLY_ACTOR is the name or <provider>:<name>. PLY_AGENT_PROJECT and\n" +
-			"PLY_AGENT_REPO are checked like --project and --repo. PLY_AGENT_MODEL and PLY_AGENT_EFFORT supply the model and effort. Explicit flags\n" +
-			"take precedence. A new post takes its Task from PLY_AGENT_TASK and its plan from PLY_AGENT_PLAN (<project>:PLAN-<n>); an invalid\n" +
-			"plan gives a warning. A hello that replaces a post keeps its Task and plan. Use ply agent plan to change its plan.\n" +
-			"A post Ply started with role reviewer, or a start with PLY_AGENT_ROLE=reviewer, keeps role reviewer when hello says --role delegate,\n" +
-			"and hello answers with the deviation role_kept.\n" +
+			"The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below ~/.local/state). Use ply agent plan to change its plan.\n" +
 			"The answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\n" +
 			"With role planner and a Project, hello also gives planning_companion_missing when the working directory is in a registered\n" +
 			"repository of the Project that is no planning companion; fixes holds the command that corrects it,\n" +
 			"ply workspace project companion add <project> --role planning --path <absolute path>.\n" +
 			"A deviation is a warning, never a refusal.",
 		Example: "  ply agent hello --name ply-planner --role planner --project ply --repo ply-planner",
-		Args:    validate("name", "role"),
+		Args:    validate(),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			supplied := map[string]bool{}
-			for _, field := range []string{"project", "repo", "model", "effort"} {
+			for _, field := range []string{"name", "role", "project", "repo", "model", "effort"} {
 				supplied[field] = cmd.Flags().Changed(field)
 			}
 			agent, err := d.hello(agentregister.Record{Name: name, Role: role, Project: project, Repo: repo, Model: model, Effort: effort, StartedBy: agentregister.StartedByAgent}, supplied, cmd.ErrOrStderr())
 			if err != nil {
 				return err
-			}
-			if agent.warning != "" {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", agent.warning)
 			}
 			if format == "json" {
 				writeAgentDisplayFailure(cmd.ErrOrStderr(), agent.display)
@@ -238,8 +217,8 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			return err
 		},
 	})
-	hello.Flags().StringVar(&name, "name", "", "the agent's name, as its plan owner and PLY_ACTOR use it (required)")
-	hello.Flags().StringVar(&role, "role", "", "the agent's role, such as planner or developer (required)")
+	hello.Flags().StringVar(&name, "name", "", "the agent's name (required for agents started by hand)")
+	hello.Flags().StringVar(&role, "role", "", "the agent's role (required for agents started by hand)")
 	hello.Flags().StringVar(&project, "project", "", "Project ID the agent works in")
 	hello.Flags().StringVar(&model, "model", "", "current native model")
 	hello.Flags().StringVar(&effort, "effort", "", "current reasoning effort")
@@ -456,8 +435,6 @@ type agentHello struct {
 	// display is what the sync reported as the agent's display, reported on
 	// stderr.
 	display *agentDisplay
-	// warning is reported on stderr, never as a refusal.
-	warning string
 }
 
 // hello writes the post of this session and returns the agent as list shows it.
@@ -467,95 +444,77 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 		return agentHello{}, err
 	}
 	r.Provider, r.Actor = provider, provider+":"+session
-	// Always set, so hello outside Herdr clears a pane stored earlier.
 	r.RegisteredPane = os.Getenv("HERDR_PANE_ID")
-	if r.Cwd, err = workspace.ProjectPhysicalWorkingDirectory(d.workspace.Files); err != nil {
-		return agentHello{}, err
-	}
-	actor := os.Getenv("PLY_ACTOR")
-	startedByPly := os.Getenv("PLY_AGENT_STARTED_BY") == agentregister.StartedByPly &&
-		(actor == r.Name || actor == taskactor.Agent(provider, r.Name))
-	if startedByPly {
-		if project := os.Getenv(agentProjectEnv); !supplied["project"] && project != "" {
-			r.Project, supplied["project"] = project, true
-		}
-		if repo := os.Getenv(agentRepoEnv); !supplied["repo"] && repo != "" {
-			r.Repo, supplied["repo"] = repo, true
-		}
-		r.Task = os.Getenv(agentTaskEnv)
-	}
-	requested := r.Role
-	// A start from a review choice keeps the reviewer role against the
-	// skill's hello as delegate, also when hello creates the post.
-	if startedByPly && os.Getenv(agentRoleEnv) == taskactor.RoleReviewer && r.Role == "delegate" {
-		r.Role = taskactor.RoleReviewer
-	}
-	// A delegate or reviewer is resumed in the directory Ply started it in,
-	// wherever its own hello runs.
-	if start := os.Getenv(agentCwdEnv); startedByPly && slices.Contains(agentCloseWhenDoneRoles, r.Role) && filepath.IsAbs(start) {
-		r.Cwd = start
-	}
-	// A working directory in no workspace is outside every registered path.
-	inRepo := func(string) bool { return false }
-	found, err := d.readWorkspace()
-	switch {
-	case err == nil:
-		if err = agentCheckRegistered(found.projects, r.Project, r.Repo); err != nil {
-			return agentHello{}, err
-		}
-		inRepo = found.inRepo
-	case agentWorkspaceError(err) != string(workspace.ErrorWorkspaceNotFound):
-		return agentHello{}, err
-	}
 	store, err := d.store()
 	if err != nil {
 		return agentHello{}, err
 	}
-	invalidPlan := false
-	if startedByPly {
-		r.StartedBy = agentregister.StartedByPly
-		if starter := os.Getenv(agentstart.StartedByAgentEnv); starter != "" {
-			r.StartedByAgent = &starter
-		}
-		if model := os.Getenv(agentModelEnv); !supplied["model"] && model != "" {
-			r.Model, supplied["model"] = model, true
-		}
-		if effort := os.Getenv(agentEffortEnv); !supplied["effort"] && effort != "" {
-			r.Effort, supplied["effort"] = effort, true
-		}
-		// Only a hello that creates the post takes the plan (Store.Hello).
-		if raw := os.Getenv(agentPlanEnv); raw != "" {
-			if p, ok := agentregister.ParsePlan(raw, ""); ok {
-				r.Plan = &p
-			} else {
-				invalidPlan = true
+
+	inRepo := func(string) bool { return false }
+	found, err := d.readWorkspace()
+	switch {
+	case err == nil:
+		inRepo = found.inRepo
+	case agentWorkspaceError(err) != string(workspace.ErrorWorkspaceNotFound):
+		return agentHello{}, err
+	}
+	checkHand := func(r *agentregister.Record) error {
+		for _, flag := range []string{"name", "role"} {
+			if !supplied[flag] {
+				return agentRegisterInvalidArguments("--" + flag + " is required")
 			}
 		}
-		if raw := os.Getenv(agentQuotaOverrideEnv); raw != "" {
-			if err := json.Unmarshal([]byte(raw), &r.QuotaOverride); err != nil {
-				return agentHello{}, fmt.Errorf("invalid launch quota override: %w", err)
+		cwd, err := workspace.ProjectPhysicalWorkingDirectory(d.workspace.Files)
+		if err != nil {
+			return err
+		}
+		r.Cwd = cwd
+		if found.physical != nil {
+			return agentCheckRegistered(found.projects, r.Project, r.Repo)
+		}
+		return nil
+	}
+	plyEnv := os.Getenv("PLY_AGENT_STARTED_BY") == agentregister.StartedByPly
+	if !plyEnv {
+		existing, _, _ := store.Find(r.Actor)
+		if existing.StartedBy != agentregister.StartedByPly {
+			if err := checkHand(&r); err != nil {
+				return agentHello{}, err
 			}
 		}
 	}
 	herdr := d.readHerdr().register()
-	if r.RegisteredPane != "" && herdr.Error == "" {
-		for _, a := range herdr.Agents {
-			if a.Pane == r.RegisteredPane && a.Provider != "" && a.Session != "" {
-				if shownAs := a.Provider + ":" + a.Session; shownAs != r.Actor {
-					r.HerdrSessionAtRegister = shownAs
-				}
-				break
+	prepareHand := func(r *agentregister.Record) error {
+		if r.Cwd == "" {
+			if err := checkHand(r); err != nil {
+				return err
 			}
 		}
+		if r.RegisteredPane != "" && herdr.Error == "" {
+			for _, a := range herdr.Agents {
+				if a.Pane == r.RegisteredPane && a.Provider != "" && a.Session != "" {
+					if shownAs := a.Provider + ":" + a.Session; shownAs != r.Actor {
+						r.HerdrSessionAtRegister = shownAs
+					}
+					break
+				}
+			}
+		}
+		return nil
 	}
-	stored, created, err := store.Hello(r, supplied)
+	stored, err := store.Hello(r, supplied, agentregister.HelloStart{
+		StartedByPly: plyEnv,
+		PrepareHand:  prepareHand,
+		Record:       os.Getenv(agentregister.StartRecordEnv), Observed: herdr.Agents,
+		CheckRepo: func(project, repo string) error {
+			if found.physical == nil {
+				return nil
+			}
+			return agentCheckRegistered(found.projects, project, repo)
+		},
+	})
 	if err != nil {
 		return agentHello{}, err
-	}
-	roleKept := stored.Role != requested
-	warning := ""
-	if created && invalidPlan {
-		warning = agentPlanEnv + " is not <project>:PLAN-<n>; the post gets no plan from it"
 	}
 	display := d.syncAgentDisplay(r.Actor, stderr)
 	records, _, err := store.List()
@@ -563,8 +522,8 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 		return agentHello{}, err
 	}
 	var fixes map[string]string
-	if r.Role == agentregister.RolePlanner && r.Project != "" {
-		if fix := found.planningCompanionFix(workspace.ProjectID(r.Project), r.Cwd); fix != "" {
+	if stored.Role == agentregister.RolePlanner && stored.Project != "" {
+		if fix := found.planningCompanionFix(workspace.ProjectID(stored.Project), stored.Cwd); fix != "" {
 			fixes = map[string]string{workspace.PlanningCompanionMissing: fix}
 		}
 	}
@@ -573,10 +532,10 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 			for deviation := range fixes {
 				agent.Deviations = append(agent.Deviations, deviation)
 			}
-			if roleKept {
+			if supplied["role"] && r.Role != stored.Role {
 				agent.Deviations = append(agent.Deviations, agentregister.DeviationRoleKept)
 			}
-			return agentHello{agent.Record, agent.Observed, agent.Deviations, fixes, display, warning}, nil
+			return agentHello{agent.Record, agent.Observed, agent.Deviations, fixes, display}, nil
 		}
 	}
 	return agentHello{}, &agentregister.Error{Class: agentregister.ClassIOError, Detail: "the post was written but could not be read back"}

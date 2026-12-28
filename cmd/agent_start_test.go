@@ -241,7 +241,7 @@ func TestAgentResumeRepairsThePostWithItsOriginalStarter(t *testing.T) {
 	if _, err := runPlanAgent(t, d, "planner", "--project", "a"); err != nil {
 		t.Fatal(err)
 	}
-	if calls := planAgentCalls(t, log); !strings.Contains(calls, "--env PLY_AGENT_STARTED_BY_AGENT=caller ") {
+	if calls := planAgentCalls(t, log); !strings.Contains(calls, `"started_by_agent":"caller"`) {
 		t.Fatalf("start did not pass the caller to the new agent: %s", calls)
 	}
 	if _, err := runAgentRegister(t, herdr, root, "forget", "--actor", "claude:s1"); err != nil {
@@ -494,20 +494,20 @@ func TestAgentTabPassesSelectedMetadataToHello(t *testing.T) {
 				pinPlanAgentProvider(t, root, provider)
 				d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
 				d.start = func(_ context.Context, in agentstart.StartInput) (agentstart.Receipt, error) {
-					for _, want := range []string{"PLY_AGENT_MODEL=" + *in.Model, "PLY_AGENT_EFFORT=" + *in.Effort} {
-						if !slices.Contains(in.Env, want) {
-							t.Errorf("missing %q in tab environment: %q", want, in.Env)
-						}
+					if in.RegistrationEnv == nil {
+						t.Fatal("missing registration environment")
+					}
+					record := readStartRecord(t, []string{in.RegistrationEnv(nil, "")})
+					if record.Model != *in.Model || record.Effort != *in.Effort {
+						t.Fatalf("start record %+v, model %q and effort %q", record, *in.Model, *in.Effort)
+					}
+					if (record.QuotaOverride != nil) != override || (in.QuotaOverride != nil) != override {
+						t.Errorf("start record quota %+v, receipt quota %+v", record.QuotaOverride, in.QuotaOverride)
 					}
 					if override {
-						if in.QuotaOverride == nil || !slices.Contains(in.Env, "PLY_AGENT_QUOTA_OVERRIDE="+string(*in.QuotaOverride)) {
-							t.Errorf("tab environment lacks the receipt's quota override: %q", in.Env)
-						}
-					} else {
-						for _, entry := range in.Env {
-							if strings.HasPrefix(entry, "PLY_AGENT_QUOTA_OVERRIDE=") {
-								t.Errorf("unexpected quota override in tab environment: %q", entry)
-							}
+						var audit agentregister.QuotaOverride
+						if err := json.Unmarshal(*in.QuotaOverride, &audit); err != nil || !reflect.DeepEqual(audit, *record.QuotaOverride) {
+							t.Errorf("receipt quota %+v, start record quota %+v, %v", audit, record.QuotaOverride, err)
 						}
 					}
 					return agentstart.Receipt{}, nil
@@ -528,16 +528,14 @@ func TestAgentTabWithoutSessionRegistersLaunchMetadataThroughHello(t *testing.T)
 	root, d, h := planAgentFixture(t)
 	pinPlanAgentProvider(t, root, "codex")
 	registerSession(t, "", "codex-session")
-	t.Setenv("PLY_AGENT_MODEL", "")
-	t.Setenv("PLY_AGENT_EFFORT", "")
 	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return agentstart.HerdrBinary{}, nil }
 	var model, effort string
 	d.start = func(_ context.Context, in agentstart.StartInput) (agentstart.Receipt, error) {
-		if !strings.Contains(in.SessionlessPrompt, "ply agent hello --name planner --role planner --project a --repo a-app") {
+		if !strings.Contains(in.SessionlessPrompt, "ply agent hello") {
 			t.Fatalf("sessionless prompt %q", in.SessionlessPrompt)
 		}
 		model, effort = *in.Model, *in.Effort
-		for _, entry := range in.Env {
+		for _, entry := range append(in.Env, in.RegistrationEnv(in.StartedByAgent, startIDForTest)) {
 			key, value, _ := strings.Cut(entry, "=")
 			t.Setenv(key, value)
 		}
@@ -551,7 +549,7 @@ func TestAgentTabWithoutSessionRegistersLaunchMetadataThroughHello(t *testing.T)
 	if err != nil || len(records) != 0 {
 		t.Fatalf("invented registration %+v %v", records, err)
 	}
-	hello := agentHelloJSON(t, h, filepath.Join(root, "a/app"), "--name", "planner", "--role", "planner")
+	hello := agentHelloJSON(t, h, filepath.Join(root, "a/app"))
 	if hello.Agent.Actor != "codex:codex-session" || hello.Agent.Model != model || hello.Agent.Effort != effort || model == "" || effort == "" {
 		t.Fatalf("hello registered %+v; want model %q and effort %q", hello.Agent, model, effort)
 	}
@@ -886,7 +884,7 @@ func TestAgentResumePreservesModelUpdatedByHello(t *testing.T) {
 	r := records[0]
 	r.Model = "changed-model"
 	r.Effort = "low"
-	if _, _, err := store.Hello(r, map[string]bool{"model": true, "effort": true}); err != nil {
+	if _, err := store.Put(r); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runPlanAgent(t, d, "planner", "--resume"); err != nil {
@@ -990,22 +988,13 @@ func TestAgentHerePassesSelectedMetadataToHello(t *testing.T) {
 					if !strings.HasPrefix(prompt, wantPrompt+"\n") {
 						t.Errorf("prompt %q; want %q", prompt, wantPrompt)
 					}
-					env := agentHereEnv([]string{"PLY_AGENT_MODEL=old", "PLY_AGENT_EFFORT=old", "PLY_AGENT_QUOTA_OVERRIDE=old"}, name, set)
-					values := make(map[string]string)
-					for _, entry := range env {
-						key, value, _ := strings.Cut(entry, "=")
-						if _, duplicate := values[key]; duplicate {
-							t.Errorf("duplicate environment key %s", key)
-						}
-						values[key] = value
+					env := agentHereEnv([]string{agentregister.StartRecordEnv + "=old"}, name, set)
+					record := readStartRecord(t, env)
+					if record.Name != name || record.Model != model || record.Effort != effort {
+						t.Errorf("start record %+v", record)
 					}
-					if model == "" || effort == "" || values["PLY_AGENT_MODEL"] != model || values["PLY_AGENT_EFFORT"] != effort {
-						t.Errorf("model and effort missing from environment: %q", env)
-					}
-					raw, present := values["PLY_AGENT_QUOTA_OVERRIDE"]
-					var audit agentregister.QuotaOverride
-					if present != override || (present && (json.Unmarshal([]byte(raw), &audit) != nil || audit.Reason != "owner chose this")) {
-						t.Errorf("unexpected quota override %q (present=%v)", raw, present)
+					if (record.QuotaOverride != nil) != override || (override && record.QuotaOverride.Reason != "owner chose this") {
+						t.Errorf("unexpected quota override %+v", record.QuotaOverride)
 					}
 					return nil
 				}
@@ -1672,8 +1661,7 @@ func TestAgentStartWithNameIsUnchangedByFolderAndAgentSession(t *testing.T) {
 }
 
 func TestAgentHereEnvironmentReplacesInheritedIdentityAndWriteLocations(t *testing.T) {
-	inherited := []string{"PATH=/bin", "TMPDIR=/old", "PLY_ACTOR=other", "PLY_AGENT_STARTED_BY=human", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=c", "GOCACHE=/shared", "PLY_AGENT_MODEL=old", "PLY_AGENT_EFFORT=old", "PLY_AGENT_QUOTA_OVERRIDE=old", "PLY_AGENT_PLAN=a:PLAN-1"}
-	inherited = append(inherited, "PLY_AGENT_PROJECT=a", "PLY_AGENT_REPO=a-app", "PLY_AGENT_TASK=old-task", "PLY_AGENT_ROLE=reviewer", "PLY_AGENT_CWD=/old")
+	inherited := []string{"PATH=/bin", "TMPDIR=/old", "PLY_ACTOR=other", "PLY_AGENT_STARTED_BY=human", "CLAUDE_CODE_SESSION_ID=s", "CODEX_THREAD_ID=c", "GOCACHE=/shared", agentregister.StartRecordEnv + "=old"}
 	got := agentHereEnv(inherited, "planner", []string{"TMPDIR=/r/.build/tmp", "GOCACHE=/r/.build/go-build"})
 	if want := []string{"PATH=/bin", "PLY_ACTOR=planner", "PLY_AGENT_STARTED_BY=ply", "TMPDIR=/r/.build/tmp", "GOCACHE=/r/.build/go-build"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("env %q; want %q", got, want)
@@ -1759,13 +1747,13 @@ func TestAgentTabGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 	binary, log := fakeHerdrBinary(t)
 	d.resolveHerdr = func() (agentstart.HerdrBinary, error) { return binary, nil }
 	_, stderr, err := runPlanAgentWithStderr(t, d, "planner", "--project", "a")
-	if err != nil || !strings.Contains(planAgentCalls(t, log), "--env PLY_ACTOR=planner --env PLY_AGENT_STARTED_BY=ply --env PLY_AGENT_MODEL=") || strings.Count(stderr, "Warning: ") != 2 || !strings.Contains(stderr, cwd) {
+	if err != nil || !strings.Contains(planAgentCalls(t, log), "--env PLY_ACTOR=planner --env PLY_AGENT_STARTED_BY=ply --env "+agentregister.StartRecordEnv+"=") || strings.Count(stderr, "Warning: ") != 2 || !strings.Contains(stderr, cwd) {
 		t.Fatalf("no build dir ignored: %s, stderr %q, %v", planAgentCalls(t, log), stderr, err)
 	}
 	ignoreBuildDir(t, root)
 	paneHerdr(t)
 	_, stderr, err = runPlanAgentWithStderr(t, d, "planner", "--project", "a")
-	want := "--env " + strings.Join(wantAgentBuildEnv(root, cwd, key), " --env ") + " --env PLY_AGENT_STARTED_BY_AGENT= --no-focus"
+	want := "--env " + strings.Join(wantAgentBuildEnv(root, cwd, key), " --env ") + " --env " + agentregister.StartRecordEnv + "="
 	if err != nil || !strings.Contains(planAgentCalls(t, log), want) || strings.Contains(stderr, "Warning: ") {
 		t.Fatalf("build dir ignored: %s, stderr %q, %v", planAgentCalls(t, log), stderr, err)
 	}
@@ -1885,7 +1873,7 @@ func TestAgentStartSuppliesDefinitionPlanAndWakeWithoutLearning(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := planAgentCalls(t, log)
-	for _, want := range []string{"Check open work.", "next.md", "PLY_AGENT_PLAN=a:PLAN-1"} {
+	for _, want := range []string{"Check open work.", "next.md", `"plan":{"project":"a","id":"PLAN-1"}`} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("launch lacks %q", want)
 		}
@@ -1942,7 +1930,7 @@ func TestAgentStartHereProvidesHelloAndKeepsExistingWakeSchedule(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.here = func(_, _, _, _, prompt, _ string, _ []string) error {
-		if !strings.Contains(prompt, "ply agent hello --name planner --role planner --project a --repo a-app") {
+		if !strings.Contains(prompt, "ply agent hello") {
 			t.Errorf("missing hello: %s", prompt)
 		}
 		return nil

@@ -26,6 +26,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const startIDForTest = "ABCDEFGHIJKLMNOPQRSTUVWXY2"
+
 var registerNow = time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
 
 // fakeAgentHerdr is Herdr as the register commands see it.
@@ -1333,93 +1335,64 @@ func TestAgentHelloRecordsSelectedModelAndEffort(t *testing.T) {
 	}
 }
 
-func TestAgentHelloUsesLaunchModelAndEffortForItsPlyAgent(t *testing.T) {
-	for _, tc := range []struct {
-		name, startedBy, actor, wantModel, wantEffort string
-		flags                                         []string
-	}{
-		{name: "Ply launch", startedBy: "ply", actor: "planner", wantModel: "launch-model", wantEffort: "medium"},
-		{name: "explicit model", startedBy: "ply", actor: "planner", wantModel: "flag-model", wantEffort: "medium", flags: []string{"--model", "flag-model"}},
-		{name: "explicit empty effort", startedBy: "ply", actor: "planner", wantModel: "launch-model", flags: []string{"--effort", ""}},
-		{name: "started elsewhere", actor: "planner", wantModel: "original-model", wantEffort: "high"},
-		{name: "different agent", startedBy: "ply", actor: "other", wantModel: "original-model", wantEffort: "high"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := newAssignmentWorkspace(t)
-			directory := registerSession(t, "s-live", "")
-			t.Setenv("PLY_AGENT_STARTED_BY", tc.startedBy)
-			t.Setenv("PLY_ACTOR", tc.actor)
-			t.Setenv("PLY_AGENT_MODEL", "launch-model")
-			t.Setenv("PLY_AGENT_EFFORT", "medium")
-			store := agentregister.Open(directory, func() time.Time { return registerNow })
-			record := agentRecordForTest(root)
-			record.Model, record.Effort = "original-model", "high"
-			if _, err := store.Put(record); err != nil {
-				t.Fatal(err)
-			}
-			args := append([]string{"--name", "planner", "--role", "planner"}, tc.flags...)
-			hello := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a/app"), args...)
-			if hello.Agent.Model != tc.wantModel || hello.Agent.Effort != tc.wantEffort {
-				t.Fatalf("got model %q and effort %q; want %q and %q", hello.Agent.Model, hello.Agent.Effort, tc.wantModel, tc.wantEffort)
-			}
-		})
-	}
-}
-
-func TestAgentHelloIgnoresLaunchMetadataOfAnotherTask(t *testing.T) {
-	root := newAssignmentWorkspace(t)
-	registerSession(t, "", "s-live")
-	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
-	t.Setenv("PLY_ACTOR", "codex:goal-task")
-	t.Setenv("PLY_AGENT_PROJECT", "a")
-	t.Setenv("PLY_AGENT_REPO", "a-app")
-	t.Setenv("PLY_AGENT_TASK", "goal-task")
-	t.Setenv("PLY_AGENT_PLAN", "a:PLAN-3")
-	t.Setenv("PLY_AGENT_MODEL", "launch-model")
-	t.Setenv("PLY_AGENT_EFFORT", "high")
-	r := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a/app"), "--name", "other-task", "--role", "developer").Agent
-	if r.Project != "" || r.Repo != "" || r.Task != "" || r.Plan != nil || r.Model != "" || r.Effort != "" || r.StartedBy != "agent" {
-		t.Fatalf("hello used metadata of another task: %+v", r)
-	}
-}
-
-func TestAgentHelloChecksLaunchProjectAndPrefersTheFlag(t *testing.T) {
-	root := newAssignmentWorkspace(t)
-	registerSession(t, "", "s-live")
-	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
-	t.Setenv("PLY_ACTOR", "codex:goal-task")
-	t.Setenv("PLY_AGENT_PROJECT", "unknown")
-	t.Setenv("PLY_AGENT_REPO", "a-app")
-	t.Setenv("PLY_AGENT_TASK", "goal-task")
-	cwd := filepath.Join(root, "a/app")
-	_, err := runAgentRegister(t, &fakeAgentHerdr{}, cwd, "hello", "--name", "goal-task", "--role", "developer")
-	if err == nil || err.Error() != "agent_register_invalid_arguments: project unknown is not registered in the workspace" {
-		t.Fatalf("unregistered launch project returned %v", err)
-	}
-	r := agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "goal-task", "--role", "developer", "--project", "a").Agent
-	if r.Project != "a" || r.Repo != "a-app" || r.Task != "goal-task" {
-		t.Fatalf("hello did not use the project flag and launch repo and task: %+v", r)
-	}
-}
-
-func TestAgentHelloPreservesOmittedFieldsAndPlyOrigin(t *testing.T) {
+func TestAgentHelloBindsSessionWithoutChangingThePlyStart(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	directory := registerSession(t, "s-live", "")
 	store := agentregister.Open(directory, func() time.Time { return registerNow })
 	r := agentRecordForTest(root)
-	r.Task = "task-one"
-	r.Model = "original-model"
-	r.Effort = "high"
-	if _, err := store.Put(r); err != nil {
+	r.Task, r.Model, r.Effort = "task-one", "original-model", "high"
+	r.Role = "reviewer"
+	r.Plan = &agentregister.Plan{Project: "a", ID: "PLAN-1"}
+	r.QuotaOverride = &agentregister.QuotaOverride{Reason: "owner chose this", Code: "quota_floor"}
+	starter := "caller"
+	for _, entry := range append(plyAgentEnv(r.Name), r.StartEnv(&starter, startIDForTest)) {
+		key, value, _ := strings.Cut(entry, "=")
+		t.Setenv(key, value)
+	}
+	t.Setenv("HERDR_PANE_ID", "w1:p2")
+	elsewhere := filepath.Join(root, "b/app")
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "", "w1:p2", "w1:t2", r.Cwd)}}
+
+	_, err := runAgentRegister(t, herdr, elsewhere, "hello", "--name", "another")
+	if err == nil || !strings.Contains(err.Error(), `registered "planner"`) {
+		t.Fatalf("want name from the start, got %v", err)
+	}
+	if _, found, err := store.Find(r.Actor); err != nil || found {
+		t.Fatalf("found post after refused hello: %t, %v", found, err)
+	}
+
+	first := agentHelloJSON(t, herdr, elsewhere).Agent
+	want := r
+	want.StartedByAgent, want.RegisteredAt = &starter, first.RegisteredAt
+	if !reflect.DeepEqual(first.Record, want) {
+		t.Fatalf("hello before Herdr knows the session: got %+v, want %+v", first.Record, want)
+	}
+	if _, err := store.SetPlan(r.Actor, nil, "a"); err != nil {
 		t.Fatal(err)
 	}
-	hello := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a/app"), "--name", "planner", "--role", "planner")
-	if hello.Agent.Model != r.Model || hello.Agent.Effort != r.Effort || hello.Agent.Task != r.Task || hello.Agent.Project != r.Project || hello.Agent.Repo != r.Repo || hello.Agent.StartedBy != "ply" {
-		t.Fatalf("lost fields %+v", hello.Agent)
+	herdr.agents[0].Session = "s-live"
+	bound := agentHelloJSON(t, herdr, elsewhere, "--role", "reviewer").Agent
+	want.Plan, want.RegisteredPane = nil, "w1:p2"
+	if !reflect.DeepEqual(bound.Record, want) {
+		t.Fatalf("bound post %+v, want %+v", bound.Record, want)
 	}
-	hello = agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a/app"), "--name", "planner", "--role", "planner", "--model", "new-model", "--effort", "")
-	if hello.Agent.Model != "new-model" || hello.Agent.Effort != "" || hello.Agent.Task != r.Task || hello.Agent.StartedBy != "ply" {
-		t.Fatalf("update %+v", hello.Agent)
+	t.Setenv("HERDR_PANE_ID", "")
+	if got := agentHelloJSON(t, herdr, elsewhere).Agent.Record; !reflect.DeepEqual(got, want) {
+		t.Fatalf("hello outside Herdr: got %+v, want %+v", got, want)
+	}
+}
+
+func TestAgentHelloRequiresStartRecordForAnUnregisteredPlySession(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	dir := registerSession(t, "s-live", "")
+	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
+	t.Setenv(agentregister.StartRecordEnv, "")
+	_, err := runAgentRegister(t, &fakeAgentHerdr{}, root, "hello", "--name", "another", "--role", "developer")
+	if err == nil || !strings.Contains(err.Error(), "start record is missing") {
+		t.Fatalf("want missing start record, got %v", err)
+	}
+	if _, found, err := agentregister.Open(dir, time.Now).Find("claude:s-live"); err != nil || found {
+		t.Fatalf("found a fabricated start post: %t, %v", found, err)
 	}
 }
 
@@ -1513,21 +1486,6 @@ func TestAgentListDoesNotReadQuotaWithoutAdvice(t *testing.T) {
 	}
 	if reads != 0 {
 		t.Fatalf("read quota %d times", reads)
-	}
-}
-
-func TestAgentHelloStoresLaunchQuotaOverride(t *testing.T) {
-	root := newAssignmentWorkspace(t)
-	registerSession(t, "s-live", "")
-	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
-	t.Setenv("PLY_ACTOR", "planner")
-	t.Setenv("PLY_AGENT_QUOTA_OVERRIDE", `{"reason":"owner chose this","code":"quota_floor","rates":{"codex":"0.0","claude":"30.0"}}`)
-	out, err := runAgentRegister(t, &fakeAgentHerdr{}, root, "hello", "--name", "planner", "--role", "planner", "--project", "a", "--repo", "a-app", "--format", "json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, `"quota_override"`) || !strings.Contains(out, "owner chose this") {
-		t.Fatalf("lost override: %s", out)
 	}
 }
 
@@ -1979,196 +1937,237 @@ func TestAgentPlanSetRefusesAnUnknownPlanAndASessionWithoutPost(t *testing.T) {
 	}
 }
 
-func TestAgentHelloTakesTheLaunchPlanOnlyWhenItCreatesThePost(t *testing.T) {
+func TestAgentHelloUpdatesTheModelAndEffortOfAPlySession(t *testing.T) {
 	root := newAssignmentWorkspace(t)
-	cwd := filepath.Join(root, "a", "app")
-	directory := registerSession(t, "s-live", "")
-	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
-	t.Setenv("PLY_ACTOR", "planner")
-	t.Setenv("PLY_AGENT_PLAN", "b:PLAN-3")
-	hello := agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "planner", "--role", "developer")
-	if want := (agentregister.Plan{Project: "b", ID: "PLAN-3"}); hello.Agent.Plan == nil || *hello.Agent.Plan != want {
-		t.Fatalf("created post %+v", hello.Agent.Record)
-	}
-	store := agentregister.Open(directory, func() time.Time { return registerNow })
-	if _, err := store.SetPlan("claude:s-live", &agentregister.Plan{Project: "a", ID: "PLAN-1"}, ""); err != nil {
-		t.Fatal(err)
-	}
-	if hello = agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "planner", "--role", "developer"); hello.Agent.Plan == nil || hello.Agent.Plan.ID != "PLAN-1" {
-		t.Fatalf("existing post %+v", hello.Agent.Record)
-	}
-	if _, err := store.SetPlan("claude:s-live", nil, ""); err != nil {
-		t.Fatal(err)
-	}
-	if hello = agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "planner", "--role", "developer"); hello.Agent.Plan != nil {
-		t.Fatalf("after clear %+v", hello.Agent.Record)
-	}
-}
-
-func TestAgentHelloWithAnInvalidLaunchPlanRegistersWithoutPlanAndWarns(t *testing.T) {
-	for _, value := range []string{"PLAN-3", "b:PLAN-3/impl", "b:plan"} {
-		root := newAssignmentWorkspace(t)
-		cwd := filepath.Join(root, "a", "app")
-		registerSession(t, "s-live", "")
-		t.Setenv("PLY_AGENT_STARTED_BY", "ply")
-		t.Setenv("PLY_ACTOR", "planner")
-		t.Setenv("PLY_AGENT_PLAN", value)
-		out, stderr, err := runAgentRegisterWithStderr(t, &fakeAgentHerdr{}, cwd, "hello", "--name", "planner", "--role", "developer")
-		if err != nil || !strings.HasPrefix(out, "planner claude:s-live registered\n") || strings.Count(stderr, "Warning: ") != 1 || !strings.Contains(stderr, "PLY_AGENT_PLAN") {
-			t.Fatalf("%s: %q %q %v", value, out, stderr, err)
-		}
-		if hello := agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "planner", "--role", "developer"); hello.Agent.Plan != nil {
-			t.Fatalf("%s: plan %+v", value, hello.Agent.Plan)
-		}
-	}
-}
-
-func TestAgentHelloIgnoresALaunchPlanOfAnotherAgent(t *testing.T) {
-	root := newAssignmentWorkspace(t)
-	registerSession(t, "s-live", "")
-	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
-	t.Setenv("PLY_ACTOR", "other")
-	t.Setenv("PLY_AGENT_PLAN", "b:PLAN-3")
-	if hello := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a", "app"), "--name", "planner", "--role", "developer"); hello.Agent.Plan != nil {
-		t.Fatalf("plan %+v", hello.Agent.Plan)
-	}
-}
-
-func TestAgentHelloDoesNotWarnAboutTheLaunchPlanOfAnExistingPost(t *testing.T) {
-	root := newAssignmentWorkspace(t)
-	cwd := filepath.Join(root, "a", "app")
-	directory := registerSession(t, "s-live", "")
-	store := agentregister.Open(directory, func() time.Time { return registerNow })
+	dir := registerSession(t, "s-live", "")
+	store := agentregister.Open(dir, func() time.Time { return registerNow })
 	r := agentRecordForTest(root)
-	r.Plan = &agentregister.Plan{Project: "a", ID: "PLAN-1"}
-	if _, err := store.Put(r); err != nil {
+	r.Model, r.Effort = "launch-model", "high"
+	want, err := store.RegisterStart(r, false, startIDForTest)
+	if err != nil {
 		t.Fatal(err)
 	}
+	for _, update := range []struct {
+		flags         []string
+		model, effort string
+	}{
+		{[]string{"--model", "switched-model", "--effort", "medium"}, "switched-model", "medium"},
+		{[]string{"--effort", ""}, "switched-model", ""},
+		{nil, "switched-model", ""},
+	} {
+		args := append([]string{"--name", r.Name, "--role", r.Role}, update.flags...)
+		hello := agentHelloJSON(t, &fakeAgentHerdr{}, r.Cwd, args...).Agent
+		want.Model, want.Effort = update.model, update.effort
+		stored, err := agentPost(store, r.Actor)
+		if err != nil || !reflect.DeepEqual(stored, want) || !reflect.DeepEqual(hello.Record, want) {
+			t.Fatalf("stored %+v, hello %+v, want %+v (%v)", stored, hello.Record, want, err)
+		}
+	}
+}
+
+func TestAgentHelloRepeatsMatchingStartFlagsToBindThePane(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	dir := registerSession(t, "s-live", "")
+	store := agentregister.Open(dir, func() time.Time { return registerNow })
+	want, err := store.RegisterStart(agentRecordForTest(root), false, startIDForTest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HERDR_PANE_ID", "w1:p2")
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-live", "w1:p2", "w1:t2", want.Cwd)}}
+	hello := agentHelloJSON(t, herdr, want.Cwd, "--name", want.Name, "--role", want.Role, "--project", want.Project, "--repo", want.Repo).Agent
+	want.RegisteredPane = "w1:p2"
+	stored, err := agentPost(store, want.Actor)
+	if err != nil || !reflect.DeepEqual(stored, want) || !reflect.DeepEqual(hello.Record, want) {
+		t.Fatalf("stored %+v, hello %+v, want %+v (%v)", stored, hello.Record, want, err)
+	}
+}
+
+func TestAgentHelloRefusesChangesToThePlyStart(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	dir := registerSession(t, "s-live", "")
 	t.Setenv("PLY_AGENT_STARTED_BY", "ply")
 	t.Setenv("PLY_ACTOR", "planner")
-	t.Setenv("PLY_AGENT_PLAN", "PLAN-3")
-	_, stderr, err := runAgentRegisterWithStderr(t, &fakeAgentHerdr{}, cwd, "hello", "--name", "planner", "--role", "planner")
-	if err != nil || strings.Contains(stderr, "PLY_AGENT_PLAN") {
-		t.Fatalf("stderr %q %v", stderr, err)
+	store := agentregister.Open(dir, func() time.Time { return registerNow })
+	record := agentRecordForTest(root)
+	record.Model, record.Effort = "launch-model", "high"
+	record, err := store.RegisterStart(record, false, startIDForTest)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if records, _, _ := store.List(); len(records) != 1 || records[0].Plan == nil || *records[0].Plan != *r.Plan {
-		t.Fatalf("post %+v", records)
-	}
-}
-
-func TestAgentHelloKeepsTheReviewerRoleOfAPlyStartOnlyAgainstDelegate(t *testing.T) {
-	for _, c := range []struct {
-		name           string
-		post           *agentregister.Record
-		role, wantRole string
-		wantRoleKept   bool
-	}{
-		{"a reviewer Ply started says delegate", &agentregister.Record{Role: "reviewer", StartedBy: agentregister.StartedByPly}, "delegate", "reviewer", true},
-		{"a delegate Ply started says reviewer", &agentregister.Record{Role: "delegate", StartedBy: agentregister.StartedByPly}, "reviewer", "reviewer", false},
-		{"a reviewer Ply started says planner", &agentregister.Record{Role: "reviewer", StartedBy: agentregister.StartedByPly}, "planner", "planner", false},
-		{"a reviewer the agent registered says delegate", &agentregister.Record{Role: "reviewer", StartedBy: agentregister.StartedByAgent}, "delegate", "delegate", false},
-		{"a new session says delegate", nil, "delegate", "delegate", false},
-		{"a new session says reviewer", nil, "reviewer", "reviewer", false},
+	for _, tc := range []struct{ flag, other, started string }{
+		{"name", "another", record.Name},
+		{"role", "delegate", record.Role},
+		{"project", "b", record.Project},
+		{"repo", "a-lib", record.Repo},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			root := newAssignmentWorkspace(t)
-			state := registerSession(t, "s-1", "")
-			cwd := filepath.Join(root, "a", "app")
-			if c.post != nil {
-				post := *c.post
-				post.Actor, post.Name, post.Project, post.Provider, post.Cwd = "claude:s-1", "agent", "a", "claude", cwd
-				if _, _, err := agentregister.Open(state, time.Now).Hello(post, nil); err != nil {
-					t.Fatal(err)
-				}
+		t.Run(tc.flag, func(t *testing.T) {
+			args := []string{"hello", "--name", record.Name, "--role", record.Role, "--" + tc.flag, tc.other}
+			_, err := runAgentRegister(t, &fakeAgentHerdr{}, record.Cwd, args...)
+			if err == nil || !strings.Contains(err.Error(), "--"+tc.flag) || !strings.Contains(err.Error(), tc.started) {
+				t.Errorf("want conflict with start %q, got %v", tc.started, err)
 			}
-			hello := agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "agent", "--role", c.role, "--project", "a")
-			if hello.Agent.Role != c.wantRole || slices.Contains(hello.Agent.Deviations, agentregister.DeviationRoleKept) != c.wantRoleKept {
-				t.Fatalf("hello %+v", hello.Agent)
-			}
-			stored, err := agentPost(agentregister.Open(state, time.Now), "claude:s-1")
-			if err != nil || stored.Role != c.wantRole {
-				t.Fatalf("post %+v %v", stored, err)
-			}
-			text, err := runAgentRegister(t, &fakeAgentHerdr{}, cwd, "hello", "--name", "agent", "--role", c.role, "--project", "a")
-			if err != nil || strings.Contains(text, "deviation role_kept: Ply started the post as reviewer, so it keeps that role\n") != c.wantRoleKept {
-				t.Fatalf("text %q %v", text, err)
+			got, err := agentPost(store, record.Actor)
+			if err != nil || !reflect.DeepEqual(got, record) {
+				t.Errorf("stored %+v, want %+v (%v)", got, record, err)
 			}
 		})
 	}
 }
 
-func TestAgentHelloTakesTheReviewerRoleOfAPlyStartFromItsEnvironmentOnlyAgainstDelegate(t *testing.T) {
-	for _, c := range []struct {
-		name, startedBy, roleEnv, role, wantRole string
-	}{
-		{"a Ply start as reviewer says delegate", "ply", "reviewer", "delegate", "reviewer"},
-		{"a Ply start as reviewer says planner", "ply", "reviewer", "planner", "planner"},
-		{"a Ply start as delegate says delegate", "ply", "delegate", "delegate", "delegate"},
-		{"a Ply start without a role says reviewer", "ply", "", "reviewer", "reviewer"},
-		{"the role without a Ply start is not read", "", "reviewer", "delegate", "delegate"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			root := newAssignmentWorkspace(t)
-			registerSession(t, "s-1", "")
-			t.Setenv("PLY_ACTOR", "agent")
-			t.Setenv("PLY_AGENT_STARTED_BY", c.startedBy)
-			t.Setenv("PLY_AGENT_ROLE", c.roleEnv)
-			hello := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a", "app"), "--name", "agent", "--role", c.role, "--project", "a")
-			if hello.Agent.Role != c.wantRole || slices.Contains(hello.Agent.Deviations, agentregister.DeviationRoleKept) != (c.wantRole != c.role) {
-				t.Fatalf("hello %+v", hello.Agent)
-			}
-		})
-	}
-}
-
-// A delegate or reviewer Ply started keeps the directory Ply started it in,
-// which the start gives it as PLY_AGENT_CWD: its own hello from another
-// directory, before or after the start registered it, does not move it. A
-// planner, and a session without the variable, is where its hello runs.
-func TestAgentHelloOfAHelperKeepsTheDirectoryPlyStartedItIn(t *testing.T) {
-	for _, c := range []struct {
-		role, startCwd string
-		started        bool
-	}{
-		{"delegate", "a/app", true},
-		{"reviewer", "a/app", true},
-		{"planner", "a/lib", false},
-		{"delegate", "a/lib", false},
-	} {
-		t.Run(c.role+"/"+c.startCwd, func(t *testing.T) {
-			root := newAssignmentWorkspace(t)
-			registerSession(t, "s-live", "")
-			t.Setenv("PLY_AGENT_STARTED_BY", "ply")
-			t.Setenv("PLY_ACTOR", "helper")
-			if c.started {
-				t.Setenv("PLY_AGENT_CWD", filepath.Join(root, "a/app"))
-			}
-			for _, from := range []string{"a/lib", "b/app"} {
-				want := filepath.Join(root, from)
-				if c.started {
-					want = filepath.Join(root, c.startCwd)
-				}
-				r := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, from), "--name", "helper", "--role", c.role, "--project", "a").Agent
-				if r.Cwd != want {
-					t.Fatalf("hello from %s registered %s, want %s", from, r.Cwd, want)
-				}
-			}
-		})
-	}
-}
-
-// An agent started with --here from a delegate does not inherit the
-// delegate's start directory: its own hello registers where it runs.
-func TestAgentHelloOfAnAgentStartedHereFromADelegateIsWhereItRuns(t *testing.T) {
+func TestAgentHelloRefusesAnUnrelatedPaneForAPlyStart(t *testing.T) {
 	root := newAssignmentWorkspace(t)
-	registerSession(t, "s-live", "")
-	delegate := []string{"PLY_ACTOR=delegate", "PLY_AGENT_STARTED_BY=ply", agentCwdEnv + "=" + filepath.Join(root, "a/lib")}
-	for _, value := range agentHereEnv(delegate, "reviewer", nil) {
-		key, value, _ := strings.Cut(value, "=")
+	dir := registerSession(t, "s-live", "")
+	t.Setenv("HERDR_PANE_ID", "w1:p2")
+	store := agentregister.Open(dir, func() time.Time { return registerNow })
+	record := agentRecordForTest(root)
+	record.RegisteredPane = "w1:p1"
+	if _, err := store.RegisterStart(record, false, startIDForTest); err != nil {
+		t.Fatal(err)
+	}
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{
+		{Identity: agentwork.Identity{Pane: "w1:p1", Provider: "claude", Session: "s-live"}},
+		{Identity: agentwork.Identity{Pane: "w1:p2", Provider: "claude", Session: "s-other"}},
+	}}
+	_, err := runAgentRegister(t, herdr, record.Cwd, "hello", "--name", record.Name, "--role", record.Role)
+	if err == nil || !strings.Contains(err.Error(), "w1:p2") {
+		t.Errorf("want a pane refusal, got %v", err)
+	}
+	got, err := agentPost(store, record.Actor)
+	if err != nil || got.RegisteredPane != record.RegisteredPane {
+		t.Errorf("stored pane %q, want %q (%v)", got.RegisteredPane, record.RegisteredPane, err)
+	}
+}
+
+func TestAgentHelloRegistersWhenHerdrHasNotConfirmedItsPane(t *testing.T) {
+	for _, offline := range []bool{false, true} {
+		t.Run(strconv.FormatBool(offline), func(t *testing.T) {
+			root := newAssignmentWorkspace(t)
+			dir := registerSession(t, "s-live", "")
+			t.Setenv("HERDR_PANE_ID", "w1:p2")
+			want := agentRecordForTest(root)
+			for _, entry := range append(plyAgentEnv(want.Name), want.StartEnv(nil, startIDForTest)) {
+				key, value, _ := strings.Cut(entry, "=")
+				t.Setenv(key, value)
+			}
+			herdr := &fakeAgentHerdr{}
+			if offline {
+				herdr.listErr = errors.New("offline")
+			}
+			hello := agentHelloJSON(t, herdr, want.Cwd).Agent
+			want.RegisteredAt = hello.RegisteredAt
+			stored, err := agentPost(agentregister.Open(dir, time.Now), want.Actor)
+			if err != nil || !reflect.DeepEqual(stored, want) || !reflect.DeepEqual(hello.Record, want) {
+				t.Fatalf("stored %+v, hello %+v, want %+v (%v)", stored, hello.Record, want, err)
+			}
+		})
+	}
+}
+
+func TestAgentHelloFillsAnEmptyRepoOfAPlyStart(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	dir := registerSession(t, "s-live", "")
+	started := agentRecordForTest(root)
+	wantRepo := started.Repo
+	started.Repo = ""
+	store := agentregister.Open(dir, func() time.Time { return registerNow })
+	started, err := store.RegisterStart(started, false, startIDForTest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	herdr := &fakeAgentHerdr{}
+	args := []string{"--name", started.Name, "--role", started.Role, "--project", started.Project, "--repo"}
+	for _, repo := range []string{"nonexistent", wantRepo} {
+		_, err := runAgentRegister(t, herdr, started.Cwd, append(append([]string{"hello"}, args...), repo)...)
+		if repo == wantRepo && err != nil {
+			t.Fatal(err)
+		}
+		if repo != wantRepo && (err == nil || !strings.Contains(err.Error(), "is not a repository of project a")) {
+			t.Fatalf("want invalid repo error, got %v", err)
+		}
+	}
+	want := started
+	want.Repo = wantRepo
+	hello := agentHelloJSON(t, herdr, started.Cwd, append(args, wantRepo)...).Agent
+	stored, err := agentPost(store, started.Actor)
+	if err != nil || !reflect.DeepEqual(stored, want) || !reflect.DeepEqual(hello.Record, want) {
+		t.Fatalf("stored %+v, hello %+v, want %+v (%v)", stored, hello.Record, want, err)
+	}
+}
+
+func TestAgentHelloIgnoresAStartAlreadyBoundToAnotherSession(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	dir := registerSession(t, "s-live", "")
+	t.Setenv("HERDR_PANE_ID", "w1:p2")
+	started := agentRecordForTest(root)
+	for _, entry := range append(plyAgentEnv(started.Name), started.StartEnv(nil, startIDForTest)) {
+		key, value, _ := strings.Cut(entry, "=")
 		t.Setenv(key, value)
 	}
-	r := agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "a/app"), "--name", "reviewer", "--role", "reviewer", "--project", "a").Agent
-	if want := filepath.Join(root, "a/app"); r.Cwd != want {
-		t.Fatalf("hello registered %s, want %s", r.Cwd, want)
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-live", "w1:p2", "w1:t2", started.Cwd)}}
+	original := agentHelloJSON(t, herdr, started.Cwd).Agent.Record
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "s-new")
+	herdr.agents[0].Session = "s-new"
+	store := agentregister.Open(dir, time.Now)
+
+	for _, afterHandRegistration := range []bool{false, true} {
+		if afterHandRegistration {
+			hand := agentHelloJSON(t, herdr, started.Cwd, "--name", "hand", "--role", "developer").Agent
+			if hand.Actor != "claude:s-new" || hand.Name != "hand" || hand.StartedBy != agentregister.StartedByAgent {
+				t.Fatalf("hand hello registered %+v", hand)
+			}
+		}
+		if _, err := runAgentRegister(t, herdr, started.Cwd, "hello"); err == nil || !strings.Contains(err.Error(), "--name is required") {
+			t.Errorf("bare hello with inherited start: %v", err)
+		}
+		record, found, err := store.Find("claude:s-new")
+		if err != nil || found != afterHandRegistration || (found && record.Name != "hand") {
+			t.Errorf("new session post %+v, found %t (%v)", record, found, err)
+		}
+	}
+	if record, err := agentPost(store, original.Actor); err != nil || !reflect.DeepEqual(record, original) {
+		t.Fatalf("original session post %+v, want %+v (%v)", record, original, err)
+	}
+}
+
+func TestAgentHelloRefusesToUseAnOldPlyPostAsStart(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	dir := registerSession(t, "s-live", "")
+	store := agentregister.Open(dir, func() time.Time { return registerNow })
+	want, err := store.Put(agentRecordForTest(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runAgentRegister(t, &fakeAgentHerdr{}, want.Cwd, "hello", "--name", want.Name, "--role", want.Role)
+	if err == nil || !strings.Contains(err.Error(), "registered Ply session has no start ID") {
+		t.Fatalf("legacy post: %v", err)
+	}
+	if got, err := agentPost(store, want.Actor); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("legacy post changed: %+v (%v)", got, err)
+	}
+}
+
+func TestAgentHelloBindsTheNewStartOfAnExistingPlySession(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	dir := registerSession(t, "s-live", "")
+	started := agentRecordForTest(root)
+	started.RegisteredPane = "w1:p1"
+	store := agentregister.Open(dir, func() time.Time { return registerNow })
+	if _, err := store.RegisterStart(started, false, startIDForTest); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HERDR_PANE_ID", "w1:p2")
+	freshID := strings.Repeat("B", 26)
+	t.Setenv("PLY_AGENT_STARTED_BY", agentregister.StartedByPly)
+	t.Setenv(agentregister.StartRecordEnv, strings.TrimPrefix(started.StartEnv(nil, freshID), agentregister.StartRecordEnv+"="))
+	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-live", "w1:p2", "w1:t2", started.Cwd)}}
+	if got := agentHelloJSON(t, herdr, started.Cwd).Agent; got.RegisteredPane != "w1:p2" {
+		t.Fatalf("resumed session %+v", got)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "s-new")
+	herdr.agents[0].Session = "s-new"
+	got := agentHelloJSON(t, herdr, started.Cwd, "--name", "hand", "--role", "developer").Agent
+	if got.Name != "hand" || got.StartedBy != agentregister.StartedByAgent {
+		t.Fatalf("new session inherited the resumed start: %+v", got)
 	}
 }

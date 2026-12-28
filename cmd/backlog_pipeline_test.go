@@ -528,10 +528,10 @@ func TestBacklogPipelineWorkersListTheItemsOfEachLiveDelegatesEpic(t *testing.T)
 		{"review", "reviewer", "example", other, "", &starter, true, true},
 		{"worker", "developer", "example", w.repo, filepath.Join(work, "cmd"), &starter, true, true},
 	} {
-		if _, _, err := store.Hello(agentregister.Record{
+		if _, err := store.Put(agentregister.Record{
 			Actor: "claude:" + fixture.name, Name: fixture.name, Role: fixture.role, Project: fixture.project,
 			Provider: "claude", Cwd: fixture.cwd, StartedBy: agentregister.StartedByPly, StartedByAgent: fixture.starter,
-		}, nil); err != nil {
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if fixture.hasPane {
@@ -653,10 +653,10 @@ func TestBacklogPipelineListsWorkingPlannersWithoutWorkersOrItemsInWork(t *testi
 	} {
 		actor := "claude:" + fixture.name
 		pane := fmt.Sprintf("w1:p%d", i)
-		if _, _, err := register.Hello(agentregister.Record{
+		if _, err := register.Put(agentregister.Record{
 			Actor: actor, Name: fixture.name, Role: fixture.role, Project: fixture.project, Provider: "claude",
 			Cwd: w.repo, StartedBy: agentregister.StartedByPly, StartedByAgent: fixture.starter,
-		}, nil); err != nil {
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if fixture.plan != nil {
@@ -836,7 +836,7 @@ func TestLiveReviewersAreReviewerPostsHerdrKnowsThatHaveNotReportedDone(t *testi
 		if post.session == "elsewhere" {
 			registered = "b"
 		}
-		if _, _, err := store.Hello(agentregister.Record{Actor: actor, Name: post.session, Role: post.role, Project: registered, Provider: "claude", Cwd: cwd, StartedBy: agentregister.StartedByPly}, nil); err != nil {
+		if _, err := store.Put(agentregister.Record{Actor: actor, Name: post.session, Role: post.role, Project: registered, Provider: "claude", Cwd: cwd, StartedBy: agentregister.StartedByPly}); err != nil {
 			t.Fatal(err)
 		}
 		if post.herdr {
@@ -905,8 +905,8 @@ func TestLiveReviewersAreBoundToHerdrWithTheWholeRegister(t *testing.T) {
 		{"new", "delegate", "b", registerNow.Add(time.Hour)},
 	} {
 		at := post.at
-		if _, _, err := agentregister.Open(state, func() time.Time { return at }).Hello(agentregister.Record{Actor: "claude:" + post.session, Name: post.session, Role: post.role,
-			Project: post.project, Provider: "claude", Cwd: cwd, StartedBy: agentregister.StartedByPly, RegisteredPane: "w1:p1"}, nil); err != nil {
+		if _, err := agentregister.Open(state, func() time.Time { return at }).Put(agentregister.Record{Actor: "claude:" + post.session, Name: post.session, Role: post.role,
+			Project: post.project, Provider: "claude", Cwd: cwd, StartedBy: agentregister.StartedByPly, RegisteredPane: "w1:p1"}); err != nil {
 			t.Fatal(err)
 		}
 	}

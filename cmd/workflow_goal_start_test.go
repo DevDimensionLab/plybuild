@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/taskjournal"
@@ -98,7 +99,7 @@ const goalPromptWithPrivateCoordinator = "You own this explicit Ply Task. Read r
 
 const goalPromptAttestingDeliveryProcess = "You own this explicit Ply Task. Read repository instructions and the preserved Goal below, including its required_inputs. Work only within its scope in this Task worktree. The Goal decides return, notification, delivery and delegation; this start grants no authority beyond it and does not attest runtime permissions, QA, TaskResult or integration. Goal:\n"
 
-const wantGoalPrompt = "Your Ply agent name is task-1. First run ply agent hello --name task-1 --role developer. You own this explicit Ply Task. Read repository instructions and the preserved Goal below, including its required_inputs. Work only within its scope in this Task worktree. Send the final report and questions with ply agent message send under this name. The Goal decides return, notification, delivery and delegation; this start grants no authority beyond it and does not attest runtime permissions. Goal:\n"
+const wantGoalPrompt = "Your Ply agent name is task-1. First run ply agent hello. You own this explicit Ply Task. Read repository instructions and the preserved Goal below, including its required_inputs. Work only within its scope in this Task worktree. Send the final report and questions with ply agent message send under this name. The Goal decides return, notification, delivery and delegation; this start grants no authority beyond it and does not attest runtime permissions. Goal:\n"
 
 func TestGoalStartRejectsRegisteredGoalsWithoutCompleteExecutor(t *testing.T) {
 	for _, tc := range []struct {
@@ -173,7 +174,7 @@ func TestGoalStartResumePreservesAlreadyStartedHistoricalGoal(t *testing.T) {
 	}
 	plan := goalAgentPlan{Task: "moved", Worktree: worktree, Ref: "refs/heads/moved", OID: bound,
 		Workspace: "w1", Provider: agentstart.ProviderCodex, Goal: read.Goal, Key: taskwork.GoalStartKey("moved", "moved-v1", 2),
-		project: string(task.Task.ProjectID), repo: string(task.Task.RepoID)}
+		project: string(task.Task.ProjectID), repo: string(task.Task.RepoID), role: taskactor.RoleDeveloper}
 	plan.Documents, err = goalDocumentInstruction("moved", "moved-v1", 2, read.Goal)
 	if err != nil {
 		t.Fatal(err)
@@ -188,8 +189,14 @@ func TestGoalStartResumePreservesAlreadyStartedHistoricalGoal(t *testing.T) {
 		t.Fatal(err)
 	}
 	resumed, err := applyGoalStartIn(t, d, "2", "w1", "--resume")
-	if err != nil || resumed != started {
-		t.Fatalf("historical resume: %+v %v; want %+v", resumed, err, started)
+	wantPublic := started
+	wantPublic.StartID = ""
+	if err != nil || resumed != wantPublic {
+		t.Fatalf("historical resume: %+v %v; want %+v", resumed, err, wantPublic)
+	}
+	persisted, err := agentstart.ReadReceipt(path)
+	if err != nil || started.StartID == "" || persisted.StartID != started.StartID {
+		t.Fatalf("resume changed the private start ID: %+v, %v", persisted, err)
 	}
 	after, err := os.ReadFile(log)
 	if err != nil || !bytes.Equal(before, after) {
@@ -217,7 +224,7 @@ func TestGoalStartMapsPlanToStartInputKeepingPromptBindingAndInheritedRuntime(t 
 	if in.Model != nil || in.Effort != nil || in.Permission != nil || in.CodexProfile != nil {
 		t.Fatal("Goal start must inherit provider runtime configuration")
 	}
-	if !reflect.DeepEqual(in.Env, []string{"PLY_ACTOR=claude:task-1", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_PROJECT=", "PLY_AGENT_REPO=", "PLY_AGENT_TASK=task-1"}) {
+	if !reflect.DeepEqual(in.Env, []string{"PLY_ACTOR=claude:task-1", "PLY_AGENT_STARTED_BY=ply"}) {
 		t.Fatalf("the agent's Ply records need a known actor: %q", in.Env)
 	}
 	if in.Prompt != wantGoalPrompt+`{"a":1}` {
@@ -1028,7 +1035,7 @@ func TestGoalStartStartsTheNextGoalRevisionInTheSameTask(t *testing.T) {
 // that names no revision: it still answers a repeated start and refuses any
 // other, saying that the next revision needs a new Task, so nothing is
 // started twice.
-func TestGoalStartKeepsTheSingleReceiptOfAnOlderStart(t *testing.T) {
+func TestGoalStartRefusesAnOlderReceiptWithoutAStartID(t *testing.T) {
 	d, git, worktree, _, _ := goalStartFixture(t)
 	log := fakeHerdrOnPath(t)
 	started, err := applyGoalStart(t, d, "1")
@@ -1052,20 +1059,14 @@ func TestGoalStartKeepsTheSingleReceiptOfAnOlderStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls, _ := os.ReadFile(log)
-	if again, err := applyGoalStart(t, d, "1"); err != nil || again != started {
-		t.Fatalf("repeated older start: %+v %v", again, err)
+	var legacy *agentstart.Error
+	if _, err := applyGoalStart(t, d, "1"); !errors.As(err, &legacy) || legacy.Code != agentstart.CodeLegacyUnbound || !strings.Contains(err.Error(), "receipt has no start ID") {
+		t.Fatalf("revision 1 replay with an older receipt: %v", err)
 	}
 	git(worktree, "commit", "-q", "--allow-empty", "-m", "work")
 	registerSecondGoalRevision(t, d, worktree, "claude")
-	_, err = applyGoalStart(t, d, "2")
-	var mismatch *agentstart.Error
-	if !errors.As(err, &mismatch) || mismatch.Code != agentstart.CodeInputMismatch {
-		t.Fatalf("revision 2 beside a receipt that names no revision: %v", err)
-	}
-	for _, says := range []string{"started by an older Ply", "receipt names no Goal revision", "revision 2", "needs a new Task"} {
-		if !strings.Contains(err.Error(), says) {
-			t.Fatalf("the refusal of revision 2 does not say %q: %v", says, err)
-		}
+	if _, err := applyGoalStart(t, d, "2"); !errors.As(err, &legacy) || legacy.Code != agentstart.CodeLegacyUnbound {
+		t.Fatalf("revision 2 beside a receipt without a start ID: %v", err)
 	}
 	if after, _ := os.ReadFile(log); string(after) != string(calls) {
 		t.Fatal("a start beside the older receipt had an effect")
@@ -1142,7 +1143,7 @@ func TestGoalStartRegistersTheStarter(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls, err := os.ReadFile(log)
-	if err != nil || !strings.Contains(string(calls), "--env PLY_AGENT_STARTED_BY_AGENT=caller ") {
+	if err != nil || !strings.Contains(string(calls), `"started_by_agent":"caller"`) {
 		t.Fatalf("start did not pass the caller to the new agent: %s %v", calls, err)
 	}
 	out, err := runAgentRegister(t, &fakeAgentHerdr{}, worktree, "list", "--format", "json")
@@ -1177,7 +1178,7 @@ func TestGoalStartRegistersTheBoundSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := "First run ply agent hello --name moved --role " + role + "."
+			want := "First run ply agent hello."
 			if !strings.Contains(string(calls), want) {
 				t.Errorf("prompt is missing %q; Herdr calls: %s", want, calls)
 			}
@@ -1251,7 +1252,12 @@ func helloFromGoalTab(t *testing.T, log string, receipt agentstart.Receipt, work
 		t.Setenv(key, value)
 	}
 	t.Setenv("HERDR_PANE_ID", receipt.Pane)
-	agentHelloJSON(t, &fakeAgentHerdr{}, worktree, "--name", "moved", "--role", "developer")
+	_, session, err := agentSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := herdrAgent(receipt.Provider, session, receipt.Pane, receipt.Tab, worktree)
+	agentHelloJSON(t, &fakeAgentHerdr{agents: []agentwork.Observation{observed}}, worktree)
 }
 
 func TestGoalStartRefusesWhenTheStarterRegisterCannotBeRead(t *testing.T) {
@@ -1291,7 +1297,7 @@ func TestGoalStartResumePreservesHelloModel(t *testing.T) {
 	r := records[0]
 	r.Model = "changed-model"
 	r.Effort = "low"
-	if _, _, err := store.Hello(r, map[string]bool{"model": true, "effort": true}); err != nil {
+	if _, err := store.Put(r); err != nil {
 		t.Fatal(err)
 	}
 	c := newWorkflowGoalStartCommand(d, goalQuotaUnknown(t), systemAbsoluteStateDirectory, systemFolderTrustConfig)
@@ -1342,7 +1348,7 @@ func TestGoalStartMovesTempAndGoCacheToTheBuildDirsOnlyOnApply(t *testing.T) {
 	// The temp dir is named from the key of the start, as in its receipt.
 	key := taskwork.GoalStartKey("moved", "moved-v1", 1)
 	calls, _ := os.ReadFile(log)
-	if want := "--env PLY_ACTOR=codex:moved --env PLY_AGENT_STARTED_BY=ply --env PLY_AGENT_MODEL=gpt-6-astra --env PLY_AGENT_EFFORT=high --env PLY_AGENT_PROJECT=example --env PLY_AGENT_REPO=code --env PLY_AGENT_TASK=moved --env " + strings.Join(wantAgentBuildEnv(root, physical, key), " --env ") + " --env PLY_AGENT_STARTED_BY_AGENT= --no-focus"; !strings.Contains(string(calls), want) {
+	if want := "--env PLY_ACTOR=codex:moved --env PLY_AGENT_STARTED_BY=ply --env " + strings.Join(wantAgentBuildEnv(root, physical, key), " --env ") + " --env " + agentregister.StartRecordEnv + "="; !strings.Contains(string(calls), want) {
 		t.Fatalf("calls: %s; want %s", calls, want)
 	}
 	own := filepath.Join(root, ".build", "tmp", agentTempIDOf(key))
@@ -1361,7 +1367,7 @@ func TestGoalStartMovesTempAndGoCacheToTheBuildDirsOnlyOnApply(t *testing.T) {
 func TestGoalStartPromptTellsTheAgentToRegisterFirst(t *testing.T) {
 	plan := goalAgentPlan{Task: "other-task", Provider: "codex", Goal: json.RawMessage(`{}`)}
 	prompt := goalStartInput(plan, "/r", agentstart.HerdrBinary{}, nil).Prompt
-	for _, want := range []string{"Your Ply agent name is other-task", "First run ply agent hello --name other-task --role developer", "ply agent message send"} {
+	for _, want := range []string{"Your Ply agent name is other-task", "First run ply agent hello", "ply agent message send"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt lacks %q: %q", want, prompt)
 		}
@@ -1432,7 +1438,7 @@ func TestGoalStartRepeatedWithoutResumeKeepsThePostAndRepairsAMissingOne(t *test
 			// The agent says hello with its own model and sets its plan.
 			r := records[0]
 			r.Model = "hello-model"
-			if _, _, err = store.Hello(r, map[string]bool{"model": true}); err != nil {
+			if _, err = store.Put(r); err != nil {
 				t.Fatal(err)
 			}
 			stored, err := store.SetPlan(r.Actor, &agentregister.Plan{Project: "example", ID: "PLAN-8"}, "")

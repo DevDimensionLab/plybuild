@@ -883,10 +883,10 @@ func TestMessageToAClosedDelegateStartsItsSessionAgain(t *testing.T) {
 				!slices.Equal(in.Args, append(resume, agentstart.AgentFlags(provider, &model, &effort)...)) {
 				t.Fatalf("start %+v", in)
 			}
-			for _, want := range []string{"PLY_ACTOR=delegate", "PLY_AGENT_STARTED_BY=ply", agentModelEnv + "=model-1", agentEffortEnv + "=low", agentstart.StarterEnv(nil), agentCwdEnv + "=" + cwd} {
-				if !slices.Contains(in.Env, want) {
-					t.Fatalf("environment %q lacks %s", in.Env, want)
-				}
+			r := readStartRecord(t, in.Env)
+			if !slices.Contains(in.Env, "PLY_ACTOR=delegate") || !slices.Contains(in.Env, "PLY_AGENT_STARTED_BY=ply") ||
+				r.Name != "delegate" || r.Model != model || r.Effort != effort || r.Cwd != cwd || r.StartedByAgent != nil {
+				t.Fatalf("start record %+v, env %q", r, in.Env)
 			}
 			// The session is registered in its new pane, without the mark.
 			records, invalid, err := agentregister.Open(registerDirectory(), func() time.Time { return registerNow }).List()
@@ -1045,7 +1045,7 @@ func TestManualCloseOfAReopenedDelegateRemovesTheMark(t *testing.T) {
 
 // A session whose directory is gone cannot start again.
 func TestMessageToAClosedDelegateWhoseDirectoryIsGoneStartsNothing(t *testing.T) {
-	herdr, root, _ := closedDelegate(t, "claude")
+	herdr, root, actor := closedDelegate(t, "claude")
 	if err := os.Rename(filepath.Join(root, "a", "app"), filepath.Join(root, "a", "moved")); err != nil {
 		t.Fatal(err)
 	}
@@ -1053,6 +1053,10 @@ func TestMessageToAClosedDelegateWhoseDirectoryIsGoneStartsNothing(t *testing.T)
 	if err == nil || out != "ASSIGNMENT-1\nnot_delivered recipient_gone\n" || len(herdr.launched) != 0 {
 		t.Fatalf("send %q, %v, starts %+v", out, err, herdr.launched)
 	}
+	if !strings.Contains(err.Error(), "resolve the delegate's working directory") || strings.Contains(err.Error(), "message deliver") {
+		t.Fatalf("send should explain the missing directory: %v", err)
+	}
+	requireResumeMark(t, actor, "w1")
 }
 
 // A caller outside Herdr cannot open a tab: the message waits with the mark
@@ -1079,6 +1083,27 @@ func TestMessageToAClosedDelegateFromOutsideHerdrWaitsForADeliveryInside(t *test
 	}
 }
 
+func TestMessageToAnUnboundClosedPlyDelegateExplainsTheFailure(t *testing.T) {
+	herdr, root, actor := closedDelegate(t, "claude")
+	store := agentregister.Open(registerDirectory(), func() time.Time { return registerNow })
+	post, err := agentPost(store, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post.StartedBy = agentregister.StartedByPly
+	if _, err := store.Put(post); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := sendToDelegate(t, herdr, root)
+	if out != "ASSIGNMENT-1\nnot_delivered recipient_gone\n" || len(herdr.launched) != 0 {
+		t.Fatalf("send %q, %v, starts %+v", out, err, herdr.launched)
+	}
+	if err == nil || !strings.Contains(err.Error(), "the registered Ply session has no start ID") || strings.Contains(err.Error(), "message deliver") {
+		t.Fatalf("send should explain the failed reopen: %v", err)
+	}
+	requireResumeMark(t, actor, "w1")
+}
+
 // The mark is used by the first start, also one that fails: a later attempt
 // never opens another tab. A start that failed before the command was given
 // to the tab sent nothing; after that the session may have got the line.
@@ -1097,6 +1122,9 @@ func TestMessageToAClosedDelegateWhoseStartFailsStartsItOnce(t *testing.T) {
 			out, _, err := sendToDelegate(t, herdr, root)
 			if err == nil || out != "ASSIGNMENT-1\n"+c.answer+"\n" || len(herdr.launched) != 1 {
 				t.Fatalf("send %q, %v, starts %+v", out, err, herdr.launched)
+			}
+			if !strings.Contains(err.Error(), c.error) || strings.Contains(err.Error(), "message deliver") {
+				t.Fatalf("send should explain the failed reopen: %v", err)
 			}
 			requireResumeMark(t, actor, "")
 			// The attempt keeps why the start failed and the pane of the tab.

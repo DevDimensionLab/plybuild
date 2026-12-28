@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -198,34 +199,8 @@ func (p agentStartPlan) prompt() string {
 	return prompt
 }
 
-// plyAgentEnv is what ply agent hello reads from an agent Ply started: its
-// actor and that Ply started it when the actor is given, then the model and effort
-// that are given.
-func plyAgentEnv(actor, model, effort string) []string {
-	var env []string
-	if actor != "" {
-		env = append(env, "PLY_ACTOR="+actor, "PLY_AGENT_STARTED_BY="+agentregister.StartedByPly)
-	}
-	if model != "" {
-		env = append(env, agentModelEnv+"="+model)
-	}
-	if effort != "" {
-		env = append(env, agentEffortEnv+"="+effort)
-	}
-	return env
-}
-
-// launchMetadataEnv supplies hello, with the agent's identity when name is
-// given, and returns the same quota override for the tab receipt.
-func (p agentStartPlan) launchMetadataEnv(env []string, name string) ([]string, *json.RawMessage) {
-	env = append(env, plyAgentEnv(name, p.Choice.Model, p.Choice.Effort)...)
-	env = launchPlanEnv(env, p.rolePlan)
-	if p.QuotaOverride == nil {
-		return env, nil
-	}
-	raw, _ := json.Marshal(p.QuotaOverride)
-	audit := json.RawMessage(raw)
-	return append(env, agentQuotaOverrideEnv+"="+string(raw)), &audit
+func plyAgentEnv(actor string) []string {
+	return []string{"PLY_ACTOR=" + actor, "PLY_AGENT_STARTED_BY=" + agentregister.StartedByPly}
 }
 
 func agentStartQuotaRefusal(guard quota.Guard, choice quota.AgentChoice, definition workspacedef.Agent, now time.Time) string {
@@ -584,8 +559,7 @@ func newAgentStartCommand(d agentStartDependencies) *cobra.Command {
 			// agentHereEnv adds the identity.
 			var built []string
 			p.timed("prepare", func() { built = agentBuildEnvHere(p.Cwd, p.root, agentStartKey(p.Name), p.Name, c.ErrOrStderr()) })
-			env, _ := p.launchMetadataEnv(built, "")
-			env = append(env, agentstart.StarterEnv(starter))
+			env := append(built, p.startRecord().StartEnv(starter, rand.Text()))
 			// The agent replaces this process, so the start is logged first.
 			d.logStart(p, c.ErrOrStderr())
 			ensureFolderTrust(c.Context(), c.ErrOrStderr(), d.register.state, d.trustConfig, string(p.Choice.Provider), p.Cwd, env)
@@ -664,21 +638,11 @@ func agentHereArgs(provider, model, effort, prompt string) []string {
 // the inherited one with the caller's session identity and launch metadata
 // removed, and the agent's own identity and supplied environment added.
 func agentHereEnv(inherited []string, name string, set []string) []string {
-	set = append(plyAgentEnv(name, "", ""), set...)
+	set = append(plyAgentEnv(name), set...)
 	replaced := map[string]bool{
-		"CLAUDE_CODE_SESSION_ID": true,
-		"CODEX_THREAD_ID":        true,
-		agentModelEnv:            true,
-		agentRoleEnv:             true,
-		agentEffortEnv:           true,
-		agentQuotaOverrideEnv:    true,
-		agentPlanEnv:             true,
-		agentProjectEnv:          true,
-		agentRepoEnv:             true,
-		agentTaskEnv:             true,
-		agentCwdEnv:              true,
-
-		agentstart.StartedByAgentEnv: true,
+		"CLAUDE_CODE_SESSION_ID":     true,
+		"CODEX_THREAD_ID":            true,
+		agentregister.StartRecordEnv: true,
 	}
 	for _, value := range set {
 		key, _, _ := strings.Cut(value, "=")
@@ -727,7 +691,14 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 		}
 		in.NewWorkspace = in.Workspace == ""
 	}
-	in.Env, in.QuotaOverride = p.launchMetadataEnv(nil, p.Name)
+	record := p.startRecord()
+	in.RegistrationEnv = record.StartEnv
+	in.Env = plyAgentEnv(p.Name)
+	if record.QuotaOverride != nil {
+		raw, _ := json.Marshal(record.QuotaOverride)
+		audit := json.RawMessage(raw)
+		in.QuotaOverride = &audit
+	}
 	run := d.start
 	if resume {
 		run = d.resume
@@ -755,14 +726,14 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 			return nil
 		}
 		registrationAttempted = true
-		return d.registerStarted(p, receipt, resume)
+		return d.registerStarted(record, receipt, resume)
 	}
 	receipt, startErr := run(ctx, in)
 	bindTemp(receipt.Terminal)
 	// A start stopped before the prompt can still have an observed session.
 	// A read of a completed receipt repairs only a missing post.
 	if !registrationAttempted && agentStartRegistrationMatches(receipt, startErr) {
-		startErr = errors.Join(startErr, d.registerStarted(p, receipt, resume))
+		startErr = errors.Join(startErr, d.registerStarted(record, receipt, resume))
 	}
 	return receipt, startErr
 }
@@ -770,7 +741,7 @@ func (d agentStartDependencies) startTab(ctx context.Context, p agentStartPlan, 
 // Input-mismatch returns the old receipt for diagnosis, not as a binding of
 // the current request. Its session must never be registered with new metadata.
 func agentStartRegistrationMatches(receipt agentstart.Receipt, err error) bool {
-	if receipt.Session == "" || receipt.Legacy {
+	if receipt.Session == "" || receipt.Legacy || receipt.StartID == "" {
 		return false
 	}
 	var failure *agentstart.Error

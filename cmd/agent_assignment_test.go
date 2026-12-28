@@ -166,13 +166,30 @@ func TestAgentAssignmentRegistersAReviewerForAReviewChoice(t *testing.T) {
 	}
 }
 
-func TestAgentAssignmentReviewerStaysReviewerAfterItsHelloAsDelegate(t *testing.T) {
+func TestAgentAssignmentBindsStartBeforeTheAgentsFirstHello(t *testing.T) {
+	stored, cwd, herdr, env := startAssignment(t, nil, "", "child")
+	for _, entry := range env {
+		key, value, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "PLY_") {
+			t.Setenv(key, value)
+		}
+	}
+	t.Setenv("CODEX_THREAD_ID", "new-session")
+	t.Setenv("HERDR_PANE_ID", stored.RegisteredPane)
+	herdr.agents[0].Session = "new-session"
+	got := agentHelloJSON(t, herdr, cwd, "--name", "hand", "--role", "developer").Agent
+	if got.Name != "hand" || got.StartedBy != agentregister.StartedByAgent {
+		t.Fatalf("new session inherited the launch: %+v", got)
+	}
+}
+
+func TestAgentAssignmentReviewerKeepsRoleWhenSkillSaysDelegate(t *testing.T) {
 	review := agentchoice.Entry{ID: "ch_00000000000a", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Review: true}
 	stored, cwd, herdr := startAssignmentWithSession(t, []agentchoice.Entry{review}, review.ID)
 	t.Setenv("CODEX_THREAD_ID", "child")
 	t.Setenv("HERDR_PANE_ID", "w1:p2")
 	answer := agentHelloJSON(t, herdr, cwd, "--name", "my-delegate", "--role", "delegate", "--project", "a", "--repo", "a-app").Agent
-	if stored.Role != "reviewer" || answer.Role != "reviewer" || !slices.Contains(answer.Deviations, agentregister.DeviationRoleKept) {
+	if !reflect.DeepEqual(answer.Record, stored) || !slices.Contains(answer.Deviations, agentregister.DeviationRoleKept) {
 		t.Fatalf("started %+v, hello %+v", stored, answer)
 	}
 }
@@ -182,18 +199,13 @@ func TestAgentAssignmentWithoutASessionGivesAReviewChoiceTheReviewerRoleAtHello(
 	ordinary := agentchoice.Entry{ID: "ch_00000000000b", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol"}
 	for _, c := range []struct {
 		name, choice, role string
-		kept               bool
 	}{
-		{"a review choice", review.ID, "reviewer", true},
-		{"an ordinary choice", ordinary.ID, "delegate", false},
-		{"without a choice", "", "delegate", false},
+		{"a review choice", review.ID, "reviewer"},
+		{"an ordinary choice", ordinary.ID, "delegate"},
+		{"without a choice", "", "delegate"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, cwd, herdr, env := startAssignment(t, []agentchoice.Entry{review, ordinary}, c.choice, "")
-			if slices.Contains(env, "PLY_AGENT_ROLE=reviewer") != c.kept {
-				t.Fatalf("env %v", env)
-			}
-			// The agent's hello runs with what the start gave it.
 			for _, v := range env {
 				if name, value, _ := strings.Cut(v, "="); strings.HasPrefix(name, "PLY_") {
 					t.Setenv(name, value)
@@ -201,7 +213,7 @@ func TestAgentAssignmentWithoutASessionGivesAReviewChoiceTheReviewerRoleAtHello(
 			}
 			t.Setenv("CODEX_THREAD_ID", "child")
 			answer := agentHelloJSON(t, herdr, cwd, "--name", "my-delegate", "--role", "delegate", "--project", "a", "--repo", "a-app").Agent
-			if answer.Role != c.role || slices.Contains(answer.Deviations, agentregister.DeviationRoleKept) != c.kept {
+			if answer.Role != c.role || answer.Project != "a" || answer.Repo != "a-app" || answer.Cwd != cwd {
 				t.Fatalf("hello %+v", answer)
 			}
 		})
@@ -369,8 +381,12 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 		}
 		return stderr.String()
 	}
-	if stderr := run(); len(got) != 1 || !slices.Equal(got[0], []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT=", "PLY_AGENT_CWD=" + cwd}) || strings.Count(stderr, "Warning: ") != 4 || !strings.Contains(stderr, cwd) {
+	if stderr := run(); len(got) != 1 || len(got[0]) != 3 || !slices.Equal(got[0][:2], []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply"}) || strings.Count(stderr, "Warning: ") != 4 || !strings.Contains(stderr, cwd) {
 		t.Fatalf("no build dir ignored: env %q, stderr %q", got, stderr)
+	}
+	first := readStartRecord(t, got[0])
+	if want := assignmentTestStartRecord(cwd).BindStart("", ""); first.Name != want.Name || first.Cwd != want.Cwd || first.Project != want.Project || first.Role != want.Role {
+		t.Fatalf("start record %+v", first)
 	}
 	ignoreBuildDir(t, root)
 	paneHerdr(t)
@@ -392,14 +408,14 @@ func TestAgentAssignmentGetsTempAndGoCacheInTheBuildDirs(t *testing.T) {
 			wantStatus = plan + "\nRemoving the temp dir of a done agent: " + filepath.Join(tmp, filepath.Base(strings.TrimPrefix(got[1][0], "TMPDIR="))) + "\nRemoved 1 temp dir of done agents in Xs\n" + rest
 		}
 		stderr = removalSeconds.ReplaceAllString(stderr, "in Xs\n")
-		if len(got) != start+1 || len(got[start]) != 9 || stderr != wantStatus {
+		if len(got) != start+1 || len(got[start]) != 8 || stderr != wantStatus {
 			t.Fatalf("build dir ignored: env %q, stderr %q", got, stderr)
 		}
 		own := strings.TrimPrefix(got[start][0], "TMPDIR=")
 		id := filepath.Base(own)
 		want := []string{"TMPDIR=" + own, "GOTMPDIR=" + own, "CLAUDE_CODE_TMPDIR=" + own, "GOCACHE=" + filepath.Join(cwd, ".build", "go-build"),
-			"GIT_CEILING_DIRECTORIES=" + tmp, "PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT=", "PLY_AGENT_CWD=" + cwd}
-		if filepath.Dir(own) != tmp || len(id) != 8 || seen[id] || !slices.Equal(got[start], want) {
+			"GIT_CEILING_DIRECTORIES=" + tmp, "PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply"}
+		if filepath.Dir(own) != tmp || len(id) != 8 || seen[id] || !slices.Equal(got[start][:7], want) || !reflect.DeepEqual(readStartRecord(t, got[start]), first) {
 			t.Fatalf("env %q; want %q", got[start], want)
 		}
 		seen[id] = true
@@ -478,12 +494,12 @@ func TestAgentAssignmentNamesTheAgentByItsLabel(t *testing.T) {
 		provider, mention string
 		flags             []string
 		name              string
-		env               []string
+		model, effort     string
 	}{
-		{"claude", "/ply-assignment", []string{"--label", "Tab-X"}, "tab-x", []string{"PLY_ACTOR=tab-x", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}},
-		{"codex", "$ply-assignment", []string{"--label", "tab-x", "--model", "gpt-6.2-sol", "--effort", "medium"}, "tab-x", []string{"PLY_ACTOR=tab-x", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_MODEL=gpt-6.2-sol", "PLY_AGENT_EFFORT=medium", "PLY_AGENT_STARTED_BY_AGENT="}},
-		{"claude", "/ply-assignment", []string{"--model", "claude-opus-5-5", "--effort", "high"}, "assignment-7", []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_MODEL=claude-opus-5-5", "PLY_AGENT_EFFORT=high", "PLY_AGENT_STARTED_BY_AGENT="}},
-		{"codex", "$ply-assignment", nil, "assignment-7", []string{"PLY_ACTOR=assignment-7", "PLY_AGENT_STARTED_BY=ply", "PLY_AGENT_STARTED_BY_AGENT="}},
+		{"claude", "/ply-assignment", []string{"--label", "Tab-X"}, "tab-x", "", ""},
+		{"codex", "$ply-assignment", []string{"--label", "tab-x", "--model", "gpt-6.2-sol", "--effort", "medium"}, "tab-x", "gpt-6.2-sol", "medium"},
+		{"claude", "/ply-assignment", []string{"--model", "claude-opus-5-5", "--effort", "high"}, "assignment-7", "claude-opus-5-5", "high"},
+		{"codex", "$ply-assignment", nil, "assignment-7", "", ""},
 	} {
 		var in agentlaunch.Request
 		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, systemFolderTrustConfig, func(_ context.Context, r agentlaunch.Request) (agentlaunch.Result, error) {
@@ -501,8 +517,8 @@ func TestAgentAssignmentNamesTheAgentByItsLabel(t *testing.T) {
 			t.Fatalf("prompt %q; want %q", in.InitialPrompt, want)
 		}
 		// Without --cwd the agent starts in the workspace root.
-		if want := append(c.env, "PLY_AGENT_CWD="+root); !slices.Equal(in.Env, want) {
-			t.Fatalf("env %q; want %q", in.Env, want)
+		if r := readStartRecord(t, in.Env); r.Cwd != root || r.Name != c.name || r.Provider != c.provider || r.Model != c.model || r.Effort != c.effort {
+			t.Fatalf("start record %+v", r)
 		}
 		var answer struct {
 			Name  string `json:"name"`
@@ -528,13 +544,6 @@ func TestAssignmentStarterInAgentList(t *testing.T) {
 				agentHelloJSON(t, &fakeAgentHerdr{}, root, "--name", "caller", "--role", "planner")
 			}
 			t.Setenv("PLY_ACTOR", "someone-else")
-			t.Setenv("PLY_AGENT_PROJECT", "")
-			t.Setenv("PLY_AGENT_REPO", "")
-			t.Setenv("PLY_AGENT_TASK", "")
-			t.Setenv("PLY_AGENT_PLAN", "")
-			t.Setenv("PLY_AGENT_MODEL", "")
-			t.Setenv("PLY_AGENT_EFFORT", "")
-			t.Setenv("PLY_AGENT_STARTED_BY_AGENT", "inherited")
 			exe, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
@@ -557,9 +566,9 @@ func TestAssignmentStarterInAgentList(t *testing.T) {
 				key, value, _ := strings.Cut(entry, "=")
 				t.Setenv(key, value)
 			}
-			agentHelloJSON(t, &fakeAgentHerdr{}, root, "--name", "assignment-7", "--role", "delegate")
-			t.Setenv("PLY_AGENT_STARTED_BY_AGENT", "changed")
-			agentHelloJSON(t, &fakeAgentHerdr{}, root, "--name", "assignment-7", "--role", "delegate")
+			agentHelloJSON(t, &fakeAgentHerdr{}, root)
+			t.Setenv(agentregister.StartRecordEnv, "invalid")
+			agentHelloJSON(t, &fakeAgentHerdr{}, root)
 
 			raw, err := runAgentRegister(t, &fakeAgentHerdr{}, root, "list", "--format", "json")
 			if err != nil {
@@ -578,7 +587,7 @@ func TestAssignmentStarterInAgentList(t *testing.T) {
 				t.Fatalf("agent list = %s, want child starter %s", raw, wantJSON)
 			}
 			text, err := runAgentRegister(t, &fakeAgentHerdr{}, root, "list")
-			if err != nil || !strings.HasPrefix(text, "assignment-7 codex:child delegate - - - - "+wantText+" cwd_outside_repo,gone\n") {
+			if err != nil || !strings.HasPrefix(text, "assignment-7 codex:child delegate a - - - "+wantText+" cwd_outside_repo,gone\n") {
 				t.Fatalf("agent list text = %q, want child starter %q: %v", text, wantText, err)
 			}
 		})
@@ -765,14 +774,13 @@ func TestAgentAssignmentGivesTheAgentTheFirstPlanOfTheAssignment(t *testing.T) {
 		if err := command.Execute(); err != nil || starts != 1 {
 			t.Fatalf("%s: %d starts, %v", c.id, starts, err)
 		}
-		var plans []string
-		for _, entry := range env {
-			if value, found := strings.CutPrefix(entry, "PLY_AGENT_PLAN="); found {
-				plans = append(plans, value)
-			}
+		r := readStartRecord(t, env)
+		var plan string
+		if r.Plan != nil {
+			plan = r.Plan.String()
 		}
-		if want := []string{c.plan}; (c.plan == "" && plans != nil) || (c.plan != "" && !slices.Equal(plans, want)) {
-			t.Fatalf("%s: env %q, want plan %q", c.id, env, c.plan)
+		if plan != c.plan {
+			t.Fatalf("%s: start plan %q, want %q", c.id, plan, c.plan)
 		}
 		if warnings := strings.Count(stderr.String(), "Warning: "+c.id+" gives the agent no plan"); (warnings == 1) != c.warned || warnings > 1 {
 			t.Fatalf("%s: stderr %q", c.id, stderr.String())
@@ -885,4 +893,23 @@ func liveDelegatesForTest(t *testing.T, cwd, callerRole string, openDelegates in
 	}
 	observations[0].Status = "done"
 	return observations
+}
+
+func assignmentTestStartRecord(cwd string) agentregister.Record {
+	return agentregister.Record{Name: "assignment-7", Role: "delegate", Project: "a", Cwd: cwd, Provider: "claude"}
+}
+
+func readStartRecord(t *testing.T, env []string) agentregister.Record {
+	t.Helper()
+	var record agentregister.Record
+	for _, entry := range env {
+		if raw, ok := strings.CutPrefix(entry, agentregister.StartRecordEnv+"="); ok {
+			if err := json.Unmarshal([]byte(raw), &record); err != nil {
+				t.Fatal(err)
+			}
+			return record
+		}
+	}
+	t.Fatalf("no start record in %q", env)
+	return record
 }

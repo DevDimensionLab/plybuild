@@ -359,7 +359,7 @@ func TestAgentStartArgvPerProviderKeepsDefaults(t *testing.T) {
 				t.Fatalf("%+v %v", r, err)
 			}
 			want := [][]string{
-				{"tab", "create", "--workspace", "w1", "--cwd", in.Cwd, "--label", "fixture", "--env", "PLY_AGENT_STARTED_BY_AGENT=", "--no-focus"},
+				{"tab", "create", "--workspace", "w1", "--cwd", in.Cwd, "--label", "fixture", "--no-focus"},
 				{"pane", "process-info", "--pane", "w1:p2"},
 				c.start,
 				{"agent", "get", "w1:p2"},
@@ -388,7 +388,7 @@ func TestAgentStartPassesExplicitEnvironmentToTab(t *testing.T) {
 	if _, err := run(t, in, f, nil); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"tab", "create", "--workspace", "w1", "--cwd", in.Cwd, "--label", "fixture", "--env", "A=1", "--env", "B=2", "--env", "PLY_AGENT_STARTED_BY_AGENT=", "--no-focus"}
+	want := []string{"tab", "create", "--workspace", "w1", "--cwd", in.Cwd, "--label", "fixture", "--env", "A=1", "--env", "B=2", "--no-focus"}
 	if fmt.Sprint(f.calls[0]) != fmt.Sprint(want) {
 		t.Fatalf("%q", f.calls[0])
 	}
@@ -409,7 +409,7 @@ func TestAgentStartInNewWorkspaceUsesItsRootPane(t *testing.T) {
 	if err != nil || r.Reached != ReachedPromptSubmitted {
 		t.Fatalf("%+v %v", r, err)
 	}
-	want := []string{"workspace", "create", "--cwd", in.Cwd, "--label", "fixture", "--env", "A=1", "--env", "PLY_AGENT_STARTED_BY_AGENT=", "--no-focus"}
+	want := []string{"workspace", "create", "--cwd", in.Cwd, "--label", "fixture", "--env", "A=1", "--no-focus"}
 	if fmt.Sprint(f.calls[0]) != fmt.Sprint(want) {
 		t.Fatalf("got %q\nwant %q", f.calls[0], want)
 	}
@@ -667,6 +667,33 @@ func TestAgentStartReceiptStoresDigestNotPromptAndWritesOnlyReceipt(t *testing.T
 	entries, _ := os.ReadDir(filepath.Dir(in.ReceiptPath))
 	if len(entries) != 1 || entries[0].Name() != "start.json" {
 		t.Fatalf("unexpected files: %v", entries)
+	}
+}
+
+func TestAgentStartPersistsPrivateStartIDForReceiptReplay(t *testing.T) {
+	in := testInput(t)
+	in.RegistrationEnv = func(_ *string, id string) string { return "START_ID=" + id }
+	f := newFake(t, in)
+	first, err := run(t, in, f, nil)
+	if err != nil || first.StartID == "" || !slices.Contains(f.calls[0], "START_ID="+first.StartID) {
+		t.Fatalf("start %+v, %v; calls %v", first, err, f.calls)
+	}
+	public, err := json.Marshal(first)
+	if err != nil || strings.Contains(string(public), first.StartID) {
+		t.Fatalf("public receipt %s, %v", public, err)
+	}
+	reads := f.total()
+	second, err := run(t, in, f, nil)
+	if err != nil || second.StartID != first.StartID || !second.Read || f.total() != reads {
+		t.Fatalf("receipt replay %+v, %v; calls %v", second, err, f.calls)
+	}
+	first.StartID = ""
+	if err := writeReceipt(in.ReceiptPath, first); err != nil {
+		t.Fatal(err)
+	}
+	_, err = run(t, in, f, nil)
+	if err == nil || !strings.Contains(err.Error(), "receipt has no start ID") || f.total() != reads {
+		t.Fatalf("legacy receipt %v; calls %v", err, f.calls)
 	}
 }
 

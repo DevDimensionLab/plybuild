@@ -225,9 +225,9 @@ func agentName(key string) string {
 	return "ply-" + hex.EncodeToString(sum[:])[:28]
 }
 
-func tabArgs(in StartInput, starter *string) []string {
+func tabArgs(in StartInput, starter *string, startID string) []string {
 	args := []string{"tab", "create", "--workspace", in.Workspace, "--cwd", in.Cwd, "--label", in.Label}
-	return append(args, envArgs(in, starter)...)
+	return append(args, envArgs(in, starter, startID)...)
 }
 
 var ErrAmbiguousWorkspace = errors.New("herdr_workspace_ambiguous")
@@ -266,21 +266,24 @@ func FindWorkspace(ctx context.Context, h HerdrBinary, label string) (string, er
 	return "", nil
 }
 
-func workspaceArgs(in StartInput, starter *string) []string {
+func workspaceArgs(in StartInput, starter *string, startID string) []string {
 	label := in.WorkspaceLabel
 	if label == "" {
 		label = in.Label
 	}
 	args := []string{"workspace", "create", "--cwd", in.Cwd, "--label", label}
-	return append(args, envArgs(in, starter)...)
+	return append(args, envArgs(in, starter, startID)...)
 }
 
-func envArgs(in StartInput, starter *string) []string {
+func envArgs(in StartInput, starter *string, startID string) []string {
 	var args []string
 	for _, env := range in.Env {
 		args = append(args, "--env", env)
 	}
-	return append(args, "--env", StarterEnv(starter), "--no-focus")
+	if in.RegistrationEnv != nil {
+		args = append(args, "--env", in.RegistrationEnv(starter, startID))
+	}
+	return append(args, "--no-focus")
 }
 
 // claudeTurnEnd are the Claude settings of every start: a Stop hook that

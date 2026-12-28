@@ -324,8 +324,7 @@ func (d agentMessageDependencies) deliverPending(stderr io.Writer, project strin
 	return done, failed
 }
 
-// notDelivered is the failure of an attempt that did not end as delivered,
-// with the command that tries the same message again.
+// notDelivered is the failure of an attempt that did not end as delivered.
 func notDelivered(id, project string, result agentmessage.Result) error {
 	if result.Attempted && result.Outcome != agentmessage.OutcomeDelivered {
 		return notDeliveredError(id, project, result.Attempt)
@@ -334,7 +333,13 @@ func notDelivered(id, project string, result agentmessage.Result) error {
 }
 
 func notDeliveredError(id, project string, attempt agentmessage.Attempt) error {
-	return &assignment.Error{Class: classNotDelivered, Detail: id + " " + deliveryText(attempt) + "; run ply agent message deliver " + id + " --project " + project}
+	detail := id + " " + deliveryText(attempt)
+	if attempt.Error != "" {
+		detail += ": " + attempt.Error
+	} else {
+		detail += "; run ply agent message deliver " + id + " --project " + project
+	}
+	return &assignment.Error{Class: classNotDelivered, Detail: detail}
 }
 
 // notSent is the failure of a send whose message waits for the sender: it is
@@ -660,7 +665,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			"--approval makes the message an order that rests on the owner's answer to a question: the question ID and the option that is the yes, such as hiq_…=godta. Ply reads the question and refuses with " + classApprovalNotAccepted + ", storing nothing, unless the owner chose that option within the last 48 hours. ply assignment show includes the recorded answer and comment.\n" +
 			"When deliver --pending got to the new message first, send makes no attempt of its own unless that one ended with a reason that passes, and prints the outcome of the attempt that was made.\n" +
 			"Output is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>, followed by retry when Ply tries again by itself; send then exits 0 and the sender does nothing. Otherwise a message that is not delivered makes send exit with " + classNotDelivered + " and stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\n" +
-			"Once the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\n" +
+			"Once the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start. If reopening a closed session failed, the error gives the cause. Other delivery errors give the command to retry the stored message.\n" +
 			"Reasons for not_delivered that Ply tries again after: recipient_not_running (the agent has a definition and can start again, or Ply closed it when it was done and the sender is outside Herdr), session_not_bound [<panes>] (no live session has the name, but Herdr has an agent pane with that name or an agent in the pane a post with the name registered from), recipient_ambiguous (several live sessions with the name), herdr_unavailable, recipient_blocked, recipient_state_unknown, input_has_text, input_unreadable, delivery_in_progress. Reasons it does not try again after: recipient_project_changed (the posts with the name no longer agree on the Project the message is stored in), recipient_not_registered (no post, agent definition, or live pane with the name), and recipient_gone (a post exists but the recipient has no agent definition or live session or pane, and its session cannot be started again).\n" +
 			"A recipient without a definition whose newest post is of a session Ply closed when it reported done (ply agent close --when-idle) is started again instead of being gone: Ply opens a new tab in the same Herdr workspace and directory and continues the session (claude --resume <session>, codex resume <session>) with the model, effort and flags of a start and the line as its prompt, at most once per close, registers the session in its new pane and logs the start as agent_resume (ply agent choose log). The message is delivered when Herdr shows the agent working in the new tab within " + agentResumeBudget.String() + ". Herdr may show the agent working before its session ID. A session Herdr shows in the tab but not working within that time may stand at a dialog of its own, such as Codex when the conversation is open in another app, with the line not taken: the message is unknown working_not_observed, unless a session registered with the recipient's name has taken the message, or taken it and marked it done, by then; then it is delivered. For a message bound to one session (ref to-session:<actor>), only that session counts, and a start Herdr shows as another session is unknown working_not_observed, not delivered. A sender outside Herdr cannot open a tab: the message is not_delivered recipient_not_running and waits for a delivery from a Herdr pane. Every delivery reads the whole register under the lock it holds for the recipient. A session whose directory is gone, one whose start was already used, one closed by hand later (ply agent close), and a newest post registered in the same second as another post with the name are recipient_gone. A start that fails before the tab got the command is not_delivered recipient_gone; one that fails after is unknown working_not_observed, since the session may have got the line. Both keep why the start failed (error) and the pane of a tab it opened in the attempt that ply assignment show --format json shows.\n" +
 			"After unknown the line may have been typed. Reasons include working_not_observed (Herdr did not show the agent working after the line was sent), already_on_screen (the message was visible before submitting), input_message_not_observed (the Codex field never showed the line), tab_failed (Herdr could not confirm sending Tab), not_in_queue (the message was not observed as queued or submitted), and input_still_has_message (the line remained in the input field). For input_still_has_message or input_unreadable after submitting to Claude and observing working, and for input_unreadable when Claude's field stayed unreadable for 2 s before sending, Ply saves the last ANSI screen it could read, if any. Run ply assignment show ASSIGNMENT-n --format json to read it. Readers must accept reasons they do not know.\n" +

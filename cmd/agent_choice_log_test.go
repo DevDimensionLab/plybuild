@@ -188,7 +188,7 @@ func TestATabStartIsLoggedWhenTheAgentStartedThoughRegistrationFailed(t *testing
 		if err := os.WriteFile(filepath.Join(state, "agents"), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
-		return agentstart.Receipt{Reached: agentstart.ReachedPromptSubmitted, Session: "s1", Pane: "w1:p2"}, nil
+		return agentstart.Receipt{Reached: agentstart.ReachedPromptSubmitted, Session: "s1", Pane: "w1:p2", StartID: startIDForTest}, nil
 	}
 	if _, err := runPlanAgent(t, d, "planner", "--project", "a"); err == nil {
 		t.Fatal("expected a registration failure")

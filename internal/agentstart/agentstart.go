@@ -2,6 +2,7 @@ package agentstart
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -61,21 +62,12 @@ type HerdrBinary struct {
 	SHA256 string
 }
 
-const StartedByAgentEnv = "PLY_AGENT_STARTED_BY_AGENT"
-
-// StarterEnv also clears any inherited attribution when there is no starter.
-func StarterEnv(starter *string) string {
-	if starter == nil {
-		return StartedByAgentEnv + "="
-	}
-	return StartedByAgentEnv + "=" + *starter
-}
-
 type StartInput struct {
 	// StartedByAgent is attribution for the first launch. A retry or resume
 	// uses the receipt's starter regardless of who calls it.
-	StartedByAgent *string
-	QuotaOverride  *json.RawMessage
+	StartedByAgent  *string
+	RegistrationEnv func(starter *string, startID string) string
+	QuotaOverride   *json.RawMessage
 
 	Key          string
 	ReceiptPath  string
@@ -111,6 +103,7 @@ type StartFailure struct {
 }
 
 type Receipt struct {
+	StartID        string           `json:"-"`
 	StartedByAgent *string          `json:"started_by_agent,omitempty"`
 	QuotaOverride  *json.RawMessage `json:"quota_override,omitempty"`
 
@@ -246,6 +239,9 @@ func inputDigest(in StartInput) (string, error) {
 	for _, entry := range in.Env {
 		env = append(env, entry)
 	}
+	if in.RegistrationEnv != nil {
+		env = append(env, in.RegistrationEnv(nil, ""))
+	}
 	fields := canonicaljson.Object{
 		{Name: "provider", Value: in.Provider},
 		{Name: "model", Value: optional(in.Model)},
@@ -302,6 +298,9 @@ func start(ctx context.Context, in StartInput, o ops) (Receipt, error) {
 		return Receipt{}, &Error{Code: CodeReceiptUnavailable, Err: err}
 	}
 	s := &session{ctx: ctx, in: in, o: o, r: Receipt{StartedByAgent: in.StartedByAgent, QuotaOverride: in.QuotaOverride, Key: in.Key, Provider: in.Provider, InputSHA256: digest, Reached: ReachedReserved}}
+	if in.RegistrationEnv != nil {
+		s.r.StartID = rand.Text()
+	}
 	s.r.NewWorkspace = in.NewWorkspace
 	if in.Model != nil {
 		s.r.Model = *in.Model
@@ -391,6 +390,8 @@ func bound(in StartInput, digest string) (Receipt, error) {
 		return Receipt{}, err
 	case stored.Legacy:
 		return stored, &Error{Code: CodeLegacyUnbound, Err: errors.New("receipt predates input binding; input equality is not claimed")}
+	case in.RegistrationEnv != nil && stored.StartID == "":
+		return stored, &Error{Code: CodeLegacyUnbound, Err: errors.New("receipt has no start ID; use a new start")}
 	case stored.Key != in.Key || stored.InputSHA256 != digest:
 		return stored, &Error{Code: CodeInputMismatch, Err: fmt.Errorf("stored input %s, requested %s", stored.InputSHA256, digest)}
 	}
@@ -504,9 +505,9 @@ func (s *session) workspace() string {
 }
 
 func (s *session) drive() error {
-	stage, args := StageTabCreate, tabArgs(s.in, s.r.StartedByAgent)
+	stage, args := StageTabCreate, tabArgs(s.in, s.r.StartedByAgent, s.r.StartID)
 	if s.in.NewWorkspace {
-		stage, args = StageWorkspaceCreate, workspaceArgs(s.in, s.r.StartedByAgent)
+		stage, args = StageWorkspaceCreate, workspaceArgs(s.in, s.r.StartedByAgent, s.r.StartID)
 	}
 	raw, err := s.effect(stage, ClassTabResponse, args)
 	if err != nil {

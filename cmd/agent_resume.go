@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -43,13 +44,7 @@ func (d agentMessageDependencies) resume(stderr io.Writer, project workspace.Pro
 		if os.Getenv("HERDR_ENV") != "1" {
 			return nil, agentmessage.ReasonRecipientNotRunning
 		}
-		// The physical directory, as an Assignment start gives the agent:
-		// Herdr shows that one for the started agent.
-		cwd, err := filepath.EvalSymlinks(closed.Cwd)
-		if info, statErr := os.Stat(cwd); err != nil || statErr != nil || !info.IsDir() {
-			return nil, agentmessage.ReasonRecipientGone
-		}
-		closed.Cwd = cwd
+
 		return func() (agentmessage.Resumed, error) { return d.startClosed(stderr, project, closed, id, line) }, ""
 	}
 }
@@ -66,9 +61,27 @@ func (d agentMessageDependencies) startClosed(stderr io.Writer, project workspac
 	nothingSent := func(err error) (agentmessage.Resumed, error) {
 		return agentmessage.Resumed{}, fmt.Errorf("%w: %w", agentmessage.ErrNothingSent, err)
 	}
+	cwd, err := filepath.EvalSymlinks(closed.Cwd)
+	if err != nil {
+		return nothingSent(fmt.Errorf("resolve the delegate's working directory: %w", err))
+	}
+	info, err := os.Stat(cwd)
+	if err != nil {
+		return nothingSent(fmt.Errorf("read the delegate's working directory: %w", err))
+	}
+	if !info.IsDir() {
+		return nothingSent(errors.New("the delegate's working directory is not a directory"))
+	}
+	closed.Cwd = cwd
+
 	store, err := d.register.store()
 	if err != nil {
 		return nothingSent(err)
+	}
+	if closed.StartedBy == agentregister.StartedByPly {
+		if err := store.CheckStartBinding(closed.Actor, ""); err != nil {
+			return nothingSent(err)
+		}
 	}
 	herdrWorkspace, err := store.TakeResume(closed.Actor, string(project.ID))
 	if err == nil && herdrWorkspace == "" {
@@ -90,10 +103,10 @@ func (d agentMessageDependencies) startClosed(stderr io.Writer, project workspac
 		return nothingSent(err)
 	}
 	_, session, _ := strings.Cut(closed.Actor, ":")
+	startID := rand.Text()
 	result, err := delegateLaunch{
-		provider: closed.Provider, name: closed.Name, label: closed.Name, model: closed.Model, effort: closed.Effort,
-		cwd: closed.Cwd, workspaceRoot: observed.Root, herdrWorkspace: herdrWorkspace,
-		executable: executable, herdr: herdr, starter: closed.StartedByAgent, plan: closed.Plan,
+		record: closed, startID: startID, label: closed.Name, workspaceRoot: observed.Root, herdrWorkspace: herdrWorkspace,
+		executable: executable, herdr: herdr,
 		before: resumeArguments(closed.Provider, session), prompt: line, timeout: agentResumeBudget, status: agentmessage.ResumeWorking,
 	}.start(context.Background(), stderr, d.register.state, d.trust, d.launch)
 	resumed := agentmessage.Resumed{Pane: result.Pane, State: result.AgentStatus}
@@ -109,12 +122,9 @@ func (d agentMessageDependencies) startClosed(stderr io.Writer, project workspac
 		fmt.Fprintf(stderr, "Warning: %s has no session ID from Herdr; it is not registered in its new tab until it runs ply agent hello.\n", closed.Name)
 		return resumed, nil
 	}
-	started := closed
-	started.ResumeWorkspace, started.HerdrSessionAtRegister = "", ""
-	started = launchedAgent(result.Session, result.Pane, started)
-	if _, _, err := store.Hello(started, nil); err != nil {
+	if err := registerAgentStart(store, closed, result.Session, result.Pane, startID, true, false); err != nil {
 		fmt.Fprintf(stderr, "Warning: could not register %s in its new tab: %v\n", closed.Name, err)
 	}
-	resumed.Session = started.Actor
+	resumed.Session = closed.Provider + ":" + result.Session
 	return resumed, nil
 }
