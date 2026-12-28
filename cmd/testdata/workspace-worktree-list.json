@@ -16,6 +16,7 @@
       "owner": "epic",
       "owner_id": "epic",
       "owner_freshness": "fresh",
+      "owner_task": null,
       "base": {
         "kind": "registered_epic_base",
         "locator": "<workspace>/epic",
@@ -50,6 +51,7 @@
       "owner": "project_main",
       "owner_id": "example",
       "owner_freshness": "fresh",
+      "owner_task": null,
       "base": null,
       "ahead": null,
       "behind": null,

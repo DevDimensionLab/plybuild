@@ -96,10 +96,6 @@ func toplevel(path, top string) []step {
 	return []step{{path: path, args: "rev-parse --path-format=absolute --show-toplevel", stdout: top + "\n"}}
 }
 
-func commonDir(path, stdout string, code int) []step {
-	return []step{{path: path, args: "rev-parse --path-format=absolute --git-common-dir", stdout: stdout, code: code}}
-}
-
 func head(path, stdout string, code int) []step {
 	return []step{{path: path, args: "symbolic-ref -q --short HEAD", stdout: stdout, code: code}}
 }
@@ -261,27 +257,32 @@ func TestGitEnvFiltersInheritedGitVariables(t *testing.T) {
 	}
 }
 
+func identify(path, stdout string, code int, err error) []step {
+	return []step{{path: path, args: "rev-parse --is-inside-work-tree --path-format=absolute --show-toplevel --git-common-dir", stdout: stdout, code: code, err: err}}
+}
+
 func TestIdentifyReturnsRawIdentity(t *testing.T) {
 	t.Setenv("GIT_DIR", "/outside/repo/.git")
 	dir := tempBase(t)
-	topFails := []step{{path: dir, args: "rev-parse --path-format=absolute --show-toplevel", code: 128}}
 	tests := []struct {
 		name  string
 		steps []step
 		want  Identity
 		op    string
 	}{
-		{"root", cat(inside(dir, "true"), toplevel(dir, dir), commonDir(dir, dir+"/.git\n", 0)), Identity{true, dir, dir + "/.git"}, ""},
-		{"raw other toplevel", cat(inside(dir, "true"), toplevel(dir, "/elsewhere"), commonDir(dir, "/elsewhere/.git\n", 0)), Identity{true, "/elsewhere", "/elsewhere/.git"}, ""},
-		{"not worktree", inside(dir, "false"), Identity{}, ""},
-		{"inside exit", insideFails(dir, "fatal: detected dubious ownership in repository\n", 128, nil), Identity{}, OpInsideWorkTree},
-		{"inside launch", insideFails(dir, "", 0, exec.ErrNotFound), Identity{}, OpInsideWorkTree},
-		{"inside unexpected", inside(dir, "maybe"), Identity{}, OpInsideWorkTree},
-		{"inside two lines", inside(dir, "true\nextra"), Identity{}, OpInsideWorkTree},
-		{"toplevel exit", cat(inside(dir, "true"), topFails), Identity{Worktree: true}, OpToplevel},
-		{"toplevel empty", cat(inside(dir, "true"), toplevel(dir, "")), Identity{Worktree: true}, OpToplevel},
-		{"common-dir exit keeps partial", cat(inside(dir, "true"), toplevel(dir, "/elsewhere"), commonDir(dir, "", 128)), Identity{true, "/elsewhere", ""}, OpCommonDir},
-		{"common-dir unterminated", cat(inside(dir, "true"), toplevel(dir, dir), commonDir(dir, dir+"/.git", 0)), Identity{true, dir, ""}, OpCommonDir},
+		{"root", identify(dir, "true\n"+dir+"\n"+dir+"/.git\n", 0, nil), Identity{true, dir, dir + "/.git"}, ""},
+		{"raw other toplevel", identify(dir, "true\n/elsewhere\n/elsewhere/.git\n", 0, nil), Identity{true, "/elsewhere", "/elsewhere/.git"}, ""},
+		{"not worktree", identify(dir, "false\n", 0, nil), Identity{}, ""},
+		{"not worktree stops toplevel", []step{{path: dir, args: "rev-parse --is-inside-work-tree --path-format=absolute --show-toplevel --git-common-dir", stdout: "false\n", stderr: "fatal: this operation must be run in a work tree\n", code: 128}}, Identity{}, ""},
+		{"inside exit", []step{{path: dir, args: "rev-parse --is-inside-work-tree --path-format=absolute --show-toplevel --git-common-dir", stderr: "fatal: detected dubious ownership in repository\n", code: 128}}, Identity{}, OpInsideWorkTree},
+		{"inside launch", identify(dir, "", 0, exec.ErrNotFound), Identity{}, OpInsideWorkTree},
+		{"inside unexpected", identify(dir, "maybe\n/x\n/x/.git\n", 0, nil), Identity{}, OpInsideWorkTree},
+		{"inside unterminated", identify(dir, "true", 0, nil), Identity{}, OpInsideWorkTree},
+		{"toplevel exit", identify(dir, "true\n", 128, nil), Identity{Worktree: true}, OpToplevel},
+		{"toplevel empty", identify(dir, "true\n\n/x/.git\n", 0, nil), Identity{Worktree: true}, OpToplevel},
+		{"common-dir exit keeps partial", identify(dir, "true\n/elsewhere\n", 128, nil), Identity{true, "/elsewhere", ""}, OpCommonDir},
+		{"common-dir unterminated", identify(dir, "true\n"+dir+"\n"+dir+"/.git", 0, nil), Identity{true, dir, ""}, OpCommonDir},
+		{"extra line", identify(dir, "true\n"+dir+"\n"+dir+"/.git\nextra\n", 0, nil), Identity{true, dir, ""}, OpCommonDir},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

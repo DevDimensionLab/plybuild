@@ -1704,6 +1704,59 @@
             "unknown"
           ]
         },
+        "owner_task": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "task_id",
+                "project_id",
+                "repo_id",
+                "parent_epic_id",
+                "lifecycle",
+                "title"
+              ],
+              "properties": {
+                "task_id": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": "string"
+                },
+                "repo_id": {
+                  "type": "string"
+                },
+                "parent_epic_id": {
+                  "type": "string"
+                },
+                "lifecycle": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "parked",
+                    "frozen",
+                    "archived",
+                    "completed"
+                  ]
+                },
+                "title": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "base": {
           "anyOf": [
             {

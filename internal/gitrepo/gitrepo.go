@@ -147,39 +147,57 @@ func IdentifyWithin(ctx context.Context, runner process.Runner, dir, ceiling str
 	if ctx == nil || runner == nil || !filepath.IsAbs(dir) {
 		return Identity{}, fail(ErrInvalid, "context, runner and absolute directory are required")
 	}
-	var identity Identity
-	inside, err := identityLine(ctx, runner, dir, ceiling, OpInsideWorkTree, "--is-inside-work-tree")
-	switch {
-	case err != nil:
-		return identity, err
-	case inside == "false":
-		return identity, nil
-	case inside != "true":
-		return identity, &Error{Op: OpInsideWorkTree, msg: fmt.Sprintf("%v: %s %s: malformed", ErrUnknown, OpInsideWorkTree, dir)}
-	}
-	identity.Worktree = true
-	if identity.Toplevel, err = identityLine(ctx, runner, dir, ceiling, OpToplevel, "--path-format=absolute", "--show-toplevel"); err != nil {
-		return identity, err
-	}
-	identity.CommonDir, err = identityLine(ctx, runner, dir, ceiling, OpCommonDir, "--path-format=absolute", "--git-common-dir")
-	return identity, err
-}
-
-func identityLine(ctx context.Context, runner process.Runner, dir, ceiling, op string, args ...string) (string, error) {
 	var env []string
 	if ceiling != "" {
 		env = []string{"GIT_CEILING_DIRECTORIES=" + ceiling}
 	}
-	stdout, stderr, code, err := runEnv(ctx, runner, dir, env, append([]string{"rev-parse"}, args...)...)
-	if err != nil {
-		absent := op == OpInsideWorkTree && code == 128 && strings.HasPrefix(stderr, "fatal: not a git repository (or any")
-		return "", &Error{Op: op, Err: err, notRepository: absent, msg: fmt.Sprintf("%v: %s %s: %v", ErrUnknown, op, dir, err)}
+	stdout, stderr, code, runErr := runEnv(ctx, runner, dir, env, "rev-parse", "--is-inside-work-tree", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+	lines := identityLines(stdout)
+	var identity Identity
+	failAt := func(op string) (Identity, error) {
+		if runErr != nil {
+			absent := op == OpInsideWorkTree && code == 128 && strings.HasPrefix(stderr, "fatal: not a git repository (or any")
+			return identity, &Error{Op: op, Err: runErr, notRepository: absent, msg: fmt.Sprintf("%v: %s %s: %v", ErrUnknown, op, dir, runErr)}
+		}
+		return identity, &Error{Op: op, msg: fmt.Sprintf("%v: %s %s: malformed", ErrUnknown, op, dir)}
 	}
-	value, ok := SingleLine(stdout)
-	if !ok || value == "" {
-		return "", &Error{Op: op, msg: fmt.Sprintf("%v: %s %s: malformed", ErrUnknown, op, dir)}
+	if len(lines) == 0 {
+		return failAt(OpInsideWorkTree)
 	}
-	return value, nil
+	switch lines[0] {
+	case "false":
+		return identity, nil
+	case "true":
+	default:
+		return failAt(OpInsideWorkTree)
+	}
+	identity.Worktree = true
+	if len(lines) < 2 || lines[1] == "" {
+		return failAt(OpToplevel)
+	}
+	identity.Toplevel = lines[1]
+	if runErr != nil || len(lines) != 3 || lines[2] == "" {
+		return failAt(OpCommonDir)
+	}
+	identity.CommonDir = lines[2]
+	return identity, nil
+}
+
+func identityLines(output []byte) []string {
+	var lines []string
+	for rest := output; len(rest) > 0; {
+		end := bytes.IndexByte(rest, '\n')
+		if end < 0 {
+			break
+		}
+		line, ok := SingleLine(rest[:end+1])
+		if !ok {
+			break
+		}
+		lines = append(lines, line)
+		rest = rest[end+1:]
+	}
+	return lines
 }
 
 // SingleLine returns output without its one trailing LF or CRLF, or false

@@ -75,6 +75,22 @@ class WorkspaceViewsSchema(unittest.TestCase):
                         }])
         self.validator.validate(value)
 
+    def test_worktree_owner_task(self):
+        value = copy.deepcopy(self.examples["worktrees.populated.valid.json"])
+        row = value["worktrees"][0]
+        row["owner"], row["owner_id"] = "task", "task"
+        row["owner_task"] = {"task_id": "task", "project_id": "example", "repo_id": "code",
+                             "parent_epic_id": "epic", "lifecycle": "archived", "title": None}
+        self.validator.validate(value)
+        for field, wrong in (("lifecycle", "deleted"), ("title", 1), ("task_id", None)):
+            changed = copy.deepcopy(value)
+            changed["worktrees"][0]["owner_task"][field] = wrong
+            with self.subTest(field=field):
+                self.assertFalse(self.validator.is_valid(changed))
+        missing = copy.deepcopy(value)
+        del missing["worktrees"][0]["owner_task"]["parent_epic_id"]
+        self.assertFalse(self.validator.is_valid(missing))
+
     def test_fundamental_enums_and_missing_values_fail(self):
         cases = [
             ("progress-list.populated.valid.json", ("tasks", 0, "lifecycle"), "deleted"),

@@ -366,24 +366,24 @@ func TestRepoObserverClassifiesIdentifyOutcomes(t *testing.T) {
 	if err := os.Symlink(repository, link); err != nil {
 		t.Fatal(err)
 	}
-	const inside, top, commonDir = "rev-parse --is-inside-work-tree", "rev-parse --path-format=absolute --show-toplevel", "rev-parse --path-format=absolute --git-common-dir"
-	worktree := fakeGitResponse{stdout: "true\n"}
-	exit128 := fakeGitResponse{exit: 128}
+	const identify = "rev-parse --is-inside-work-tree --path-format=absolute --show-toplevel --git-common-dir"
+	answer := func(stdout string, exit int) map[string]fakeGitResponse {
+		return map[string]fakeGitResponse{identify: {stdout: stdout, exit: exit}}
+	}
 	tests := []struct {
 		name      string
 		responses map[string]fakeGitResponse
-		calls     int
 		want      ErrorClass
 	}{
-		{"three local identity commands", map[string]fakeGitResponse{inside: worktree, top: {stdout: repository + "\n"}, commonDir: {stdout: common + "\n"}}, 3, ""},
-		{"toplevel canonicalized before comparison", map[string]fakeGitResponse{inside: worktree, top: {stdout: link + "\n"}, commonDir: {stdout: common + "\n"}}, 3, ""},
-		{"malformed inside", map[string]fakeGitResponse{inside: {stdout: "true\nextra\n"}}, 1, ErrorProjectRepoObservation},
-		{"launch failure", map[string]fakeGitResponse{inside: {err: errors.New("git unavailable")}}, 1, ErrorProjectRepoObservation},
-		{"dubious ownership", map[string]fakeGitResponse{inside: {stderr: "fatal: detected dubious ownership in repository\n", exit: 128}}, 1, ErrorProjectRepoInvalid},
-		{"not worktree", map[string]fakeGitResponse{inside: {stdout: "false\n"}}, 1, ErrorProjectRepoInvalid},
-		{"toplevel exit", map[string]fakeGitResponse{inside: worktree, top: exit128}, 2, ErrorProjectRepoObservation},
-		{"other toplevel wins over common-dir failure", map[string]fakeGitResponse{inside: worktree, top: {stdout: common + "\n"}, commonDir: exit128}, 3, ErrorProjectRepoInvalid},
-		{"common-dir exit", map[string]fakeGitResponse{inside: worktree, top: {stdout: repository + "\n"}, commonDir: exit128}, 3, ErrorProjectRepoObservation},
+		{"one local identity command", answer("true\n"+repository+"\n"+common+"\n", 0), ""},
+		{"toplevel canonicalized before comparison", answer("true\n"+link+"\n"+common+"\n", 0), ""},
+		{"malformed inside", answer("maybe\n", 0), ErrorProjectRepoObservation},
+		{"launch failure", map[string]fakeGitResponse{identify: {err: errors.New("git unavailable")}}, ErrorProjectRepoObservation},
+		{"dubious ownership", map[string]fakeGitResponse{identify: {stderr: "fatal: detected dubious ownership in repository\n", exit: 128}}, ErrorProjectRepoInvalid},
+		{"not worktree", map[string]fakeGitResponse{identify: {stdout: "false\n", stderr: "fatal: this operation must be run in a work tree\n", exit: 128}}, ErrorProjectRepoInvalid},
+		{"toplevel exit", answer("true\n", 128), ErrorProjectRepoObservation},
+		{"other toplevel wins over common-dir failure", answer("true\n"+common+"\n", 128), ErrorProjectRepoInvalid},
+		{"common-dir exit", answer("true\n"+repository+"\n", 128), ErrorProjectRepoObservation},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -391,8 +391,8 @@ func TestRepoObserverClassifiesIdentifyOutcomes(t *testing.T) {
 
 			observation, err := systemRepoObserver{files: SystemDependencies().Files, runner: runner}.Observe(repository)
 
-			if runner.calls != test.calls {
-				t.Fatalf("made %d Git calls, want %d", runner.calls, test.calls)
+			if runner.calls != 1 {
+				t.Fatalf("made %d Git calls, want 1", runner.calls)
 			}
 			if test.want != "" {
 				assertProjectErrorClass(t, err, test.want)

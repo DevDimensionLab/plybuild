@@ -2,6 +2,7 @@ package workspaceview
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -205,6 +206,20 @@ func TestWorktreeInventoryKeepsOwnersUnknownsAndNoGitWrites(t *testing.T) {
 	}
 	if w := byPath[task]; w.Clean != nil || w.Ahead != nil || w.OwnerFreshness != "fresh" || w.LastCommitUTC == nil {
 		t.Fatalf("default read inspected the work tree: %+v", w)
+	}
+	title := "Task"
+	wantTask := &WorktreeOwnerTask{TaskID: "task", ProjectID: "project", RepoID: "repo", ParentEpicID: "epic", Lifecycle: "active", Title: &title}
+	if got := byPath[task].OwnerTask; !reflect.DeepEqual(got, wantTask) {
+		t.Fatalf("owner Task = %+v, want %+v", got, wantTask)
+	}
+	for _, path := range []string{main, epic, other, detached, missing} {
+		row, err := json.Marshal(byPath[path])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if byPath[path].OwnerTask != nil || !strings.Contains(string(row), `"owner_task":null`) {
+			t.Fatalf("row without owner Task: %s", row)
+		}
 	}
 	inspected, err := ListWorktrees(d, s, WorktreeOptions{Inspect: true})
 	if err != nil {

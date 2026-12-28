@@ -13565,7 +13565,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read the local Git worktree inventory, registered ownership and commit times. clean, ahead, behind and merged_into_base stay null with freshness unknown unless --inspect reads each work tree (git status) and compares it with its base; that costs about a second per checkout of a large repository, so limit it with --repo. Missing or inaccessible facts remain unknown; no fetch, locks or cleanup are performed.",
+        "long": "Read the local Git worktree inventory, registered ownership and commit times. A worktree a Task owns has owner_task with task_id, project_id, repo_id, parent_epic_id, lifecycle and title as task list reports them, also for an archived Task; other worktrees have owner_task null. clean, ahead, behind and merged_into_base stay null with freshness unknown unless --inspect reads each work tree (git status) and compares it with its base; that costs about a second per checkout of a large repository, so limit it with --repo. Missing or inaccessible facts remain unknown; no fetch, locks or cleanup are performed.",
         "path": "ply workspace worktree list",
         "runnable": true,
         "short": "Observe worktrees in registered local repositories",

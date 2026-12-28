@@ -31,6 +31,7 @@ type WorktreeItem struct {
 	Owner          string                          `json:"owner"`
 	OwnerID        *string                         `json:"owner_id"`
 	OwnerFreshness string                          `json:"owner_freshness"`
+	OwnerTask      *WorktreeOwnerTask              `json:"owner_task"`
 	Base           *WorktreeBase                   `json:"base"`
 	Ahead          *int                            `json:"ahead"`
 	Behind         *int                            `json:"behind"`
@@ -42,6 +43,14 @@ type WorktreeItem struct {
 	Detached       bool                            `json:"detached"`
 	Freshness      taskwork.InventoryFactFreshness `json:"freshness"`
 	Reasons        []string                        `json:"reasons"`
+}
+type WorktreeOwnerTask struct {
+	TaskID       string                  `json:"task_id"`
+	ProjectID    string                  `json:"project_id"`
+	RepoID       string                  `json:"repo_id"`
+	ParentEpicID string                  `json:"parent_epic_id"`
+	Lifecycle    taskwork.LifecycleState `json:"lifecycle"`
+	Title        *string                 `json:"title"`
 }
 type WorktreeRepository struct {
 	ProjectID string   `json:"project_id"`
@@ -63,6 +72,7 @@ type inventoryOwner struct {
 	kind, id, ref, common string
 	base                  *WorktreeBase
 	freshness             string
+	task                  *WorktreeOwnerTask
 }
 
 func ListWorktrees(d taskwork.Dependencies, s *Snapshot, o WorktreeOptions) (WorktreeListResult, error) {
@@ -188,7 +198,7 @@ func readWorktreeRepository(d taskwork.Dependencies, s *Snapshot, project worksp
 		entry := f.Entry
 		row := WorktreeItem{ProjectID: string(project), RepoID: string(repo.ID), Locator: entry.Locator, Ref: stringValue(entry.Ref), OID: stringValue(entry.OID), Clean: f.Clean, Owner: "none", OwnerFreshness: s.Freshness, Ahead: f.Ahead, Behind: f.Behind, MergedIntoBase: f.MergedIntoBase, LastCommitUTC: f.LastCommitUTC, Locked: entry.Locked, Prunable: entry.Prunable, Bare: entry.Bare, Detached: entry.Detached, Freshness: f.Freshness, Reasons: append([]string{}, f.Reasons...)}
 		if owner, ok := owners[entry.Locator]; ok {
-			row.Owner, row.OwnerID, row.OwnerFreshness, row.Base = owner.kind, stringValue(owner.id), owner.freshness, owner.base
+			row.Owner, row.OwnerID, row.OwnerFreshness, row.Base, row.OwnerTask = owner.kind, stringValue(owner.id), owner.freshness, owner.base, owner.task
 			if owner.ref != "" && entry.Ref != owner.ref || owner.common != repo.GitCommonDir {
 				row.OwnerFreshness = "stale"
 				row.Reasons = append(row.Reasons, "registered_worktree_binding_differs")
@@ -214,7 +224,7 @@ func inventoryOwners(s *Snapshot, project workspace.ProjectID, repo workspace.Re
 			if base.RepoID == repo.ID {
 				b := &WorktreeBase{"registered_epic_base", base.Locator, base.Ref, base.OID, base.Revision}
 				bases[epic.ID] = b
-				owners[base.Locator] = inventoryOwner{"epic", string(epic.ID), base.Ref, base.GitCommonDir, b, s.Freshness}
+				owners[base.Locator] = inventoryOwner{"epic", string(epic.ID), base.Ref, base.GitCommonDir, b, s.Freshness, nil}
 			}
 		}
 	}
@@ -227,14 +237,15 @@ func inventoryOwners(s *Snapshot, project workspace.ProjectID, repo workspace.Re
 			// a later checkout that happens to reuse the old physical locator.
 			continue
 		}
+		facts := &WorktreeOwnerTask{string(task.ID), string(task.ProjectID), string(task.RepoID), string(task.ParentEpicID), s.Lifecycle.Task(task.ID), s.Titles[task.ID].Title}
 		if task.Worktree != nil {
 			w := task.Worktree
-			owners[w.Locator] = inventoryOwner{"task", string(task.ID), w.Ref, w.GitCommonDir, bases[task.ParentEpicID], s.Freshness}
+			owners[w.Locator] = inventoryOwner{"task", string(task.ID), w.Ref, w.GitCommonDir, bases[task.ParentEpicID], s.Freshness, facts}
 			continue
 		}
 		for _, op := range s.Registry.WorktreeOperations {
 			if op.TaskID == task.ID {
-				owners[op.TargetLocator] = inventoryOwner{"task", string(task.ID), op.SourceRef, op.GitCommonDir, bases[task.ParentEpicID], "unknown"}
+				owners[op.TargetLocator] = inventoryOwner{"task", string(task.ID), op.SourceRef, op.GitCommonDir, bases[task.ParentEpicID], "unknown", facts}
 			}
 		}
 	}

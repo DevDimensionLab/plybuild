@@ -201,3 +201,54 @@ func TestEnsureInitialCommitNeverAdoptsOtherFiles(t *testing.T) {
 		t.Fatal("a refused call committed")
 	}
 }
+
+func TestIdentifyWithSystemGitInOneCall(t *testing.T) {
+	base := tempBase(t)
+	t.Setenv("HOME", base)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(base, "gitconfig"))
+	t.Setenv("GIT_CEILING_DIRECTORIES", base)
+	repo, bare, plain := filepath.Join(base, "repo"), filepath.Join(base, "bare.git"), filepath.Join(base, "plain")
+	for _, args := range [][]string{{"init", "-q", repo}, {"init", "-q", "--bare", bare}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	if err := os.Mkdir(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	runner := countingRunner{process.SystemRunner().Runner, &calls}
+	tests := []struct {
+		name   string
+		dir    string
+		want   Identity
+		absent bool
+	}{
+		{"root", repo, Identity{true, repo, filepath.Join(repo, ".git")}, false},
+		{"Git directory", filepath.Join(repo, ".git"), Identity{}, false},
+		{"bare", bare, Identity{}, false},
+		{"not a repository", plain, Identity{}, true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			calls = 0
+
+			identity, err := IdentifyWithin(context.Background(), runner, test.dir, base)
+
+			if identity != test.want || calls != 1 || errors.Is(err, ErrNotRepository) != test.absent || (err != nil) != test.absent {
+				t.Fatalf("IdentifyWithin = %#v, %v after %d calls", identity, err, calls)
+			}
+		})
+	}
+}
+
+type countingRunner struct {
+	process.Runner
+	calls *int
+}
+
+func (r countingRunner) Run(c process.Command) error {
+	*r.calls++
+	return r.Runner.Run(c)
+}
