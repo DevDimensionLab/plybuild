@@ -16,7 +16,7 @@ import (
 )
 
 func newMachineCommand(read func() (machine.Status, error), processes func() ([]machine.Process, error), readHistory func() (machine.History, error), labelsPath func() (string, error)) *cobra.Command {
-	group := &cobra.Command{Use: "machine", Short: "Read machine load and run heavy jobs in a queue", Args: cobra.NoArgs,
+	group := &cobra.Command{Use: "machine", Short: "Read machine load, queue heavy jobs and manage local settings", Args: cobra.NoArgs,
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil }}
 	format, withProcesses := "text", false
 	status := &cobra.Command{Use: "status", Short: "Show load per logical core and memory pressure without reading a workspace", Args: cobra.NoArgs,
@@ -39,7 +39,7 @@ func newMachineCommand(read func() (machine.Status, error), processes func() ([]
 		}}
 	status.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	status.Flags().BoolVar(&withProcesses, "processes", false, "also show the ten processes that use most CPU")
-	group.AddCommand(status, newMachineHistoryCommand(readHistory, labelsPath), newProcessLabelCommand(labelsPath))
+	group.AddCommand(status, newMachineHistoryCommand(readHistory, labelsPath), newProcessLabelCommand(labelsPath), newAnswerPlaceCommand())
 	return group
 }
 

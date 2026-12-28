@@ -87,6 +87,50 @@ func TestMachineProcessLabelNamesTheStatusRow(t *testing.T) {
 	}
 }
 
+func TestMachineAnswerPlaceDefaultsAndPersists(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	path := filepath.Join(home, ".config", "ply", "answer-place")
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		out, _, err := runMachineCommand(t, nil, nil, "", append([]string{"answer-place"}, args...)...)
+		return out, err
+	}
+	show := func(want string) {
+		t.Helper()
+		out, err := run("show", "--format", "json")
+		if err != nil || out != want+"\n" {
+			t.Fatalf("show: got %q, %v; want %s", out, err, want)
+		}
+	}
+	show(`{"value":"plyapp","set":false}`)
+	if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("config directory after read: %v", err)
+	}
+	if _, err := run("set", "terminal"); err != nil {
+		t.Fatal(err)
+	}
+	show(`{"value":"terminal","set":true}`)
+	if out, err := run("set", "other"); err == nil || out != "" {
+		t.Fatalf("invalid set: got %q, %v", out, err)
+	}
+	show(`{"value":"terminal","set":true}`)
+	if _, err := run("set", "plyapp"); err != nil {
+		t.Fatal(err)
+	}
+	show(`{"value":"plyapp","set":true}`)
+	if data, err := os.ReadFile(path); err != nil || string(data) != "plyapp\n" {
+		t.Fatalf("stored setting: got %q, %v", data, err)
+	}
+	if err := os.WriteFile(path, []byte("other\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("show", "--format", "json"); err == nil || out != "" {
+		t.Fatalf("invalid stored setting: got %q, %v", out, err)
+	}
+}
+
 func TestMachineStatusFormats(t *testing.T) {
 	pressure := "normal"
 	s := machine.Status{Kind: machine.StatusKind, SchemaVersion: 1, Cores: 16,

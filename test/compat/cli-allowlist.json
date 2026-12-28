@@ -13789,6 +13789,50 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for answer-place"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Store where the owner answers on this machine in ~/.config/ply/answer-place. When the file is absent, the owner answers in plyapp.",
+        "path": "ply machine answer-place",
+        "runnable": false,
+        "short": "Manage where the owner answers on this machine",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "answer-place"
+      },
+      "kind": "command_added",
+      "path": "ply machine answer-place"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for billing"
           }
         ],
@@ -14645,7 +14689,7 @@
         "long": "",
         "path": "ply machine",
         "runnable": false,
-        "short": "Read machine load and run heavy jobs in a queue",
+        "short": "Read machine load, queue heavy jobs and manage local settings",
         "suggest_for": null,
         "traverse_children": false,
         "use": "machine"
@@ -15457,6 +15501,50 @@
       },
       "kind": "command_added",
       "path": "ply agent policy reset"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for set"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply machine answer-place set",
+        "runnable": true,
+        "short": "Set where the owner answers",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "set <terminal|plyapp>"
+      },
+      "kind": "command_added",
+      "path": "ply machine answer-place set"
     },
     {
       "after": {
@@ -25785,6 +25873,63 @@
       },
       "kind": "command_added",
       "path": "ply agent policy show"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for show"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply machine answer-place show",
+        "runnable": true,
+        "short": "Show where the owner answers and whether it was set",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "show"
+      },
+      "kind": "command_added",
+      "path": "ply machine answer-place show"
     },
     {
       "after": {
