@@ -81,6 +81,8 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 	for _, id := range []string{installed, pushed, unpushed, failed, reverted, undelivered} {
 		w.closed(id)
 	}
+	w.backlog(t, "type", "--project", "example", w.first, "funksjon")
+	w.backlog(t, "type", "--project", "example", installed, "feil")
 	w.record("installed", fmt.Sprintf(`"status":"installed","pushed_oid":"b","backlog_items":[%q],"integrated_at":%q,"installed_at":%q`, installed, pipelineAt(6), pipelineAt(7)))
 	w.record("pushed", fmt.Sprintf(`"status":"integrated","pushed_oid":"b","backlog_items":[%q],"integrated_at":%q,"installed_at":null`, pushed, pipelineAt(8)))
 	w.record("unpushed", fmt.Sprintf(`"status":"integrated","pushed_oid":null,"backlog_items":[%q],"integrated_at":%q,"installed_at":null`, unpushed, pipelineAt(8)))
@@ -109,10 +111,10 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 	wantJSON := fmt.Sprintf(`{"kind":"PlyBacklogPipeline@1","schema_version":1,"project":"example","limit":10,
 		"counts":{"queue":1,"design":0,"development":1,"review":0,"test":0,"prod":2},
 		"items":[
-			{"id":%q,"title":"second","agent":"plan","repos":[],"phase":"queue","since":%q,"waits_on":null},
-			{"id":%q,"title":"first","agent":"plan","repos":[],"phase":"development","since":%q,"waits_on":null},
-			{"id":%q,"title":"Closed %s","agent":"plan","repos":["code"],"phase":"prod","since":%q,"waits_on":null},
-			{"id":%q,"title":"Closed %s","agent":"plan","repos":["code"],"phase":"prod","since":%q,"waits_on":null}],
+			{"id":%q,"title":"second","type":null,"agent":"plan","repos":[],"phase":"queue","since":%q,"waits_on":null},
+			{"id":%q,"title":"first","type":"funksjon","agent":"plan","repos":[],"phase":"development","since":%q,"waits_on":null},
+			{"id":%q,"title":"Closed %s","type":null,"agent":"plan","repos":["code"],"phase":"prod","since":%q,"waits_on":null},
+			{"id":%q,"title":"Closed %s","type":"feil","agent":"plan","repos":["code"],"phase":"prod","since":%q,"waits_on":null}],
 		"waits":[],
 		"workers":[],
 		"sources":[{"source":"epics","status":"ok"},{"source":"deliveries","status":"ok"},{"source":"agents","status":"ok"},{"source":"machine-queue","status":"ok"}],

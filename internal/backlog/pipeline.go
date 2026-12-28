@@ -59,6 +59,7 @@ type PipelineCounts struct {
 type PipelineItem struct {
 	ID      string        `json:"id"`
 	Title   string        `json:"title"`
+	Type    *Type         `json:"type"`
 	Agent   string        `json:"agent"`
 	Repos   []string      `json:"repos"`
 	Phase   PipelinePhase `json:"phase"`
@@ -114,6 +115,9 @@ func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
 	waits := []PipelineWait{}
 	for _, item := range items {
 		entry := pipelineEntry{item: PipelineItem{ID: item.ID, Title: item.Title, Agent: item.Agent, Repos: append([]string{}, item.Repos...)}}
+		if item.Type != "" {
+			entry.item.Type = &item.Type
+		}
 		switch delivered, ok := facts.Delivered[item.ID]; {
 		case item.Status == StatusDone && !ok:
 			continue
