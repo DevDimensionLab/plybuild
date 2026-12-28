@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -326,6 +327,58 @@ func TestEpicArchiveShowChecksTheEvidenceOfTheMovedEpic(t *testing.T) {
 	if _, err := ShowTask(x.f.dependencies, "retire-task"); err == nil {
 		t.Fatal("show of the moved Task accepted changed evidence")
 	}
+}
+
+func TestPipelineKeepsArchivedEpicPeriodsWithUnreadableTaskEvidence(t *testing.T) {
+	t.Parallel()
+	const itemID = "20261001-12345678"
+	x := newArchivedEpicFixtureWith(t, func(x taskRetireFixture) {
+		work := testWork(t, filepath.Dir(x.f.wrapper))
+		err := x.f.dependencies.WorkItems.WithLock(work, func(session WorkItemStoreSession) error {
+			registry, err := session.Snapshot()
+			if err != nil {
+				return err
+			}
+			clock := fixedWorkClock{value: time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)}
+			if err := recordEpicBacklogItems(&registry.Epics[0], []string{itemID}, clock); err != nil {
+				return err
+			}
+			return session.Publish(registry)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	x.move(t)
+	archive, err := x.f.dependencies.WorkItems.SnapshotArchive(x.work)
+	if err != nil || len(archive) != 1 || len(archive[0].integrationEvidenceRefs) == 0 {
+		t.Fatalf("archive = %v %v", archive, err)
+	}
+	evidence := taskContentPath(x.work, integrationEvidenceKind, archive[0].integrationEvidenceRefs[0])
+	if err := os.Rename(evidence, evidence+".unavailable"); err != nil {
+		t.Fatal(err)
+	}
+
+	periods, folders, err := PipelineEpicBacklogWork(x.work)
+	if err != nil {
+		t.Fatalf("read pipeline periods: %v", err)
+	}
+	if _, found := folders.Epic(x.epic); found {
+		t.Fatal("pipeline treats the archived Epic as active")
+	}
+	pipeline := backlog.NewPipeline([]backlog.Summary{
+		{ID: itemID, Status: backlog.StatusOpen, CreatedAt: "2026-10-01T08:00:00Z"},
+	}, backlog.PipelineFacts{Work: periods}, 10)
+	if len(pipeline.Items) != 1 || pipeline.Items[0].Phase != backlog.PipelineQueue ||
+		pipeline.Items[0].Since == nil || *pipeline.Items[0].Since != "2026-10-02T08:00:00Z" {
+		t.Fatalf("queue item did not keep the end of the Epic period: %+v", pipeline.Items)
+	}
+	path := filepath.Join(x.work.Archive(), archivedEpicName("epic"))
+	if err := os.WriteFile(path, []byte("not an Epic registry\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = PipelineEpicBacklogWork(x.work)
+	requireWorkClass(t, err, workspace.ErrorWorkStoreConflict)
 }
 
 // newTask adopts an active Epic "second" from main and creates Task

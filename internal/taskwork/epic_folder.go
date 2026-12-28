@@ -1,12 +1,15 @@
 package taskwork
 
 import (
+	"errors"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"gopkg.in/yaml.v3"
 )
 
 // ActiveEpic is an active Epic and the backlog items it names.
@@ -35,6 +38,15 @@ type epicFolder struct {
 // Epics.
 func EpicBacklogWork(work workspace.ProjectWork) (backlog.Periods, EpicFolders, error) {
 	registry, err := newSystemWorkItemStore().snapshotHistory(work)
+	return epicBacklogWork(work, registry, err)
+}
+
+func PipelineEpicBacklogWork(work workspace.ProjectWork) (backlog.Periods, EpicFolders, error) {
+	registry, err := newSystemWorkItemStore().snapshotHistoryWithArchive(work, decodeArchivedEpicBacklog)
+	return epicBacklogWork(work, registry, err)
+}
+
+func epicBacklogWork(work workspace.ProjectWork, registry WorkItemRegistry, err error) (backlog.Periods, EpicFolders, error) {
 	if err != nil {
 		return nil, EpicFolders{}, err
 	}
@@ -44,6 +56,33 @@ func EpicBacklogWork(work workspace.ProjectWork) (backlog.Periods, EpicFolders, 
 	}
 	active := func(id EpicID) bool { return lifecycle.Epic(id) == LifecycleActive }
 	return epicBacklogPeriods(registry, lifecycle, work.Project), newEpicFolders(registry, work.Project, active), nil
+}
+
+func decodeArchivedEpicBacklog(_ workspace.ProjectWork, raw []byte) (WorkItemRegistry, error) {
+	root, err := storedRegistryNode(raw)
+	if err != nil {
+		return WorkItemRegistry{}, err
+	}
+	epics := registryNodeField(root, "epics")
+	if epics == nil || epics.Kind != yaml.SequenceNode || epics.Tag != "!!seq" || len(epics.Content) != 1 {
+		return WorkItemRegistry{}, errors.New("archive must contain one Epic")
+	}
+	node := epics.Content[0]
+	var epic EpicRecord
+	if err := validateYAMLNodeShape(node, reflect.TypeOf(epic), "epics[0]"); err != nil {
+		return WorkItemRegistry{}, err
+	}
+	if err := node.Decode(&epic); err != nil {
+		return WorkItemRegistry{}, err
+	}
+	validation := workItemRegistryValidation{
+		worktreeOwners: map[WorktreeID]string{},
+		resourceOwners: map[string]string{},
+	}
+	if err := validation.validateEpic(epic); err != nil {
+		return WorkItemRegistry{}, err
+	}
+	return WorkItemRegistry{Epics: []EpicRecord{epic}}, nil
 }
 
 // newEpicFolders keeps the locators the registry records for the active

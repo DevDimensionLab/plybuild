@@ -19,6 +19,10 @@ func archivedEpicName(id EpicID) string { return string(id) + ".yaml" }
 // SnapshotArchive reads every archived Epic of work, each as the registry of
 // that Epic and everything it owns, with its evidence checked.
 func (store *systemWorkItemStore) SnapshotArchive(work workspace.ProjectWork) ([]WorkItemRegistry, error) {
+	return readEpicArchive(work, store.decodeStoredRegistry)
+}
+
+func readEpicArchive(work workspace.ProjectWork, decode func(workspace.ProjectWork, []byte) (WorkItemRegistry, error)) ([]WorkItemRegistry, error) {
 	entries, err := os.ReadDir(work.Archive())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -35,22 +39,28 @@ func (store *systemWorkItemStore) SnapshotArchive(work workspace.ProjectWork) ([
 		if !ok || validateWorkIdentifier("Epic", id) != nil {
 			return nil, workspace.WorkError(workspace.ErrorWorkStoreConflict, fmt.Sprintf("the archive %s holds %s, which is not an archived Epic", work.Archive(), entry.Name()), nil)
 		}
-		registry, _, err := store.readArchivedEpic(work, EpicID(id))
+		registry, found, err := readArchivedEpic(work, EpicID(id), decode)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, registry)
+		if found {
+			out = append(out, registry)
+		}
 	}
 	return out, nil
 }
 
 func (store *systemWorkItemStore) readArchivedEpic(work workspace.ProjectWork, id EpicID) (WorkItemRegistry, bool, error) {
+	return readArchivedEpic(work, id, store.decodeStoredRegistry)
+}
+
+func readArchivedEpic(work workspace.ProjectWork, id EpicID, decode func(workspace.ProjectWork, []byte) (WorkItemRegistry, error)) (WorkItemRegistry, bool, error) {
 	raw, found, err := readWorkspaceMetadata(work.Archive(), archivedEpicName(id))
 	if err != nil || !found {
 		return WorkItemRegistry{}, found, err
 	}
 	path := work.Archive() + string(os.PathSeparator) + archivedEpicName(id)
-	registry, err := store.decodeStoredRegistry(work, raw)
+	registry, err := decode(work, raw)
 	if err != nil {
 		return WorkItemRegistry{}, true, workspace.WorkError(workspace.ErrorWorkStoreConflict, fmt.Sprintf("invalid archived Epic %s: %v", path, err), err)
 	}
@@ -147,11 +157,15 @@ func joinRegistries(registries ...WorkItemRegistry) WorkItemRegistry {
 
 // snapshotHistory is the registry of work joined with its archive.
 func (store *systemWorkItemStore) snapshotHistory(work workspace.ProjectWork) (WorkItemRegistry, error) {
+	return store.snapshotHistoryWithArchive(work, store.decodeStoredRegistry)
+}
+
+func (store *systemWorkItemStore) snapshotHistoryWithArchive(work workspace.ProjectWork, decode func(workspace.ProjectWork, []byte) (WorkItemRegistry, error)) (WorkItemRegistry, error) {
 	registry, err := store.SnapshotRegistrations(work)
 	if err != nil {
 		return WorkItemRegistry{}, err
 	}
-	parts, err := store.SnapshotArchive(work)
+	parts, err := readEpicArchive(work, decode)
 	if err != nil {
 		return WorkItemRegistry{}, err
 	}
