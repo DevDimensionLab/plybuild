@@ -78,10 +78,13 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 		return Record{}, err
 	}
 	if found {
-		switch {
-		case rec.Status == StatusReverted || rec.RevertIntent != nil:
+		if rec.Status == StatusReverted || rec.RevertIntent != nil {
 			return rec, fail(ClassState, "delivery %s is reverted or being reverted; run ply delivery revert %s", id, id)
-		case rec.Status != StatusInstallFailed:
+		}
+		if err := checkRecordedEpic(in, rec); err != nil {
+			return Record{}, err
+		}
+		if rec.Status != StatusInstallFailed {
 			return rec, nil
 		}
 		reapproved, err := authorize(&rec, in, p)
@@ -151,6 +154,31 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 		return Record{}, err
 	}
 	return complete(in.Dir, in.Target, &rec, base, StatusInstalled, false, p)
+}
+
+func checkRecordedEpic(in AcceptInput, rec Record) error {
+	head, err := git(in.Target, "branch", "--list", "--format=%(objectname)", "--", strings.TrimPrefix(in.EpicRef, "refs/heads/"))
+	if err != nil || head == rec.ApprovedOID {
+		return err
+	}
+	if rec.Status == StatusInstallFailed {
+		if head == "" {
+			head = "(missing)"
+		}
+		return fail(ClassState, "Installation of %s for Epic %s failed. %s is now at %s. To retry, restore the Epic branch to the approved commit %s. To deliver new changes, create a new Epic from %s.", rec.IntegratedOID, rec.EpicID, in.EpicRef, head, rec.ApprovedOID, rec.TargetRef)
+	}
+	if head == "" || head == rec.IntegratedOID {
+		return nil
+	}
+	tree, err := git(in.Target, "rev-parse", "--verify", head+"^{tree}")
+	if err != nil {
+		return err
+	}
+	trees, err := git(in.Target, "rev-parse", rec.IntegratedOID+"^{tree}", rec.TargetRef+"^{tree}")
+	if err != nil || slices.Contains(strings.Fields(trees), tree) {
+		return err
+	}
+	return fail(ClassState, "Epic %s was delivered at %s and now points to %s. Create a new Epic from %s and bring the new commits into it.", rec.EpicID, rec.IntegratedOID, head, rec.TargetRef)
 }
 
 // authorize checks the approval against the approved commit, or records the

@@ -129,6 +129,55 @@ func TestDeliveryAcceptAndRevertUpdateLinkedBacklogItems(t *testing.T) {
 	check(done.ID, backlog.StatusDone)
 }
 
+func TestDeliveryAcceptAfterKeepingWorktree(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	epic := filepath.Join(f.root, "epic")
+	args := []string{"accept", "epic", "--repo", "repo", "--mandate", "--keep-worktree", "--format", "json"}
+	first, err := f.delivery(t, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := f.delivery(t, args...); err != nil || again != first {
+		t.Fatalf("accept without new commits: %s, %v; want %s", again, err, first)
+	}
+
+	if err := os.WriteFile(filepath.Join(epic, "work.txt"), []byte("follow-up\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loopGit(t, epic, "commit", "-am", "follow-up")
+	head := loopGit(t, epic, "rev-parse", "HEAD")
+	delivered := loopGit(t, f.repo, "rev-parse", "main")
+	out, err := f.delivery(t, args...)
+	if err == nil || out != "" {
+		t.Fatalf("accept of new commit %s: output %q, error %v", head, out, err)
+	}
+	for _, want := range []string{delivery.ClassState, "Epic epic", delivered, head, "new Epic from refs/heads/main"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q should contain %q", err, want)
+		}
+	}
+	if loopGit(t, f.repo, "rev-parse", "main") != delivered || loopGit(t, f.remote, "rev-parse", "main") != delivered {
+		t.Fatal("refused delivery moved main")
+	}
+}
+
+func TestDeliveryAcceptAfterRetiringWorktree(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	args := []string{"accept", "epic", "--repo", "repo", "--mandate", "--format", "json"}
+	first, err := f.delivery(t, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if branches := loopGit(t, f.repo, "branch", "--list", "epic"); branches != "" {
+		t.Fatalf("Epic branch still exists: %s", branches)
+	}
+	if again, err := f.delivery(t, args...); err != nil || again != first {
+		t.Fatalf("accept after retirement: %s, %v; want %s", again, err, first)
+	}
+}
+
 func TestDeliveryLeavesArchivedBacklogItemsInTheArchive(t *testing.T) {
 	t.Parallel()
 	f := newDeliveryFixture(t)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -213,6 +214,98 @@ func TestAcceptIntegratesInstallsAndPushes(t *testing.T) {
 	}
 }
 
+func TestAcceptDoesNotReportNewCommitAsInstalled(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	first, err := f.accept(t, "hiq_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, f.epic, "epic.txt", "follow-up\n")
+	run(t, f.epic, "rebase", "--onto", first.IntegratedOID, first.ApprovedOID)
+	head := run(t, f.epic, "rev-parse", "HEAD")
+	_, err = f.accept(t, "hiq_1")
+	requireStateError(t, err, first.IntegratedOID, head, "new Epic from refs/heads/main")
+	f.head, f.answers["hiq_2"] = head, "godta"
+	_, err = f.accept(t, "hiq_2")
+	requireStateError(t, err, first.IntegratedOID, head, "new Epic from refs/heads/main")
+	if f.read(t, "installs") != first.IntegratedOID || run(t, f.remote, "rev-parse", "main") != first.IntegratedOID {
+		t.Fatal("refused delivery installed or pushed a commit")
+	}
+}
+
+func requireStateError(t *testing.T, err error, details ...string) {
+	t.Helper()
+	requireClass(t, err, ClassState)
+	for _, detail := range details {
+		if !strings.Contains(err.Error(), detail) {
+			t.Errorf("error %q should contain %q", err, detail)
+		}
+	}
+}
+
+func TestAcceptReturnsStoredDeliveryWithoutNewContent(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	first, err := f.accept(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.answers["hiq_9"] = "avvis"
+	checkStored := func() {
+		t.Helper()
+		again, err := f.accept(t, "hiq_9")
+		if err != nil || !reflect.DeepEqual(again, first) || f.read(t, "installs") != first.IntegratedOID {
+			t.Fatalf("repeat accept: %+v, %v; want stored %+v", again, err, first)
+		}
+	}
+	checkStored()
+	run(t, f.epic, "reset", "--hard", first.IntegratedOID)
+	checkStored()
+	next := commitFile(t, f.repo, "other.txt", "later target change\n")
+	run(t, f.repo, "push", f.remote, "main")
+	run(t, f.epic, "commit", "--allow-empty", "-m", "same delivered content")
+	checkStored()
+	run(t, f.epic, "reset", "--hard", next)
+	run(t, f.epic, "commit", "--allow-empty", "-m", "same current target content")
+	checkStored()
+}
+
+func TestAcceptRequiresApprovedCommitToResumeFailedInstall(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	broken := filepath.Join(f.state, "broken")
+	write(t, broken, "")
+	first, err := f.accept(t, "hiq_1")
+	requireClass(t, err, ClassInstallFailed)
+	if err := os.Remove(broken); err != nil {
+		t.Fatal(err)
+	}
+	checkStopped := func(approval, head string) {
+		t.Helper()
+		_, err := f.accept(t, approval)
+		requireStateError(t, err, first.IntegratedOID, head, "restore", first.ApprovedOID, "new Epic from refs/heads/main")
+	}
+	newHead := commitFile(t, f.epic, "epic.txt", "follow-up\n")
+	checkStopped("", newHead)
+	checkStopped("hiq_1", newHead)
+	f.head, f.answers["hiq_2"] = newHead, "godta"
+	checkStopped("hiq_2", newHead)
+	run(t, f.epic, "reset", "--hard", first.IntegratedOID)
+	checkStopped("", first.IntegratedOID)
+	run(t, f.epic, "branch", "-m", "saved-epic")
+	checkStopped("", "(missing)")
+	run(t, f.epic, "branch", "-m", "epic")
+	if f.read(t, "installs") != first.IntegratedOID || run(t, f.remote, "rev-parse", "main") != f.base {
+		t.Fatal("refused retry installed or pushed a commit")
+	}
+	run(t, f.epic, "reset", "--hard", first.ApprovedOID)
+	resumed, err := f.accept(t, "")
+	if err != nil || resumed.Status != StatusInstalled || resumed.IntegratedOID != first.IntegratedOID {
+		t.Fatalf("retry at approved commit: %+v, %v", resumed, err)
+	}
+}
+
 func TestAcceptRefusesCheckoutOffTheRemoteDefaultBranch(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, true)
@@ -315,12 +408,20 @@ func TestAcceptRecordsOnlyAfterPush(t *testing.T) {
 	if _, err := Load(f.dir, "epic.repo"); err == nil {
 		t.Fatal("recorded before the push")
 	}
+	commitFile(t, f.epic, "epic.txt", "follow-up\n")
+	_, err = f.accept(t, "")
+	requireClass(t, err, ClassTargetMoved)
+	run(t, f.epic, "reset", "--hard", f.head)
 	rec, err := f.accept(t, "")
 	if err != nil || rec.Status != StatusInstalled || f.integrations != 1 || len(strings.Fields(f.read(t, "installs"))) != 2 || len(f.journals) != 2 {
 		t.Fatalf("retry %+v %v, %d integrations, installs %q", rec, err, f.integrations, f.read(t, "installs"))
 	}
 	if run(t, f.remote, "rev-parse", "main") != rec.IntegratedOID {
 		t.Fatal("retry not pushed")
+	}
+	again, err := f.accept(t, "")
+	if err != nil || !reflect.DeepEqual(again, rec) {
+		t.Fatalf("repeat after push retry: %+v, %v; want %+v", again, err, rec)
 	}
 }
 
