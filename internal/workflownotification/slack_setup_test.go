@@ -38,7 +38,7 @@ func noPrompt(t *testing.T) func(string) (string, error) {
 func (f *setupFixture) files(t *testing.T) map[string]string {
 	t.Helper()
 	found := map[string]string{}
-	for _, leaf := range []string{"route.json", "webhook"} {
+	for _, leaf := range []string{"route.json", "webhook", dispatchFile} {
 		raw, err := os.ReadFile(filepath.Join(f.config, leaf))
 		if err == nil {
 			found[leaf] = string(raw)
@@ -49,34 +49,32 @@ func (f *setupFixture) files(t *testing.T) map[string]string {
 	return found
 }
 
-func TestSlackSetupWritesTheRouteAndPrivateWebhook(t *testing.T) {
+func TestSlackSetupWritesTheSwitchAndPreservesTheExistingBinding(t *testing.T) {
 	f := newSetupFixture(t)
-	out, err := SetupSlack(f.deps)
+	if err := os.MkdirAll(f.config, 0700); err != nil {
+		t.Fatal(err)
+	}
 	route := filepath.Join(f.config, "route.json")
-	if want := (Setup{"ply.workflow.notification-setup", 1, route, f.state}); err != nil || out != want {
+	want := "Existing binding bytes"
+	if err := os.WriteFile(route, []byte(want), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := SetupSlack(f.deps, true, false)
+	if err != nil || out.State != dispatchEnabled {
 		t.Fatalf("setup: %+v, %v", out, err)
 	}
-	// Recorded from bootstrap.py: sorted, compact JSON with one newline. Other
-	// bytes change the route's sha, and stored notifications give route_changed.
-	want := `{"channel_label":"ply-log","kind":"ply.workflow.notification-route","name":"ply-log","schema_version":1,"state_root":"` + f.state +
-		`","transport":"slack_incoming_webhook","webhook_env":"PLY_SLACK_WEBHOOK_URL"}` + "\n"
-	if files := f.files(t); files["route.json"] != want || files["webhook"] != syntheticSecret {
-		t.Fatalf("files: %q", files)
+	if files := f.files(t); files["route.json"] != want || files["webhook"] != syntheticSecret || files[dispatchFile] != dispatchEnabled+"\n" {
+		t.Fatalf("setup did not preserve the binding and write both settings")
 	}
-	for path, mode := range map[string]os.FileMode{route: 0600, filepath.Join(f.config, "webhook"): 0600, f.config: 0700, f.state: 0700} {
+	for path, mode := range map[string]os.FileMode{filepath.Join(f.config, dispatchFile): 0600, filepath.Join(f.config, "webhook"): 0600, f.config: 0700, f.state: 0700} {
 		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != mode {
 			t.Fatalf("%s: %v, %v", path, info, err)
 		}
 	}
-	entries, err := os.ReadDir(f.state)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("setup stored or sent something: %v, %v", entries, err)
+	if _, err := os.Stat(filepath.Join(f.state, "state.json")); !os.IsNotExist(err) {
+		t.Fatalf("setup wrote a notification: %v", err)
 	}
-	// The written route is the default route, and a second setup changes nothing.
-	if resolved, err := resolveRoute(f.deps, ""); err != nil || resolved.sha != Digest([]byte(want)) || resolved.StateRoot != f.state {
-		t.Fatalf("default route: %+v, %v", resolved, err)
-	}
-	if again, err := SetupSlack(f.deps); err != nil || again != out || f.files(t)["route.json"] != want {
+	if again, err := SetupSlack(f.deps, true, false); err != nil || again != out || f.files(t)["route.json"] != want {
 		t.Fatalf("second setup: %+v, %v", again, err)
 	}
 }
@@ -114,50 +112,36 @@ func TestSlackSetupTakesTheWebhookFromEnvironmentThenFileThenHiddenInput(t *test
 			if c.prompt != nil {
 				f.deps.HiddenInput = c.prompt
 			}
-			_, err := SetupSlack(f.deps)
+			_, err := SetupSlack(f.deps, true, false)
 			if c.code != "" {
 				if _, statErr := os.Stat(f.config); exitOf(err) != 2 || reasonCode(err) != c.code || !os.IsNotExist(statErr) {
 					t.Fatalf("want %s and nothing written, got %v, %v", c.code, err, statErr)
 				}
 				return
 			}
-			if files := f.files(t); err != nil || files["webhook"] != c.want || files["route.json"] == "" {
+			if files := f.files(t); err != nil || files["webhook"] != c.want || files[dispatchFile] != dispatchEnabled+"\n" {
 				t.Fatalf("setup: %v, files %q", err, files)
 			}
 		})
 	}
 }
 
-func TestSlackSetupRefusesOtherExistingContent(t *testing.T) {
+func TestSlackSetupRefusesADifferentExistingWebhook(t *testing.T) {
+	f := newSetupFixture(t)
+	if err := os.MkdirAll(f.config, 0700); err != nil {
+		t.Fatal(err)
+	}
 	const otherSecret = "https://hooks.slack.com/services/TOTHER/BOTHER/otherOnly"
-	for name, existing := range map[string]map[string]string{
-		"another route":   {"route.json": `{"kind":"ply.workflow.notification-route"}`},
-		"another webhook": {"webhook": otherSecret},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newSetupFixture(t)
-			if err := os.MkdirAll(f.config, 0700); err != nil {
-				t.Fatal(err)
-			}
-			for leaf, content := range existing {
-				if err := os.WriteFile(filepath.Join(f.config, leaf), []byte(content), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			_, err := SetupSlack(f.deps)
-			if exitOf(err) != 4 || reasonCode(err) != "setup_conflict" {
-				t.Fatalf("want setup_conflict, got %v", err)
-			}
-			files := f.files(t)
-			if _, statErr := os.Stat(f.state); len(files) != 1 || !os.IsNotExist(statErr) {
-				t.Fatalf("a refused setup wrote something: files %q, state %v", files, statErr)
-			}
-			for leaf, content := range existing {
-				if files[leaf] != content {
-					t.Fatalf("%s was replaced: %q", leaf, files[leaf])
-				}
-			}
-		})
+	if err := os.WriteFile(filepath.Join(f.config, "webhook"), []byte(otherSecret), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := SetupSlack(f.deps, true, false)
+	if exitOf(err) != 4 || reasonCode(err) != "setup_conflict" {
+		t.Fatalf("want setup_conflict, got %v", err)
+	}
+	files := f.files(t)
+	if _, statErr := os.Stat(f.state); len(files) != 1 || files["webhook"] != otherSecret || !os.IsNotExist(statErr) {
+		t.Fatalf("a refused setup changed files or created state, stat error: %v", statErr)
 	}
 }
 
@@ -177,7 +161,7 @@ func TestSlackSetupRefusesAWebhookFileThatIsNotExactlyPrivate(t *testing.T) {
 			if err := os.WriteFile(webhook, []byte(syntheticSecret), 0400); err != nil {
 				t.Fatal(err)
 			}
-			_, err := SetupSlack(f.deps)
+			_, err := SetupSlack(f.deps, true, false)
 			info, statErr := os.Stat(webhook)
 			if exitOf(err) != 4 || reasonCode(err) != "setup_conflict" || statErr != nil || info.Mode().Perm() != 0400 || len(f.files(t)) != 1 {
 				t.Fatalf("want setup_conflict and an untouched file, got %v, %v, files %q", err, info, f.files(t))

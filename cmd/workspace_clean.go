@@ -49,7 +49,7 @@ func systemWorkspaceCleanEnv() workspaceCleanEnv {
 		send: func(root string, alert notification.WorkspaceCleanAlert) (string, error) {
 			d := notification.SystemDependencies()
 			d.Getwd = func() (string, error) { return root, nil }
-			return notification.SendWorkspaceCleanAlert(d, "", alert)
+			return notification.SendWorkspaceCleanAlert(d, alert)
 		},
 	}
 }

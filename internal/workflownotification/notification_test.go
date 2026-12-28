@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +43,7 @@ func newFixture(t *testing.T) *fixture {
 	if e != nil {
 		t.Fatal(e)
 	}
+	t.Setenv("HOME", root)
 	f := &fixture{root: root}
 	work := filepath.Join(root, "worktree")
 	if e = os.Mkdir(work, 0700); e != nil {
@@ -57,15 +57,27 @@ func newFixture(t *testing.T) *fixture {
 	if e = os.WriteFile(filepath.Join(work, "return.json"), []byte(`{"private":"PRIVATE_SOURCE_SENTINEL"}`), 0600); e != nil {
 		t.Fatal(e)
 	}
-	f.request = Request{Kind: "ply.workflow.notification-request", SchemaVersion: documentlessSchema, Route: "fixture", Source: Source{Kind: "external", Activity: "notification/tests", Run: "run-1", Worktree: work},
+	f.request = Request{Kind: "ply.workflow.notification-request", SchemaVersion: documentlessSchema, Route: defaultRouteName, Source: Source{Kind: "external", Activity: "notification/tests", Run: "run-1", Worktree: work},
 		Event:        &Event{ID: "event-1", Type: "agent_finished", OccurredAt: "2026-10-04T14:00:00Z", Phase: "after_start"},
 		Public:       Public{TaskTitle: "Varsler", Summary: "Ferdig.", NextAction: "No action required.", NextActor: "coordinator", Status: "done"},
 		Presentation: &Presentation{Provider: "claude", OriginCWD: origin, ContextRoot: root, Context: "ply/planning", Timezone: "Europe/Oslo", LocalOccurredAt: "2026-10-04T16:00:00+02:00"}}
 	f.request.Sender.ActorClaim = "fixture-only"
-	f.route = Route{"ply.workflow.notification-route", 1, "fixture", "slack_incoming_webhook", "#fixture", "FIXTURE_WEBHOOK", filepath.Join(root, "state")}
-	f.input = Input{Operation: "send", File: filepath.Join(root, "request.json"), Route: filepath.Join(root, "route.json")}
+	config := notificationConfigDir(root)
+	f.route = Route{"ply.workflow.notification-route", 1, defaultRouteName, "slack_incoming_webhook", defaultRouteName, quotaAlertWebhook, notificationStateRoot(root)}
+	for _, dir := range []string{config, filepath.Dir(f.route.StateRoot)} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON(t, filepath.Join(config, "route.json"), f.route)
+	for leaf, value := range map[string]string{dispatchFile: dispatchEnabled + "\n", "webhook": syntheticSecret} {
+		if err := os.WriteFile(filepath.Join(config, leaf), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.input = Input{Operation: "send", File: filepath.Join(root, "request.json")}
 	f.save(t)
-	f.deps = Dependencies{Getwd: func() (string, error) { return work, nil }, Now: func() time.Time { return time.Date(2026, 10, 3, 19, 0, 0, 0, time.UTC) }, LookupEnv: func(string) (string, bool) { return syntheticSecret, true }, Transport: func(context.Context, string, []byte) Observation {
+	f.deps = Dependencies{Getwd: func() (string, error) { return work, nil }, Now: func() time.Time { return time.Date(2026, 10, 3, 19, 0, 0, 0, time.UTC) }, Transport: func(context.Context, string, []byte) Observation {
 		f.posts++
 		return Observation{Status: 200, Body: []byte("ok"), Dispatch: "started"}
 	}}
@@ -73,7 +85,6 @@ func newFixture(t *testing.T) *fixture {
 }
 func (f *fixture) save(t *testing.T) {
 	writeJSON(t, f.input.File, f.request)
-	writeJSON(t, f.input.Route, f.route)
 }
 func (f *fixture) preview(t *testing.T) Preview {
 	t.Helper()
@@ -111,7 +122,6 @@ func stateBytes(t *testing.T, f *fixture) []byte {
 func localReturn(f *fixture) string { return filepath.Join(f.request.Source.Worktree, "return.json") }
 func TestAgentEventJourneyPreservesLocalReturn(t *testing.T) {
 	f := newFixture(t)
-	f.input.Route = "../route.json"
 	f.input.File = "../request.json"
 	before, e := os.ReadFile(localReturn(f))
 	if e != nil {
@@ -177,11 +187,11 @@ func TestStoredNotificationShowAndListExposeSummary(t *testing.T) {
 	if _, err := f.apply(t, preview); err != nil {
 		t.Fatal(err)
 	}
-	show, err := Execute(f.deps, Input{Operation: "show", ID: preview.ID, Route: f.input.Route})
+	show, err := Execute(f.deps, Input{Operation: "show", ID: preview.ID})
 	if err != nil || show.(Result).Summary == nil || *show.(Result).Summary != "Ferdig." {
 		t.Fatalf("show summary=%v, error=%v", show.(Result).Summary, err)
 	}
-	listed, err := Execute(f.deps, Input{Operation: "list", Route: f.input.Route})
+	listed, err := Execute(f.deps, Input{Operation: "list"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +223,7 @@ func TestStoredNotificationShowAndListExposeSummary(t *testing.T) {
 }
 
 func TestStrictInputAndPathBoundaries(t *testing.T) {
-	for _, variant := range []string{"duplicate", "nested-unknown", "invalid-utf8", "surrogate", "float", "null-schema", "bool-schema", "oversize", "source-duplicate", "request-symlink", "parent-symlink", "state-symlink", "state-permissions", "missing-worktree", "missing-state-parent", "credential-in-actor", "webhook-in-channel", "mention", "source-worktree-symlink"} {
+	for _, variant := range []string{"duplicate", "nested-unknown", "invalid-utf8", "surrogate", "float", "null-schema", "bool-schema", "oversize", "source-duplicate", "request-symlink", "parent-symlink", "state-symlink", "state-permissions", "missing-worktree", "credential-in-actor", "mention", "source-worktree-symlink"} {
 		t.Run(variant, func(t *testing.T) {
 			f := newFixture(t)
 			switch variant {
@@ -262,14 +272,8 @@ func TestStrictInputAndPathBoundaries(t *testing.T) {
 				os.Chmod(f.route.StateRoot, 0755)
 			case "missing-worktree":
 				os.RemoveAll(f.request.Source.Worktree)
-			case "missing-state-parent":
-				f.route.StateRoot = filepath.Join(f.root, "absent", "state")
-				f.save(t)
 			case "credential-in-actor":
 				f.request.Sender.ActorClaim = syntheticSecret
-				f.save(t)
-			case "webhook-in-channel":
-				f.route.ChannelLabel = syntheticSecret
 				f.save(t)
 			case "mention":
 				f.request.Public.TaskTitle = "Notify @HeRe"
@@ -375,7 +379,6 @@ func TestNotificationProcessHelper(t *testing.T) {
 		os.Exit(80)
 	}
 	d := SystemDependencies()
-	d.LookupEnv = func(string) (string, bool) { return syntheticSecret, true }
 	d.Now = func() time.Time { return time.Date(2026, 10, 3, 19, 0, 0, 0, time.UTC) }
 	d.Transport = func(context.Context, string, []byte) Observation {
 		f, e := os.OpenFile(os.Getenv("PLY_NOTIFICATION_POST_LOG"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
@@ -560,27 +563,6 @@ func TestStateRootReplacementAfterReservationNeverDispatches(t *testing.T) {
 		t.Fatal("root swap dispatched")
 	}
 }
-func TestDocumentationFixturePassesRealValidator(t *testing.T) {
-	f := newFixture(t)
-	base := filepath.Join("..", "..", "test", "fixtures", "notification-docs")
-	for _, name := range []string{"route.json", "request.json"} {
-		b, e := os.ReadFile(filepath.Join(base, name))
-		if e != nil {
-			t.Fatal(e)
-		}
-		b = bytes.ReplaceAll(b, []byte("/private/tmp/ply-notification-example"), []byte(f.root))
-		if e = os.WriteFile(filepath.Join(f.root, name), b, 0600); e != nil {
-			t.Fatal(e)
-		}
-	}
-	f.input.Route = filepath.Join(f.root, "route.json")
-	f.input.File = filepath.Join(f.root, "request.json")
-	p := f.preview(t)
-	if _, e := f.apply(t, p); e != nil {
-		t.Fatal(e)
-	}
-}
-
 func TestNotificationShowPreservesSessionSender(t *testing.T) {
 	for _, sender := range []*Sender{nil, {Name: "planner", Actor: "codex:session"}} {
 		f := newFixture(t)
@@ -590,7 +572,7 @@ func TestNotificationShowPreservesSessionSender(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.deps.Sender = func() (*Sender, error) { t.Fatal("readback looked up current sender"); return nil, nil }
-		out, err := Execute(f.deps, Input{Operation: "show", ID: p.ID, Route: f.input.Route})
+		out, err := Execute(f.deps, Input{Operation: "show", ID: p.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -620,7 +602,7 @@ func TestNotificationListReadsStoredEventsWithoutCredentials(t *testing.T) {
 		since string
 		count int
 	}{{"", 2}, {"2026-10-01T14:00:00+02:00", 1}, {"2026-10-02T12:00:00Z", 0}} {
-		in := Input{Operation: "list", Route: f.input.Route}
+		in := Input{Operation: "list"}
 		if tc.since != "" {
 			in.Since, _ = time.Parse(time.RFC3339, tc.since)
 		}
@@ -652,16 +634,17 @@ func TestNotificationListReadsStoredEventsWithoutCredentials(t *testing.T) {
 
 func TestNotificationStoredWithoutConfiguredRoute(t *testing.T) {
 	f := newFixture(t)
-	t.Setenv("HOME", f.root)
-	f.request.Route = "ply-log"
-	writeJSON(t, f.input.File, f.request)
-	f.input.Route = ""
+	home := filepath.Join(f.root, "unconfigured")
+	if err := os.Mkdir(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
 	f.deps.LookupEnv = func(string) (string, bool) {
 		t.Fatal("local storage looked up a credential")
 		return "", false
 	}
 	preview := f.preview(t)
-	stateRoot := filepath.Join(f.root, ".local", "state", "ply", "agent-notifications", "ply-log")
+	stateRoot := notificationStateRoot(home)
 	if preview.StateRoot != stateRoot {
 		t.Fatalf("state root %q", preview.StateRoot)
 	}
@@ -692,23 +675,14 @@ func TestNotificationStoredWithoutConfiguredRoute(t *testing.T) {
 	if _, err := Execute(f.deps, Input{Operation: "retry", ID: preview.ID}); exitOf(err) != 4 {
 		t.Fatalf("local retry: %v", err)
 	}
-	dir := filepath.Join(f.root, ".config", "ply", "notifications", "ply-log")
+	dir := notificationConfigDir(home)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	f.route.Name, f.route.StateRoot = "ply-log", stateRoot
 	writeJSON(t, filepath.Join(dir, "route.json"), f.route)
-	if _, err := Execute(f.deps, Input{Operation: "list"}); exitOf(err) != 4 || ErrorOutput(err).Reasons[0].Code != "route_changed" {
-		t.Fatalf("list after route replacement: %v", err)
-	}
-}
-
-func TestExplicitMissingNotificationRoute(t *testing.T) {
-	f := newFixture(t)
-	t.Setenv("HOME", f.root)
-	f.input.Route = filepath.Join(f.root, "missing.json")
-	if _, err := Execute(f.deps, f.input); exitOf(err) != 2 || f.posts != 0 {
-		t.Fatalf("missing explicit route: %v, posts=%d", err, f.posts)
+	if after, err := Execute(f.deps, Input{Operation: "list"}); err != nil || !reflect.DeepEqual(list, after) {
+		t.Fatalf("legacy configuration changed the inbox: %+v, %v", after, err)
 	}
 }
 
@@ -724,11 +698,11 @@ func TestRejectedNotificationIsStoredAndCanRetry(t *testing.T) {
 	if err != nil || out.(Result).State != "stored" || !bytes.Contains(encoded, []byte(`"forwarding":{"state":"rejected","reason":"action_prohibited"}`)) {
 		t.Fatalf("rejection: %s, %v", encoded, err)
 	}
-	show, err := Execute(f.deps, Input{Operation: "show", ID: p.ID, Route: f.input.Route})
+	show, err := Execute(f.deps, Input{Operation: "show", ID: p.ID})
 	if err != nil || !reflect.DeepEqual(out, show) {
 		t.Fatalf("show: %+v, %v", show, err)
 	}
-	list, err := Execute(f.deps, Input{Operation: "list", Route: f.input.Route})
+	list, err := Execute(f.deps, Input{Operation: "list"})
 	encoded, _ = json.Marshal(list)
 	if err != nil || !bytes.Contains(encoded, []byte(`"forwarding_state":"rejected"`)) {
 		t.Fatalf("list: %s, %v", encoded, err)
@@ -737,36 +711,6 @@ func TestRejectedNotificationIsStoredAndCanRetry(t *testing.T) {
 	out, err = f.apply(t, f.preview(t))
 	if err != nil || len(out.(Result).Attempts) != 2 || f.posts != 2 {
 		t.Fatalf("retry: %+v, %v", out, err)
-	}
-}
-
-func TestConfiguredRouteRejectsSelectedCredential(t *testing.T) {
-	// Isolate the exact-credential check from the independent webhook URL pattern.
-	// This test runs serially and restores the package pattern before parallel tests resume.
-	original := webhookText
-	t.Cleanup(func() { webhookText = original })
-	webhookText = regexp.MustCompile("different-synthetic-webhook")
-
-	for _, operation := range []string{"send", "quota alert"} {
-		t.Run(operation, func(t *testing.T) {
-			f := newFixture(t)
-			f.route.ChannelLabel = syntheticSecret
-			f.save(t)
-			var err error
-			if operation == "send" {
-				_, err = Execute(f.deps, f.input)
-			} else {
-				alert := QuotaAlert{ReserveID: "reserve-1", EventID: "reserve-1-6h", Title: "Kvotereserve", Summary: "6h igjen", NextAction: "Bruk kvoten."}
-				_, err = SendQuotaAlert(f.deps, f.input.Route, alert)
-				bindings, globErr := filepath.Glob(filepath.Join(f.root, "notification-events", "*", "binding.json"))
-				if globErr != nil || len(bindings) != 0 {
-					t.Error("quota alert bound the rejected route")
-				}
-			}
-			if exitOf(err) != 2 || ErrorOutput(err).Reasons[0].Code != "invalid_input" || f.posts != 0 {
-				t.Errorf("expected invalid_input before dispatch, got exit %d and %d posts", exitOf(err), f.posts)
-			}
-		})
 	}
 }
 

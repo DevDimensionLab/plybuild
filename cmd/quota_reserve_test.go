@@ -265,7 +265,7 @@ func TestQuotaReserveAlertDryRunSelectsTightestReachedThreshold(t *testing.T) {
 	c.SetOut(&out)
 	c.SetErr(&out)
 	c.SilenceUsage, c.SilenceErrors = true, true
-	c.SetArgs([]string{"reserve", "alert", "--dry-run", "--now", now.Format(time.RFC3339), "--route", filepath.Join(t.TempDir(), "absent.json"), "--format", "json"})
+	c.SetArgs([]string{"reserve", "alert", "--dry-run", "--now", now.Format(time.RFC3339), "--format", "json"})
 	if err := c.Execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestQuotaReserveAlertWritesAReceiptInALoopRun(t *testing.T) {
 	c.SetOut(&out)
 	c.SetErr(&bytes.Buffer{})
 	c.SilenceUsage, c.SilenceErrors = true, true
-	c.SetArgs([]string{"reserve", "alert", "--route", filepath.Join(t.TempDir(), "absent.json")})
+	c.SetArgs([]string{"reserve", "alert"})
 	if err := c.Execute(); err != nil || out.String() != "Reserves: 0\n" {
 		t.Fatalf("alert %q, %v", out.String(), err)
 	}

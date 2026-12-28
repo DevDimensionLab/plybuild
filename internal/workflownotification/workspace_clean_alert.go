@@ -13,7 +13,7 @@ type WorkspaceCleanAlert struct {
 	Condition, Title, Summary, NextAction string
 }
 
-func SendWorkspaceCleanAlert(d Dependencies, routePath string, alert WorkspaceCleanAlert) (string, error) {
+func SendWorkspaceCleanAlert(d Dependencies, alert WorkspaceCleanAlert) (string, error) {
 	root, err := d.Getwd()
 	if err != nil {
 		return "", localError(err)
@@ -32,7 +32,7 @@ func SendWorkspaceCleanAlert(d Dependencies, routePath string, alert WorkspaceCl
 		Event:  &Event{ID: now.In(zone).Format(time.DateOnly)},
 		Public: Public{TaskTitle: alert.Title, Summary: alert.Summary, NextAction: alert.NextAction},
 	}
-	return sendNativeAlert(d, routePath, req)
+	return sendNativeAlert(d, req)
 }
 
 func validNativeAlertID(r Request) bool {

@@ -124,7 +124,7 @@ func readOnlyHistory(t *testing.T, version int) {
 	dir.Close()
 	stored := stateBytes(t, f)
 
-	show := Input{Operation: "show", Route: f.input.Route, ID: p.ID}
+	show := Input{Operation: "show", ID: p.ID}
 	out, err := Execute(f.deps, show)
 	if res, ok := out.(Result); err != nil || !ok || res.Sender != nil || res.ID != p.ID || res.Forwarding.State != "rejected" || res.RequestSHA != Digest(legacy) || (version > 1) != (res.Event != nil) {
 		t.Fatal("historical record does not read back", out, err)
@@ -132,7 +132,7 @@ func readOnlyHistory(t *testing.T, version int) {
 	if res := out.(Result); len(res.Reasons) != 1 || res.Reasons[0].Code != "historical_request" {
 		t.Fatal("historical readback does not say it is never sent again", res.Reasons)
 	}
-	if _, err = Execute(f.deps, Input{Operation: "retry", Route: f.input.Route, ID: p.ID}); exitOf(err) != 4 {
+	if _, err = Execute(f.deps, Input{Operation: "retry", ID: p.ID}); exitOf(err) != 4 {
 		t.Fatal("historical record retried", err)
 	}
 	if err = os.WriteFile(f.input.File, v4, 0600); err != nil {

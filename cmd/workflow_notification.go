@@ -19,7 +19,7 @@ import (
 // NewWorkflowNotificationCommand is the production command graph with an internal
 // effect boundary for native tests and the separate, network-free fixture driver.
 func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command {
-	parent := &cobra.Command{Use: "notification", Short: "Send and read agent-event notifications", Long: "Store an agent_finished, agent_stopped, or feedback_required event in the local notification queue. Without --route, use ~/.config/ply/notifications/ply-log/route.json when present. Without that file, keep events locally under ~/.local/state/ply/agent-notifications/ply-log. A configured route forwards to its Slack channel; setup writes that route. send takes the event as flags, in one call. A v4 request binds an explicit codex/claude provider, physical origin/context root, IANA timezone and frozen local event time, without source documents. A native quota reserve alert uses ply as its origin. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer, matched to the event; before_start is only valid for agent_stopped. Title/summary/action limits are 60/100/140 Unicode characters; the plain-text message has three lines and at most 480 characters. When present, the request's sender name starts the first line followed by HH:MM; otherwise the line uses local HH:MM:SS and provider, with v5 Herdr workspace and tab labels appended. A v5 request is v4 plus the proven Herdr workspace and tab display labels, at most 32 characters each. A v6 request is v4, optionally with the v5 Herdr labels, plus one owner-selected https app link; Slack blocks show the text as plain text with a separate Ply-built Åpne plyapp link. v4, v5 and v6 share the event identity. Requests v1-v3 of the removed delivery process are refused; their stored records are read as history and never sent again. Source, sender, event and channel are claims; transport acknowledgement does not attest product correctness or human QA. No automatic detection or retry occurs. Each send replaces a stored notification whose last attempt is more than 30 days old, except a reservation without receipt, with its ID and final state in the field expired of state.json; show and list no longer give it, and a repeat of its event answers with that state and is never sent again. An older ply refuses a state.json with expired.", Example: "  ply workflow notification send --activity my-task --run 2026-12-24 --event-id finished --status done --title 'Varsler' --summary 'Ferdig.' --next-action 'No action required.' --provider claude\n  ply workflow notification show NOTIFICATION_ID", PersistentPreRunE: func(*cobra.Command, []string) error { return nil }}
+	parent := &cobra.Command{Use: "notification", Short: "Send and read agent-event notifications", Long: "Store and read agent-event notifications in the local inbox. Public status is ready_for_review, ready_for_your_check, done, stopped or needs_answer. Title, summary and next action limits are 60, 100 and 140 Unicode characters. An event keeps its original time and context across repeats.", Example: "  ply workflow notification send --activity my-task --run 2026-12-24 --event-id finished --status done --title 'Varsler' --summary 'Ferdig.' --next-action 'No action required.' --provider claude\n  ply workflow notification show NOTIFICATION_ID", PersistentPreRunE: func(*cobra.Command, []string) error { return nil }}
 	parent.Args = func(c *cobra.Command, a []string) error {
 		if len(a) != 0 {
 			return notificationUsage(c, "Expected a notification subcommand.")
@@ -33,19 +33,19 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 		return c.Help()
 	}
 	parent.SetFlagErrorFunc(func(c *cobra.Command, e error) error { return notificationUsage(c, "Invalid notification flags.") })
-	var listRoute, since, listFormat string
+	var since, listFormat string
 	list := &cobra.Command{
-		Use:   "list [--route FILE] [--since <RFC3339>]",
+		Use:   "list [--since <RFC3339>]",
 		Short: "List stored notifications newest first",
-		Long:  "Read the route's notification store without credentials. Each item includes state and forwarding_state. Time is the first attempt's reserved_at, status is public.status, title is public.task_title, and summary is public.summary. --since selects times strictly after the given instant.",
+		Long:  "Read the local notification inbox. Each item includes time, sender, status, title and summary. --since selects times strictly after the given instant.",
 		Args: func(c *cobra.Command, args []string) error {
-			if len(args) != 0 || c.Flags().Changed("route") && listRoute == "" || (listFormat != "json" && listFormat != "text") {
-				return notificationUsage(c, "Use text or json output and supply a file when specifying --route.")
+			if len(args) != 0 || listFormat != "json" && listFormat != "text" {
+				return notificationUsage(c, "List takes no arguments. Use text or json output.")
 			}
 			return nil
 		},
 		RunE: func(c *cobra.Command, args []string) error {
-			in := notification.Input{Operation: "list", Route: listRoute}
+			in := notification.Input{Operation: "list"}
 			if c.Flags().Changed("since") {
 				var err error
 				in.Since, err = time.Parse(time.RFC3339, since)
@@ -60,24 +60,28 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 			return err
 		},
 	}
-	list.Flags().StringVar(&listRoute, "route", "", "Explicit non-secret route JSON file")
+	list.SetFlagErrorFunc(notificationFlagError)
 	list.Flags().StringVar(&listFormat, "format", "text", "Output format: text or json")
 	list.Flags().StringVar(&since, "since", "", "Only notifications first reserved after this RFC3339 timestamp")
 	parent.AddCommand(list)
 	var setupFormat string
+	var enable, disable, checkSetup bool
 	setup := &cobra.Command{
-		Use:     "setup",
-		Short:   "Set up Slack forwarding on the default route",
-		Long:    "Write ~/.config/ply/notifications/ply-log/route.json and the private webhook file beside it, and create the route's state root. The webhook is PLY_SLACK_WEBHOOK_URL when set, otherwise an existing webhook file, otherwise hidden terminal input; it is never read from arguments or piped input. Setup changes nothing and fails with setup_conflict when route.json or webhook already holds other content. Running it again with the same webhook is harmless. No message is sent.",
-		Example: "  ply workflow notification setup",
+		Use:     "setup (--enable | --disable | --check)",
+		Short:   "Manage outgoing notifications on this machine",
+		Long:    "Enable, disable or check Slack dispatch on this machine. Dispatch starts disabled. Enable reads the webhook from PLY_SLACK_WEBHOOK_URL, the private webhook file or hidden terminal input. Check reports the effective setting without contacting Slack.",
+		Example: "  ply workflow notification setup --check",
 		Args: func(c *cobra.Command, args []string) error {
-			if len(args) != 0 || (setupFormat != "json" && setupFormat != "text") {
-				return notificationUsage(c, "Setup takes no arguments; use text or json output.")
+			if len(args) != 0 || setupFormat != "json" && setupFormat != "text" {
+				return notificationUsage(c, "Setup takes no arguments. Use text or json output.")
+			}
+			if !enable && !disable && !checkSetup || enable && disable || checkSetup && (enable || disable) {
+				return notificationUsage(c, "Choose exactly one of --enable, --disable or --check.")
 			}
 			return nil
 		},
 		RunE: func(c *cobra.Command, args []string) error {
-			out, err := notification.SetupSlack(d)
+			out, err := notification.SetupSlack(d, enable, disable)
 			if err != nil {
 				if renderErr := renderNotification(c, setupFormat, notification.ErrorOutput(err)); renderErr != nil {
 					return renderErr
@@ -88,11 +92,13 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 		},
 	}
 	setup.Flags().StringVar(&setupFormat, "format", "text", "Output format: text or json")
-	setup.SetFlagErrorFunc(func(c *cobra.Command, e error) error { return notificationUsage(c, "Invalid notification flags.") })
+	setup.Flags().BoolVar(&enable, "enable", false, "Enable Slack dispatch on this machine")
+	setup.Flags().BoolVar(&disable, "disable", false, "Disable Slack dispatch on this machine")
+	setup.Flags().BoolVar(&checkSetup, "check", false, "Read the dispatch setting and validate the credential")
 	parent.AddCommand(setup)
 	for _, operation := range []string{"send", "show", "retry"} {
 		operation := operation
-		var route, format, confirm string
+		var format, confirm string
 		var check, apply bool
 		var event notification.AgentEvent
 		use := operation
@@ -103,7 +109,7 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 		long := short + ". "
 		switch operation {
 		case "send":
-			long += "Send records the registered session sender (name and actor), or null outside an agent session. One call stores the event on the default route and forwards it when the route is configured; the output is the notification as show prints it, and the exit status is 0 when it is stored, also when Slack did not acknowledge it. --activity, --run and --event-id are the event: the first call freezes the time, working directory, Herdr labels and app link, a repeat with the same status, title, summary, next action and next actor returns the stored notification without sending, and a repeat with other text fails with event_changed. busy means another call holds the event or the store; nothing was reserved and the call can be repeated. The webhook is PLY_SLACK_WEBHOOK_URL when set, otherwise the private webhook file beside the route. If forwarding is configured, it performs at most one Slack POST after durable reservation. A stored notification succeeds even when Slack does not acknowledge it. Feedback requires a necessary answer; optional questions and internal corrections do not trigger notifications."
+			long += "A successful call returns a storage receipt with the notification ID. --activity, --run and --event-id identify the event. The first call freezes the time, working directory, Herdr labels and app link. Repeating the same event returns its receipt. Changing its public text returns event_changed. For a busy error, repeat the same call. Feedback requires a necessary answer."
 		case "show":
 			long += "Show includes the stored sender and separates transport state from source freshness. Unknown is a successful readback, never permission to resend. No locks, credentials, recovery writes or Slack calls are used."
 		case "retry":
@@ -118,23 +124,17 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 		}
 		c := &cobra.Command{Use: use, Short: short, Long: long, Example: example}
 		c.Args = func(c *cobra.Command, args []string) error {
-			count := 1
 			if operation == "send" {
-				count = 0
-			}
-			if operation == "send" && !slices.ContainsFunc(agentEventFlags, c.Flags().Changed) {
-				return notificationUsage(c, "Give the event as flags: --activity, --run, --event-id, --status, --title, --summary, --next-action and --provider.")
-			}
-			if len(args) != count {
+				if len(args) != 0 || !slices.ContainsFunc(agentEventFlags, c.Flags().Changed) {
+					return notificationUsage(c, "Give the event as flags: --activity, --run, --event-id, --status, --title, --summary, --next-action and --provider.")
+				}
+			} else if len(args) != 1 {
 				return notificationUsage(c, "Provide the required notification ID.")
-			}
-			if c.Flags().Changed("route") && route == "" {
-				return notificationUsage(c, "--route requires a file.")
 			}
 			if format != "text" && format != "json" {
 				return notificationUsage(c, "--format must be text or json.")
 			}
-			if operation != "show" && (c.Flags().Changed("check") && c.Flags().Changed("apply") || apply && confirm == "" || !apply && c.Flags().Changed("confirm")) {
+			if operation == "retry" && (c.Flags().Changed("check") && c.Flags().Changed("apply") || apply && confirm == "" || !apply && c.Flags().Changed("confirm")) {
 				return notificationUsage(c, "--check and --apply are exclusive; --confirm is required only with --apply.")
 			}
 			if c.Flags().Changed("force") {
@@ -143,14 +143,14 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 			return nil
 		}
 		c.RunE = func(c *cobra.Command, args []string) error {
-			in := notification.Input{Operation: operation, Route: route, Confirm: confirm, Apply: apply}
+			in := notification.Input{Operation: operation, Confirm: confirm, Apply: apply}
 			if len(args) > 0 {
 				in.ID = args[0]
 			}
 			var out any
 			var err error
 			if operation == "send" {
-				out, err = notification.SendAgentEvent(d, event)
+				out, err = sendNotification(d, event)
 			} else {
 				out, err = notification.Execute(d, in)
 			}
@@ -160,13 +160,10 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 			return err
 		}
 		c.Flags().StringVar(&format, "format", "text", "Output format: text or json")
-		if operation != "send" {
-			c.Flags().StringVar(&route, "route", "", "Explicit non-secret route JSON file")
-		}
 		if operation == "send" {
 			c.Flags().StringVar(&event.Activity, "activity", "", "Stable job identity, at most 200 characters")
 			c.Flags().StringVar(&event.Run, "run", "", "Stable run identity, at most 200 characters; never changed on continuation")
-			c.Flags().StringVar(&event.EventID, "event-id", "", "Stable ID of this event, at most 80 characters; a repeat reads, never resends")
+			c.Flags().StringVar(&event.EventID, "event-id", "", "Stable ID of this event, at most 80 characters; repeating the event returns its storage receipt")
 			c.Flags().StringVar(&event.Status, "status", "", "done, ready_for_review, ready_for_your_check, stopped or needs_answer")
 			c.Flags().StringVar(&event.Title, "title", "", "Public title, at most 60 characters")
 			c.Flags().StringVar(&event.Summary, "summary", "", "Public summary, at most 100 characters; with needs_answer it holds the question and its question mark")
@@ -182,7 +179,7 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 			c.Flags().BoolVar(&apply, "apply", false, "Apply one confirmed attempt or read an exact duplicate")
 			c.Flags().StringVar(&confirm, "confirm", "", "Exact confirmation digest from the corresponding preview")
 		}
-		c.SetFlagErrorFunc(func(c *cobra.Command, e error) error { return notificationUsage(c, "Invalid notification flags.") })
+		c.SetFlagErrorFunc(notificationFlagError)
 		parent.AddCommand(c)
 	}
 	return parent
@@ -191,11 +188,50 @@ func NewWorkflowNotificationCommand(d notification.Dependencies) *cobra.Command 
 // agentEventFlags are the send flags that give the event.
 var agentEventFlags = []string{"activity", "run", "event-id", "status", "title", "summary", "next-action", "next-actor", "provider", "phase", "context-root", "timezone"}
 
+func notificationFlagError(c *cobra.Command, err error) error {
+	if err.Error() == "unknown flag: --route" {
+		return notificationUsage(c, "--route has been removed. This command uses the local notification inbox.")
+	}
+	return notificationUsage(c, "Invalid notification flags.")
+}
+
+type notificationReceipt struct {
+	ID    string `json:"notification_id"`
+	State string `json:"state"`
+}
+
+func sendNotification(d notification.Dependencies, event notification.AgentEvent) (any, error) {
+	out, err := notification.SendAgentEvent(d, event)
+	if err == nil {
+		if result, ok := out.(notification.Result); ok && result.ID != "" {
+			return notificationReceipt{ID: result.ID, State: "stored"}, nil
+		}
+		err = &notification.Error{Exit: 1, Code: "notification_storage", Message: "The notification could not be confirmed in local storage."}
+	}
+	var typed *notification.Error
+	if errors.As(err, &typed) {
+		switch typed.Code {
+		case "invalid_input", "event_changed", "attempt_preserved", "busy":
+		case "invalid_sender":
+			err = &notification.Error{Exit: typed.Exit, Code: typed.Code, Message: "The registered sender could not be read."}
+		default:
+			err = &notification.Error{Exit: typed.Exit, Code: "notification_storage", Message: "The notification could not be confirmed in local storage."}
+		}
+	}
+	outError := notification.ErrorOutput(err)
+	outError.State = ""
+	return outError, err
+}
+
 func notificationUsage(c *cobra.Command, message string) error {
 	e := &notification.Error{Exit: 2, Code: "invalid_arguments", Message: message}
 	format, _ := c.Flags().GetString("format")
 	if format == "json" || notificationJSONRequested(os.Args[1:]) {
-		_ = renderNotification(c, "json", notification.ErrorOutput(e))
+		out := notification.ErrorOutput(e)
+		if c.Name() == "send" {
+			out.State = ""
+		}
+		_ = renderNotification(c, "json", out)
 	}
 	return e
 }
@@ -255,8 +291,14 @@ func renderNotification(c *cobra.Command, format string, value any) error {
 		for _, reason := range v.Reasons {
 			fmt.Fprintln(c.OutOrStdout(), reason.Message)
 		}
+	case notificationReceipt:
+		_, err := fmt.Fprintln(c.OutOrStdout(), "Notification stored:", v.ID)
+		return err
 	case notification.Setup:
-		fmt.Fprintf(c.OutOrStdout(), "Route: %s\nState root: %s\nNo message was sent.\n", v.Route, v.StateRoot)
+		fmt.Fprintln(c.OutOrStdout(), "Slack dispatch:", v.State)
+		if v.Reason != nil {
+			fmt.Fprintln(c.OutOrStdout(), v.Reason.Message)
+		}
 	case notification.ErrorResult:
 		for _, reason := range v.Reasons {
 			fmt.Fprintln(c.OutOrStdout(), reason.Message)

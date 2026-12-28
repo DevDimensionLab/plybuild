@@ -69,7 +69,7 @@ func quotaAlertText(text string, maxChars int) string {
 }
 
 func newQuotaReserveAlertCommand(env quotaEnv) *cobra.Command {
-	var route, at, format string
+	var at, format string
 	var dryRun bool
 	c := &cobra.Command{
 		Use:   "alert",
@@ -136,7 +136,7 @@ func newQuotaReserveAlertCommand(env quotaEnv) *cobra.Command {
 					if c.Flags().Changed("now") {
 						deps.Now = func() time.Time { return now }
 					}
-					alert.Status, err = notification.SendQuotaAlert(deps, route, notification.QuotaAlert{
+					alert.Status, err = notification.SendQuotaAlert(deps, notification.QuotaAlert{
 						ReserveID: alert.ReserveID, EventID: alert.EventID,
 						Title: alert.Title, Summary: alert.Summary, NextAction: alert.NextAction,
 					})
@@ -165,7 +165,6 @@ func newQuotaReserveAlertCommand(env quotaEnv) *cobra.Command {
 			return writeLoopReceipt(loop.Count{Label: "Sendte varsler", Value: sent, Effect: loop.Created})
 		},
 	}
-	c.Flags().StringVar(&route, "route", "", "notification route JSON file (default ply-log)")
 	c.Flags().StringVar(&at, "now", "", "current time, RFC 3339 (defaults to the system clock)")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "show due notices without sending or writing notification state")
 	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")

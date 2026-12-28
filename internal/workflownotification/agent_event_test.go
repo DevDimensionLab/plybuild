@@ -43,7 +43,7 @@ func TestAgentEventJourneys(t *testing.T) {
 			if e != nil || out.(Result).State != "transport_acknowledged" || f.posts != 1 {
 				t.Fatal("replayed POST")
 			}
-			in := Input{Operation: "show", Route: f.input.Route, ID: p.ID}
+			in := Input{Operation: "show", ID: p.ID}
 			d := f.deps
 			d.LookupEnv = func(string) (string, bool) { return "", false }
 			out, e = Execute(d, in)
@@ -130,7 +130,7 @@ func TestAgentUnknownConflictAndFreshness(t *testing.T) {
 	if e != nil || out.(Result).Forwarding.State != "unknown" || f.posts != 1 {
 		t.Fatal("unknown replay")
 	}
-	_, e = Execute(f.deps, Input{Operation: "retry", Route: f.input.Route, ID: p.ID})
+	_, e = Execute(f.deps, Input{Operation: "retry", ID: p.ID})
 	if exitOf(e) != 4 {
 		t.Fatal("unknown retry")
 	}
@@ -140,7 +140,7 @@ func TestAgentUnknownConflictAndFreshness(t *testing.T) {
 	if exitOf(e) != 4 || f.posts != 1 {
 		t.Fatal("changed bytes dispatched", e)
 	}
-	out, e = Execute(f.deps, Input{Operation: "show", Route: f.input.Route, ID: p.ID})
+	out, e = Execute(f.deps, Input{Operation: "show", ID: p.ID})
 	if e != nil || out.(Result).Freshness != "changed" || out.(Result).Forwarding.State != "unknown" {
 		t.Fatal(out, e)
 	}
@@ -211,7 +211,7 @@ func TestMalformedStoredIdentityDoesNotPanic(t *testing.T) {
 			if err = writeDatabase(dir, db); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = Execute(f.deps, Input{Operation: "show", ID: p.ID, Route: f.input.Route}); err == nil || f.posts != 1 {
+			if _, err = Execute(f.deps, Input{Operation: "show", ID: p.ID}); err == nil || f.posts != 1 {
 				t.Fatal("malformed state accepted or dispatched", err)
 			}
 		})

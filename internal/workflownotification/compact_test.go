@@ -108,7 +108,7 @@ func TestCompactSenderNameLeadsFirstLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := Execute(f.deps, Input{Operation: "show", ID: identity(f.request), Route: f.input.Route})
+	out, err := Execute(f.deps, Input{Operation: "show", ID: identity(f.request)})
 	if err != nil || out.(Result).Sender == nil {
 		t.Fatal(out, err)
 	}
@@ -121,7 +121,7 @@ func TestCompactSenderNameLeadsFirstLine(t *testing.T) {
 	if _, err = f.apply(t, duplicate); err != nil || f.posts != 1 {
 		t.Fatal("duplicate send changed history", err, f.posts)
 	}
-	retry, err := Execute(f.deps, Input{Operation: "retry", ID: identity(f.request), Route: f.input.Route})
+	retry, err := Execute(f.deps, Input{Operation: "retry", ID: identity(f.request)})
 	if err == nil || len(retry.(Preview).Reasons) != 1 || retry.(Preview).Reasons[0].Code != "retry_forbidden" {
 		t.Fatal("retry did not preserve the acknowledged notification", retry, err)
 	}
@@ -172,7 +172,7 @@ func TestCompactStoredPayloadAndDigestRemainUnchanged(t *testing.T) {
 	if _, err := f.apply(t, p); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Execute(f.deps, Input{Operation: "show", ID: p.ID, Route: f.input.Route})
+	got, err := Execute(f.deps, Input{Operation: "show", ID: p.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

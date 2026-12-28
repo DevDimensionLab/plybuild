@@ -44,17 +44,40 @@ func TestNotificationArgumentErrorsAreTypedAndPrivate(t *testing.T) {
 				if json.Unmarshal(out.Bytes(), &v) != nil || v["kind"] != "ply.workflow.notification-error" {
 					t.Fatalf("missing JSON error: %s", out.String())
 				}
+				if _, present := v["state"]; args[0] == "send" && present {
+					t.Fatalf("send argument error contains a state: %s", out.String())
+				}
 			}
 		})
 	}
 }
 
-func TestNotificationHelpNamesShortAndHerdrRequests(t *testing.T) {
+func TestNotificationSendHelpDescribesOnlyTheEventAndStorage(t *testing.T) {
 	c := NewWorkflowNotificationCommand(notification.Dependencies{})
-	for _, want := range []string{"v4", "v5", "Herdr workspace and tab", "v6", "app link"} {
-		if !bytes.Contains([]byte(c.Long), []byte(want)) {
-			t.Fatalf("help lacks %q", want)
+	send, _, err := c.Find([]string{"send"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var help bytes.Buffer
+	send.SetOut(&help)
+	if err := send.Help(); err != nil {
+		t.Fatal(err)
+	}
+	for _, obsolete := range []string{"slack", "webhook", "route", "forward", "resend", "sent again", "not_attempted"} {
+		if strings.Contains(strings.ToLower(help.String()+" "+c.Long), obsolete) {
+			t.Errorf("notification help mentions %q", obsolete)
 		}
+	}
+}
+
+func TestNotificationCommandsRejectRouteSelection(t *testing.T) {
+	for _, args := range [][]string{{"send"}, {"list"}, {"show", "ID"}, {"retry", "ID"}} {
+		t.Run(args[0], func(t *testing.T) {
+			out, err := runNotification(t, notification.Dependencies{}, append(args, "--route", "private-path", "--format", "json")...)
+			if ExitCode(err) != 2 || !strings.Contains(err.Error(), "--route has been removed") || strings.Contains(err.Error(), "private-path") || out["kind"] != "ply.workflow.notification-error" {
+				t.Fatalf("removed selector: %v, %v", out, err)
+			}
+		})
 	}
 }
 
@@ -133,15 +156,18 @@ func TestNotificationSendFlagFormStoresInOneCall(t *testing.T) {
 	event := []string{"send", "--activity", "cmd/tests", "--run", "run-1", "--event-id", "event-1", "--status", "done",
 		"--title", "Varsler", "--summary", "Ferdig.", "--next-action", "No action required.", "--provider", "claude", "--format", "json"}
 	first, err := runNotification(t, d, event...)
-	if err != nil || first["kind"] != "ply.workflow.notification" || first["state"] != "stored" ||
-		first["source_binding"].(map[string]any)["worktree"] != work || first["event"].(map[string]any)["phase"] != "after_start" {
+	if err != nil || len(first) != 2 || first["state"] != "stored" || first["notification_id"] == "" {
 		t.Fatalf("first call: %v, %v", first, err)
+	}
+	show, err := runNotification(t, d, "show", first["notification_id"].(string), "--format", "json")
+	if err != nil || show["source_binding"].(map[string]any)["worktree"] != work || show["event"].(map[string]any)["phase"] != "after_start" {
+		t.Fatalf("stored event: %v, %v", show, err)
 	}
 	if again, err := runNotification(t, d, event...); err != nil || !reflect.DeepEqual(first, again) {
 		t.Fatalf("repeat: %v, %v", again, err)
 	}
 	changed := append(append([]string{}, event...), "--summary", "Nesten ferdig.")
-	if out, err := runNotification(t, d, changed...); ExitCode(err) != 4 || out["notification_id"] != first["notification_id"] {
+	if out, err := runNotification(t, d, changed...); ExitCode(err) != 4 || out["forwarding"] != nil || out["route"] != nil || out["state"] != nil {
 		t.Fatalf("changed text: %v, %v", out, err)
 	}
 	for name, args := range map[string][]string{
@@ -162,7 +188,72 @@ func TestNotificationSendFlagFormStoresInOneCall(t *testing.T) {
 	}
 }
 
-func TestNotificationSetupWritesTheDefaultRouteWithoutSending(t *testing.T) {
+func TestNotificationSetupSwitchKeepsTheInbox(t *testing.T) {
+	d, event := flagFormWorld(t)
+	const webhook = "https://hooks.slack.com/services/TSYNTHETIC/BSYNTHETIC/fixtureOnly"
+	d.LookupEnv = func(string) (string, bool) { return webhook, true }
+	posts := 0
+	d.Transport = func(context.Context, string, []byte) notification.Observation {
+		posts++
+		return notification.Observation{Status: 400, Body: []byte("invalid_payload"), Dispatch: "started"}
+	}
+	setup := func(flag, state string) {
+		t.Helper()
+		out, err := runNotification(t, d, "setup", flag, "--format", "json")
+		if err != nil || out["state"] != state {
+			t.Fatalf("setup %s: %v, %v", flag, out, err)
+		}
+	}
+	send := func(id string) string {
+		t.Helper()
+		out, err := runNotification(t, d, append(event, "--event-id", id)...)
+		storedID, _ := out["notification_id"].(string)
+		if err != nil || len(out) != 2 || out["state"] != "stored" || storedID == "" {
+			t.Fatalf("send %s: %v, %v", id, out, err)
+		}
+		return storedID
+	}
+	setup("--check", "disabled")
+	first := send("disabled")
+	if posts != 0 {
+		t.Fatal("credentials enabled sending")
+	}
+	setup("--enable", "enabled")
+	d.LookupEnv = func(string) (string, bool) { return "", true }
+	setup("--check", "enabled")
+	second := send("enabled")
+	if send("disabled") != first || send("enabled") != second || posts != 1 {
+		t.Fatalf("repeated event or missing dispatch: %d posts", posts)
+	}
+	d.Fault = func(point string) error {
+		if point == "receipt_commit" {
+			return errors.New("synthetic receipt write failure")
+		}
+		return nil
+	}
+	unconfirmed := send("receipt-write-failure")
+	d.Fault = nil
+	if send("receipt-write-failure") != unconfirmed || posts != 2 {
+		t.Fatalf("repeating a stored event without a dispatch receipt posted again: %d posts", posts)
+	}
+	credential := filepath.Join(os.Getenv("HOME"), ".config", "ply", "notifications", "ply-log", "webhook")
+	if err := os.WriteFile(credential, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	setup("--check", "misconfigured")
+	send("invalid-credential")
+	setup("--disable", "disabled")
+	setup("--check", "disabled")
+	if out, err := runNotification(t, d, "retry", second, "--check", "--format", "json"); ExitCode(err) != 4 || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("retry while disabled: %v, %v", out, err)
+	}
+	send("disabled-again")
+	if out, err := runNotification(t, d, "list", "--format", "json"); err != nil || len(out["items"].([]any)) != 5 || posts != 2 {
+		t.Fatalf("inbox: %v, %v, %d posts", out, err, posts)
+	}
+}
+
+func TestNotificationSetupWritesThePrivateWebhookWithoutSending(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -179,12 +270,12 @@ func TestNotificationSetupWritesTheDefaultRouteWithoutSending(t *testing.T) {
 			return notification.Observation{}
 		},
 	}
-	route := filepath.Join(home, ".config", "ply", "notifications", "ply-log", "route.json")
-	out, err := runNotification(t, d, "setup", "--format", "json")
-	if err != nil || out["kind"] != "ply.workflow.notification-setup" || out["route"] != route {
+	config := filepath.Join(home, ".config", "ply", "notifications", "ply-log")
+	out, err := runNotification(t, d, "setup", "--enable", "--format", "json")
+	if err != nil || out["kind"] != "ply.workflow.notification-setup" || out["state"] != "enabled" {
 		t.Fatalf("setup: %v, %v", out, err)
 	}
-	if raw, err := os.ReadFile(filepath.Join(filepath.Dir(route), "webhook")); err != nil || string(raw) != webhook {
+	if raw, err := os.ReadFile(filepath.Join(config, "webhook")); err != nil || string(raw) != webhook {
 		t.Fatalf("webhook file: %v", err)
 	}
 	if out, err := runNotification(t, d, "setup", "extra", "--format", "json"); ExitCode(err) != 2 || out["kind"] != "ply.workflow.notification-error" {
@@ -194,7 +285,7 @@ func TestNotificationSetupWritesTheDefaultRouteWithoutSending(t *testing.T) {
 	// Without the variable, a webhook file or a terminal there is no webhook.
 	t.Setenv("HOME", t.TempDir())
 	present = false
-	out, err = runNotification(t, d, "setup", "--format", "json")
+	out, err = runNotification(t, d, "setup", "--enable", "--format", "json")
 	if reasons, _ := out["reasons"].([]any); ExitCode(err) != 2 || len(reasons) != 1 || reasons[0].(map[string]any)["code"] != "terminal_required" {
 		t.Fatalf("setup without a webhook: %v, %v", out, err)
 	}
@@ -264,8 +355,13 @@ func TestNotificationSendFlagFormIsAnonymousInAnUnregisteredSession(t *testing.T
 		t.Fatalf("unregistered session: %v", err)
 	}
 	out, err := runNotification(t, d, event...)
-	if sender, present := out["sender"]; err != nil || out["state"] != "stored" || !present || sender != nil {
+	if err != nil || out["state"] != "stored" {
 		t.Fatalf("unregistered session: %v, %v", out, err)
+	}
+	id := out["notification_id"].(string)
+	show, err := runNotification(t, d, "show", id, "--format", "json")
+	if sender, present := show["sender"]; err != nil || !present || sender != nil {
+		t.Fatalf("stored anonymous event: %v, %v", show, err)
 	}
 }
 

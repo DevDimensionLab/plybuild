@@ -165,7 +165,7 @@ type ErrorResult struct {
 	Kind          string   `json:"kind"`
 	SchemaVersion int      `json:"schema_version"`
 	ID            *string  `json:"notification_id"`
-	State         string   `json:"state"`
+	State         string   `json:"state,omitempty"`
 	Reasons       []Reason `json:"reasons"`
 }
 
@@ -178,9 +178,9 @@ func ErrorOutput(err error) ErrorResult {
 }
 
 type Input struct {
-	Operation, File, Route, ID, Confirm string
-	Since                               time.Time
-	Apply                               bool
+	Operation, File, ID, Confirm string
+	Since                        time.Time
+	Apply                        bool
 }
 
 // Dependencies are an internal composition boundary. Production uses SystemDependencies;

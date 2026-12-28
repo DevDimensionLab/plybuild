@@ -31,13 +31,8 @@ var eventFlags = map[string]string{
 	"presentation.context_root": "--context-root", "presentation.timezone": "--timezone",
 }
 
-// SendAgentEvent stores one agent event on the default route and forwards it
-// when the route is configured, in a single call. The first call freezes the
-// time, working directory, Herdr labels and app link. A repeat with the same
-// public text returns the stored notification; one with other text is a
-// conflict. The output is the notification as show prints it.
 func SendAgentEvent(d Dependencies, event AgentEvent) (any, error) {
-	if d.Getwd == nil || d.Now == nil || d.LookupEnv == nil || d.Transport == nil {
+	if d.Getwd == nil || d.Now == nil || d.Transport == nil {
 		return ErrorOutput(invalid()), invalid()
 	}
 	// A running agent without a register post notifies without a sender.
@@ -55,8 +50,8 @@ func SendAgentEvent(d Dependencies, event AgentEvent) (any, error) {
 		err = flagError(err)
 		return ErrorOutput(err), err
 	}
-	status, out, err := sendNativeEvent(d, "", nativeEvent{
-		request: request, leaf: "request.json", webhookEnv: quotaAlertWebhook,
+	status, out, err := sendNativeEvent(d, nativeEvent{
+		request: request, leaf: "request.json",
 		build: func(route Route, routePath, secret string) ([]byte, error) {
 			return freezeAgentEvent(d, request, route, routePath, secret)
 		},
@@ -68,7 +63,10 @@ func SendAgentEvent(d Dependencies, event AgentEvent) (any, error) {
 		},
 	})
 	if err == nil && status == QuotaAlertSkipped && out == nil {
-		err = conflict("attempt_preserved", "An earlier attempt for this event left no stored notification. It is not sent again.")
+		err = conflict("attempt_preserved", "An earlier operation left no verified notification for this event.")
+	}
+	if reason, ok := err.(*Error); ok && reason.Code == "receipt_not_stored" {
+		return out, nil
 	}
 	if err != nil {
 		err = flagError(err)

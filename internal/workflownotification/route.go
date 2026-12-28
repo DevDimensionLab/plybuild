@@ -1,11 +1,8 @@
 package workflownotification
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
-
-	"github.com/devdimensionlab/plybuild/internal/adapter/filesystem"
 )
 
 const defaultRouteName = "ply-log"
@@ -14,7 +11,6 @@ const localTransport = "local"
 type resolvedRoute struct {
 	Route
 	path, sha string
-	raw       []byte
 }
 
 func notificationHome() (string, error) {
@@ -37,41 +33,46 @@ func notificationStateRoot(home string) string {
 	return filepath.Join(home, ".local", "state", "ply", "agent-notifications", defaultRouteName)
 }
 
-func resolveRoute(d Dependencies, requested string) (resolvedRoute, error) {
+func resolveStore() (resolvedRoute, *database, error) {
 	var resolved resolvedRoute
-	var home string
-	var err error
-	if requested == "" {
-		home, err = notificationHome()
-		resolved.path = filepath.Join(notificationConfigDir(home), "route.json")
-	} else {
-		resolved.path, err = filesystem.Abs(d.Getwd, requested)
-	}
+	home, err := notificationHome()
 	if err != nil {
-		return resolved, invalid()
+		return resolved, nil, err
 	}
-	raw, err := readFile(resolved.path, 16<<10, false)
-	if requested == "" && errors.Is(err, os.ErrNotExist) {
-		resolved.Route = Route{Kind: "ply.workflow.notification-route", SchemaVersion: 1, Name: defaultRouteName, Transport: localTransport,
-			StateRoot: notificationStateRoot(home)}
-		resolved.sha = digestValue(resolved.Route)
-		return resolved, nil
-	}
+	resolved.path = filepath.Join(notificationConfigDir(home), "route.json")
+	resolved.Route = Route{Kind: "ply.workflow.notification-route", SchemaVersion: 1, Name: defaultRouteName, Transport: localTransport,
+		StateRoot: notificationStateRoot(home)}
+	resolved.sha = digestValue(resolved.Route)
+	db, err := loadDatabase(resolved.Route)
 	if err != nil {
-		return resolved, sourceError(err, false, false)
+		return resolved, nil, err
 	}
-	resolved.raw = raw
-	resolved.Route, err = parseRoute(raw, "")
-	resolved.sha = Digest(raw)
-	return resolved, err
+	if db != nil {
+		if db.RouteSHA == resolved.sha {
+			return resolved, db, nil
+		}
+		for _, record := range db.Records {
+			if record.Route.StateRoot == resolved.StateRoot {
+				resolved.Route, resolved.sha = record.Route, db.RouteSHA
+				return resolved, db, nil
+			}
+		}
+		return resolved, nil, conflict("state_changed", "The notification store binding could not be read.")
+	}
+	legacy, err := readRoute(resolved.path)
+	if err == nil && legacy.Name == defaultRouteName && legacy.StateRoot == resolved.StateRoot {
+		return legacy, nil, nil
+	}
+	return resolved, nil, nil
 }
 
-func (r resolvedRoute) validateCredential(secret string) error {
-	if !credential(secret) {
-		return fail(2, "invalid_credential", "The named webhook credential is missing or invalid.")
+func readRoute(path string) (resolvedRoute, error) {
+	raw, err := readFile(path, 16<<10, false)
+	if err != nil {
+		return resolvedRoute{}, err
 	}
-	_, err := parseRoute(r.raw, secret)
-	return err
+	route, err := parseRoute(raw, "")
+	return resolvedRoute{Route: route, path: path, sha: Digest(raw)}, err
 }
 
 func (r Route) view(sha string) RouteView {
@@ -84,15 +85,13 @@ func (r Route) view(sha string) RouteView {
 
 // An unconfigured installation can lack the entire default directory tree.
 // Preview and readers only inspect it. Apply creates missing physical parents.
-func (r Route) openState(create bool) (*os.File, error) {
-	if r.Transport == localTransport {
-		dir, err := walkDirectory(filepath.Dir(r.StateRoot), create)
-		if err != nil {
-			return nil, err
-		}
-		if err := dir.Close(); err != nil {
-			return nil, err
-		}
+func (r Route) openState() (*os.File, error) {
+	dir, err := walkDirectory(filepath.Dir(r.StateRoot), false)
+	if err != nil {
+		return nil, err
 	}
-	return stateDirectory(r.StateRoot, create)
+	if err := dir.Close(); err != nil {
+		return nil, err
+	}
+	return stateDirectory(r.StateRoot, false)
 }

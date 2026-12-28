@@ -19,24 +19,13 @@ const flagEventFolder = "857210b751e2cbf81dcc4cc1d10f3dc72ad287b6f4c119e9c7a19e4
 func flagFixture(t *testing.T) (*fixture, AgentEvent) {
 	t.Helper()
 	f := newFixture(t)
-	t.Setenv("HOME", f.root)
-	config := flagConfigDir(f)
-	state := filepath.Join(f.root, ".local", "state", "ply", "agent-notifications", "ply-log")
-	for _, dir := range []string{config, state} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f.route = Route{"ply.workflow.notification-route", 1, "ply-log", "slack_incoming_webhook", "ply-log", "PLY_SLACK_WEBHOOK_URL", state}
-	f.input.Route = filepath.Join(config, "route.json")
-	writeJSON(t, f.input.Route, f.route)
 	return f, AgentEvent{Activity: "notification/tests", Run: "run-1", EventID: "event-1", Status: "done",
 		Title: "Varsler", Summary: "Ferdig.", NextAction: "No action required.", NextActor: "user",
 		Provider: "claude", Phase: "after_start", Timezone: "Europe/Oslo"}
 }
 
 func flagConfigDir(f *fixture) string {
-	return filepath.Join(f.root, ".config", "ply", "notifications", "ply-log")
+	return notificationConfigDir(f.root)
 }
 
 func flagEventDir(f *fixture) string {
@@ -246,6 +235,11 @@ func TestFlagSendDoesNotResendAPreservedAttempt(t *testing.T) {
 	if _, isResult := out.(Result); exitOf(err) != 4 || reasonCode(err) != "attempt_preserved" || isResult || f.posts != 0 {
 		t.Fatalf("preserved attempt: %+v, %v, %d posts", out, err, f.posts)
 	}
+	for _, obsolete := range []string{"sent again", "resend", "forward"} {
+		if strings.Contains(strings.ToLower(err.Error()), obsolete) {
+			t.Errorf("preserved event error mentions %q", obsolete)
+		}
+	}
 	if _, err := os.Stat(filepath.Join(f.route.StateRoot, "state.json")); !os.IsNotExist(err) {
 		t.Fatalf("a preserved attempt was reserved again: %v", err)
 	}
@@ -327,12 +321,10 @@ func TestFlagSendSucceedsWhenTheNotificationIsStored(t *testing.T) {
 		t.Fatalf("unacknowledged forwarding: %+v, %v", out, err)
 	}
 
-	// Without a route file the notification is stored locally.
 	local, event := flagFixture(t)
-	if err := os.Remove(local.input.Route); err != nil {
+	if _, err := SetupSlack(local.deps, false, true); err != nil {
 		t.Fatal(err)
 	}
-	local.deps.LookupEnv = func(string) (string, bool) { return "", false }
 	out, err = SendAgentEvent(local.deps, event)
 	if result, ok := out.(Result); err != nil || !ok || result.State != "stored" || result.Forwarding.State != "not_configured" || local.posts != 0 {
 		t.Fatalf("local storage: %+v, %v", out, err)
@@ -340,6 +332,9 @@ func TestFlagSendSucceedsWhenTheNotificationIsStored(t *testing.T) {
 
 	// A state root that cannot be read is a local failure.
 	broken, event := flagFixture(t)
+	if err := os.Mkdir(broken.route.StateRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(broken.route.StateRoot, "state.json"), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -348,30 +343,26 @@ func TestFlagSendSucceedsWhenTheNotificationIsStored(t *testing.T) {
 	}
 }
 
-func TestFlagSendWebhookComesFromTheEnvironmentOrThePrivateFile(t *testing.T) {
+func TestFlagSendWebhookComesOnlyFromThePrivateFile(t *testing.T) {
 	const fileSecret = "https://hooks.slack.com/services/TFILE/BFILE/fileOnly"
 	absent := func(string) (string, bool) { return "", false }
 	for name, c := range map[string]struct {
-		env        func(string) (string, bool)
-		mode       os.FileMode
-		webhookEnv string
-		endpoint   string
-		linked     bool
+		env      func(string) (string, bool)
+		mode     os.FileMode
+		endpoint string
+		linked   bool
 	}{
-		"private file":                 {absent, 0600, "PLY_SLACK_WEBHOOK_URL", fileSecret, false},
-		"environment wins":             {func(string) (string, bool) { return syntheticSecret, true }, 0600, "PLY_SLACK_WEBHOOK_URL", syntheticSecret, false},
-		"empty environment bars file":  {func(string) (string, bool) { return "", true }, 0600, "PLY_SLACK_WEBHOOK_URL", "", false},
-		"invalid environment bars it":  {func(string) (string, bool) { return "https://example.com/hook", true }, 0600, "PLY_SLACK_WEBHOOK_URL", "", false},
-		"readable by others":           {absent, 0644, "PLY_SLACK_WEBHOOK_URL", "", false},
-		"not writable by the owner":    {absent, 0400, "PLY_SLACK_WEBHOOK_URL", "", false},
-		"a second hard link":           {absent, 0600, "PLY_SLACK_WEBHOOK_URL", "", true},
-		"a setuid bit":                 {absent, 0600 | os.ModeSetuid, "PLY_SLACK_WEBHOOK_URL", "", false},
-		"another environment variable": {func(string) (string, bool) { return syntheticSecret, true }, 0600, "OTHER_WEBHOOK", "", false},
+		"private file":                    {absent, 0600, fileSecret, false},
+		"environment cannot replace file": {func(string) (string, bool) { return syntheticSecret, true }, 0600, fileSecret, false},
+		"empty environment leaves file":   {func(string) (string, bool) { return "", true }, 0600, fileSecret, false},
+		"invalid environment leaves file": {func(string) (string, bool) { return "https://example.com/hook", true }, 0600, fileSecret, false},
+		"readable by others":              {absent, 0644, "", false},
+		"not writable by the owner":       {absent, 0400, "", false},
+		"a second hard link":              {absent, 0600, "", true},
+		"a setuid bit":                    {absent, 0600 | os.ModeSetuid, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, event := flagFixture(t)
-			f.route.WebhookEnv = c.webhookEnv
-			writeJSON(t, f.input.Route, f.route)
 			webhook := filepath.Join(flagConfigDir(f), "webhook")
 			if err := os.WriteFile(webhook, []byte(fileSecret), 0600); err != nil {
 				t.Fatal(err)
@@ -401,11 +392,8 @@ func TestFlagSendWebhookComesFromTheEnvironmentOrThePrivateFile(t *testing.T) {
 				}
 				return
 			}
-			if exitOf(err) != 2 || reasonCode(err) != "invalid_credential" || f.posts != 0 {
-				t.Fatalf("want invalid_credential, got %+v, %v, %d posts", out, err, f.posts)
-			}
-			if _, err := os.Stat(filepath.Join(f.route.StateRoot, "state.json")); !os.IsNotExist(err) {
-				t.Fatalf("an invalid webhook left a reservation: %v", err)
+			if result, ok := out.(Result); err != nil || !ok || result.State != "stored" || f.posts != 0 {
+				t.Fatalf("invalid setup must still store the event: %+v, %v, %d posts", out, err, f.posts)
 			}
 		})
 	}

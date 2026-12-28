@@ -181,11 +181,7 @@ func TestWorkspaceCleanRefusesLinkedTempRoot(t *testing.T) {
 func TestWorkspaceCleanAlertsOncePerDay(t *testing.T) {
 	d, root := viewFixture(t)
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	route := filepath.Join(root, "route.json")
-	raw := fmt.Sprintf(`{"kind":"ply.workflow.notification-route","schema_version":1,"name":"fixture","transport":"slack_incoming_webhook","channel_label":"#fixture","webhook_env":"FIXTURE_WEBHOOK","state_root":%q}`, filepath.Join(root, "notification-state"))
-	if err := os.WriteFile(route, []byte(raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("HOME", root)
 	posts := 0
 	deps := notification.Dependencies{
 		Getwd: func() (string, error) { return root, nil },
@@ -201,13 +197,16 @@ func TestWorkspaceCleanAlertsOncePerDay(t *testing.T) {
 			return notification.Observation{Status: 200, Body: []byte("ok"), Dispatch: "started"}
 		},
 	}
+	if _, err := notification.SetupSlack(deps, true, false); err != nil {
+		t.Fatal(err)
+	}
 	percent := 80.0
 	env := workspaceCleanTestEnv(t)
 	env = workspaceCleanEnv{
 		state: env.state, herdr: env.herdr,
 		diskUsed: func(string) (float64, error) { return percent, nil },
 		send: func(_ string, alert notification.WorkspaceCleanAlert) (string, error) {
-			return notification.SendWorkspaceCleanAlert(deps, route, alert)
+			return notification.SendWorkspaceCleanAlert(deps, alert)
 		},
 	}
 	check := func(want string, dry bool) {

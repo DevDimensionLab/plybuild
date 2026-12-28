@@ -88,14 +88,10 @@ func bindSender(in Input, prior *record, d Dependencies, req Request, raw []byte
 
 func prepare(d Dependencies, in Input) (*prepared, error) {
 	p := &prepared{input: in, getwd: d.Getwd}
-	resolved, e := resolveRoute(d, in.Route)
+	resolved, db, e := resolveStore()
+	p.route, p.routeSHA, p.db = resolved.Route, resolved.sha, db
 	if e != nil {
-		return p, e
-	}
-	p.route, p.routeSHA = resolved.Route, resolved.sha
-	p.db, e = loadDatabase(p.route)
-	if e != nil {
-		if typed, ok := localError(e).(*Error); ok && typed.Code != "invalid_state_parent" {
+		if typed, ok := localError(e).(*Error); ok && typed.Code != "invalid_state_parent" && resolved.StateRoot != "" {
 			p.uncertain = true
 		}
 		return p, localError(e)
@@ -152,11 +148,12 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 			return p, e
 		}
 	}
-	if p.route.Transport != localTransport {
-		p.secret, _ = d.LookupEnv(p.route.WebhookEnv)
-		if e := resolved.validateCredential(p.secret); e != nil {
+	p.secret, e = configuredWebhook(filepath.Dir(resolved.path))
+	if p.secret == "" && in.Operation == "retry" {
+		if e != nil {
 			return p, e
 		}
+		return p, conflict("dispatch_disabled", "Slack dispatch is disabled on this machine.")
 	}
 	if _, e = parseRequestMode(raw, p.secret, p.prior == nil); e != nil {
 		return p, e
@@ -202,7 +199,7 @@ func prepare(d Dependencies, in Input) (*prepared, error) {
 		requestSHABytes = requestBytes
 	}
 	p.preview = Preview{Kind: "ply.workflow.notification-preview", SchemaVersion: 1, ID: id, RequestSHA: Digest(requestSHABytes), Operation: in.Operation, Allowed: true, Reasons: []Reason{}, Route: p.route.view(p.routeSHA), StateRoot: p.route.StateRoot, NextAttempt: 1, Payload: payload, PayloadSHA: digestValue(payload), Effects: []string{"Preserve a private durable attempt reservation and receipt.", "Perform at most one Slack POST."}, SourceKind: req.Source.Kind}
-	if p.route.Transport == localTransport {
+	if p.secret == "" {
 		p.preview.Effects = []string{"Store the notification locally."}
 	}
 	if p.prior != nil {
@@ -317,7 +314,7 @@ func failureOutput(p *prepared, err error) any {
 
 // Execute returns a public value independently of the executable exit status.
 func Execute(d Dependencies, in Input) (output any, err error) {
-	if d.Getwd == nil || d.Now == nil || d.LookupEnv == nil || d.Transport == nil {
+	if d.Getwd == nil || d.Now == nil || d.Transport == nil {
 		return ErrorOutput(invalid()), invalid()
 	}
 	p, e := prepare(d, in)
@@ -343,7 +340,7 @@ func Execute(d Dependencies, in Input) (output any, err error) {
 	if len(p.preview.Effects) == 0 {
 		return result(p.preview.ID, p.prior, "current"), nil
 	}
-	dir, e := p.route.openState(true)
+	dir, e := privateDirectory(p.route.StateRoot)
 	if e != nil {
 		return failureOutput(p, localError(e)), localError(e)
 	}
@@ -394,7 +391,7 @@ func Execute(d Dependencies, in Input) (output any, err error) {
 		r.SenderBytes, _ = json.Marshal(r.Sender)
 	}
 	attempt := Attempt{Number: p.preview.NextAttempt, State: "reserved", ReservedAt: stamp(d.Now()), Confirmation: in.Confirm, Dispatch: "not_started"}
-	if p.route.Transport == localTransport {
+	if p.secret == "" {
 		attempt.State = "not_configured"
 		completed := attempt.ReservedAt
 		attempt.CompletedAt = &completed
@@ -417,7 +414,7 @@ func Execute(d Dependencies, in Input) (output any, err error) {
 	if e = bindRoot(dir, p.route.Name, p.routeSHA); e != nil {
 		return result(p.preview.ID, r, "current"), localError(e)
 	}
-	if p.route.Transport == localTransport {
+	if p.secret == "" {
 		return result(p.preview.ID, r, "current"), nil
 	}
 	if d.Fault != nil {

@@ -53,6 +53,8 @@ type expiredRecord struct {
 // expiredReason tells a reader that only the identity and final state are kept.
 var expiredReason = Reason{"expired_record", "This notification is older than 30 days; only its identity and final state are kept. It is not sent again."}
 
+var emptyCredentialDigest = Digest(nil)
+
 func timeNonce() int64 { return time.Now().UnixNano() }
 func newDatabase(route Route, sha string) *database {
 	return &database{Kind: "ply.workflow.notification-state", Route: route.Name, RouteSHA: sha, Records: map[string]*record{}}
@@ -121,7 +123,7 @@ func readDatabase(dir *os.File) (*database, error) {
 		}
 		for i, a := range r.Attempts {
 			stateValid := validState(a.State)
-			if r.Route.Transport == localTransport {
+			if r.CredentialSHA == emptyCredentialDigest {
 				stateValid = len(r.Attempts) == 1 && a.State == "not_configured" && a.Dispatch == "not_started"
 			}
 			if a.Number != i+1 || !digestPattern.MatchString(a.Confirmation) || a.ReservedAt == "" || !stateValid || a.Dispatch != "not_started" && a.Dispatch != "started" && a.Dispatch != "unknown" || a.State == "reserved" && a.CompletedAt != nil || a.State != "reserved" && a.CompletedAt == nil {
@@ -160,7 +162,7 @@ func validState(s string) bool {
 	return false
 }
 func loadDatabase(route Route) (*database, error) {
-	dir, e := route.openState(false)
+	dir, e := route.openState()
 	if errors.Is(e, os.ErrNotExist) {
 		return nil, nil
 	}

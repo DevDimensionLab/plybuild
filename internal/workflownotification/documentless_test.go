@@ -95,7 +95,7 @@ func TestDocumentlessUsedIDConflictsAndUnknownOnlyReads(t *testing.T) {
 	if out, err := f.apply(t, p); out.(Result).Forwarding.State != "unknown" || f.posts != 1 {
 		t.Fatal("exact replay must only read", out, err)
 	}
-	retry := Input{Operation: "retry", ID: p.ID, Route: f.input.Route}
+	retry := Input{Operation: "retry", ID: p.ID}
 	if _, err := Execute(f.deps, retry); exitOf(err) != 4 {
 		t.Fatal("unknown permitted retry", err)
 	}

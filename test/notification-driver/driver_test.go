@@ -32,7 +32,7 @@ func driverMain() {
 		die()
 	}
 	args := os.Args[4:]
-	if len(args) < 3 || args[0] != "workflow" || args[1] != "notification" || args[2] != "send" && args[2] != "show" && args[2] != "retry" {
+	if len(args) < 3 || args[0] != "workflow" || args[1] != "notification" || args[2] != "send" && args[2] != "show" && args[2] != "retry" && args[2] != "list" && args[2] != "setup" {
 		die()
 	}
 	var cfg struct {
@@ -66,37 +66,11 @@ func driverMain() {
 	if !fixturePath(root, cfg.Log) {
 		die()
 	}
-	// Only explicit fixture routes have their state and source paths checked below.
-	hasFixtureRoute := false
-	for i, arg := range args {
-		var path string
-		if (arg == "--route" || arg == "--file") && i+1 < len(args) {
-			path = args[i+1]
-		}
-		if strings.HasPrefix(arg, "--route=") {
-			path = strings.TrimPrefix(arg, "--route=")
-		}
-		if strings.HasPrefix(arg, "--file=") {
-			path = strings.TrimPrefix(arg, "--file=")
-		}
-		if path != "" {
-			if arg == "--route" || strings.HasPrefix(arg, "--route=") {
-				hasFixtureRoute = true
-			}
-			absolute, err := filepath.Abs(path)
-			if err != nil || !fixturePath(root, absolute) {
-				die()
-			}
-			data, err := os.ReadFile(absolute)
-			if err == nil {
-				var v any
-				if json.Unmarshal(data, &v) == nil && !fixtureLocators(root, v) {
-					die()
-				}
-			}
-		}
+	cwd, e := os.Getwd()
+	if e != nil || cwd != root && !fixturePath(root, cwd) {
+		die()
 	}
-	if !hasFixtureRoute {
+	if e := os.Setenv("HOME", root); e != nil {
 		die()
 	}
 	now, e := time.Parse(time.RFC3339, cfg.Now)
@@ -195,6 +169,56 @@ func TestDriverRefusesCommandsOutsideNotification(t *testing.T) {
 	}
 }
 
+func TestDriverUsesTheInboxUnderItsFixtureRoot(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(root, "case.json")
+	postLog := filepath.Join(root, "posts")
+	work := filepath.Join(root, "work")
+	if err := os.Mkdir(work, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{
+		"kind": "PlyNotificationAcceptanceCase@1", "artifacts_root": root, "now": "2026-10-03T19:00:00Z",
+		"post_log": postLog, "transport": map[string]any{"kind": "http", "status": 200, "body": "ok"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) []byte {
+		t.Helper()
+		command := exec.Command(os.Args[0], append([]string{"--config", config, "--", "workflow", "notification"}, args...)...)
+		command.Dir = work
+		command.Env = append(os.Environ(), "PLY_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/TFIXTURE/BFIXTURE/fixtureOnly")
+		output, err := command.Output()
+		if err != nil {
+			t.Fatalf("%v: %s, %v", args, output, err)
+		}
+		return output
+	}
+	run("setup", "--enable", "--format", "json")
+	out := run("send", "--activity", "fixture", "--run", "first", "--event-id", "done", "--status", "done",
+		"--title", "Ferdig", "--summary", "Testvarsel.", "--next-action", "No action required.", "--provider", "codex", "--format", "json")
+	var receipt struct {
+		ID    string `json:"notification_id"`
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(out, &receipt); err != nil || receipt.ID == "" || receipt.State != "stored" {
+		t.Fatalf("receipt: %s, %v", out, err)
+	}
+	if out := run("show", receipt.ID, "--format", "json"); !strings.Contains(string(out), "transport_acknowledged") {
+		t.Fatalf("show did not read the stored fake post: %s", out)
+	}
+	if raw, err := os.ReadFile(postLog); err != nil || strings.Count(string(raw), "\n") != 1 {
+		t.Fatalf("expected one fake post: %v", err)
+	}
+}
+
 func fixturePath(root, path string) bool {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !strings.HasPrefix(path, root+string(filepath.Separator)) {
 		return false
@@ -205,26 +229,4 @@ func fixturePath(root, path string) bool {
 	}
 	info, e := os.Lstat(path)
 	return os.IsNotExist(e) || e == nil && info.Mode()&os.ModeSymlink == 0
-}
-func fixtureLocators(root string, value any) bool {
-	switch v := value.(type) {
-	case map[string]any:
-		for key, child := range v {
-			if key == "path" || key == "worktree" || key == "state_root" {
-				if path, ok := child.(string); ok && !fixturePath(root, path) {
-					return false
-				}
-			}
-			if !fixtureLocators(root, child) {
-				return false
-			}
-		}
-	case []any:
-		for _, child := range v {
-			if !fixtureLocators(root, child) {
-				return false
-			}
-		}
-	}
-	return true
 }

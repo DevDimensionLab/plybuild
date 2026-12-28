@@ -96,7 +96,7 @@ func TestMainProcessHelper(t *testing.T) {
 			cmd.RootCmd.SetArgs([]string{"workflow", "notification", "send"})
 			return cmd.ExecuteE()
 		case "loop-result":
-			args := []string{"quota", "reserve", "alert", "--route", filepath.Join(t.TempDir(), "absent.json")}
+			args := []string{"quota", "reserve", "alert"}
 			alert, _, err := cmd.RootCmd.Find(args)
 			if err != nil {
 				return err

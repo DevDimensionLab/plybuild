@@ -1,101 +1,126 @@
 package workflownotification
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
-
-	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 )
 
-// Setup is what SetupSlack wrote or found already written.
+const (
+	dispatchFile          = "dispatch"
+	dispatchEnabled       = "enabled"
+	dispatchDisabled      = "disabled"
+	dispatchMisconfigured = "misconfigured"
+)
+
 type Setup struct {
-	Kind          string `json:"kind"`
-	SchemaVersion int    `json:"schema_version"`
-	Route         string `json:"route"`
-	StateRoot     string `json:"state_root"`
+	Kind          string  `json:"kind"`
+	SchemaVersion int     `json:"schema_version"`
+	State         string  `json:"state"`
+	Reason        *Reason `json:"reason,omitempty"`
 }
 
-// SetupSlack makes the default route forward to Slack: it writes route.json
-// and the private webhook file beside it and creates the route's state root.
-// The webhook is PLY_SLACK_WEBHOOK_URL when set, otherwise an existing webhook
-// file, otherwise hidden terminal input. Existing other content is refused
-// before anything is written, and nothing is sent.
-func SetupSlack(d Dependencies) (Setup, error) {
+func SetupSlack(d Dependencies, enable, disable bool) (Setup, error) {
 	home, err := notificationHome()
 	if err != nil {
 		return Setup{}, err
 	}
-	config, state := notificationConfigDir(home), notificationStateRoot(home)
-	secret, present := d.LookupEnv(quotaAlertWebhook)
-	if !present {
-		raw, err := readCredentialFile(filepath.Join(config, "webhook"), 4096)
+	config := notificationConfigDir(home)
+	out := Setup{Kind: "ply.workflow.notification-setup", SchemaVersion: 1, State: dispatchDisabled}
+	if !enable && !disable {
+		secret, err := configuredWebhook(config)
 		switch {
-		case err == nil:
-			secret = string(raw)
-		case !errors.Is(err, os.ErrNotExist):
-			return Setup{}, setupConflict("webhook")
-		case d.HiddenInput == nil:
-			return Setup{}, terminalRequired()
-		default:
-			if secret, err = d.HiddenInput("Slack webhook (hidden): "); err != nil {
-				return Setup{}, terminalRequired()
-			}
+		case err != nil:
+			out.State = dispatchMisconfigured
+			out.Reason = &ErrorOutput(err).Reasons[0]
+		case secret != "":
+			out.State = dispatchEnabled
 		}
+		return out, nil
 	}
-	if !credential(secret) {
-		return Setup{}, fail(2, "invalid_credential", "The webhook is not a Slack incoming webhook URL.")
-	}
-	// Sorted, compact JSON with one newline, as the retired bootstrap.py wrote
-	// it: other bytes change the route's sha, and every stored notification
-	// then gives route_changed.
-	route, err := canonicaljson.Marshal(canonicaljson.Object{
-		{Name: "channel_label", Value: defaultRouteName},
-		{Name: "kind", Value: "ply.workflow.notification-route"},
-		{Name: "name", Value: defaultRouteName},
-		{Name: "schema_version", Value: int64(1)},
-		{Name: "state_root", Value: state},
-		{Name: "transport", Value: "slack_incoming_webhook"},
-		{Name: "webhook_env", Value: quotaAlertWebhook},
-	})
-	if err != nil {
-		return Setup{}, invalid()
-	}
-	route = append(route, '\n')
-	if _, err := parseRoute(route, secret); err != nil {
-		return Setup{}, err
-	}
-	files := []struct {
-		leaf string
-		data []byte
-	}{{"webhook", []byte(secret)}, {"route.json", route}}
-	for _, file := range files {
-		// Both leaves are created 0600; an existing one must be exactly that.
-		existing, err := readCredentialFile(filepath.Join(config, file.leaf), 16<<10)
-		if err != nil && !errors.Is(err, os.ErrNotExist) || err == nil && !bytes.Equal(existing, file.data) {
-			return Setup{}, setupConflict(file.leaf)
+	var secret string
+	if enable {
+		secret, err = setupWebhook(d, config)
+		if err != nil {
+			return Setup{}, err
 		}
+		out.State = dispatchEnabled
 	}
-	stateDir, err := privateDirectory(state)
+	state, err := privateDirectory(notificationStateRoot(home))
 	if err != nil {
 		return Setup{}, err
 	}
-	_ = stateDir.Close()
-	configDir, err := privateDirectory(config)
+	defer func() { _ = state.Close() }()
+	unlock, err := lockState(state)
+	if err != nil {
+		return Setup{}, localError(err)
+	}
+	defer unlock()
+	dir, err := privateDirectory(config)
 	if err != nil {
 		return Setup{}, err
 	}
-	defer func() { _ = configDir.Close() }() // The directory handle has no buffered writes.
-	for _, file := range files {
-		if err := createPrivateFile(configDir, file.leaf, file.data, setupConflict(file.leaf)); err != nil {
+	defer func() { _ = dir.Close() }()
+	if enable {
+		if err := createPrivateFile(dir, "webhook", []byte(secret), setupConflict("webhook")); err != nil {
 			return Setup{}, localError(err)
 		}
 	}
-	return Setup{"ply.workflow.notification-setup", 1, filepath.Join(config, "route.json"), state}, nil
+	if err := writePrivateStateFile(dir, dispatchFile, []byte(out.State+"\n")); err != nil {
+		return Setup{}, localError(err)
+	}
+	return out, nil
 }
 
-// privateDirectory opens path, creating it and its parents when missing.
+func configuredWebhook(config string) (string, error) {
+	raw, err := readCredentialFile(filepath.Join(config, dispatchFile), 32)
+	if errors.Is(err, os.ErrNotExist) || err == nil && string(raw) == dispatchDisabled+"\n" {
+		return "", nil
+	}
+	if err != nil || string(raw) != dispatchEnabled+"\n" {
+		return "", fail(2, "invalid_dispatch_setting", "The Slack dispatch setting could not be read. Use setup --disable or --enable to set it again.")
+	}
+	webhook, err := readCredentialFile(filepath.Join(config, "webhook"), 4096)
+	if err != nil || !credential(string(webhook)) {
+		return "", fail(2, "invalid_credential", "Slack dispatch needs a valid private webhook. Check ~/.config/ply/notifications/ply-log/webhook.")
+	}
+	return string(webhook), nil
+}
+
+func readWebhook(d Dependencies, config string) (string, error) {
+	if d.LookupEnv != nil {
+		if secret, present := d.LookupEnv(quotaAlertWebhook); present {
+			return secret, nil
+		}
+	}
+	raw, err := readCredentialFile(filepath.Join(config, "webhook"), 4096)
+	return string(raw), err
+}
+
+func setupWebhook(d Dependencies, config string) (string, error) {
+	secret, err := readWebhook(d, config)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		if d.HiddenInput == nil {
+			return "", terminalRequired()
+		}
+		secret, err = d.HiddenInput("Slack webhook (hidden): ")
+		if err != nil {
+			return "", terminalRequired()
+		}
+	case err != nil:
+		return "", setupConflict("webhook")
+	}
+	if !credential(secret) {
+		return "", fail(2, "invalid_credential", "The webhook is not a Slack incoming webhook URL.")
+	}
+	raw, err := readCredentialFile(filepath.Join(config, "webhook"), 4096)
+	if err != nil && !errors.Is(err, os.ErrNotExist) || err == nil && string(raw) != secret {
+		return "", setupConflict("webhook")
+	}
+	return secret, nil
+}
+
 func privateDirectory(path string) (*os.File, error) {
 	parent, err := walkDirectory(filepath.Dir(path), true)
 	if err != nil {

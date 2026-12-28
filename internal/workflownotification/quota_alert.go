@@ -52,11 +52,7 @@ func nativeAlertEventDir(routePath string, req Request) (string, error) {
 
 // preservedQuotaAlert finds what an earlier call left for the event: its
 // stored notification, or an attempt marker without one.
-func preservedQuotaAlert(route Route, routeSHA, eventDir, id string) (string, *record, *expiredRecord, error) {
-	db, err := loadDatabase(route)
-	if err != nil {
-		return "", nil, nil, localError(err)
-	}
+func preservedQuotaAlert(db *database, routeSHA, eventDir, id string) (string, *record, *expiredRecord, error) {
 	if db != nil {
 		if db.RouteSHA != routeSHA {
 			return "", nil, nil, conflict("route_changed", "Route bytes differ from the original state binding.")
@@ -129,24 +125,6 @@ func bindQuotaAlert(dir *os.File, routePath, stateRoot, sha string) error {
 	return nil
 }
 
-func quotaAlertCredential(d Dependencies, route Route) (string, error) {
-	if value, present := d.LookupEnv(route.WebhookEnv); present {
-		return value, nil
-	}
-	if route.WebhookEnv != quotaAlertWebhook {
-		return "", nil
-	}
-	home, err := notificationHome()
-	if err != nil {
-		return "", err
-	}
-	raw, err := readCredentialFile(filepath.Join(notificationConfigDir(home), "webhook"), 4096)
-	if err != nil {
-		return "", fail(2, "invalid_credential", "The private webhook credential file could not be read.")
-	}
-	return string(raw), nil
-}
-
 func quotaAlertAppLink(routePath string) (string, error) {
 	raw, err := readFile(filepath.Join(filepath.Dir(routePath), "app-link.json"), 4096, true)
 	if errors.Is(err, os.ErrNotExist) {
@@ -207,7 +185,7 @@ func nativeAlertRequest(getwd func() (string, error), req Request, routePath str
 	return json.Marshal(req)
 }
 
-func SendQuotaAlert(d Dependencies, routePath string, alert QuotaAlert) (string, error) {
+func SendQuotaAlert(d Dependencies, alert QuotaAlert) (string, error) {
 	if !cleanText(alert.ReserveID, 77) || !cleanText(alert.EventID, 80) ||
 		!quotaAlertID(alert.ReserveID, alert.EventID) {
 		return "", invalid()
@@ -217,17 +195,17 @@ func SendQuotaAlert(d Dependencies, routePath string, alert QuotaAlert) (string,
 		Event:  &Event{ID: alert.EventID},
 		Public: Public{TaskTitle: alert.Title, Summary: alert.Summary, NextAction: alert.NextAction},
 	}
-	return sendNativeAlert(d, routePath, req)
+	return sendNativeAlert(d, req)
 }
 
 // Quota and workspace alerts use the same route, durable reservation and
 // replay handling. Their event identities belong to separate activities.
-func sendNativeAlert(d Dependencies, requestedRoute string, req Request) (string, error) {
+func sendNativeAlert(d Dependencies, req Request) (string, error) {
 	leaf := "workspace-clean-request.json"
 	if req.Source.Activity == quotaAlertActivity {
 		leaf = "quota-alert-request.json"
 	}
-	status, _, err := sendNativeEvent(d, requestedRoute, nativeEvent{
+	status, _, err := sendNativeEvent(d, nativeEvent{
 		request: req, leaf: leaf, marker: true,
 		build: func(route Route, routePath, _ string) ([]byte, error) {
 			req.Route = route.Name
@@ -250,8 +228,6 @@ type nativeEvent struct {
 	// repeat, when set, makes a repeated call return the stored notification
 	// as show does, after refusing a call that describes another event.
 	repeat func(stored Request) error
-	// webhookEnv, when set, is the only credential variable the route may name.
-	webhookEnv string
 	// marker writes notify.py's attempt marker before apply. An attempt that
 	// then fails before its reservation is never sent again.
 	marker bool
@@ -259,10 +235,10 @@ type nativeEvent struct {
 
 // sendNativeEvent returns sent, already_sent or skipped, and with
 // event.repeat the stored notification when there is one.
-func sendNativeEvent(d Dependencies, requestedRoute string, event nativeEvent) (string, any, error) {
-	resolved, err := resolveRoute(d, requestedRoute)
+func sendNativeEvent(d Dependencies, event nativeEvent) (string, any, error) {
+	resolved, db, err := resolveStore()
 	if err != nil {
-		return "", nil, err
+		return "", nil, localError(err)
 	}
 	route, routePath, sha := resolved.Route, resolved.path, resolved.sha
 	req := event.request
@@ -277,7 +253,7 @@ func sendNativeEvent(d Dependencies, requestedRoute string, event nativeEvent) (
 		return "", nil, invalid()
 	}
 	preserved := func() (string, any, error) {
-		status, prior, expired, err := preservedQuotaAlert(route, sha, eventDir, id)
+		status, prior, expired, err := preservedQuotaAlert(db, sha, eventDir, id)
 		if err == nil && expired != nil && event.repeat != nil {
 			out := expiredResult(id, expired, route, sha)
 			if expired.PublicSHA != digestValue(req.Public) {
@@ -290,7 +266,7 @@ func sendNativeEvent(d Dependencies, requestedRoute string, event nativeEvent) (
 		if err != nil || prior == nil || event.repeat == nil {
 			return status, nil, err
 		}
-		out, err := Execute(d, Input{Operation: "show", Route: requestedRoute, ID: id})
+		out, err := Execute(d, Input{Operation: "show", ID: id})
 		if err != nil {
 			return "", out, err
 		}
@@ -306,14 +282,12 @@ func sendNativeEvent(d Dependencies, requestedRoute string, event nativeEvent) (
 	}
 	// The old helper takes this lock before it writes its apply marker. Hold
 	// it through Ply's durable reservation so either entrance wins once.
-	if route.Transport == localTransport {
-		config, err := walkDirectory(filepath.Dir(routePath), true)
-		if err != nil {
-			return "", nil, localError(err)
-		}
-		if err := config.Close(); err != nil {
-			return "", nil, localError(err)
-		}
+	config, err := walkDirectory(filepath.Dir(routePath), true)
+	if err != nil {
+		return "", nil, localError(err)
+	}
+	if err := config.Close(); err != nil {
+		return "", nil, localError(err)
 	}
 	root, err := stateDirectory(filepath.Dir(eventDir), true)
 	if err != nil {
@@ -330,30 +304,15 @@ func sendNativeEvent(d Dependencies, requestedRoute string, event nativeEvent) (
 		return "", nil, localError(err)
 	}
 	defer unlock()
+	_, db, err = resolveStore()
+	if err != nil {
+		return "", nil, localError(err)
+	}
 	if status, out, err := preserved(); status != "" || err != nil {
 		return status, out, err
 	}
 
-	var secret string
-	deps := d
-	if route.Transport != localTransport {
-		if event.webhookEnv != "" && route.WebhookEnv != event.webhookEnv {
-			return "", nil, fail(2, "invalid_credential", "The route must name "+event.webhookEnv+" as its webhook variable.")
-		}
-		secret, err = quotaAlertCredential(d, route)
-		if err != nil {
-			return "", nil, err
-		}
-		if err := resolved.validateCredential(secret); err != nil {
-			return "", nil, err
-		}
-		deps.LookupEnv = func(name string) (string, bool) {
-			if name != route.WebhookEnv {
-				return "", false
-			}
-			return secret, true
-		}
-	}
+	secret, _ := configuredWebhook(filepath.Dir(routePath))
 	if err := bindQuotaAlert(dir, routePath, route.StateRoot, sha); err != nil {
 		return "", nil, err
 	}
@@ -381,8 +340,8 @@ func sendNativeEvent(d Dependencies, requestedRoute string, event nativeEvent) (
 			return "", nil, err
 		}
 	}
-	in := Input{Operation: "send", Route: requestedRoute, File: filepath.Join(eventDir, event.leaf)}
-	out, err := Execute(deps, in)
+	in := Input{Operation: "send", File: filepath.Join(eventDir, event.leaf)}
+	out, err := Execute(d, in)
 	if err != nil {
 		return "", out, err
 	}
@@ -391,6 +350,10 @@ func sendNativeEvent(d Dependencies, requestedRoute string, event nativeEvent) (
 		return "", nil, conflict("binding_changed", "The notification route or request changed before sending.")
 	}
 	if preview.ExistingState != nil {
+		_, db, err = resolveStore()
+		if err != nil {
+			return "", nil, localError(err)
+		}
 		return preserved()
 	}
 	in.Apply, in.Confirm = true, *preview.Confirmation
@@ -400,7 +363,7 @@ func sendNativeEvent(d Dependencies, requestedRoute string, event nativeEvent) (
 			return "", nil, localError(err)
 		}
 	}
-	out, err = Execute(deps, in)
+	out, err = Execute(d, in)
 	if err != nil {
 		return "", out, err
 	}
