@@ -214,21 +214,48 @@ func (s Store) writeRun(run Run) error {
 	return writeJSON(filepath.Join(s.root, "runs", run.Job, run.ID+".json"), run)
 }
 
-// keptPlyRuns is how many runs a ply job keeps: as many as ply loop run list
-// shows. A ply job that runs every minute would otherwise add 1440 files a
-// day, and every run of the job reads them all.
-const keptPlyRuns = MaxLimit
-
-// removeOldRuns removes the runs of history after the newest keep, oldest
-// last as readRuns sorts them, except runs still running.
-func (s Store) removeOldRuns(id string, history []Run, keep int) error {
-	for _, run := range history[min(len(history), keep):] {
-		if run.Status == Running {
+func (s Store) RemoveEndedBefore(cutoff time.Time, apply bool) (int, error) {
+	dirs, err := readDir(filepath.Join(s.root, "runs"))
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	var failures []error
+	for _, dir := range dirs {
+		if !dir.IsDir() || !jobIDPattern.MatchString(dir.Name()) {
 			continue
 		}
-		if err := os.Remove(filepath.Join(s.root, "runs", id, run.ID+".json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+		runs, err := s.readRuns(dir.Name())
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		kept := map[string]bool{}
+		if len(runs) != 0 {
+			kept[runs[0].ID] = true
+		}
+		if i := slices.IndexFunc(runs, func(run Run) bool { return run.Status == OK && run.EndedAt != nil }); i >= 0 {
+			kept[runs[i].ID] = true
+		}
+		if i := slices.IndexFunc(runs, func(run Run) bool { return run.Worktree != nil }); i >= 0 {
+			kept[runs[i].ID] = true
+		}
+		for _, run := range runs {
+			if kept[run.ID] || run.EndedAt == nil || !run.EndedAt.Before(cutoff) {
+				continue
+			}
+			if apply {
+				err := os.Remove(filepath.Join(s.root, "runs", run.Job, run.ID+".json"))
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					failures = append(failures, err)
+					continue
+				}
+			}
+			removed++
 		}
 	}
-	return nil
+	return removed, errors.Join(failures...)
 }

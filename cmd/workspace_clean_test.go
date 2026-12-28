@@ -21,6 +21,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -554,7 +555,7 @@ func TestWorkspaceCleanWritesAReceiptInALoopRun(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "Removed 1 entries") || strings.Contains(out, "PlyLoopResult") {
 		t.Fatalf("clean in a loop run %q, %v", out, err)
 	}
-	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"},{"label":"Slettede oppdrag","value":0,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"}]}` + "\n"
+	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"},{"label":"Slettede oppdrag","value":0,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"},{"label":"Slettede kjøringer","value":0,"effect":"removed"}]}` + "\n"
 	if got := readLoopResult(t, result); got != want {
 		t.Fatalf("receipt %q", got)
 	}
@@ -657,7 +658,7 @@ func TestWorkspaceCleanRemovesAssignmentsDoneForMoreThanFortyEightHours(t *testi
 					t.Errorf("%s ASSIGNMENT-%d stored %v, want %v", filepath.Base(filepath.Dir(filepath.Dir(check.directory))), check.number, got, check.want)
 				}
 			}
-			want := fmt.Sprintf(`{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":0,"effect":"removed"},{"label":"Slettede oppdrag","value":%d,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"}]}`, removedCount) + "\n"
+			want := fmt.Sprintf(`{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":0,"effect":"removed"},{"label":"Slettede oppdrag","value":%d,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"},{"label":"Slettede kjøringer","value":0,"effect":"removed"}]}`, removedCount) + "\n"
 			if got := readLoopResult(t, receipt); got != want {
 				t.Fatalf("receipt %q, want %q", got, want)
 			}
@@ -874,5 +875,52 @@ func TestWorkspaceCleanExpiresCardsFromAnswerOrWithdrawal(t *testing.T) {
 				t.Fatalf("%s/%s: %v", dir, id, err)
 			}
 		}
+	}
+}
+
+func TestWorkspaceCleanRemovesLoopRunsEndedMoreThanFortyEightHoursAgo(t *testing.T) {
+	d, root := viewFixture(t)
+	added, err := workspace.AddProject(d.Dependencies, workspace.ProjectAddInput{ProjectID: "p", Name: "Project", Wrapper: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := added.Project.Data().Loop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	for i, id := range []string{"expired", "boundary", "newest"} {
+		ended := now.Add(-48*time.Hour - time.Second + time.Duration(i)*time.Second)
+		run := loop.Run{Kind: loop.RunKind, SchemaVersion: 1, ID: id, Project: "p", Job: "record", Status: loop.Failed, StartedAt: ended, Trigger: "schedule", EndedAt: &ended}
+		raw, err := json.Marshal(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "runs", run.Job, id+".json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.WorkClock = workspaceListClock{now}
+	env := workspaceCleanTestEnv(t)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{{[]string{"--dry-run"}, "Would remove 1 loop runs"}, {nil, "Removed 1 loop runs"}, {nil, "Removed 0 loop runs"}} {
+		out, err := executeWorkspaceClean(t, d, env, tc.args...)
+		if err != nil || !strings.Contains(out, tc.want+"\n") {
+			t.Fatalf("clean: %s %v", out, err)
+		}
+	}
+	store, err := loop.Open("p", added.Project.Data())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := store.Runs("record", loop.MaxLimit)
+	if err != nil || len(runs) != 2 || runs[0].ID != "newest" || runs[1].ID != "boundary" {
+		t.Fatalf("kept %+v, %v", runs, err)
 	}
 }

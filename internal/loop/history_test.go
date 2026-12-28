@@ -132,3 +132,55 @@ func TestWakeViewDerivesStreakFromRunHistory(t *testing.T) {
 		}
 	})
 }
+
+func TestRemoveEndedBeforeKeepsWhatTheNextRunReads(t *testing.T) {
+	store, _ := loopFixture(t)
+	cutoff := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	write := func(job, id string, status Status, ended time.Time, worktree bool) {
+		t.Helper()
+		run := Run{Kind: RunKind, SchemaVersion: 1, ID: id, Project: "test", Job: job, Status: status, StartedAt: ended.Add(-time.Minute), Trigger: "schedule"}
+		if status != Running {
+			run.EndedAt = &ended
+		}
+		if worktree {
+			run.Worktree = &RunWorktree{Epic: "e"}
+		}
+		if err := store.writeRun(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := cutoff.Add(-time.Nanosecond)
+	write("fresh", "expired", OK, old.Add(-time.Hour), false)
+	write("fresh", "boundary", Failed, cutoff, false)
+	write("fresh", "recent", OK, cutoff.Add(time.Hour), false)
+	write("stale", "oldest", OK, old.Add(-3*time.Hour), false)
+	write("stale", "worktree", Failed, old.Add(-2*time.Hour), true)
+	write("stale", "lastok", OK, old.Add(-90*time.Minute), false)
+	write("stale", "failed", Failed, old.Add(-time.Hour), false)
+	write("stale", "running", Running, old.Add(-30*time.Minute), false)
+	write("stale", "newest", Skipped, old, false)
+	want := map[string][]string{"fresh": {"recent", "boundary"}, "stale": {"newest", "running", "lastok", "worktree"}}
+
+	for _, apply := range []bool{false, true} {
+		removed, err := store.RemoveEndedBefore(cutoff, apply)
+		if err != nil || removed != 3 {
+			t.Fatalf("apply %v: removed %d, %v", apply, removed, err)
+		}
+	}
+	for job, ids := range want {
+		runs, err := store.readRuns(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, run := range runs {
+			got = append(got, run.ID)
+		}
+		if !slices.Equal(got, ids) {
+			t.Fatalf("%s kept %v, want %v", job, got, ids)
+		}
+	}
+	if removed, err := store.RemoveEndedBefore(cutoff, true); err != nil || removed != 0 {
+		t.Fatalf("second clean removed %d, %v", removed, err)
+	}
+}

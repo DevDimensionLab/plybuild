@@ -25,7 +25,6 @@ A ply job runs in the workspace root and executes this Ply binary with args and
 PLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok, with the
 command's receipt as result when it writes one (see below). A nonzero exit gives
 command_failed with the last stderr line. max_duration bounds the process group.
-A ply job keeps its newest 200 runs; each run removes older ones.
 
 A failed model or ply run sends its owner a message unless an earlier failure
 message for this job and owner is unfinished. delivery records the attempt.
@@ -282,6 +281,7 @@ owner on update and remove.`
 	runs := loopLeaf("runs", "List recent runs, newest first", 0, false, func(_ *cobra.Command, _ []string, id string) (any, error) {
 		return listLoopRuns(d, id, jobID, limit)
 	})
+	runs.Long = "List recent runs, newest first. ply workspace clean deletes runs that ended more than 48 hours ago, except each job's newest run, newest successful run and newest run with a worktree."
 	runs.Flags().StringVar(&jobID, "job", "", "only runs of this job ID")
 	runs.Flags().IntVar(&limit, "limit", loop.DefaultLimit, "maximum number of runs (1–200)")
 	parent.AddCommand(runs)
