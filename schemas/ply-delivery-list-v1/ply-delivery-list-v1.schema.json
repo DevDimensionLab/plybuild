@@ -19,7 +19,7 @@
       "type": "object",
       "required": [
         "id", "project_id", "repo_id", "epic_id", "target_ref", "question_id", "publication_key", "basis",
-        "approved_oid", "integrated_oid", "installed_commit", "revert_intent", "revert_oid", "pushed_oid", "status", "failure", "backlog_items",
+        "approved_oid", "checked_oid", "integrated_oid", "installed_commit", "revert_intent", "revert_oid", "pushed_oid", "status", "failure", "backlog_items",
         "integrated_at", "installed_at", "reverted_at", "updated_at"
       ],
       "properties": {
@@ -32,6 +32,7 @@
         "publication_key": {"type": ["string", "null"], "description": "Review package of the approving question; null under basis mandate."},
         "basis": {"enum": ["approval", "mandate"]},
         "approved_oid": {"$ref": "#/$defs/oid", "description": "Epic commit the approval or mandate covered."},
+        "checked_oid": {"$ref": "#/$defs/oid", "description": "Epic commit that was checked and delivered: approved_oid, or approved_oid with the target branch merged in when the target had moved."},
         "integrated_oid": {"$ref": "#/$defs/oid", "description": "Squash commit on the target branch."},
         "installed_commit": {"anyOf": [{"type": "string"}, {"type": "null"}], "description": "What the recipe's installed_commit last reported: the commit that runs. null when nothing was installed."},
         "revert_intent": {"anyOf": [{"type": "null"}, {"type": "object", "required": ["parent_oid", "remote_oid"], "properties": {"parent_oid": {"$ref": "#/$defs/oid"}, "remote_oid": {"$ref": "#/$defs/oid"}}, "additionalProperties": false}], "description": "Set when a revert starts: the target commit it reverts on and the remote tip it pushes over."},

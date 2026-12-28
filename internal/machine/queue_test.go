@@ -5,6 +5,7 @@ package machine
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/plybuild/ply-testkit/wait"
 )
 
 var queueTime = time.Date(2026, 12, 25, 21, 0, 0, 0, time.UTC)
@@ -197,6 +199,48 @@ func TestQueueUnreadableJobUsesOnePlace(t *testing.T) {
 	}
 }
 
+func joinRepoQueue(t *testing.T, dir, kind, repo string) *QueuePlace {
+	t.Helper()
+	place, _, err := JoinQueue(dir, JobRequest{Kind: kind, Repo: repo, PID: 1}, queueTime)
+	if err != nil {
+		t.Fatalf("join %s for %s: %v", kind, repo, err)
+	}
+	t.Cleanup(func() { _ = place.Leave() })
+	return place
+}
+
+func TestQueueRunsOneJobPerRepoAndJobsOfOtherReposBeside(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	first := joinRepoQueue(t, dir, "delivery", "/w/ply/main")
+	second := joinRepoQueue(t, dir, "delivery", "/w/ply/main")
+	other := joinRepoQueue(t, dir, "delivery", "/w/plyapp/main")
+	if !first.Started() || second.Started() || !other.Started() {
+		t.Fatalf("started %v %v %v, want the first of a repo and the job of another repo", first.Started(), second.Started(), other.Started())
+	}
+	third := joinRepoQueue(t, dir, "delivery", "/w/ply/main")
+	leaveQueue(t, other)
+	if tryStart(t, second) || tryStart(t, third) {
+		t.Fatal("two jobs of one repo run at once")
+	}
+	leaveQueue(t, first)
+	if tryStart(t, third) || !tryStart(t, second) {
+		t.Fatal("the jobs of a repo did not start in queue order")
+	}
+	repo := "/w/ply/main"
+	if q := readQueue(t, dir); len(q.Running) != 1 || !reflect.DeepEqual(q.Running[0].Repo, &repo) || len(q.Waiting) != 1 || !reflect.DeepEqual(q.Waiting[0].Repo, &repo) {
+		t.Fatalf("queue %+v", q)
+	}
+}
+
+func TestQueueJobWithARepoWaitsOnlyForItsRepoNotItsKind(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	plain := joinQueue(t, dir, "delivery")
+	withRepo := joinRepoQueue(t, dir, "delivery", "/w/ply/main")
+	if !plain.Started() || !withRepo.Started() {
+		t.Fatalf("started %v %v, want both", plain.Started(), withRepo.Started())
+	}
+}
+
 func TestQueueReportsJobsWithAgentEstimateAndWait(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "queue")
 	running, _, err := JoinQueue(dir, JobRequest{Kind: "playwright", Agent: "plyapp-dev", PID: 41, Estimate: 20 * time.Minute}, queueTime)
@@ -331,7 +375,7 @@ func TestQueueHelper(t *testing.T) {
 func queueHelper(args []string) int {
 	switch args[0] {
 	case "run": // run <dir> <kind> <agent> <command>...: ply machine run
-		code, err := RunQueued(QueuedRun{Dir: args[1], Job: JobRequest{Kind: args[2], Agent: args[3], PID: os.Getpid()}, Command: args[4:],
+		code, err := RunQueued(QueuedRun{Name: "ply machine run", Dir: args[1], Job: JobRequest{Kind: args[2], Agent: args[3], PID: os.Getpid()}, Command: args[4:],
 			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Notice: os.Stderr, Now: time.Now, Poll: 5 * time.Millisecond})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "run failed:", err)
@@ -357,7 +401,7 @@ func queueHelper(args []string) int {
 			timers = timers[1:]
 			return next
 		}
-		code, err := RunQueued(QueuedRun{Dir: args[1], Job: JobRequest{Kind: "go-test", PID: os.Getpid()}, Command: args[2:],
+		code, err := RunQueued(QueuedRun{Name: "ply machine run", Dir: args[1], Job: JobRequest{Kind: "go-test", PID: os.Getpid()}, Command: args[2:],
 			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Notice: os.Stderr, Now: time.Now, Poll: 5 * time.Millisecond,
 			Timeout: 15 * time.Minute, After: after, KillAfter: TimeoutKillAfter})
 		if err != nil {
@@ -907,7 +951,7 @@ func TestQueuedRunPastItsTimeoutKillsTheGroupOnlyAfterTheGrace(t *testing.T) {
 func TestQueuedRunOfAMissingCommandFailsAndLeavesTheQueue(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "queue")
 	var notice strings.Builder
-	_, err := RunQueued(QueuedRun{Dir: dir, Job: JobRequest{Kind: "go-test", PID: 1}, Command: []string{filepath.Join(dir, "missing")},
+	_, err := RunQueued(QueuedRun{Name: "ply machine run", Dir: dir, Job: JobRequest{Kind: "go-test", PID: 1}, Command: []string{filepath.Join(dir, "missing")},
 		Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard, Notice: &notice, Now: func() time.Time { return queueTime }, Poll: time.Millisecond})
 	if err == nil || !strings.HasPrefix(err.Error(), "command_failed: ") {
 		t.Fatalf("error %v", err)
@@ -925,7 +969,7 @@ func TestAwaitCommandPrefersTheEndOfTheCommandToItsTimeout(t *testing.T) {
 	for range 100 {
 		done := make(chan struct{})
 		close(done)
-		if awaitCommandTimeout(done, expired, nil, func(os.Signal) {}) {
+		if awaitCommandTimeout(done, expired, nil, nil, func(os.Signal) {}) {
 			t.Fatal("timed out despite the command having ended")
 		}
 	}
@@ -960,4 +1004,102 @@ func TestOutsideTargetsAreKnownByPidAndStartTime(t *testing.T) {
 	if got := outsideTargets("  101     1   101 Sun Dec 27 03:00:00 2026\n", leader, self, known); len(got) != 0 || len(known) != 0 {
 		t.Fatalf("targets %v, known %v, want none", got, known)
 	}
+}
+
+func commandRun(dir string, command ...string) QueuedRun {
+	return QueuedRun{Name: "ply delivery accept", Command: command, WorkDir: dir, Env: append(os.Environ(), "QUEUE_TEST_MARK=marked"),
+		Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard, Notice: io.Discard, KillAfter: TimeoutKillAfter}
+}
+
+func TestRunCommandRunsInItsDirectoryWithItsEnvironmentAndKeepsExit124AsTheCommandsOwn(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	r := commandRun(dir, "sh", "-c", `pwd -P; echo "$QUEUE_TEST_MARK"; exit 124`)
+	r.Stdout = &out
+	end, err := RunCommand(r)
+	if err != nil || end != (CommandEnd{Code: 124}) {
+		t.Fatalf("end %+v, %v", end, err)
+	}
+	if want := dir + "\nmarked\n"; out.String() != want {
+		t.Fatalf("stdout %q, want %q", out.String(), want)
+	}
+}
+
+func TestRunCommandReportsACommandStoppedPastItsTimeout(t *testing.T) {
+	expired := make(chan time.Time)
+	close(expired)
+	timers := []<-chan time.Time{expired, make(chan time.Time)}
+	var notice strings.Builder
+	r := commandRun(t.TempDir(), "sh", "-c", "sleep 600")
+	r.Notice, r.Timeout = &notice, 20*time.Minute
+	r.After = func(time.Duration) <-chan time.Time {
+		next := timers[0]
+		timers = timers[1:]
+		return next
+	}
+	end, err := RunCommand(r)
+	if err != nil || end != (CommandEnd{Code: TimeoutExitCode, TimedOut: true}) {
+		t.Fatalf("end %+v, %v", end, err)
+	}
+	if want := "ply delivery accept: the command ran past --timeout 20m0s; stopping it\n"; notice.String() != want {
+		t.Fatalf("notice %q, want %q", notice.String(), want)
+	}
+}
+
+func TestRunCommandReportsASignalItPassedOn(t *testing.T) {
+	read, write := io.Pipe()
+	r := commandRun(t.TempDir(), "sh", "-c", "echo started; sleep 600")
+	r.Stdout = write
+	ended := make(chan CommandEnd, 1)
+	go func() {
+		end, err := RunCommand(r)
+		if err != nil {
+			t.Error(err)
+		}
+		ended <- end
+	}()
+	if line, err := bufio.NewReader(read).ReadString('\n'); err != nil || line != "started\n" {
+		t.Fatalf("stdout %q, %v", line, err)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	if end := <-ended; end != (CommandEnd{Code: 128 + int(syscall.SIGHUP), Signalled: true}) {
+		t.Fatalf("end %+v", end)
+	}
+}
+
+func TestRunCommandThatStopsOnASignalEndsOnlyWhenItsWholeGroupIsStopped(t *testing.T) {
+	dir := t.TempDir()
+	r := commandRun(dir, "sh", "-c", `(trap "" HUP TERM; exec sleep 600) & echo $! > pid.tmp; mv pid.tmp pid; wait`)
+	r.Stdout, r.Stderr, r.StopOnSignal = nil, nil, true
+	graceOver := make(chan time.Time)
+	close(graceOver)
+	r.After = func(time.Duration) <-chan time.Time { return graceOver }
+	ended := make(chan CommandEnd, 1)
+	go func() {
+		end, err := RunCommand(r)
+		if err != nil {
+			t.Error(err)
+		}
+		ended <- end
+	}()
+	child, err := strconv.Atoi(strings.TrimSpace(string(wait.File(t, filepath.Join(dir, "pid"), time.Minute))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	if end := <-ended; !end.Signalled || end.TimedOut || end.Code != 128+int(syscall.SIGHUP) {
+		t.Fatalf("end %+v", end)
+	}
+	wait.Until(t, "the child that ignores SIGHUP and SIGTERM is killed", 30*time.Second, func() (bool, string) {
+		err := syscall.Kill(child, 0)
+		return errors.Is(err, syscall.ESRCH), fmt.Sprint(err)
+	})
 }

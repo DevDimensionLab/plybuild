@@ -54,6 +54,7 @@ type Record struct {
 	PublicationKey  *string       `json:"publication_key"`
 	Basis           Basis         `json:"basis"`
 	ApprovedOID     string        `json:"approved_oid"`
+	CheckedOID      string        `json:"checked_oid"`
 	IntegratedOID   string        `json:"integrated_oid"`
 	InstalledCommit *string       `json:"installed_commit"`
 	RevertIntent    *RevertIntent `json:"revert_intent"`
@@ -84,6 +85,9 @@ const (
 	ClassGit              = "delivery_git"
 	ClassConflict         = "delivery_conflict"
 	ClassTargetMoved      = "delivery_target_moved"
+	ClassCheckFailed      = "delivery_check_failed"
+	ClassCheckTimeout     = "delivery_check_timeout"
+	ClassCheckInterrupted = "delivery_check_interrupted"
 	ClassInstallFailed    = "delivery_install_failed"
 	ClassIO               = "delivery_io"
 )
@@ -128,6 +132,9 @@ func load(dir, id string) (Record, bool, error) {
 	var stored storedRecord
 	if err := json.Unmarshal(data, &stored); err != nil || stored.Kind != RecordKind || stored.ID != id {
 		return Record{}, false, fail(ClassIO, "delivery %s is not a valid %s record", id, RecordKind)
+	}
+	if stored.CheckedOID == "" {
+		return Record{}, false, fail(ClassIO, "delivery %s has no checked_oid; a record written before checked_oid existed needs checked_oid set to its approved_oid", id)
 	}
 	return stored.Record, true, nil
 }

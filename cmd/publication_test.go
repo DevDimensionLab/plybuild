@@ -397,6 +397,10 @@ func writePublicationDeliveryRecord(t *testing.T, project workspace.ProjectRecor
 	}
 	epic, repo, _ := strings.Cut(rec.ID, ".")
 	rec.ProjectID, rec.EpicID, rec.RepoID = string(project.ID), epic, repo
+	if rec.ApprovedOID == "" {
+		rec.ApprovedOID = strings.Repeat("a", 40)
+	}
+	rec.CheckedOID = rec.ApprovedOID
 	record := struct {
 		Kind          string `json:"kind"`
 		SchemaVersion int    `json:"schema_version"`

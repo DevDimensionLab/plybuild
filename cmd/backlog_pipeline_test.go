@@ -55,7 +55,7 @@ func newPipelineWorld(t *testing.T) pipelineWorld {
 	w.record = func(epic, fields string) {
 		t.Helper()
 		id := epic + ".code"
-		raw := fmt.Sprintf(`{"kind":"PlyDelivery@1","schema_version":1,"id":%q,"project_id":"example","repo_id":"code","epic_id":%q,"target_ref":"refs/heads/main","question_id":null,"publication_key":null,"basis":"mandate","approved_oid":"a","integrated_oid":"b","installed_commit":null,"revert_intent":null,"revert_oid":null,"failure":null,"reverted_at":null,"updated_at":%q,%s}`, id, epic, pipelineAt(9), fields)
+		raw := fmt.Sprintf(`{"kind":"PlyDelivery@1","schema_version":1,"id":%q,"project_id":"example","repo_id":"code","epic_id":%q,"target_ref":"refs/heads/main","question_id":null,"publication_key":null,"basis":"mandate","approved_oid":"a","checked_oid":"a","integrated_oid":"b","installed_commit":null,"revert_intent":null,"revert_oid":null,"failure":null,"reverted_at":null,"updated_at":%q,%s}`, id, epic, pipelineAt(9), fields)
 		writeBacklogItem(t, deliveries, id, raw)
 	}
 	return w

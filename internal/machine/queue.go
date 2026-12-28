@@ -48,6 +48,7 @@ type QueueJob struct {
 	Kind            string  `json:"kind"`
 	Agent           *string `json:"agent"`
 	Cwd             *string `json:"cwd"`
+	Repo            *string `json:"repo"`
 	PID             int     `json:"pid"`
 	EstimateSeconds *int64  `json:"estimate_seconds"`
 	QueuedAt        string  `json:"queued_at"`
@@ -70,11 +71,13 @@ type Queue struct {
 }
 
 // JobRequest is what a job tells the queue about itself. Agent is empty when
-// only the process is known, and Cwd when the working directory is not.
+// only the process is known, and Cwd when the working directory is not. A job
+// with a Repo runs alone among the jobs with that Repo, whatever their kind.
 type JobRequest struct {
 	Kind     string
 	Agent    string
 	Cwd      string
+	Repo     string
 	PID      int
 	Estimate time.Duration
 }
@@ -85,6 +88,7 @@ type jobFile struct {
 	Kind            string  `json:"kind"`
 	Agent           *string `json:"agent"`
 	Cwd             *string `json:"cwd,omitempty"`
+	Repo            *string `json:"repo,omitempty"`
 	PID             int     `json:"pid"`
 	EstimateSeconds *int64  `json:"estimate_seconds"`
 	QueuedAt        string  `json:"queued_at"`
@@ -157,6 +161,9 @@ func JoinQueue(dir string, r JobRequest, now time.Time) (*QueuePlace, Queue, err
 	}
 	if r.Cwd != "" {
 		p.job.Cwd = &r.Cwd
+	}
+	if r.Repo != "" {
+		p.job.Repo = &r.Repo
 	}
 	if r.Estimate > 0 {
 		seconds := int64(r.Estimate / time.Second)
@@ -257,9 +264,18 @@ func startedJob(job jobFile, now time.Time, short bool) jobFile {
 
 func jobFileName(seq int) string { return fmt.Sprintf("%06d.json", seq) }
 
+type serialKey struct{ kind, repo string }
+
+func (j *jobFile) serial() serialKey {
+	if j.Repo != nil {
+		return serialKey{repo: *j.Repo}
+	}
+	return serialKey{kind: j.Kind}
+}
+
 func nextJob(entries []queueEntry) (seq int, short bool) {
 	regular, shortFree := 0, true
-	kinds := map[string]bool{}
+	taken := map[serialKey]bool{}
 	for _, e := range entries {
 		switch {
 		case e.job == nil:
@@ -270,7 +286,7 @@ func nextJob(entries []queueEntry) (seq int, short bool) {
 			} else {
 				regular++
 			}
-			kinds[e.job.Kind] = true
+			taken[e.job.serial()] = true
 		}
 	}
 	regularFree := regular < RegularJobSlots
@@ -279,7 +295,7 @@ func nextJob(entries []queueEntry) (seq int, short bool) {
 		return 0, false
 	}
 	for _, e := range entries {
-		if e.job == nil || e.job.State != jobWaiting || kinds[e.job.Kind] {
+		if e.job == nil || e.job.State != jobWaiting || taken[e.job.serial()] {
 			continue
 		}
 		if regularFree {
@@ -288,7 +304,7 @@ func nextJob(entries []queueEntry) (seq int, short bool) {
 		if estimate := e.job.EstimateSeconds; estimate != nil && *estimate > 0 && *estimate <= int64(ShortJobMaxEstimate/time.Second) {
 			return e.seq, true
 		}
-		kinds[e.job.Kind] = true
+		taken[e.job.serial()] = true
 	}
 	return 0, false
 }
@@ -381,7 +397,7 @@ func queueOf(entries []queueEntry, now time.Time) Queue {
 			q.Unreadable = append(q.Unreadable, e.name)
 			continue
 		}
-		job := QueueJob{Kind: e.job.Kind, Agent: e.job.Agent, Cwd: e.job.Cwd, PID: e.job.PID, EstimateSeconds: e.job.EstimateSeconds,
+		job := QueueJob{Kind: e.job.Kind, Agent: e.job.Agent, Cwd: e.job.Cwd, Repo: e.job.Repo, PID: e.job.PID, EstimateSeconds: e.job.EstimateSeconds,
 			QueuedAt: e.job.QueuedAt, StartedAt: e.job.StartedAt, ShortSlot: e.job.ShortSlot}
 		until := now
 		if job.StartedAt != nil {
@@ -427,8 +443,12 @@ func (q Queue) Text() string {
 }
 
 func (j QueueJob) who() string {
-	if j.Agent == nil {
-		return fmt.Sprintf("%s  pid %d", j.Kind, j.PID)
+	who := fmt.Sprintf("%s  pid %d", j.Kind, j.PID)
+	if j.Agent != nil {
+		who = fmt.Sprintf("%s  agent %s  pid %d", j.Kind, *j.Agent, j.PID)
 	}
-	return fmt.Sprintf("%s  agent %s  pid %d", j.Kind, *j.Agent, j.PID)
+	if j.Repo != nil {
+		who += "  repo " + *j.Repo
+	}
+	return who
 }

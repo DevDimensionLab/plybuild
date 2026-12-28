@@ -23,14 +23,20 @@ const TimeoutKillAfter = 10 * time.Second
 const TimeoutExitCode = 124
 
 // QueuedRun is one ply machine run: a command that waits for its place in the
-// queue of Dir. Notice gets the lines about waiting, starting and stopping;
-// Poll is how often a waiting run reads the queue. A Timeout above zero is
-// waited for with After from the start of the command, and so is KillAfter, the
-// grace after SIGTERM.
+// queue of Dir. Notice gets the lines about waiting, starting and stopping,
+// each beginning with Name; Poll is how often a waiting run reads the queue. A
+// Timeout above zero is waited for with After from the start of the command,
+// and so is KillAfter, the grace after SIGTERM. The command runs in WorkDir
+// with Env; empty, they are those of this process. With StopOnSignal a signal
+// this process gets stops the command as its timeout does.
 type QueuedRun struct {
+	Name           string
 	Dir            string
 	Job            JobRequest
 	Command        []string
+	WorkDir        string
+	Env            []string
+	StopOnSignal   bool
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	Notice         io.Writer
@@ -58,48 +64,74 @@ type QueuedRun struct {
 // outside the group whose parent ended before the stop is no longer in the
 // tree and is not stopped.
 func RunQueued(r QueuedRun) (int, error) {
-	queued := r.Now()
-	place, q, err := JoinQueue(r.Dir, r.Job, queued)
+	place, err := AwaitPlace(r)
 	if err != nil {
 		return 0, err
 	}
+	end, err := RunCommand(r)
+	if leaveErr := place.Leave(); leaveErr != nil {
+		fmt.Fprintf(r.Notice, "%s: the queue entry was not removed: %v\n", r.Name, leaveErr)
+	}
+	return end.Code, err
+}
+
+func AwaitPlace(r QueuedRun) (*QueuePlace, error) {
+	queued := r.Now()
+	place, q, err := JoinQueue(r.Dir, r.Job, queued)
+	if err != nil {
+		return nil, err
+	}
 	if !place.Started() {
-		fmt.Fprintln(r.Notice, waitNotice(q))
+		fmt.Fprintln(r.Notice, r.Name+": "+waitNotice(q))
 	}
 	for started := place.Started(); !started; {
 		time.Sleep(r.Poll)
 		if started, err = place.TryStart(r.Now()); err != nil {
 			_ = place.Leave()
-			return 0, err
+			return nil, err
 		}
 	}
-	fmt.Fprintf(r.Notice, "ply machine run: starting after waiting %s", r.Now().Sub(queued).Round(time.Second))
+	fmt.Fprintf(r.Notice, "%s: starting after waiting %s", r.Name, r.Now().Sub(queued).Round(time.Second))
 	if place.job.ShortSlot {
 		fmt.Fprintf(r.Notice, " (%s)", shortSlotLabel)
 	}
 	fmt.Fprintln(r.Notice)
+	return place, nil
+}
 
+type CommandEnd struct {
+	Code      int
+	TimedOut  bool
+	Signalled bool
+}
+
+func RunCommand(r QueuedRun) (CommandEnd, error) {
 	signals := make(chan os.Signal, 8)
 	// Caught, not ignored: the command would inherit an ignored signal.
 	signal.Notify(signals, os.Interrupt, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
-	code, err := runCommand(r, signals)
-	if leaveErr := place.Leave(); leaveErr != nil {
-		fmt.Fprintf(r.Notice, "ply machine run: the queue entry was not removed: %v\n", leaveErr)
-	}
-	return code, err
+	return runCommand(r, signals)
 }
 
-func runCommand(r QueuedRun, signals <-chan os.Signal) (int, error) {
+func runCommand(r QueuedRun, signals <-chan os.Signal) (CommandEnd, error) {
 	c := exec.Command(r.Command[0], r.Command[1:]...)
+	c.Dir, c.Env = r.WorkDir, r.Env
 	c.Stdin, c.Stdout, c.Stderr = r.Stdin, r.Stdout, r.Stderr
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := c.Start(); err != nil {
-		return 0, fmt.Errorf("command_failed: %w", err)
+		return CommandEnd{}, fmt.Errorf("command_failed: %w", err)
 	}
 	// The group has the pid of the command, and cannot get another leader while a member lives.
-	job := &jobProcesses{group: c.Process.Pid, outside: map[int]string{}, notice: r.Notice}
-	forward := job.signal
+	job := &jobProcesses{name: r.Name, group: c.Process.Pid, outside: map[int]string{}, notice: r.Notice}
+	var end CommandEnd
+	interrupted := make(chan struct{})
+	forward := func(s os.Signal) {
+		job.signal(s)
+		if r.StopOnSignal && !end.Signalled {
+			close(interrupted)
+		}
+		end.Signalled = true
+	}
 	var err error
 	done := make(chan struct{})
 	go func() {
@@ -110,29 +142,38 @@ func runCommand(r QueuedRun, signals <-chan os.Signal) (int, error) {
 	if r.Timeout > 0 {
 		timeout = r.After(r.Timeout)
 	}
-	if awaitCommandTimeout(done, timeout, signals, forward) {
-		fmt.Fprintf(r.Notice, "ply machine run: the command ran past --timeout %s; stopping it\n", r.Timeout)
+	pastTimeout := awaitCommandTimeout(done, timeout, interrupted, signals, forward)
+	switch {
+	case r.StopOnSignal && end.Signalled:
 		r.stop(job, done, signals, forward)
-		return TimeoutExitCode, nil
+	case pastTimeout:
+		fmt.Fprintf(r.Notice, "%s: the command ran past --timeout %s; stopping it\n", r.Name, r.Timeout)
+		r.stop(job, done, signals, forward)
+		end.Code, end.TimedOut = TimeoutExitCode, true
+		return end, nil
 	}
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return 0, nil
+		return end, nil
 	case !errors.As(err, &exit):
-		return 0, fmt.Errorf("command_failed: %w", err)
+		return end, fmt.Errorf("command_failed: %w", err)
 	}
 	if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-		return 128 + int(status.Signal()), nil
+		end.Code = 128 + int(status.Signal())
+		return end, nil
 	}
-	return exit.ExitCode(), nil
+	end.Code = exit.ExitCode()
+	return end, nil
 }
 
 // awaitCommandTimeout passes signals on until the command ends or its timeout runs
 // out. A command that has ended when the timeout runs out is not timed out.
-func awaitCommandTimeout(done <-chan struct{}, timeout <-chan time.Time, signals <-chan os.Signal, forward func(os.Signal)) bool {
+func awaitCommandTimeout(done <-chan struct{}, timeout <-chan time.Time, interrupted <-chan struct{}, signals <-chan os.Signal, forward func(os.Signal)) bool {
 	for {
 		select {
+		case <-interrupted:
+			return false
 		case <-timeout:
 			select {
 			case <-done:
@@ -152,13 +193,13 @@ func awaitCommandTimeout(done <-chan struct{}, timeout <-chan time.Time, signals
 // descendants outside it, and returns when the command has ended and they are
 // gone, or when they have been killed and the command has ended.
 func (r QueuedRun) stop(job *jobProcesses, done <-chan struct{}, signals <-chan os.Signal, forward func(os.Signal)) {
-	forward(syscall.SIGTERM)
+	job.signal(syscall.SIGTERM)
 	kill := r.After(r.KillAfter)
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
 	for ended := false; ; {
 		select {
-		case <-done: // The command is already classified as timed out.
+		case <-done: // The command is already classified as timed out or interrupted.
 			ended, done = true, nil
 		case s := <-signals:
 			forward(s)
@@ -167,7 +208,7 @@ func (r QueuedRun) stop(job *jobProcesses, done <-chan struct{}, signals <-chan 
 				return
 			}
 		case <-kill:
-			forward(syscall.SIGKILL)
+			job.signal(syscall.SIGKILL)
 			if !ended {
 				<-done // Wait for the killed command to be reaped.
 			}
@@ -180,6 +221,7 @@ func (r QueuedRun) stop(job *jobProcesses, done <-chan struct{}, signals <-chan 
 // leader is the command, and the descendants outside the group found so far,
 // each with its start time as ps shows it.
 type jobProcesses struct {
+	name    string
 	group   int
 	outside map[int]string
 	notice  io.Writer
@@ -193,7 +235,7 @@ func (j *jobProcesses) signal(s os.Signal) {
 	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,pgid=,lstart=").Output()
 	var targets []int
 	if err != nil {
-		fmt.Fprintf(j.notice, "ply machine run: the process tree was not read; only the process group of the command gets %s: %v\n", s, err)
+		fmt.Fprintf(j.notice, "%s: the process tree was not read; only the process group of the command gets %s: %v\n", j.name, s, err)
 	} else {
 		targets = outsideTargets(string(out), j.group, os.Getpid(), j.outside)
 	}
@@ -277,7 +319,7 @@ func waitNotice(q Queue) string {
 		holders = append(holders, "the unreadable job file "+name)
 	}
 	var b strings.Builder
-	b.WriteString("ply machine run: waiting for a place: ")
+	b.WriteString("waiting for a place: ")
 	switch len(holders) {
 	case 0:
 		b.WriteString("no job is running")

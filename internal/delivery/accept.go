@@ -29,6 +29,9 @@ type Ports struct {
 	Backlog             func() (backlog.Store, error)
 	ArchivedBacklogItem func(id string) (backlog.ArchivedItem, error)
 	Now                 func() time.Time
+	After               func(time.Duration) <-chan time.Time
+	Turn                func() (leave func(), err error)
+	Squashes            func() ([]Squash, error)
 	Log                 io.Writer // output of the recipe commands and delivery warnings
 }
 
@@ -48,7 +51,6 @@ type AcceptInput struct {
 	EpicRef      string
 	Target       string
 	Remote       string
-	Squashes     []Squash
 	BacklogItems []string
 	Approval     string
 	Mandate      bool
@@ -57,9 +59,10 @@ type AcceptInput struct {
 
 // Accept delivers the Epic, or continues a delivery that stopped after its
 // integration. The approval must be a godta answer whose review package
-// holds the Epic commit. The target must be contained in that commit; when
-// it has moved on, the Epic has to be updated and proposed again. A record is
-// written only for a confirmed outcome: install_failed, or the pushed delivery.
+// holds the Epic commit, or the commit under the clean merges of the target
+// on top of it. A target that has moved on is merged into the Epic before the
+// check. A record is written only for a confirmed outcome: install_failed, or
+// the pushed delivery.
 func Accept(in AcceptInput, p Ports) (Record, error) {
 	if (in.Approval == "") == !in.Mandate {
 		return Record{}, fail(ClassInvalidArguments, "give exactly one of --approval or --mandate")
@@ -68,6 +71,17 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
+	run := CheckRun{RepoID: in.RepoID, EpicID: in.EpicID, QueuedAt: stamp(p.Now())}
+	startedWith, err := branchHead(in.Target, in.EpicRef)
+	if err != nil {
+		return Record{}, err
+	}
+	leave, err := p.Turn()
+	if err != nil {
+		return Record{}, err
+	}
+	defer leave()
+	run.StartedAt = stamp(p.Now())
 	unlock, err := lock(in.Dir, in.RepoID)
 	if err != nil {
 		return Record{}, err
@@ -87,7 +101,8 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 		if rec.Status != StatusInstallFailed {
 			return rec, nil
 		}
-		reapproved, err := authorize(&rec, in, p)
+		firstApproved := rec.ApprovedOID
+		reapproved, err := authorize(&rec, in, p, rec.CheckedOID, func() ([]string, error) { return []string{firstApproved}, nil })
 		if err != nil {
 			return rec, err
 		}
@@ -120,52 +135,67 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 	if target.ref == epic.ref {
 		return Record{}, fail(ClassState, "target %s is the Epic branch itself", target.ref)
 	}
+	if in.Mandate && epic.oid != startedWith {
+		return Record{}, fail(ClassState, "the Epic moved from %s to %s while accept waited for its turn; --mandate covers the commit accept started with, so run accept again", startedWith, epic.oid)
+	}
 	rec = Record{ID: id, ProjectID: in.ProjectID, RepoID: in.RepoID, EpicID: in.EpicID, TargetRef: targetRef, BacklogItems: append([]string{}, in.BacklogItems...)}
-	squash, resumed, err := integratedBefore(in, target, epic.oid)
+	squash, resumed, err := integratedBefore(in, p, target, epic.oid)
 	if err != nil {
 		return Record{}, err
 	}
-	rec.ApprovedOID = epic.oid
-	base := target.oid
+	rec.ApprovedOID, rec.CheckedOID = epic.oid, epic.oid
+	mergedUnderHead := func() ([]string, error) { return mergedUnder(in.Target, epic.oid, target.oid) }
+	if _, err := authorize(&rec, in, p, epic.oid, mergedUnderHead); err != nil {
+		return Record{}, err
+	}
+	base, checked := target.oid, false
 	if resumed {
-		// An earlier run integrated the Epic and stopped before its record.
+		// The Epic was integrated before: by an accept that stopped before
+		// its record, or by an integration that ran no check.
 		if base, err = parent(in.Target, squash); err != nil {
 			return Record{}, err
 		}
-	} else if contained, err := isAncestor(in.Target, target.oid, epic.oid); err != nil || !contained {
-		if err != nil {
+		if checked, err = checkedBefore(in.Dir, in.RepoID, in.EpicID, base, epic.oid); err != nil {
 			return Record{}, err
 		}
-		return Record{}, fail(ClassTargetMoved, "target moved: %s at %s is not in the Epic at %s; update the Epic and propose again", target.ref, target.oid, epic.oid)
-	}
-	if _, err := authorize(&rec, in, p); err != nil {
-		return Record{}, err
 	}
 	if err := remoteAt(in.Target, in.Remote, targetRef, base, squash); err != nil {
 		return Record{}, err
 	}
+	run.BaseOID, run.CandidateOID = base, epic.oid
 	if !resumed {
-		if squash, err = p.Integrate(target.ref, target.oid, epic.oid, in.Message); squash == "" || err != nil {
+		if rec.CheckedOID, err = mergeTarget(in, p, target, epic, run); err != nil {
+			return Record{}, err
+		}
+		run.CandidateOID = rec.CheckedOID
+	}
+	if !checked {
+		if err := checkCandidate(in, p, rec, run); err != nil {
+			return Record{}, err
+		}
+	}
+	if !resumed {
+		if squash, err = p.Integrate(target.ref, target.oid, rec.CheckedOID, in.Message); squash == "" || err != nil {
 			return Record{}, err
 		}
 	}
 	rec.IntegratedOID, rec.IntegratedAt = squash, stamp(p.Now())
-	if err := p.Journal(targetRef, base, epic.oid, squash); err != nil {
+	if err := p.Journal(targetRef, base, rec.CheckedOID, squash); err != nil {
 		return Record{}, err
 	}
 	return complete(in.Dir, in.Target, &rec, base, StatusInstalled, false, p)
 }
 
 func checkRecordedEpic(in AcceptInput, rec Record) error {
-	head, err := git(in.Target, "branch", "--list", "--format=%(objectname)", "--", strings.TrimPrefix(in.EpicRef, "refs/heads/"))
-	if err != nil || head == rec.ApprovedOID {
+	head, err := branchHead(in.Target, in.EpicRef)
+	if err != nil || head == rec.CheckedOID {
 		return err
 	}
 	if rec.Status == StatusInstallFailed {
 		if head == "" {
 			head = "(missing)"
 		}
-		return fail(ClassState, "Installation of %s for Epic %s failed. %s is now at %s. To retry, restore the Epic branch to the approved commit %s. To deliver new changes, create a new Epic from %s.", rec.IntegratedOID, rec.EpicID, in.EpicRef, head, rec.ApprovedOID, rec.TargetRef)
+		return fail(ClassState, "Installation of %s for Epic %s failed. %s is now at %s. To retry, restore the Epic branch to the checked commit %s. To deliver new changes, create a new Epic from %s.", rec.IntegratedOID, rec.EpicID, in.EpicRef, head, rec.CheckedOID, rec.TargetRef)
 	}
 	if head == "" || head == rec.IntegratedOID {
 		return nil
@@ -181,11 +211,13 @@ func checkRecordedEpic(in AcceptInput, rec Record) error {
 	return fail(ClassState, "Epic %s was delivered at %s and now points to %s. Create a new Epic from %s and bring the new commits into it.", rec.EpicID, rec.IntegratedOID, head, rec.TargetRef)
 }
 
-// authorize checks the approval against the approved commit, or records the
-// mandate. A new card after an install that stopped is a reapproval.
-func authorize(rec *Record, in AcceptInput, p Ports) (bool, error) {
+// authorize checks the approval against head and, only when its review
+// package does not hold head, against the older commits; the one it holds
+// becomes the approved commit. A mandate covers head. A new card after an
+// install that stopped is a reapproval.
+func authorize(rec *Record, in AcceptInput, p Ports, head string, older func() ([]string, error)) (bool, error) {
 	if in.Mandate {
-		rec.Basis, rec.QuestionID, rec.PublicationKey = BasisMandate, nil, nil
+		rec.Basis, rec.QuestionID, rec.PublicationKey, rec.ApprovedOID = BasisMandate, nil, nil, head
 		return false, nil
 	}
 	q, err := p.Question(in.Approval)
@@ -197,9 +229,11 @@ func authorize(rec *Record, in AcceptInput, p Ports) (bool, error) {
 		}
 		return false, workspace.WorkError(workspace.ErrorApprovalMissing, fmt.Sprintf("cannot read approval %q: %v", in.Approval, err), err)
 	}
-	if err := checkApproval(p, q, rec.ProjectID, rec.RepoID, rec.ApprovedOID); err != nil {
+	approved, err := checkApproval(p, q, rec.ProjectID, rec.RepoID, head, older)
+	if err != nil {
 		return false, err
 	}
+	rec.ApprovedOID = approved
 	reapproved := rec.Status == StatusInstallFailed && (rec.QuestionID == nil || *rec.QuestionID != in.Approval)
 	rec.Basis, rec.QuestionID, rec.PublicationKey = BasisApproval, ptr(in.Approval), ptr(q.PublicationKey)
 	return reapproved, nil
@@ -207,8 +241,12 @@ func authorize(rec *Record, in AcceptInput, p Ports) (bool, error) {
 
 // integratedBefore finds a squash of exactly this Epic commit that the target
 // already contains.
-func integratedBefore(in AcceptInput, target checkout, epicOID string) (string, bool, error) {
-	for _, s := range in.Squashes {
+func integratedBefore(in AcceptInput, p Ports, target checkout, epicOID string) (string, bool, error) {
+	squashes, err := p.Squashes()
+	if err != nil {
+		return "", false, err
+	}
+	for _, s := range squashes {
 		if s.TargetRef != target.ref || s.EpicOID != epicOID {
 			continue
 		}
@@ -231,32 +269,45 @@ func remoteAt(dir, remote, ref, base, squash string) error {
 		return err
 	}
 	if tip != base && tip != squash {
-		return fail(ClassTargetMoved, "target moved: the remote %s is at %s, not at %s; update the checkout and the Epic and propose again", ref, tip, base)
+		return fail(ClassTargetMoved, "target moved: the remote %s is at %s, not at %s; bring the checkout and the remote to the same commit and accept again", ref, tip, base)
 	}
 	return nil
 }
 
-func checkApproval(p Ports, q humaninput.Question, project, repo, oid string) error {
+func checkApproval(p Ports, q humaninput.Question, project, repo, head string, older func() ([]string, error)) (string, error) {
 	if q.Answer == nil {
-		return workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" has no recorded answer", nil)
+		return "", workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" has no recorded answer", nil)
 	}
 	if q.Answer.OptionID == nil || *q.Answer.OptionID != "godta" {
-		return workspace.WorkError(workspace.ErrorApprovalNotGodta, "the recorded answer to "+q.QuestionID+" is not godta", nil)
+		return "", workspace.WorkError(workspace.ErrorApprovalNotGodta, "the recorded answer to "+q.QuestionID+" is not godta", nil)
 	}
 	if !q.Answer.WithinApprovalWindow(p.Now()) {
-		return workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" needs a new approval after 48 hours", nil)
+		return "", workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" needs a new approval after 48 hours", nil)
 	}
 	if q.Scope.ProjectID != project {
-		return workspace.WorkError(workspace.ErrorApprovalPackageMissing, "question "+q.QuestionID+" belongs to another Project", nil)
+		return "", workspace.WorkError(workspace.ErrorApprovalPackageMissing, "question "+q.QuestionID+" belongs to another Project", nil)
 	}
-	match, err := p.ReviewHasChange(q.PublicationKey, repo, oid)
+	holds := func(oid string) (bool, error) {
+		match, err := p.ReviewHasChange(q.PublicationKey, repo, oid)
+		if err != nil {
+			return false, workspace.WorkError(workspace.ErrorApprovalPackageMissing, err.Error(), err)
+		}
+		return match, nil
+	}
+	if match, err := holds(head); err != nil || match {
+		return head, err
+	}
+	mismatch := fmt.Sprintf("review %s contains no change for %s at %s", q.PublicationKey, repo, head)
+	candidates, err := older()
 	if err != nil {
-		return workspace.WorkError(workspace.ErrorApprovalPackageMissing, err.Error(), err)
+		return "", workspace.WorkError(workspace.ErrorApprovalChangeMismatch, fmt.Sprintf("%s, and the merges under it could not be read: %v", mismatch, err), err)
 	}
-	if !match {
-		return workspace.WorkError(workspace.ErrorApprovalChangeMismatch, fmt.Sprintf("review %s contains no change for %s at %s", q.PublicationKey, repo, oid), nil)
+	for _, oid := range candidates {
+		if match, err := holds(oid); err != nil || match {
+			return oid, err
+		}
 	}
-	return nil
+	return "", workspace.WorkError(workspace.ErrorApprovalChangeMismatch, mismatch, nil)
 }
 
 // complete installs the delivered commit (the revert commit for a revert)

@@ -27,12 +27,15 @@ type deliveryFixture struct {
 	publications                   publication.Store
 	backlog                        backlog.Store
 	archive                        backlog.Archive
+	queue                          machineQueue
 }
 
 func newDeliveryFixture(t *testing.T) deliveryFixture {
 	t.Helper()
 	d, root := viewFixture(t)
 	f := deliveryFixture{d: d, root: root, repo: filepath.Join(root, "repo"), remote: filepath.Join(root, "remote.git")}
+	queueDir := filepath.Join(t.TempDir(), "machine-queue")
+	f.queue = machineQueue{dir: func() (string, error) { return queueDir, nil }, now: time.Now, actor: func() string { return "planner" }, poll: time.Millisecond}
 	loopGit(t, root, "init", "--bare", "-b", "main", f.remote)
 	loopGit(t, root, "init", "-b", "main", f.repo)
 	loopGit(t, f.repo, "config", "user.name", "Fixture")
@@ -204,7 +207,7 @@ func TestDeliveryLeavesArchivedBacklogItemsInTheArchive(t *testing.T) {
 	if _, err := f.backlog.Archive(current.ID, f.archive, "work", false); err != nil {
 		t.Fatal(err)
 	}
-	c := newDeliveryCommand(f.d)
+	c := newDeliveryCommand(f.d, f.queue)
 	var out, log bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&log)
@@ -224,7 +227,7 @@ func TestDeliveryLeavesArchivedBacklogItemsInTheArchive(t *testing.T) {
 
 func (f deliveryFixture) delivery(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	c := newDeliveryCommand(f.d)
+	c := newDeliveryCommand(f.d, f.queue)
 	var out bytes.Buffer
 	c.SetOut(&out)
 	c.SetErr(&bytes.Buffer{})
@@ -308,6 +311,51 @@ func TestDeliveryAcceptChecksApprovalIntegratesAndPushes(t *testing.T) {
 				t.Fatalf("approved review delivery: %s, %v", shown, err)
 			}
 		})
+	}
+}
+
+func TestDeliveryAcceptOnACardMergesAMovedTargetIntoTheEpic(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	id := f.approval(t, fmt.Sprintf(`,"changes":[{"repo":"repo","head":"%s"}]`, f.head), "godta")
+	if err := os.WriteFile(filepath.Join(f.repo, "other.txt"), []byte("other\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loopGit(t, f.repo, "add", "other.txt")
+	loopGit(t, f.repo, "commit", "-m", "other")
+	loopGit(t, f.repo, "push", f.remote, "main")
+	moved := loopGit(t, f.repo, "rev-parse", "HEAD")
+	out, err := f.delivery(t, "accept", "epic", "--repo", "repo", "--approval", id, "--message", "Deliver", "--keep-worktree", "--format", "json")
+	var rec delivery.Record
+	if err != nil || json.Unmarshal([]byte(out), &rec) != nil {
+		t.Fatalf("accept: %s %v", out, err)
+	}
+	merged := loopGit(t, filepath.Join(f.root, "epic"), "rev-parse", "HEAD")
+	if rec.ApprovedOID != f.head || rec.CheckedOID != merged || loopGit(t, f.repo, "rev-list", "--parents", "-n", "1", merged) != merged+" "+f.head+" "+moved {
+		t.Fatalf("record %+v, Epic at %s", rec, merged)
+	}
+	head := loopGit(t, f.repo, "rev-parse", "HEAD")
+	if rec.IntegratedOID != head || loopGit(t, f.repo, "rev-parse", "HEAD^") != moved || loopGit(t, f.remote, "rev-parse", "refs/heads/main") != head || loopGit(t, f.repo, "ls-tree", "--name-only", "HEAD") != "other.txt\nwork.txt" {
+		t.Fatalf("main at %s after %s", head, moved)
+	}
+}
+
+func TestDeliveryAcceptChecksAnEpicThatWasIntegratedLocallyWithoutCheck(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	head := f.commit(t, "epic", delivery.RecipeFile, fmt.Sprintf(`{"kind":%q,"check":["sh","-c","exit 3"]}`, delivery.RecipeKind))
+	if out, err := runWorkspaceView(t, f.d, "epic", "integrate", "epic", "--repo", "repo", "--target-ref", "refs/heads/main", "--expected-target-oid", f.base, "--expected-epic-oid", head, "--squash", "--message", "Integrated locally", "--apply", "--keep-worktree"); err != nil {
+		t.Fatalf("integrate: %s %v", out, err)
+	}
+	if loopGit(t, f.repo, "rev-parse", "main") == f.base {
+		t.Fatal("the Epic was not integrated locally")
+	}
+	_, err := f.delivery(t, "accept", "epic", "--repo", "repo", "--mandate", "--keep-worktree")
+	if err == nil || !strings.Contains(err.Error(), delivery.ClassCheckFailed) {
+		t.Fatalf("accept of an unchecked local integration: %v", err)
+	}
+	if loopGit(t, f.remote, "rev-parse", "refs/heads/main") != f.base {
+		t.Fatal("an unchecked local integration was pushed")
 	}
 }
 

@@ -9,34 +9,37 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/delivery"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
-func newDeliveryCommand(d taskwork.Dependencies) *cobra.Command {
+func newDeliveryCommand(d taskwork.Dependencies, q machineQueue) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "delivery",
-		Short: "Deliver an approved Epic to its target branch, revert it and list deliveries",
+		Short: "Deliver an approved Epic to its target branch, revert it, list deliveries and show the delivery queue",
 		Long: "A delivery carries one Epic repository binding to the branch checked out in the repository's own checkout, as one operation, and keeps one PlyDelivery@1 record per delivery in <project wrapper>/data/deliveries/.\n" +
-			"The repository's " + delivery.RecipeFile + " (" + delivery.RecipeKind + ") gives install and installed_commit as argv lists run from the repository root, with PLY_DELIVERY_ID, PLY_DELIVERY_BASIS and PLY_DELIVERY_COMMIT in the environment. installed_commit prints the commit that actually runs. Without the file a delivery only integrates and pushes.",
+			"The repository's " + delivery.RecipeFile + " (" + delivery.RecipeKind + ") gives install, installed_commit and check as argv lists run from the repository root, with PLY_DELIVERY_ID, PLY_DELIVERY_BASIS and PLY_DELIVERY_COMMIT in the environment. installed_commit prints the commit that actually runs. check runs in the Epic worktree before the Epic is integrated, at most check_timeout (a duration such as 20m) when that is given; the delivery goes on only when it exits 0. accept holds a place among the machine's heavy jobs while check runs, so check must not ask for a place itself (ply machine run): two deliveries to different repositories can hold both regular places, their checks then wait for each other, and without check_timeout that wait has no end. ply delivery revert takes no place among the heavy jobs: it waits until a running accept to the same repository has ended. Without the file a delivery only integrates and pushes.",
 	}
-	c.AddCommand(newDeliveryAcceptCommand(d), newDeliveryRevertCommand(d), newDeliveryListCommand(d))
+	c.AddCommand(newDeliveryAcceptCommand(d, q), newDeliveryRevertCommand(d), newDeliveryListCommand(d), newDeliveryQueueCommand(d, q))
 	return c
 }
 
-func newDeliveryAcceptCommand(d taskwork.Dependencies) *cobra.Command {
+func newDeliveryAcceptCommand(d taskwork.Dependencies, q machineQueue) *cobra.Command {
 	var repo, approval, message, actor, format string
 	var mandate, keepWorktree bool
 	var c *cobra.Command
 	c = &cobra.Command{
 		Use:   "accept <epic-id> --repo <repo-id> (--approval <question-id> | --mandate)",
 		Short: "Squash-integrate, install and push an approved Epic",
-		Long: "The target is the default branch of the repository's registered remote, which the repository's own checkout must have checked out. With --approval the question must have the answer godta from the last 48 hours and its review package the Epic's current commit; --mandate records basis mandate, which Ply does not check.\n" +
-			"The target must be contained in the Epic commit; when it has moved on, accept stops with nothing changed: update the Epic and propose again.\n" +
+		Long: "accept first waits for its turn: it takes a place among the heavy jobs of this machine (ply machine queue) as a job of kind " + deliveryJobKind + " for the repository's own checkout, so one delivery to a repository runs at a time and the others wait in the order they came; ply delivery queue shows them. accept holds the place until it ends, so it is not run under ply machine run.\n" +
+			"The target is the default branch of the repository's registered remote, which the repository's own checkout must have checked out. With --approval the question must have the answer godta from the last 48 hours and its review package the Epic's commit: the current one, or the commit under the clean merges of the target on top of it (a merge whose second parent is on the target branch and whose tree is the automatic merge of its parents). Any other commit after the approval needs a new card. --mandate records basis mandate, which Ply does not check; it covers the Epic commit accept starts with, and a commit added to the Epic while accept waits for its turn stops it (delivery_state).\n" +
+			"The repository's checkout must be at the tip of the remote's target branch (delivery_target_moved otherwise). When the target has commits the Epic lacks, accept merges the target into the Epic branch in the Epic worktree (a merge commit, never a rebase) before the check. A merge with a conflict stops accept with delivery_conflict and nothing changed: merge the target into the Epic, resolve the conflict and propose the Epic again.\n" +
+			"Then the recipe's check runs once in the Epic worktree with its output in <project wrapper>/data/deliveries/checks/<delivery-id>.log. A check that fails (delivery_check_failed) or runs past check_timeout (delivery_check_timeout) stops accept with the path of that output; the target is untouched and the Epic worktree stays, with the merge on its branch, and accept again on the same card continues from there. A check that exits 0 but leaves the Epic worktree with changes Git sees, or with another commit checked out, counts as failed: it did not check the commit that would be delivered. After a failed check the target branch's own check runs too, in a temporary worktree of the target commit that is removed afterwards, and the error says whether the target alone is green, is red (output in <delivery-id>.main.log) or has no check; a check that needs local setup a new worktree lacks is red there, and so is one that exits 0 but changes what Git sees in that worktree. SIGINT, SIGQUIT, SIGTERM or SIGHUP to accept while the check runs is passed on to the check, which is then stopped with its whole process group as at check_timeout (SIGTERM, and SIGKILL to what is left after " + machine.TimeoutKillAfter.String() + "); only then does accept end, with delivery_check_interrupted, and free its place. SIGKILL on accept frees the place while the check keeps running. Nothing is run again by itself. Each accept that reaches the check adds one line to data/deliveries/checks/<UTC day>.jsonl. The record's approved_oid is the commit the approval or mandate covered, and checked_oid the commit that was checked and delivered.\n" +
 			"Then the Epic is squashed onto the target with --message (default: the Epic title), the recipe installs it in the repository's checkout, installed_commit must report the integrated commit, and the target branch is pushed to the registered remote; only then is the delivery recorded as installed. A failed install is recorded as install_failed and nothing is pushed; an install counts only when it exits 0 and installed_commit then reports the commit. accept again continues an interrupted or failed delivery; it checks the current answer on the supplied card. If the original card is missing after install_failed, the recorded approval for that commit applies. A new godta card after a stopped install is passed to the recipe as PLY_DELIVERY_REAPPROVED=1. After a delivery the Epic worktree and branch are retired as with epic retire, unless --keep-worktree is given.\n" +
-			"Each Epic can be delivered once per repository. After a completed delivery, accept returns the stored record if the Epic branch is unchanged, retired, or has the same content as the delivered squash or the target branch. To deliver new changes, create a new Epic from the target branch and bring the new commits into it. To retry a failed install, the Epic branch must point to the approved commit.\n" +
+			"Each Epic can be delivered once per repository. After a completed delivery, accept returns the stored record if the Epic branch is unchanged, retired, or has the same content as the delivered squash or the target branch. To deliver new changes, create a new Epic from the target branch and bring the new commits into it. To retry a failed install, the Epic branch must point to the checked commit; the card may be the first one or a new godta card for the checked commit.\n" +
 			"After the push, accept closes the Epic's open backlog items with a note naming the Epic and delivered commit. The delivery record lists the linked items.",
 		Example: "  ply delivery accept b2-delivery --repo ply --approval hiq_0123\n  ply delivery accept b2-delivery --repo ply --mandate --message 'Fix the backlog list order'",
 		Args:    cobra.ExactArgs(1),
@@ -57,6 +60,7 @@ func newDeliveryAcceptCommand(d taskwork.Dependencies) *cobra.Command {
 				return err
 			}
 			epic := taskwork.EpicID(args[0])
+			ports.Turn = func() (func(), error) { return deliveryTurn(q, target, cmd.ErrOrStderr()) }
 			ports.Integrate = func(ref, targetOID, epicOID, message string) (string, error) {
 				in := taskwork.EpicIntegrateInput{EpicID: epic, RepoID: target.Repo.ID, TargetRef: ref, ExpectedTargetOID: targetOID, ExpectedEpicOID: epicOID, Squash: true, Message: &message, Apply: true}
 				result, err := taskwork.IntegrateEpic(d, in)
@@ -76,11 +80,18 @@ func newDeliveryAcceptCommand(d taskwork.Dependencies) *cobra.Command {
 			if !c.Flags().Changed("message") {
 				message = target.Title
 			}
-			squashes := []delivery.Squash{}
-			for _, s := range target.Binding.SquashIntegrations {
-				squashes = append(squashes, delivery.Squash{EpicOID: s.EpicOID, SquashOID: s.SquashOID, TargetRef: s.TargetRef})
+			ports.Squashes = func() ([]delivery.Squash, error) {
+				current, err := taskwork.LocateEpicDelivery(d, epic, target.Repo.ID)
+				if err != nil {
+					return nil, err
+				}
+				squashes := []delivery.Squash{}
+				for _, s := range current.Binding.SquashIntegrations {
+					squashes = append(squashes, delivery.Squash{EpicOID: s.EpicOID, SquashOID: s.SquashOID, TargetRef: s.TargetRef})
+				}
+				return squashes, nil
 			}
-			rec, err := delivery.Accept(delivery.AcceptInput{Dir: dir, ProjectID: string(target.Project.ID), RepoID: string(target.Repo.ID), EpicID: args[0], EpicWorktree: target.Binding.Worktree.Locator, EpicRef: target.Binding.Worktree.Ref, Target: target.Repo.Locator, Remote: target.Repo.Remote, Squashes: squashes, BacklogItems: target.BacklogItems, Approval: approval, Mandate: mandate, Message: message}, ports)
+			rec, err := delivery.Accept(delivery.AcceptInput{Dir: dir, ProjectID: string(target.Project.ID), RepoID: string(target.Repo.ID), EpicID: args[0], EpicWorktree: target.Binding.Worktree.Locator, EpicRef: target.Binding.Worktree.Ref, Target: target.Repo.Locator, Remote: target.Repo.Remote, BacklogItems: target.BacklogItems, Approval: approval, Mandate: mandate, Message: message}, ports)
 			if err != nil {
 				return err
 			}
@@ -252,8 +263,9 @@ func deliveryPorts(d taskwork.Dependencies, project workspace.ProjectRecord, rep
 			item, _, err := backlog.OpenArchive(dir, project.Wrapper).FindItem(id)
 			return item, err
 		},
-		Now: time.Now,
-		Log: log,
+		Now:   time.Now,
+		After: time.After,
+		Log:   log,
 	}, nil
 }
 
@@ -273,4 +285,6 @@ func writeDelivery(out io.Writer, format string, rec delivery.Record) error {
 	return err
 }
 
-func init() { RootCmd.AddCommand(newDeliveryCommand(taskwork.SystemDependencies())) }
+func init() {
+	RootCmd.AddCommand(newDeliveryCommand(taskwork.SystemDependencies(), systemMachineQueue()))
+}

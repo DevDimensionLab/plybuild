@@ -42,6 +42,10 @@ func cleanCheckout(dir string) (checkout, error) {
 	return checkout{ref: ref, oid: oid}, nil
 }
 
+func branchHead(dir, ref string) (string, error) {
+	return git(dir, "branch", "--list", "--format=%(objectname)", "--", strings.TrimPrefix(ref, "refs/heads/"))
+}
+
 func isAncestor(dir, ancestor, of string) (bool, error) {
 	c := exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", ancestor, of)
 	err := c.Run()
@@ -56,6 +60,33 @@ func isAncestor(dir, ancestor, of string) (bool, error) {
 
 func parent(dir, oid string) (string, error) {
 	return git(dir, "rev-parse", "--verify", oid+"^1")
+}
+
+func mergedUnder(dir, head, target string) ([]string, error) {
+	candidates := []string{}
+	for {
+		line, err := git(dir, "rev-list", "--parents", "-n", "1", head)
+		if err != nil {
+			return nil, err
+		}
+		commits := strings.Fields(line)
+		if len(commits) != 3 {
+			return candidates, nil
+		}
+		ours, theirs := commits[1], commits[2]
+		if inTarget, err := isAncestor(dir, theirs, target); err != nil || !inTarget {
+			return candidates, err
+		}
+		automatic, clean, err := mergeCommits(dir, ours, theirs)
+		if err != nil || !clean {
+			return candidates, err
+		}
+		tree, err := git(dir, "rev-parse", "--verify", head+"^{tree}")
+		if err != nil || tree != automatic {
+			return candidates, err
+		}
+		candidates, head = append(candidates, ours), ours
+	}
 }
 
 // remoteHead is the branch the remote's HEAD names, such as refs/heads/master.
@@ -97,15 +128,23 @@ func ReviewDiff(dir, remote, head string) (base string, files int, err error) {
 // mergeTree merges ours and theirs over base without a worktree: the tree,
 // or clean false on a conflict.
 func mergeTree(dir, base, ours, theirs string) (string, bool, error) {
+	return writeMergeTree(dir, "--merge-base="+base, ours, theirs)
+}
+
+func mergeCommits(dir, ours, theirs string) (string, bool, error) {
+	return writeMergeTree(dir, ours, theirs)
+}
+
+func writeMergeTree(dir string, args ...string) (string, bool, error) {
 	var out bytes.Buffer
-	c := exec.Command("git", "-C", dir, "merge-tree", "--write-tree", "--no-messages", "--merge-base="+base, ours, theirs)
+	c := exec.Command("git", append([]string{"-C", dir, "merge-tree", "--write-tree", "--no-messages"}, args...)...)
 	c.Stdout = &out
 	err := c.Run()
 	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 {
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, fail(ClassGit, "git merge-tree %s %s %s in %s: %v", base, ours, theirs, dir, err)
+		return "", false, fail(ClassGit, "git merge-tree %s in %s: %v", strings.Join(args, " "), dir, err)
 	}
 	return strings.TrimSpace(out.String()), true, nil
 }

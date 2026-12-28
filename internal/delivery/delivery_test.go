@@ -37,6 +37,14 @@ type fixture struct {
 	integrations                         int
 	pushFailures                         int
 	onQuestion                           func()
+	check                                []string
+	checkTimeout                         string
+	after                                func(time.Duration) <-chan time.Time
+	now                                  func() time.Time
+	turns, left                          int
+	onTurn                               func()
+	turnErr                              error
+	recordedWhenLeft                     bool
 }
 
 func run(t *testing.T, dir string, args ...string) string {
@@ -69,11 +77,18 @@ func (f *fixture) recipe() string {
 		Kind:            RecipeKind,
 		Install:         []string{"sh", "-c", fmt.Sprintf(`cd %s; echo "$PLY_DELIVERY_COMMIT" >> installs; echo "${PLY_DELIVERY_REAPPROVED-unset}" > reapproved; echo "$PLY_DELIVERY_OPERATION" > operation; if test -f broken; then echo wrong; else echo "$PLY_DELIVERY_COMMIT"; fi > %s; test ! -f exit-fails`, f.state, installed)},
 		InstalledCommit: []string{"sh", "-c", "cat " + installed + " 2>/dev/null || true"},
+		Check:           f.check,
+		CheckTimeout:    f.checkTimeout,
 	})
 	return string(recipe)
 }
 
 func newFixture(t *testing.T, withRecipe bool) *fixture {
+	t.Helper()
+	return newFixtureWith(t, withRecipe, func(*fixture) {})
+}
+
+func newFixtureWith(t *testing.T, withRecipe bool, prepare func(*fixture)) *fixture {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -83,6 +98,7 @@ func newFixture(t *testing.T, withRecipe bool) *fixture {
 	if err := os.Mkdir(f.state, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	prepare(f)
 	run(t, root, "init", "--bare", "-b", "main", f.remote)
 	run(t, root, "init", "-b", "main", f.repo)
 	run(t, f.repo, "config", "user.name", "Fixture")
@@ -145,13 +161,43 @@ func (f *fixture) ports(t *testing.T) Ports {
 			}
 			return git.PushIntegratedRef(repo, ref, expected, result)
 		},
-		Now: func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC) },
+		Now: func() time.Time {
+			if f.now != nil {
+				return f.now()
+			}
+			return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		},
+		Squashes: func() ([]Squash, error) { return f.squashes, nil },
+		Turn: func() (func(), error) {
+			f.turns++
+			if f.turnErr != nil {
+				return nil, f.turnErr
+			}
+			if f.onTurn != nil {
+				f.onTurn()
+			}
+			return func() {
+				f.left++
+				_, err := Load(f.dir, "epic.repo")
+				f.recordedWhenLeft = err == nil
+			}, nil
+		},
+		After: func(d time.Duration) <-chan time.Time {
+			if f.after != nil {
+				return f.after(d)
+			}
+			return time.After(d)
+		},
 		Log: io.Discard,
 	}
 }
 
+func (f *fixture) input(approval string) AcceptInput {
+	return AcceptInput{Dir: f.dir, ProjectID: "project", RepoID: "repo", EpicID: "epic", EpicWorktree: f.epic, EpicRef: "refs/heads/epic", Target: f.repo, Remote: f.remote, Approval: approval, Mandate: approval == "", Message: "Deliver epic"}
+}
+
 func (f *fixture) accept(t *testing.T, approval string) (Record, error) {
-	return Accept(AcceptInput{Dir: f.dir, ProjectID: "project", RepoID: "repo", EpicID: "epic", EpicWorktree: f.epic, EpicRef: "refs/heads/epic", Target: f.repo, Remote: f.remote, Squashes: f.squashes, Approval: approval, Mandate: approval == "", Message: "Deliver epic"}, f.ports(t))
+	return Accept(f.input(approval), f.ports(t))
 }
 
 func (f *fixture) revert(t *testing.T) (Record, error) {
@@ -321,8 +367,7 @@ func TestAcceptRefusesCheckoutOffTheRemoteDefaultBranch(t *testing.T) {
 	}
 }
 
-// A target with commits the Epic lacks stops the delivery with no Git effect.
-func TestAcceptStopsWhenTheTargetMoved(t *testing.T) {
+func TestAcceptStopsWhenTheCheckoutHasCommitsTheRemoteLacks(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, true)
 	main := commitFile(t, f.repo, "other.txt", "other\n")
@@ -456,7 +501,7 @@ func TestDeliveryAcceptResumesAfterAPartialBacklogUpdateAndRevertWarns(t *testin
 		return Accept(AcceptInput{
 			Dir: f.dir, ProjectID: "project", RepoID: "repo", EpicID: "epic",
 			EpicWorktree: f.epic, EpicRef: "refs/heads/epic", Target: f.repo, Remote: f.remote,
-			Squashes: f.squashes, BacklogItems: []string{first.ID, second.ID}, Mandate: true, Message: "Deliver epic",
+			BacklogItems: []string{first.ID, second.ID}, Mandate: true, Message: "Deliver epic",
 		}, ports)
 	}
 	check := func(id string, status backlog.Status, notes int) {
@@ -736,6 +781,8 @@ func TestRetryAfterInstallFailureUsesRecordedApproval(t *testing.T) {
 	}
 }
 
+func nothingOlder() ([]string, error) { return nil, nil }
+
 func TestUnusedApprovalExpiresAfterFortyEightHours(t *testing.T) {
 	f := newFixture(t, false)
 	p := f.ports(t)
@@ -743,11 +790,11 @@ func TestUnusedApprovalExpiresAfterFortyEightHours(t *testing.T) {
 	p.Now = func() time.Time { return at }
 	rec := Record{ProjectID: "project", RepoID: "repo", ApprovedOID: f.head}
 	in := AcceptInput{Approval: "hiq_1"}
-	if _, err := authorize(&rec, in, p); err != nil {
+	if _, err := authorize(&rec, in, p, rec.ApprovedOID, nothingOlder); err != nil {
 		t.Fatal(err)
 	}
 	at = at.Add(time.Nanosecond)
-	_, err := authorize(&rec, in, p)
+	_, err := authorize(&rec, in, p, rec.ApprovedOID, nothingOlder)
 	requireClass(t, err, string(workspace.ErrorApprovalMissing))
 }
 
@@ -805,7 +852,7 @@ func TestRetryReadsTheAnswerOnARepublishedCard(t *testing.T) {
 	}
 	in := AcceptInput{Approval: askAndAnswer("godta")}
 	rec := Record{ProjectID: "p", RepoID: "repo", ApprovedOID: "head"}
-	if _, err := authorize(&rec, in, ports); err != nil {
+	if _, err := authorize(&rec, in, ports, rec.ApprovedOID, nothingOlder); err != nil {
 		t.Fatal(err)
 	}
 	rec.Status = StatusInstallFailed
@@ -813,12 +860,42 @@ func TestRetryReadsTheAnswerOnARepublishedCard(t *testing.T) {
 	if count, err := humaninput.RemoveExpired(work, now.Add(-48*time.Hour), true, nil); err != nil || count != 1 {
 		t.Fatalf("clean: %d %v", count, err)
 	}
-	if _, err := authorize(&rec, in, ports); err != nil {
+	if _, err := authorize(&rec, in, ports, rec.ApprovedOID, nothingOlder); err != nil {
 		t.Fatalf("missing card: %v", err)
 	}
 	if id := askAndAnswer("avvis"); id != in.Approval {
 		t.Fatalf("republished card ID %s, want %s", id, in.Approval)
 	}
-	_, err = authorize(&rec, in, ports)
+	_, err = authorize(&rec, in, ports, rec.ApprovedOID, nothingOlder)
 	requireClass(t, err, string(workspace.ErrorApprovalNotGodta))
+}
+
+func TestRecordWithoutCheckedCommitIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, false)
+	if _, err := f.accept(t, ""); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(f.dir, "epic.repo.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	delete(stored, "checked_oid")
+	if data, err = json.Marshal(stored); err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, string(data))
+	_, err = Load(f.dir, "epic.repo")
+	requireClass(t, err, ClassIO)
+	if !strings.Contains(err.Error(), "checked_oid") {
+		t.Fatalf("error %q should name checked_oid", err)
+	}
+	if _, err := List(f.dir); err == nil {
+		t.Fatal("a record without checked_oid was listed")
+	}
 }

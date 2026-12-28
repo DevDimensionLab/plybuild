@@ -189,7 +189,7 @@ func TestMachineQueueShowsRunningAndWaitingJobs(t *testing.T) {
 	for i, r := range []machine.JobRequest{
 		{Kind: "playwright", Agent: "plyapp-dev", Cwd: "/w/plyapp/epic", PID: 41, Estimate: 20 * time.Minute},
 		{Kind: "playwright", PID: 42},
-		{Kind: "go-test", Agent: "machine-queue", PID: 43},
+		{Kind: "delivery", Agent: "machine-queue", Repo: "/w/ply/main", PID: 43},
 		{Kind: "vite", PID: 44, Estimate: 4 * time.Minute},
 	} {
 		place, _, err := machine.JoinQueue(dir, r, at.Add(time.Duration(i)*30*time.Second))
@@ -199,17 +199,17 @@ func TestMachineQueueShowsRunningAndWaitingJobs(t *testing.T) {
 		defer place.Leave()
 	}
 	wantJSON := `{"kind":"MachineQueue@1","schema_version":1,"observed_at":"2026-12-25T21:00:00Z","max_running":3,` +
-		`"running":[{"kind":"playwright","agent":"plyapp-dev","cwd":"/w/plyapp/epic","pid":41,"estimate_seconds":1200,"queued_at":"2026-12-25T20:58:00Z","started_at":"2026-12-25T20:58:00Z","waited_seconds":0,"short_slot":false},` +
-		`{"kind":"go-test","agent":"machine-queue","cwd":null,"pid":43,"estimate_seconds":null,"queued_at":"2026-12-25T20:59:00Z","started_at":"2026-12-25T20:59:00Z","waited_seconds":0,"short_slot":false},` +
-		`{"kind":"vite","agent":null,"cwd":null,"pid":44,"estimate_seconds":240,"queued_at":"2026-12-25T20:59:30Z","started_at":"2026-12-25T20:59:30Z","waited_seconds":0,"short_slot":true}],` +
-		`"waiting":[{"kind":"playwright","agent":null,"cwd":null,"pid":42,"estimate_seconds":null,"queued_at":"2026-12-25T20:58:30Z","started_at":null,"waited_seconds":90,"short_slot":false}],` +
+		`"running":[{"kind":"playwright","agent":"plyapp-dev","cwd":"/w/plyapp/epic","repo":null,"pid":41,"estimate_seconds":1200,"queued_at":"2026-12-25T20:58:00Z","started_at":"2026-12-25T20:58:00Z","waited_seconds":0,"short_slot":false},` +
+		`{"kind":"delivery","agent":"machine-queue","cwd":null,"repo":"/w/ply/main","pid":43,"estimate_seconds":null,"queued_at":"2026-12-25T20:59:00Z","started_at":"2026-12-25T20:59:00Z","waited_seconds":0,"short_slot":false},` +
+		`{"kind":"vite","agent":null,"cwd":null,"repo":null,"pid":44,"estimate_seconds":240,"queued_at":"2026-12-25T20:59:30Z","started_at":"2026-12-25T20:59:30Z","waited_seconds":0,"short_slot":true}],` +
+		`"waiting":[{"kind":"playwright","agent":null,"cwd":null,"repo":null,"pid":42,"estimate_seconds":null,"queued_at":"2026-12-25T20:58:30Z","started_at":null,"waited_seconds":90,"short_slot":false}],` +
 		`"unreadable":[]}` + "\n"
 	if run := runMachineQueue(t, newMachineQueueCommand, dir, "", "--format", "json"); run.err != nil || run.stdout != wantJSON {
 		t.Fatalf("json %v\n%s\nwant\n%s", run.err, run.stdout, wantJSON)
 	}
 	wantText := "Heavy jobs: 3 of 3 running, 1 waiting\n" +
 		"  running  playwright  agent plyapp-dev  pid 41  estimate 20m0s  since 2026-12-25T20:58:00Z  waited 0s\n" +
-		"  running  go-test  agent machine-queue  pid 43  since 2026-12-25T20:59:00Z  waited 0s\n" +
+		"  running  delivery  agent machine-queue  pid 43  repo /w/ply/main  since 2026-12-25T20:59:00Z  waited 0s\n" +
 		"  running  vite  pid 44  estimate 4m0s  since 2026-12-25T20:59:30Z  waited 0s  short slot\n" +
 		"  waiting  playwright  pid 42  since 2026-12-25T20:58:30Z  waited 1m30s\n"
 	if run := runMachineQueue(t, newMachineQueueCommand, dir, ""); run.err != nil || run.stdout != wantText {

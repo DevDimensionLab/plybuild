@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -23,6 +24,13 @@ type Recipe struct {
 	Kind            string   `json:"kind"`
 	Install         []string `json:"install,omitempty"`
 	InstalledCommit []string `json:"installed_commit,omitempty"`
+	Check           []string `json:"check,omitempty"`
+	CheckTimeout    string   `json:"check_timeout,omitempty"`
+}
+
+func (r Recipe) checkTimeout() time.Duration {
+	limit, _ := time.ParseDuration(r.CheckTimeout)
+	return limit
 }
 
 func readRecipe(dir string) (Recipe, error) {
@@ -42,7 +50,7 @@ func readRecipe(dir string) (Recipe, error) {
 	if r.Kind != RecipeKind {
 		return Recipe{}, fail(ClassRecipe, "%s kind must be %s", RecipeFile, RecipeKind)
 	}
-	for name, argv := range map[string][]string{"install": r.Install, "installed_commit": r.InstalledCommit} {
+	for name, argv := range map[string][]string{"install": r.Install, "installed_commit": r.InstalledCommit, "check": r.Check} {
 		for _, arg := range argv {
 			if arg == "" {
 				return Recipe{}, fail(ClassRecipe, "%s %s has an empty argument", RecipeFile, name)
@@ -51,6 +59,14 @@ func readRecipe(dir string) (Recipe, error) {
 	}
 	if (len(r.Install) == 0) != (len(r.InstalledCommit) == 0) {
 		return Recipe{}, fail(ClassRecipe, "%s needs install and installed_commit together", RecipeFile)
+	}
+	if r.CheckTimeout != "" {
+		if len(r.Check) == 0 {
+			return Recipe{}, fail(ClassRecipe, "%s has check_timeout without check", RecipeFile)
+		}
+		if limit, err := time.ParseDuration(r.CheckTimeout); err != nil || limit < time.Second {
+			return Recipe{}, fail(ClassRecipe, "%s check_timeout must be a duration of at least one second, such as 20m", RecipeFile)
+		}
 	}
 	return r, nil
 }

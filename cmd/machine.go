@@ -290,14 +290,7 @@ func init() {
 			home, err := os.UserHomeDir()
 			return filepath.Join(home, filepath.FromSlash(machine.LabelsFile)), err
 		}))
-	queue := machineQueue{
-		dir:   func() (string, error) { return machine.DefaultQueueDir(os.Getenv, os.UserHomeDir) },
-		now:   time.Now,
-		actor: func() string { return os.Getenv("PLY_ACTOR") },
-		poll:  time.Second,
-		exit:  os.Exit,
-		after: time.After,
-	}
+	queue := systemMachineQueue()
 	group.AddCommand(newMachineRunCommand(queue), newMachineQueueCommand(queue))
 	RootCmd.AddCommand(group)
 }
