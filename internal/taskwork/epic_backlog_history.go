@@ -85,3 +85,30 @@ func addEpicPeriods(periods backlog.Periods, epic EpicRecord, lifecycle []WorkIt
 		}
 	}
 }
+
+// epicsEndedBefore names the Epics whose latest lifecycle change, as
+// addEpicPeriods orders them, left them inactive before from: addEpicPeriods
+// gives such an Epic no period that ends at from or later.
+func epicsEndedBefore(lifecycle WorkItemLifecycleSnapshot, from time.Time) map[EpicID]bool {
+	type last struct {
+		at    time.Time
+		state LifecycleState
+	}
+	latest := map[EpicID]last{}
+	for _, event := range lifecycle.Events {
+		if event.SubjectKind != "epic" {
+			continue
+		}
+		at, _ := time.Parse(time.RFC3339Nano, event.RecordedAtUTC) // validated by the lifecycle reader
+		if previous, ok := latest[EpicID(event.SubjectID)]; !ok || !at.Before(previous.at) {
+			latest[EpicID(event.SubjectID)] = last{at: at, state: event.To}
+		}
+	}
+	ended := map[EpicID]bool{}
+	for id, l := range latest {
+		if l.state != LifecycleActive && lifecycle.Epic(id) != LifecycleActive && l.at.Before(from) {
+			ended[id] = true
+		}
+	}
+	return ended
+}

@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -38,15 +39,6 @@ type epicFolder struct {
 // Epics.
 func EpicBacklogWork(work workspace.ProjectWork) (backlog.Periods, EpicFolders, error) {
 	registry, err := newSystemWorkItemStore().snapshotHistory(work)
-	return epicBacklogWork(work, registry, err)
-}
-
-func PipelineEpicBacklogWork(work workspace.ProjectWork) (backlog.Periods, EpicFolders, error) {
-	registry, err := newSystemWorkItemStore().snapshotHistoryWithArchive(work, decodeArchivedEpicBacklog)
-	return epicBacklogWork(work, registry, err)
-}
-
-func epicBacklogWork(work workspace.ProjectWork, registry WorkItemRegistry, err error) (backlog.Periods, EpicFolders, error) {
 	if err != nil {
 		return nil, EpicFolders{}, err
 	}
@@ -54,8 +46,29 @@ func epicBacklogWork(work workspace.ProjectWork, registry WorkItemRegistry, err 
 	if err != nil {
 		return nil, EpicFolders{}, err
 	}
+	periods, folders := epicBacklogWork(work, registry, lifecycle)
+	return periods, folders, nil
+}
+
+// PipelineEpicBacklogWork is EpicBacklogWork without the archived Epics
+// whose lifecycle ended before from: each of their periods ends before from.
+func PipelineEpicBacklogWork(work workspace.ProjectWork, from time.Time) (backlog.Periods, EpicFolders, error) {
+	lifecycle, err := ReadProjectLifecycle(work)
+	if err != nil {
+		return nil, EpicFolders{}, err
+	}
+	ended := epicsEndedBefore(lifecycle, from)
+	registry, err := newSystemWorkItemStore().snapshotHistoryWithArchive(work, func(id EpicID) bool { return !ended[id] }, decodeArchivedEpicBacklog)
+	if err != nil {
+		return nil, EpicFolders{}, err
+	}
+	periods, folders := epicBacklogWork(work, registry, lifecycle)
+	return periods, folders, nil
+}
+
+func epicBacklogWork(work workspace.ProjectWork, registry WorkItemRegistry, lifecycle WorkItemLifecycleSnapshot) (backlog.Periods, EpicFolders) {
 	active := func(id EpicID) bool { return lifecycle.Epic(id) == LifecycleActive }
-	return epicBacklogPeriods(registry, lifecycle, work.Project), newEpicFolders(registry, work.Project, active), nil
+	return epicBacklogPeriods(registry, lifecycle, work.Project), newEpicFolders(registry, work.Project, active)
 }
 
 func decodeArchivedEpicBacklog(_ workspace.ProjectWork, raw []byte) (WorkItemRegistry, error) {

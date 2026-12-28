@@ -168,3 +168,31 @@ func TestPipelineItemAlwaysHasAgentAndRepos(t *testing.T) {
 		t.Fatalf("item = %+v, want empty agent and a list of repos", got.Items[0])
 	}
 }
+
+func TestPipelineWorkFromIsTheEarliestCreationOfAnItemNotDoneAndEarlierPeriodsChangeNothing(t *testing.T) {
+	t.Parallel()
+	items := []Summary{
+		{ID: "queued", Status: StatusOpen, CreatedAt: "2026-10-03T08:00:00Z"},
+		{ID: "working", Status: StatusOpen, CreatedAt: "2026-10-02T08:00:00Z"},
+		{ID: "delivered", Status: StatusDone, CreatedAt: "2026-10-01T08:00:00Z"},
+	}
+	from := PipelineWorkFrom(items)
+	if want := time.Date(2026, 10, 2, 8, 0, 0, 0, time.UTC); !from.Equal(want) {
+		t.Fatalf("from = %s, want %s", from, want)
+	}
+	facts := PipelineFacts{
+		Work:      Periods{"working": {{Start: time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC)}}},
+		Delivered: map[string]time.Time{"delivered": time.Date(2026, 10, 4, 8, 0, 0, 0, time.UTC)},
+	}
+	want := NewPipeline(items, facts, 10)
+	earlier := Period{Start: from.Add(-time.Hour), End: from.Add(-time.Nanosecond)}
+	facts.Work = Periods{"working": {earlier, facts.Work["working"][0]}, "queued": {earlier}, "delivered": {earlier}}
+	if got := NewPipeline(items, facts, 10); !reflect.DeepEqual(got, want) {
+		t.Fatalf("periods before from changed the pipeline:\n got %+v\nwant %+v", got, want)
+	}
+
+	items = append(items, Summary{ID: "unknown", Status: StatusOpen, CreatedAt: "not recorded"})
+	if from := PipelineWorkFrom(items); !from.IsZero() {
+		t.Fatalf("from = %s with an unknown creation, want zero", from)
+	}
+}

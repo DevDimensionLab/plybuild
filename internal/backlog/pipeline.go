@@ -244,19 +244,37 @@ func queuedSince(created time.Time, changes []StatusChange, work []Period) time.
 	return since
 }
 
-// PipelineItems reads the active items and, from the archive, those done
-// items named in delivered that are no longer active. Archive groups are read
-// only when one is needed. An item that is both, while an archive write
-// awaits removal of the active copy, is counted once.
-func (s Store) PipelineItems(archive Archive, facts PipelineFacts, readWaitingOnOwner func() map[string]bool) ([]Summary, []InvalidFile, error) {
+// PipelineWorkFrom is the earliest creation of an item in items that is not
+// done. An Epic period that ends before it changes no pipeline phase or since
+// of items. It is zero when there is no such item or the creation of one is
+// not recorded.
+func PipelineWorkFrom(items []Summary) time.Time {
+	var from time.Time
+	for _, item := range items {
+		if item.Status == StatusDone {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, item.CreatedAt)
+		if err != nil {
+			return time.Time{}
+		}
+		if from.IsZero() || created.Before(from) {
+			from = created
+		}
+	}
+	return from
+}
+
+// PipelineItems gives active, the active items, their phases and adds, from
+// the archive, those done items named in delivered that are no longer active.
+// Archive groups are read only when one is needed. An item that is both,
+// while an archive write awaits removal of the active copy, is counted once.
+func PipelineItems(active ListResult, archive Archive, facts PipelineFacts, readWaitingOnOwner func() map[string]bool) ([]Summary, []InvalidFile, error) {
 	inWork := make(map[string]bool, len(facts.Work))
 	for id, periods := range facts.Work {
 		inWork[id] = namedNow(periods)
 	}
-	active, err := s.ListMatching(nil, nil, inWork)
-	if err != nil {
-		return nil, nil, err
-	}
+	active.SetPhases(nil, inWork)
 	// Only an item already eligible to wait on another item can have its
 	// dependency hidden by a question to the owner.
 	if slices.ContainsFunc(active.Items, func(item Summary) bool { return item.Phase == PhaseWaitingOnItem }) {

@@ -57,7 +57,11 @@ func TestKeptInWorkPeriodsReplaceTheDeletedEpic(t *testing.T) {
 			t.Fatalf("kept period missing in %s: %+v", item.ID, item.Phases)
 		}
 	}
-	items, _, err := f.store.PipelineItems(f.archive, PipelineFacts{}, func() map[string]bool { return nil })
+	listed, err := f.store.ListMatching(nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, _, err := PipelineItems(listed, f.archive, PipelineFacts{}, func() map[string]bool { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

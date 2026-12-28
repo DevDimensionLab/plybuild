@@ -1032,11 +1032,15 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			if err != nil {
 				return err
 			}
-			facts, workers, planners, sources, err := pipelineFacts(cmd.Context(), paths, project)
+			active, err := store.ListMatching(nil, nil, nil)
 			if err != nil {
 				return err
 			}
-			items, invalid, err := store.PipelineItems(archive, facts, func() map[string]bool {
+			facts, workers, planners, sources, err := pipelineFacts(cmd.Context(), paths, project, backlog.PipelineWorkFrom(active.Items))
+			if err != nil {
+				return err
+			}
+			items, invalid, err := backlog.PipelineItems(active, archive, facts, func() map[string]bool {
 				waiting, err := waitingOnOwner()
 				failure := ""
 				if err != nil {
@@ -1155,10 +1159,10 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 
 // pipelineFacts reads what ply backlog pipeline needs besides the items, and
 // the status of the Epics, deliveries, agents and machine queue; one of them
-// that cannot be read gives no facts. The agent definitions are in the
-// workspace definitions the Project was resolved from, so a failure to read
-// them fails the call.
-func pipelineFacts(ctx context.Context, paths backlogPaths, project string) (backlog.PipelineFacts, []pipelineWorker, []agentregister.Agent, []agentListSource, error) {
+// that cannot be read gives no facts. Epic periods that end before from are
+// left out. The agent definitions are in the workspace definitions the
+// Project was resolved from, so a failure to read them fails the call.
+func pipelineFacts(ctx context.Context, paths backlogPaths, project string, from time.Time) (backlog.PipelineFacts, []pipelineWorker, []agentregister.Agent, []agentListSource, error) {
 	var facts backlog.PipelineFacts
 	workers := []pipelineWorker{}
 	var planners []agentregister.Agent
@@ -1166,7 +1170,7 @@ func pipelineFacts(ctx context.Context, paths backlogPaths, project string) (bac
 	var folders taskwork.EpicFolders
 	if paths.work != nil {
 		if work, err := paths.work(); err == nil {
-			if facts.Work, folders, err = taskwork.PipelineEpicBacklogWork(work); err == nil {
+			if facts.Work, folders, err = taskwork.PipelineEpicBacklogWork(work, from); err == nil {
 				facts.EpicRepos = folders.BacklogRepos()
 				failure = ""
 			}

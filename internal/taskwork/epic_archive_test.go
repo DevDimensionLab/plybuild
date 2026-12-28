@@ -359,7 +359,7 @@ func TestPipelineKeepsArchivedEpicPeriodsWithUnreadableTaskEvidence(t *testing.T
 		t.Fatal(err)
 	}
 
-	periods, folders, err := PipelineEpicBacklogWork(x.work)
+	periods, folders, err := PipelineEpicBacklogWork(x.work, time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("read pipeline periods: %v", err)
 	}
@@ -377,7 +377,37 @@ func TestPipelineKeepsArchivedEpicPeriodsWithUnreadableTaskEvidence(t *testing.T
 	if err := os.WriteFile(path, []byte("not an Epic registry\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = PipelineEpicBacklogWork(x.work)
+	_, _, err = PipelineEpicBacklogWork(x.work, time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC))
+	requireWorkClass(t, err, workspace.ErrorWorkStoreConflict)
+}
+
+func TestPipelineReadsOnlyArchivedEpicsWhoseLifecycleEndsAtOrAfterFrom(t *testing.T) {
+	t.Parallel()
+	x := newArchivedEpicFixture(t)
+	x.move(t)
+	lifecycle, err := ReadProjectLifecycle(x.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var end time.Time
+	for _, event := range lifecycle.Events {
+		if event.SubjectKind == "epic" && event.SubjectID == "epic" {
+			end, _ = time.Parse(time.RFC3339Nano, event.RecordedAtUTC)
+		}
+	}
+	if end.IsZero() || lifecycle.Epic("epic") != LifecycleArchived {
+		t.Fatalf("archived Epic has no ending lifecycle event: %+v", lifecycle.Events)
+	}
+	path := filepath.Join(x.work.Archive(), archivedEpicName("epic"))
+	if err := os.WriteFile(path, []byte("not an Epic registry\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	periods, _, err := PipelineEpicBacklogWork(x.work, end.Add(time.Nanosecond))
+	if err != nil || len(periods) != 0 {
+		t.Fatalf("an Epic archived before from was read: %v %v", periods, err)
+	}
+	_, _, err = PipelineEpicBacklogWork(x.work, end)
 	requireWorkClass(t, err, workspace.ErrorWorkStoreConflict)
 }
 
