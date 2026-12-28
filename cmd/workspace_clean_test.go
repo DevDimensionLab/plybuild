@@ -14,9 +14,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -550,7 +553,7 @@ func TestWorkspaceCleanWritesAReceiptInALoopRun(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "Removed 1 entries") || strings.Contains(out, "PlyLoopResult") {
 		t.Fatalf("clean in a loop run %q, %v", out, err)
 	}
-	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"},{"label":"Slettede oppdrag","value":0,"effect":"removed"}]}` + "\n"
+	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"},{"label":"Slettede oppdrag","value":0,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"}]}` + "\n"
 	if got := readLoopResult(t, result); got != want {
 		t.Fatalf("receipt %q", got)
 	}
@@ -653,7 +656,7 @@ func TestWorkspaceCleanRemovesAssignmentsDoneForMoreThanFortyEightHours(t *testi
 					t.Errorf("%s ASSIGNMENT-%d stored %v, want %v", filepath.Base(filepath.Dir(filepath.Dir(check.directory))), check.number, got, check.want)
 				}
 			}
-			want := fmt.Sprintf(`{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":0,"effect":"removed"},{"label":"Slettede oppdrag","value":%d,"effect":"removed"}]}`, removedCount) + "\n"
+			want := fmt.Sprintf(`{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":0,"effect":"removed"},{"label":"Slettede oppdrag","value":%d,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"}]}`, removedCount) + "\n"
 			if got := readLoopResult(t, receipt); got != want {
 				t.Fatalf("receipt %q, want %q", got, want)
 			}
@@ -681,5 +684,130 @@ func TestWorkspaceCleanReportsAnAssignmentStoreItCannotClean(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(a, "ASSIGNMENT-1.json")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWorkspaceCleanExpiresUntakenMessagesAfterObservedAbsence(t *testing.T) {
+	root := createAssignmentWorkspace(t)
+	d := taskwork.SystemDependencies()
+	d.Files = viewCWD{d.Files, root}
+	var definitions workspacedef.Definitions
+	if err := json.Unmarshal([]byte(assignmentDefinitions), &definitions); err != nil {
+		t.Fatal(err)
+	}
+	definitions.Projects[0].Agents = []workspacedef.Agent{folderAgent("defined", "a-app")}
+	data, err := json.Marshal(definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, workspacedef.File), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(root, "a", "data", "assignments")
+	origin := time.Date(2026, 12, 1, 1, 2, 3, 456789000, time.UTC)
+	now := origin.Add(-72 * time.Hour)
+	env := workspaceCleanTestEnv(t)
+	state, _ := env.state()
+	store := agentregister.OpenState(state, func() time.Time { return now })
+	post := func(actor, name, role string) {
+		t.Helper()
+		_, err := store.Put(agentregister.Record{Actor: "claude:" + actor, Name: name, Role: role, Project: "a", Provider: "claude", Cwd: state, StartedBy: agentregister.StartedByPly})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := []string{"delegate", "developer", "reviewer", "taken", "planner", "defined", "unknown", "owner", "ply:build", "loop:run", "active", "restarted", "returned", "unknown-session"}
+	for _, name := range []string{"delegate", "taken", "defined", "active", "restarted", "returned"} {
+		post(name, name, "delegate")
+	}
+	for _, role := range []string{"developer", "reviewer", "planner"} {
+		post(role, role, role)
+	}
+	post("second", "active", "developer")
+	herdr := agentregister.Herdr{Agents: []agentregister.LiveAgent{{Provider: "claude", Session: "second", Pane: "p1"}}}
+	env.herdr = func() agentregister.Herdr { return herdr }
+	messages := assignment.Open(directory)
+	ids := make(map[string]string)
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(now))
+		for _, name := range names {
+			to := name
+			var refs []string
+			if name == "unknown-session" {
+				to = "delegate"
+				refs = []string{agentmessage.SessionRef("claude:unknown")}
+			}
+			message, err := messages.AddMessage("T", "x", []string{"a-app"}, nil, to, "owner", refs...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids[name] = message.ID
+			if name == "taken" || name == "reviewer" {
+				l, err := messages.Take(message.ID, 0, "reader")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name == "reviewer" {
+					if _, err := messages.Release(message.ID, l.Holder.Claim); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+	})
+	clean := func(at time.Time, dry bool) string {
+		t.Helper()
+		now = at
+		posts, err := filepath.Glob(filepath.Join(state, "ply", "agents", "*.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range posts {
+			if err := os.Chtimes(path, origin, origin); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d.WorkClock = workspaceListClock{now}
+		args := []string{}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := executeWorkspaceClean(t, d, env, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	clean(origin.Add(-time.Hour*60), true)
+	clean(origin, false)
+	clean(origin.Add(47*time.Hour), false)
+	herdr.Agents = append(herdr.Agents, agentregister.LiveAgent{Provider: "claude", Session: "returned", Pane: "p2"})
+	clean(origin.Add(48*time.Hour), false)
+	herdr.Agents = herdr.Agents[:1]
+	post("restarted", "restarted", "delegate")
+	after := origin.Add(48*time.Hour + time.Nanosecond)
+	herdr.Error = "unavailable"
+	clean(after, false)
+	herdr.Error = ""
+	text := clean(after, true)
+	for _, name := range names {
+		if _, err := os.Stat(filepath.Join(directory, ids[name]+".json")); err != nil {
+			t.Errorf("before deletion, %s: %v", name, err)
+		}
+	}
+	receipt := loopResultFile(t)
+	out := clean(after, false)
+	if got := readLoopResult(t, receipt); !strings.Contains(got, `{"label":"Slettede ubesvarte meldinger","value":3,"effect":"removed"}`) {
+		t.Errorf("receipt %s", got)
+	}
+	for _, name := range names {
+		_, err := os.Stat(filepath.Join(directory, ids[name]+".json"))
+		expired := name == "delegate" || name == "developer" || name == "reviewer"
+		if (expired && !errors.Is(err, fs.ErrNotExist)) || (!expired && err != nil) {
+			t.Errorf("%s: stat error %v", name, err)
+		}
+	}
+	if !strings.Contains(text, "Would remove 3 unanswered messages") || !strings.Contains(out, "Removed 3 unanswered messages") {
+		t.Errorf("preview %s, apply %s", text, out)
 	}
 }

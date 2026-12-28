@@ -924,7 +924,7 @@ func (r *agentHerdrReading) register() agentregister.Herdr {
 		herdr.Agents = []agentregister.LiveAgent{}
 	}
 	for _, agent := range r.agents {
-		live := agentregister.LiveAgent{Provider: agent.Provider, Session: agent.Session, State: agent.Status,
+		live := agentregister.LiveAgent{Name: agent.Name, Provider: agent.Provider, Session: agent.Session, State: agent.Status,
 			Pane: agent.Pane, Tab: agent.Tab, ForegroundCwd: agent.ForegroundCwd}
 		if used, found := r.context[agent.Pane]; found {
 			live.ContextUsedPercent = &used

@@ -39,8 +39,8 @@ const (
 // bound one. ContextUsedPercent is nil when its pane was not read or showed
 // no context use.
 type LiveAgent struct {
-	Provider, Session, State, Pane, Tab, ForegroundCwd string
-	ContextUsedPercent                                 *int
+	Provider, Session, State, Pane, Tab, ForegroundCwd, Name string
+	ContextUsedPercent                                       *int
 }
 
 // Herdr is one reading of Herdr. Tabs holds the label of each tab by tab ID;

@@ -3,7 +3,7 @@
 // never changed, with one exception: RenameParty writes the new name of a
 // renamed agent in to and from of the messages that are not done. Add numbers
 // from <directory>/.counter under an exclusive lock on <directory>/.lock,
-// which RenameParty and RemoveDoneBefore also hold; reads take none. Errors
+// which RenameParty and RemoveExpired also hold; reads take none. Errors
 // are *Error with a fixed Class and a detail that never contains absolute
 // paths or the submitted text.
 package assignment

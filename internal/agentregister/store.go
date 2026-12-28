@@ -62,6 +62,7 @@ type QuotaOverride struct {
 // are empty when they are not set. Plan is the plan the agent works on now, or
 // nil; only ply agent plan, a hello that creates the post and a Ply start set it.
 type Record struct {
+	goneSince     time.Time
 	QuotaOverride *QuotaOverride `json:"quota_override,omitempty"`
 
 	Actor        string `json:"actor"`
@@ -161,7 +162,8 @@ var (
 
 // document is the content of one post file.
 type document struct {
-	SchemaVersion int `json:"schema_version"`
+	GoneSince     time.Time `json:"gone_since,omitzero"`
+	SchemaVersion int       `json:"schema_version"`
 	Record
 }
 
@@ -372,15 +374,24 @@ func Newest(records []Record, name string) (newest Record, found, only bool) {
 }
 
 func (s Store) writeLocked(write func() (Record, error)) (r Record, err error) {
+	err = s.withLock(func() error {
+		var writeErr error
+		r, writeErr = write()
+		return writeErr
+	})
+	return r, err
+}
+
+func (s Store) withLock(write func() error) (err error) {
 	if !filepath.IsAbs(s.dir) {
-		return r, invalidArguments("register directory must be absolute")
+		return invalidArguments("register directory must be absolute")
 	}
 	if err = os.MkdirAll(filepath.Dir(s.dir), 0755); err != nil {
-		return r, ioError("create register parent", err)
+		return ioError("create register parent", err)
 	}
 	lock, err := filelock.Acquire(s.dir+".lock", filelock.Options{})
 	if err != nil {
-		return r, ioError("lock register", err)
+		return ioError("lock register", err)
 	}
 	defer func() {
 		if e := lock.Release(); e != nil {
@@ -397,6 +408,7 @@ func (s Store) put(r Record) (Record, error) {
 	if r.Name == OwnerName {
 		return Record{}, invalidArguments("owner is reserved")
 	}
+	r.goneSince = time.Time{}
 	r.RegisteredAt = s.now().UTC().Format(timeLayout)
 	return s.write(r)
 }
@@ -410,7 +422,7 @@ func (s Store) write(r Record) (Record, error) {
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(document{schemaVersion, r}); err != nil {
+	if err := encoder.Encode(document{SchemaVersion: schemaVersion, Record: r, GoneSince: r.goneSince}); err != nil {
 		return Record{}, ioError("encode post", err)
 	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
@@ -570,6 +582,7 @@ func (s Store) read(name string) (Record, string) {
 	if fileName(d.Actor) != name {
 		return Record{}, "actor does not match file name"
 	}
+	d.Record.goneSince = d.GoneSince
 	return d.Record, ""
 }
 

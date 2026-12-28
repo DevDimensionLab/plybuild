@@ -24,6 +24,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/taskactor"
 )
 
 // Error classes of the recipient lookup and the delivery log.
@@ -491,6 +492,27 @@ func (d Delivery) takenByRecipient(store assignment.Store, message assignment.As
 		attempt.Outcome, attempt.Reason = OutcomeDelivered, ""
 	}
 	return lifecycle.State, nil
+}
+
+func ExpiredRecipient(message assignment.Assignment, project string, recipients map[string][]agentregister.Record, cutoff time.Time) bool {
+	if message.To == agentregister.OwnerName || PlySender(message.To) {
+		return false
+	}
+	session := boundSession(message)
+	found := false
+	for _, post := range recipients[message.To] {
+		if post.Project != project || (post.Role != agentregister.RoleDelegate && post.Role != taskactor.RoleDeveloper && post.Role != taskactor.RoleReviewer) {
+			return false
+		}
+		if session != "" && post.Actor != session {
+			continue
+		}
+		if !post.GoneBefore(cutoff) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // absent is why a message to a recipient that does not run is not delivered:

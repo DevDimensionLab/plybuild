@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
@@ -1188,5 +1189,51 @@ func TestDeliverToABoundSessionOnly(t *testing.T) {
 		if err != nil || got.Outcome != OutcomeNotDelivered || got.Reason != ReasonRecipientNotRegistered || len(*calls) != 0 {
 			t.Fatalf("result %+v %v, resume asked %+v", got, err, *calls)
 		}
+	})
+}
+
+func TestFreshMessageToResumableDelegateGetsFortyEightHours(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		store := agentregister.OpenState(dir, time.Now)
+		post, err := store.Put(agentregister.Record{Actor: "claude:s1", Name: "delegate", Role: agentregister.RoleDelegate, Project: "a", Provider: "claude", Cwd: dir, StartedBy: agentregister.StartedByPly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SetResume(post.Actor, "ws"); err != nil {
+			t.Fatal(err)
+		}
+		empty := func() agentregister.Herdr { return agentregister.Herdr{Agents: []agentregister.LiveAgent{}} }
+		if _, err := store.WithObservedAbsence(empty, true, func([]agentregister.Record) {}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(72 * time.Hour)
+		messages := assignment.Open(filepath.Join(dir, "assignments"))
+		message, err := messages.AddMessage("T", "x", []string{"r"}, nil, post.Name, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		clean := func(want int) {
+			t.Helper()
+			cutoff := time.Now().Add(-48 * time.Hour)
+			_, err := store.WithObservedAbsence(empty, true, func(records []agentregister.Record) {
+				recipients := map[string][]agentregister.Record{post.Name: records}
+				removed, err := messages.RemoveExpired(cutoff, func(a assignment.Assignment) bool { return ExpiredRecipient(a, post.Project, recipients, cutoff) }, true)
+				if err != nil || removed.Unanswered != want {
+					t.Fatalf("clean at %s: removed %+v, want %d unanswered, error %v", time.Now(), removed, want, err)
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if messages.Stored(message.ID) != (want == 0) {
+				t.Fatalf("message stored after removing %d", want)
+			}
+		}
+		clean(0)
+		time.Sleep(48 * time.Hour)
+		clean(0)
+		time.Sleep(time.Nanosecond)
+		clean(1)
 	})
 }
