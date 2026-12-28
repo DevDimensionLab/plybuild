@@ -108,43 +108,119 @@ func TestAddFirstInMissingDirectoryRoundTrips(t *testing.T) {
 	}
 }
 
-func TestAddNumbersFromHighestFileName(t *testing.T) {
-	for name, tc := range map[string]struct {
-		setup func(t *testing.T, dir string)
-		want  string
-	}{
-		"gap keeps max": {func(t *testing.T, dir string) {
-			writeRaw(t, dir, "ASSIGNMENT-1.json", validFile("ASSIGNMENT-1"))
+func counterPath(dir string) string { return filepath.Join(dir, ".counter") }
+
+func requireCounter(t *testing.T, dir, want string) {
+	t.Helper()
+	contents, err := os.ReadFile(counterPath(dir))
+	if err != nil || string(contents) != want {
+		t.Fatalf("counter %q %v, want %q", contents, err, want)
+	}
+}
+
+func TestAddNeverReusesTheNumberOfADeletedAssignment(t *testing.T) {
+	s, dir := testStore(t)
+	mustAdd(t, s, "first")
+	mustAdd(t, s, "second")
+	for _, name := range []string{"ASSIGNMENT-1.json", "ASSIGNMENT-2.json"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := mustAdd(t, s, "third"); got.ID != "ASSIGNMENT-3" {
+		t.Fatalf("id %s, want ASSIGNMENT-3", got.ID)
+	}
+	requireCounter(t, dir, "3\n")
+}
+
+func TestAddStartsTheCounterInAStoreWithoutAssignments(t *testing.T) {
+	s, dir := testStore(t)
+	writeRaw(t, dir, "ASSIGNMENT-01.json", validFile("ASSIGNMENT-1"))
+	writeRaw(t, dir, "x.json", "{}")
+	writeRaw(t, dir, ".atomicfile-1.tmp", "")
+	writeRaw(t, dir, "ASSIGNMENT-7.json.bak", "")
+	writeRaw(t, filepath.Join(dir, ".delivery"), "ASSIGNMENT-7.json", "{}")
+	if got := mustAdd(t, s, "T"); got.ID != "ASSIGNMENT-1" {
+		t.Fatalf("id %s, want ASSIGNMENT-1", got.ID)
+	}
+	requireCounter(t, dir, "1\n")
+}
+
+func TestAddWithoutCounterAmongAssignmentsIsRefused(t *testing.T) {
+	for name, setup := range map[string]func(t *testing.T, dir string){
+		"readable assignment": func(t *testing.T, dir string) {
 			writeRaw(t, dir, "ASSIGNMENT-3.json", validFile("ASSIGNMENT-3"))
-		}, "ASSIGNMENT-4"},
-		"corrupt file keeps its number": {func(t *testing.T, dir string) {
+		},
+		"corrupt assignment": func(t *testing.T, dir string) {
 			writeRaw(t, dir, "ASSIGNMENT-5.json", "{broken")
-		}, "ASSIGNMENT-6"},
-		"directory keeps its number": {func(t *testing.T, dir string) {
+		},
+		"directory with an assignment name": func(t *testing.T, dir string) {
 			if err := os.MkdirAll(filepath.Join(dir, "ASSIGNMENT-9.json"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-		}, "ASSIGNMENT-10"},
-		"non-canonical names do not count": {func(t *testing.T, dir string) {
-			writeRaw(t, dir, "ASSIGNMENT-01.json", validFile("ASSIGNMENT-1"))
-			writeRaw(t, dir, "x.json", "{}")
-			writeRaw(t, dir, ".atomicfile-1.tmp", "")
-			writeRaw(t, dir, "ASSIGNMENT-7.json.bak", "")
-		}, "ASSIGNMENT-1"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, dir := testStore(t)
-			tc.setup(t, dir)
-			if got := mustAdd(t, s, "T"); got.ID != tc.want {
-				t.Fatalf("id %s, want %s", got.ID, tc.want)
+			setup(t, dir)
+			before := snapshotTree(t, dir)
+			_, err := s.Add("T", "x", []string{"ply"}, nil)
+			if e := requireClass(t, err, ClassInvalid); e.Detail != "the id counter .counter is missing; it must hold the highest ASSIGNMENT number ever given" {
+				t.Fatalf("detail %q", e.Detail)
+			}
+			requireNoPath(t, s, err)
+			if changed := diffTrees(before, snapshotTree(t, dir)); len(changed) != 0 {
+				t.Fatalf("changed %v", changed)
 			}
 		})
 	}
 }
 
+func TestAddRefusesACounterThatIsNotOneNumber(t *testing.T) {
+	for _, contents := range []string{"", "\n", "abc\n", "-1\n", "01\n", "1 2\n", "1\n2\n", "1000000000\n", " 4\n"} {
+		t.Run(fmt.Sprintf("%q", contents), func(t *testing.T) {
+			s, dir := testStore(t)
+			writeRaw(t, dir, ".counter", contents)
+			_, err := s.Add("T", "x", []string{"ply"}, nil)
+			if e := requireClass(t, err, ClassInvalid); e.Detail != "the id counter .counter does not hold one number" {
+				t.Fatalf("detail %q", e.Detail)
+			}
+			requireCounter(t, dir, contents)
+			requireAbsent(t, filepath.Join(dir, "ASSIGNMENT-1.json"))
+		})
+	}
+}
+
+func TestAddContinuesFromAHandWrittenCounter(t *testing.T) {
+	for contents, want := range map[string]string{"0\n": "ASSIGNMENT-1", "41": "ASSIGNMENT-42", "8220\n": "ASSIGNMENT-8221"} {
+		t.Run(fmt.Sprintf("%q", contents), func(t *testing.T) {
+			s, dir := testStore(t)
+			writeRaw(t, dir, "ASSIGNMENT-7.json", validFile("ASSIGNMENT-7"))
+			writeRaw(t, dir, ".counter", contents)
+			if got := mustAdd(t, s, "T"); got.ID != want {
+				t.Fatalf("id %s, want %s", got.ID, want)
+			}
+		})
+	}
+}
+
+func TestAddNeverOverwritesAnAssignmentAheadOfTheCounter(t *testing.T) {
+	s, dir := testStore(t)
+	writeRaw(t, dir, "ASSIGNMENT-2.json", validFile("ASSIGNMENT-2"))
+	writeRaw(t, dir, ".counter", "1\n")
+	before := snapshotTree(t, dir)
+	_, err := s.Add("T", "x", []string{"ply"}, nil)
+	if e := requireClass(t, err, ClassInvalid); e.Detail != "the id counter .counter is behind ASSIGNMENT-2" {
+		t.Fatalf("detail %q", e.Detail)
+	}
+	if changed := diffTrees(before, snapshotTree(t, dir)); len(changed) != 0 {
+		t.Fatalf("changed %v", changed)
+	}
+}
+
 func TestAddExhaustedIDSpace(t *testing.T) {
 	s, dir := testStore(t)
-	writeRaw(t, dir, "ASSIGNMENT-999999999.json", validFile("ASSIGNMENT-999999999"))
+	writeRaw(t, dir, ".counter", "999999999\n")
 	_, err := s.Add("T", "x", []string{"ply"}, nil)
 	if e := requireClass(t, err, ClassIOError); e.Detail != "id space exhausted" {
 		t.Fatalf("detail %q", e.Detail)
@@ -179,13 +255,13 @@ func TestConcurrentAddsGetDistinctIDs(t *testing.T) {
 			t.Fatalf("missing ASSIGNMENT-%d in %v", n, seen)
 		}
 	}
-	list, err := Open(dir).List()
+	list, err := Open(dir).ListAll(Filter{})
 	if err != nil || len(list.Items) != writers || len(list.Invalid) != 0 {
 		t.Fatalf("list %+v %v", list, err)
 	}
 }
 
-func TestFailedWriteLeavesNoFileAndReusesNumber(t *testing.T) {
+func TestFailedCounterWriteLeavesNoFileAndKeepsTheNumber(t *testing.T) {
 	s, dir := testStore(t)
 	mustAdd(t, s, "first")
 	failing := s
@@ -197,6 +273,25 @@ func TestFailedWriteLeavesNoFileAndReusesNumber(t *testing.T) {
 	requireNoPath(t, s, err, "secret text")
 	requireAbsent(t, filepath.Join(dir, "ASSIGNMENT-2.json"))
 	if got := mustAdd(t, s, "third"); got.ID != "ASSIGNMENT-2" {
+		t.Fatalf("id %s", got.ID)
+	}
+}
+
+func TestFailedAssignmentWriteLeavesNoFileAndSkipsTheNumber(t *testing.T) {
+	s, dir := testStore(t)
+	mustAdd(t, s, "first")
+	failing := s
+	failing.replace = func(path string, contents []byte, mode fs.FileMode) error {
+		if path == filepath.Join(dir, "ASSIGNMENT-2.json") {
+			return &fs.PathError{Op: "rename", Path: path, Err: fs.ErrPermission}
+		}
+		return s.replace(path, contents, mode)
+	}
+	_, err := failing.Add("second", "secret text", []string{"ply"}, nil)
+	requireClass(t, err, ClassIOError)
+	requireNoPath(t, s, err, "secret text")
+	requireAbsent(t, filepath.Join(dir, "ASSIGNMENT-2.json"))
+	if got := mustAdd(t, s, "third"); got.ID != "ASSIGNMENT-3" {
 		t.Fatalf("id %s", got.ID)
 	}
 }
@@ -364,7 +459,7 @@ func TestListOrdersNumericallyAndReportsInvalidFiles(t *testing.T) {
 	writeRaw(t, dir, ".hidden.json", "")
 	writeRaw(t, dir, "README.md", "")
 	writeRaw(t, dir, ".lock", "")
-	result, err := s.List()
+	result, err := s.ListAll(Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +481,7 @@ func TestListOrdersNumericallyAndReportsInvalidFiles(t *testing.T) {
 
 func TestListMissingDirectoryIsEmpty(t *testing.T) {
 	s, dir := testStore(t)
-	result, err := s.List()
+	result, err := s.ListAll(Filter{})
 	if err != nil || result.Items == nil || result.Invalid == nil || len(result.Items)+len(result.Invalid) != 0 {
 		t.Fatalf("list %+v %v", result, err)
 	}
@@ -406,7 +501,7 @@ func TestAddMessageStoresRecipientAndSender(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(read, added) {
 		t.Fatalf("read %+v, %v", read, err)
 	}
-	listed, err := s.List()
+	listed, err := s.ListAll(Filter{})
 	if err != nil || len(listed.Items) != 1 || listed.Items[0].To != "ply-planner" || listed.Items[0].From != "plyapp-plan" {
 		t.Fatalf("list %+v, %v", listed, err)
 	}
@@ -481,7 +576,7 @@ func TestAddWithRefsRoundTripsInOrder(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(message.Refs, []string{"ASSIGNMENT-1"}) {
 		t.Fatalf("message %+v %v", message, err)
 	}
-	listed, err := s.List()
+	listed, err := s.ListAll(Filter{})
 	if err != nil || len(listed.Items) != 2 || !reflect.DeepEqual(listed.Items[0].Refs, refs) || !reflect.DeepEqual(listed.Items[1].Refs, []string{"ASSIGNMENT-1"}) {
 		t.Fatalf("list %+v %v", listed, err)
 	}
@@ -832,7 +927,7 @@ func TestAddMessageUnlessOpenLooksAndAddsUnderOneLock(t *testing.T) {
 	if other.err != nil || other.created || other.a.ID != "ASSIGNMENT-1" {
 		t.Fatalf("second %+v", other)
 	}
-	if list, err := s.List(); err != nil || len(list.Items) != 1 {
+	if list, err := s.ListAll(Filter{}); err != nil || len(list.Items) != 1 {
 		t.Fatalf("stored %+v %v", list, err)
 	}
 }

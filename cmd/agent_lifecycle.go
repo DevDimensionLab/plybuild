@@ -235,14 +235,11 @@ func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, project, n
 	if err != nil {
 		return agentCloseStopped, closing, err
 	}
-	messages, err := assignment.Open(directory).ListView(assignment.ViewAvailable)
+	messages, err := assignment.Open(directory).ListOpen(assignment.Filter{View: assignment.ViewAvailable, To: name})
 	if err != nil {
 		return agentCloseStopped, closing, err
 	}
 	for _, message := range messages.Items {
-		if message.To != name {
-			continue
-		}
 		delivery, err := agentmessage.StatusOf(directory, message)
 		if err != nil {
 			return agentCloseStopped, closing, err

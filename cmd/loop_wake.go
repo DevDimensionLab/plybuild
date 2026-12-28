@@ -349,7 +349,7 @@ type wakeMail struct {
 	observed loop.WakeMessages
 }
 
-// ListView returns messages in Assignment order. The delivery log also includes
+// The list returns messages in Assignment order. The delivery log also includes
 // retries made independently with ply agent message deliver.
 func (d agentMessageDependencies) readLoopMail(projectID string, job loop.Job, titlePrefix string) (wakeMail, error) {
 	var mail wakeMail
@@ -362,7 +362,7 @@ func (d agentMessageDependencies) readLoopMail(projectID string, job loop.Job, t
 	if err != nil {
 		return mail, err
 	}
-	list, err := assignment.Open(dir).ListView(assignment.ViewAll)
+	list, err := assignment.Open(dir).ListAll(assignment.Filter{To: job.Owner, From: "loop:" + job.ID, Refs: []string{loopJobRef(job)}})
 	if err != nil {
 		return mail, err
 	}
@@ -370,7 +370,7 @@ func (d agentMessageDependencies) readLoopMail(projectID string, job loop.Job, t
 		return mail, fmt.Errorf("read assignments in %s: %s", project.ID, list.Invalid[0].Error)
 	}
 	for _, item := range list.Items {
-		if item.To != job.Owner || item.From != "loop:"+job.ID || !slices.Contains(item.Refs, loopJobRef(job)) || !strings.HasPrefix(item.Title, titlePrefix) {
+		if !strings.HasPrefix(item.Title, titlePrefix) {
 			continue
 		}
 		attempts, err := agentmessage.Log(dir, item.ID)

@@ -161,7 +161,7 @@ type Resumed struct{ Session, Pane, State string }
 var ErrNothingSent = errors.New("the tab did not get the line")
 
 const (
-	deliveryDir = ".delivery"
+	deliveryDir = assignment.DeliveryDirectory
 	timeLayout  = "2006-01-02T15:04:05Z"
 	// fieldLines is how much of the pane the field is read from: the prompt
 	// box, what stands below it and a dialog in its place.

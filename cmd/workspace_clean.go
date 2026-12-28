@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
@@ -76,14 +77,20 @@ type workspaceCleanNotice struct {
 	Error   string `json:"error,omitempty"`
 }
 
+type workspaceCleanAssignments struct {
+	Deleted     int  `json:"deleted"`
+	WouldDelete *int `json:"would_delete,omitempty"`
+}
+
 type workspaceCleanResult struct {
-	DryRun      bool                   `json:"dry_run"`
-	Deleted     workspaceCleanCount    `json:"deleted"`
-	WouldDelete *workspaceCleanPreview `json:"would_delete,omitempty"`
-	Failures    []workspaceCleanIssue  `json:"failures"`
-	Areas       []workspaceCleanArea   `json:"areas"`
-	DiskUsed    *float64               `json:"disk_used_percent"`
-	Alerts      []workspaceCleanNotice `json:"alerts"`
+	DryRun      bool                      `json:"dry_run"`
+	Deleted     workspaceCleanCount       `json:"deleted"`
+	WouldDelete *workspaceCleanPreview    `json:"would_delete,omitempty"`
+	Assignments workspaceCleanAssignments `json:"assignments"`
+	Failures    []workspaceCleanIssue     `json:"failures"`
+	Areas       []workspaceCleanArea      `json:"areas"`
+	DiskUsed    *float64                  `json:"disk_used_percent"`
+	Alerts      []workspaceCleanNotice    `json:"alerts"`
 }
 
 func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *cobra.Command {
@@ -94,6 +101,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 		Long: "Remove entries under each agent's workspace .build/tmp directory when their newest file or directory modification is at least two days old. " +
 			"In the machine state, remove a post in $XDG_STATE_HOME/ply/agents when Herdr does not know its session and the post has not changed for 30 days; " +
 			"when Herdr cannot be read, every post is kept, and a linked directory or post is never followed or removed. " +
+			"In every Project, delete the Assignments that were marked done more than two days ago, each with its lifecycle and delivery log. " +
 			"Remove symbolic links without following them. Report deletions, errors and the sizes of workspace temp and repository .build directories. " +
 			"Notify once per day for a workspace disk above 80% used or a repository .build directory above 50 GB. Use --dry-run to preview.",
 		Args: viewNoArgs,
@@ -120,15 +128,20 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			}
 			if dryRun {
 				result.WouldDelete = &workspaceCleanPreview{Paths: []string{}}
+				result.Assignments.WouldDelete = new(int)
 			}
 			result.cleanTemp(dir, d.WorkClock.Now().Add(-workspaceCleanAge))
+			result.cleanAssignments(projects.Projects, d.WorkClock.Now().Add(-workspaceCleanAge))
 			result.cleanMachineState(env, d.WorkClock.Now().Add(-machineStateAge))
 			result.measureBuilds(d, root, projects)
 			result.addAlerts(env, root)
 			if err := writeWorkspaceClean(c, result); err != nil {
 				return err
 			}
-			return writeLoopReceipt(loop.Count{Label: "Slettet", Value: result.Deleted.Entries, Effect: loop.Removed})
+			return writeLoopReceipt(
+				loop.Count{Label: "Slettet", Value: result.Deleted.Entries, Effect: loop.Removed},
+				loop.Count{Label: "Slettede oppdrag", Value: result.Assignments.Deleted, Effect: loop.Removed},
+			)
 		},
 	}
 	addViewFormat(c)
@@ -217,6 +230,25 @@ func (r *workspaceCleanResult) cleanTemp(root *os.Root, cutoff time.Time) {
 		}
 	}
 	area.Bytes = r.measureArea(tmp, path)
+}
+
+func (r *workspaceCleanResult) cleanAssignments(projects []workspace.ProjectRecord, doneBefore time.Time) {
+	for _, project := range projects {
+		directory, err := project.Data().Assignments()
+		if err != nil {
+			r.failure(string(project.ID), err)
+			continue
+		}
+		done, err := assignment.Open(directory).RemoveDoneBefore(doneBefore, !r.DryRun)
+		if err != nil {
+			r.failure(directory, err)
+		}
+		if r.DryRun {
+			*r.Assignments.WouldDelete += done
+		} else {
+			r.Assignments.Deleted += done
+		}
+	}
 }
 
 // cleanMachineState removes old posts of gone agents from the machine state.
@@ -530,8 +562,10 @@ func writeWorkspaceClean(c *cobra.Command, r workspaceCleanResult) error {
 	if r.DryRun {
 		lines = append(lines, fmt.Sprintf("Would remove %d entries (%d bytes)", r.WouldDelete.Entries, r.WouldDelete.Bytes))
 		lines = append(lines, r.WouldDelete.Paths...)
+		lines = append(lines, fmt.Sprintf("Would remove %d done assignments", *r.Assignments.WouldDelete))
 	} else {
 		lines = append(lines, fmt.Sprintf("Removed %d entries (%d bytes)", r.Deleted.Entries, r.Deleted.Bytes))
+		lines = append(lines, fmt.Sprintf("Removed %d done assignments", r.Assignments.Deleted))
 	}
 	for _, issue := range r.Failures {
 		lines = append(lines, fmt.Sprintf("%s: %s", issue.Path, issue.Error))

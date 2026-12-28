@@ -29,7 +29,7 @@ func TestReplyWithTitleRecoversAfterLifecycleWriteFails(t *testing.T) {
 	if err != nil || reply.ID != stored.ID || reply.Title != title {
 		t.Fatalf("retry: %+v, %v", reply, err)
 	}
-	items, err := s.List()
+	items, err := s.ListAll(Filter{})
 	if err != nil || len(items.Items) != 2 || mustLifecycle(t, s, original.ID).State != StateDone {
 		t.Fatalf("after retry: %+v, %v", items, err)
 	}
@@ -64,7 +64,7 @@ func TestReplyInAnotherStoreRecoversAfterLifecycleWriteFails(t *testing.T) {
 	if read, err := other.Read(reply.ID); err != nil || read.Refs[0] != "b:"+original.ID {
 		t.Fatalf("read back: %+v, %v", read, err)
 	}
-	items, err := s.List()
+	items, err := s.ListAll(Filter{})
 	if err != nil || len(items.Items) != 1 || mustLifecycle(t, s, original.ID).State != StateDone {
 		t.Fatalf("after retry: %+v, %v", items, err)
 	}
@@ -84,7 +84,7 @@ func TestReplyInAnotherStoreNeedsValidRepos(t *testing.T) {
 		_, err := s.ReplyIn(Destination{Store: other, Ref: "b:" + original.ID, Repos: repos}, original.ID, "codex:session", "agent", ReplyContent{Text: "Answer"})
 		requireClass(t, err, ClassInvalidArguments)
 	}
-	if items, err := other.List(); err != nil || len(items.Items) != 0 || mustLifecycle(t, s, original.ID).State != StateTaken {
+	if items, err := other.ListAll(Filter{}); err != nil || len(items.Items) != 0 || mustLifecycle(t, s, original.ID).State != StateTaken {
 		t.Fatalf("after refusal: %+v, %v", items, err)
 	}
 }
@@ -115,7 +115,7 @@ func TestReplyAfterDoneWithDifferentTitleStoresAnotherReply(t *testing.T) {
 	if err != nil || again.ID != followUp.ID {
 		t.Fatalf("same reply again: %+v, %v", again, err)
 	}
-	items, err := s.List()
+	items, err := s.ListAll(Filter{})
 	if err != nil || len(items.Items) != 3 || mustLifecycle(t, s, original.ID).Revision != before.Revision {
 		t.Fatalf("after replies: %+v, %v", items, err)
 	}
@@ -150,7 +150,7 @@ func TestReplyRetryAfterNewTakeReturnsTheStoredReply(t *testing.T) {
 	if err != nil || again.ID != stored.ID {
 		t.Fatalf("reply after reply: %+v, %v", again, err)
 	}
-	if items, err := s.List(); err != nil || len(items.Items) != 2 {
+	if items, err := s.ListAll(Filter{}); err != nil || len(items.Items) != 2 {
 		t.Fatalf("after replies: %+v, %v", items, err)
 	}
 }
@@ -184,7 +184,7 @@ func TestReplyInAnotherStoreOnlyReusesTheLatestReply(t *testing.T) {
 	if err != nil || again.ID != repeated.ID {
 		t.Fatalf("same reply again: %+v, %v", again, err)
 	}
-	if items, err := other.List(); err != nil || len(items.Items) != 11 || mustLifecycle(t, s, original.ID).Revision != before.Revision {
+	if items, err := other.ListAll(Filter{}); err != nil || len(items.Items) != 11 || mustLifecycle(t, s, original.ID).Revision != before.Revision {
 		t.Fatalf("after replies: %+v, %v", items, err)
 	}
 }

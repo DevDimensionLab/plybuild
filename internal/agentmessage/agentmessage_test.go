@@ -620,7 +620,7 @@ func TestDeliveryLeavesTheLifecycleUntouched(t *testing.T) {
 		t.Fatalf("take %+v, %v", taken, err)
 	}
 	// The delivery files are not Assignments.
-	listed, err := store.ListView(assignment.ViewAll)
+	listed, err := store.ListAll(assignment.Filter{View: assignment.ViewAll})
 	if err != nil || len(listed.Items) != 1 || len(listed.Invalid) != 0 {
 		t.Fatalf("list %+v, %v", listed, err)
 	}
@@ -701,7 +701,7 @@ func TestAnUnreadableLogFailsThatMessageAndSendsNothing(t *testing.T) {
 			if _, err := Log(d.Dir, "ASSIGNMENT-1"); !errors.As(err, &e) || e.Class != ClassDeliveryInvalid {
 				t.Fatalf("log error %v", err)
 			}
-			if listed, err := store.ListView(assignment.ViewAll); err != nil || len(listed.Items) != 1 {
+			if listed, err := store.ListAll(assignment.Filter{View: assignment.ViewAll}); err != nil || len(listed.Items) != 1 {
 				t.Fatalf("list %+v, %v", listed, err)
 			}
 		})

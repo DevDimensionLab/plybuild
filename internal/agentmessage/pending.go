@@ -52,6 +52,7 @@ func (s Status) Undelivered(state assignment.State) bool {
 
 // StatusOf returns the delivery status of the message item in the assignments
 // directory dir. A message to owner is stored for the owner when it is created.
+// A message removed with its log is assignment_not_found.
 func StatusOf(dir string, item assignment.ViewItem) (Status, error) {
 	if item.To == agentregister.OwnerName {
 		return Status{Outcome: OutcomeStoredForOwner, At: item.CreatedAt}, nil
@@ -64,6 +65,9 @@ func StatusOf(dir string, item assignment.ViewItem) (Status, error) {
 		return Status{}, err
 	}
 	if len(attempts) == 0 {
+		if !assignment.Open(dir).Stored(item.ID) {
+			return Status{}, &assignment.Error{Class: assignment.ClassNotFound, Detail: item.ID}
+		}
 		return Status{Outcome: OutcomeNone, Retry: item.State == assignment.StateAvailable}, nil
 	}
 	last := attempts[len(attempts)-1]
@@ -94,7 +98,7 @@ type Pending struct {
 // delivered, before the next one is tried. A message that cannot be read or
 // tried fails the run after the others were tried.
 func (d Delivery) DeliverPending(delivered func(Pending)) ([]Pending, error) {
-	list, err := assignment.Open(d.Dir).ListView(assignment.ViewAvailable)
+	list, err := assignment.Open(d.Dir).ListOpen(assignment.Filter{View: assignment.ViewAvailable})
 	if err != nil {
 		return nil, err
 	}

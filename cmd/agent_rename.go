@@ -388,10 +388,10 @@ func (r agentRename) stores() []agentRenameStore {
 			},
 			still: func() (map[string]int, error) {
 				return r.perProject(func(store assignment.Store) (int, error) {
-					list, err := store.ListView(assignment.ViewAll)
+					list, err := store.ListOpen(assignment.Filter{})
 					still := 0
 					for _, item := range list.Items {
-						if item.State != assignment.StateDone && (item.To == r.name || item.From == r.name) {
+						if item.To == r.name || item.From == r.name {
 							still++
 						}
 					}

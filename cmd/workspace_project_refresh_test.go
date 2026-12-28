@@ -108,7 +108,7 @@ func refreshStore(t *testing.T, root string) assignment.Store {
 // refreshMessages are the messages stored in Project b.
 func refreshMessages(t *testing.T, root string) []assignment.ViewItem {
 	t.Helper()
-	list, err := refreshStore(t, root).ListView(assignment.ViewAll)
+	list, err := refreshStore(t, root).ListAll(assignment.Filter{View: assignment.ViewAll})
 	if err != nil {
 		t.Fatal(err)
 	}

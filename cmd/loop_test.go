@@ -769,7 +769,7 @@ func TestLoopWakeRun(t *testing.T) {
 			if err != nil || !strings.Contains(history, strings.TrimSpace(out)) {
 				t.Fatalf("history = %s, %v", history, err)
 			}
-			list, err := store.List()
+			list, err := store.ListAll(assignment.Filter{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -989,7 +989,7 @@ func TestLoopWakeDeliveryFlags(t *testing.T) {
 					time.Sleep(time.Second)
 					check(run(loop.Skipped, "message_pending"), 3, &first)
 				}
-				list, err := mail.List()
+				list, err := mail.ListAll(assignment.Filter{})
 				if err != nil || len(list.Items) != wantMessages {
 					t.Fatalf("assignments = %+v, %v", list, err)
 				}
@@ -1170,7 +1170,7 @@ func TestFailedModelRunNotifiesOwnerOnce(t *testing.T) {
 				t.Fatalf("message: %+v, %v", a, err)
 			}
 		}
-		list, err := mail.List()
+		list, err := mail.ListAll(assignment.Filter{})
 		if err != nil || len(list.Items) != 1 || len(h.sent) != 1 {
 			t.Fatalf("attempt %d: %+v, sent %v, %v", attempt, list, h.sent, err)
 		}
@@ -1297,7 +1297,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 				preparationDone := false
 				sleep := func(delay time.Duration) {
 					if tc.finish && !preparationDone {
-						list, err := store.ListView(assignment.ViewAll, eveningRef)
+						list, err := store.ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{eveningRef}})
 						if err != nil || len(list.Items) != 1 || len(h.sent) != 1 {
 							t.Fatalf("first poll: preparations %+v, prompts %q, error %v", list.Items, h.sent, err)
 						}
@@ -1369,7 +1369,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 						t.Fatalf("elapsed %s, prompts %q", elapsed, h.sent)
 					}
 				}
-				list, err := store.ListView(assignment.ViewAll)
+				list, err := store.ListAll(assignment.Filter{View: assignment.ViewAll})
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -314,7 +314,7 @@ func (d agentMessageDependencies) readEveningHistory(projectID, sender string, t
 		return eveningHistory{err: err}
 	}
 	store := assignment.Open(dir)
-	list, err := store.ListView(assignment.ViewAll, eveningRef)
+	list, err := store.ListAll(assignment.Filter{Refs: []string{eveningRef}})
 	if err != nil {
 		return eveningHistory{err: err}
 	}
@@ -331,7 +331,7 @@ func (d agentMessageDependencies) readEveningHistory(projectID, sender string, t
 		at, _ := time.Parse(time.RFC3339, item.CreatedAt) // Canonical UTC timestamp validated by the store.
 		y, m, d := at.In(today.Location()).Date()
 		if y == year && m == month && d == day && item.CreatedAt >= messages[item.To].CreatedAt {
-			messages[item.To] = item // For identical timestamps, ListView orders by Assignment number.
+			messages[item.To] = item // For identical timestamps, the list orders by Assignment number.
 		}
 	}
 	return eveningHistory{project: project, store: store, day: today, messages: messages}

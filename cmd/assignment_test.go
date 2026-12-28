@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -93,8 +94,9 @@ type assignmentEnvelope struct {
 }
 
 type assignmentListEnvelope struct {
-	Project string `json:"project"`
-	assignment.ListResult
+	Project string                   `json:"project"`
+	Items   []assignment.Summary     `json:"items"`
+	Invalid []assignment.InvalidFile `json:"invalid"`
 }
 
 func TestAssignmentAddShowListJourneyInJSON(t *testing.T) {
@@ -226,8 +228,10 @@ func TestAssignmentListReportsInvalidFilesWithExitZero(t *testing.T) {
 	if _, err := runAssignment(t, a, "x", "add", "--title", "T", "--repo", "a-app"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(a, "data", "assignments", "ASSIGNMENT-2.json"), []byte("{broken"), 0o644); err != nil {
-		t.Fatal(err)
+	for name, contents := range map[string]string{"ASSIGNMENT-2.json": "{broken", ".counter": "2\n"} {
+		if err := os.WriteFile(filepath.Join(a, "data", "assignments", name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	out, err := runAssignment(t, a, "", "list", "--format", "json")
 	var listed assignmentListEnvelope
@@ -288,8 +292,10 @@ func refsWorkspace(t *testing.T) (string, string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "ASSIGNMENT-1.json"), []byte(assignmentBeforeRefs), 0o644); err != nil {
-		t.Fatal(err)
+	for name, contents := range map[string]string{"ASSIGNMENT-1.json": assignmentBeforeRefs, ".counter": "1\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, args := range [][]string{
 		{"add", "--title", "Oppfølging", "--repo", "a-app", "--ref", " ASSIGNMENT-1 ", "--ref", "PLAN-352 c3"},
@@ -608,5 +614,507 @@ func TestAssignmentShowReadsTheCardOfAnOrderBackEachTime(t *testing.T) {
 	out, err := runAssignment(t, root, "", "show", "ASSIGNMENT-1", "--project", "a")
 	if err != nil || !strings.Contains(out, "\napproval: "+waiting+" godta waiting\n") {
 		t.Fatalf("text show %q, %v", out, err)
+	}
+}
+
+type storedAssignmentFixture struct {
+	number    int
+	content   string
+	lifecycle string
+	delivery  string
+}
+
+func writeStoredAssignments(t *testing.T, directory string, fixtures ...storedAssignmentFixture) {
+	t.Helper()
+	write := func(path, contents string) {
+		if contents == "" {
+			return
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range fixtures {
+		id := fmt.Sprintf("ASSIGNMENT-%d", f.number)
+		write(filepath.Join(directory, id+".json"), fmt.Sprintf(`{"id":%q,%s,"repos":["a-app"]}`, id, f.content))
+		if f.lifecycle != "" {
+			write(filepath.Join(directory, ".lifecycle", id+".json"), fmt.Sprintf(`{"format":"ply-assignment-lifecycle/v1","id":%q,%s}`, id, f.lifecycle))
+		}
+		if err := os.MkdirAll(filepath.Join(directory, ".delivery"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(directory, ".delivery", id+".json"), f.delivery)
+	}
+}
+
+func TestAssignmentListKeepsTheJSONOfTheCallsPlyappServerMakes(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	event := func(seq int, kind, at, actor string) string {
+		return fmt.Sprintf(`{"seq":%d,"at":%q,"kind":%q,"actor":%q,"claim":"c_00000000000000000000000000000001"}`, seq, at, kind, actor)
+	}
+	writeStoredAssignments(t, filepath.Join(root, "a", "data", "assignments"),
+		storedAssignmentFixture{number: 1,
+			content:   `"title":"Bygg","text":"x","created_at":"2026-12-20T09:00:00Z","to":"worker","from":"plan","refs":["a:PLAN-1"]`,
+			lifecycle: `"events":[` + event(1, "taken", "2026-12-20T09:30:00Z", "claude:w1") + "," + event(2, "done", "2026-12-20T10:05:00Z", "claude:w1") + `]`,
+			delivery:  `{"attempts":[{"at":"2026-12-20T09:00:05Z","session":"s1","pane":"p1","state":"idle","outcome":"delivered"}]}`},
+		storedAssignmentFixture{number: 2,
+			content:   `"title":"Fra eier","text":"x","created_at":"2026-12-20T09:59:00Z","to":"plan","from":"owner"`,
+			lifecycle: `"events":[` + event(1, "taken", "2026-12-20T10:01:00Z", "claude:p1") + `]`,
+			delivery:  `{"attempts":[{"at":"2026-12-20T09:59:01Z","outcome":"not_delivered","reason":"recipient_working"},{"at":"2026-12-20T10:00:30Z","outcome":"delivered"}]}`},
+		storedAssignmentFixture{number: 3,
+			content:   `"title":"Til eier","text":"x","created_at":"2026-12-20T09:10:00Z","to":"owner","from":"plan"`,
+			lifecycle: `"events":[],"read_mark":{"at":"2026-12-20T10:02:03.123456789Z","read":true}`},
+		storedAssignmentFixture{number: 4,
+			content: `"title":"Oppdrag","text":"x","created_at":"2026-12-20T08:00:00Z","topics":["list"],"refs":["ply:PLAN-497","ASSIGNMENT-1"]`},
+		storedAssignmentFixture{number: 5,
+			content:  `"title":"Venter","text":"x","created_at":"2026-12-20T09:58:00Z","to":"worker","from":"plan"`,
+			delivery: `{"attempts":[{"at":"2026-12-20T09:58:01Z","outcome":"not_delivered","reason":"recipient_working"}],"last_checked_at":"2026-12-20T10:03:00Z"}`},
+		storedAssignmentFixture{number: 6,
+			content:   `"title":"Gammel","text":"x","created_at":"2026-12-20T07:00:00Z","to":"other","from":"plan"`,
+			lifecycle: `"events":[` + event(1, "taken", "2026-12-20T07:10:00Z", "codex:o1") + "," + event(2, "done", "2026-12-20T07:20:00Z", "codex:o1") + `]`},
+		storedAssignmentFixture{number: 7,
+			content:   `"title":"Eier til worker","text":"x","created_at":"2026-12-20T09:00:00Z","to":"worker","from":"owner"`,
+			lifecycle: `"events":[` + event(1, "taken", "2026-12-20T09:05:00Z", "claude:w1") + "," + event(2, "done", "2026-12-20T10:10:00Z", "claude:w1") + `]`},
+	)
+	const since = "2026-12-20T10:00:00Z"
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"completed from a parent since": {[]string{"--view", "archive", "--from", "plan", "--since", since}, assignmentListCompletedSince},
+		"completed from a parent":       {[]string{"--view", "archive", "--from", "plan"}, assignmentListCompleted},
+		"from a parent since":           {[]string{"--view", "all", "--from", "plan", "--since", since}, assignmentListFromParentSince},
+		"from owner since":              {[]string{"--view", "all", "--from", "owner", "--since", since}, assignmentListFromOwnerSince},
+		"to owner since":                {[]string{"--view", "all", "--to", "owner", "--since", since}, assignmentListToOwnerSince},
+		"to one agent":                  {[]string{"--view", "all", "--to", "worker"}, assignmentListToWorker},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := runAssignment(t, root, "", append([]string{"list", "--project", "a", "--format", "json"}, tc.args...)...)
+			if err != nil || out != tc.want {
+				t.Fatalf("list %v\n%s\nwant\n%s", err, out, tc.want)
+			}
+		})
+	}
+}
+
+const (
+	assignmentListFromParentSince = `{
+  "project": "a",
+  "view": "all",
+  "items": [
+    {
+      "id": "ASSIGNMENT-1",
+      "title": "Bygg",
+      "created_at": "2026-12-20T09:00:00Z",
+      "repos": [
+        "a-app"
+      ],
+      "to": "worker",
+      "from": "plan",
+      "refs": [
+        "a:PLAN-1"
+      ],
+      "state": "done",
+      "revision": 2,
+      "updated_at": "2026-12-20T10:05:00Z",
+      "read_at": null,
+      "taken_at": "2026-12-20T09:30:00Z",
+      "done_at": "2026-12-20T10:05:00Z",
+      "actor": "claude:w1",
+      "delivery": {
+        "outcome": "delivered",
+        "at": "2026-12-20T09:00:05Z",
+        "last_checked_at": "2026-12-20T09:00:05Z",
+        "attempts": 1,
+        "retry": false
+      }
+    },
+    {
+      "id": "ASSIGNMENT-3",
+      "title": "Til eier",
+      "created_at": "2026-12-20T09:10:00Z",
+      "repos": [
+        "a-app"
+      ],
+      "to": "owner",
+      "from": "plan",
+      "refs": null,
+      "state": "available",
+      "revision": 0,
+      "updated_at": "2026-12-20T10:02:03.123456789Z",
+      "read_at": "2026-12-20T10:02:03.123456789Z",
+      "taken_at": "",
+      "done_at": "",
+      "delivery": {
+        "outcome": "stored_for_owner",
+        "at": "2026-12-20T09:10:00Z",
+        "attempts": 0,
+        "retry": false
+      }
+    }
+  ],
+  "invalid": []
+}
+`
+	assignmentListCompletedSince = `{
+  "project": "a",
+  "view": "archive",
+  "items": [
+    {
+      "id": "ASSIGNMENT-1",
+      "title": "Bygg",
+      "created_at": "2026-12-20T09:00:00Z",
+      "repos": [
+        "a-app"
+      ],
+      "to": "worker",
+      "from": "plan",
+      "refs": [
+        "a:PLAN-1"
+      ],
+      "state": "done",
+      "revision": 2,
+      "updated_at": "2026-12-20T10:05:00Z",
+      "read_at": null,
+      "taken_at": "2026-12-20T09:30:00Z",
+      "done_at": "2026-12-20T10:05:00Z",
+      "actor": "claude:w1",
+      "delivery": {
+        "outcome": "delivered",
+        "at": "2026-12-20T09:00:05Z",
+        "last_checked_at": "2026-12-20T09:00:05Z",
+        "attempts": 1,
+        "retry": false
+      }
+    }
+  ],
+  "invalid": []
+}
+`
+	assignmentListCompleted = `{
+  "project": "a",
+  "view": "archive",
+  "items": [
+    {
+      "id": "ASSIGNMENT-1",
+      "title": "Bygg",
+      "created_at": "2026-12-20T09:00:00Z",
+      "repos": [
+        "a-app"
+      ],
+      "to": "worker",
+      "from": "plan",
+      "refs": [
+        "a:PLAN-1"
+      ],
+      "state": "done",
+      "revision": 2,
+      "updated_at": "2026-12-20T10:05:00Z",
+      "read_at": null,
+      "taken_at": "2026-12-20T09:30:00Z",
+      "done_at": "2026-12-20T10:05:00Z",
+      "actor": "claude:w1",
+      "delivery": {
+        "outcome": "delivered",
+        "at": "2026-12-20T09:00:05Z",
+        "last_checked_at": "2026-12-20T09:00:05Z",
+        "attempts": 1,
+        "retry": false
+      }
+    },
+    {
+      "id": "ASSIGNMENT-6",
+      "title": "Gammel",
+      "created_at": "2026-12-20T07:00:00Z",
+      "repos": [
+        "a-app"
+      ],
+      "to": "other",
+      "from": "plan",
+      "refs": null,
+      "state": "done",
+      "revision": 2,
+      "updated_at": "2026-12-20T07:20:00Z",
+      "read_at": null,
+      "taken_at": "2026-12-20T07:10:00Z",
+      "done_at": "2026-12-20T07:20:00Z",
+      "actor": "codex:o1",
+      "delivery": {
+        "outcome": "none",
+        "attempts": 0,
+        "retry": false
+      }
+    }
+  ],
+  "invalid": []
+}
+`
+	assignmentListFromOwnerSince = `{
+  "project": "a",
+  "view": "all",
+  "items": [
+    {
+      "id": "ASSIGNMENT-2",
+      "title": "Fra eier",
+      "created_at": "2026-12-20T09:59:00Z",
+      "repos": [
+        "a-app"
+      ],
+      "to": "plan",
+      "from": "owner",
+      "refs": null,
+      "state": "taken",
+      "revision": 1,
+      "updated_at": "2026-12-20T10:01:00Z",
+      "read_at": null,
+      "taken_at": "2026-12-20T10:01:00Z",
+      "done_at": "",
+      "actor": "claude:p1",
+      "delivery": {
+        "outcome": "delivered",
+        "at": "2026-12-20T10:00:30Z",
+        "last_checked_at": "2026-12-20T10:00:30Z",
+        "attempts": 2,
+        "retry": false
+      }
+    },
+    {
+      "id": "ASSIGNMENT-7",
+      "title": "Eier til worker",
+      "created_at": "2026-12-20T09:00:00Z",
+      "repos": [
+        "a-app"
+      ],
+      "to": "worker",
+      "from": "owner",
+      "refs": null,
+      "state": "done",
+      "revision": 2,
+      "updated_at": "2026-12-20T10:10:00Z",
+      "read_at": null,
+      "taken_at": "2026-12-20T09:05:00Z",
+      "done_at": "2026-12-20T10:10:00Z",
+      "actor": "claude:w1",
+      "delivery": {
+        "outcome": "none",
+        "attempts": 0,
+        "retry": false
+      }
+    }
+  ],
+  "invalid": []
+}
+`
+	assignmentListToOwnerSince = `{
+  "project": "a",
+  "view": "all",
+  "items": [
+    {
+      "id": "ASSIGNMENT-3",
+      "title": "Til eier",
+      "created_at": "2026-12-20T09:10:00Z",
+      "repos": [
+        "a-app"
+      ],
+      "to": "owner",
+      "from": "plan",
+      "refs": null,
+      "state": "available",
+      "revision": 0,
+      "updated_at": "2026-12-20T10:02:03.123456789Z",
+      "read_at": "2026-12-20T10:02:03.123456789Z",
+      "taken_at": "",
+      "done_at": "",
+      "delivery": {
+        "outcome": "stored_for_owner",
+        "at": "2026-12-20T09:10:00Z",
+        "attempts": 0,
+        "retry": false
+      }
+    }
+  ],
+  "invalid": []
+}
+`
+	assignmentListToWorker = `{
+  "project": "a",
+  "view": "all",
+  "items": [
+    {
+      "id": "ASSIGNMENT-1",
+      "title": "Bygg",
+      "created_at": "2026-12-20T09:00:00Z",
+      "repos": [
+        "a-app"
+      ],
+      "to": "worker",
+      "from": "plan",
+      "refs": [
+        "a:PLAN-1"
+      ],
+      "state": "done",
+      "revision": 2,
+      "updated_at": "2026-12-20T10:05:00Z",
+      "read_at": null,
+      "taken_at": "2026-12-20T09:30:00Z",
+      "done_at": "2026-12-20T10:05:00Z",
+      "actor": "claude:w1",
+      "delivery": {
+        "outcome": "delivered",
+        "at": "2026-12-20T09:00:05Z",
+        "last_checked_at": "2026-12-20T09:00:05Z",
+        "attempts": 1,
+        "retry": false
+      }
+    },
+    {
+      "id": "ASSIGNMENT-5",
+      "title": "Venter",
+      "created_at": "2026-12-20T09:58:00Z",
+      "repos": [
+        "a-app"
+      ],
+      "to": "worker",
+      "from": "plan",
+      "refs": null,
+      "state": "available",
+      "revision": 0,
+      "updated_at": "2026-12-20T09:58:01Z",
+      "read_at": null,
+      "taken_at": "",
+      "done_at": "",
+      "delivery": {
+        "outcome": "not_delivered",
+        "reason": "recipient_working",
+        "at": "2026-12-20T09:58:01Z",
+        "last_checked_at": "2026-12-20T10:03:00Z",
+        "attempts": 1,
+        "retry": true
+      }
+    },
+    {
+      "id": "ASSIGNMENT-7",
+      "title": "Eier til worker",
+      "created_at": "2026-12-20T09:00:00Z",
+      "repos": [
+        "a-app"
+      ],
+      "to": "worker",
+      "from": "owner",
+      "refs": null,
+      "state": "done",
+      "revision": 2,
+      "updated_at": "2026-12-20T10:10:00Z",
+      "read_at": null,
+      "taken_at": "2026-12-20T09:05:00Z",
+      "done_at": "2026-12-20T10:10:00Z",
+      "actor": "claude:w1",
+      "delivery": {
+        "outcome": "none",
+        "attempts": 0,
+        "retry": false
+      }
+    }
+  ],
+  "invalid": []
+}
+`
+)
+
+func TestAssignmentListReadsOnlyWhatTheViewNeeds(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	directory := filepath.Join(root, "a", "data", "assignments")
+	writeStoredAssignments(t, directory,
+		storedAssignmentFixture{number: 1,
+			content:   `"title":"Ferdig","text":"x","created_at":"2026-12-20T07:00:00Z"`,
+			lifecycle: `"events":[{"seq":1,"at":"2026-12-20T07:00:00Z","kind":"taken","actor":"a","claim":"c_00000000000000000000000000000001"},{"seq":2,"at":"2026-12-20T07:00:00Z","kind":"done","actor":"a","claim":"c_00000000000000000000000000000001"}]`,
+		},
+		storedAssignmentFixture{number: 2, content: `"title":"Ny","text":"x","created_at":"2026-12-20T10:30:00Z"`},
+	)
+	if err := os.WriteFile(filepath.Join(directory, "ASSIGNMENT-1.json"), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	notRead, read := []assignment.InvalidFile{}, []assignment.InvalidFile{{File: "ASSIGNMENT-1.json", Error: "invalid JSON"}}
+	for name, tc := range map[string]struct {
+		args    []string
+		items   int
+		invalid []assignment.InvalidFile
+	}{
+		"available leaves done unread":       {[]string{"--view", "available"}, 1, notRead},
+		"available since leaves done unread": {[]string{"--view", "available", "--since", "2026-12-20T10:00:00Z"}, 1, notRead},
+		"taken leaves done unread":           {[]string{"--view", "taken"}, 0, notRead},
+		"archive reads done":                 {[]string{"--view", "archive"}, 0, read},
+		"all reads everything":               {[]string{"--view", "all"}, 1, read},
+		"all since reads everything":         {[]string{"--view", "all", "--since", "2026-12-20T10:00:00Z"}, 1, read},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := runAssignment(t, root, "", append([]string{"list", "--project", "a", "--format", "json"}, tc.args...)...)
+			var listed assignmentListEnvelope
+			if err != nil || decodeAssignmentJSON(t, out, &listed) == nil || len(listed.Items) != tc.items || !reflect.DeepEqual(listed.Invalid, tc.invalid) {
+				t.Fatalf("list %q %v", out, err)
+			}
+		})
+	}
+}
+
+func TestAssignmentListLeavesOutAMessageRemovedWithItsDeliveryLog(t *testing.T) {
+	t.Parallel()
+	directory := filepath.Join(t.TempDir(), "assignments")
+	const contents = `"title":"Ferdig","text":"x","created_at":"2026-12-20T07:00:00Z","to":"worker","from":"plan"`
+	writeStoredAssignments(t, directory, storedAssignmentFixture{number: 1, content: contents})
+	list, err := assignment.Open(directory).ListAll(assignment.Filter{})
+	if err != nil || len(list.Items) != 1 {
+		t.Fatalf("list %+v %v", list, err)
+	}
+	item := list.Items[0]
+	listed, updated, stored := listedWithDelivery(directory, item)
+	if !stored || listed.Delivery == nil || listed.Delivery.Outcome != agentmessage.OutcomeNone || updated.Format(time.RFC3339) != "2026-12-20T07:00:00Z" {
+		t.Fatalf("stored message %+v %s %v", listed, updated, stored)
+	}
+	if err := os.WriteFile(filepath.Join(directory, ".delivery", "ASSIGNMENT-1.json"), []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if listed, _, stored := listedWithDelivery(directory, item); !stored || listed.Delivery.Outcome != agentmessage.OutcomeLogUnreadable {
+		t.Fatalf("unreadable log %+v %v", listed, stored)
+	}
+	for _, name := range []string{"ASSIGNMENT-1.json", ".delivery/ASSIGNMENT-1.json"} {
+		if err := os.Remove(filepath.Join(directory, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if listed, _, stored := listedWithDelivery(directory, item); stored {
+		t.Fatalf("removed message is listed: %+v", listed)
+	}
+}
+
+func TestAssignmentListSinceDoesNotDependOnFileTimes(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	directory := filepath.Join(root, "a", "data", "assignments")
+	const written = "2026-12-20T10:00:00Z"
+	writeStoredAssignments(t, directory, storedAssignmentFixture{number: 1,
+		content:   `"title":"Til eier","text":"x","created_at":"2026-12-20T07:00:00Z","to":"owner","from":"plan"`,
+		lifecycle: `"events":[{"seq":1,"at":"2026-12-20T10:00:00Z","kind":"taken","actor":"owner","claim":"c_00000000000000000000000000000001"}],"read_mark":{"at":"2026-12-20T10:05:00.000000001Z","read":false}`,
+	})
+	at, err := time.Parse(time.RFC3339, written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ASSIGNMENT-1.json", ".lifecycle/ASSIGNMENT-1.json"} {
+		if err := os.Chtimes(filepath.Join(directory, name), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := runAssignment(t, root, "", "list", "--project", "a", "--view", "all", "--to", "owner", "--since", "2026-12-20T10:05:00Z", "--format", "json")
+	var listed struct {
+		Items []assignment.ViewItem `json:"items"`
+	}
+	if err != nil || decodeAssignmentJSON(t, out, &listed) == nil || len(listed.Items) != 1 || listed.Items[0].State != assignment.StateTaken || listed.Items[0].UpdatedAt != "2026-12-20T10:05:00.000000001Z" {
+		t.Fatalf("list %q %v", out, err)
 	}
 }

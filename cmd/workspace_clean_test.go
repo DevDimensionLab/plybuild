@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
 
 func TestWorkspaceCleanUsesNewestModification(t *testing.T) {
@@ -548,8 +550,136 @@ func TestWorkspaceCleanWritesAReceiptInALoopRun(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "Removed 1 entries") || strings.Contains(out, "PlyLoopResult") {
 		t.Fatalf("clean in a loop run %q, %v", out, err)
 	}
-	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"}]}` + "\n"
+	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"},{"label":"Slettede oppdrag","value":0,"effect":"removed"}]}` + "\n"
 	if got := readLoopResult(t, result); got != want {
 		t.Fatalf("receipt %q", got)
+	}
+}
+
+func writeCleanAssignment(t *testing.T, directory string, number int, events ...string) {
+	t.Helper()
+	id := fmt.Sprintf("ASSIGNMENT-%d", number)
+	files := map[string]string{
+		filepath.Join(directory, id+".json"): fmt.Sprintf(`{"id":%q,"title":"T","text":"x","created_at":"2026-12-01T00:00:00Z","repos":["a-app"]}`, id),
+	}
+	if len(events) > 0 {
+		files[filepath.Join(directory, ".lifecycle", id+".json")] = fmt.Sprintf(`{"format":"ply-assignment-lifecycle/v1","id":%q,"events":[%s]}`, id, strings.Join(events, ","))
+		files[filepath.Join(directory, ".delivery", id+".json")] = `{"attempts":[]}`
+	}
+	for path, contents := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func cleanAssignmentEvent(seq int, kind string, at time.Time) string {
+	return fmt.Sprintf(`{"seq":%d,"at":%q,"kind":%q,"actor":"a","claim":"c_00000000000000000000000000000001"}`, seq, at.Format(time.RFC3339), kind)
+}
+
+func TestWorkspaceCleanRemovesAssignmentsDoneForMoreThanFortyEightHours(t *testing.T) {
+	done := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		dry  bool
+	}{{"apply", false}, {"dry run", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, root := viewFixture(t)
+			if err := os.WriteFile(filepath.Join(root, workspacedef.File), []byte(assignmentDefinitions), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			a, b := filepath.Join(root, "a", "data", "assignments"), filepath.Join(root, "b", "data", "assignments")
+			taken := cleanAssignmentEvent(1, "taken", done)
+			writeCleanAssignment(t, a, 1, taken, cleanAssignmentEvent(2, "done", done))
+			writeCleanAssignment(t, a, 2, taken, cleanAssignmentEvent(2, "done", done.Add(time.Second)))
+			writeCleanAssignment(t, a, 3, taken)
+			writeCleanAssignment(t, a, 4)
+			writeCleanAssignment(t, b, 7, cleanAssignmentEvent(1, "taken", done.Add(-time.Hour)), cleanAssignmentEvent(2, "done", done.Add(-time.Hour)))
+			for directory, counter := range map[string]string{a: "4\n", b: "7\n"} {
+				if err := os.WriteFile(filepath.Join(directory, ".counter"), []byte(counter), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d.WorkClock = workspaceListClock{done.Add(48*time.Hour + time.Second)}
+			receipt := loopResultFile(t)
+			args := []string{"--format", "json"}
+			if tc.dry {
+				args = append(args, "--dry-run")
+			}
+			out, err := executeWorkspaceClean(t, d, workspaceCleanTestEnv(t), args...)
+			if err != nil {
+				t.Fatalf("workspace clean: %v", err)
+			}
+			var result struct {
+				Assignments struct {
+					Deleted     int  `json:"deleted"`
+					WouldDelete *int `json:"would_delete"`
+				} `json:"assignments"`
+				Failures []struct{ Path string } `json:"failures"`
+			}
+			if err := json.Unmarshal([]byte(out), &result); err != nil {
+				t.Fatal(err)
+			}
+			stored := func(directory string, number int) []bool {
+				var found []bool
+				for _, path := range []string{"ASSIGNMENT-%d.json", ".lifecycle/ASSIGNMENT-%d.json", ".delivery/ASSIGNMENT-%d.json"} {
+					_, err := os.Lstat(filepath.Join(directory, fmt.Sprintf(path, number)))
+					found = append(found, err == nil)
+				}
+				return found
+			}
+			all, none := []bool{true, true, true}, []bool{false, false, false}
+			expired, deleted, wouldDelete, removedCount := none, 2, (*int)(nil), 2
+			if tc.dry {
+				expired, deleted, wouldDelete, removedCount = all, 0, new(2), 0
+			}
+			if result.Assignments.Deleted != deleted || !reflect.DeepEqual(result.Assignments.WouldDelete, wouldDelete) {
+				t.Fatalf("result %s", out)
+			}
+			for _, failure := range result.Failures {
+				if strings.HasPrefix(failure.Path, a) || strings.HasPrefix(failure.Path, b) {
+					t.Fatalf("failure %s in %s", failure.Path, out)
+				}
+			}
+			for _, check := range []struct {
+				directory string
+				number    int
+				want      []bool
+			}{{a, 1, expired}, {b, 7, expired}, {a, 2, all}, {a, 3, all}, {a, 4, []bool{true, false, false}}} {
+				if got := stored(check.directory, check.number); !slices.Equal(got, check.want) {
+					t.Errorf("%s ASSIGNMENT-%d stored %v, want %v", filepath.Base(filepath.Dir(filepath.Dir(check.directory))), check.number, got, check.want)
+				}
+			}
+			want := fmt.Sprintf(`{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":0,"effect":"removed"},{"label":"Slettede oppdrag","value":%d,"effect":"removed"}]}`, removedCount) + "\n"
+			if got := readLoopResult(t, receipt); got != want {
+				t.Fatalf("receipt %q, want %q", got, want)
+			}
+			text, err := executeWorkspaceClean(t, d, workspaceCleanTestEnv(t), "--dry-run")
+			if wantLine := map[bool]string{false: "Would remove 0 done assignments", true: "Would remove 2 done assignments"}[tc.dry]; err != nil || !strings.Contains(text, wantLine+"\n") {
+				t.Fatalf("text %q, %v", text, err)
+			}
+		})
+	}
+}
+
+func TestWorkspaceCleanReportsAnAssignmentStoreItCannotClean(t *testing.T) {
+	d, root := viewFixture(t)
+	if err := os.WriteFile(filepath.Join(root, workspacedef.File), []byte(assignmentDefinitions), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := filepath.Join(root, "a", "data", "assignments")
+	done := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	writeCleanAssignment(t, a, 1, cleanAssignmentEvent(1, "taken", done), cleanAssignmentEvent(2, "done", done))
+	d.WorkClock = workspaceListClock{done.Add(72 * time.Hour)}
+	out, err := executeWorkspaceClean(t, d, workspaceCleanTestEnv(t))
+	wantFailure := a + ": assignment_invalid: the id counter .counter is missing; it must hold the highest ASSIGNMENT number ever given\n"
+	if err != nil || !strings.Contains(out, "Removed 0 done assignments\n") || !strings.Contains(out, wantFailure) {
+		t.Fatalf("clean %q, %v", out, err)
+	}
+	if _, err := os.Lstat(filepath.Join(a, "ASSIGNMENT-1.json")); err != nil {
+		t.Fatal(err)
 	}
 }

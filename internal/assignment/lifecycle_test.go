@@ -80,7 +80,7 @@ func mustLifecycle(t *testing.T, s Store, id string) Lifecycle {
 
 func viewIDs(t *testing.T, s Store, view View) []string {
 	t.Helper()
-	result, err := s.ListView(view)
+	result, err := s.ListAll(Filter{View: view})
 	if err != nil {
 		t.Fatalf("list %s: %v", view, err)
 	}
@@ -164,7 +164,7 @@ func TestTakeDoneJourneyArchivesWithoutOtherEffects(t *testing.T) {
 	requireView(t, s, ViewTaken)
 	requireView(t, s, ViewArchive, "ASSIGNMENT-2")
 	requireView(t, s, ViewAll, "ASSIGNMENT-1", "ASSIGNMENT-2", "ASSIGNMENT-3")
-	result, err := s.ListView(ViewArchive)
+	result, err := s.ListAll(Filter{View: ViewArchive})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +319,7 @@ func TestAddDuringTakesKeepsNumberingAndRecords(t *testing.T) {
 	if won != 1 {
 		t.Fatalf("%d winners", won)
 	}
-	result, err := s.ListView(ViewAll)
+	result, err := s.ListAll(Filter{View: ViewAll})
 	if err != nil || len(result.Invalid) != 0 || len(result.Items) != 9 {
 		t.Fatalf("list %+v %v", result, err)
 	}
@@ -436,7 +436,7 @@ func TestTransitionsRejectInvalidArgumentsWithoutEffect(t *testing.T) {
 		"revoke two-line why":  func() error { _, err := s.Revoke("ASSIGNMENT-1", 0, "h", "a\nb"); return err },
 		"relative store take":  func() error { _, err := Open("assignments").Take("ASSIGNMENT-1", 0, "a"); return err },
 		"relative store done":  func() error { _, err := Open("assignments").Done("ASSIGNMENT-1", claim1); return err },
-		"invalid view":         func() error { _, err := s.ListView(View("open")); return err },
+		"invalid view":         func() error { _, err := s.ListAll(Filter{View: View("open")}); return err },
 		"invalid lifecycle id": func() error { _, err := s.Lifecycle("x"); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -697,9 +697,6 @@ func TestInvalidLifecycleFailsClosed(t *testing.T) {
 			}
 		}, ".lifecycle/ASSIGNMENT-2.json", "not a regular file", true},
 		"oversized": {put(strings.Replace(valid(take), `"id"`, strings.Repeat(" ", 1<<20)+`"id"`, 1)), ".lifecycle/ASSIGNMENT-2.json", "file too large", true},
-		"orphan record": {func(t *testing.T, dir string) {
-			writeRaw(t, filepath.Join(dir, ".lifecycle"), "ASSIGNMENT-9.json", recordJSON("ASSIGNMENT-9", take))
-		}, ".lifecycle/ASSIGNMENT-9.json", "no valid assignment", false},
 		"foreign file": {func(t *testing.T, dir string) {
 			writeRaw(t, filepath.Join(dir, ".lifecycle"), "notes.txt", "x")
 		}, ".lifecycle/notes.txt", "unexpected entry", false},
@@ -722,7 +719,7 @@ func TestInvalidLifecycleFailsClosed(t *testing.T) {
 			s, dir := lifecycleStore(t, 3)
 			tc.setup(t, dir)
 			before := snapshotTree(t, filepath.Dir(dir))
-			result, err := s.ListView(ViewAll)
+			result, err := s.ListAll(Filter{View: ViewAll})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -761,18 +758,199 @@ func TestInvalidLifecycleFailsClosed(t *testing.T) {
 	}
 }
 
+func (s Store) beforeFirstLstat(path string, act func()) Store {
+	lstat, acted := s.lstat, false
+	s.lstat = func(name string) (fs.FileInfo, error) {
+		if name == path && !acted {
+			acted = true
+			act()
+		}
+		return lstat(name)
+	}
+	return s
+}
+
+func (s Store) afterFirstLstat(path string, act func()) Store {
+	lstat, acted := s.lstat, false
+	s.lstat = func(name string) (fs.FileInfo, error) {
+		info, err := lstat(name)
+		if name == path && !acted {
+			acted = true
+			act()
+		}
+		return info, err
+	}
+	return s
+}
+
+func mustRemove(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestListLeavesOutAnAssignmentWhoseFileVanishesAfterTheDirectoryWasRead(t *testing.T) {
+	s, dir := lifecycleStore(t, 3)
+	mustTake(t, s, "ASSIGNMENT-2", 0, "a")
+	vanishing := s.beforeFirstLstat(filepath.Join(dir, "ASSIGNMENT-2.json"), func() {
+		mustRemove(t, filepath.Join(dir, "ASSIGNMENT-2.json"))
+	})
+	result, err := vanishing.ListAll(Filter{View: ViewAll})
+	if err != nil || len(result.Invalid) != 0 {
+		t.Fatalf("list %+v %v", result, err)
+	}
+	if ids := itemIDs(result); !reflect.DeepEqual(ids, []string{"ASSIGNMENT-1", "ASSIGNMENT-3"}) {
+		t.Fatalf("items %v", ids)
+	}
+}
+
+func TestListNeverShowsADoneAssignmentAsAvailableWhileItIsRemoved(t *testing.T) {
+	s, dir := lifecycleStore(t, 2)
+	mustTake(t, s, "ASSIGNMENT-1", 0, "a")
+	if _, err := s.Done("ASSIGNMENT-1", claim1); err != nil {
+		t.Fatal(err)
+	}
+	removing := s.beforeFirstLstat(recordPath(dir, "ASSIGNMENT-1"), func() {
+		mustRemove(t, filepath.Join(dir, "ASSIGNMENT-1.json"), recordPath(dir, "ASSIGNMENT-1"))
+	})
+	result, err := removing.ListAll(Filter{View: ViewAll})
+	if err != nil || len(result.Invalid) != 0 {
+		t.Fatalf("list %+v %v", result, err)
+	}
+	if ids := itemIDs(result); !reflect.DeepEqual(ids, []string{"ASSIGNMENT-2"}) {
+		t.Fatalf("items %v", ids)
+	}
+}
+
+func everyHistory(s Store) map[string]func(Filter) (ViewResult, error) {
+	return map[string]func(Filter) (ViewResult, error){"open": s.ListOpen, "all": s.ListAll}
+}
+
+func TestListLeavesOutAnAssignmentWhoseRecordIsRemovedWhileItIsOpened(t *testing.T) {
+	for _, history := range []string{"open", "all"} {
+		t.Run(history, func(t *testing.T) {
+			s, dir, clock := retentionStore(t, 2)
+			mustDone(t, s, "ASSIGNMENT-1", "a")
+			removing := s.afterFirstLstat(recordPath(dir, "ASSIGNMENT-1"), func() {
+				if removed, err := s.RemoveDoneBefore(clock.at.Add(time.Second), true); err != nil || removed != 1 {
+					t.Fatalf("removed %d %v", removed, err)
+				}
+			})
+			result := mustList(t, everyHistory(removing)[history], Filter{})
+			if got := itemIDs(result); !reflect.DeepEqual(got, []string{"ASSIGNMENT-2"}) || len(result.Invalid) != 0 {
+				t.Fatalf("items %v, invalid %+v", got, result.Invalid)
+			}
+		})
+	}
+}
+
+func TestListReadsARecordReplacedWhileItIsOpened(t *testing.T) {
+	for _, history := range []string{"open", "all"} {
+		t.Run(history, func(t *testing.T) {
+			s, dir := lifecycleStore(t, 0)
+			message, err := s.AddMessage("M", "x", []string{"ply"}, nil, "owner", "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustTake(t, s, message.ID, 0, "owner")
+			marking := s.afterFirstLstat(recordPath(dir, message.ID), func() {
+				if _, err := s.MarkRead(message.ID, "owner", true); err != nil {
+					t.Fatal(err)
+				}
+			})
+			result := mustList(t, everyHistory(marking)[history], Filter{})
+			if len(result.Invalid) != 0 || len(result.Items) != 1 || result.Items[0].ReadAt == nil {
+				t.Fatalf("list %+v", result)
+			}
+		})
+	}
+}
+
+func TestListReadsAnAssignmentRewrittenWhileItIsOpened(t *testing.T) {
+	s, dir := lifecycleStore(t, 0)
+	message, err := s.AddMessage("M", "x", []string{"ply"}, nil, "old-name", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	renaming := s.afterFirstLstat(filepath.Join(dir, message.ID+".json"), func() {
+		if changed, err := s.RenameParty("old-name", "new-name"); err != nil || changed != 1 {
+			t.Fatalf("renamed %d %v", changed, err)
+		}
+	})
+	result := mustList(t, renaming.ListAll, Filter{})
+	if len(result.Invalid) != 0 || len(result.Items) != 1 || result.Items[0].To != "new-name" {
+		t.Fatalf("list %+v", result)
+	}
+}
+
+func TestListStillReportsARecordThatIsNeverTheFileItInspected(t *testing.T) {
+	s, dir := lifecycleStore(t, 2)
+	mustTake(t, s, "ASSIGNMENT-1", 0, "a")
+	mustTake(t, s, "ASSIGNMENT-2", 0, "a")
+	lstat := s.lstat
+	s.lstat = func(name string) (fs.FileInfo, error) {
+		if name == recordPath(dir, "ASSIGNMENT-1") {
+			return lstat(recordPath(dir, "ASSIGNMENT-2"))
+		}
+		return lstat(name)
+	}
+	result := mustList(t, s.ListAll, Filter{})
+	want := []InvalidFile{{File: ".lifecycle/ASSIGNMENT-1.json", Error: ClassLifecycleInvalid + ": not a regular file"}}
+	if !reflect.DeepEqual(result.Invalid, want) || !reflect.DeepEqual(itemIDs(result), []string{"ASSIGNMENT-2"}) {
+		t.Fatalf("list %+v", result)
+	}
+}
+
+func TestLifecycleOfAnAssignmentRemovedAfterItsFileWasReadIsNotFound(t *testing.T) {
+	s, dir, clock := retentionStore(t, 1)
+	mustDone(t, s, "ASSIGNMENT-1", "a")
+	removing := s.beforeFirstLstat(recordPath(dir, "ASSIGNMENT-1"), func() {
+		if removed, err := s.RemoveDoneBefore(clock.at.Add(time.Second), true); err != nil || removed != 1 {
+			t.Fatalf("removed %d %v", removed, err)
+		}
+	})
+	l, err := removing.Lifecycle("ASSIGNMENT-1")
+	if e := requireClass(t, err, ClassNotFound); e.Detail != "ASSIGNMENT-1" {
+		t.Fatalf("lifecycle %+v, detail %q", l, e.Detail)
+	}
+	if l, err := s.Lifecycle("ASSIGNMENT-1"); !isNotFound(err) {
+		t.Fatalf("lifecycle after removal %+v %v", l, err)
+	}
+}
+
+func TestListIgnoresARecordWhoseAssignmentIsRemoved(t *testing.T) {
+	s, dir := lifecycleStore(t, 2)
+	mustTake(t, s, "ASSIGNMENT-2", 0, "a")
+	mustRemove(t, filepath.Join(dir, "ASSIGNMENT-2.json"))
+	for _, view := range Views {
+		result, err := s.ListAll(Filter{View: view})
+		if err != nil || len(result.Invalid) != 0 {
+			t.Fatalf("list %s %+v %v", view, result, err)
+		}
+	}
+	requireView(t, s, ViewAll, "ASSIGNMENT-1")
+}
+
+func itemIDs(result ViewResult) []string {
+	ids := []string{}
+	for _, item := range result.Items {
+		ids = append(ids, item.ID)
+	}
+	return ids
+}
+
 func TestInvalidOriginalHidesItsRecordAndIsReportedOnce(t *testing.T) {
 	s, dir := lifecycleStore(t, 2)
 	mustTake(t, s, "ASSIGNMENT-2", 0, "a")
 	writeRaw(t, dir, "ASSIGNMENT-2.json", "{broken")
-	result, err := s.ListView(ViewAll)
+	result, err := s.ListAll(Filter{View: ViewAll})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []InvalidFile{
-		{File: ".lifecycle/ASSIGNMENT-2.json", Error: ClassLifecycleInvalid + ": no valid assignment"},
-		{File: "ASSIGNMENT-2.json", Error: "invalid JSON"},
-	}
+	want := []InvalidFile{{File: "ASSIGNMENT-2.json", Error: "invalid JSON"}}
 	if !reflect.DeepEqual(result.Invalid, want) || len(result.Items) != 1 {
 		t.Fatalf("list %+v", result)
 	}
@@ -787,7 +965,7 @@ func TestOldReaderSeesAllAssignments(t *testing.T) {
 	if _, err := s.Done("ASSIGNMENT-2", claim2); err != nil {
 		t.Fatal(err)
 	}
-	result, err := s.List()
+	result, err := s.ListAll(Filter{})
 	if err != nil || len(result.Items) != 3 || len(result.Invalid) != 0 {
 		t.Fatalf("v1 list %+v %v", result, err)
 	}
@@ -803,7 +981,7 @@ func TestViewItemsCarryStateWithoutClaims(t *testing.T) {
 	if _, err := s.Done("ASSIGNMENT-2", claim2); err != nil {
 		t.Fatal(err)
 	}
-	result, err := s.ListView(ViewAll)
+	result, err := s.ListAll(Filter{View: ViewAll})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -974,7 +1152,7 @@ func TestUnreadableRecordIsReportedAndHidesOnlyItsAssignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(recordPath(dir, "ASSIGNMENT-2"), 0o644) })
-	result, err := s.ListView(ViewAll)
+	result, err := s.ListAll(Filter{View: ViewAll})
 	if err != nil {
 		t.Fatalf("list failed for one unreadable record: %v", err)
 	}
@@ -1001,7 +1179,7 @@ func TestUnreadableLifecycleDirectoryFailsTheList(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
-	_, err := s.ListView(ViewAll)
+	_, err := s.ListAll(Filter{View: ViewAll})
 	if e := requireClass(t, err, ClassIOError); e.Detail != "read lifecycle directory: permission denied" {
 		t.Fatalf("detail %q", e.Detail)
 	}
@@ -1019,7 +1197,7 @@ func TestUnsearchableLifecycleDirectoryFailsTheList(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
-	result, err := s.ListView(ViewAll)
+	result, err := s.ListAll(Filter{View: ViewAll})
 	if e := requireClass(t, err, ClassIOError); e.Detail != "search lifecycle directory: permission denied" {
 		t.Fatalf("detail %q, result %+v", e.Detail, result)
 	}
@@ -1062,7 +1240,7 @@ func TestTransitionSyncsAssignmentDirectoryBeforeWritingRecord(t *testing.T) {
 	}
 }
 
-func TestListViewFiltersByRefs(t *testing.T) {
+func TestListFiltersByRefs(t *testing.T) {
 	s, _ := lifecycleStore(t, 1) // ASSIGNMENT-1 without refs
 	add := func(title string, refs ...string) {
 		t.Helper()
@@ -1078,7 +1256,7 @@ func TestListViewFiltersByRefs(t *testing.T) {
 	}
 	ids := func(view View, refs ...string) []string {
 		t.Helper()
-		result, err := s.ListView(view, refs...)
+		result, err := s.ListAll(Filter{View: view, Refs: refs})
 		if err != nil || result.View != view {
 			t.Fatalf("list %s %v: %+v %v", view, refs, result, err)
 		}
@@ -1130,20 +1308,20 @@ func TestListViewFiltersByRefs(t *testing.T) {
 			t.Fatalf("view %s = %v, want %v", tc.view, got, tc.want)
 		}
 	}
-	result, err := s.ListView(ViewArchive, "ASSIGNMENT-1")
+	result, err := s.ListAll(Filter{View: ViewArchive, Refs: []string{"ASSIGNMENT-1"}})
 	if err != nil || !reflect.DeepEqual(result.Items[0].Refs, []string{"ASSIGNMENT-1", "PLAN-352 c3"}) || result.Items[0].State != StateDone {
 		t.Fatalf("archive item %+v %v", result, err)
 	}
 	for _, ref := range []string{"", " ", "a\nb", strings.Repeat("a", 201)} {
-		_, err := s.ListView(ViewAll, ref)
+		_, err := s.ListAll(Filter{View: ViewAll, Refs: []string{ref}})
 		requireClass(t, err, ClassInvalidArguments)
 	}
 }
 
-func TestListViewWithRefsStillReportsInvalidFiles(t *testing.T) {
+func TestListWithRefsStillReportsInvalidFiles(t *testing.T) {
 	s, dir := lifecycleStore(t, 1)
 	writeRaw(t, dir, "ASSIGNMENT-2.json", "{broken")
-	result, err := s.ListView(ViewAll, "PLAN-1")
+	result, err := s.ListAll(Filter{View: ViewAll, Refs: []string{"PLAN-1"}})
 	if err != nil || len(result.Items) != 0 || result.Items == nil || !reflect.DeepEqual(result.Invalid, []InvalidFile{{File: "ASSIGNMENT-2.json", Error: "invalid JSON"}}) {
 		t.Fatalf("list %+v %v", result, err)
 	}
@@ -1222,4 +1400,110 @@ func TestHeldByGivesTheAssignmentsAnActorHolds(t *testing.T) {
 func claim(t *testing.T, s Store, id string) string {
 	t.Helper()
 	return mustLifecycle(t, s, id).Holder.Claim
+}
+
+func mustDone(t *testing.T, s Store, id, actor string) {
+	t.Helper()
+	l := mustLifecycle(t, s, id)
+	taken := mustTake(t, s, id, l.Revision, actor)
+	if _, err := s.Done(id, taken.Holder.Claim); err != nil {
+		t.Fatalf("done %s: %v", id, err)
+	}
+}
+
+func mustList(t *testing.T, list func(Filter) (ViewResult, error), filter Filter) ViewResult {
+	t.Helper()
+	result, err := list(filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func deliveryLogPath(dir, id string) string { return filepath.Join(dir, ".delivery", id+".json") }
+
+func TestListOpenReadsNoDoneAssignment(t *testing.T) {
+	s, dir := lifecycleStore(t, 3)
+	mustTake(t, s, "ASSIGNMENT-1", 0, "a")
+	mustDone(t, s, "ASSIGNMENT-2", "b")
+	writeRaw(t, dir, "ASSIGNMENT-2.json", "{broken")
+	for view, want := range map[View][]string{
+		"":            {"ASSIGNMENT-1", "ASSIGNMENT-3"},
+		ViewAll:       {"ASSIGNMENT-1", "ASSIGNMENT-3"},
+		ViewAvailable: {"ASSIGNMENT-3"},
+		ViewTaken:     {"ASSIGNMENT-1"},
+		ViewArchive:   {},
+	} {
+		result := mustList(t, s.ListOpen, Filter{View: view})
+		if got := itemIDs(result); !reflect.DeepEqual(got, want) || len(result.Invalid) != 0 {
+			t.Fatalf("open %q = %v, invalid %+v, want %v", view, got, result.Invalid, want)
+		}
+	}
+	all := mustList(t, s.ListAll, Filter{})
+	if !reflect.DeepEqual(all.Invalid, []InvalidFile{{File: "ASSIGNMENT-2.json", Error: "invalid JSON"}}) {
+		t.Fatalf("all invalid %+v", all.Invalid)
+	}
+}
+
+func TestListReadsNoRecordOfAnAssignmentTheFilterLeavesOut(t *testing.T) {
+	s, dir := lifecycleStore(t, 0)
+	message := func(to, from string, refs ...string) string {
+		a, err := s.AddMessage("T", "x", []string{"ply"}, nil, to, from, refs...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ID
+	}
+	toB := message("b", "a", "PLAN-1")
+	toC := message("c", "a", "PLAN-2")
+	fromD := message("b", "d", "PLAN-2")
+	plain := mustAdd(t, s, "plain").ID
+	for _, id := range []string{toB, toC, fromD, plain} {
+		mustTake(t, s, id, 0, "holder")
+	}
+	for name, tc := range map[string]struct {
+		filter  Filter
+		want    string
+		leftOut []string
+	}{
+		"to":   {Filter{To: "c"}, toC, []string{toB, fromD, plain}},
+		"from": {Filter{From: "d"}, fromD, []string{toB, toC, plain}},
+		"ref":  {Filter{Refs: []string{"PLAN-1"}}, toB, []string{toC, fromD, plain}},
+		"all":  {Filter{To: "b", From: "a", Refs: []string{"PLAN-1", toB}}, toB, []string{toC, fromD, plain}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, id := range tc.leftOut {
+				intact := readRecordBytes(t, dir, id)
+				writeRaw(t, filepath.Join(dir, ".lifecycle"), id+".json", "{broken")
+				t.Cleanup(func() { writeRaw(t, filepath.Join(dir, ".lifecycle"), id+".json", intact) })
+			}
+			result := mustList(t, s.ListAll, tc.filter)
+			if got := itemIDs(result); !reflect.DeepEqual(got, []string{tc.want}) || len(result.Invalid) != 0 {
+				t.Fatalf("all = %v, invalid %+v, want %s", got, result.Invalid, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenAndAllGiveTheSameOpenItemsOfAReadableStore(t *testing.T) {
+	s, _ := lifecycleStore(t, 4)
+	if _, err := s.AddMessage("M", "x", []string{"ply"}, nil, "owner", "a", "PLAN-1"); err != nil {
+		t.Fatal(err)
+	}
+	mustTake(t, s, "ASSIGNMENT-1", 0, "a")
+	mustDone(t, s, "ASSIGNMENT-2", "b")
+	mustDone(t, s, "ASSIGNMENT-5", "owner")
+	if _, err := s.MarkRead("ASSIGNMENT-5", "owner", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []View{ViewAvailable, ViewTaken} {
+		filter := Filter{View: view}
+		all := mustList(t, s.ListAll, filter)
+		if open := mustList(t, s.ListOpen, filter); !reflect.DeepEqual(all, open) {
+			t.Fatalf("%s: all %+v, open %+v", view, all, open)
+		}
+	}
+	if got := itemIDs(mustList(t, s.ListOpen, Filter{})); !reflect.DeepEqual(got, []string{"ASSIGNMENT-1", "ASSIGNMENT-3", "ASSIGNMENT-4"}) {
+		t.Fatalf("open = %v", got)
+	}
 }

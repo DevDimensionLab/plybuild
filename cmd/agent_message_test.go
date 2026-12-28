@@ -1118,7 +1118,7 @@ func TestAgentCanStoreMultipleRepliesForPly(t *testing.T) {
 				}
 				latest = reply.Assignment
 			}
-			items, err := store.List()
+			items, err := store.ListAll(assignment.Filter{})
 			if err != nil || len(items.Items) != 3 {
 				t.Fatalf("stored messages: %+v, %v", items, err)
 			}

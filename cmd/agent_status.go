@@ -395,7 +395,7 @@ func readyStop(project workspace.ProjectRecord, name, actor string) string {
 	if err != nil {
 		return ""
 	}
-	list, err := assignment.Open(dir).ListView(assignment.ViewAll, agentStopRef(name), agentStopSessionRef(actor))
+	list, err := assignment.Open(dir).ListAll(assignment.Filter{Refs: []string{agentStopRef(name), agentStopSessionRef(actor)}})
 	if err != nil || len(list.Items) == 0 {
 		return ""
 	}

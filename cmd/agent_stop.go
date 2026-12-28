@@ -234,12 +234,12 @@ func stopAnswer(project workspace.ProjectRecord, id string) (*assignment.ViewIte
 	if err != nil {
 		return nil, err
 	}
-	list, err := assignment.Open(dir).ListView(assignment.ViewAll, id)
+	list, err := assignment.Open(dir).ListAll(assignment.Filter{To: agentStopSender, Refs: []string{id}})
 	if err != nil {
 		return nil, err
 	}
 	for i, item := range list.Items {
-		if item.ID != id && item.To == agentStopSender {
+		if item.ID != id {
 			return &list.Items[i], nil
 		}
 	}
@@ -257,7 +257,7 @@ func checkStop(project workspace.ProjectRecord, id, name, actor string, done boo
 	if err != nil {
 		return "", err
 	}
-	list, err := assignment.Open(dir).ListView(assignment.ViewAll, id)
+	list, err := assignment.Open(dir).ListAll(assignment.Filter{Refs: []string{id}})
 	if err != nil {
 		return "", err
 	}
@@ -311,20 +311,17 @@ func lastAgentStop(store assignment.Store, name, actor string) (*assignment.View
 	if actor != "" {
 		refs = append(refs, agentStopSessionRef(actor))
 	}
-	list, err := store.ListView(assignment.ViewAll, refs...)
+	list, err := store.ListAll(assignment.Filter{To: name, From: agentStopSender, Refs: refs})
 	if err != nil {
 		return nil, err
 	}
 	if len(list.Invalid) != 0 {
 		return nil, fmt.Errorf("read assignments: %s", list.Invalid[0].Error)
 	}
-	var last *assignment.ViewItem
-	for i := range list.Items {
-		if list.Items[i].To == name && list.Items[i].From == agentStopSender {
-			last = &list.Items[i]
-		}
+	if len(list.Items) == 0 {
+		return nil, nil
 	}
-	return last, nil
+	return &list.Items[len(list.Items)-1], nil
 }
 
 // writeAgentStop writes whether the agent runs, the request and the close,

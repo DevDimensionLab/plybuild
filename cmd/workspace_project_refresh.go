@@ -162,7 +162,7 @@ func (d agentMessageDependencies) refreshProject(cmd *cobra.Command, id workspac
 			return out, err
 		}
 	}
-	list, err := store.ListView(assignment.ViewAll, projectRefreshRef(id))
+	list, err := store.ListAll(assignment.Filter{Refs: []string{projectRefreshRef(id)}})
 	if err != nil {
 		return out, err
 	}
@@ -182,7 +182,7 @@ func (d agentMessageDependencies) refreshProject(cmd *cobra.Command, id workspac
 // request was done and the reply to it, and reports whether a request is
 // open.
 func (d agentMessageDependencies) readRefreshRequests(store assignment.Store, dir string, id workspace.ProjectID, owner string, out *projectRefreshResult) (bool, error) {
-	list, err := store.ListView(assignment.ViewAll, projectRefreshRef(id))
+	list, err := store.ListAll(assignment.Filter{From: projectRefreshSender, Refs: []string{projectRefreshRef(id)}})
 	if err != nil {
 		return false, err
 	}
@@ -192,9 +192,6 @@ func (d agentMessageDependencies) readRefreshRequests(store assignment.Store, di
 	var lastDone time.Time
 	lastDoneID := ""
 	for _, item := range list.Items {
-		if item.From != projectRefreshSender {
-			continue
-		}
 		if item.State == assignment.StateDone {
 			at, err := time.Parse(time.RFC3339Nano, item.DoneAt)
 			if err != nil {
@@ -213,14 +210,12 @@ func (d agentMessageDependencies) readRefreshRequests(store assignment.Store, di
 		}
 	}
 	if lastDoneID != "" {
-		replies, err := store.ListView(assignment.ViewAll, lastDoneID)
+		replies, err := store.ListAll(assignment.Filter{To: projectRefreshSender, Refs: []string{lastDoneID}})
 		if err != nil {
 			return false, err
 		}
 		for _, reply := range replies.Items {
-			if reply.To == projectRefreshSender {
-				out.LastReply = &reply.ID
-			}
+			out.LastReply = &reply.ID
 		}
 	}
 	return out.Request != nil, nil

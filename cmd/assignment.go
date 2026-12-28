@@ -34,6 +34,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			"Without --project the single Project whose wrapper contains the current directory is used.\n" +
 			"--workspace selects a workspace by its physical root instead of the current directory, for an agent working outside it.\n" +
 			"An agent takes an Assignment before working on it and marks it done when finished; done puts it in the archive view of list. The original file is never changed: the lifecycle is kept in data/assignments/.lifecycle/.\n" +
+			"A done Assignment is kept for 48 hours; after that ply workspace clean deletes it, and its number is never given again: add numbers from data/assignments/.counter.\n" +
 			"An Assignment added with --approval is an order that rests on the owner's answer to a question; show reads the question back.\n" +
 			"An agent session starts on one with the ply-assignment skill: /ply-assignment ASSIGNMENT-<n>.\n" +
 			"A message between agents (ply agent message send) is an Assignment with to and from; show and list show them.\n" +
@@ -377,7 +378,8 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 	listCommand := addFlags(&cobra.Command{
 		Use:   "list [--view available|taken|archive|all] [--ref <ref>]... [--to <name>] [--from <name>] [--since <RFC3339>] [--undelivered]",
 		Short: "List Assignments by number, and files that cannot be read",
-		Long: "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view. Files that cannot be read are always listed under invalid.\n" +
+		Long: "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view.\n" +
+			"invalid lists the files the list read and could not use. A list reads only what it needs: the available and taken views do not read the text of done Assignments, and --to, --from and --ref leave out an Assignment before its lifecycle is read. A lifecycle or delivery file whose Assignment is gone is ignored.\n" +
 			"Text lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, and an Assignment with refs has refs:<ref>,<ref> right before the title.\n" +
 			"JSON items have read_at (RFC3339 or null). Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp. updated_at is the latest of the lifecycle change, the read mark and, for a message, its last logged delivery attempt (delivery.at); a run that only moves last_checked_at does not change it.\n" +
 			"JSON items have delivery, null unless the item is a message: outcome and reason of the last delivery attempt, at, last_checked_at (the last time Ply tried with the same result), attempts and retry, true when Ply tries again by itself. outcome is delivered, not_delivered, unknown, stored_for_owner, stored_for_ply, none (no attempt logged) or log_unreadable. Readers must accept outcomes and reasons they do not know.\n" +
@@ -405,31 +407,20 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := store.ListView(assignment.View(view), refs...)
+			filter := assignment.Filter{View: assignment.View(view), To: to, From: from, Refs: refs}
+			var result assignment.ViewResult
+			if filter.View == assignment.ViewAvailable || filter.View == assignment.ViewTaken {
+				result, err = store.ListOpen(filter)
+			} else {
+				result, err = store.ListAll(filter)
+			}
 			if err != nil {
 				return err
 			}
 			items := []listedAssignment{}
 			for _, item := range result.Items {
-				if (to != "" && item.To != to) || (from != "" && item.From != from) {
-					continue
-				}
-				listed := listedAssignment{ViewItem: item}
-				updated, _ := time.Parse(time.RFC3339, item.UpdatedAt) // validated store timestamp
-				if item.To != "" {
-					status, err := agentmessage.StatusOf(directory, item)
-					if err != nil {
-						// One unreadable log does not stop the listing; show says why.
-						status = agentmessage.Status{Outcome: agentmessage.OutcomeLogUnreadable}
-					}
-					listed.Delivery = &status
-					// A delivery attempt changes the message as a reader sees it.
-					if at, err := time.Parse(time.RFC3339, status.At); err == nil && at.After(updated) {
-						updated = at
-						listed.UpdatedAt = at.Format(time.RFC3339Nano)
-					}
-				}
-				if since != "" && !updated.After(cutoff) {
+				listed, updated, stored := listedWithDelivery(directory, item)
+				if !stored || since != "" && !updated.After(cutoff) {
 					continue
 				}
 				if !undelivered || listed.undelivered() {
@@ -492,6 +483,30 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 type listedAssignment struct {
 	assignment.ViewItem
 	Delivery *agentmessage.Status `json:"delivery"`
+}
+
+func listedWithDelivery(directory string, item assignment.ViewItem) (listed listedAssignment, updated time.Time, stored bool) {
+	listed = listedAssignment{ViewItem: item}
+	updated, _ = time.Parse(time.RFC3339, item.UpdatedAt) // validated store timestamp
+	if item.To == "" {
+		return listed, updated, true
+	}
+	status, err := agentmessage.StatusOf(directory, item)
+	var removed *assignment.Error
+	if errors.As(err, &removed) && removed.Class == assignment.ClassNotFound {
+		return listedAssignment{}, time.Time{}, false
+	}
+	if err != nil {
+		// One unreadable log does not stop the listing; show says why.
+		status = agentmessage.Status{Outcome: agentmessage.OutcomeLogUnreadable}
+	}
+	listed.Delivery = &status
+	// A delivery attempt changes the message as a reader sees it.
+	if at, err := time.Parse(time.RFC3339, status.At); err == nil && at.After(updated) {
+		updated = at
+		listed.UpdatedAt = at.Format(time.RFC3339Nano)
+	}
+	return listed, updated, true
 }
 
 func (l listedAssignment) undelivered() bool {

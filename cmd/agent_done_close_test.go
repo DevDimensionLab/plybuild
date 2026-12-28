@@ -146,7 +146,7 @@ func messagesTo(t *testing.T, name string) []assignment.Assignment {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view, err := assignment.Open(dir).ListView(assignment.ViewAvailable)
+	view, err := assignment.Open(dir).ListAll(assignment.Filter{View: assignment.ViewAvailable})
 	if err != nil {
 		t.Fatal(err)
 	}

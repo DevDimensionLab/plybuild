@@ -134,7 +134,7 @@ func TestEveningPreparation(t *testing.T) {
 			if got := report.Agents[0].StillMinutes; (got == nil) != (tc.wantStillMinutes == 0) || got != nil && *got != tc.wantStillMinutes {
 				t.Fatalf("still_minutes in %s, want %d", out, tc.wantStillMinutes)
 			}
-			items, err := eveningStore(t).ListView(assignment.ViewAll, preparationRef)
+			items, err := eveningStore(t).ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{preparationRef}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -335,7 +335,7 @@ func TestEveningUsesPreparationHistory(t *testing.T) {
 					t.Fatalf("unexpected compaction log %+v", log)
 				}
 			}
-			items, err := store.ListView(assignment.ViewAll, preparationRef)
+			items, err := store.ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{preparationRef}})
 			if err != nil || len(items.Items) != 1 {
 				t.Fatalf("messages %+v, %v", items, err)
 			}
@@ -371,7 +371,7 @@ func TestEveningWaitsForNewPreparation(t *testing.T) {
 				var preparedID string
 				sleep := func(delay time.Duration) {
 					if tc.ready && preparedID == "" {
-						items, err := store.ListView(assignment.ViewAll, preparationRef)
+						items, err := store.ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{preparationRef}})
 						if err != nil || len(items.Items) != 1 || len(herdr.sent) != preparationPrompts {
 							t.Fatalf("preparation at first wait: messages %+v, prompts %q, error %v", items, herdr.sent, err)
 						}
@@ -478,7 +478,7 @@ func TestCompactionPreparationIsSharedAcrossRuns(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		messages, err := eveningStore(t).ListView(assignment.ViewAll, eveningRef)
+		messages, err := eveningStore(t).ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{eveningRef}})
 		if err != nil || len(messages.Items) != 1 || len(h.sent) != 1 {
 			t.Fatalf("preparations %+v, prompts %q, error %v", messages.Items, h.sent, err)
 		}
@@ -561,7 +561,7 @@ func TestEveningSkipsAgentWithWorkInProgress(t *testing.T) {
 					t.Fatalf("evening = %s, want b-plan %s %s", out, tc.outcome, tc.reason)
 				}
 			})
-			items, err := eveningStore(t).ListView(assignment.ViewAll, preparationRef)
+			items, err := eveningStore(t).ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{preparationRef}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -633,7 +633,7 @@ func TestEveningDoesNotCompactAgentThatStartedWorkDuringPreparation(t *testing.T
 		prepared := false
 		sleep := func(delay time.Duration) {
 			if !prepared {
-				items, err := store.ListView(assignment.ViewAll, preparationRef)
+				items, err := store.ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{preparationRef}})
 				if err != nil || len(items.Items) != 1 {
 					t.Fatalf("preparation at first wait: messages %+v, error %v", items, err)
 				}

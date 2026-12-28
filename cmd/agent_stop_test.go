@@ -103,7 +103,7 @@ func stopMessages(t *testing.T) []assignment.ViewItem {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, err := assignment.Open(dir).ListView(assignment.ViewAll, "agent-stop:delegate")
+	list, err := assignment.Open(dir).ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{"agent-stop:delegate"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestAgentStopReadsAnAnsweredRequestAsNotClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, err := assignment.Open(dir).ListView(assignment.ViewAll, id)
+	list, err := assignment.Open(dir).ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{id}})
 	if err != nil || len(list.Items) != 2 || list.Items[1].To != "ply:agent-stop" {
 		t.Fatalf("request and reply %+v, %v", list.Items, err)
 	}

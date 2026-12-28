@@ -54,7 +54,7 @@ func deliverPending(t *testing.T, d Delivery) []Pending {
 
 func statusOf(t *testing.T, d Delivery, id string) Status {
 	t.Helper()
-	list, err := assignment.Open(d.Dir).ListView(assignment.ViewAll)
+	list, err := assignment.Open(d.Dir).ListAll(assignment.Filter{View: assignment.ViewAll})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,5 +493,21 @@ func TestAnAttemptThatSendsNothingIsLoggedWhenItsResultIsWritten(t *testing.T) {
 	deliverPending(t, d)
 	if got := statusOf(t, d, "ASSIGNMENT-1"); got.At != written || got.LastCheckedAt != "2026-12-07T19:45:02Z" || got.Attempts != 1 {
 		t.Fatalf("status after the run %+v", got)
+	}
+}
+
+func TestStatusOfAMessageRemovedWithItsLogIsNotFound(t *testing.T) {
+	d, _, store := fixture(t, "idle")
+	list, err := store.ListAll(assignment.Filter{})
+	if err != nil || len(list.Items) != 1 {
+		t.Fatalf("list %+v %v", list, err)
+	}
+	if err := os.Remove(filepath.Join(d.Dir, "ASSIGNMENT-1.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = StatusOf(d.Dir, list.Items[0])
+	var notFound *assignment.Error
+	if !errors.As(err, &notFound) || notFound.Class != assignment.ClassNotFound || notFound.Detail != "ASSIGNMENT-1" {
+		t.Fatalf("status of a removed message: %v", err)
 	}
 }

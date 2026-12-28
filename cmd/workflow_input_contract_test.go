@@ -1070,7 +1070,7 @@ func TestAnswerMessagesTheSessionThatAsked(t *testing.T) {
 				t.Fatal(err)
 			}
 			store := assignment.Open(dir)
-			list, err := store.List()
+			list, err := store.ListAll(assignment.Filter{})
 			if err != nil {
 				t.Fatal(err)
 			}

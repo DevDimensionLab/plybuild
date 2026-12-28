@@ -8,6 +8,7 @@ package assignment
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -45,7 +46,7 @@ const (
 	StateDone      State = "done"
 )
 
-// View selects the Assignments ListView returns. ViewArchive is the done ones.
+// View selects the Assignments a list returns. ViewArchive is the done ones.
 type View string
 
 const (
@@ -117,9 +118,10 @@ type ViewItem struct {
 	Actor     string     `json:"actor,omitempty"`
 }
 
-// ViewResult holds one view and every unreadable file; both lists are never
-// nil. A lifecycle entry's Error is "<class>: <detail>", with class
-// assignment_lifecycle_invalid or, for an unreadable record, assignment_io_error.
+// ViewResult holds one view and every file the list read and could not use;
+// both lists are never nil. A lifecycle entry's Error is "<class>: <detail>",
+// with class assignment_lifecycle_invalid or, for an unreadable record,
+// assignment_io_error.
 type ViewResult struct {
 	View    View          `json:"view"`
 	Items   []ViewItem    `json:"items"`
@@ -187,7 +189,10 @@ func (s Store) Lifecycle(id string) (Lifecycle, error) {
 	if _, err := s.read(id); err != nil {
 		return Lifecycle{}, err
 	}
-	l, _, err := s.readLifecycle(id)
+	l, r, err := s.readLifecycle(id)
+	if err == nil && s.removedAfterItWasRead(id, r) {
+		return Lifecycle{}, &Error{Class: ClassNotFound, Detail: id}
+	}
 	return l, err
 }
 
@@ -501,7 +506,7 @@ func (s Store) readLifecycle(id string) (Lifecycle, record, error) {
 	if !info.IsDir() {
 		return Lifecycle{}, record{}, lifecycleInvalid("not a directory")
 	}
-	contents, err := readLimited(s.recordPath(id), "lifecycle "+id, lifecycleInvalid)
+	contents, err := s.readLimited(s.recordPath(id), "lifecycle "+id, lifecycleInvalid)
 	if errors.Is(err, fs.ErrNotExist) {
 		return empty, newRecord, nil
 	}
@@ -511,38 +516,57 @@ func (s Store) readLifecycle(id string) (Lifecycle, record, error) {
 	return decodeRecord(id, contents)
 }
 
+const readsOfAFileReplacedWhileOpened = 3
+
 // readLimited reads a regular file of at most 1 MiB without following a
 // symlink; fs.ErrNotExist is returned as is.
-func readLimited(path, name string, invalid func(string) error) ([]byte, error) {
-	info, err := os.Lstat(path)
+func (s Store) readLimited(path, name string, invalid func(string) error) ([]byte, error) {
+	for range readsOfAFileReplacedWhileOpened {
+		contents, replaced, err := s.readInspected(path, name, invalid)
+		if !replaced {
+			return contents, err
+		}
+	}
+	return nil, invalid("not a regular file")
+}
+
+func (s Store) readInspected(path, name string, invalid func(string) error) (contents []byte, replaced bool, err error) {
+	info, err := s.lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fs.ErrNotExist
+		return nil, false, fs.ErrNotExist
 	}
 	if err != nil {
-		return nil, ioError("inspect "+name, err)
+		return nil, false, ioError("inspect "+name, err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, invalid("not a regular file")
+		return nil, false, invalid("not a regular file")
 	}
 	if info.Size() > maxFileBytes {
-		return nil, invalid("file too large")
+		return nil, false, invalid("file too large")
 	}
 	file, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, fs.ErrNotExist
+	}
 	if err != nil {
-		return nil, ioError("read "+name, err)
+		return nil, false, ioError("read "+name, err)
 	}
 	defer func() { _ = file.Close() }()
-	if opened, err := file.Stat(); err != nil || !os.SameFile(info, opened) {
-		return nil, invalid("not a regular file")
-	}
-	contents, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
+	opened, err := file.Stat()
 	if err != nil {
-		return nil, ioError("read "+name, err)
+		return nil, false, invalid("not a regular file")
+	}
+	if !os.SameFile(info, opened) {
+		return nil, true, nil
+	}
+	contents, err = io.ReadAll(io.LimitReader(file, maxFileBytes+1))
+	if err != nil {
+		return nil, false, ioError("read "+name, err)
 	}
 	if len(contents) > maxFileBytes {
-		return nil, invalid("file too large")
+		return nil, false, invalid("file too large")
 	}
-	return contents, nil
+	return contents, false, nil
 }
 
 func decodeRecord(id string, contents []byte) (Lifecycle, record, error) {
@@ -667,49 +691,51 @@ func replay(events []Event) (Lifecycle, error) {
 	return l, nil
 }
 
-// ListView returns the valid Assignments in view, by ascending number, and
-// every unreadable Assignment or lifecycle file. An Assignment whose
-// lifecycle cannot be read appears in no view. With refs, only Assignments
-// that carry every ref are returned; an Assignment's own ID counts as carried.
-func (s Store) ListView(view View, refs ...string) (ViewResult, error) {
-	if !slices.Contains(Views, view) {
+type Filter struct {
+	View     View
+	To, From string
+	Refs     []string
+}
+
+func (f Filter) keeps(s Summary) bool {
+	return (f.To == "" || s.To == f.To) && (f.From == "" || s.From == f.From) && s.hasRefs(f.Refs)
+}
+
+func (f Filter) shows(state State) bool {
+	return f.View == ViewAll || stateViews[state] == f.View
+}
+
+func (s Store) ListOpen(filter Filter) (ViewResult, error) {
+	return s.listView(true, filter)
+}
+
+func (s Store) ListAll(filter Filter) (ViewResult, error) {
+	return s.listView(false, filter)
+}
+
+func (s Store) listView(withoutDone bool, filter Filter) (ViewResult, error) {
+	filter.View = cmp.Or(filter.View, ViewAll)
+	if !slices.Contains(Views, filter.View) {
 		return ViewResult{}, invalidArguments("view must be available, taken, archive or all")
 	}
-	refs = trimAll(refs)
-	if slices.ContainsFunc(refs, func(ref string) bool { return !validLine(ref, maxRefRunes) }) {
+	filter.Refs = trimAll(filter.Refs)
+	if slices.ContainsFunc(filter.Refs, func(ref string) bool { return !validLine(ref, maxRefRunes) }) {
 		return ViewResult{}, invalidArguments(refsRule)
 	}
-	base, err := s.List()
+	result := ViewResult{View: filter.View, Items: []ViewItem{}, Invalid: []InvalidFile{}}
+	ids, err := s.storedIDs(result.report)
 	if err != nil {
 		return ViewResult{}, err
 	}
-	result := ViewResult{View: view, Items: []ViewItem{}, Invalid: base.Invalid}
-	report := func(file string, err error) {
-		result.Invalid = append(result.Invalid, InvalidFile{File: file, Error: err.Error()})
-	}
-	lifecycles, err := s.listLifecycles(base.Items, report)
+	recordsReadable, err := s.inspectLifecycleDirectory(result.report)
 	if err != nil {
 		return ViewResult{}, err
 	}
-	for _, summary := range base.Items {
-		l, readable := lifecycles[summary.ID]
-		if !readable {
+	for _, id := range ids {
+		if !recordsReadable {
 			continue
 		}
-		item := ViewItem{Summary: summary, State: l.State, Revision: l.Revision, ReadAt: l.ReadAt,
-			UpdatedAt: lifecycleUpdatedAt(summary.CreatedAt, l.Lifecycle, l.mark).Format(time.RFC3339Nano)}
-		for _, event := range l.Events {
-			if event.Kind == EventTaken {
-				item.TakenAt = event.At
-			}
-		}
-		switch {
-		case l.Holder != nil:
-			item.Actor = l.Holder.Actor
-		case l.Done != nil:
-			item.DoneAt, item.Actor = l.Done.At, l.Done.Actor
-		}
-		if (view == ViewAll || stateViews[l.State] == view) && summary.hasRefs(refs) {
+		if item, shown := s.viewItem(id, withoutDone, filter, result.report); shown {
 			result.Items = append(result.Items, item)
 		}
 	}
@@ -717,10 +743,143 @@ func (s Store) ListView(view View, refs ...string) (ViewResult, error) {
 	return result, nil
 }
 
+func (r *ViewResult) report(file, problem string) {
+	r.Invalid = append(r.Invalid, InvalidFile{File: file, Error: problem})
+}
+
+func (s Store) storedIDs(report func(file, problem string)) ([]string, error) {
+	entries, err := os.ReadDir(s.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, ioError("read assignments directory", err)
+	}
+	numbers := map[string]int{}
+	var ids []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, fileSuffix) {
+			continue
+		}
+		match := filePattern.FindStringSubmatch(name)
+		if match == nil {
+			report(name, "invalid file name")
+			continue
+		}
+		id := strings.TrimSuffix(name, fileSuffix)
+		numbers[id], _ = strconv.Atoi(match[1])
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int { return numbers[a] - numbers[b] })
+	return ids, nil
+}
+
+func (s Store) inspectLifecycleDirectory(report func(file, problem string)) (recordsReadable bool, err error) {
+	path := filepath.Join(s.dir, lifecycleDir)
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return true, nil
+	case err != nil:
+		return false, ioError("inspect lifecycle directory", err)
+	case !info.IsDir():
+		report(lifecycleDir, lifecycleInvalid("not a directory").Error())
+		return false, nil
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, ioError("read lifecycle directory", err)
+	}
+	// A directory that can be listed but not searched would make every
+	// record look unreadable; that is one directory failure, not many.
+	if _, err := os.Lstat(path + string(filepath.Separator) + "."); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, ioError("search lifecycle directory", err)
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); !strings.HasPrefix(name, ".") && !filePattern.MatchString(name) {
+			report(lifecycleDir+"/"+name, lifecycleInvalid("unexpected entry").Error())
+		}
+	}
+	return true, nil
+}
+
+func (s Store) viewItem(id string, withoutDone bool, filter Filter, report func(file, problem string)) (ViewItem, bool) {
+	var (
+		a      Assignment
+		l      Lifecycle
+		r      record
+		stored bool
+	)
+	if withoutDone {
+		if l, r, stored = s.listedLifecycle(id, report); !stored || l.State == StateDone {
+			return ViewItem{}, false
+		}
+		if a, stored = s.listedAssignment(id, report); !stored {
+			return ViewItem{}, false
+		}
+	} else {
+		if a, stored = s.listedAssignment(id, report); !stored || !filter.keeps(a.summary()) {
+			return ViewItem{}, false
+		}
+		if l, r, stored = s.listedLifecycle(id, report); !stored || s.removedAfterItWasRead(id, r) {
+			return ViewItem{}, false
+		}
+	}
+	summary := a.summary()
+	if !filter.keeps(summary) || !filter.shows(l.State) {
+		return ViewItem{}, false
+	}
+	item := ViewItem{Summary: summary, State: l.State, Revision: l.Revision, ReadAt: l.ReadAt,
+		UpdatedAt: lifecycleUpdatedAt(summary.CreatedAt, l, r.Mark).Format(time.RFC3339Nano)}
+	for _, event := range l.Events {
+		if event.Kind == EventTaken {
+			item.TakenAt = event.At
+		}
+	}
+	switch {
+	case l.Holder != nil:
+		item.Actor = l.Holder.Actor
+	case l.Done != nil:
+		item.DoneAt, item.Actor = l.Done.At, l.Done.Actor
+	}
+	return item, true
+}
+
+func (s Store) listedAssignment(id string, report func(file, problem string)) (Assignment, bool) {
+	a, err := s.read(id)
+	if isNotFound(err) {
+		return Assignment{}, false
+	}
+	if err != nil {
+		report(id+fileSuffix, detail(err))
+		return Assignment{}, false
+	}
+	return a, true
+}
+
+func (s Store) listedLifecycle(id string, report func(file, problem string)) (Lifecycle, record, bool) {
+	l, r, err := s.readLifecycle(id)
+	if err != nil {
+		report(lifecycleDir+"/"+id+fileSuffix, err.Error())
+		return Lifecycle{}, record{}, false
+	}
+	return l, r, true
+}
+
+func (s Store) removedAfterItWasRead(id string, r record) bool {
+	return len(r.Events) == 0 && r.Mark == nil && !s.Stored(id)
+}
+
+func isNotFound(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Class == ClassNotFound
+}
+
 // HeldBy returns the IDs of the Assignments actor holds, by ascending
 // number, as the taken view gives them. It reads each lifecycle record once
 // and the Assignment file only of the records actor holds; a record or file
-// that cannot be read leaves its Assignment out, as in ListView.
+// that cannot be read leaves its Assignment out, as in a list.
 func (s Store) HeldBy(actor string) ([]string, error) {
 	path := filepath.Join(s.dir, lifecycleDir)
 	entries, err := os.ReadDir(path)
@@ -757,58 +916,6 @@ func (s Store) HeldBy(actor string) ([]string, error) {
 		ids = append(ids, h.id)
 	}
 	return ids, nil
-}
-
-type listedLifecycle struct {
-	Lifecycle
-	mark *readMark
-}
-
-// listLifecycles returns the lifecycle of each readable Assignment in items
-// and reports every invalid or unreadable lifecycle entry. Only a lifecycle
-// directory that cannot be inspected or listed fails the whole list.
-func (s Store) listLifecycles(items []Summary, report func(string, error)) (map[string]listedLifecycle, error) {
-	lifecycles := map[string]listedLifecycle{}
-	path := filepath.Join(s.dir, lifecycleDir)
-	info, err := os.Lstat(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return nil, ioError("inspect lifecycle directory", err)
-	case !info.IsDir():
-		report(lifecycleDir, lifecycleInvalid("not a directory"))
-		return lifecycles, nil
-	}
-	entries, err := os.ReadDir(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, ioError("read lifecycle directory", err)
-	}
-	// A directory that can be listed but not searched would make every
-	// record look unreadable; that is one directory failure, not many.
-	if _, err := os.Lstat(path + string(filepath.Separator) + "."); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, ioError("search lifecycle directory", err)
-	}
-	// Any failure to read one record, invalid or unreadable, hides only its Assignment.
-	for _, item := range items {
-		l, r, err := s.readLifecycle(item.ID)
-		if err != nil {
-			report(lifecycleDir+"/"+item.ID+fileSuffix, err)
-			continue
-		}
-		lifecycles[item.ID] = listedLifecycle{l, r.Mark}
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		match := filePattern.FindStringSubmatch(name)
-		switch {
-		case strings.HasPrefix(name, "."):
-		case match == nil:
-			report(lifecycleDir+"/"+name, lifecycleInvalid("unexpected entry"))
-		case !slices.ContainsFunc(items, func(item Summary) bool { return item.ID+fileSuffix == name }):
-			report(lifecycleDir+"/"+name, lifecycleInvalid("no valid assignment"))
-		}
-	}
-	return lifecycles, nil
 }
 
 // validLine is non-blank, trimmed UTF-8 of at most maxRunes characters

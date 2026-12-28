@@ -2,9 +2,10 @@
 // <directory>/ASSIGNMENT-<n>.json. An Assignment is written once by Add and
 // never changed, with one exception: RenameParty writes the new name of a
 // renamed agent in to and from of the messages that are not done. Add numbers
-// under an exclusive lock on <directory>/.lock, which RenameParty also holds;
-// reads take none. Errors are *Error with a fixed Class and a detail that
-// never contains absolute paths or the submitted text.
+// from <directory>/.counter under an exclusive lock on <directory>/.lock,
+// which RenameParty and RemoveDoneBefore also hold; reads take none. Errors
+// are *Error with a fixed Class and a detail that never contains absolute
+// paths or the submitted text.
 package assignment
 
 import (
@@ -18,7 +19,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -75,7 +75,7 @@ func (a *Approval) valid() bool {
 	return a == nil || validLine(a.QuestionID, maxRefRunes) && validLine(a.OptionID, maxRefRunes)
 }
 
-// Summary is one Assignment as shown by List, without its text.
+// Summary is one Assignment as shown by a list, without its text.
 type Summary struct {
 	ID        string   `json:"id"`
 	Title     string   `json:"title"`
@@ -93,12 +93,6 @@ type InvalidFile struct {
 	Error string `json:"error"`
 }
 
-// ListResult holds readable Assignments and unreadable files; both are never nil.
-type ListResult struct {
-	Items   []Summary     `json:"items"`
-	Invalid []InvalidFile `json:"invalid"`
-}
-
 // Store reads and writes the Assignments of one directory.
 type Store struct {
 	dir     string
@@ -106,6 +100,8 @@ type Store struct {
 	replace func(string, []byte, fs.FileMode) error
 	claim   func() (string, error)
 	syncDir func(string) error
+	lstat   func(string) (fs.FileInfo, error)
+	remove  func(string) error
 	lock    filelock.Options
 	// approval is stored on the Assignments this store adds.
 	approval *Approval
@@ -114,7 +110,7 @@ type Store struct {
 // Open returns the store for directory, the absolute Assignment directory
 // itself (not a project root). Nothing is created.
 func Open(directory string) Store {
-	return Store{dir: directory, now: time.Now, replace: atomicfile.Replace, claim: newClaim, syncDir: syncDirectory}
+	return Store{dir: directory, now: time.Now, replace: atomicfile.Replace, claim: newClaim, syncDir: syncDirectory, lstat: os.Lstat, remove: os.Remove}
 }
 
 // WithApproval returns the store whose Add and AddMessage store approval on
@@ -124,8 +120,11 @@ func (s Store) WithApproval(approval *Approval) Store {
 	return s
 }
 
+const DeliveryDirectory = ".delivery"
+
 const (
 	lockName      = ".lock"
+	counterName   = ".counter"
 	fileSuffix    = ".json"
 	maxNumber     = 999999999
 	maxTitleRunes = 200
@@ -139,7 +138,8 @@ const (
 )
 
 var (
-	idPattern = regexp.MustCompile(`^ASSIGNMENT-([1-9][0-9]{0,8})$`)
+	idPattern      = regexp.MustCompile(`^ASSIGNMENT-([1-9][0-9]{0,8})$`)
+	counterPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\n?$`)
 	// replyRefPattern is a reply's ref: the original's ID, with its Project
 	// before it when the reply is stored in another Project.
 	replyRefPattern = regexp.MustCompile(`^([^:\s]+:)?ASSIGNMENT-[1-9][0-9]{0,8}$`)
@@ -148,8 +148,7 @@ var (
 )
 
 // Add validates everything before any effect, then stores a new Assignment
-// numbered one above the highest ASSIGNMENT-<n>.json name in the directory.
-// refs are stored only when there are any.
+// numbered one above the counter. refs are stored only when there are any.
 func (s Store) Add(title, text string, repos, topics []string, refs ...string) (Assignment, error) {
 	return s.add(title, text, repos, topics, "", "", refs)
 }
@@ -167,26 +166,24 @@ func (s Store) AddMessage(title, text string, repos, topics []string, to, from s
 // AddMessageUnlessOpen is AddMessage with refs, unless a message from from
 // to to with all of refs is open (not done): then it gives that one and
 // created false. The look and the add hold the assignments lock together, so
-// overlapping calls add one message. An unreadable Assignment fails the call.
+// overlapping calls add one message. An unreadable open Assignment fails the call.
 func (s Store) AddMessageUnlessOpen(title, text string, repos []string, to, from string, refs ...string) (a Assignment, created bool, err error) {
 	if !validLine(to, maxNameRunes) || !validLine(from, maxNameRunes) {
 		return Assignment{}, false, invalidArguments("to and from must be agent names of at most 64 characters")
 	}
 	open := func() (Assignment, bool, error) {
-		list, err := s.ListView(ViewAll, refs...)
+		list, err := s.ListOpen(Filter{To: to, From: from, Refs: refs})
 		if err != nil {
 			return Assignment{}, false, err
 		}
 		if len(list.Invalid) != 0 {
 			return Assignment{}, false, &Error{Class: ClassIOError, Detail: "read assignments: " + list.Invalid[0].File + ": " + list.Invalid[0].Error}
 		}
-		for _, item := range list.Items {
-			if item.To == to && item.From == from && item.State != StateDone {
-				found, err := s.read(item.ID)
-				return found, true, err
-			}
+		if len(list.Items) == 0 {
+			return Assignment{}, false, nil
 		}
-		return Assignment{}, false, nil
+		found, err := s.read(list.Items[0].ID)
+		return found, true, err
 	}
 	a, existing, err := s.addUnless(title, text, repos, nil, to, from, refs, open)
 	return a, !existing && err == nil, err
@@ -264,27 +261,52 @@ func (s Store) addUnless(title, text string, repos, topics []string, to, from st
 }
 
 func (s Store) addLocked(assignment Assignment) (Assignment, error) {
-	entries, err := os.ReadDir(s.dir)
+	last, err := s.lastNumber()
 	if err != nil {
-		return Assignment{}, ioError("read assignments directory", err)
+		return Assignment{}, err
 	}
-	highest := 0
-	for _, entry := range entries {
-		if match := filePattern.FindStringSubmatch(entry.Name()); match != nil {
-			if n, _ := strconv.Atoi(match[1]); n > highest {
-				highest = n
-			}
-		}
-	}
-	if highest >= maxNumber {
+	if last >= maxNumber {
 		return Assignment{}, &Error{Class: ClassIOError, Detail: "id space exhausted"}
 	}
-	assignment.ID = fmt.Sprintf("ASSIGNMENT-%d", highest+1)
+	assignment.ID = fmt.Sprintf("ASSIGNMENT-%d", last+1)
+	if _, err := s.lstat(s.path(assignment.ID)); !errors.Is(err, fs.ErrNotExist) {
+		return Assignment{}, invalid("the id counter " + counterName + " is behind " + assignment.ID)
+	}
+	if err := s.replace(filepath.Join(s.dir, counterName), []byte(strconv.Itoa(last+1)+"\n"), 0o644); err != nil {
+		return Assignment{}, ioError("write the id counter", err)
+	}
 	assignment.CreatedAt = s.now().UTC().Format(timeLayout)
 	if err := s.store(assignment); err != nil {
 		return Assignment{}, err
 	}
 	return assignment, nil
+}
+
+func (s Store) lastNumber() (int, error) {
+	contents, err := os.ReadFile(filepath.Join(s.dir, counterName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return s.lastNumberWithoutCounter()
+	}
+	if err != nil {
+		return 0, ioError("read the id counter", err)
+	}
+	if !counterPattern.Match(contents) {
+		return 0, invalid("the id counter " + counterName + " does not hold one number")
+	}
+	return strconv.Atoi(strings.TrimSuffix(string(contents), "\n"))
+}
+
+func (s Store) lastNumberWithoutCounter() (int, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, ioError("read assignments directory", err)
+	}
+	for _, entry := range entries {
+		if filePattern.MatchString(entry.Name()) {
+			return 0, invalid("the id counter " + counterName + " is missing; it must hold the highest ASSIGNMENT number ever given")
+		}
+	}
+	return 0, nil
 }
 
 // Read returns one Assignment. It takes no lock and creates nothing.
@@ -295,76 +317,26 @@ func (s Store) Read(id string) (Assignment, error) {
 	return s.read(id)
 }
 
-// List returns every readable Assignment by ascending number and every
-// unreadable *.json file by name. One invalid file does not stop the listing.
-func (s Store) List() (ListResult, error) {
-	result := ListResult{Items: []Summary{}, Invalid: []InvalidFile{}}
-	entries, err := os.ReadDir(s.dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return result, nil
-	}
-	if err != nil {
-		return result, ioError("read assignments directory", err)
-	}
-	numbers := map[string]int{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, fileSuffix) {
-			continue
-		}
-		match := filePattern.FindStringSubmatch(name)
-		if match == nil {
-			result.Invalid = append(result.Invalid, InvalidFile{File: name, Error: "invalid file name"})
-			continue
-		}
-		a, err := s.read(strings.TrimSuffix(name, fileSuffix))
-		if err != nil {
-			result.Invalid = append(result.Invalid, InvalidFile{File: name, Error: detail(err)})
-			continue
-		}
-		numbers[a.ID], _ = strconv.Atoi(match[1])
-		result.Items = append(result.Items, Summary{ID: a.ID, Title: a.Title, CreatedAt: a.CreatedAt, Repos: a.Repos, Topics: a.Topics, To: a.To, From: a.From, Refs: a.Refs})
-	}
-	sort.Slice(result.Items, func(i, j int) bool { return numbers[result.Items[i].ID] < numbers[result.Items[j].ID] })
-	sort.Slice(result.Invalid, func(i, j int) bool { return result.Invalid[i].File < result.Invalid[j].File })
-	return result, nil
+func (a Assignment) summary() Summary {
+	return Summary{ID: a.ID, Title: a.Title, CreatedAt: a.CreatedAt, Repos: a.Repos, Topics: a.Topics, To: a.To, From: a.From, Refs: a.Refs}
 }
 
 func (s Store) path(id string) string { return filepath.Join(s.dir, id+fileSuffix) }
 
 func (s Store) read(id string) (Assignment, error) {
-	info, err := os.Lstat(s.path(id))
+	contents, err := s.readLimited(s.path(id), id, invalid)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Assignment{}, &Error{Class: ClassNotFound, Detail: id}
 	}
 	if err != nil {
-		return Assignment{}, ioError("inspect "+id, err)
-	}
-	if !info.Mode().IsRegular() {
-		return Assignment{}, invalid("not a regular file")
-	}
-	if info.Size() > maxFileBytes {
-		return Assignment{}, invalid("file too large")
-	}
-	file, err := os.Open(s.path(id))
-	if errors.Is(err, fs.ErrNotExist) {
-		return Assignment{}, &Error{Class: ClassNotFound, Detail: id}
-	}
-	if err != nil {
-		return Assignment{}, ioError("read "+id, err)
-	}
-	defer func() { _ = file.Close() }()
-	if opened, err := file.Stat(); err != nil || !os.SameFile(info, opened) {
-		return Assignment{}, invalid("not a regular file")
-	}
-	contents, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
-	if err != nil {
-		return Assignment{}, ioError("read "+id, err)
-	}
-	if len(contents) > maxFileBytes {
-		return Assignment{}, invalid("file too large")
+		return Assignment{}, err
 	}
 	return decode(id, contents)
+}
+
+func (s Store) Stored(id string) bool {
+	_, err := s.lstat(s.path(id))
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // fileFields are the exact top-level keys of an Assignment file.
