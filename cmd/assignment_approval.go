@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
@@ -18,6 +19,7 @@ const classApprovalNotAccepted = "approval_not_accepted"
 // accept values it does not know.
 const (
 	approvalAccepted    = "accepted"
+	approvalExpired     = "expired"
 	approvalOtherOption = "other_option"
 	approvalWaiting     = "waiting"
 	approvalWithdrawn   = "withdrawn"
@@ -25,9 +27,6 @@ const (
 	approvalUnreadable  = "unreadable"
 )
 
-// shownApproval is the approval of an Assignment with its question as it is
-// now: the option the owner chose, when, and the owner's comment, which is
-// part of the decision.
 type shownApproval struct {
 	QuestionID       string  `json:"question_id"`
 	OptionID         string  `json:"option_id"`
@@ -48,7 +47,7 @@ func parseApproval(value string) (*assignment.Approval, error) {
 
 // readApproval reads the question of a back from the workspace containing the
 // current directory, or the one d is rooted at.
-func readApproval(d workspace.Dependencies, a assignment.Approval) shownApproval {
+func readApproval(d workspace.Dependencies, a assignment.Approval, now func() time.Time) shownApproval {
 	shown := shownApproval{QuestionID: a.QuestionID, OptionID: a.OptionID, Status: approvalUnreadable}
 	ws, err := workspace.ObserveContaining(d)
 	if err != nil {
@@ -68,7 +67,10 @@ func readApproval(d workspace.Dependencies, a assignment.Approval) shownApproval
 		shown.AnsweredOptionID, shown.AnsweredAt, shown.Comment = q.Answer.OptionID, &q.Answer.RecordedAtUTC, q.Answer.Text
 		shown.Status = approvalOtherOption
 		if q.Answer.OptionID != nil && *q.Answer.OptionID == a.OptionID {
-			shown.Status = approvalAccepted
+			shown.Status = approvalExpired
+			if q.Answer.WithinApprovalWindow(now()) {
+				shown.Status = approvalAccepted
+			}
 		}
 	}
 	return shown
@@ -76,15 +78,18 @@ func readApproval(d workspace.Dependencies, a assignment.Approval) shownApproval
 
 // requireAccepted refuses an order unless its question is answered with the
 // option it names. No approval is no order.
-func requireAccepted(d workspace.Dependencies, a *assignment.Approval) error {
+func requireAccepted(d workspace.Dependencies, a *assignment.Approval, now func() time.Time) error {
 	if a == nil {
 		return nil
 	}
-	shown := readApproval(d, *a)
+	shown := readApproval(d, *a, now)
 	detail := "question " + a.QuestionID + " "
 	switch shown.Status {
 	case approvalAccepted:
+		a.AnsweredAt, a.Comment = *shown.AnsweredAt, shown.Comment
 		return nil
+	case approvalExpired:
+		detail += "was answered more than 48 hours ago; request a new approval"
 	case approvalOtherOption:
 		answered := "text"
 		if shown.AnsweredOptionID != nil {

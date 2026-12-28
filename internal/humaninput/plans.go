@@ -85,6 +85,9 @@ func waitingPlanRefs(inv questionInventory, entry os.DirEntry, id string) ([]str
 	// a record with links goes through the full card and state checks.
 	raw, err := privatestore.PrivateReadAt(inv.root, entry.Name(), maxFactBytes)
 	if err != nil {
+		if questionGone(inv.store, id) {
+			return nil, ""
+		}
 		return nil, "unreadable question record"
 	}
 	var envelope struct {
@@ -102,6 +105,9 @@ func waitingPlanRefs(inv questionInventory, entry os.DirEntry, id string) ([]str
 		return nil, "invalid or unreadable question record or state"
 	}
 	q, err := viewRecord(inv.store, r)
+	if errorCode(err) == CodeNotFound {
+		return nil, ""
+	}
 	if err != nil {
 		return nil, "invalid or unreadable question record or state"
 	}

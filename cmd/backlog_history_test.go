@@ -6,6 +6,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -85,7 +86,7 @@ func TestBacklogHistoryReplaysPhaseChangesAndEndsAtListPhase(t *testing.T) {
 	d := humaninput.SystemDependencies()
 	ask := func(second int, key string) humaninput.Question {
 		d.Now = func() time.Time { return historyTime(second) }
-		q, err := humaninput.AskDraft(d, w.root, humaninput.QuestionDraft{Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, PublicationKey: key, ActivityID: "work", ActivityTitle: "Work", ProjectID: "example", Provider: "codex", OriginCWD: w.repo, Text: "Which format?", Reason: "Choose a format.", AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{}, BacklogItems: []string{w.first}})
+		q, err := humaninput.AskDraft(d, w.root, humaninput.QuestionDraft{Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, PublicationKey: key, ActivityID: "work", ActivityTitle: "Work", ProjectID: "example", Provider: "codex", OriginCWD: w.repo, Text: "Which format?", Reason: "Choose a format.", AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{}, BacklogItems: []string{w.first, w.second}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,6 +112,11 @@ func TestBacklogHistoryReplaysPhaseChangesAndEndsAtListPhase(t *testing.T) {
 	w.d.WorkClock = workspaceListClock{historyTime(9)}
 	w.workspace(t, "epic", "discard", "work", "--repo", "code", "--expected-oid", w.oid, "--actor", "test", "--apply")
 	w.backlog(t, "archive", w.second, "--project", "example", "--new-group", "--group", "done")
+	w.d.WorkClock = workspaceListClock{historyTime(10).Add(48 * time.Hour)}
+	out, err := executeWorkspaceClean(t, w.d, workspaceCleanTestEnv(t))
+	if err != nil || !strings.Contains(out, "Removed 2 cards") {
+		t.Fatalf("clean: %s %v", out, err)
+	}
 	type entry struct{ At, Phase string }
 	type historyItem struct {
 		ID, Agent string
@@ -141,7 +147,7 @@ func TestBacklogHistoryReplaysPhaseChangesAndEndsAtListPhase(t *testing.T) {
 	}
 	want := map[string][]entry{
 		w.first:  {{at(0), "ready"}, {at(2), "new"}, {at(3), "in_work"}, {at(4), "waiting_on_owner"}, {at(5), "in_work"}, {at(6), "waiting_on_owner"}, {at(7), "in_work"}, {at(8), "new"}},
-		w.second: {{at(1), "new"}, {at(8), "in_work"}, {at(9), "new"}, {at(12), "done"}},
+		w.second: {{at(1), "new"}, {at(4), "waiting_on_owner"}, {at(5), "new"}, {at(6), "waiting_on_owner"}, {at(7), "new"}, {at(8), "in_work"}, {at(9), "new"}, {at(12), "done"}},
 		old:      {{"", "done"}},
 	}
 	for _, row := range history.Items {

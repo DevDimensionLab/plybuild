@@ -295,6 +295,11 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 			out = q
 			return e
 		}
+		for _, kind := range stateKinds {
+			if _, err := os.Lstat(factPath(st, kind, record.QuestionID)); !os.IsNotExist(err) {
+				return invalidState("question " + record.QuestionID + " has remaining state; run workspace clean before publishing it again")
+			}
+		}
 		record.CreatedAtUTC = d.now()
 		if e = publish(questionPath(st, record.QuestionID), record); e != nil {
 			return e
@@ -361,6 +366,9 @@ func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) 
 	actors := make(map[string]bool)
 	for _, id := range ids {
 		q, err := inv.view(id)
+		if errorCode(err) == CodeNotFound {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -394,17 +402,7 @@ func WaitingBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
 func BacklogQuestionPeriods(work workspace.ProjectWork) (backlog.Periods, error) {
 	periods := backlog.Periods{}
 	err := eachLinkedQuestion(work, questionInventory.ids, hasBacklogItems, func(q Question) error {
-		start, err := time.Parse(time.RFC3339Nano, q.CreatedAtUTC)
-		if err != nil {
-			return err
-		}
-		p := backlog.Period{Start: start}
-		switch {
-		case q.Answer != nil:
-			p.End, err = time.Parse(time.RFC3339Nano, q.Answer.RecordedAtUTC)
-		case q.Withdrawal != nil:
-			p.End, err = time.Parse(time.RFC3339Nano, q.Withdrawal.WithdrawnAtUTC)
-		}
+		p, err := questionWait(q)
 		if err != nil {
 			return err
 		}
@@ -417,6 +415,21 @@ func BacklogQuestionPeriods(work workspace.ProjectWork) (backlog.Periods, error)
 		return nil, err
 	}
 	return periods, nil
+}
+
+func questionWait(q Question) (backlog.Period, error) {
+	start, err := time.Parse(time.RFC3339Nano, q.CreatedAtUTC)
+	if err != nil {
+		return backlog.Period{}, err
+	}
+	p := backlog.Period{Start: start}
+	switch {
+	case q.Answer != nil:
+		p.End, err = time.Parse(time.RFC3339Nano, q.Answer.RecordedAtUTC)
+	case q.Withdrawal != nil:
+		p.End, err = time.Parse(time.RFC3339Nano, q.Withdrawal.WithdrawnAtUTC)
+	}
+	return p, err
 }
 
 func hasBacklogItems(r questionRecord) bool { return len(r.BacklogItems) > 0 }
@@ -433,6 +446,9 @@ func eachLinkedQuestion(work workspace.ProjectWork, selected func(questionInvent
 	}
 	for _, id := range ids {
 		record, err := inv.record(id)
+		if errorCode(err) == CodeNotFound {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -440,6 +456,9 @@ func eachLinkedQuestion(work workspace.ProjectWork, selected func(questionInvent
 			continue
 		}
 		q, err := viewRecord(inv.store, record)
+		if errorCode(err) == CodeNotFound {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -524,10 +543,13 @@ func List(d Dependencies, root string, in ListQuery) (ListResult, error) {
 	}
 	for len(candidates) > 0 && len(out.Questions) < out.Limit {
 		q, e := inv.view(candidates[0])
+		candidates = candidates[1:]
+		if errorCode(e) == CodeNotFound {
+			continue
+		}
 		if e != nil {
 			return out, e
 		}
-		candidates = candidates[1:]
 		if matches(q) {
 			out.Questions = append(out.Questions, q)
 		}
@@ -538,7 +560,7 @@ func List(d Dependencies, root string, in ListQuery) (ListResult, error) {
 			return true
 		}
 		q, e := inv.view(id)
-		return e != nil || matches(q)
+		return errorCode(e) != CodeNotFound && (e != nil || matches(q))
 	}) {
 		out.HasMore = true
 		out.NextCursor = ptr(out.Questions[len(out.Questions)-1].QuestionID)

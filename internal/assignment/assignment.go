@@ -64,15 +64,19 @@ type Assignment struct {
 	replyRevision int
 }
 
-// Approval names a question the owner answered and the option that is the
-// yes. Ply stores both; whoever shows the Assignment reads the card back.
 type Approval struct {
-	QuestionID string `json:"question_id"`
-	OptionID   string `json:"option_id"`
+	QuestionID string  `json:"question_id"`
+	OptionID   string  `json:"option_id"`
+	AnsweredAt string  `json:"answered_at"`
+	Comment    *string `json:"comment"`
 }
 
 func (a *Approval) valid() bool {
-	return a == nil || validLine(a.QuestionID, maxRefRunes) && validLine(a.OptionID, maxRefRunes)
+	if a == nil {
+		return true
+	}
+	_, err := time.Parse(time.RFC3339Nano, a.AnsweredAt)
+	return err == nil && validLine(a.QuestionID, maxRefRunes) && validLine(a.OptionID, maxRefRunes)
 }
 
 // Summary is one Assignment as shown by a list, without its text.
@@ -256,7 +260,7 @@ func (s Store) addUnless(title, text string, repos, topics []string, to, from st
 		return Assignment{}, false, invalidArguments(refsRule)
 	}
 	if !s.approval.valid() {
-		return Assignment{}, false, invalidArguments("approval must name a question and an option, each one line of at most 200 characters")
+		return Assignment{}, false, invalidArguments("approval requires a question, an accepted option and the recorded answer time")
 	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return Assignment{}, false, ioError("create assignments directory", err)

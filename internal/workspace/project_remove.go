@@ -39,7 +39,7 @@ func RemoveProject(d Dependencies, id ProjectID, blockers func(ProjectRecord, Pr
 		if err != nil {
 			return false, err
 		}
-		work, err := workOf(root, project)
+		work, err := project.Work(root)
 		if err != nil {
 			return false, err
 		}

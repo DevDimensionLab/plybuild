@@ -25,7 +25,7 @@ import (
 // the store, not the CLI, rejects oversized text.
 const assignmentStdinLimit = 64*1024 + 1
 
-func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
+func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "assignment",
 		Short: "Add, show, list, take, release, finish and mark the Assignments of a Project",
@@ -35,7 +35,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			"--workspace selects a workspace by its physical root instead of the current directory, for an agent working outside it.\n" +
 			"An agent takes an Assignment before working on it and marks it done when finished; done puts it in the archive view of list. The original file is never changed: the lifecycle is kept in data/assignments/.lifecycle/.\n" +
 			"A done Assignment is kept for 48 hours; after that ply workspace clean deletes it, and its number is never given again: add numbers from data/assignments/.counter.\n" +
-			"An Assignment added with --approval is an order that rests on the owner's answer to a question; show reads the question back.\n" +
+			"An Assignment added with --approval is an order that rests on the owner's answer to a question; show includes the recorded answer.\n" +
 			"An agent session starts on one with the ply-assignment skill: /ply-assignment ASSIGNMENT-<n>.\n" +
 			"A message between agents (ply agent message send) is an Assignment with to and from; show and list show them.\n" +
 			"An Assignment may carry refs: free-text references to other work, such as ASSIGNMENT-7, plyapp:ASSIGNMENT-12 or PLAN-352 c3. Ply stores, shows and filters them (list --ref) and never resolves them.",
@@ -118,7 +118,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 		Short: "Add an Assignment with text from stdin",
 		Long: "Add an Assignment with the text read byte for byte from stdin (non-blank UTF-8, at most 64 KiB). Each --repo must be a repo ID of the Project. It prints the new ID.\n" +
 			"Each --ref is one free-text reference, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters.\n" +
-			"--approval makes the Assignment an order that rests on the owner's answer to a question: the question ID and the option that is the yes, such as hiq_…=godta. Ply reads the question and refuses with " + classApprovalNotAccepted + ", storing nothing, unless it is answered with that option.\n" +
+			"--approval makes the Assignment an order that rests on the owner's answer to a question: the question ID and the option that is the yes, such as hiq_…=godta. Ply reads the question and refuses with " + classApprovalNotAccepted + ", storing nothing, unless the owner chose that option within the last 48 hours.\n" +
 			"If the answer is lost, or add fails after the file may have been written, run list and look up the title before trying again.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
@@ -147,7 +147,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 				if order, err = parseApproval(approval); err != nil {
 					return err
 				}
-				if err := requireAccepted(rooted, order); err != nil {
+				if err := requireAccepted(rooted, order, now); err != nil {
 					return err
 				}
 			}
@@ -175,7 +175,7 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 		Use:   "show <ASSIGNMENT-n>",
 		Short: "Show one Assignment with its text",
 		Long: "Show one Assignment with its text, refs and lifecycle, including read_at (RFC3339 or null in JSON). A message also has to and from and, under delivery, every delivery attempt: at, session, pane, state, outcome and reason. Readers must accept outcomes and reasons they do not know.\n" +
-			"An order shows its approval: the question, the option that is the yes and, read from the question now, status (accepted, other_option, waiting, withdrawn, not_found or unreadable), the option the owner chose, when, and the owner's comment, which is part of the decision. Readers must accept statuses they do not know. Text has approval: <question> <option> <status> [<answered_at>] and, when the owner wrote one, approval comment: <text>.",
+			"An order shows its approval: the question, the accepted option, the time of the answer, and the owner’s comment as recorded when the order was created. Readers must accept statuses they do not know. Text has approval: <question> <option> <status> [<answered_at>] and, when the owner wrote one, approval comment: <text>.",
 		Args: validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := open()
@@ -198,11 +198,12 @@ func newAssignmentCommand(d workspace.Dependencies) *cobra.Command {
 			}
 			var order *shownApproval
 			if a.Approval != nil {
-				order = new(readApproval(rooted, *a.Approval))
+				approval := a.Approval
+				order = &shownApproval{QuestionID: approval.QuestionID, OptionID: approval.OptionID, Status: approvalAccepted, AnsweredOptionID: &approval.OptionID, AnsweredAt: &approval.AnsweredAt, Comment: approval.Comment}
 			}
 			shared := sharedExperience(resolved, strings.Join(append([]string{a.Title, a.Text}, a.Topics...), "\n"), a.Repos...)
 			if format == "json" {
-				// The approval is shown once, with its question as it is now.
+
 				a.Approval = nil
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Project    workspace.ProjectID    `json:"project"`
@@ -620,5 +621,5 @@ func writeAssignmentJSON(out io.Writer, value any) error {
 }
 
 func init() {
-	RootCmd.AddCommand(newAssignmentCommand(workspace.SystemDependencies()))
+	RootCmd.AddCommand(newAssignmentCommand(workspace.SystemDependencies(), time.Now))
 }

@@ -93,6 +93,7 @@ type Item struct {
 	Type          Type           `json:"type,omitempty"`
 	Assessments   []Assessment   `json:"assessments,omitempty"`
 	WaitsOn       *Wait          `json:"waits_on,omitempty"`
+	OwnerWaits    []Period       `json:"owner_waits,omitempty"`
 }
 
 // NoteTime is when a note was written and by whom, without its text.
@@ -106,6 +107,7 @@ type NoteTime struct {
 // and empty without one. StatusChanges, NoteTimes and Assessments give the
 // times a reader needs to compute the phase at an earlier time.
 type Summary struct {
+	ownerWaits    []Period
 	ID            string         `json:"id"`
 	Title         string         `json:"title"`
 	CreatedAt     string         `json:"created_at"`
@@ -213,7 +215,7 @@ func (s Store) ListMatching(words []string, waiting, inWork map[string]bool) (Li
 			updated = item.Notes[len(item.Notes)-1].At
 		}
 		summary := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, StatusChanges: item.StatusChanges, NoteTimes: noteTimes(item.Notes),
-			Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Assessments: item.Assessments, WaitsOn: item.WaitsOn}
+			Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Assessments: item.Assessments, WaitsOn: item.WaitsOn, ownerWaits: item.OwnerWaits}
 		if latest, ok := item.LatestAssessment(); ok {
 			summary.Automation, summary.AutomationWhy = latest.Automation(), latest.Why
 		}

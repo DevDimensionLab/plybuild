@@ -115,6 +115,13 @@ type Answer struct {
 	RecordedAtUTC string  `json:"recorded_at_utc"`
 }
 
+const Retention = 48 * time.Hour
+
+func (a Answer) WithinApprovalWindow(now time.Time) bool {
+	at, err := time.Parse(time.RFC3339Nano, a.RecordedAtUTC)
+	return err == nil && !at.Before(now.Add(-Retention))
+}
+
 type Receipt struct {
 	RequestID     string `json:"request_id"`
 	RequestSHA256 string `json:"request_sha256"`

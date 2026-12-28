@@ -477,7 +477,7 @@ func TestHelperAssignmentCLI(t *testing.T) {
 	if args == "" {
 		t.Skip("helper process only")
 	}
-	command := newAssignmentCommand(workspace.SystemDependenciesAt(os.Getenv("PLY_ASSIGNMENT_CLI_DIR")))
+	command := newAssignmentCommand(workspace.SystemDependenciesAt(os.Getenv("PLY_ASSIGNMENT_CLI_DIR")), time.Now)
 	command.SilenceUsage, command.SilenceErrors = true, true
 	var argv []string
 	if err := json.Unmarshal([]byte(args), &argv); err != nil {

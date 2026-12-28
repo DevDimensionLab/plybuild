@@ -31,7 +31,7 @@ func TestMain(m *testing.M) { os.Exit(testutil.Isolate(m)) }
 type fixture struct {
 	root, repo, epic, remote, dir, state string
 	base, head                           string
-	answers                              map[string]string // question ID to option; absent is unanswered
+	answers                              map[string]string // question ID to option; empty is unanswered
 	squashes                             []Squash
 	journals                             []string
 	integrations                         int
@@ -109,8 +109,12 @@ func (f *fixture) ports(t *testing.T) Ports {
 				f.onQuestion()
 			}
 			q := humaninput.Question{QuestionID: id, PublicationKey: "review/" + id, Scope: humaninput.Scope{ProjectID: "project"}}
-			if option, ok := f.answers[id]; ok {
-				q.Answer = &humaninput.Answer{OptionID: &option}
+			option, ok := f.answers[id]
+			if !ok {
+				return humaninput.Question{}, &humaninput.Error{Code: humaninput.CodeNotFound}
+			}
+			if option != "" {
+				q.Answer = &humaninput.Answer{OptionID: &option, RecordedAtUTC: "2026-12-20T12:00:00Z"}
 			}
 			return q, nil
 		},
@@ -590,10 +594,7 @@ func TestAcceptRefusesApprovalWithoutGodta(t *testing.T) {
 			if tc.later {
 				commitFile(t, f.epic, "later.txt", "later\n")
 			}
-			delete(f.answers, "hiq_1")
-			if tc.answer != "" {
-				f.answers["hiq_1"] = tc.answer
-			}
+			f.answers["hiq_1"] = tc.answer
 			_, err := f.accept(t, "hiq_1")
 			requireClass(t, err, string(tc.class))
 			f.requireUnchanged(t, f.base)
@@ -718,4 +719,106 @@ func TestAcceptStopsWhenTheRemoteTargetMoved(t *testing.T) {
 	if f.integrations != 0 || len(f.journals) != 0 || f.read(t, "installs") != "" || run(t, f.repo, "rev-parse", "main") != f.base {
 		t.Fatal("accept acted before seeing the moved remote")
 	}
+}
+
+func TestRetryAfterInstallFailureUsesRecordedApproval(t *testing.T) {
+	f := newFixture(t, true)
+	write(t, filepath.Join(f.state, "broken"), "")
+	_, err := f.accept(t, "hiq_1")
+	requireClass(t, err, ClassInstallFailed)
+	delete(f.answers, "hiq_1")
+	if err := os.Remove(filepath.Join(f.state, "broken")); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := f.accept(t, "hiq_1")
+	if err != nil || rec.Status != StatusInstalled || rec.ApprovedOID != f.head {
+		t.Fatalf("retry: %+v %v", rec, err)
+	}
+}
+
+func TestUnusedApprovalExpiresAfterFortyEightHours(t *testing.T) {
+	f := newFixture(t, false)
+	p := f.ports(t)
+	at := p.Now().Add(48 * time.Hour)
+	p.Now = func() time.Time { return at }
+	rec := Record{ProjectID: "project", RepoID: "repo", ApprovedOID: f.head}
+	in := AcceptInput{Approval: "hiq_1"}
+	if _, err := authorize(&rec, in, p); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(time.Nanosecond)
+	_, err := authorize(&rec, in, p)
+	requireClass(t, err, string(workspace.ErrorApprovalMissing))
+}
+
+func TestRetryReadsTheAnswerOnARepublishedCard(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	hi := humaninput.SystemDependencies()
+	hi.Now = func() time.Time { return now }
+	hi.Workspace.Dependencies = workspace.SystemDependenciesAt(root)
+	if _, err := workspace.Init(hi.Workspace.Dependencies); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.AddProject(hi.Workspace.Dependencies, workspace.ProjectAddInput{ProjectID: "p", Name: "Project", Wrapper: root}); err != nil {
+		t.Fatal(err)
+	}
+	work, err := workspace.DefinedProjectWork(root, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := humaninput.QuestionDraft{
+		Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, ProjectID: "p", PublicationKey: "review/test",
+		ActivityID: "review", ActivityTitle: "Review", Provider: "codex", OriginCWD: root,
+		Text: "Deliver?", Reason: "Review.", AnswerKind: humaninput.AnswerChoice,
+		Options: []humaninput.Option{
+			{ID: "godta", Label: "Godta", Consequence: "Deliver."},
+			{ID: "avvis", Label: "Avvis", Consequence: "Stop."},
+		},
+	}
+	askAndAnswer := func(option string) string {
+		t.Helper()
+		q, err := humaninput.AskDraft(hi, root, draft)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preview, err := humaninput.PreviewAnswer(hi, root, q.QuestionID, "request-"+option, humaninput.AnswerValue{AnswerKind: humaninput.AnswerChoice, OptionID: &option})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, err := humaninput.Apply(hi, root, preview.Request); err != nil || status.State != humaninput.StatusRecorded {
+			t.Fatalf("answer: %s %v", status.State, err)
+		}
+		return q.QuestionID
+	}
+	ports := Ports{
+		Now: hi.Now,
+		Question: func(id string) (humaninput.Question, error) {
+			return humaninput.Show(hi, root, id)
+		},
+		ReviewHasChange: func(key, repo, oid string) (bool, error) {
+			return key == draft.PublicationKey && repo == "repo" && oid == "head", nil
+		},
+	}
+	in := AcceptInput{Approval: askAndAnswer("godta")}
+	rec := Record{ProjectID: "p", RepoID: "repo", ApprovedOID: "head"}
+	if _, err := authorize(&rec, in, ports); err != nil {
+		t.Fatal(err)
+	}
+	rec.Status = StatusInstallFailed
+	now = now.Add(48*time.Hour + time.Nanosecond)
+	if count, err := humaninput.RemoveExpired(work, now.Add(-48*time.Hour), true, nil); err != nil || count != 1 {
+		t.Fatalf("clean: %d %v", count, err)
+	}
+	if _, err := authorize(&rec, in, ports); err != nil {
+		t.Fatalf("missing card: %v", err)
+	}
+	if id := askAndAnswer("avvis"); id != in.Approval {
+		t.Fatalf("republished card ID %s, want %s", id, in.Approval)
+	}
+	_, err = authorize(&rec, in, ports)
+	requireClass(t, err, string(workspace.ErrorApprovalNotGodta))
 }

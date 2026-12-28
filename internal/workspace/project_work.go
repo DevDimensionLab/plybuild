@@ -58,7 +58,7 @@ func (w ProjectWork) Create() error {
 	return nil
 }
 
-func workOf(root string, project ProjectRecord) (ProjectWork, error) {
+func (project ProjectRecord) Work(root string) (ProjectWork, error) {
 	dir, err := project.Data().Work()
 	var dataErr *projectdata.Error
 	if errors.As(err, &dataErr) {
@@ -95,7 +95,7 @@ func DefinedWork(root string) ([]ProjectWork, error) {
 		}
 		project := ProjectRecord{ID: ProjectID(p.ID), Name: p.Name, Wrapper: wrapper}
 		projects = append(projects, project)
-		work, err := workOf(root, project)
+		work, err := project.Work(root)
 		if err != nil {
 			return nil, err
 		}

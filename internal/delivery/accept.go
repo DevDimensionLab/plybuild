@@ -188,12 +188,20 @@ func authorize(rec *Record, in AcceptInput, p Ports) (bool, error) {
 		rec.Basis, rec.QuestionID, rec.PublicationKey = BasisMandate, nil, nil
 		return false, nil
 	}
-	key, err := checkApproval(p, in.Approval, rec.ProjectID, rec.RepoID, rec.ApprovedOID)
+	q, err := p.Question(in.Approval)
 	if err != nil {
+		failure, typed := errors.AsType[*humaninput.Error](err)
+		sameApproval := rec.Basis == BasisApproval && rec.QuestionID != nil && *rec.QuestionID == in.Approval
+		if rec.Status == StatusInstallFailed && sameApproval && typed && failure.Code == humaninput.CodeNotFound {
+			return false, nil
+		}
+		return false, workspace.WorkError(workspace.ErrorApprovalMissing, fmt.Sprintf("cannot read approval %q: %v", in.Approval, err), err)
+	}
+	if err := checkApproval(p, q, rec.ProjectID, rec.RepoID, rec.ApprovedOID); err != nil {
 		return false, err
 	}
 	reapproved := rec.Status == StatusInstallFailed && (rec.QuestionID == nil || *rec.QuestionID != in.Approval)
-	rec.Basis, rec.QuestionID, rec.PublicationKey = BasisApproval, ptr(in.Approval), ptr(key)
+	rec.Basis, rec.QuestionID, rec.PublicationKey = BasisApproval, ptr(in.Approval), ptr(q.PublicationKey)
 	return reapproved, nil
 }
 
@@ -228,28 +236,27 @@ func remoteAt(dir, remote, ref, base, squash string) error {
 	return nil
 }
 
-func checkApproval(p Ports, id, project, repo, oid string) (string, error) {
-	q, err := p.Question(id)
-	if err != nil {
-		return "", workspace.WorkError(workspace.ErrorApprovalMissing, fmt.Sprintf("cannot read approval %q: %v", id, err), err)
-	}
+func checkApproval(p Ports, q humaninput.Question, project, repo, oid string) error {
 	if q.Answer == nil {
-		return "", workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" has no recorded answer", nil)
+		return workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" has no recorded answer", nil)
 	}
 	if q.Answer.OptionID == nil || *q.Answer.OptionID != "godta" {
-		return "", workspace.WorkError(workspace.ErrorApprovalNotGodta, "the recorded answer to "+q.QuestionID+" is not godta", nil)
+		return workspace.WorkError(workspace.ErrorApprovalNotGodta, "the recorded answer to "+q.QuestionID+" is not godta", nil)
+	}
+	if !q.Answer.WithinApprovalWindow(p.Now()) {
+		return workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" needs a new approval after 48 hours", nil)
 	}
 	if q.Scope.ProjectID != project {
-		return "", workspace.WorkError(workspace.ErrorApprovalPackageMissing, "question "+q.QuestionID+" belongs to another Project", nil)
+		return workspace.WorkError(workspace.ErrorApprovalPackageMissing, "question "+q.QuestionID+" belongs to another Project", nil)
 	}
 	match, err := p.ReviewHasChange(q.PublicationKey, repo, oid)
 	if err != nil {
-		return "", workspace.WorkError(workspace.ErrorApprovalPackageMissing, err.Error(), err)
+		return workspace.WorkError(workspace.ErrorApprovalPackageMissing, err.Error(), err)
 	}
 	if !match {
-		return "", workspace.WorkError(workspace.ErrorApprovalChangeMismatch, fmt.Sprintf("review %s contains no change for %s at %s", q.PublicationKey, repo, oid), nil)
+		return workspace.WorkError(workspace.ErrorApprovalChangeMismatch, fmt.Sprintf("review %s contains no change for %s at %s", q.PublicationKey, repo, oid), nil)
 	}
-	return q.PublicationKey, nil
+	return nil
 }
 
 // complete installs the delivered commit (the revert commit for a revert)

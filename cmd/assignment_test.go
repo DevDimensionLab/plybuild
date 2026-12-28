@@ -58,7 +58,12 @@ func createAssignmentWorkspace(t *testing.T) string {
 
 func runAssignment(t *testing.T, cwd, stdin string, args ...string) (string, error) {
 	t.Helper()
-	command := newAssignmentCommand(workspace.SystemDependenciesAt(cwd))
+	return runAssignmentAt(t, registerNow, cwd, stdin, args...)
+}
+
+func runAssignmentAt(t *testing.T, at time.Time, cwd, stdin string, args ...string) (string, error) {
+	t.Helper()
+	command := newAssignmentCommand(workspace.SystemDependenciesAt(cwd), func() time.Time { return at })
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -475,6 +480,7 @@ func ownerCard(t *testing.T, root, key, answer, comment string) string {
 		gitInit(t, filepath.Join(root, repo))
 	}
 	d := humaninput.SystemDependencies()
+	d.Now = func() time.Time { return registerNow }
 	q, err := humaninput.AskDraft(d, root, humaninput.QuestionDraft{
 		Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, ProjectID: "a", PublicationKey: key,
 		ActivityID: "order", ActivityTitle: "Order", Provider: "claude", OriginCWD: filepath.Join(root, "a"), Text: "Skal vi bygge?", Reason: "Eieren avgjør.",
@@ -504,9 +510,7 @@ type shownOrder struct {
 	Approval   *shownApproval
 }
 
-// An order is stored only when its question is answered with the option it
-// names, and show reads the question back with the owner's comment.
-func TestAssignmentAddWithApprovalStoresAnAcceptedOrderAndShowsTheCard(t *testing.T) {
+func TestAssignmentShowsTheAcceptedAnswerAfterItsCardIsRemoved(t *testing.T) {
 	t.Parallel()
 	root := createAssignmentWorkspace(t)
 	card := ownerCard(t, root, "accepted", "godta", "Men vent til mandag.")
@@ -516,8 +520,16 @@ func TestAssignmentAddWithApprovalStoresAnAcceptedOrderAndShowsTheCard(t *testin
 	}
 	var added assignmentEnvelope
 	decodeAssignmentJSON(t, out, &added)
-	if want := (&assignment.Approval{QuestionID: card, OptionID: "godta"}); !reflect.DeepEqual(added.Assignment.Approval, want) {
+	if added.Assignment.Approval == nil || added.Assignment.Approval.QuestionID != card || added.Assignment.Approval.OptionID != "godta" {
 		t.Fatalf("added %+v", added.Assignment)
+	}
+
+	work, err := workspace.DefinedProjectWork(root, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(work.HumanInput(), "questions", card+".json")); err != nil {
+		t.Fatal(err)
 	}
 
 	out, err = runAssignment(t, root, "", "show", "ASSIGNMENT-1", "--project", "a", "--format", "json")
@@ -552,6 +564,20 @@ func TestAssignmentAddWithApprovalStoresAnAcceptedOrderAndShowsTheCard(t *testin
 	}
 }
 
+func TestAssignmentApprovalExpiresAfterFortyEightHours(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	card := ownerCard(t, root, "timed", "godta", "")
+	args := []string{"add", "--title", "Order", "--repo", "a-app", "--project", "a", "--approval", card + "=godta"}
+	boundary := registerNow.Add(48 * time.Hour)
+	_, err := runAssignmentAt(t, boundary.Add(time.Nanosecond), root, "Work", args...)
+	requireAssignmentError(t, err, "approval_not_accepted: question "+card+" was answered more than 48 hours ago; request a new approval")
+	out, err := runAssignmentAt(t, boundary, root, "Work", args...)
+	if err != nil || out != "ASSIGNMENT-1\n" {
+		t.Fatalf("at 48 hours: %q, %v", out, err)
+	}
+}
+
 func TestAssignmentAddWithApprovalRefusesWithoutTheOwnersYes(t *testing.T) {
 	t.Parallel()
 	root := createAssignmentWorkspace(t)
@@ -572,48 +598,6 @@ func TestAssignmentAddWithApprovalRefusesWithoutTheOwnersYes(t *testing.T) {
 				t.Fatalf("stored after a refusal: %q, %v", out, err)
 			}
 		})
-	}
-}
-
-// show reads the card when it is asked: an order stored on a yes shows what
-// the card says now.
-func TestAssignmentShowReadsTheCardOfAnOrderBackEachTime(t *testing.T) {
-	t.Parallel()
-	root := createAssignmentWorkspace(t)
-	dir := filepath.Join(root, "a", "data", "assignments")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	waiting := ownerCard(t, root, "later", "", "")
-	order := func(id, question string) {
-		contents := fmt.Sprintf(`{"id":%q,"title":"Bygg","text":"x","created_at":"2026-12-20T10:00:00Z","repos":["a-app"],"approval":{"question_id":%q,"option_id":"godta"}}`, id, question)
-		if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte(contents), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	status := func(id string) string {
-		out, err := runAssignment(t, root, "", "show", id, "--project", "a", "--format", "json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var shown shownOrder
-		decodeAssignmentJSON(t, out, &shown)
-		if shown.Approval.Status != "accepted" && shown.Approval.Status != "other_option" && (shown.Approval.AnsweredOptionID != nil || shown.Approval.AnsweredAt != nil) {
-			t.Fatalf("an answer without an answered card: %s", out)
-		}
-		return shown.Approval.Status
-	}
-	order("ASSIGNMENT-1", waiting)
-	order("ASSIGNMENT-2", "hiq_"+strings.Repeat("0", 32))
-	order("ASSIGNMENT-3", ownerCard(t, root, "no", "avvis", ""))
-	for id, want := range map[string]string{"ASSIGNMENT-1": "waiting", "ASSIGNMENT-2": "not_found", "ASSIGNMENT-3": "other_option"} {
-		if got := status(id); got != want {
-			t.Fatalf("%s: status %s, want %s", id, got, want)
-		}
-	}
-	out, err := runAssignment(t, root, "", "show", "ASSIGNMENT-1", "--project", "a")
-	if err != nil || !strings.Contains(out, "\napproval: "+waiting+" godta waiting\n") {
-		t.Fatalf("text show %q, %v", out, err)
 	}
 }
 

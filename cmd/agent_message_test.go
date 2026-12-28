@@ -130,8 +130,9 @@ func runMessageWithInput(t *testing.T, herdr *fakeMessageHerdr, cwd string, stdi
 	command := &cobra.Command{Use: "ply"}
 	agent := &cobra.Command{Use: "agent"}
 	d := workspace.SystemDependenciesAt(cwd)
-	agent.AddCommand(newAgentMessageCommand(messageDependencies(herdr, d)))
-	command.AddCommand(agent, newAssignmentCommand(d))
+	deps := messageDependencies(herdr, d)
+	agent.AddCommand(newAgentMessageCommand(deps))
+	command.AddCommand(agent, newAssignmentCommand(d, deps.now))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)

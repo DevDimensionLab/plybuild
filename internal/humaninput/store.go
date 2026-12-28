@@ -201,7 +201,7 @@ func decodeQuestionRecord(s store, id string, raw []byte, err error) (questionRe
 	root := s.root()
 	var r questionRecord
 	found, e := decodeFact(questionPath(s, id), &r, raw, err)
-	if e != nil {
+	if e != nil && !questionGone(s, id) {
 		return r, e
 	}
 	if !found {
@@ -224,7 +224,20 @@ func view(s store, id string) (Question, error) {
 	return viewRecord(s, r)
 }
 
+func questionGone(s store, id string) bool {
+	_, err := os.Lstat(questionPath(s, id))
+	return os.IsNotExist(err)
+}
+
 func viewRecord(s store, r questionRecord) (Question, error) {
+	q, err := readQuestionFacts(s, r)
+	if questionGone(s, r.QuestionID) {
+		return Question{}, fail(CodeNotFound, "no question "+r.QuestionID+" exists in this workspace")
+	}
+	return q, err
+}
+
+func readQuestionFacts(s store, r questionRecord) (Question, error) {
 	root, id := s.root(), r.QuestionID
 	q := Question{Kind: QuestionKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, QuestionID: id, QuestionSHA256: r.QuestionSHA256, PublicationKey: r.PublicationKey, Scope: r.Scope, Source: r.Source, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options, Plans: r.Plans, BacklogItems: r.BacklogItems, CreatedAtUTC: r.CreatedAtUTC, State: StateWaiting}
 	if q.BacklogItems == nil {

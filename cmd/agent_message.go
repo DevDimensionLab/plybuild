@@ -408,7 +408,7 @@ func (d agentMessageDependencies) sendMessage(stderr io.Writer, records []agentr
 		from = sender.name
 		warnUnprefixedRefs(stderr, sender.project, recipientProject, refs)
 	}
-	if err := requireAccepted(d.register.workspace, approval); err != nil {
+	if err := requireAccepted(d.register.workspace, approval, d.now); err != nil {
 		return sent, err
 	}
 	text, err := readMessageBody(body)
@@ -676,7 +676,7 @@ func newAgentMessageCommand(d agentMessageDependencies) *cobra.Command {
 			"Each --ref is one free-text reference to what the message is about or answers, such as ASSIGNMENT-7 or plyapp:ASSIGNMENT-12, kept in the order given: at most 32 distinct refs, each one line of at most 200 characters without control characters. Ply stores them and never resolves them; ply assignment list --ref finds the message. The line typed into the recipient's terminal does not change.\n" +
 			"The message is then delivered once: when exactly one live session has the name, it is not blocked and its input field is empty or holds only a suggestion, Ply types «<sender>: message ASSIGNMENT-<n>: <title>. Run: ply assignment show ASSIGNMENT-<n> --project <project>».\n" +
 			"For a working Codex, Ply waits for the line to appear in the input field, presses Tab once, and checks that the field is empty and the line is queued or submitted.\n" +
-			"--approval makes the message an order that rests on the owner's answer to a question: the question ID and the option that is the yes, such as hiq_…=godta. Ply reads the question and refuses with " + classApprovalNotAccepted + ", storing nothing, unless it is answered with that option. ply assignment show reads the question back.\n" +
+			"--approval makes the message an order that rests on the owner's answer to a question: the question ID and the option that is the yes, such as hiq_…=godta. Ply reads the question and refuses with " + classApprovalNotAccepted + ", storing nothing, unless the owner chose that option within the last 48 hours. ply assignment show includes the recorded answer and comment.\n" +
 			"When deliver --pending got to the new message first, send makes no attempt of its own unless that one ended with a reason that passes, and prints the outcome of the attempt that was made.\n" +
 			"Output is the new ID and, on the next line, the outcome with its reason: delivered, not_delivered <reason> or unknown <reason>, followed by retry when Ply tries again by itself; send then exits 0 and the sender does nothing. Otherwise a message that is not delivered makes send exit with " + classNotDelivered + " and stays stored: fix the cause and run deliver, or tell the owner. Do not send the message again.\n" +
 			"Once the message is stored its ID is always printed (with --format json together with project), also when the delivery could not start; every error after that ends with the deliver command to run.\n" +

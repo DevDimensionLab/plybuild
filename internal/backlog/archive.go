@@ -55,6 +55,7 @@ type ArchivedItem struct {
 	Assessments   []ArchivedAssessment   `json:"assessments,omitempty"`
 	File          *ArchivedFile          `json:"file,omitempty"`
 	WaitsOn       *Wait                  `json:"waits_on,omitempty"`
+	OwnerWaits    []Period               `json:"owner_waits,omitempty"`
 	ArchivedAt    string                 `json:"archived_at"`
 }
 
@@ -512,7 +513,7 @@ func toArchived(item Item, at string) ArchivedItem {
 	for _, note := range item.Notes {
 		notes = append(notes, ArchivedNote(note))
 	}
-	archived := ArchivedItem{ID: item.ID, Title: item.Title, Text: item.Text, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, Notes: notes, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, WaitsOn: item.WaitsOn, ArchivedAt: at}
+	archived := ArchivedItem{ID: item.ID, Title: item.Title, Text: item.Text, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, Notes: notes, Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, WaitsOn: item.WaitsOn, OwnerWaits: item.OwnerWaits, ArchivedAt: at}
 	for _, change := range item.StatusChanges {
 		archived.StatusChanges = append(archived.StatusChanges, ArchivedStatusChange(change))
 	}
@@ -529,7 +530,7 @@ func toArchived(item Item, at string) ArchivedItem {
 func sameArchived(a, b ArchivedItem) bool {
 	return a.ID == b.ID && a.Title == b.Title && a.Text == b.Text && a.CreatedAt == b.CreatedAt && reflect.DeepEqual(a.CreatedBy, b.CreatedBy) && a.Agent == b.Agent && a.Priority == b.Priority && a.Type == b.Type &&
 		slices.EqualFunc(a.Notes, b.Notes, sameArchivedNote) && slices.Equal(a.Repos, b.Repos) && slices.Equal(a.Topics, b.Topics) &&
-		slices.Equal(a.StatusChanges, b.StatusChanges) && slices.Equal(a.Assessments, b.Assessments) &&
+		slices.Equal(a.OwnerWaits, b.OwnerWaits) && slices.Equal(a.StatusChanges, b.StatusChanges) && slices.Equal(a.Assessments, b.Assessments) &&
 		(a.File == nil) == (b.File == nil) && (a.File == nil || *a.File == *b.File) &&
 		(a.WaitsOn == nil) == (b.WaitsOn == nil) && (a.WaitsOn == nil || *a.WaitsOn == *b.WaitsOn)
 }

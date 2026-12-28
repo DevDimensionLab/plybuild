@@ -1,7 +1,9 @@
 package backlog
 
 import (
+	"errors"
 	"maps"
+	"os"
 	"slices"
 	"time"
 )
@@ -12,7 +14,10 @@ const HistoryFrom = "2026-12-20T13:26:34Z"
 
 // A Period is half open. A zero end means still active. A zero start
 // identifies a current Epic binding whose start was never recorded.
-type Period struct{ Start, End time.Time }
+type Period struct {
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+}
 type Periods map[string][]Period
 
 type PhaseChange struct {
@@ -62,7 +67,7 @@ func (s Store) History(archive Archive, waiting, inWork Periods, now time.Time) 
 		if item.WaitsOn != nil && item.WaitsOn.Project == "" {
 			dependency = items[item.WaitsOn.Item].openPeriods(item.WaitsOn.At)
 		}
-		changes, err := item.history(from, now, waiting[item.ID], inWork[item.ID], dependency)
+		changes, err := item.history(from, now, append(slices.Clip(waiting[item.ID]), item.ownerWaits...), inWork[item.ID], dependency)
 		if err != nil {
 			result.Invalid = append(result.Invalid, InvalidFile{File: file, Error: item.ID + ": " + err.Error()})
 			return
@@ -85,7 +90,7 @@ func (s Store) History(archive Archive, waiting, inWork Periods, now time.Time) 
 }
 
 func (item ArchivedItem) historySummary() Summary {
-	s := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, Repos: item.Repos, Agent: item.Agent, Status: StatusDone, WaitsOn: item.WaitsOn}
+	s := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, Repos: item.Repos, Agent: item.Agent, Status: StatusDone, WaitsOn: item.WaitsOn, ownerWaits: item.OwnerWaits}
 	for _, v := range item.StatusChanges {
 		s.StatusChanges = append(s.StatusChanges, StatusChange(v))
 	}
@@ -239,4 +244,58 @@ func (item Summary) openPeriods(since string) []Period {
 		periods = append(periods, Period{Start: start})
 	}
 	return periods
+}
+
+func (s Store) KeepOwnerWait(archive Archive, id string, period Period, apply bool) error {
+	if apply {
+		if err := s.checkDirectory(); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(s.dir, 0755); err != nil {
+			return err
+		}
+		unlock, err := s.lockItemWrite()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	item, readErr := s.Read(id)
+	var missing *Error
+	if readErr != nil && !(errors.As(readErr, &missing) && missing.Class == ClassItemNotFound) {
+		return readErr
+	}
+	groups, invalid, err := archive.readAll()
+	if err != nil {
+		return err
+	}
+	if len(invalid) > 0 {
+		return archiveInvalid(invalid[0].File + ": " + invalid[0].Error)
+	}
+	for _, group := range groups {
+		i := slices.IndexFunc(group.Items, func(item ArchivedItem) bool { return item.ID == id })
+		if i < 0 {
+			continue
+		}
+		if readErr == nil {
+			return archiveConflict("complete the interrupted archive of " + id + " before cleaning its question")
+		}
+		if !apply || slices.Contains(group.Items[i].OwnerWaits, period) {
+			return nil
+		}
+		group.Items[i].OwnerWaits = append(group.Items[i].OwnerWaits, period)
+		raw, err := encodeIndented(group)
+		if err != nil {
+			return err
+		}
+		return archive.replace(archive.groupPath(group.Group), raw, 0644)
+	}
+	if readErr != nil {
+		return readErr
+	}
+	if !apply || slices.Contains(item.OwnerWaits, period) {
+		return nil
+	}
+	item.OwnerWaits = append(item.OwnerWaits, period)
+	return s.write(item)
 }

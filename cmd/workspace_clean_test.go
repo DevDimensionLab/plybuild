@@ -20,6 +20,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -553,7 +554,7 @@ func TestWorkspaceCleanWritesAReceiptInALoopRun(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "Removed 1 entries") || strings.Contains(out, "PlyLoopResult") {
 		t.Fatalf("clean in a loop run %q, %v", out, err)
 	}
-	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"},{"label":"Slettede oppdrag","value":0,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"}]}` + "\n"
+	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"},{"label":"Slettede oppdrag","value":0,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"}]}` + "\n"
 	if got := readLoopResult(t, result); got != want {
 		t.Fatalf("receipt %q", got)
 	}
@@ -656,7 +657,7 @@ func TestWorkspaceCleanRemovesAssignmentsDoneForMoreThanFortyEightHours(t *testi
 					t.Errorf("%s ASSIGNMENT-%d stored %v, want %v", filepath.Base(filepath.Dir(filepath.Dir(check.directory))), check.number, got, check.want)
 				}
 			}
-			want := fmt.Sprintf(`{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":0,"effect":"removed"},{"label":"Slettede oppdrag","value":%d,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"}]}`, removedCount) + "\n"
+			want := fmt.Sprintf(`{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":0,"effect":"removed"},{"label":"Slettede oppdrag","value":%d,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"}]}`, removedCount) + "\n"
 			if got := readLoopResult(t, receipt); got != want {
 				t.Fatalf("receipt %q, want %q", got, want)
 			}
@@ -809,5 +810,69 @@ func TestWorkspaceCleanExpiresUntakenMessagesAfterObservedAbsence(t *testing.T) 
 	}
 	if !strings.Contains(text, "Would remove 3 unanswered messages") || !strings.Contains(out, "Removed 3 unanswered messages") {
 		t.Errorf("preview %s, apply %s", text, out)
+	}
+}
+
+func TestWorkspaceCleanExpiresCardsFromAnswerOrWithdrawal(t *testing.T) {
+	d, root := viewFixture(t)
+	if _, err := workspace.AddProject(d.Dependencies, workspace.ProjectAddInput{ProjectID: "p", Name: "Project", Wrapper: root}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	hi := humaninput.Dependencies{Workspace: d, Now: func() time.Time { return now }}
+	ask := func(key string) string {
+		t.Helper()
+		q, err := humaninput.AskDraft(hi, root, humaninput.QuestionDraft{Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, ProjectID: "p", PublicationKey: key, ActivityID: "test", ActivityTitle: "Test", Provider: "codex", OriginCWD: root, Text: "Which?", Reason: "Choose.", AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q.QuestionID
+	}
+	answer, withdrawn, boundary, waiting := ask("answer"), ask("withdrawn"), ask("boundary"), ask("waiting")
+	text := "ok"
+	preview, err := humaninput.PreviewAnswer(hi, root, answer, "request-one", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: &text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, err := humaninput.Apply(hi, root, preview.Request); err != nil || status.State != humaninput.StatusRecorded {
+		t.Fatalf("apply: %v %v", status, err)
+	}
+	if _, err := humaninput.Withdraw(hi, root, withdrawn, "Closed"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Nanosecond)
+	if _, err := humaninput.Withdraw(hi, root, boundary, "Closed"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(48 * time.Hour)
+	if _, err := humaninput.Continue(hi, root, answer, "", "", "Continued"); err != nil {
+		t.Fatal(err)
+	}
+	d.WorkClock = workspaceListClock{now}
+	env := workspaceCleanTestEnv(t)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{{[]string{"--dry-run"}, "Would remove 2 cards"}, {nil, "Removed 2 cards"}, {nil, "Removed 0 cards"}} {
+		out, err := executeWorkspaceClean(t, d, env, tc.args...)
+		if err != nil || !strings.Contains(out, tc.want+"\n") {
+			t.Fatalf("clean: %s %v", out, err)
+		}
+	}
+	for _, id := range []string{boundary, waiting} {
+		if _, err := humaninput.Show(hi, root, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	work, err := workspace.DefinedProjectWork(root, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{answer, withdrawn} {
+		for _, dir := range []string{"questions", "answers", "withdrawals", "continuations", "receipts"} {
+			if _, err := os.Lstat(filepath.Join(work.HumanInput(), dir, id+".json")); !os.IsNotExist(err) {
+				t.Fatalf("%s/%s: %v", dir, id, err)
+			}
+		}
 	}
 }

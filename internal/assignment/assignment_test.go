@@ -677,7 +677,7 @@ func TestReadFilesWithAndWithoutRefs(t *testing.T) {
 // stored once and read back, and a file without them has none.
 func TestAddWithApprovalRoundTrips(t *testing.T) {
 	s, dir := testStore(t)
-	approval := &Approval{QuestionID: "hiq_00000000000000000000000000000001", OptionID: "godta"}
+	approval := &Approval{QuestionID: "hiq_00000000000000000000000000000001", OptionID: "godta", AnsweredAt: "2026-12-01T12:00:00Z"}
 	added, err := s.WithApproval(approval).AddMessage("Bygg B3", "text\n", []string{"ply"}, nil, "ply-planner", "plyapp-plan")
 	if err != nil || !reflect.DeepEqual(added.Approval, approval) {
 		t.Fatalf("add %+v %v", added, err)
@@ -689,7 +689,9 @@ func TestAddWithApprovalRoundTrips(t *testing.T) {
 	contents, err := os.ReadFile(filepath.Join(dir, "ASSIGNMENT-1.json"))
 	if err != nil || !strings.Contains(string(contents), `"approval": {
     "question_id": "hiq_00000000000000000000000000000001",
-    "option_id": "godta"
+    "option_id": "godta",
+    "answered_at": "2026-12-01T12:00:00Z",
+    "comment": null
   }`) {
 		t.Fatalf("file %s %v", contents, err)
 	}
@@ -717,9 +719,10 @@ func TestApprovalIsValidatedBeforeAnyWriteAndOnRead(t *testing.T) {
 		requireAbsent(t, filepath.Join(dir, "ASSIGNMENT-1.json"))
 	}
 	for name, field := range map[string]string{
-		"not an object":  `"approval":"hiq_1"`,
-		"empty option":   `"approval":{"question_id":"hiq_1","option_id":""}`,
-		"unknown member": `"approval":{"question_id":"hiq_1","option_id":"godta","extra":1}`,
+		"not an object":       `"approval":"hiq_1"`,
+		"missing answer time": `"approval":{"question_id":"hiq_1","option_id":"godta"}`,
+		"empty option":        `"approval":{"question_id":"hiq_1","option_id":""}`,
+		"unknown member":      `"approval":{"question_id":"hiq_1","option_id":"godta","extra":1}`,
 	} {
 		writeRaw(t, dir, "ASSIGNMENT-1.json", strings.Replace(validFile("ASSIGNMENT-1"), "}", ","+field+"}", 1))
 		if _, err := s.Read("ASSIGNMENT-1"); err == nil {

@@ -16,6 +16,8 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
@@ -79,21 +81,22 @@ type workspaceCleanNotice struct {
 	Error   string `json:"error,omitempty"`
 }
 
-type workspaceCleanAssignments struct {
+type workspaceCleanDeletions struct {
 	Deleted     int  `json:"deleted"`
 	WouldDelete *int `json:"would_delete,omitempty"`
 }
 
 type workspaceCleanResult struct {
-	DryRun      bool                      `json:"dry_run"`
-	Deleted     workspaceCleanCount       `json:"deleted"`
-	WouldDelete *workspaceCleanPreview    `json:"would_delete,omitempty"`
-	Assignments workspaceCleanAssignments `json:"assignments"`
-	Unanswered  workspaceCleanAssignments `json:"unanswered_messages"`
-	Failures    []workspaceCleanIssue     `json:"failures"`
-	Areas       []workspaceCleanArea      `json:"areas"`
-	DiskUsed    *float64                  `json:"disk_used_percent"`
-	Alerts      []workspaceCleanNotice    `json:"alerts"`
+	DryRun      bool                    `json:"dry_run"`
+	Deleted     workspaceCleanCount     `json:"deleted"`
+	WouldDelete *workspaceCleanPreview  `json:"would_delete,omitempty"`
+	Assignments workspaceCleanDeletions `json:"assignments"`
+	Unanswered  workspaceCleanDeletions `json:"unanswered_messages"`
+	Cards       workspaceCleanDeletions `json:"cards"`
+	Failures    []workspaceCleanIssue   `json:"failures"`
+	Areas       []workspaceCleanArea    `json:"areas"`
+	DiskUsed    *float64                `json:"disk_used_percent"`
+	Alerts      []workspaceCleanNotice  `json:"alerts"`
 }
 
 func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *cobra.Command {
@@ -106,6 +109,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			"when Herdr cannot be read, every post is kept, and a linked directory or post is never followed or removed. " +
 			"In every Project, delete the Assignments that were marked done more than two days ago, each with its lifecycle and delivery log. " +
 			"Delete available messages to delegates, developers and reviewers when both the message and the observed absence of its recipient are more than two days old. Keep messages to defined agents. " +
+			"Delete cards more than 48 hours after their answer or withdrawal. Keep linked backlog waiting periods. " +
 			"Remove symbolic links without following them. Report deletions, errors and the sizes of workspace temp and repository .build directories. " +
 			"Notify once per day for a workspace disk above 80% used or a repository .build directory above 50 GB. Use --dry-run to preview.",
 		Args: viewNoArgs,
@@ -134,9 +138,11 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 				result.WouldDelete = &workspaceCleanPreview{Paths: []string{}}
 				result.Assignments.WouldDelete = new(int)
 				result.Unanswered.WouldDelete = new(int)
+				result.Cards.WouldDelete = new(int)
 			}
 			now := d.WorkClock.Now()
 			result.cleanTemp(dir, now.Add(-workspaceCleanAge))
+			result.cleanCards(root, projects.Projects, now.Add(-humaninput.Retention))
 			result.cleanProjectData(env, root, projects.Projects, d.WorkClock.Now)
 			result.measureBuilds(d, root, projects)
 			result.addAlerts(env, root)
@@ -147,6 +153,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 				loop.Count{Label: "Slettet", Value: result.Deleted.Entries, Effect: loop.Removed},
 				loop.Count{Label: "Slettede oppdrag", Value: result.Assignments.Deleted, Effect: loop.Removed},
 				loop.Count{Label: "Slettede ubesvarte meldinger", Value: result.Unanswered.Deleted, Effect: loop.Removed},
+				loop.Count{Label: "Slettede kort", Value: result.Cards.Deleted, Effect: loop.Removed},
 			)
 		},
 	}
@@ -236,6 +243,35 @@ func (r *workspaceCleanResult) cleanTemp(root *os.Root, cutoff time.Time) {
 		}
 	}
 	area.Bytes = r.measureArea(tmp, path)
+}
+
+func (r *workspaceCleanResult) cleanCards(root string, projects []workspace.ProjectRecord, cutoff time.Time) {
+	for _, project := range projects {
+		work, err := project.Work(root)
+		if err != nil {
+			r.failure(string(project.ID), err)
+			continue
+		}
+		count, err := humaninput.RemoveExpired(work, cutoff, !r.DryRun, func(id string, p backlog.Period) error {
+			dir, err := project.Data().Backlog()
+			if err != nil {
+				return err
+			}
+			archive, err := project.Data().BacklogArchive()
+			if err != nil {
+				return err
+			}
+			return backlog.Open(dir).KeepOwnerWait(backlog.OpenArchive(archive, project.Wrapper), id, p, !r.DryRun)
+		})
+		if err != nil {
+			r.failure(work.HumanInput(), err)
+		}
+		if r.DryRun {
+			*r.Cards.WouldDelete += count
+		} else {
+			r.Cards.Deleted += count
+		}
+	}
 }
 
 func (r *workspaceCleanResult) cleanAssignments(projects []workspace.ProjectRecord, doneBefore time.Time, recipients map[string][]agentregister.Record) {
@@ -620,10 +656,10 @@ func writeWorkspaceClean(c *cobra.Command, r workspaceCleanResult) error {
 	if r.DryRun {
 		lines = append(lines, fmt.Sprintf("Would remove %d entries (%d bytes)", r.WouldDelete.Entries, r.WouldDelete.Bytes))
 		lines = append(lines, r.WouldDelete.Paths...)
-		lines = append(lines, fmt.Sprintf("Would remove %d done assignments", *r.Assignments.WouldDelete), fmt.Sprintf("Would remove %d unanswered messages", *r.Unanswered.WouldDelete))
+		lines = append(lines, fmt.Sprintf("Would remove %d done assignments", *r.Assignments.WouldDelete), fmt.Sprintf("Would remove %d unanswered messages", *r.Unanswered.WouldDelete), fmt.Sprintf("Would remove %d cards", *r.Cards.WouldDelete))
 	} else {
 		lines = append(lines, fmt.Sprintf("Removed %d entries (%d bytes)", r.Deleted.Entries, r.Deleted.Bytes))
-		lines = append(lines, fmt.Sprintf("Removed %d done assignments", r.Assignments.Deleted), fmt.Sprintf("Removed %d unanswered messages", r.Unanswered.Deleted))
+		lines = append(lines, fmt.Sprintf("Removed %d done assignments", r.Assignments.Deleted), fmt.Sprintf("Removed %d unanswered messages", r.Unanswered.Deleted), fmt.Sprintf("Removed %d cards", r.Cards.Deleted))
 	}
 	for _, issue := range r.Failures {
 		lines = append(lines, fmt.Sprintf("%s: %s", issue.Path, issue.Error))
