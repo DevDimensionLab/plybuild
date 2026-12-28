@@ -74,22 +74,24 @@ type File struct {
 
 // Publication is the content of publication.json.
 type Publication struct {
-	Kind           string `json:"kind"`
-	SchemaVersion  int    `json:"schema_version"`
-	Project        string `json:"project"`
-	Repo           string `json:"repo,omitempty"`
-	Module         string `json:"module,omitempty"`
-	Category       string `json:"category"`
-	Agent          string `json:"agent,omitempty"`
-	Plan           string `json:"plan,omitempty"`
-	Run            string `json:"run"`
-	PublishedAt    string `json:"published_at"`
-	Actor          string `json:"actor,omitempty"`
-	ConversationID string `json:"conversation_id,omitempty"`
-	Title          string `json:"title"`
-	Entry          string `json:"entry"`
-	Source         string `json:"source,omitempty"`
-	Files          []File `json:"files"`
+	Kind           string   `json:"kind"`
+	SchemaVersion  int      `json:"schema_version"`
+	Project        string   `json:"project"`
+	Repo           string   `json:"repo,omitempty"`
+	Module         string   `json:"module,omitempty"`
+	Category       string   `json:"category"`
+	Agent          string   `json:"agent,omitempty"`
+	Plan           string   `json:"plan,omitempty"`
+	Run            string   `json:"run"`
+	PublishedAt    string   `json:"published_at"`
+	Actor          string   `json:"actor,omitempty"`
+	ConversationID string   `json:"conversation_id,omitempty"`
+	Title          string   `json:"title"`
+	Entry          string   `json:"entry"`
+	Source         string   `json:"source,omitempty"`
+	Files          []File   `json:"files"`
+	Deliveries     []string `json:"deliveries,omitempty"`
+	BacklogItems   []string `json:"backlog_items,omitempty"`
 }
 
 // Withdrawal is the content of withdrawn.json: the runs of the path up to and
@@ -134,6 +136,7 @@ type Request struct {
 	Project, Repo, Module, Category, Agent, Plan, Dir, Entry, Title, Source, Actor string
 	ConversationID                                                                 string
 	ReviewChanges                                                                  []ReviewChange
+	Deliveries, BacklogItems                                                       []string
 }
 
 // Filter selects runs for List; empty fields match everything. Without
@@ -362,6 +365,10 @@ func collect(dir string) ([]sourceFile, error) {
 // Publish validates r and its files before any effect, then stores a new run.
 // A retention failure is returned with the stored view.
 func (s Store) Publish(r Request) (View, error) {
+	return s.PublishWithCommit(r, func(commit func() error) error { return commit() })
+}
+
+func (s Store) PublishWithCommit(r Request, withCommit func(commit func() error) error) (View, error) {
 	relative, err := location(r.Repo, r.Module, r.Category, r.Agent)
 	if err != nil {
 		return View{}, err
@@ -389,8 +396,8 @@ func (s Store) Publish(r Request) (View, error) {
 		if err := prepareReview(r, files); err != nil {
 			return View{}, err
 		}
-	} else if r.ReviewChanges != nil {
-		return View{}, invalid("review changes require --category review")
+	} else if r.ReviewChanges != nil || len(r.Deliveries) != 0 || len(r.BacklogItems) != 0 {
+		return View{}, invalid("review changes and links require --category review")
 	}
 	if err := os.MkdirAll(filepath.Join(s.root, relative), 0o755); err != nil {
 		return View{}, ioError("create publication directory", err)
@@ -399,7 +406,7 @@ func (s Store) Publish(r Request) (View, error) {
 	if err != nil {
 		return View{}, ioError("lock publications", err)
 	}
-	v, err := s.store(r, relative, files)
+	v, err := s.store(r, relative, files, withCommit)
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
 		err = &Error{Class: ClassIOError, Detail: fmt.Sprintf("run %s was stored; releasing the lock failed", v.Run)}
 	}
@@ -415,7 +422,7 @@ func containsFile(files []sourceFile, name string) bool {
 	return false
 }
 
-func (s Store) store(r Request, relative string, files []sourceFile) (View, error) {
+func (s Store) store(r Request, relative string, files []sourceFile, withCommit func(func() error) error) (View, error) {
 	directory := filepath.Join(s.root, relative)
 	runs, err := runNames(directory)
 	if err != nil {
@@ -435,12 +442,13 @@ func (s Store) store(r Request, relative string, files []sourceFile) (View, erro
 	run := runName(at, hex.EncodeToString(random))
 	temp := filepath.Join(directory, "."+run+tempSuffix)
 	p := Publication{Kind: Kind, SchemaVersion: SchemaVersion, Project: r.Project, Repo: r.Repo, Module: storedModule(r.Module), Category: r.Category, Agent: r.Agent,
-		Plan: r.Plan, Run: run, PublishedAt: at.Format(time.RFC3339), Actor: r.Actor, ConversationID: r.ConversationID, Title: r.Title, Entry: r.Entry, Source: r.Source}
+		Plan: r.Plan, Run: run, PublishedAt: at.Format(time.RFC3339), Actor: r.Actor, ConversationID: r.ConversationID, Title: r.Title, Entry: r.Entry, Source: r.Source,
+		Deliveries: r.Deliveries, BacklogItems: r.BacklogItems}
 	if p.Files, err = copyRun(temp, files); err == nil {
 		err = writeMetadata(filepath.Join(temp, metadataName), p)
 	}
 	if err == nil {
-		err = os.Rename(temp, filepath.Join(directory, run))
+		err = withCommit(func() error { return os.Rename(temp, filepath.Join(directory, run)) })
 	}
 	if err != nil {
 		_ = os.RemoveAll(temp)
@@ -621,7 +629,7 @@ func (s Store) prune(directory string) error {
 	kept := 0
 	for i := len(runs) - 1; i >= 0; i-- {
 		p, err := decodeMetadata(filepath.Join(directory, runs[i]))
-		if err != nil || (p.Plan != "" && (s.planDone == nil || !s.planDone(p.Plan))) {
+		if err != nil || len(p.Deliveries) != 0 || (p.Plan != "" && (s.planDone == nil || !s.planDone(p.Plan))) {
 			continue // an unreadable run is reported by list, never removed
 		}
 		if kept++; kept <= keepWithout {
@@ -717,6 +725,10 @@ func (s Store) Show(repo, module, category, agent, run string) (View, error) {
 // List returns the runs matching f, newest first; without f.All only the
 // newest matching run of each path.
 func (s Store) List(f Filter) (ListResult, error) {
+	return s.list(f, false)
+}
+
+func (s Store) list(f Filter, includeWithdrawn bool) (ListResult, error) {
 	result := ListResult{Items: []View{}, Invalid: []InvalidRun{}}
 	if f.Module != "" && f.Modules {
 		return result, invalid("--module and --modules exclude each other")
@@ -734,15 +746,17 @@ func (s Store) List(f Filter) (ListResult, error) {
 		if err != nil {
 			return result, err
 		}
-		if w, found, err := readWithdrawal(directory); err != nil {
-			// An unreadable withdrawal hides nothing and is reported like an unreadable run.
-			result.Invalid = append(result.Invalid, s.invalidRun(filepath.Join(directory, withdrawName), err))
-		} else if found {
-			runs = after(runs, w.Through)
-		}
-		share, err := shareOf(directory)
-		if err != nil {
-			result.Invalid = append(result.Invalid, s.invalidRun(filepath.Join(directory, shareName), err))
+		var share *ShareRecord
+		if !includeWithdrawn {
+			if w, found, err := readWithdrawal(directory); err != nil {
+				result.Invalid = append(result.Invalid, s.invalidRun(filepath.Join(directory, withdrawName), err))
+			} else if found {
+				runs = after(runs, w.Through)
+			}
+			share, err = shareOf(directory)
+			if err != nil {
+				result.Invalid = append(result.Invalid, s.invalidRun(filepath.Join(directory, shareName), err))
+			}
 		}
 		for i := len(runs) - 1; i >= 0; i-- {
 			run := filepath.Join(directory, runs[i])

@@ -125,6 +125,20 @@ func validateDraft(q QuestionDraft) error { return checkDraft(q, false) }
 // whether or not the last one is OtherOption.
 func validateStored(q QuestionDraft) error { return checkDraft(q, true) }
 
+func CheckBacklogItemIDs(ids []string) error {
+	if len(ids) > MaxBacklogItems {
+		return fail(CodeInvalidDraft, "backlog_items has at most 32 IDs")
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if !backlog.ValidID(id) || seen[id] {
+			return fail(CodeInvalidDraft, "backlog_items must be unique backlog item IDs such as 20261218-9f916047")
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
 func checkDraft(q QuestionDraft, stored bool) error {
 	bad := func(detail string) error { return fail(CodeInvalidDraft, detail) }
 	switch {
@@ -154,15 +168,9 @@ func checkDraft(q QuestionDraft, stored bool) error {
 		return bad("options must be an array")
 	case len(q.Plans) > MaxPlanLinks:
 		return bad("plans has at most 32 references")
-	case len(q.BacklogItems) > MaxBacklogItems:
-		return bad("backlog_items has at most 32 IDs")
 	}
-	seen := map[string]bool{}
-	for _, id := range q.BacklogItems {
-		if !backlog.ValidID(id) || seen[id] {
-			return bad("backlog_items must be unique backlog item IDs such as 20261218-9f916047")
-		}
-		seen[id] = true
+	if err := CheckBacklogItemIDs(q.BacklogItems); err != nil {
+		return err
 	}
 	seenPlans := make(map[string]bool)
 	for _, ref := range q.Plans {

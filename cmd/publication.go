@@ -59,7 +59,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 		Short: "Publish, list, show and withdraw runs that other applications deliver through Ply",
 		Long: "A run is a finished result of an application, such as a code map or a workflow view, stored unchanged with publication.json written by Ply.\n" +
 			"Runs live in <project wrapper>/data/publications/,\n" +
-			"as <repo-id or _project>/<category>/[<agent>/]<run>/. A published run is never changed; Ply keeps every run with --plan whose plan is not done and the newest two other runs per path.\n" +
+			"as <repo-id or _project>/<category>/[<agent>/]<run>/. A published run is never changed; Ply keeps review runs linked with --delivery, every run with --plan whose plan is not done and the newest two other runs per path.\n" +
 			"--module <path> (with --repo) selects a module of the repo, such as a directory with pom.xml; its runs stand beside the repo's own and are listed only with --module or --modules.\n" +
 			"Withdraw hides the runs of a path from list until the next publish; it removes nothing.\n" +
 			"Without --project the single Project whose wrapper contains the current directory is used.",
@@ -144,15 +144,20 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			"--entry names the file to open; --plan links the run to a plan of the Project, which must exist; --source is a short producer ID such as a commit.\n" +
 			"--category review requires review.json with format_version 2 and a non-empty title. Optional images must list .png or .svg files at the root of --dir and include every inline image in a Markdown entry. Optional video and poster must name files at the root of --dir. A video must be a readable mp4 of at least 6 seconds; optional video_steps (a positive integer, requires video) raises that to 6 seconds per step. Optional image_density maps a listed .png file name to 1, 2 or 3 (pixels per displayed point; unlisted images have 1).\n" +
 			"With --category review, --epic fills changes in the stored review.json from every repository bound to that Epic. The source review.json must omit changes.\n" +
-			"With --category review, --text, --reason, --activity-id and --activity-title ask a question scoped to the publication's Project and repository with the key review/<run>. Repeat --option, --label and --consequence for 2–5 custom choices, or omit them for Godta and Avvis. Ply adds Annet as the last choice. Repeat --backlog-item for up to 32 backlog items in the Project that wait on the answer. With --plan the question also waits on that plan, so ply plan show lists it until it is answered. The question requires CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID and adds question_id to the result.\n" +
+			"With --category review, --text, --reason, --activity-id and --activity-title ask a question scoped to the publication's Project and repository with the key review/<run>. Repeat --option, --label and --consequence for 2–5 custom choices, or omit them for Godta and Avvis. Ply adds Annet as the last choice. Repeat --backlog-item for up to 32 distinct backlog items in the Project. The run lists the items, and a question makes them wait on the answer. With --plan the question also waits on that plan, so ply plan show lists it until it is answered. The question requires CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID and adds question_id to the result.\n" +
+			"With --category review, repeat --delivery <epic>.<repo> to link existing deliveries in the Project. With --delivery and no question flags, --backlog-item links an active or archived Project backlog item to the run without asking a question.\n" +
 			"Symlinks, publication.json at the top, and more than 1000 files are refused before anything is stored. The actor is --actor or PLY_ACTOR.\n" +
 			"The stored run is recorded as material on the ply loop run it belongs to (see ply loop runs --help).",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			asked := slices.DeleteFunc(slices.Clone(questionFlagNames), func(name string) bool { return !cmd.Flags().Changed(name) })
+			if len(request.Deliveries) != 0 && len(asked) == 1 && asked[0] == "backlog-item" {
+				asked = nil
+			}
 			ask := len(asked) != 0
+			request.BacklogItems = questionFlags.draft.BacklogItems
 			useEpic := cmd.Flags().Changed("epic")
-			if (ask || useEpic) && request.Category != publication.ReviewCategory {
-				return publicationInvalidArguments("--epic and question flags require --category review")
+			if (ask || useEpic || len(request.Deliveries) != 0) && request.Category != publication.ReviewCategory {
+				return publicationInvalidArguments("--epic, --delivery and question flags require --category review")
 			}
 			s, err := open()
 			if err != nil {
@@ -164,6 +169,11 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			}
 			if request.Plan != "" {
 				if err := checkPublicationPlan(resolved, request.Plan); err != nil {
+					return err
+				}
+			}
+			if !ask {
+				if err := checkPublicationBacklogItems(resolved, request.BacklogItems); err != nil {
 					return err
 				}
 			}
@@ -186,7 +196,13 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 				request.Actor = os.Getenv("PLY_ACTOR")
 			}
 			request.ConversationID = publisherConversation()
-			v, err := s.Publish(request)
+			var v publication.View
+			if len(request.Deliveries) != 0 {
+				slices.Sort(request.Deliveries)
+				v, err = publishWithDeliveries(s, resolved, request)
+			} else {
+				v, err = s.Publish(request)
+			}
 			if v.Run == "" {
 				return err
 			}
@@ -214,13 +230,14 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 	publishCommand.Flags().StringVar(&request.Source, "source", "", "short producer ID such as a commit")
 	publishCommand.Flags().StringVar(&request.Actor, "actor", "", "who publishes (default: PLY_ACTOR)")
 	publishCommand.Flags().StringVar(&epic, "epic", "", "Epic whose repository changes fill the stored review.json")
+	publishCommand.Flags().StringArrayVar(&request.Deliveries, "delivery", nil, "link a delivery ID <epic>.<repo> to the review (repeatable)")
 	questionFlags.bind(publishCommand)
 
 	listCommand := addFlags(&cobra.Command{
 		Use:   "list",
 		Short: "List the newest run of every path, newest first",
 		Long: "Filters select runs before the newest of each path is taken; --all lists every kept run.\n" +
-			"Runs whose publication.json cannot be read are listed under invalid.",
+			"Runs whose publication.json cannot be read are listed under invalid. Review runs show linked deliveries and backlog items when present. Use ply delivery list for delivery status and installation time.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := open()
 			if err != nil {
@@ -228,6 +245,9 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			}
 			result, err := s.List(filter)
 			if err != nil {
+				return err
+			}
+			if err := addApprovedDeliveries(resolved, result.Items); err != nil {
 				return err
 			}
 			if format == "json" {
@@ -254,7 +274,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 	showCommand := addFlags(&cobra.Command{
 		Use:   "show --category <category> [--run <run>]",
 		Short: "Show one run with the absolute path of its directory",
-		Long:  "Without --repo the run of the whole Project is shown; without --run the newest run of the path.",
+		Long:  "Without --repo the run of the whole Project is shown; without --run the newest run of the path. Review runs show linked deliveries and backlog items when present.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := open()
 			if err != nil {
@@ -264,7 +284,11 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			if err != nil {
 				return err
 			}
-			return readback(cmd, v)
+			views := []publication.View{v}
+			if err := addApprovedDeliveries(resolved, views); err != nil {
+				return err
+			}
+			return readback(cmd, views[0])
 		},
 	})
 	showCommand.Flags().StringVar(&showRepo, "repo", "", "repo ID (default: the whole Project)")
@@ -405,6 +429,7 @@ func publicationText(v publication.View) string {
 	out.WriteString("\n")
 	writeField(&out, "", "plan", v.Plan)
 	writeField(&out, "", "source", v.Source)
+	writePublicationLinks(&out, v)
 	fmt.Fprintf(&out, "entry: %s (%d files)\npath: %s\n", v.Entry, len(v.Files), v.Path)
 	return out.String()
 }
@@ -425,6 +450,7 @@ func publicationListText(result publication.ListResult) string {
 	}
 	for _, v := range result.Items {
 		fmt.Fprintf(&out, "%s %s %s\n", publicationSubject(v), v.Run, v.Title)
+		writePublicationLinks(&out, v)
 	}
 	for _, invalid := range result.Invalid {
 		fmt.Fprintf(&out, "warning: invalid run %s: %s\n", invalid.Run, invalid.Error)

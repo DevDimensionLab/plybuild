@@ -180,10 +180,7 @@ func lock(dir, repo string) (func(), error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fail(ClassIO, "create delivery directory: %v", err)
 	}
-	l, err := filelock.Acquire(filepath.Join(dir, repo+".lock"), filelock.Options{Nonblocking: true})
-	if errors.Is(err, filelock.ErrBusy) {
-		return nil, fail(ClassState, "a delivery to %s is running in another process", repo)
-	}
+	l, err := filelock.Acquire(filepath.Join(dir, repo+".lock"), filelock.Options{})
 	if err != nil {
 		return nil, fail(ClassIO, "lock deliveries to %s: %v", repo, err)
 	}

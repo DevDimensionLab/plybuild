@@ -302,6 +302,11 @@ func TestDeliveryAcceptChecksApprovalIntegratesAndPushes(t *testing.T) {
 			if rec.Status != "integrated" || rec.Basis != "approval" || rec.QuestionID != id || rec.IntegratedOID != head || loopGit(t, f.repo, "rev-parse", "HEAD^") != f.base || loopGit(t, f.remote, "rev-parse", "refs/heads/main") != head {
 				t.Fatalf("record %+v", rec)
 			}
+			shown, err := runPublication(t, f.root, "show", "--project", "project", "--repo", "repo", "--category", "review", "--agent", "reviewer", "--format", "json")
+			var review publication.View
+			if err != nil || json.Unmarshal([]byte(shown), &review) != nil || !slices.Equal(review.Deliveries, []string{"epic.repo"}) {
+				t.Fatalf("approved review delivery: %s, %v", shown, err)
+			}
 		})
 	}
 }

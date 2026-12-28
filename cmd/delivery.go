@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
@@ -153,7 +154,7 @@ func newDeliveryListCommand(d taskwork.Dependencies) *cobra.Command {
 	c := &cobra.Command{
 		Use:     "list",
 		Short:   "List the Project's deliveries, oldest first",
-		Long:    "JSON is " + delivery.ListKind + " (schemas/ply-delivery-list-v1). status is integrated, installed, install_failed or reverted; installed_commit is what installed_commit reported, the commit that runs.",
+		Long:    "JSON is " + delivery.ListKind + " (schemas/ply-delivery-list-v1). status is integrated, installed, install_failed or reverted; installed_commit is what installed_commit reported, the commit that runs. publication_key identifies the linked review run, including reviews published after delivery.",
 		Example: "  ply delivery list --project ply --format json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -172,6 +173,21 @@ func newDeliveryListCommand(d taskwork.Dependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if slices.ContainsFunc(records, func(rec delivery.Record) bool { return rec.PublicationKey == nil }) {
+				publications, err := resolved.Data().Publications()
+				if err != nil {
+					return err
+				}
+				keys, err := publication.Open(publications).ReviewDeliveryKeys(string(resolved.ID))
+				if err != nil {
+					return err
+				}
+				for i := range records {
+					if key, linked := keys[records[i].ID]; linked && records[i].PublicationKey == nil {
+						records[i].PublicationKey = &key
+					}
+				}
+			}
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {
 					Kind          string            `json:"kind"`
@@ -183,6 +199,16 @@ func newDeliveryListCommand(d taskwork.Dependencies) *cobra.Command {
 			for _, rec := range records {
 				if err := writeDelivery(cmd.OutOrStdout(), "text", rec); err != nil {
 					return err
+				}
+				if rec.InstalledAt != nil {
+					if _, err := fmt.Fprintln(cmd.OutOrStdout(), "  installed_at:", *rec.InstalledAt); err != nil {
+						return err
+					}
+				}
+				if rec.PublicationKey != nil {
+					if _, err := fmt.Fprintln(cmd.OutOrStdout(), "  publication_key:", *rec.PublicationKey); err != nil {
+						return err
+					}
 				}
 			}
 			return nil

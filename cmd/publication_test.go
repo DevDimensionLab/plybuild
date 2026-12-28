@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -20,6 +21,8 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/delivery"
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -342,10 +345,11 @@ func TestPublicationPublishReviewQuestionCarriesBacklogItems(t *testing.T) {
 	dir := producerDir(t, root, "review", map[string]string{
 		"review.json": `{"format_version":2,"title":"Review"}`,
 	})
-	out, err := runPublication(t, origin, "publish", "--project", "a", "--repo", "a-lib", "--category", "review",
+	args := []string{"publish", "--project", "a", "--repo", "a-lib", "--category", "review",
 		"--dir", dir, "--entry", "review.json", "--title", "Review", "--format", "json",
 		"--activity-id", "review", "--activity-title", "Review", "--text", "Godta?", "--reason", "Saken venter.",
-		"--backlog-item", item.ID)
+		"--backlog-item", item.ID}
+	out, err := runPublication(t, origin, args...)
 	var published struct {
 		QuestionID string `json:"question_id"`
 	}
@@ -360,6 +364,285 @@ func TestPublicationPublishReviewQuestionCarriesBacklogItems(t *testing.T) {
 		ActivityID: "review", ActivityTitle: "Review", Text: "Godta?", Reason: "Saken venter.", BacklogItems: q.BacklogItems}}.recoveryCommand()
 	if !strings.Contains(recovery, " --backlog-item='"+item.ID+"'") {
 		t.Fatalf("recovery command lacks the backlog item: %s", recovery)
+	}
+	writePublicationDeliveryRecord(t, project, delivery.Record{ID: "finished.a-lib", Status: delivery.StatusIntegrated, Basis: delivery.BasisMandate})
+	linked, err := runPublication(t, origin, append(args, "--delivery", "finished.a-lib")...)
+	if err != nil || json.Unmarshal([]byte(linked), &published) != nil || published.QuestionID == "" || published.QuestionID == q.QuestionID {
+		t.Fatalf("publish review with delivery and question: %s, %v", linked, err)
+	}
+	runs := listJSON(t, origin, "--project", "a", "--repo", "a-lib", "--all")
+	if len(runs.Items) != 2 {
+		t.Fatalf("list review runs: %+v", runs.Items)
+	}
+	for _, run := range runs.Items {
+		if !slices.Equal(run.BacklogItems, []string{item.ID}) {
+			t.Errorf("list backlog items for %s: %v", run.Run, run.BacklogItems)
+		}
+		shown, err := runPublication(t, origin, "show", "--project", "a", "--repo", "a-lib", "--category", "review", "--run", run.Run, "--format", "json")
+		var review publication.View
+		if err != nil || json.Unmarshal([]byte(shown), &review) != nil || !slices.Equal(review.BacklogItems, []string{item.ID}) {
+			t.Errorf("show backlog items: %s, %v", shown, err)
+		}
+	}
+}
+
+func writePublicationDeliveryRecord(t *testing.T, project workspace.ProjectRecord, rec delivery.Record) string {
+	t.Helper()
+	dir, err := project.Data().Deliveries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	epic, repo, _ := strings.Cut(rec.ID, ".")
+	rec.ProjectID, rec.EpicID, rec.RepoID = string(project.ID), epic, repo
+	record := struct {
+		Kind          string `json:"kind"`
+		SchemaVersion int    `json:"schema_version"`
+		delivery.Record
+	}{delivery.RecordKind, 1, rec}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, rec.ID+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestPublicationPublishReviewLinksDeliveriesWithoutQuestion(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	root := createWorkspaceWithQuestionRepos(t)
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"first.a-app", "second.a-lib"}
+	installed := "2026-12-28T10:00:00Z"
+	for _, id := range ids {
+		writePublicationDeliveryRecord(t, project, delivery.Record{
+			ID: id, Basis: delivery.BasisMandate, Status: delivery.StatusInstalled, InstalledAt: &installed,
+		})
+	}
+	backlogDir, err := project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := backlog.Open(backlogDir)
+	item, err := items.Add("Delivered review", "Review the delivery", "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := project.Data().BacklogArchive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.SetStatus(item.ID, backlog.StatusDone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.Archive(item.ID, backlog.OpenArchive(archive, project.Wrapper), "work", true); err != nil {
+		t.Fatal(err)
+	}
+	dir := producerDir(t, root, "review", map[string]string{
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
+	args := []string{"publish", "--project", "a", "--category", "review", "--dir", dir,
+		"--entry", "review.json", "--title", "Review", "--format", "json", "--backlog-item", item.ID}
+	_, err = runPublication(t, root, append(args, "--delivery", ids[0], "--delivery", "missing.a-lib")...)
+	if e, ok := errors.AsType[*delivery.Error](err); !ok || e.Class != delivery.ClassNotFound {
+		t.Fatalf("unknown delivery: %v", err)
+	}
+	if runs := listJSON(t, root, "--project", "a", "--category", "review", "--all"); len(runs.Items) != 0 {
+		t.Fatalf("publication stored despite unknown delivery: %+v", runs.Items)
+	}
+	args = append(args, "--delivery", ids[0], "--delivery", ids[1])
+	out, err := runPublication(t, root, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type links struct {
+		Run          string   `json:"run"`
+		Deliveries   []string `json:"deliveries"`
+		BacklogItems []string `json:"backlog_items"`
+		QuestionID   string   `json:"question_id"`
+	}
+	checkLinks := func(out string) links {
+		t.Helper()
+		var got links
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Run == "" || !reflect.DeepEqual(got.Deliveries, ids) || !reflect.DeepEqual(got.BacklogItems, []string{item.ID}) || got.QuestionID != "" {
+			t.Fatalf("publication links: %+v", got)
+		}
+		return got
+	}
+	run := checkLinks(out).Run
+	show, err := runPublication(t, root, "show", "--project", "a", "--category", "review", "--run", run, "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkLinks(show)
+	list, err := runPublication(t, root, "list", "--project", "a", "--category", "review", "--all", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(list), &runs); err != nil || len(runs.Items) != 1 {
+		t.Fatalf("list: %s, %v", list, err)
+	}
+	checkLinks(string(runs.Items[0]))
+	var deliveryOut bytes.Buffer
+	command := newDeliveryListCommand(taskwork.Dependencies{Dependencies: workspace.SystemDependenciesAt(root)})
+	command.SetOut(&deliveryOut)
+	command.SetArgs([]string{"--project", "a", "--format", "json"})
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Deliveries []delivery.Record `json:"deliveries"`
+	}
+	if err := json.Unmarshal(deliveryOut.Bytes(), &result); err != nil || len(result.Deliveries) != len(ids) {
+		t.Fatalf("delivery list: %s, %v", deliveryOut.String(), err)
+	}
+	for _, rec := range result.Deliveries {
+		if rec.PublicationKey == nil || *rec.PublicationKey != publication.ReviewKey(run) ||
+			rec.InstalledAt == nil || *rec.InstalledAt != installed || rec.Status != delivery.StatusInstalled {
+			t.Fatalf("delivery readback: %+v", rec)
+		}
+	}
+	if _, err := runPublication(t, root, "withdraw", "--project", "a", "--category", "review"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		publishJSON(t, root, "--category", "review", "--dir", dir, "--entry", "review.json", "--title", "Another review")
+	}
+	show, err = runPublication(t, root, "show", "--project", "a", "--category", "review", "--run", run, "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkLinks(show)
+	_, err = runPublication(t, root, args...)
+	if e, ok := errors.AsType[*delivery.Error](err); !ok || e.Class != delivery.ClassConflict {
+		t.Fatalf("already linked delivery: %v", err)
+	}
+}
+
+func TestPublicationPublishReviewChecksDeliveryAndBacklogLinks(t *testing.T) {
+	root := createWorkspaceWithQuestionRepos(t)
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backlogDir, err := project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := backlog.Open(backlogDir).Add("Review", "Check the delivery", "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "review/already-approved"
+	writePublicationDeliveryRecord(t, project, delivery.Record{ID: "finished.a-lib", Status: delivery.StatusIntegrated, Basis: delivery.BasisMandate})
+	writePublicationDeliveryRecord(t, project, delivery.Record{ID: "failed.a-lib", Status: delivery.StatusInstallFailed, Basis: delivery.BasisMandate})
+	writePublicationDeliveryRecord(t, project, delivery.Record{ID: "approved.a-lib", Status: delivery.StatusInstalled, Basis: delivery.BasisApproval, PublicationKey: &key})
+	dir := producerDir(t, root, "review", map[string]string{
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
+	args := []string{"publish", "--project", "a", "--category", "review", "--dir", dir, "--entry", "review.json", "--title", "Review"}
+	var tooMany []string
+	for n := range humaninput.MaxBacklogItems + 1 {
+		tooMany = append(tooMany, "--backlog-item", fmt.Sprintf("20261228-%08x", n))
+	}
+	for _, tc := range []struct {
+		name, id, errorText string
+		flags               []string
+	}{
+		{"failed install", "failed.a-lib", "failed installation", nil},
+		{"already approved", "approved.a-lib", key, nil},
+		{"duplicate item", "finished.a-lib", "unique", []string{"--backlog-item", item.ID, "--backlog-item", item.ID}},
+		{"too many items", "finished.a-lib", "at most 32", tooMany},
+		{"unknown item", "finished.a-lib", "20261228-deadc0de", []string{"--backlog-item", "20261228-deadc0de"}},
+		{"invalid ID", "finished.a-lib", "backlog item IDs", []string{"--backlog-item", "invalid"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := listJSON(t, root, "--project", "a", "--all")
+			call := append(slices.Clone(args), "--delivery", tc.id)
+			if _, err := runPublication(t, root, append(call, tc.flags...)...); err == nil || !strings.Contains(err.Error(), tc.errorText) {
+				t.Errorf("publish error = %v, want %q", err, tc.errorText)
+			}
+			if runs := listJSON(t, root, "--project", "a", "--all"); len(runs.Items) != len(before.Items) {
+				t.Errorf("rejected publication was stored: %+v", runs.Items)
+			}
+		})
+	}
+}
+
+func TestPublicationStagesReviewBeforeWaitingForDeliveryLock(t *testing.T) {
+	root := createWorkspaceWithQuestionRepos(t)
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	publications, err := project.Data().Publications()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveries := writePublicationDeliveryRecord(t, project, delivery.Record{
+		ID: "finished.a-lib", Status: delivery.StatusInstallFailed, Basis: delivery.BasisMandate,
+	})
+	held, err := filelock.Acquire(filepath.Join(deliveries, "a-lib.lock"), filelock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if held != nil {
+			_ = held.Release()
+		}
+	})
+	dir := producerDir(t, root, "review", map[string]string{
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
+	published := make(chan error, 1)
+	go func() {
+		_, err := runPublication(t, root, "publish", "--project", "a", "--category", "review",
+			"--dir", dir, "--entry", "review.json", "--title", "Review", "--delivery", "finished.a-lib")
+		published <- err
+	}()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if staged, err := filepath.Glob(filepath.Join(publications, "_project", "review", ".*.tmp", "publication.json")); err != nil {
+			t.Fatal(err)
+		} else if len(staged) == 1 {
+			break
+		}
+		select {
+		case err := <-published:
+			t.Fatalf("publish returned with the delivery lock held: %v", err)
+		case <-ticker.C:
+		}
+	}
+	if runs, err := publication.Open(publications).List(publication.Filter{All: true}); err != nil || len(runs.Items) != 0 {
+		t.Errorf("publications before release: %+v, %v", runs.Items, err)
+	}
+	writePublicationDeliveryRecord(t, project, delivery.Record{
+		ID: "finished.a-lib", Status: delivery.StatusInstalled, Basis: delivery.BasisMandate,
+	})
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+	held = nil
+	if err := <-published; err != nil {
+		t.Fatal(err)
+	}
+	if runs := listJSON(t, root, "--project", "a", "--all"); len(runs.Items) != 1 || !slices.Equal(runs.Items[0].Deliveries, []string{"finished.a-lib"}) {
+		t.Fatalf("published delivery links: %+v", runs.Items)
 	}
 }
 
