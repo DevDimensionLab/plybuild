@@ -68,6 +68,40 @@ func TestRecordKeepsOnePointPerChangeOrTenMinutes(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
+func TestRecordSkipsAPointOfAnOlderWindow(t *testing.T) {
+	s := Open(t.TempDir())
+	weekly := func(when string, used float64, resets string) Point {
+		return Point{At: at(when), Used: used, ResetsAt: ptr(at(resets))}
+	}
+	steps := []struct {
+		p    Point
+		want bool
+	}{
+		{weekly("2027-12-28T00:02:56Z", 21, "2028-01-02T22:44:44Z"), true},
+		{weekly("2027-12-28T00:03:57Z", 0, "2028-01-04T00:03:57Z"), true},
+		{weekly("2027-12-28T00:04:58Z", 0, "2028-01-04T00:04:58Z"), true},
+		{weekly("2027-12-28T00:05:59Z", 21, "2028-01-02T22:44:44Z"), false},
+		{weekly("2027-12-28T00:11:05Z", 21, "2028-01-02T22:44:45Z"), false},
+		{weekly("2027-12-28T00:12:06Z", 0, "2028-01-04T00:12:04Z"), true},
+		{weekly("2027-12-28T00:13:07Z", 0, "2028-01-04T00:12:03Z"), true},
+	}
+	for i, step := range steps {
+		if got := record(t, s, "codex.weekly", step.p); got != step.want {
+			t.Fatalf("step %d: written %v, want %v", i, got, step.want)
+		}
+	}
+}
+
+func TestRecordKeepsAnEarlierResetTimeOutsideCodexWeekly(t *testing.T) {
+	s := Open(t.TempDir())
+	for _, series := range []string{"claude.weekly", "claude.model.fable"} {
+		record(t, s, series, Point{At: at("2027-12-28T00:00:00Z"), Used: 21, ResetsAt: ptr(at("2028-01-04T00:10:00Z"))})
+		if !record(t, s, series, Point{At: at("2027-12-28T00:11:00Z"), Used: 22, ResetsAt: ptr(at("2028-01-04T00:08:00Z"))}) {
+			t.Fatalf("%s: a newer point with a reset time two minutes earlier was not written", series)
+		}
+	}
+}
+
 func TestRecordComparesAcrossTheMonthBoundary(t *testing.T) {
 	dir := t.TempDir()
 	s := Open(dir)

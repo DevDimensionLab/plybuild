@@ -87,7 +87,8 @@ func newQuotaCommand(env quotaEnv) *cobra.Command {
 		Short: "Show the quota points ply agent and ply github actions quota have recorded on this machine",
 		Long: "Read the quota history in $XDG_STATE_HOME/" + quotahistory.StateFile + " (by default below ~/.local/state). ply agent, the commands\n" +
 			"that read the quota to choose or start an agent (ply agent choose, ply agent start, ply agent list --advice, ply workflow goal-start) and\n" +
-			"ply github actions quota add a point when a value changed or the last point is ten minutes older; this command only reads,\n" +
+			"ply github actions quota add a point when a value changed or the last point is ten minutes older, but in codex.weekly not a\n" +
+			"point whose reset time is more than a minute before that of the last point, which belongs to an older window; this command only reads,\n" +
 			"without network or workspace. Series: claude.five_hour, claude.weekly, codex.five_hour and codex.weekly (used percent) and\n" +
 			"github.actions (used minutes this month, with the included minutes as limit). After them comes one series per model limit of\n" +
 			"Claude that Ply has measured: " + quotahistory.ClaudeModelSeries + "<label> (used percent), such as claude.model.fable, sorted by ID; the label is\n" +

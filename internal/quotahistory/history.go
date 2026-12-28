@@ -2,7 +2,9 @@
 // <dir>/<series>/<YYYY-MM>.jsonl, one JSON point per line, appended under
 // <dir>/.lock and never rewritten. A point is written only when its value
 // changed or the last point of the series is ten minutes older, and never
-// when it is not newer than the last point.
+// when it is not newer than the last point or, in OlderWindowSeries, its
+// reset time is more than OlderWindowLead before the reset time of the last
+// point.
 package quotahistory
 
 import (
@@ -52,6 +54,14 @@ var ErrUnknownSeries = errors.New("unknown quota series")
 // Every is the time after which an unchanged value is written again.
 const Every = 10 * time.Minute
 
+// OlderWindowLead is how much earlier than the reset time of the last point
+// the reset time of a point may be before the point belongs to an older window.
+const OlderWindowLead = time.Minute
+
+// OlderWindowSeries is the series where a point with an earlier reset time
+// than the last point belongs to an older window.
+const OlderWindowSeries = "codex.weekly"
+
 const (
 	lockName  = ".lock"
 	monthForm = "2006-01"
@@ -68,6 +78,10 @@ type Point struct {
 
 func (p Point) sameValue(q Point) bool {
 	return p.Used == q.Used && equal(p.Limit, q.Limit) && equal(p.ResetsAt, q.ResetsAt)
+}
+
+func (p Point) ofOlderWindow(q Point) bool {
+	return p.ResetsAt != nil && q.ResetsAt != nil && q.ResetsAt.Sub(*p.ResetsAt) > OlderWindowLead
 }
 
 func equal[T comparable](a, b *T) bool {
@@ -150,19 +164,19 @@ func (s Store) Record(series string, p Point) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	written, err := s.append(directory, p)
+	written, err := s.append(directory, p, series == OlderWindowSeries)
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
 		err = releaseErr
 	}
 	return written, err
 }
 
-func (s Store) append(directory string, p Point) (bool, error) {
+func (s Store) append(directory string, p Point, skipOlderWindow bool) (bool, error) {
 	last, found, err := lastPoint(directory)
 	if err != nil {
 		return false, err
 	}
-	if found && (!p.At.After(last.At) || p.sameValue(last) && p.At.Sub(last.At) < Every) {
+	if found && (!p.At.After(last.At) || p.sameValue(last) && p.At.Sub(last.At) < Every || skipOlderWindow && p.ofOlderWindow(last)) {
 		return false, nil
 	}
 	line, err := json.Marshal(p)
