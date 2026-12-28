@@ -70,6 +70,13 @@ func startAssignmentWithSession(t *testing.T, log []agentchoice.Entry, choice st
 // It also gives the environment the agent got.
 func startAssignment(t *testing.T, log []agentchoice.Entry, choice, session string) (agentregister.Record, string, *fakeAgentHerdr, []string) {
 	t.Helper()
+	return startAssignmentBy(t, log, choice, session, "")
+}
+
+// startAssignmentBy is startAssignment from the registered agent starter, or
+// from an unregistered caller when starter is empty.
+func startAssignmentBy(t *testing.T, log []agentchoice.Entry, choice, session, starter string) (agentregister.Record, string, *fakeAgentHerdr, []string) {
+	t.Helper()
 	root := createAssignmentWorkspace(t)
 	if len(log) != 0 {
 		_, dir, err := agentChoiceDir(workspace.SystemDependenciesAt(filepath.Join(root, "a", "app")), "a")
@@ -83,6 +90,9 @@ func startAssignment(t *testing.T, log []agentchoice.Entry, choice, session stri
 		}
 	}
 	state := registerSession(t, "", "starter")
+	if starter != "" {
+		agentHelloJSON(t, &fakeAgentHerdr{}, root, "--name", starter, "--role", "planner")
+	}
 	addAgentPlan(t, root, "a")
 	if _, err := runAssignment(t, root, "x", "add", "--project", "a", "--title", "T", "--repo", "a-app", "--ref", "PLAN-1"); err != nil {
 		t.Fatal(err)
@@ -826,4 +836,132 @@ func readStartRecord(t *testing.T, env []string) agentregister.Record {
 	}
 	t.Fatalf("no start record in %q", env)
 	return record
+}
+
+// shownStartedAgent is started_agent of ASSIGNMENT-1 in Project a as show
+// gives it in JSON, compacted, or "" when show leaves it out.
+func shownStartedAgent(t *testing.T, cwd string) string {
+	t.Helper()
+	out, err := runAssignment(t, cwd, "", "show", "ASSIGNMENT-1", "--project", "a", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown struct {
+		Lifecycle map[string]json.RawMessage `json:"lifecycle"`
+	}
+	if err := json.Unmarshal([]byte(out), &shown); err != nil {
+		t.Fatal(err)
+	}
+	return compactJSON(t, shown.Lifecycle["started_agent"])
+}
+
+func compactJSON(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	if raw == nil {
+		return ""
+	}
+	var b bytes.Buffer
+	if err := json.Compact(&b, raw); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+func TestAgentAssignmentWritesTheStartedAgentOnTheAssignment(t *testing.T) {
+	_, cwd, _, _ := startAssignmentBy(t, nil, "", "child", "a-plan")
+	want := `{"name":"my-delegate","project":"a","actor":"codex:child","by":"a-plan"}`
+	if got := shownStartedAgent(t, cwd); got != want {
+		t.Fatalf("started_agent %s, want %s", got, want)
+	}
+	text, err := runAssignment(t, cwd, "", "show", "ASSIGNMENT-1", "--project", "a")
+	if err != nil || !strings.Contains(text, "\nstarted_agent: my-delegate actor codex:child project a by a-plan\n") {
+		t.Fatalf("show text %q: %v", text, err)
+	}
+}
+
+func TestAgentAssignmentWritesTheStartedAgentWhenTheDelegateSaysHello(t *testing.T) {
+	_, cwd, herdr, env := startAssignment(t, nil, "", "")
+	if got := shownStartedAgent(t, cwd); got != "" {
+		t.Fatalf("started_agent before hello: %s", got)
+	}
+	for _, v := range env {
+		if name, value, _ := strings.Cut(v, "="); strings.HasPrefix(name, "PLY_") {
+			t.Setenv(name, value)
+		}
+	}
+	t.Setenv("CODEX_THREAD_ID", "child")
+	agentHelloJSON(t, herdr, cwd, "--name", "my-delegate", "--role", "delegate", "--project", "a", "--repo", "a-app")
+	want := `{"name":"my-delegate","project":"a","actor":"codex:child"}`
+	if got := shownStartedAgent(t, cwd); got != want {
+		t.Fatalf("started_agent after hello %s, want %s", got, want)
+	}
+	text, err := runAssignment(t, cwd, "", "show", "ASSIGNMENT-1", "--project", "a")
+	if err != nil || !strings.Contains(text, "\nstarted_agent: my-delegate actor codex:child project a\n") {
+		t.Fatalf("show text %q: %v", text, err)
+	}
+}
+
+func TestTheStartedAgentStaysOnADoneArchivedAssignment(t *testing.T) {
+	_, cwd, _, _ := startAssignmentBy(t, nil, "", "child", "a-plan")
+	out, err := runAssignment(t, cwd, "", "take", "ASSIGNMENT-1", "--project", "a", "--revision", "0", "--as", "codex:child", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var taken struct {
+		Lifecycle struct {
+			Holder struct{ Claim string } `json:"holder"`
+		} `json:"lifecycle"`
+	}
+	if err := json.Unmarshal([]byte(out), &taken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runAssignment(t, cwd, "", "done", "ASSIGNMENT-1", "--project", "a", "--claim", taken.Lifecycle.Holder.Claim); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"name":"my-delegate","project":"a","actor":"codex:child","by":"a-plan"}`
+	if got := shownStartedAgent(t, cwd); got != want {
+		t.Fatalf("started_agent of the done Assignment %s, want %s", got, want)
+	}
+	out, err = runAssignment(t, cwd, "", "list", "--project", "a", "--view", "archive", "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &listed); err != nil || len(listed.Items) != 1 {
+		t.Fatalf("archive %s: %v", out, err)
+	}
+	if got := compactJSON(t, listed.Items[0]["started_agent"]); got != want {
+		t.Fatalf("archived started_agent %s, want %s", got, want)
+	}
+	text, err := runAssignment(t, cwd, "", "list", "--project", "a", "--view", "archive")
+	if err != nil || !strings.Contains(text, " started_agent:my-delegate T\n") {
+		t.Fatalf("archive text %q: %v", text, err)
+	}
+}
+
+func TestAssignmentListFromIncludesTheAssignmentsTheAgentStartedAnAgentFor(t *testing.T) {
+	_, cwd, _, _ := startAssignmentBy(t, nil, "", "child", "a-plan")
+	if _, err := runAssignment(t, cwd, "x", "add", "--project", "b", "--title", "T", "--repo", "b-app"); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []string{"available", "all"} {
+		out, err := runAssignment(t, cwd, "", "list", "--project", "a", "--project", "b", "--view", view, "--from", "a-plan", "--format", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listed struct {
+			Items []struct {
+				ProjectID string `json:"project_id"`
+				ID        string `json:"id"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(out), &listed); err != nil || len(listed.Items) != 1 || listed.Items[0].ProjectID != "a" || listed.Items[0].ID != "ASSIGNMENT-1" {
+			t.Fatalf("view %s from a-plan: %s %v", view, out, err)
+		}
+	}
+	if out, err := runAssignment(t, cwd, "", "list", "--project", "a", "--from", "someone-else", "--format", "json"); err != nil || strings.Contains(out, "ASSIGNMENT-1") {
+		t.Fatalf("from someone-else: %s %v", out, err)
+	}
 }

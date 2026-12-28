@@ -96,14 +96,31 @@ type DoneBy struct {
 	At    string `json:"at"`
 }
 
-// Lifecycle is the replayed record: Holder only when taken, Done only when done.
+// StartedAgent is the agent Ply started for an Assignment: its name and
+// Project in the register, its session and By, the name of the agent that
+// started it, when that agent was registered.
+type StartedAgent struct {
+	Name    string `json:"name"`
+	Project string `json:"project"`
+	Actor   string `json:"actor"`
+	By      string `json:"by,omitempty"`
+}
+
+func (a StartedAgent) valid() bool {
+	return validLine(a.Name, maxActorRunes) && validLine(a.Project, maxActorRunes) && validLine(a.Actor, maxActorRunes) &&
+		(a.By == "" || validLine(a.By, maxActorRunes))
+}
+
+// Lifecycle is the replayed record: Holder only when taken, Done only when
+// done, StartedAgent only when Ply started an agent for the Assignment.
 type Lifecycle struct {
-	State    State      `json:"state"`
-	Revision int        `json:"revision"`
-	Holder   *Holder    `json:"holder"`
-	Done     *DoneBy    `json:"done"`
-	ReadAt   *time.Time `json:"read_at"`
-	Events   []Event    `json:"events"`
+	State        State         `json:"state"`
+	Revision     int           `json:"revision"`
+	Holder       *Holder       `json:"holder"`
+	Done         *DoneBy       `json:"done"`
+	ReadAt       *time.Time    `json:"read_at"`
+	StartedAgent *StartedAgent `json:"started_agent,omitempty"`
+	Events       []Event       `json:"events"`
 }
 
 // ViewItem is one Assignment in a view, without text or claim.
@@ -116,6 +133,8 @@ type ViewItem struct {
 	TakenAt   string     `json:"taken_at"`
 	DoneAt    string     `json:"done_at"`
 	Actor     string     `json:"actor,omitempty"`
+
+	StartedAgent *StartedAgent `json:"started_agent,omitempty"`
 }
 
 // ViewResult holds one view and every file the list read and could not use;
@@ -129,10 +148,11 @@ type ViewResult struct {
 }
 
 type record struct {
-	Format string            `json:"format"`
-	ID     string            `json:"id"`
-	Events []json.RawMessage `json:"events"`
-	Mark   *readMark         `json:"read_mark,omitempty"`
+	Format  string            `json:"format"`
+	ID      string            `json:"id"`
+	Events  []json.RawMessage `json:"events"`
+	Mark    *readMark         `json:"read_mark,omitempty"`
+	Started *StartedAgent     `json:"started_agent,omitempty"`
 }
 
 // The current mark is independent of the claim and its event history.
@@ -162,7 +182,7 @@ var claimPattern = regexp.MustCompile(`^c_[0-9a-f]{32}$`)
 // recordFields and eventFields are the exact keys of a record and of each
 // event kind; nothing else, such as a Task or backlog reference, is accepted.
 var (
-	recordFields = map[string]bool{"format": true, "id": true, "events": true, "read_mark": true}
+	recordFields = map[string]bool{"format": true, "id": true, "events": true, "read_mark": true, "started_agent": true}
 	eventFields  = map[EventKind]map[string]bool{
 		EventTaken:    {"seq": true, "at": true, "kind": true, "actor": true, "claim": true},
 		EventReleased: {"seq": true, "at": true, "kind": true, "actor": true, "claim": true},
@@ -355,7 +375,7 @@ func (s Store) recordTransition(l Lifecycle, r record, decide func(Lifecycle) (*
 	if err != nil {
 		return Lifecycle{}, false, ioError("encode lifecycle "+r.ID, err)
 	}
-	after.ReadAt = l.ReadAt
+	after.ReadAt, after.StartedAgent = l.ReadAt, l.StartedAgent
 	r.Events = append(r.Events, encodedEvent)
 	return after, true, s.writeLifecycle(r)
 }
@@ -381,6 +401,27 @@ func (s Store) MarkRead(id, recipient string, read bool) (Lifecycle, error) {
 		}
 		r.Mark = &readMark{At: at, Read: read}
 		l.ReadAt = r.Mark.readAt()
+		return l, true, s.writeLifecycle(r)
+	})
+}
+
+// SetStartedAgent records started as the agent Ply started for the
+// Assignment, in any state, under the Assignment lock. A later start replaces
+// an earlier one; repeating the same one writes nothing. It leaves the
+// revision and updated_at unchanged.
+func (s Store) SetStartedAgent(id string, started StartedAgent) (Lifecycle, error) {
+	if err := checkTransition(s, id, 0); err != nil {
+		return Lifecycle{}, err
+	}
+	if !started.valid() {
+		return Lifecycle{}, invalidArguments("started agent needs a name, Project and actor, and an optional by, each one line of 1 to 100 characters without control characters")
+	}
+	return s.updateLifecycle(id, func(_ Assignment, l Lifecycle, r record) (Lifecycle, bool, error) {
+		if r.Started != nil && *r.Started == started {
+			return l, false, nil
+		}
+		r.Started = &started
+		l.StartedAgent = r.Started
 		return l, true, s.writeLifecycle(r)
 	})
 }
@@ -589,10 +630,12 @@ func decodeRecord(id string, contents []byte) (Lifecycle, record, error) {
 		return Lifecycle{}, record{}, lifecycleInvalid("invalid format")
 	case r.ID != id:
 		return Lifecycle{}, record{}, lifecycleInvalid("id does not match file name")
-	case r.Events == nil || (len(r.Events) == 0 && r.Mark == nil) || len(r.Events) > maxEvents:
+	case r.Events == nil || (len(r.Events) == 0 && r.Mark == nil && r.Started == nil) || len(r.Events) > maxEvents:
 		return Lifecycle{}, record{}, lifecycleInvalid("invalid events")
 	case r.Mark != nil && r.Mark.At.IsZero():
 		return Lifecycle{}, record{}, lifecycleInvalid("invalid read mark")
+	case r.Started != nil && !r.Started.valid():
+		return Lifecycle{}, record{}, lifecycleInvalid("invalid started agent")
 	}
 	events := make([]Event, 0, len(r.Events))
 	for _, raw := range r.Events {
@@ -606,7 +649,7 @@ func decodeRecord(id string, contents []byte) (Lifecycle, record, error) {
 		events = append(events, e)
 	}
 	l, err := replay(events)
-	l.ReadAt = r.Mark.readAt()
+	l.ReadAt, l.StartedAgent = r.Mark.readAt(), r.Started
 	return l, r, err
 }
 
@@ -707,8 +750,16 @@ type Filter struct {
 	Refs     []string
 }
 
-func (f Filter) keeps(s Summary) bool {
-	return (f.To == "" || s.To == f.To) && (f.From == "" || s.From == f.From) && s.hasRefs(f.Refs)
+// keeps tells whether the filter keeps the Assignment s with started, its
+// started agent or nil. From matches the sender of a message or the agent
+// that started the started agent.
+func (f Filter) keeps(s Summary, started *StartedAgent) bool {
+	return f.keepsBeforeLifecycle(s) && (f.From == "" || s.From == f.From || started != nil && started.By == f.From)
+}
+
+// keepsBeforeLifecycle is keeps for what the Assignment file alone settles.
+func (f Filter) keepsBeforeLifecycle(s Summary) bool {
+	return (f.To == "" || s.To == f.To) && s.hasRefs(f.Refs)
 }
 
 func (f Filter) shows(state State) bool {
@@ -845,7 +896,7 @@ func (s Store) viewItem(id string, withoutDone bool, filter Filter, report func(
 			return ViewItem{}, false
 		}
 	} else {
-		if a, stored = s.listedAssignment(id, withoutDone, report); !stored || !filter.keeps(a.summary()) {
+		if a, stored = s.listedAssignment(id, withoutDone, report); !stored || !filter.keepsBeforeLifecycle(a.summary()) {
 			return ViewItem{}, false
 		}
 		if l, r, stored = s.listedLifecycle(id, report); !stored || s.removedAfterItWasRead(id, r) {
@@ -853,10 +904,10 @@ func (s Store) viewItem(id string, withoutDone bool, filter Filter, report func(
 		}
 	}
 	summary := a.summary()
-	if !filter.keeps(summary) || !filter.shows(l.State) {
+	if !filter.keeps(summary, l.StartedAgent) || !filter.shows(l.State) {
 		return ViewItem{}, false
 	}
-	item := ViewItem{Summary: summary, State: l.State, Revision: l.Revision, ReadAt: l.ReadAt,
+	item := ViewItem{Summary: summary, State: l.State, Revision: l.Revision, ReadAt: l.ReadAt, StartedAgent: l.StartedAgent,
 		UpdatedAt: lifecycleUpdatedAt(summary.CreatedAt, l, r.Mark).Format(time.RFC3339Nano)}
 	for _, event := range l.Events {
 		if event.Kind == EventTaken {
@@ -894,7 +945,7 @@ func (s Store) listedLifecycle(id string, report func(file, problem string)) (Li
 }
 
 func (s Store) removedAfterItWasRead(id string, r record) bool {
-	return len(r.Events) == 0 && r.Mark == nil && !s.Stored(id)
+	return len(r.Events) == 0 && r.Mark == nil && r.Started == nil && !s.Stored(id)
 }
 
 func isNotFound(err error) bool {

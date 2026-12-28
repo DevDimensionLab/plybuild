@@ -516,6 +516,14 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	if err != nil {
 		return agentHello{}, err
 	}
+	if startedFor := agentregister.StartedForOf(os.Getenv(agentregister.StartRecordEnv)); plyEnv && stored.StartedBy == agentregister.StartedByPly && startedFor != nil {
+		at, err := workspace.AtRoot(d.workspace, startedFor.Workspace)
+		if err != nil {
+			fmt.Fprintf(stderr, "Warning: %s does not show %s as its started agent: %v\n", startedFor.Assignment, stored.Name, err)
+		} else {
+			recordStartedAgent(at, startedFor.Assignment, stored, stored.Actor, stderr)
+		}
+	}
 	display := d.syncAgentDisplay(r.Actor, stderr)
 	records, _, err := store.List()
 	if err != nil {

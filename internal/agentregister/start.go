@@ -15,15 +15,38 @@ const StartRecordEnv = "PLY_AGENT_START_RECORD"
 
 type startRecord struct {
 	Record
-	ID string `json:"start_id,omitempty"`
+	ID  string      `json:"start_id,omitempty"`
+	For *StartedFor `json:"started_for,omitempty"`
+}
+
+// StartedFor is the Assignment a start was made for, in the Ply workspace
+// whose physical root is Workspace.
+type StartedFor struct {
+	Assignment string `json:"assignment"`
+	Workspace  string `json:"workspace"`
+}
+
+// StartedForOf reads the Assignment of the start record raw, or nil when the
+// start was made for none or raw is no start record.
+func StartedForOf(raw string) *StartedFor {
+	var launch startRecord
+	if json.Unmarshal([]byte(raw), &launch) != nil {
+		return nil
+	}
+	return launch.For
 }
 
 var startIDPattern = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 
 func (r Record) StartEnv(starter *string, startID string) string {
+	return r.AssignmentStartEnv(starter, startID, nil)
+}
+
+// AssignmentStartEnv is StartEnv for a start made for an Assignment.
+func (r Record) AssignmentStartEnv(starter *string, startID string, startedFor *StartedFor) string {
 	r = r.BindStart("", "")
 	r.Actor, r.RegisteredAt, r.StartedByAgent = "", "", starter
-	raw, _ := json.Marshal(startRecord{Record: r, ID: startID})
+	raw, _ := json.Marshal(startRecord{Record: r, ID: startID, For: startedFor})
 	return StartRecordEnv + "=" + string(raw)
 }
 
