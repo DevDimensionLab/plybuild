@@ -130,6 +130,73 @@ func TestQueueStartsTwoJobsOfDifferentKindsAndPassesAJobBlockedByItsKind(t *test
 	}
 }
 
+func TestQueueReservesThirdPlaceForShortJobs(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	join := func(kind string, estimate time.Duration) *QueuePlace {
+		t.Helper()
+		place, _, err := JoinQueue(dir, JobRequest{Kind: kind, PID: 1, Estimate: estimate}, queueTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = place.Leave() })
+		return place
+	}
+
+	first := join("playwright", 20*time.Minute)
+	second := join("go-test", 20*time.Minute)
+	long := join("lint", 5*time.Minute+time.Millisecond)
+	sameKind := join("playwright", time.Minute)
+	short := join("screenshots", 5*time.Minute)
+	nextShort := join("vite", time.Minute)
+	if !first.Started() || !second.Started() || !short.Started() {
+		t.Fatalf("want two long jobs and the short job running, got %s", queueKinds(readQueue(t, dir)))
+	}
+	if long.Started() || sameKind.Started() || nextShort.Started() {
+		t.Fatalf("the queue admitted an ineligible job, got %s", queueKinds(readQueue(t, dir)))
+	}
+	leaveQueue(t, first)
+	if !tryStart(t, long) || tryStart(t, sameKind) {
+		t.Fatalf("want the earlier long job to fill the regular place, got %s", queueKinds(readQueue(t, dir)))
+	}
+	leaveQueue(t, short)
+	if tryStart(t, nextShort) || !tryStart(t, sameKind) {
+		t.Fatalf("want the earlier eligible job to fill the short place, got %s", queueKinds(readQueue(t, dir)))
+	}
+}
+
+func TestQueueKeepsWaitingJobsOfTheSameKindInOrder(t *testing.T) {
+	short, long := int64(120), int64(1200)
+	entries := []queueEntry{
+		{seq: 1, job: &jobFile{State: jobRunning, Kind: "playwright"}},
+		{seq: 2, job: &jobFile{State: jobRunning, Kind: "plycq"}},
+		{seq: 3, job: &jobFile{State: jobWaiting, Kind: "go-test", EstimateSeconds: &long}},
+		{seq: 5, job: &jobFile{State: jobWaiting, Kind: "go-test", EstimateSeconds: &short}},
+	}
+	if seq, shortSlot := nextJob(entries); seq != 0 {
+		t.Fatalf("job %d would start (short slot %v) ahead of the earlier go-test job", seq, shortSlot)
+	}
+	if seq, shortSlot := nextJob(entries[1:]); seq != 3 || shortSlot {
+		t.Fatalf("next job = %d (short slot %v), want job 3 in the free regular place", seq, shortSlot)
+	}
+}
+
+func TestQueueUnreadableJobUsesOnePlace(t *testing.T) {
+	short := int64(120)
+	entries := []queueEntry{
+		{seq: 1},
+		{seq: 2, job: &jobFile{State: jobRunning, Kind: "playwright"}},
+		{seq: 3, job: &jobFile{State: jobWaiting, Kind: "vite", EstimateSeconds: &short}},
+	}
+	if seq, shortSlot := nextJob(entries); seq != 3 || !shortSlot {
+		t.Fatalf("next job = %d (short slot %v), want job 3 in the free short slot", seq, shortSlot)
+	}
+	entries[2].job.State = jobRunning
+	entries = append(entries, queueEntry{seq: 4, job: &jobFile{State: jobWaiting, Kind: "lint", EstimateSeconds: &short}})
+	if seq, shortSlot := nextJob(entries); seq != 0 {
+		t.Fatalf("job %d would start (short slot %v) with all places occupied", seq, shortSlot)
+	}
+}
+
 func TestQueueReportsJobsWithAgentEstimateAndWait(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "queue")
 	running, _, err := JoinQueue(dir, JobRequest{Kind: "playwright", Agent: "plyapp-dev", PID: 41, Estimate: 20 * time.Minute}, queueTime)
@@ -143,7 +210,7 @@ func TestQueueReportsJobsWithAgentEstimateAndWait(t *testing.T) {
 	}
 	defer waiting.Leave()
 	agent, estimate, startedAt := "plyapp-dev", int64(1200), "2026-12-25T21:00:00Z"
-	want := Queue{Kind: QueueKind, SchemaVersion: 1, ObservedAt: "2026-12-25T21:00:10Z", MaxRunning: 2,
+	want := Queue{Kind: QueueKind, SchemaVersion: 1, ObservedAt: "2026-12-25T21:00:10Z", MaxRunning: 3,
 		Running:    []QueueJob{{Kind: "playwright", Agent: &agent, PID: 41, EstimateSeconds: &estimate, QueuedAt: startedAt, StartedAt: &startedAt}},
 		Waiting:    []QueueJob{{Kind: "playwright", PID: 42, QueuedAt: "2026-12-25T21:00:10Z"}},
 		Unreadable: []string{}}
@@ -158,7 +225,7 @@ func TestQueueReportsJobsWithAgentEstimateAndWait(t *testing.T) {
 	if !reflect.DeepEqual(later, want) {
 		t.Fatalf("queue later\n%+v\nwant\n%+v", later, want)
 	}
-	wantText := "Heavy jobs: 1 of 2 running, 1 waiting\n" +
+	wantText := "Heavy jobs: 1 of 3 running, 1 waiting\n" +
 		"  running  playwright  agent plyapp-dev  pid 41  estimate 20m0s  since 2026-12-25T21:00:00Z  waited 0s\n" +
 		"  waiting  playwright  pid 42  since 2026-12-25T21:00:10Z  waited 45s"
 	if got := later.Text(); got != wantText {
@@ -200,7 +267,7 @@ func TestQueueLiveUnreadableJobFileHoldsAPlaceAndTheRestIsShown(t *testing.T) {
 	if got := queueKinds(q); got != "running playwright; waiting go-test" || !reflect.DeepEqual(q.Unreadable, []string{"000001.json"}) {
 		t.Fatalf("queue %q, unreadable %v", got, q.Unreadable)
 	}
-	if got, want := q.Text(), "Heavy jobs: 2 of 2 running, 1 waiting\n"+
+	if got, want := q.Text(), "Heavy jobs: 2 of 3 running, 1 waiting\n"+
 		"  running  playwright  pid 1  since 2026-12-25T21:00:00Z  waited 0s\n"+
 		"  running  unreadable job file 000001.json\n"+
 		"  waiting  go-test  pid 1  since 2026-12-25T21:00:00Z  waited 0s"; got != want {
@@ -221,7 +288,7 @@ func TestQueueLiveUnreadableJobFileHoldsAPlaceAndTheRestIsShown(t *testing.T) {
 func TestQueueReadOfAMissingDirectoryCreatesNothing(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "queue")
 	q := readQueue(t, dir)
-	if got, want := q.Text(), "Heavy jobs: 0 of 2 running, 0 waiting"; got != want {
+	if got, want := q.Text(), "Heavy jobs: 0 of 3 running, 0 waiting"; got != want {
 		t.Fatalf("text %q, want %q", got, want)
 	}
 	if q.Running == nil || q.Waiting == nil || q.Unreadable == nil {

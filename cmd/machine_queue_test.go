@@ -121,7 +121,7 @@ func TestMachineRunRunsTheCommandAsTheQueuedJobAndEndsWithItsExitCode(t *testing
 		t.Fatalf("job file %q: %v", lines[3], err)
 	}
 	want := map[string]any{"state": "running", "kind": "go-test", "agent": "plyapp-dev", "cwd": wd, "pid": float64(os.Getpid()), "estimate_seconds": float64(120),
-		"queued_at": "2026-12-25T21:00:00Z", "started_at": "2026-12-25T21:00:00Z"}
+		"queued_at": "2026-12-25T21:00:00Z", "started_at": "2026-12-25T21:00:00Z", "short_slot": false}
 	if !reflect.DeepEqual(job, want) {
 		t.Fatalf("job %v, want %v", job, want)
 	}
@@ -160,9 +160,25 @@ func queueRunning(q machine.Queue) string {
 	return strings.Join(kinds, ",")
 }
 
+func TestMachineRunReportsTheShortSlotOnStderr(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "queue")
+	at := time.Date(2026, 12, 25, 21, 0, 0, 0, time.UTC)
+	for _, kind := range []string{"playwright", "go-test"} {
+		place, _, err := machine.JoinQueue(dir, machine.JobRequest{Kind: kind, PID: 1, Estimate: 20 * time.Minute}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = place.Leave() })
+	}
+	run := runMachineQueue(t, newMachineRunCommand, dir, "", "--kind", "screenshots", "--estimate", "5m", "--", "/bin/sh", "-c", ":")
+	if want := "ply machine run: starting after waiting 0s (short slot)\n"; run.err != nil || run.stderr != want {
+		t.Fatalf("stderr %q, error %v, want %q", run.stderr, run.err, want)
+	}
+}
+
 func TestMachineQueueShowsRunningAndWaitingJobs(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "queue")
-	if run := runMachineQueue(t, newMachineQueueCommand, dir, ""); run.err != nil || run.stdout != "Heavy jobs: 0 of 2 running, 0 waiting\n" {
+	if run := runMachineQueue(t, newMachineQueueCommand, dir, ""); run.err != nil || run.stdout != "Heavy jobs: 0 of 3 running, 0 waiting\n" {
 		t.Fatalf("empty queue: %q, %v", run.stdout, run.err)
 	}
 	if _, err := os.Stat(dir); err == nil {
@@ -174,6 +190,7 @@ func TestMachineQueueShowsRunningAndWaitingJobs(t *testing.T) {
 		{Kind: "playwright", Agent: "plyapp-dev", Cwd: "/w/plyapp/epic", PID: 41, Estimate: 20 * time.Minute},
 		{Kind: "playwright", PID: 42},
 		{Kind: "go-test", Agent: "machine-queue", PID: 43},
+		{Kind: "vite", PID: 44, Estimate: 4 * time.Minute},
 	} {
 		place, _, err := machine.JoinQueue(dir, r, at.Add(time.Duration(i)*30*time.Second))
 		if err != nil {
@@ -181,17 +198,19 @@ func TestMachineQueueShowsRunningAndWaitingJobs(t *testing.T) {
 		}
 		defer place.Leave()
 	}
-	wantJSON := `{"kind":"MachineQueue@1","schema_version":1,"observed_at":"2026-12-25T21:00:00Z","max_running":2,` +
-		`"running":[{"kind":"playwright","agent":"plyapp-dev","cwd":"/w/plyapp/epic","pid":41,"estimate_seconds":1200,"queued_at":"2026-12-25T20:58:00Z","started_at":"2026-12-25T20:58:00Z","waited_seconds":0},` +
-		`{"kind":"go-test","agent":"machine-queue","cwd":null,"pid":43,"estimate_seconds":null,"queued_at":"2026-12-25T20:59:00Z","started_at":"2026-12-25T20:59:00Z","waited_seconds":0}],` +
-		`"waiting":[{"kind":"playwright","agent":null,"cwd":null,"pid":42,"estimate_seconds":null,"queued_at":"2026-12-25T20:58:30Z","started_at":null,"waited_seconds":90}],` +
+	wantJSON := `{"kind":"MachineQueue@1","schema_version":1,"observed_at":"2026-12-25T21:00:00Z","max_running":3,` +
+		`"running":[{"kind":"playwright","agent":"plyapp-dev","cwd":"/w/plyapp/epic","pid":41,"estimate_seconds":1200,"queued_at":"2026-12-25T20:58:00Z","started_at":"2026-12-25T20:58:00Z","waited_seconds":0,"short_slot":false},` +
+		`{"kind":"go-test","agent":"machine-queue","cwd":null,"pid":43,"estimate_seconds":null,"queued_at":"2026-12-25T20:59:00Z","started_at":"2026-12-25T20:59:00Z","waited_seconds":0,"short_slot":false},` +
+		`{"kind":"vite","agent":null,"cwd":null,"pid":44,"estimate_seconds":240,"queued_at":"2026-12-25T20:59:30Z","started_at":"2026-12-25T20:59:30Z","waited_seconds":0,"short_slot":true}],` +
+		`"waiting":[{"kind":"playwright","agent":null,"cwd":null,"pid":42,"estimate_seconds":null,"queued_at":"2026-12-25T20:58:30Z","started_at":null,"waited_seconds":90,"short_slot":false}],` +
 		`"unreadable":[]}` + "\n"
 	if run := runMachineQueue(t, newMachineQueueCommand, dir, "", "--format", "json"); run.err != nil || run.stdout != wantJSON {
 		t.Fatalf("json %v\n%s\nwant\n%s", run.err, run.stdout, wantJSON)
 	}
-	wantText := "Heavy jobs: 2 of 2 running, 1 waiting\n" +
+	wantText := "Heavy jobs: 3 of 3 running, 1 waiting\n" +
 		"  running  playwright  agent plyapp-dev  pid 41  estimate 20m0s  since 2026-12-25T20:58:00Z  waited 0s\n" +
 		"  running  go-test  agent machine-queue  pid 43  since 2026-12-25T20:59:00Z  waited 0s\n" +
+		"  running  vite  pid 44  estimate 4m0s  since 2026-12-25T20:59:30Z  waited 0s  short slot\n" +
 		"  waiting  playwright  pid 42  since 2026-12-25T20:58:30Z  waited 1m30s\n"
 	if run := runMachineQueue(t, newMachineQueueCommand, dir, ""); run.err != nil || run.stdout != wantText {
 		t.Fatalf("text %v\n%s\nwant\n%s", run.err, run.stdout, wantText)

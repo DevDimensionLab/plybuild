@@ -73,7 +73,11 @@ func RunQueued(r QueuedRun) (int, error) {
 			return 0, err
 		}
 	}
-	fmt.Fprintf(r.Notice, "ply machine run: starting after waiting %s\n", r.Now().Sub(queued).Round(time.Second))
+	fmt.Fprintf(r.Notice, "ply machine run: starting after waiting %s", r.Now().Sub(queued).Round(time.Second))
+	if place.job.ShortSlot {
+		fmt.Fprintf(r.Notice, " (%s)", shortSlotLabel)
+	}
+	fmt.Fprintln(r.Notice)
 
 	signals := make(chan os.Signal, 8)
 	// Caught, not ignored: the command would inherit an ignored signal.

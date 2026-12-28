@@ -30,13 +30,14 @@ const QueueKind = "MachineQueue@1"
 // and written in place: a rename would leave the owner's lock on the old file.
 const QueueDir = "ply/machine-queue"
 
-// MaxHeavyJobs is how many heavy jobs run at once on the machine; of one kind, one.
-const MaxHeavyJobs = 2
-
 const (
-	queueLock  = ".lock"
-	jobWaiting = "waiting"
-	jobRunning = "running"
+	RegularJobSlots     = 2
+	ShortJobMaxEstimate = 5 * time.Minute
+
+	queueLock      = ".lock"
+	jobWaiting     = "waiting"
+	jobRunning     = "running"
+	shortSlotLabel = "short slot"
 )
 
 var jobKind = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -52,6 +53,7 @@ type QueueJob struct {
 	QueuedAt        string  `json:"queued_at"`
 	StartedAt       *string `json:"started_at"`
 	WaitedSeconds   int64   `json:"waited_seconds"`
+	ShortSlot       bool    `json:"short_slot"`
 }
 
 // Queue is the heavy jobs of this machine: those that run, those that wait in
@@ -68,8 +70,7 @@ type Queue struct {
 }
 
 // JobRequest is what a job tells the queue about itself. Agent is empty when
-// only the process is known, and Cwd when the working directory is not;
-// Estimate is shown and never acted on.
+// only the process is known, and Cwd when the working directory is not.
 type JobRequest struct {
 	Kind     string
 	Agent    string
@@ -88,6 +89,7 @@ type jobFile struct {
 	EstimateSeconds *int64  `json:"estimate_seconds"`
 	QueuedAt        string  `json:"queued_at"`
 	StartedAt       *string `json:"started_at"`
+	ShortSlot       bool    `json:"short_slot"`
 }
 
 // queueEntry is the file of a live job; job is nil when it cannot be read.
@@ -158,6 +160,9 @@ func JoinQueue(dir string, r JobRequest, now time.Time) (*QueuePlace, Queue, err
 	}
 	if r.Estimate > 0 {
 		seconds := int64(r.Estimate / time.Second)
+		if r.Estimate%time.Second > 0 {
+			seconds++
+		}
 		p.job.EstimateSeconds = &seconds
 	}
 	var q Queue
@@ -177,8 +182,8 @@ func JoinQueue(dir string, r JobRequest, now time.Time) (*QueuePlace, Queue, err
 		}
 		entries = append(entries, queueEntry{seq: p.seq, name: name, job: &p.job})
 		job := p.job
-		if mayStart(entries, p.seq) {
-			job = startedJob(job, now)
+		if next, short := nextJob(entries); next == p.seq {
+			job = startedJob(job, now, short)
 		}
 		if err := p.write(job); err != nil {
 			_ = os.Remove(p.path)
@@ -212,10 +217,11 @@ func (p *QueuePlace) TryStart(now time.Time) (bool, error) {
 			return fmt.Errorf("%s: the queue entry %s of this job is gone", ReasonReadFailed, p.path)
 		}
 		entries[own].job = &p.job
-		if !mayStart(entries, p.seq) {
+		next, short := nextJob(entries)
+		if next != p.seq {
 			return nil
 		}
-		return p.write(startedJob(p.job, now))
+		return p.write(startedJob(p.job, now, short))
 	})
 	return p.Started(), err
 }
@@ -243,45 +249,48 @@ func (p *QueuePlace) write(job jobFile) error {
 	return nil
 }
 
-func startedJob(job jobFile, now time.Time) jobFile {
+func startedJob(job jobFile, now time.Time, short bool) jobFile {
 	at := queueStamp(now)
-	job.State, job.StartedAt = jobRunning, &at
+	job.State, job.StartedAt, job.ShortSlot = jobRunning, &at, short
 	return job
 }
 
 func jobFileName(seq int) string { return fmt.Sprintf("%06d.json", seq) }
 
-// mayStart is the admission rule for the waiting job seq: fewer than
-// MaxHeavyJobs run, none of them has its kind, and no job that came before it
-// could start now. A job so passes those that wait for their own kind.
-// entries are in sequence order; an unreadable one holds a place.
-func mayStart(entries []queueEntry, seq int) bool {
-	running, kinds := 0, map[string]bool{}
+func nextJob(entries []queueEntry) (seq int, short bool) {
+	regular, shortFree := 0, true
+	kinds := map[string]bool{}
 	for _, e := range entries {
 		switch {
 		case e.job == nil:
-			running++
+			regular++
 		case e.job.State == jobRunning:
-			running++
+			if e.job.ShortSlot {
+				shortFree = false
+			} else {
+				regular++
+			}
 			kinds[e.job.Kind] = true
 		}
 	}
-	if running >= MaxHeavyJobs {
-		return false
+	regularFree := regular < RegularJobSlots
+	shortFree = shortFree && regular == RegularJobSlots
+	if !regularFree && !shortFree {
+		return 0, false
 	}
 	for _, e := range entries {
-		if e.job == nil || e.job.State != jobWaiting {
+		if e.job == nil || e.job.State != jobWaiting || kinds[e.job.Kind] {
 			continue
 		}
-		free := !kinds[e.job.Kind]
-		if e.seq == seq {
-			return free
+		if regularFree {
+			return e.seq, false
 		}
-		if free {
-			return false // the earlier job starts first
+		if estimate := e.job.EstimateSeconds; estimate != nil && *estimate > 0 && *estimate <= int64(ShortJobMaxEstimate/time.Second) {
+			return e.seq, true
 		}
+		kinds[e.job.Kind] = true
 	}
-	return false
+	return 0, false
 }
 
 // liveEntries lists the files of the live jobs in dir in sequence order and
@@ -365,7 +374,7 @@ func underQueueLock(dir string, do func() error) error {
 }
 
 func queueOf(entries []queueEntry, now time.Time) Queue {
-	q := Queue{Kind: QueueKind, SchemaVersion: 1, ObservedAt: queueStamp(now), MaxRunning: MaxHeavyJobs,
+	q := Queue{Kind: QueueKind, SchemaVersion: 1, ObservedAt: queueStamp(now), MaxRunning: RegularJobSlots + 1,
 		Running: []QueueJob{}, Waiting: []QueueJob{}, Unreadable: []string{}}
 	for _, e := range entries {
 		if e.job == nil {
@@ -373,7 +382,7 @@ func queueOf(entries []queueEntry, now time.Time) Queue {
 			continue
 		}
 		job := QueueJob{Kind: e.job.Kind, Agent: e.job.Agent, Cwd: e.job.Cwd, PID: e.job.PID, EstimateSeconds: e.job.EstimateSeconds,
-			QueuedAt: e.job.QueuedAt, StartedAt: e.job.StartedAt}
+			QueuedAt: e.job.QueuedAt, StartedAt: e.job.StartedAt, ShortSlot: e.job.ShortSlot}
 		until := now
 		if job.StartedAt != nil {
 			until, _ = time.Parse(time.RFC3339, *job.StartedAt)
@@ -401,6 +410,9 @@ func (q Queue) Text() string {
 			fmt.Fprintf(&b, "  estimate %s", time.Duration(*j.EstimateSeconds)*time.Second)
 		}
 		fmt.Fprintf(&b, "  since %s  waited %s", since, time.Duration(j.WaitedSeconds)*time.Second)
+		if j.ShortSlot {
+			fmt.Fprintf(&b, "  %s", shortSlotLabel)
+		}
 	}
 	for _, j := range q.Running {
 		line(jobRunning, j, *j.StartedAt)
