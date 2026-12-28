@@ -89,28 +89,40 @@ func mergedUnder(dir, head, target string) ([]string, error) {
 	}
 }
 
-// remoteHead is the branch the remote's HEAD names, such as refs/heads/master.
-func remoteHead(dir, remote string) (string, error) {
+// TargetRef is the branch the remote's HEAD names, such as refs/heads/master.
+func TargetRef(dir, remote string) (string, error) {
+	ref, _, err := TargetHead(dir, remote)
+	return ref, err
+}
+
+func TargetHead(dir, remote string) (ref, tip string, err error) {
 	if remote == "" {
-		return "", fail(ClassState, "the repository at %s has no registered remote, so it has no target branch", dir)
+		return "", "", fail(ClassState, "the repository at %s has no registered remote, so it has no target branch", dir)
 	}
 	out, err := git(dir, "ls-remote", "--symref", "--", remote, "HEAD")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	for line := range strings.SplitSeq(out, "\n") {
-		if ref, ok := strings.CutPrefix(line, "ref: "); ok {
-			if ref, ok = strings.CutSuffix(ref, "\tHEAD"); ok && strings.HasPrefix(ref, "refs/heads/") {
-				return ref, nil
-			}
+		value, ok := strings.CutSuffix(line, "\tHEAD")
+		if !ok {
+			continue
+		}
+		if branch, symbolic := strings.CutPrefix(value, "ref: "); symbolic {
+			ref = branch
+		} else {
+			tip = value
 		}
 	}
-	return "", fail(ClassState, "the remote %s names no default branch", remote)
+	if !strings.HasPrefix(ref, "refs/heads/") || tip == "" {
+		return "", "", fail(ClassState, "the remote %s names no default branch with a commit", remote)
+	}
+	return ref, tip, nil
 }
 
 // ReviewDiff compares an Epic commit with the local branch that Accept targets.
 func ReviewDiff(dir, remote, head string) (base string, files int, err error) {
-	targetRef, err := remoteHead(dir, remote)
+	targetRef, err := TargetRef(dir, remote)
 	if err != nil {
 		return "", 0, err
 	}

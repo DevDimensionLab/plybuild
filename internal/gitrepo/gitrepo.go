@@ -503,6 +503,15 @@ func Read(ctx context.Context, runner process.Runner, dir string, args ...string
 	return runEnv(ctx, runner, dir, []string{"GIT_OPTIONAL_LOCKS=0"}, append([]string{"-c", "core.fsmonitor=false"}, args...)...)
 }
 
+func FetchCommit(ctx context.Context, runner process.Runner, dir, remote, oid string) error {
+	_, stderr, _, err := git(ctx, runner, dir, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=",
+		"--no-recurse-submodules", "--no-auto-maintenance", "--", remote, oid)
+	if err != nil {
+		return fmt.Errorf("git fetch: %w: %s", err, strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
 func run(ctx context.Context, runner process.Runner, path string, args ...string) ([]byte, string, int, error) {
 	return runEnv(ctx, runner, path, nil, args...)
 }

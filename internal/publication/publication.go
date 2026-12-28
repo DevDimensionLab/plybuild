@@ -91,7 +91,14 @@ type Publication struct {
 	Source         string   `json:"source,omitempty"`
 	Files          []File   `json:"files"`
 	Deliveries     []string `json:"deliveries,omitempty"`
+	Commits        []Commit `json:"commits,omitempty"`
 	BacklogItems   []string `json:"backlog_items,omitempty"`
+}
+
+type Commit struct {
+	Repo        string    `json:"repo"`
+	OID         string    `json:"oid"`
+	CommittedAt time.Time `json:"committed_at"`
 }
 
 // Withdrawal is the content of withdrawn.json: the runs of the path up to and
@@ -137,6 +144,7 @@ type Request struct {
 	ConversationID                                                                 string
 	ReviewChanges                                                                  []ReviewChange
 	Deliveries, BacklogItems                                                       []string
+	Commits                                                                        []Commit
 }
 
 // Filter selects runs for List; empty fields match everything. Without
@@ -402,7 +410,7 @@ func (s Store) PublishWithCommit(r Request, withCommit func(commit func() error)
 		if err := prepareReview(r, files); err != nil {
 			return View{}, err
 		}
-	} else if r.ReviewChanges != nil || len(r.Deliveries) != 0 || len(r.BacklogItems) != 0 {
+	} else if r.ReviewChanges != nil || len(r.Deliveries) != 0 || len(r.Commits) != 0 || len(r.BacklogItems) != 0 {
 		return View{}, invalid("review changes and links require --category review")
 	}
 	if err := os.MkdirAll(filepath.Join(s.root, relative), 0o755); err != nil {
@@ -449,7 +457,7 @@ func (s Store) store(r Request, relative string, files []sourceFile, withCommit 
 	temp := filepath.Join(directory, "."+run+tempSuffix)
 	p := Publication{Kind: Kind, SchemaVersion: SchemaVersion, Project: r.Project, Repo: r.Repo, Module: storedModule(r.Module), Category: r.Category, Agent: r.Agent,
 		Plan: r.Plan, Run: run, PublishedAt: at.Format(time.RFC3339), Actor: r.Actor, ConversationID: r.ConversationID, Title: r.Title, Entry: r.Entry, Source: r.Source,
-		Deliveries: r.Deliveries, BacklogItems: r.BacklogItems}
+		Deliveries: r.Deliveries, Commits: r.Commits, BacklogItems: r.BacklogItems}
 	if p.Files, err = copyRun(temp, files); err == nil {
 		err = writeMetadata(filepath.Join(temp, metadataName), p)
 	}
@@ -642,7 +650,7 @@ func (s Store) prune(directory, category string) error {
 	kept := 0
 	for i := len(runs) - 1; i >= 0; i-- {
 		p, err := decodeMetadata(filepath.Join(directory, runs[i]))
-		if err != nil || len(p.Deliveries) != 0 || (p.Plan != "" && (s.planDone == nil || !s.planDone(p.Plan))) {
+		if err != nil || len(p.Deliveries) != 0 || len(p.Commits) != 0 || (p.Plan != "" && (s.planDone == nil || !s.planDone(p.Plan))) {
 			continue // an unreadable run is reported by list, never removed
 		}
 		if len(approved[ReviewKey(p.Run)]) != 0 {

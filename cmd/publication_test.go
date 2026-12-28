@@ -416,6 +416,134 @@ func writePublicationDeliveryRecord(t *testing.T, project workspace.ProjectRecor
 	return dir
 }
 
+func TestPublicationReviewLinksCommitsInSelectedProject(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("GIT_AUTHOR_NAME", "Fixture")
+	t.Setenv("GIT_COMMITTER_NAME", "Fixture")
+	t.Setenv("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+	t.Setenv("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+	t.Setenv("GIT_AUTHOR_DATE", "2026-12-27T09:00:00Z")
+	const committedAt = "2026-12-28T09:00:00+01:00"
+	t.Setenv("GIT_COMMITTER_DATE", committedAt)
+	root := createWorkspaceWithQuestionRepos(t)
+	origin := filepath.Join(root, "a", "app")
+	wrapper := filepath.Join(root, "agents")
+	repo := filepath.Join(wrapper, "source")
+	remote := filepath.Join(root, "upstream.git")
+	loopGit(t, root, "init", "--bare", "-b", "trunk", remote)
+	loopGit(t, root, "init", "-b", "trunk", repo)
+	loopGit(t, repo, "remote", "add", "origin", remote)
+	loopGit(t, repo, "commit", "--allow-empty", "-m", "first")
+	first := loopGit(t, repo, "rev-parse", "HEAD")
+	loopGit(t, repo, "commit", "--allow-empty", "-m", "second")
+	loopGit(t, repo, "push", "origin", "trunk")
+	project, err := workspace.AddProject(workspace.SystemDependenciesAt(root), workspace.ProjectAddInput{
+		ProjectID: "agents", Name: "Agents", Wrapper: wrapper,
+		Repos: []workspace.RepoInput{{RepoID: "dot-agents", Path: repo}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopGit(t, repo, "remote", "remove", "origin")
+	loopGit(t, repo, "commit", "--allow-empty", "-m", "local only")
+	localOnly := loopGit(t, repo, "rev-parse", "HEAD")
+	loopGit(t, repo, "switch", "-c", "main")
+	loopGit(t, repo, "commit", "--allow-empty", "-m", "off target")
+	offTarget := loopGit(t, repo, "rev-parse", "HEAD")
+
+	backlogDir, err := project.Project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := backlog.Open(backlogDir).Add("Review", "Review the commits", "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := producerDir(t, root, "review", map[string]string{
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
+	scope := []string{"--project", "agents", "--repo", "dot-agents", "--category", "review", "--format", "json"}
+	args := append([]string{"publish", "--dir", dir, "--entry", "review.json", "--title", "Review"}, scope...)
+	valid := "dot-agents@" + first[:12]
+	for _, tc := range []struct{ link, detail string }{
+		{"a-app@" + first, "project agents"},
+		{"dot-agents@" + strings.Repeat("0", len(first)), "does not exist"},
+		{"dot-agents@" + offTarget, "refs/heads/trunk"},
+		{"dot-agents@" + localOnly, "has not been pushed"},
+		{"dot-agents@HEAD", "<repo>@<oid>"},
+	} {
+		_, err := runPublication(t, origin, append(slices.Clone(args), "--commit", valid, "--commit", tc.link)...)
+		requirePublicationClass(t, err, publication.ClassInvalidArguments)
+		if !strings.Contains(err.Error(), tc.detail) {
+			t.Fatalf("link %s: %v, want %q", tc.link, err, tc.detail)
+		}
+	}
+	_, err = runPublication(t, origin, append(slices.Clone(args), "--commit", valid, "--text", "Approve?")...)
+	requirePublicationClass(t, err, publication.ClassInvalidArguments)
+	if !strings.Contains(err.Error(), "question flags") {
+		t.Fatalf("commit link with a question flag: %v", err)
+	}
+	listArgs := append([]string{"--all"}, scope...)
+	if runs := listJSON(t, origin, listArgs...); len(runs.Items) != 0 {
+		t.Fatalf("stored a package after rejecting a link: %+v", runs.Items)
+	}
+	publisher := filepath.Join(root, "publisher")
+	loopGit(t, root, "clone", remote, publisher)
+	loopGit(t, publisher, "commit", "--allow-empty", "-m", "remote only")
+	remoteOnly := loopGit(t, publisher, "rev-parse", "HEAD")
+	loopGit(t, publisher, "commit", "--allow-empty", "-m", "remote tip")
+	loopGit(t, publisher, "push", "origin", "trunk")
+	out, err := runPublication(t, origin, append(slices.Clone(args), "--commit", valid, "--commit", "dot-agents@"+remoteOnly, "--backlog-item", item.ID)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tip := loopGit(t, repo, "rev-parse", "refs/heads/trunk"); tip != localOnly {
+		t.Fatalf("local trunk moved to %s, want %s", tip, localOnly)
+	}
+	type commitLink struct {
+		Repo        string `json:"repo"`
+		OID         string `json:"oid"`
+		CommittedAt string `json:"committed_at"`
+	}
+	check := func(out string) string {
+		t.Helper()
+		var got struct {
+			Run          string       `json:"run"`
+			Commits      []commitLink `json:"commits"`
+			BacklogItems []string     `json:"backlog_items"`
+			QuestionID   string       `json:"question_id"`
+		}
+		want := []commitLink{{"dot-agents", first, committedAt}, {"dot-agents", remoteOnly, committedAt}}
+		if err := json.Unmarshal([]byte(out), &got); err != nil || got.Run == "" || !slices.Equal(got.Commits, want) ||
+			!slices.Equal(got.BacklogItems, []string{item.ID}) || got.QuestionID != "" {
+			t.Fatalf("publication link: %s, %v", out, err)
+		}
+		return got.Run
+	}
+	run := check(out)
+	for range 3 {
+		if _, err := runPublication(t, origin, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	show, err := runPublication(t, origin, append([]string{"show", "--run", run}, scope...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(show)
+	list, err := runPublication(t, origin, append([]string{"list"}, listArgs...)...)
+	var runs struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err != nil || json.Unmarshal([]byte(list), &runs) != nil || len(runs.Items) != 3 {
+		t.Fatalf("list after cleanup: %s, %v", list, err)
+	}
+	if check(string(runs.Items[2])) != run {
+		t.Fatalf("kept the wrong linked run: %s", list)
+	}
+}
+
 func TestPublicationPublishReviewLinksDeliveriesWithoutQuestion(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	t.Setenv("CODEX_THREAD_ID", "")

@@ -32,7 +32,7 @@ type WorkspaceGit struct {
 
 // ReadWorkspace reads the Git state of the repository whose root is dir,
 // with read-only Git commands that take no optional locks and fetch nothing
-// (see readLocal). Git may still freshen the time of a split index's shared
+// (see ReadLocal). Git may still freshen the time of a split index's shared
 // index file while it reads it.
 func ReadWorkspace(ctx context.Context, runner process.Runner, dir string) (WorkspaceGit, error) {
 	repo, err := Observe(ctx, runner, dir)
@@ -42,7 +42,7 @@ func ReadWorkspace(ctx context.Context, runner process.Runner, dir string) (Work
 	if repo.State != Root {
 		return WorkspaceGit{}, fail(ErrConflict, "workspace must be a Git repository root")
 	}
-	status, stderr, code, err := readLocal(ctx, runner, dir, "status", "--porcelain=v2", "--branch", "--ahead-behind", "--untracked-files=all", "-z")
+	status, stderr, code, err := ReadLocal(ctx, runner, dir, "status", "--porcelain=v2", "--branch", "--ahead-behind", "--untracked-files=all", "-z")
 	if err != nil {
 		if missingObjects(stderr) && partialClone(ctx, runner, dir) {
 			return WorkspaceGit{}, fail(ErrConflict, "the workspace repository is a partial clone and git status needs objects that are not local; Ply does not fetch them")
@@ -55,7 +55,7 @@ func ReadWorkspace(ctx context.Context, runner process.Runner, dir string) (Work
 	result := WorkspaceGit{Name: filepath.Base(dir)}
 	initial := parseWorkspaceStatus(status, &result)
 	// The URL Git itself uses for origin; exit 2 says there is no origin.
-	origin, _, code, err := readLocal(ctx, runner, dir, "remote", "get-url", "origin")
+	origin, _, code, err := ReadLocal(ctx, runner, dir, "remote", "get-url", "origin")
 	switch {
 	case err == nil:
 		url := strings.TrimSpace(string(origin))
@@ -69,7 +69,7 @@ func ReadWorkspace(ctx context.Context, runner process.Runner, dir string) (Work
 	if initial {
 		return result, nil
 	}
-	at, _, code, err := readLocal(ctx, runner, dir, "log", "-1", "--format=%cI", "HEAD")
+	at, _, code, err := ReadLocal(ctx, runner, dir, "log", "-1", "--format=%cI", "HEAD")
 	if err != nil {
 		return WorkspaceGit{}, failed(ctx, "git log", code)
 	}
@@ -85,7 +85,7 @@ func ReadWorkspace(ctx context.Context, runner process.Runner, dir string) (Work
 // CleanWorktreeHead reads HEAD of a known worktree root when its branch is
 // checked out and the index and worktree have no tracked or unignored changes.
 func CleanWorktreeHead(ctx context.Context, runner process.Runner, root string) (ref, oid string, clean bool) {
-	status, _, _, err := readLocal(ctx, runner, root, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "--ignore-submodules=none", "-z")
+	status, _, _, err := ReadLocal(ctx, runner, root, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "--ignore-submodules=none", "-z")
 	if err != nil {
 		return "", "", false
 	}
@@ -101,7 +101,7 @@ func CleanWorktreeHead(ctx context.Context, runner process.Runner, root string) 
 // HasCommitsOutsideRef reports whether any commit at head is unreachable
 // from target as resolved locally now.
 func HasCommitsOutsideRef(ctx context.Context, runner process.Runner, root, head, target string) bool {
-	out, _, _, err := readLocal(ctx, runner, root, "rev-list", "--max-count=1", "--end-of-options", target+".."+head, "--")
+	out, _, _, err := ReadLocal(ctx, runner, root, "rev-list", "--max-count=1", "--end-of-options", target+".."+head, "--")
 	return err == nil && len(out) != 0
 }
 
@@ -111,11 +111,11 @@ func LocalOriginHead(ctx context.Context, runner process.Runner, dir, registered
 	if registeredURL == "" {
 		return ""
 	}
-	url, _, _, err := readLocal(ctx, runner, dir, "config", "--get", "remote.origin.url")
+	url, _, _, err := ReadLocal(ctx, runner, dir, "config", "--get", "remote.origin.url")
 	if value, ok := SingleLine(url); err != nil || !ok || value != registeredURL {
 		return ""
 	}
-	head, _, _, err := readLocal(ctx, runner, dir, "symbolic-ref", "--quiet", "--no-recurse", "refs/remotes/origin/HEAD")
+	head, _, _, err := ReadLocal(ctx, runner, dir, "symbolic-ref", "--quiet", "--no-recurse", "refs/remotes/origin/HEAD")
 	value, ok := SingleLine(head)
 	branch, tracking := strings.CutPrefix(value, "refs/remotes/origin/")
 	if err != nil || !ok || !tracking || branch == "" || branch == "HEAD" {
@@ -124,9 +124,9 @@ func LocalOriginHead(ctx context.Context, runner process.Runner, dir, registered
 	return "refs/heads/" + branch
 }
 
-// readLocal is Read that also keeps Git to what is local: no lazy fetch of
+// ReadLocal is Read that also keeps Git to what is local: no lazy fetch of
 // missing objects in a partial clone, and no automatic maintenance or gc.
-func readLocal(ctx context.Context, runner process.Runner, dir string, args ...string) ([]byte, string, int, error) {
+func ReadLocal(ctx context.Context, runner process.Runner, dir string, args ...string) ([]byte, string, int, error) {
 	return runEnv(ctx, runner, dir, []string{"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1"},
 		append([]string{"-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)...)
 }
@@ -146,7 +146,7 @@ func missingObjects(stderr string) bool {
 // partialClone reports whether the repository at dir has a promisor remote
 // or extensions.partialClone, the marks of a partial clone.
 func partialClone(ctx context.Context, runner process.Runner, dir string) bool {
-	out, _, _, err := readLocal(ctx, runner, dir, "config", "--get-regexp", `^(remote\..*\.promisor|extensions\.partialclone)$`)
+	out, _, _, err := ReadLocal(ctx, runner, dir, "config", "--get-regexp", `^(remote\..*\.promisor|extensions\.partialclone)$`)
 	if err != nil {
 		return false
 	}

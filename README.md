@@ -109,6 +109,22 @@ ply agent message send <agent-name> --title '<title>' < message.txt
 ply machine run --kind <name> -- <command>
 ```
 
+Use `--commit` when publishing a review for a commit on the repository's target branch.
+
+```shell
+ply publication publish --project agents --repo dot-agents --category review \
+  --dir out --entry review.md --title 'Review' --commit dot-agents@OID
+```
+
+Repeat `--commit` to link several commits. Each repo ID must belong to the
+selected Project, and each commit must be reachable from the target branch of
+that repo's registered remote. Ply fetches the remote tip if it is missing
+locally. This form publishes without a question and accepts `--backlog-item`.
+JSON from `publication list` and
+`publication show` includes `commits` when links are present. Each entry has
+`repo`, the full `oid`, and Git's committer time in `committed_at` (RFC 3339).
+Publication cleanup retains these runs.
+
 ## Claude status line
 
 To show the model, context usage and working directory in Claude Code, build the

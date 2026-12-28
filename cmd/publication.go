@@ -59,7 +59,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 		Short: "Publish, list, show and withdraw runs that other applications deliver through Ply",
 		Long: "A run is a finished result of an application, such as a code map or a workflow view, stored unchanged with publication.json written by Ply.\n" +
 			"Runs live in <project wrapper>/data/publications/,\n" +
-			"as <repo-id or _project>/<category>/[<agent>/]<run>/. A published run is never changed; Ply keeps review runs linked with --delivery, every run with --plan whose plan is not done and the newest two other runs per path.\n" +
+			"as <repo-id or _project>/<category>/[<agent>/]<run>/. A published run is never changed; Ply keeps review runs linked with --delivery or --commit, every run with --plan whose plan is not done and the newest two other runs per path.\n" +
 			"--module <path> (with --repo) selects a module of the repo, such as a directory with pom.xml; its runs stand beside the repo's own and are listed only with --module or --modules.\n" +
 			"Withdraw hides the runs of a path from list until the next publish; it removes nothing.\n" +
 			"Without --project the single Project whose wrapper contains the current directory is used.",
@@ -88,6 +88,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 	var filter publication.Filter
 	var run string
 	var epic string
+	var commitLinks []string
 	var questionFlags questionDraftFlags
 	addFlags := func(c *cobra.Command) *cobra.Command {
 		c.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
@@ -147,18 +148,23 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			"With --category review, --epic fills changes in the stored review.json from every repository bound to that Epic. The source review.json must omit changes.\n" +
 			"With --category review, --text, --reason, --activity-id and --activity-title ask a question scoped to the publication's Project and repository with the key review/<run>. Repeat --option, --label and --consequence for 2–5 custom choices, or omit them for Godta and Avvis. Ply adds Annet as the last choice. Repeat --backlog-item for up to 32 distinct backlog items in the Project. The run lists the items, and a question makes them wait on the answer. With --plan the question also waits on that plan, so ply plan show lists it until it is answered. The question requires CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID and adds question_id to the result.\n" +
 			"With --category review, repeat --delivery <epic>.<repo> to link existing deliveries in the Project. With --delivery and no question flags, --backlog-item links an active or archived Project backlog item to the run without asking a question.\n" +
+			"With --category review, repeat --commit <repo>@<oid> to link commits pushed to the target branch of the repo's registered remote. Ply fetches the remote tip if it is missing locally. --commit excludes question flags. --backlog-item links an active or archived Project backlog item without asking a question.\n" +
 			"Symlinks, publication.json at the top, and more than 1000 files are refused before anything is stored. The actor is --actor or PLY_ACTOR.\n" +
 			"The stored run is recorded as material on the ply loop run it belongs to (see ply loop runs --help).",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			asked := slices.DeleteFunc(slices.Clone(questionFlagNames), func(name string) bool { return !cmd.Flags().Changed(name) })
-			if len(request.Deliveries) != 0 && len(asked) == 1 && asked[0] == "backlog-item" {
+			hasCommits := len(commitLinks) != 0
+			if (hasCommits || len(request.Deliveries) != 0) && len(asked) == 1 && asked[0] == "backlog-item" {
 				asked = nil
 			}
 			ask := len(asked) != 0
 			request.BacklogItems = questionFlags.draft.BacklogItems
 			useEpic := cmd.Flags().Changed("epic")
-			if (ask || useEpic || len(request.Deliveries) != 0) && request.Category != publication.ReviewCategory {
-				return publicationInvalidArguments("--epic, --delivery and question flags require --category review")
+			if (ask || useEpic || hasCommits || len(request.Deliveries) != 0) && request.Category != publication.ReviewCategory {
+				return publicationInvalidArguments("--epic, --delivery, --commit and question flags require --category review")
+			}
+			if hasCommits && ask {
+				return publicationInvalidArguments("--commit excludes question flags")
 			}
 			s, err := open()
 			if err != nil {
@@ -177,6 +183,10 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 				if err := checkPublicationBacklogItems(resolved, request.BacklogItems); err != nil {
 					return err
 				}
+			}
+			request.Commits, err = resolvePublicationCommits(cmd.Context(), d, resolved, commitLinks)
+			if err != nil {
+				return err
 			}
 			deps := humaninput.SystemDependencies()
 			deps.Workspace.Dependencies = d
@@ -232,13 +242,14 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 	publishCommand.Flags().StringVar(&request.Actor, "actor", "", "who publishes (default: PLY_ACTOR)")
 	publishCommand.Flags().StringVar(&epic, "epic", "", "Epic whose repository changes fill the stored review.json")
 	publishCommand.Flags().StringArrayVar(&request.Deliveries, "delivery", nil, "link a delivery ID <epic>.<repo> to the review (repeatable)")
+	publishCommand.Flags().StringArrayVar(&commitLinks, "commit", nil, "link a target branch commit <repo>@<oid> to the review (repeatable)")
 	questionFlags.bind(publishCommand)
 
 	listCommand := addFlags(&cobra.Command{
 		Use:   "list",
 		Short: "List the newest run of every path, newest first",
 		Long: "Filters select runs before the newest of each path is taken; --all lists every kept run.\n" +
-			"Runs whose publication.json cannot be read are listed under invalid. Review runs show linked deliveries and backlog items when present. Use ply delivery list for delivery status and installation time.",
+			"Runs whose publication.json cannot be read are listed under invalid. Review runs show linked deliveries and backlog items when present. JSON includes linked commits as commits: [{repo, oid, committed_at}]. Use ply delivery list for delivery status and installation time.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := open()
 			if err != nil {
@@ -275,7 +286,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 	showCommand := addFlags(&cobra.Command{
 		Use:   "show --category <category> [--run <run>]",
 		Short: "Show one run with the absolute path of its directory",
-		Long:  "Without --repo the run of the whole Project is shown; without --run the newest run of the path. Review runs show linked deliveries and backlog items when present.",
+		Long:  "Without --repo the run of the whole Project is shown; without --run the newest run of the path. Review runs show linked deliveries and backlog items when present. JSON includes linked commits as commits: [{repo, oid, committed_at}].",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := open()
 			if err != nil {

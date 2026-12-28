@@ -116,7 +116,7 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 	if strings.TrimSpace(in.Message) == "" {
 		return Record{}, fail(ClassInvalidArguments, "the squash commit needs a message")
 	}
-	targetRef, err := remoteHead(in.Target, in.Remote)
+	targetRef, err := TargetRef(in.Target, in.Remote)
 	if err != nil {
 		return Record{}, err
 	}
