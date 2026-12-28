@@ -1,5 +1,7 @@
 {
   "kind": "PlyDeliveryRecipe@1",
   "install": ["scripts/delivery-install"],
-  "installed_commit": ["scripts/delivery-install", "--installed-commit"]
+  "installed_commit": ["scripts/delivery-install", "--installed-commit"],
+  "check": ["bash", "-ec", "source test/roundtrip_root.sh; roundtrip_root 'delivery check' ply-check; scripts/with-go make test"],
+  "check_timeout": "45m"
 }
