@@ -484,3 +484,172 @@ func TestCompactionPreparationIsSharedAcrossRuns(t *testing.T) {
 		}
 	})
 }
+
+func setRecipientStatus(t *testing.T, state string, duration time.Duration) {
+	t.Helper()
+	project, err := resolveAssignmentProject(workspace.SystemDependencies(), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openAgentStatus(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Set("claude:"+messageRecipientID, "w1:p2", state, "", duration); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func startDelegate(t *testing.T, herdr *fakeCompactHerdr, root string, live bool) {
+	t.Helper()
+	starter := "b-plan"
+	registerPost(t, agentregister.Record{Actor: "claude:delegate-session", Name: "b-delegate", Project: "b", Repo: "b-app", StartedByAgent: &starter})
+	if live {
+		herdr.agents = append(herdr.agents, herdrAgent("claude", "delegate-session", "w1:p4", "w1:t4", root))
+	}
+}
+
+func eveningRow(t *testing.T, out string, err error, name string) eveningAgentResult {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report eveningReport
+	decodeAssignmentJSON(t, out, &report)
+	for _, row := range report.Agents {
+		if row.Name == name {
+			return row
+		}
+	}
+	t.Fatalf("evening = %s, no row for %s", out, name)
+	return eveningAgentResult{}
+}
+
+func TestEveningSkipsAgentWithWorkInProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, outcome, reason string
+		statusFor, after              time.Duration
+		delegate, liveDelegate        bool
+	}{
+		{name: "waiting for background work", status: "waiting_background", statusFor: time.Hour, outcome: "skipped", reason: "work_in_progress"},
+		{name: "background work expired", status: "waiting_background", statusFor: time.Minute, after: time.Minute, outcome: "skipped", reason: "preparation_pending"},
+		{name: "done", status: "done", statusFor: time.Hour, outcome: "skipped", reason: "preparation_pending"},
+		{name: "live delegate", delegate: true, liveDelegate: true, outcome: "skipped", reason: "work_in_progress"},
+		{name: "delegate without session", delegate: true, outcome: "skipped", reason: "preparation_pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, herdr := compactWorld(t)
+			herdr.agents[0].Status = "idle"
+			percent := 40
+			recordTestClaudeContext(t, messageRecipientID, &percent, registerNow)
+			if tc.delegate {
+				startDelegate(t, herdr, root, tc.liveDelegate)
+			}
+			eveningLoop(t)
+			synctest.Test(t, func(t *testing.T) {
+				if tc.status != "" {
+					setRecipientStatus(t, tc.status, tc.statusFor)
+				}
+				time.Sleep(tc.after)
+				out, err := runEvening(t, herdr, func() time.Time { return registerNow }, "--format", "json")
+				row := eveningRow(t, out, err, "b-plan")
+				if row.Outcome != tc.outcome || row.Reason != tc.reason {
+					t.Fatalf("evening = %s, want b-plan %s %s", out, tc.outcome, tc.reason)
+				}
+			})
+			items, err := eveningStore(t).ListView(assignment.ViewAll, preparationRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantSent := tc.reason == "preparation_pending"
+			if (len(items.Items) == 1) != wantSent || (len(herdr.sent) == 1) != wantSent || len(herdr.sent) > 1 {
+				t.Fatalf("messages %+v, typed %q", items.Items, herdr.sent)
+			}
+		})
+	}
+}
+
+func TestEveningDoesNotCompactPreparedAgentWithWorkInProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome, reason string
+		waiting, liveDelegate bool
+	}{
+		{name: "waiting for background work", waiting: true, outcome: "skipped", reason: "work_in_progress"},
+		{name: "live delegate", liveDelegate: true, outcome: "skipped", reason: "work_in_progress"},
+		{name: "no work in progress", outcome: "compacted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, herdr := compactWorld(t)
+			store := eveningStore(t)
+			msg, err := store.AddMessage(eveningTitle, eveningText, []string{"b-app"}, nil, "b-plan", "loop:compact-evening", preparationRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			taken, err := store.Take(msg.ID, 0, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Done(msg.ID, taken.Holder.Claim); err != nil {
+				t.Fatal(err)
+			}
+			start, err := time.Parse(time.RFC3339, msg.CreatedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			herdr.agents[0].Status = "idle"
+			percent := 40
+			recordTestClaudeContext(t, messageRecipientID, &percent, start)
+			startDelegate(t, herdr, root, tc.liveDelegate)
+			eveningLoop(t)
+			synctest.Test(t, func(t *testing.T) {
+				if tc.waiting {
+					setRecipientStatus(t, "waiting_background", 4*time.Hour)
+				}
+				out, err := runEvening(t, herdr, func() time.Time { return start }, "--format", "json")
+				row := eveningRow(t, out, err, "b-plan")
+				if row.Outcome != tc.outcome || row.Reason != tc.reason {
+					t.Fatalf("evening = %s, want b-plan %s %s", out, tc.outcome, tc.reason)
+				}
+			})
+			if compacted := len(herdr.sent) == 1 && herdr.sent[0] == "/compact"; compacted != (tc.outcome == "compacted") || len(herdr.sent) > 1 {
+				t.Fatalf("typed %q", herdr.sent)
+			}
+		})
+	}
+}
+
+func TestEveningDoesNotCompactAgentThatStartedWorkDuringPreparation(t *testing.T) {
+	_, herdr := compactWorld(t)
+	herdr.agents[0].Status = "idle"
+	eveningLoop(t)
+	store := eveningStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		percent := 40
+		recordTestClaudeContext(t, messageRecipientID, &percent, time.Now())
+		prepared := false
+		sleep := func(delay time.Duration) {
+			if !prepared {
+				items, err := store.ListView(assignment.ViewAll, preparationRef)
+				if err != nil || len(items.Items) != 1 {
+					t.Fatalf("preparation at first wait: messages %+v, error %v", items, err)
+				}
+				taken, err := store.Take(items.Items[0].ID, 0, "test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.Done(items.Items[0].ID, taken.Holder.Claim); err != nil {
+					t.Fatal(err)
+				}
+				setRecipientStatus(t, "waiting_background", 4*time.Hour)
+				herdr.states = append([]string{"done", "done"}, herdr.states...)
+				prepared = true
+			}
+			time.Sleep(delay)
+		}
+		out, err := runEveningWithClock(t, herdr, time.Now, sleep, "--format", "json")
+		requireEveningResult(t, out, err, "skipped", "work_in_progress")
+		if len(herdr.sent) != 1 || herdr.sent[0] == "/compact" {
+			t.Fatalf("prompts %q, want only the preparation", herdr.sent)
+		}
+	})
+}

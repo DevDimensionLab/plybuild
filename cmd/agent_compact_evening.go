@@ -12,6 +12,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/loop"
@@ -34,6 +35,7 @@ const (
 	eveningIdleFor       = 30 * time.Minute
 	compactionInProgress = "compaction_in_progress"
 	alreadyCompacted     = "already_compacted"
+	workInProgress       = "work_in_progress"
 )
 
 type eveningAgentResult struct {
@@ -361,6 +363,12 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 			row.Reason = "no_repo"
 			return nil
 		}
+		if busy, err := d.hasWorkInProgress(row.Name, row.actor); err != nil || busy {
+			if busy {
+				row.Reason = workInProgress
+			}
+			return err
+		}
 		if *observed.ContextUsedPercent < rule.threshold {
 			minutes := int(still.Minutes())
 			row.StillMinutes = &minutes
@@ -486,6 +494,12 @@ func (d agentMessageDependencies) compactPreparedEveningAgent(history eveningHis
 		row.Reason = "start_deadline_passed"
 		return nil
 	}
+	if busy, err := d.hasWorkInProgress(row.Name, row.actor); err != nil || busy {
+		if busy {
+			row.Reason = workInProgress
+		}
+		return err
+	}
 	if dryRun {
 		row.Outcome = "would_compact"
 		return nil
@@ -500,6 +514,38 @@ func (d agentMessageDependencies) compactPreparedEveningAgent(history eveningHis
 		row.Reason = attempt.Outcome + " " + attempt.Reason
 	}
 	return nil
+}
+
+func (d agentMessageDependencies) hasWorkInProgress(name, actor string) (bool, error) {
+	store, err := d.register.store()
+	if err != nil {
+		return false, err
+	}
+	records, invalid, err := store.List()
+	if err != nil {
+		return false, err
+	}
+	if len(invalid) > 0 {
+		return false, fmt.Errorf("read agent register: %s: %s", invalid[0].File, invalid[0].Error)
+	}
+	statuses, err := d.register.readEveningStatuses(records)
+	if err != nil {
+		return false, err
+	}
+	if status, found := statuses[actor]; found && status.State == agentstatus.StateWaitingBackground && !status.Expired {
+		return true, nil
+	}
+	observed, err := d.register.herdr.List()
+	if err != nil {
+		return false, err
+	}
+	reading := agentHerdrReading{agents: observed, listed: true}
+	for _, agent := range agentregister.Merge(records, reading.register(), nil, nil) {
+		if agent.StartedByAgent != nil && *agent.StartedByAgent == name && agent.Observed.Pane != "" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func agentRecordIndex(records []agentregister.Record, actor string) int {
