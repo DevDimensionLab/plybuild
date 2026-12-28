@@ -840,7 +840,7 @@ func TestAgentMessageSendRefusesALoopRunThatIsNotRunning(t *testing.T) {
 	}
 }
 
-func TestOwnerSendsAndAgentRepliesToTakenMessage(t *testing.T) {
+func TestAgentCanSendMultipleRepliesToOwner(t *testing.T) {
 	root, herdr := messageWorld(t)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	run := func(body string, args ...string) string {
@@ -878,8 +878,37 @@ func TestOwnerSendsAndAgentRepliesToTakenMessage(t *testing.T) {
 	if shown.Lifecycle.State != assignment.StateDone {
 		t.Fatal(shown)
 	}
-	if _, err := runMessage(t, herdr, root+"/b/app", "duplicate", "agent", "message", "reply", id); err == nil {
-		t.Fatal("replied twice")
+	choiceArgs := []string{"agent", "message", "reply", id, "--format", "json",
+		"--question", "Skal jeg levere?", "--choice", "Ja", "--choice", "Vent"}
+	var followUp, changedChoice, repeatedChoice, retriedChoice, repeatedText, retriedText sentMessage
+	decodeAssignmentJSON(t, run("", choiceArgs...), &followUp)
+	if followUp.Assignment.ID == a.ID || followUp.Assignment.To != "owner" ||
+		!slices.Equal(followUp.Assignment.Refs, []string{id}) ||
+		!strings.Contains(followUp.Assignment.Text, "Skal jeg levere?") ||
+		followUp.Delivery.Outcome != "stored_for_owner" || len(herdr.sent) != 1 {
+		t.Fatalf("follow-up: %+v, sent %v", followUp, herdr.sent)
+	}
+	changedArgs := slices.Clone(choiceArgs)
+	changedArgs[len(changedArgs)-1] = "Avbryt"
+	decodeAssignmentJSON(t, run("", changedArgs...), &changedChoice)
+	if changedChoice.Assignment.ID == followUp.Assignment.ID || !slices.Equal(changedChoice.Assignment.Refs, []string{id}) ||
+		!strings.Contains(changedChoice.Assignment.Text, "Avbryt") {
+		t.Fatalf("changed choices: %+v", changedChoice)
+	}
+	decodeAssignmentJSON(t, run("", choiceArgs...), &repeatedChoice)
+	if repeatedChoice.Assignment.ID == followUp.Assignment.ID || repeatedChoice.Assignment.ID == changedChoice.Assignment.ID ||
+		repeatedChoice.Assignment.Text == followUp.Assignment.Text ||
+		!agentmessage.SameChoiceReplyText(repeatedChoice.Assignment.Text, followUp.Assignment.Text) {
+		t.Fatalf("repeated question must create a new card: %+v", repeatedChoice)
+	}
+	decodeAssignmentJSON(t, run("", choiceArgs...), &retriedChoice)
+	decodeAssignmentJSON(t, run("Svar\n", "agent", "message", "reply", id, "--format", "json"), &repeatedText)
+	if repeatedText.Assignment.ID == a.ID || repeatedText.Assignment.Text != a.Text {
+		t.Fatalf("repeated text must create a new reply: %+v", repeatedText)
+	}
+	decodeAssignmentJSON(t, run("Svar\n", "agent", "message", "reply", id, "--format", "json"), &retriedText)
+	if !reflect.DeepEqual(retriedChoice.Assignment, repeatedChoice.Assignment) || !reflect.DeepEqual(retriedText.Assignment, repeatedText.Assignment) {
+		t.Fatalf("retries: %+v, %+v", retriedChoice, retriedText)
 	}
 
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
@@ -1053,35 +1082,51 @@ func TestAssignmentListBySenderRecipientAndChange(t *testing.T) {
 	}
 }
 
-// A reply to a message from a ply loop job is stored for Ply and not
-// delivered: no agent has the job's name.
-func TestAgentReplyToALoopJobIsStoredForPly(t *testing.T) {
-	root, herdr := messageWorld(t)
-	project, err := resolveAssignmentProject(workspace.SystemDependenciesAt(root), "b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, err := project.Data().Assignments()
-	if err != nil {
-		t.Fatal(err)
-	}
-	original, err := assignment.Open(dir).AddMessage("Backlogrunde", "Ta neste sak", []string{"b-app"}, nil, "b-plan", "loop:wake-b-plan", "loop:b/wake-b-plan")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
-	if _, err := runMessage(t, herdr, root, "", "assignment", "take", original.ID, "--project", "b", "--revision", "0"); err != nil {
-		t.Fatal(err)
-	}
-	out, err := runMessage(t, herdr, root, "Ingen sak klar.\n", "agent", "message", "reply", original.ID, "--project", "b", "--format", "json")
-	var reply sentMessage
-	decodeAssignmentJSON(t, out, &reply)
-	if err != nil || reply.Assignment.To != "loop:wake-b-plan" || reply.Delivery == nil || reply.Delivery.Outcome != agentmessage.OutcomeStoredForPly || len(herdr.sent) != 0 {
-		t.Fatalf("reply %s, %v, sent %v", out, err, herdr.sent)
-	}
-	text, err := runMessage(t, herdr, root, "Ingen sak klar.\n", "agent", "message", "deliver", reply.Assignment.ID, "--project", "b")
-	if err != nil || !strings.Contains(text, agentmessage.OutcomeStoredForPly) {
-		t.Fatalf("deliver %q, %v", text, err)
+func TestAgentCanStoreMultipleRepliesForPly(t *testing.T) {
+	for _, sender := range []string{"loop:wake-b-plan", "ply:backlog"} {
+		t.Run(sender, func(t *testing.T) {
+			root, herdr := messageWorld(t)
+			project, err := resolveAssignmentProject(workspace.SystemDependenciesAt(root), "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, err := project.Data().Assignments()
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := assignment.Open(dir)
+			original, err := store.AddMessage("Backlogrunde", "Ta neste sak", []string{"b-app"}, nil, "b-plan", sender)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CLAUDE_CODE_SESSION_ID", messageRecipientID)
+			if _, err := runMessage(t, herdr, root, "", "assignment", "take", original.ID, "--project", "b", "--revision", "0"); err != nil {
+				t.Fatal(err)
+			}
+			var latest assignment.Assignment
+			for _, body := range []string{"Ingen sak klar.\n", "Nå er en sak klar.\n"} {
+				out, err := runMessage(t, herdr, root, body, "agent", "message", "reply", original.ID, "--project", "b", "--format", "json")
+				if err != nil {
+					t.Fatalf("reply %s, %v", out, err)
+				}
+				var reply sentMessage
+				decodeAssignmentJSON(t, out, &reply)
+				if reply.Assignment.ID == latest.ID || reply.Assignment.To != sender || reply.Assignment.Text != body ||
+					!slices.Equal(reply.Assignment.Refs, []string{original.ID}) ||
+					reply.Delivery == nil || reply.Delivery.Outcome != agentmessage.OutcomeStoredForPly || len(herdr.sent) != 0 {
+					t.Fatalf("reply %s, sent %v", out, herdr.sent)
+				}
+				latest = reply.Assignment
+			}
+			items, err := store.List()
+			if err != nil || len(items.Items) != 3 {
+				t.Fatalf("stored messages: %+v, %v", items, err)
+			}
+			text, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", latest.ID, "--project", "b")
+			if err != nil || !strings.Contains(text, agentmessage.OutcomeStoredForPly) {
+				t.Fatalf("deliver %q, %v", text, err)
+			}
+		})
 	}
 }
 

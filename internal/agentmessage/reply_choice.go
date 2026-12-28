@@ -3,6 +3,7 @@ package agentmessage
 import (
 	"crypto/rand"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -10,6 +11,16 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 )
+
+const choiceReplyPrefix = "PLYAPP_REPLY_V1\n" + `{"id":"`
+
+var choiceReplyHeader = regexp.MustCompile("^" + regexp.QuoteMeta(choiceReplyPrefix) + `q[a-z2-7]{1,30}","question":`)
+
+func SameChoiceReplyText(stored, requested string) bool {
+	storedHeader := choiceReplyHeader.FindStringIndex(stored)
+	requestedHeader := choiceReplyHeader.FindStringIndex(requested)
+	return storedHeader != nil && requestedHeader != nil && stored[storedHeader[1]:] == requested[requestedHeader[1]:]
+}
 
 // ChoiceReply builds the whole canonical PLYAPP_REPLY_V1 answer that plyapp parses.
 func ChoiceReply(question string, choices []string) (string, error) {
@@ -32,8 +43,8 @@ func ChoiceReply(question string, choices []string) (string, error) {
 
 	// These field limits also keep "Question: …\nAnswer: …" below 4000 scalars.
 	id := "q" + strings.ToLower(rand.Text())
-	reply := "PLYAPP_REPLY_V1\n" +
-		`{"id":"` + id + `","question":` + quoteChoiceText(question) + `,"options":[` + strings.Join(options, ",") + "]}\n" +
+	reply := choiceReplyPrefix +
+		id + `","question":` + quoteChoiceText(question) + `,"options":[` + strings.Join(options, ",") + "]}\n" +
 		"END_PLYAPP_REPLY_V1"
 	if len(reply) > 1600 {
 		return "", invalidChoiceReply("reply with choices must be at most 1600 UTF-8 bytes")
