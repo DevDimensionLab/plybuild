@@ -54,18 +54,29 @@ func (d agentRegisterDependencies) checkDelegateSlot(planner string) error {
 }
 
 func liveDelegatesOf(starter string, records []agentregister.Record, agents []agentwork.Observation) []agentregister.Record {
-	bound := bindLiveAgents(records, agents)
+	live := liveDelegateActors(records, agents)
 	var delegates []agentregister.Record
 	for _, record := range records {
-		if record.StartedByAgent == nil || *record.StartedByAgent != starter {
+		if live[record.Actor] && *record.StartedByAgent == starter {
+			delegates = append(delegates, record)
+		}
+	}
+	return delegates
+}
+
+func liveDelegateActors(records []agentregister.Record, agents []agentwork.Observation) map[string]bool {
+	bound := bindLiveAgents(records, agents)
+	live := map[string]bool{}
+	for _, record := range records {
+		if record.StartedByAgent == nil {
 			continue
 		}
 		for _, index := range bound[record.Actor].Indexes {
 			if agents[index].Pane != "" && agents[index].Tab != "" {
-				delegates = append(delegates, record)
+				live[record.Actor] = true
 				break
 			}
 		}
 	}
-	return delegates
+	return live
 }

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -23,7 +22,7 @@ type inWorkWorld struct {
 	root, repo    string
 	oid           string
 	first, second string
-	// readers give ply backlog pipeline its reviewers and jobs; by default none.
+	// readers give ply backlog pipeline its agents and jobs; by default none.
 	readers pipelineReaders
 }
 
@@ -31,8 +30,8 @@ func newInWorkWorld(t *testing.T) inWorkWorld {
 	t.Helper()
 	d, root := viewFixture(t)
 	w := inWorkWorld{d: d, root: root, repo: filepath.Join(root, "repo"), readers: pipelineReaders{
-		reviewers: func(workspace.ProjectRecord) ([]agentregister.Agent, error) { return nil, nil },
-		jobs:      func() (machine.Queue, error) { return machine.Queue{}, nil },
+		agents: func(workspace.ProjectRecord) (pipelineAgents, error) { return pipelineAgents{}, nil },
+		jobs:   func() (machine.Queue, error) { return machine.Queue{}, nil },
 	}}
 	if err := os.Mkdir(w.repo, 0o700); err != nil {
 		t.Fatal(err)

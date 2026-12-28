@@ -114,6 +114,7 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 			{"id":%q,"title":"Closed %s","agent":"plan","repos":["code"],"phase":"prod","since":%q,"waits_on":null},
 			{"id":%q,"title":"Closed %s","agent":"plan","repos":["code"],"phase":"prod","since":%q,"waits_on":null}],
 		"waits":[],
+		"workers":[],
 		"sources":[{"source":"epics","status":"ok"},{"source":"deliveries","status":"ok"},{"source":"agents","status":"ok"},{"source":"machine-queue","status":"ok"}],
 		"invalid":[]}`, w.second, w.createdAt(t, w.second), w.first, pipelineAt(5), pushed, pushed, pipelineAt(8), installed, installed, pipelineAt(7))
 	if err := json.Unmarshal([]byte(wantJSON), &want); err != nil {
@@ -462,8 +463,10 @@ func TestBacklogPipelineReviewAndTestComeFromReviewersAndJobsInTheEpicsWorkingCo
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w.readers = pipelineReaders{
-				reviewers: func(workspace.ProjectRecord) ([]agentregister.Agent, error) { return c.reviewers, c.reviewersErr },
-				jobs:      func() (machine.Queue, error) { return c.jobs, c.jobsErr },
+				agents: func(workspace.ProjectRecord) (pipelineAgents, error) {
+					return pipelineAgents{reviewers: c.reviewers}, c.reviewersErr
+				},
+				jobs: func() (machine.Queue, error) { return c.jobs, c.jobsErr },
 			}
 			phases, sources := w.pipelinePhases(t)
 			if phases[w.first] != c.first || phases[w.second] != "queue "+w.createdAt(t, w.second) || sources["agents"] != c.agents || sources["machine-queue"] != c.mqs {
@@ -474,8 +477,8 @@ func TestBacklogPipelineReviewAndTestComeFromReviewersAndJobsInTheEpicsWorkingCo
 	w.readers.jobs = func() (machine.Queue, error) {
 		return machine.Queue{Running: []machine.QueueJob{job(epic)}}, nil
 	}
-	w.readers.reviewers = func(workspace.ProjectRecord) ([]agentregister.Agent, error) {
-		return []agentregister.Agent{reviewer(epic, "", pipelineAt(7))}, nil
+	w.readers.agents = func(workspace.ProjectRecord) (pipelineAgents, error) {
+		return pipelineAgents{reviewers: []agentregister.Agent{reviewer(epic, "", pipelineAt(7))}}, nil
 	}
 	writeWorkspaceFile(t, epic, "untracked.txt", "work in progress\n")
 	if phases, _ := w.pipelinePhases(t); phases[w.first] != "review "+pipelineAt(7) {
@@ -486,6 +489,101 @@ func TestBacklogPipelineReviewAndTestComeFromReviewersAndJobsInTheEpicsWorkingCo
 		t.Errorf("running job with a staged file: phase = %q", phases[w.first])
 	}
 
+}
+
+func TestBacklogPipelineWorkersListTheItemsOfEachLiveDelegatesEpic(t *testing.T) {
+	w := newPipelineWorld(t)
+	for _, epic := range []struct {
+		id    string
+		items []string
+	}{
+		{id: "empty"},
+		{id: "other", items: []string{w.first, w.second}},
+	} {
+		if out, err := w.createEpic(epic.id, epic.items...); err != nil {
+			t.Fatalf("epic create: %v\n%s", err, out)
+		}
+	}
+	store := agentregister.Open(registerSession(t, "", ""), time.Now)
+	starter := "plan"
+	work, empty, other := filepath.Join(w.root, "work"), filepath.Join(w.root, "empty"), filepath.Join(w.root, "other")
+	var live []agentwork.Observation
+	for i, fixture := range []struct {
+		name, role, project, cwd, foreground string
+		starter                              *string
+		hasPane, hasTab                      bool
+	}{
+		{"empty", "delegate", "example", empty, "", &starter, true, true},
+		{"foreign", "delegate", "elsewhere", work, "", &starter, true, true},
+		{"gone", "delegate", "example", work, "", &starter, false, false},
+		{"no-tab", "delegate", "example", work, "", &starter, true, false},
+		{"outside", "delegate", "example", work, w.repo, &starter, true, true},
+		{"own-start", "delegate", "example", work, "", nil, true, true},
+		{"review", "reviewer", "example", other, "", &starter, true, true},
+		{"worker", "developer", "example", w.repo, filepath.Join(work, "cmd"), &starter, true, true},
+	} {
+		if _, _, err := store.Hello(agentregister.Record{
+			Actor: "claude:" + fixture.name, Name: fixture.name, Role: fixture.role, Project: fixture.project,
+			Provider: "claude", Cwd: fixture.cwd, StartedBy: agentregister.StartedByPly, StartedByAgent: fixture.starter,
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if fixture.hasPane {
+			tab := ""
+			if fixture.hasTab {
+				tab = fmt.Sprintf("w1:t%d", i)
+			}
+			live = append(live, herdrAgent("claude", fixture.name, fmt.Sprintf("w1:p%d", i), tab, fixture.foreground))
+		}
+	}
+	herdr := &fakeAgentHerdr{agents: live}
+	d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now, herdr: herdr}
+	w.readers.agents = func(project workspace.ProjectRecord) (pipelineAgents, error) {
+		return readPipelineAgents(d, project)
+	}
+	type worker struct {
+		Name           string   `json:"name"`
+		Actor          string   `json:"actor"`
+		Role           string   `json:"role"`
+		StartedByAgent string   `json:"started_by_agent"`
+		Epic           *string  `json:"epic"`
+		Items          []string `json:"items"`
+	}
+	for _, c := range []struct {
+		name, source string
+		readErr      error
+		want         []worker
+	}{
+		{"available", "ok", nil, []worker{
+			{"empty", "claude:empty", "delegate", starter, new("empty"), []string{}},
+			{"outside", "claude:outside", "delegate", starter, new(""), []string{}},
+			{"review", "claude:review", "reviewer", starter, new("other"), []string{w.first, w.second}},
+			{"worker", "claude:worker", "developer", starter, new("work"), []string{w.first}},
+		}},
+		{"unavailable", "unavailable", errors.New("Herdr unavailable"), []worker{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			herdr.listErr = c.readErr
+			out, _ := w.backlog(t, "pipeline", "--project", "example", "--limit", "0", "--format", "json")
+			var got struct {
+				Workers []worker          `json:"workers"`
+				Sources []agentListSource `json:"sources"`
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Workers, c.want) {
+				want, _ := json.Marshal(c.want)
+				t.Errorf("workers in %s; want %s", out, want)
+			}
+			for _, source := range got.Sources {
+				if source.Source == "agents" && source.Status == c.source {
+					return
+				}
+			}
+			t.Errorf("sources = %+v; want agents %s", got.Sources, c.source)
+		})
+	}
 }
 
 func TestLiveReviewersAreReviewerPostsHerdrKnowsThatHaveNotReportedDone(t *testing.T) {
@@ -531,9 +629,9 @@ func TestLiveReviewersAreReviewerPostsHerdrKnowsThatHaveNotReportedDone(t *testi
 		}
 	}
 	d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now, herdr: &fakeAgentHerdr{agents: live}}
-	reviewers, err := liveReviewers(d, project.Project)
+	reading, err := readPipelineAgents(d, project.Project)
 	var names []string
-	for _, r := range reviewers {
+	for _, r := range reading.reviewers {
 		names = append(names, r.Name)
 	}
 	slices.Sort(names)
@@ -541,8 +639,8 @@ func TestLiveReviewersAreReviewerPostsHerdrKnowsThatHaveNotReportedDone(t *testi
 		t.Fatalf("live reviewers %v, %v", names, err)
 	}
 	d.herdr = &fakeAgentHerdr{listErr: errors.New("herdr is not running")}
-	if reviewers, err := liveReviewers(d, project.Project); err == nil {
-		t.Fatalf("without Herdr: %+v", reviewers)
+	if reading, err := readPipelineAgents(d, project.Project); err == nil {
+		t.Fatalf("without Herdr: %+v", reading.reviewers)
 	}
 	// A post or status that cannot be read may be a reviewer that reported
 	// done, so no reviewer is known.
@@ -556,8 +654,8 @@ func TestLiveReviewersAreReviewerPostsHerdrKnowsThatHaveNotReportedDone(t *testi
 		if err := os.WriteFile(broken, []byte("{"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if reviewers, err := liveReviewers(d, project.Project); err == nil {
-			t.Fatalf("with %s: %+v", broken, reviewers)
+		if reading, err := readPipelineAgents(d, project.Project); err == nil {
+			t.Fatalf("with %s: %+v", broken, reading.reviewers)
 		}
 		if err := os.Remove(broken); err != nil {
 			t.Fatal(err)
@@ -590,7 +688,7 @@ func TestLiveReviewersAreBoundToHerdrWithTheWholeRegister(t *testing.T) {
 	}
 	d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now,
 		herdr: &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "old", "w1:p1", "w1:t1", cwd)}}}
-	if reviewers, err := liveReviewers(d, project.Project); err != nil || len(reviewers) != 0 {
-		t.Fatalf("live reviewers %+v, %v; want the old reviewer gone", reviewers, err)
+	if reading, err := readPipelineAgents(d, project.Project); err != nil || len(reading.reviewers) != 0 {
+		t.Fatalf("live reviewers %+v, %v; want the old reviewer gone", reading.reviewers, err)
 	}
 }
