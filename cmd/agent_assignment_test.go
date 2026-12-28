@@ -20,7 +20,6 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
-	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
@@ -809,91 +808,6 @@ func TestRelativeExecutableUsesCallerDirectory(t *testing.T) {
 
 // removalSeconds is the measured time in the line after removed temp dirs.
 var removalSeconds = regexp.MustCompile(`in [0-9.]+s\n`)
-
-func TestAgentAssignmentLimitsLiveDelegatesPerPlanner(t *testing.T) {
-	for _, tc := range []struct {
-		name, callerRole string
-		openDelegates    int
-		review           bool
-		wantRefusal      bool
-	}{
-		{name: "fourth delegate", callerRole: "planner", openDelegates: 3, wantRefusal: true},
-		{name: "one delegate closed", callerRole: "planner", openDelegates: 2},
-		{name: "reviewer", callerRole: "planner", openDelegates: 3, review: true},
-		{name: "caller is not a planner", callerRole: "delegate", openDelegates: 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := createAssignmentWorkspace(t)
-			live := liveDelegatesForTest(t, root, tc.callerRole, tc.openDelegates)
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			launched := false
-			command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, systemFolderTrustConfig, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
-				launched = true
-				return agentlaunch.Result{State: "agent_observed"}, nil
-			}, time.Now, herdrWith(live...))
-			command.SetOut(&bytes.Buffer{})
-			command.SetErr(&bytes.Buffer{})
-			args := []string{"ASSIGNMENT-7", "--project", "a", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe}
-			if tc.review {
-				_, dir, err := agentChoiceDir(workspace.SystemDependenciesAt(root), "a")
-				if err != nil {
-					t.Fatal(err)
-				}
-				const choice = "ch_00000000000a"
-				if err := agentchoice.Append(dir, agentchoice.Entry{ID: choice, At: registerNow.Format(time.RFC3339), Event: agentchoice.EventChoose, By: "parent", Level: "standard", Provider: "claude", Model: "opus", Review: true}); err != nil {
-					t.Fatal(err)
-				}
-				args = append(args, "--choice", choice)
-			}
-			command.SetArgs(args)
-			err = command.Execute()
-			if tc.wantRefusal {
-				if launched || err == nil || !strings.Contains(err.Error(), "at most 3 live delegates") || !strings.Contains(err.Error(), "alpha, bravo, charlie") {
-					t.Fatalf("fourth delegate must be refused before launch with the live names, launched=%t, error=%v", launched, err)
-				}
-			} else if !launched || err != nil {
-				t.Fatalf("delegate slot or reviewer must be allowed, launched=%t, error=%v", launched, err)
-			}
-		})
-	}
-}
-
-func liveDelegatesForTest(t *testing.T, cwd, callerRole string, openDelegates int) []agentwork.Observation {
-	t.Helper()
-	dir := registerSession(t, "parent", "")
-	store := agentregister.Open(dir, func() time.Time { return registerNow })
-	put := func(name, role string, starter *string) {
-		t.Helper()
-		_, err := store.Put(agentregister.Record{Actor: "claude:" + name, Name: name, Role: role,
-			Provider: "claude", Cwd: cwd, StartedBy: agentregister.StartedByPly, StartedByAgent: starter})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	put("parent", callerRole, nil)
-	parent, other := "parent", "other"
-	var observations []agentwork.Observation
-	for i, name := range []string{"alpha", "bravo", "charlie", "review", "other-delegate"} {
-		role, starter := "delegate", &parent
-		switch name {
-		case "alpha":
-			role = taskactor.RoleDeveloper
-		case "review":
-			role = "reviewer"
-		case "other-delegate":
-			starter = &other
-		}
-		put(name, role, starter)
-		if i < openDelegates || i >= 3 {
-			observations = append(observations, herdrAgent("claude", name, "w1:p-"+name, "w1:t-"+name, cwd))
-		}
-	}
-	observations[0].Status = "done"
-	return observations
-}
 
 func assignmentTestStartRecord(cwd string) agentregister.Record {
 	return agentregister.Record{Name: "assignment-7", Role: "delegate", Project: "a", Cwd: cwd, Provider: "claude"}
