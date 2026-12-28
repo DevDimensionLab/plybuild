@@ -370,6 +370,91 @@ func TestRunMakesNoPlanningRepositoryWhenACompanionPlansForTheWholeProject(t *te
 	}
 }
 
+func TestRunRegistersRepositoryWithSelectedPlanningCompanion(t *testing.T) {
+	for _, repos := range [][]workspace.RepoID{{"ply"}, nil} {
+		name := "selected repositories"
+		if repos == nil {
+			name = "whole Project"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			planner := filepath.Join(f.projects, "ply", "main")
+			if _, err := workspace.UpdateProjectMetadata(fixedDependencies(f.root), workspace.ProjectMetadataInput{
+				Operation: workspace.ProjectCompanionAdd, ProjectID: "ply", Role: workspace.CompanionPlanning,
+				Locator: planner, Repos: repos,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			req := f.request()
+			req.PlannedByRepo = "ply"
+			f.template = filepath.Join(f.root, "missing-template")
+			deps := f.deps(hooks{})
+			setWrapper := deps.SetWrapper
+			deps.SetWrapper = func(context.Context, repoestablish.Resolved) (bool, error) {
+				return false, repoestablish.ErrUnknown
+			}
+			result, err := repoestablish.Run(t.Context(), req, deps)
+			requireStop(t, err, repoestablish.StepMetadata, repoestablish.ErrUnknown)
+			if result.Resolved.PlannedBy != planner || len(result.Steps) != 6 || result.Steps[5].Step != repoestablish.StepDefine {
+				t.Fatalf("result %+v", result)
+			}
+			defs, _, err := workspacedef.Read(f.root)
+			want := workspacedef.Companion{Role: "planning", Path: "projects/ply/main"}
+			if repos != nil {
+				want.Repos = []string{"code-map", "ply"}
+			}
+			if err != nil || len(defs.Projects[0].Repos) != 2 || defs.Projects[0].Repos[1].ID != req.RepoName ||
+				!reflect.DeepEqual(defs.Projects[0].Companions, []workspacedef.Companion{want}) {
+				t.Fatalf("definitions %+v, error %v", defs, err)
+			}
+			deps.SetWrapper = setWrapper
+			result, err = repoestablish.Run(t.Context(), req, deps)
+			if err != nil || len(result.Steps) != 7 || !result.Steps[6].Changed {
+				t.Fatalf("rerun %+v, error %v", result, err)
+			}
+			for _, step := range result.Steps[:6] {
+				if step.Changed {
+					t.Fatalf("rerun changed completed step %+v", step)
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(result.Resolved.Wrapper, "code-map-plan")); !os.IsNotExist(err) {
+				t.Fatalf("planning repository path: %v", err)
+			}
+			if !reflect.DeepEqual(f.gh.created, map[string]bool{"Org/code-map": true}) {
+				t.Fatalf("GitHub repositories created %v", f.gh.created)
+			}
+		})
+	}
+}
+
+func TestRunRejectsUnknownOrNonPlanningCompanionBeforeCreation(t *testing.T) {
+	for _, id := range []string{"missing", "ply"} {
+		t.Run(id, func(t *testing.T) {
+			f := newFixture(t)
+			if _, err := workspace.UpdateProjectMetadata(fixedDependencies(f.root), workspace.ProjectMetadataInput{
+				Operation: workspace.ProjectCompanionAdd, ProjectID: "ply", Role: workspace.CompanionDocs,
+				Locator: filepath.Join(f.projects, "ply", "main"),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before := f.definitions()
+			req := f.request()
+			req.PlannedByRepo = id
+			result, err := repoestablish.Run(t.Context(), req, f.deps(hooks{}))
+			requireStop(t, err, repoestablish.StepCheck, repoestablish.ErrInvalid)
+			if !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "planning companion") {
+				t.Fatalf("error %v", err)
+			}
+			if len(result.Steps) != 0 || len(f.gh.calls) != 0 || f.definitions() != before {
+				t.Fatalf("unexpected effects: steps %+v, gh calls %v", result.Steps, f.gh.calls)
+			}
+			if _, err := os.Lstat(filepath.Join(f.projects, req.RepoName)); !os.IsNotExist(err) {
+				t.Fatalf("repository wrapper path: %v", err)
+			}
+		})
+	}
+}
+
 // A new Project without repositories gets its first repository and that
 // repository's planning repository.
 func TestRunEstablishesTheFirstRepositoryOfAProjectWithoutRepositories(t *testing.T) {

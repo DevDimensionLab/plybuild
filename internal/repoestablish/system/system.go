@@ -392,6 +392,13 @@ func covering(ctx context.Context, r repoestablish.Resolved) ([]string, error) {
 	if err != nil || defs == nil {
 		return nil, fail(repoestablish.ErrInvalid, "read %s: %v", workspacedef.File, err)
 	}
+	if r.PlannedByRepo != "" {
+		companion, err := workspace.DefinitionPlanningCompanion(r.Workspace, defs, r.Project, r.PlannedByRepo)
+		if err != nil {
+			return nil, classify(err, defineConflicts, repoestablish.ErrInvalid)
+		}
+		return []string{workspace.ResolveDefinitionPath(r.Workspace, companion.Path)}, nil
+	}
 	var paths []string
 	for _, p := range defs.Projects {
 		for _, c := range p.Companions {
@@ -516,7 +523,7 @@ func define(ctx context.Context, runner process.Runner, r repoestablish.Resolved
 	if err != nil {
 		return false, fail(repoestablish.ErrUnknown, "read remote %s of %s: exit %d: %v", r.Remote, r.RepoDir, code, err)
 	}
-	result, err := workspace.AddDefinitionRepo(fixedDependencies(r.Workspace), r.Project, r.RepoName, stored, strings.TrimSpace(string(url)), r.Category)
+	result, err := workspace.AddDefinitionRepo(fixedDependencies(r.Workspace), r.Project, r.RepoName, stored, strings.TrimSpace(string(url)), r.Category, r.PlannedByRepo)
 	return result.Changed, classify(err, defineConflicts, repoestablish.ErrUnknown)
 }
 

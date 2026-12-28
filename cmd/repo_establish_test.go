@@ -199,6 +199,19 @@ func TestRepoCreatePassesOverridesAndRejectsJSON(t *testing.T) {
 	}
 }
 
+func TestRepoCreateAcceptsPlanningCompanionID(t *testing.T) {
+	root := createWorkspace(t)
+	fake := &fakeEstablish{}
+	_, _, err := executeCreate(t, filepath.Join(root, "ply"), fake, "code-map", "--category", "library", "--planned-by", "team-plan")
+	if err != nil || len(fake.requests) != 1 || fake.requests[0].PlannedByRepo != "team-plan" {
+		t.Fatalf("requests %+v, error %v", fake.requests, err)
+	}
+	_, stderr, err := executeCreate(t, filepath.Join(root, "ply"), fake, "code-map", "--category", "library", "--planned-by=")
+	if ExitCode(err) != 1 || len(fake.requests) != 1 || !strings.Contains(stderr, "--planned-by requires a planning companion repository ID") {
+		t.Fatalf("empty planning companion: requests %+v, stderr %q, error %v", fake.requests, stderr, err)
+	}
+}
+
 func TestRepoCreateReportsResolvedStepsWithoutRegistryNote(t *testing.T) {
 	root := createWorkspace(t)
 	resolved := repoestablish.Resolved{Workspace: root, Project: "ply", ProjectRoot: "/p", RepoName: "code-map", Wrapper: "/p/code-map", RepoDir: "/p/code-map/main",
@@ -229,7 +242,8 @@ func TestRepoCreateReportsResolvedStepsWithoutRegistryNote(t *testing.T) {
 
 func TestRepoCreateHelpSaysItCreatesAPrivateGitHubRepository(t *testing.T) {
 	command := newRepoCreateCommand(repoCreateEnv{})
-	if !strings.Contains(command.Long, "creates the two private GitHub repositories through gh") || command.Use != "create <repo-name>" {
+	if !strings.Contains(command.Long, "creates the private GitHub repository through gh") ||
+		!strings.Contains(command.Long, "--planned-by <repo-id>") || command.Use != "create <repo-name>" {
 		t.Fatalf("help %q", command.Long)
 	}
 	if found, _, err := newRepoCommand(nil, workspace.SystemDependenciesAt(t.TempDir()), os.UserHomeDir).Find([]string{"create"}); err != nil || found.Name() != "create" {

@@ -28,7 +28,7 @@ type DefinitionRepoResult struct {
 // changed definitions are both validated against live Git while projects.lock
 // is held, where only the added member must be readable; a new repository ID
 // must also match its recorded history.
-func AddDefinitionRepo(d Dependencies, project, repo, path, remote, category string) (DefinitionRepoResult, error) {
+func AddDefinitionRepo(d Dependencies, project, repo, path, remote, category, plannedBy string) (DefinitionRepoResult, error) {
 	projectID, err := ParseProjectID(project)
 	if err != nil {
 		return DefinitionRepoResult{}, err
@@ -70,9 +70,22 @@ func AddDefinitionRepo(d Dependencies, project, repo, path, remote, category str
 	}
 	added := false
 	mutate := func(defs *workspacedef.Definitions) (bool, error) {
+		var companion *workspacedef.Companion
+		if plannedBy != "" {
+			var err error
+			companion, err = DefinitionPlanningCompanion(root, defs, project, plannedBy)
+			if err != nil {
+				return false, err
+			}
+		}
 		changed, err := workspacedef.AddRepo(defs, project, repo, stored, remote, category)
 		added = changed
-		return changed, err
+		if err != nil || companion == nil || companion.Covers(repo) {
+			return changed, err
+		}
+		companion.Repos = append(companion.Repos, repo)
+		slices.Sort(companion.Repos)
+		return true, nil
 	}
 	check := func(defs workspacedef.Definitions) error {
 		if err := validateDefinitions(defs); err != nil {
@@ -315,6 +328,27 @@ func ResolveDefinitionPath(root, path string) string {
 		return filepath.Clean(path)
 	}
 	return filepath.Join(root, filepath.FromSlash(path))
+}
+
+func DefinitionPlanningCompanion(root string, defs *workspacedef.Definitions, project, repo string) (*workspacedef.Companion, error) {
+	for _, p := range defs.Projects {
+		if p.ID != project {
+			continue
+		}
+		repoIndex := slices.IndexFunc(p.Repos, func(r workspacedef.Repo) bool { return r.ID == repo })
+		if repoIndex < 0 {
+			break
+		}
+		path := ResolveDefinitionPath(root, p.Repos[repoIndex].Path)
+		for i := range p.Companions {
+			c := &p.Companions[i]
+			if c.Role == string(CompanionPlanning) && ResolveDefinitionPath(root, c.Path) == path {
+				return c, nil
+			}
+		}
+		break
+	}
+	return nil, ProjectInvalidArguments(fmt.Sprintf("repository %q is not registered as a planning companion of Project %s", repo, project))
 }
 
 // definitionCompanions resolves the companions of p, each with the

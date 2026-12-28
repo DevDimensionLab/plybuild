@@ -27,6 +27,7 @@ import (
 type Request struct {
 	Workspace, Project, RepoName string
 	Category                     string
+	PlannedByRepo                string
 	Overrides                    Overrides
 }
 
@@ -44,10 +45,8 @@ type Resolved struct {
 	Wrapper, RepoDir                          string // ProjectRoot/RepoName, Wrapper/Leaf
 	Leaf, Branch, Remote, GitHubOwner         string
 	Category                                  string // empty for the planning repository
-	// PlannedBy is the planning companions, other than the repository's own
-	// planning repository, that already plan for it, joined by ", ". When it
-	// is not empty the repository gets no planning repository.
-	PlannedBy string
+	PlannedByRepo                             string
+	PlannedBy                                 string
 }
 
 const DefaultLeaf, DefaultBranch, DefaultRemote = "main", "main", "origin"
@@ -175,7 +174,7 @@ func Run(ctx context.Context, req Request, d Dependencies) (Result, error) {
 	if err != nil {
 		return result, &Error{StepCheck, withoutEffect(err)}
 	}
-	if !slices.Contains(covering, PlanRepo(r).RepoDir) {
+	if r.PlannedByRepo != "" || !slices.Contains(covering, PlanRepo(r).RepoDir) {
 		r.PlannedBy = strings.Join(covering, ", ")
 		result.Resolved = r
 	}
@@ -290,10 +289,11 @@ func first(values ...string) string {
 func resolve(req Request, setup ProjectSetup) (Resolved, error) {
 	o := req.Overrides
 	r := Resolved{Workspace: req.Workspace, Project: req.Project, ProjectRoot: setup.Root, RepoName: req.RepoName, Category: req.Category,
-		GitHubOwner: first(o.GitHubOwner, setup.GitHubOwner),
-		Leaf:        first(o.Leaf, setup.Leaf, DefaultLeaf),
-		Branch:      first(o.Branch, setup.Branch, DefaultBranch),
-		Remote:      first(o.Remote, setup.Remote, DefaultRemote)}
+		PlannedByRepo: req.PlannedByRepo,
+		GitHubOwner:   first(o.GitHubOwner, setup.GitHubOwner),
+		Leaf:          first(o.Leaf, setup.Leaf, DefaultLeaf),
+		Branch:        first(o.Branch, setup.Branch, DefaultBranch),
+		Remote:        first(o.Remote, setup.Remote, DefaultRemote)}
 	switch {
 	case !filepath.IsAbs(r.ProjectRoot) || filepath.Clean(r.ProjectRoot) != r.ProjectRoot:
 		return Resolved{}, invalid("Project root %q must be an absolute clean path", r.ProjectRoot)
