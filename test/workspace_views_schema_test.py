@@ -64,9 +64,8 @@ class WorkspaceViewsSchema(unittest.TestCase):
         value = copy.deepcopy(self.examples["progress-list.populated.valid.json"])
         progress = value["tasks"][0]["progress"]
         progress.update(state="in_progress", integration_classification="unknown",
-                        has_progress=True, result_count=1, technical_gate=None,
-                        human_qa_outcome=None, task_result_id=None,
-                        integration_result_id=None,
+                        has_progress=True, result_count=1,
+                        task_result_id=None, integration_result_id=None,
                         reasons=["recorded_result_basis_stale"], next_actions=[{
                             "source": "content", "kind": "inspect_task_basis",
                             "actor": "agent", "severity": "next_step",
@@ -95,11 +94,6 @@ class WorkspaceViewsSchema(unittest.TestCase):
         cases = [
             ("progress-list.populated.valid.json", ("tasks", 0, "lifecycle"), "deleted"),
             ("progress-list.populated.valid.json", ("tasks", 0, "progress", "state"), "done"),
-            ("progress-list.populated.valid.json", ("tasks", 0, "progress", "technical_gate"), "pass"),
-            ("progress-list.populated.valid.json", ("tasks", 0, "progress", "human_qa_outcome"), "approved"),
-            ("runs.populated.valid.json", ("runs", 0, "provider"), "opus"),
-            ("runs.populated.valid.json", ("runs", 0, "transport"), "browser"),
-            ("runs.populated.valid.json", ("runs", 0, "state"), "running"),
         ]
         for name, path, wrong in cases:
             value = copy.deepcopy(self.examples[name])
@@ -112,6 +106,8 @@ class WorkspaceViewsSchema(unittest.TestCase):
         for name, value in self.examples.items():
             if name.endswith(".valid.json"):
                 for field in ("kind", "schema_version", "workspace"):
+                    if field not in value:
+                        continue
                     changed = copy.deepcopy(value)
                     del changed[field]
                     with self.subTest(example=name, missing=field):

@@ -25,7 +25,7 @@ override PLY_QUALITY_MUTATIONS := cli-context config-cloud maven-sorting templat
 
 .DEFAULT_GOAL := all
 
-.PHONY: acceptance acceptance-docker acceptance-snapshot all build check-cli-compat check-roundtrip-root clean compat-api compat-cli compatibility docker-build docker-run docker-publish format install lint quality release release-brew run snapshot test test-cli-surface test-compatibility test-delivery-install test-distribution test-install test-lint test-quality test-toolchain test-workspace-task-integration test-workspace-work-items upgrade
+.PHONY: acceptance acceptance-docker acceptance-snapshot all build check-cli-compat check-roundtrip-root clean compat-api compat-cli compatibility docker-build docker-run docker-publish format install lint quality release release-brew run snapshot test test-cli-surface test-compatibility test-delivery-install test-distribution test-install test-lint test-quality test-toolchain test-workspace-task-integration test-workspace-views-schema test-workspace-work-items upgrade
 
 # PLY_IDENTITY sets identity to the -ldflags of the build identity: the commit,
 # whether the checkout is changed, the UTC build time (PLY_BUILT_AT overrides
@@ -102,6 +102,9 @@ check-roundtrip-root:
 
 test-delivery-install:
 	python3 test/delivery_install_test.py
+
+test-workspace-views-schema:
+	'$(PYTHON)' -B test/workspace_views_schema_test.py
 
 test-distribution:
 	$(BASH) test/makefile_distribution_test.sh
