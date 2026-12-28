@@ -4,7 +4,7 @@ package assignment
 // <directory>/.lifecycle/ASSIGNMENT-<n>.json. State and revision are derived
 // by replay; no transition writes the original Assignment file. Transitions run
 // under the same <directory>/.lock as Add; reads take no lock. Done is
-// terminal, and the archive is only the view of done Assignments.
+// terminal, and its Assignment file moves into archive/.
 
 import (
 	"bytes"
@@ -17,11 +17,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -327,27 +327,37 @@ func requireAvailable(id string, l Lifecycle, revision int) error {
 // it and replace the record atomically.
 func (s Store) transition(id string, decide func(Lifecycle) (*Event, error)) (Lifecycle, error) {
 	return s.updateLifecycle(id, func(_ Assignment, l Lifecycle, r record) (Lifecycle, bool, error) {
-		next, err := decide(l)
-		if err != nil || next == nil {
-			return l, false, err
+		after, wrote, err := s.recordTransition(l, r, decide)
+		if err == nil && after.State == StateDone {
+			if err := s.archiveCompleted(id); err != nil {
+				return Lifecycle{}, wrote, &Error{Class: ClassIOError, Detail: detail(err) + uncertainSuffix}
+			}
 		}
-		next.Seq = l.Revision + 1
-		next.At = s.now().UTC().Format(timeLayout)
-		if n := len(l.Events); n > 0 && next.At < l.Events[n-1].At {
-			next.At = l.Events[n-1].At // a clock behind the record must not break its order
-		}
-		after, err := replay(append(slices.Clone(l.Events), *next))
-		if err != nil {
-			return Lifecycle{}, false, &Error{Class: ClassIOError, Detail: "new lifecycle event does not replay"}
-		}
-		encodedEvent, err := json.Marshal(next)
-		if err != nil {
-			return Lifecycle{}, false, ioError("encode lifecycle "+id, err)
-		}
-		after.ReadAt = l.ReadAt
-		r.Events = append(r.Events, encodedEvent)
-		return after, true, s.writeLifecycle(r)
+		return after, wrote, err
 	})
+}
+
+func (s Store) recordTransition(l Lifecycle, r record, decide func(Lifecycle) (*Event, error)) (Lifecycle, bool, error) {
+	next, err := decide(l)
+	if err != nil || next == nil {
+		return l, false, err
+	}
+	next.Seq = l.Revision + 1
+	next.At = s.now().UTC().Format(timeLayout)
+	if n := len(l.Events); n > 0 && next.At < l.Events[n-1].At {
+		next.At = l.Events[n-1].At // a clock behind the record must not break its order
+	}
+	after, err := replay(append(slices.Clone(l.Events), *next))
+	if err != nil {
+		return Lifecycle{}, false, &Error{Class: ClassIOError, Detail: "new lifecycle event does not replay"}
+	}
+	encodedEvent, err := json.Marshal(next)
+	if err != nil {
+		return Lifecycle{}, false, ioError("encode lifecycle "+r.ID, err)
+	}
+	after.ReadAt = l.ReadAt
+	r.Events = append(r.Events, encodedEvent)
+	return after, true, s.writeLifecycle(r)
 }
 
 // MarkRead sets the read marker for a message to the specified recipient.
@@ -723,11 +733,11 @@ func (s Store) listView(withoutDone bool, filter Filter) (ViewResult, error) {
 		return ViewResult{}, invalidArguments(refsRule)
 	}
 	result := ViewResult{View: filter.View, Items: []ViewItem{}, Invalid: []InvalidFile{}}
-	ids, err := s.storedIDs(result.report)
+	ids, err := s.storedIDs(!withoutDone, result.report)
 	if err != nil {
 		return ViewResult{}, err
 	}
-	recordsReadable, err := s.inspectLifecycleDirectory(result.report)
+	recordsReadable, err := s.inspectLifecycleDirectory(!withoutDone, result.report)
 	if err != nil {
 		return ViewResult{}, err
 	}
@@ -747,35 +757,48 @@ func (r *ViewResult) report(file, problem string) {
 	r.Invalid = append(r.Invalid, InvalidFile{File: file, Error: problem})
 }
 
-func (s Store) storedIDs(report func(file, problem string)) ([]string, error) {
-	entries, err := os.ReadDir(s.dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, ioError("read assignments directory", err)
-	}
-	numbers := map[string]int{}
+func (s Store) storedIDs(includeArchive bool, report func(file, problem string)) ([]string, error) {
 	var ids []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, fileSuffix) {
-			continue
+	read := func(dir, relativeDir string) error {
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
 		}
-		match := filePattern.FindStringSubmatch(name)
-		if match == nil {
-			report(name, "invalid file name")
-			continue
+		if err != nil {
+			return ioError("read assignments directory", err)
 		}
-		id := strings.TrimSuffix(name, fileSuffix)
-		numbers[id], _ = strconv.Atoi(match[1])
-		ids = append(ids, id)
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, fileSuffix) {
+				continue
+			}
+			if !filePattern.MatchString(name) {
+				report(path.Join(relativeDir, name), "invalid file name")
+				continue
+			}
+			ids = append(ids, strings.TrimSuffix(name, fileSuffix))
+		}
+		return nil
 	}
-	slices.SortFunc(ids, func(a, b string) int { return numbers[a] - numbers[b] })
-	return ids, nil
+	if err := read(s.dir, ""); err != nil {
+		return nil, err
+	}
+	if includeArchive {
+		dir, err := s.archiveDirectory()
+		if err != nil {
+			return nil, err
+		}
+		if dir != "" {
+			if err := read(dir, archiveDir); err != nil {
+				return nil, err
+			}
+		}
+	}
+	slices.SortFunc(ids, func(a, b string) int { return cmp.Compare(idNumber(a), idNumber(b)) })
+	return slices.Compact(ids), nil
 }
 
-func (s Store) inspectLifecycleDirectory(report func(file, problem string)) (recordsReadable bool, err error) {
+func (s Store) inspectLifecycleDirectory(inspectEntries bool, report func(file, problem string)) (recordsReadable bool, err error) {
 	path := filepath.Join(s.dir, lifecycleDir)
 	info, err := os.Lstat(path)
 	switch {
@@ -786,6 +809,9 @@ func (s Store) inspectLifecycleDirectory(report func(file, problem string)) (rec
 	case !info.IsDir():
 		report(lifecycleDir, lifecycleInvalid("not a directory").Error())
 		return false, nil
+	}
+	if !inspectEntries {
+		return true, nil
 	}
 	entries, err := os.ReadDir(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -815,11 +841,11 @@ func (s Store) viewItem(id string, withoutDone bool, filter Filter, report func(
 		if l, r, stored = s.listedLifecycle(id, report); !stored || l.State == StateDone {
 			return ViewItem{}, false
 		}
-		if a, stored = s.listedAssignment(id, report); !stored {
+		if a, stored = s.listedAssignment(id, withoutDone, report); !stored {
 			return ViewItem{}, false
 		}
 	} else {
-		if a, stored = s.listedAssignment(id, report); !stored || !filter.keeps(a.summary()) {
+		if a, stored = s.listedAssignment(id, withoutDone, report); !stored || !filter.keeps(a.summary()) {
 			return ViewItem{}, false
 		}
 		if l, r, stored = s.listedLifecycle(id, report); !stored || s.removedAfterItWasRead(id, r) {
@@ -846,13 +872,13 @@ func (s Store) viewItem(id string, withoutDone bool, filter Filter, report func(
 	return item, true
 }
 
-func (s Store) listedAssignment(id string, report func(file, problem string)) (Assignment, bool) {
-	a, err := s.read(id)
+func (s Store) listedAssignment(id string, activeOnly bool, report func(file, problem string)) (Assignment, bool) {
+	a, relativeDir, err := s.readLocated(id, activeOnly)
 	if isNotFound(err) {
 		return Assignment{}, false
 	}
 	if err != nil {
-		report(id+fileSuffix, detail(err))
+		report(path.Join(relativeDir, id+fileSuffix), detail(err))
 		return Assignment{}, false
 	}
 	return a, true
@@ -881,39 +907,19 @@ func isNotFound(err error) bool {
 // and the Assignment file only of the records actor holds; a record or file
 // that cannot be read leaves its Assignment out, as in a list.
 func (s Store) HeldBy(actor string) ([]string, error) {
-	path := filepath.Join(s.dir, lifecycleDir)
-	entries, err := os.ReadDir(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return []string{}, nil
-	}
+	active, err := s.storedIDs(false, func(string, string) {})
 	if err != nil {
-		return nil, ioError("read lifecycle directory", err)
+		return nil, err
 	}
-	type held struct {
-		id     string
-		number int
-	}
-	var found []held
-	for _, entry := range entries {
-		match := filePattern.FindStringSubmatch(entry.Name())
-		if match == nil {
-			continue
-		}
-		id := strings.TrimSuffix(entry.Name(), fileSuffix)
+	ids := []string{}
+	for _, id := range active {
 		l, _, err := s.readLifecycle(id)
 		if err != nil || l.Holder == nil || l.Holder.Actor != actor {
 			continue
 		}
-		if _, err := s.read(id); err != nil {
-			continue
+		if _, err := s.readFrom(s.dir, id); err == nil {
+			ids = append(ids, id)
 		}
-		number, _ := strconv.Atoi(match[1])
-		found = append(found, held{id, number})
-	}
-	slices.SortFunc(found, func(a, b held) int { return a.number - b.number })
-	ids := make([]string, 0, len(found))
-	for _, h := range found {
-		ids = append(ids, h.id)
 	}
 	return ids, nil
 }

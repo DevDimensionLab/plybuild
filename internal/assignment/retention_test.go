@@ -35,7 +35,7 @@ func writeDeliveryLog(t *testing.T, dir, id string) {
 }
 
 func assignmentFiles(dir, id string) []string {
-	return []string{filepath.Join(dir, id+".json"), recordPath(dir, id), deliveryLogPath(dir, id)}
+	return []string{filepath.Join(dir, archiveDir, id+".json"), recordPath(dir, id), deliveryLogPath(dir, id)}
 }
 
 func removedPaths(before, after map[string]string) []string {
@@ -80,7 +80,7 @@ func TestRemoveDoneBeforeRemovesOnlyAssignmentsDoneBeforeTheCutoff(t *testing.T)
 		t.Fatalf("removed %d %v, want 1", removed, err)
 	}
 	after := snapshotTree(t, dir)
-	want := []string{".delivery/ASSIGNMENT-1.json", ".lifecycle/ASSIGNMENT-1.json", "ASSIGNMENT-1.json"}
+	want := []string{".delivery/ASSIGNMENT-1.json", ".lifecycle/ASSIGNMENT-1.json", "archive/ASSIGNMENT-1.json"}
 	if got := removedPaths(before, after); !reflect.DeepEqual(got, want) {
 		t.Fatalf("removed %v, want %v", got, want)
 	}
@@ -118,7 +118,7 @@ func TestRemoveDoneBeforeRemovesAssignmentsThenRecordsThenDeliveryLogs(t *testin
 		t.Fatalf("removed %d %v", removed, err)
 	}
 	want := []string{
-		"remove ASSIGNMENT-1.json", "remove ASSIGNMENT-3.json", "sync .",
+		"remove archive/ASSIGNMENT-1.json", "remove archive/ASSIGNMENT-3.json", "sync .", "sync archive",
 		"remove .lifecycle/ASSIGNMENT-1.json", "remove .lifecycle/ASSIGNMENT-3.json",
 		"remove .delivery/ASSIGNMENT-1.json", "remove .delivery/ASSIGNMENT-3.json",
 	}
@@ -134,7 +134,7 @@ func TestRemoveDoneBeforeKeepsRecordAndLogOfAnAssignmentItCouldNotRemove(t *test
 	writeDeliveryLog(t, dir, "ASSIGNMENT-1")
 	writeDeliveryLog(t, dir, "ASSIGNMENT-2")
 	s.remove = func(path string) error {
-		if path == filepath.Join(dir, "ASSIGNMENT-1.json") {
+		if path == filepath.Join(dir, archiveDir, "ASSIGNMENT-1.json") {
 			return &fs.PathError{Op: "remove", Path: path, Err: fs.ErrPermission}
 		}
 		return os.Remove(path)
@@ -165,7 +165,7 @@ func TestRemoveDoneBeforeKeepsRecordsUntilTheRemovedAssignmentsAreSynced(t *test
 	if e := requireClass(t, err, ClassIOError); removed != 1 || e.Detail != "sync assignments directory: unexpected error" {
 		t.Fatalf("removed %d, detail %q", removed, e.Detail)
 	}
-	requireAbsent(t, filepath.Join(dir, "ASSIGNMENT-1.json"))
+	requireAbsent(t, filepath.Join(dir, archiveDir, "ASSIGNMENT-1.json"))
 	for _, path := range assignmentFiles(dir, "ASSIGNMENT-1")[1:] {
 		if _, err := os.Lstat(path); err != nil {
 			t.Fatalf("kept file: %v", err)
@@ -239,7 +239,7 @@ func TestRemoveDoneBeforeHoldsTheAssignmentsLock(t *testing.T) {
 	mustDone(t, s, "ASSIGNMENT-1", "a")
 	var held []string
 	s.lock = filelock.Options{Fail: func(op string) error {
-		held = append(held, fmt.Sprintf("%s, assignment stored: %t", op, fileExists(filepath.Join(dir, "ASSIGNMENT-1.json"))))
+		held = append(held, fmt.Sprintf("%s, assignment stored: %t", op, fileExists(filepath.Join(dir, archiveDir, "ASSIGNMENT-1.json"))))
 		return nil
 	}}
 	clock.at = retentionStart.Add(time.Hour)

@@ -173,10 +173,14 @@ func TestTakeDoneJourneyArchivesWithoutOtherEffects(t *testing.T) {
 		t.Fatalf("archive item %+v", item)
 	}
 	changed := diffTrees(before, snapshotTree(t, filepath.Dir(dir)))
-	if !reflect.DeepEqual(changed, []string{filepath.Join("assignments", ".lifecycle", "ASSIGNMENT-2.json")}) {
+	if !reflect.DeepEqual(changed, []string{
+		filepath.Join("assignments", ".lifecycle", "ASSIGNMENT-2.json"),
+		filepath.Join("assignments", "ASSIGNMENT-2.json"),
+		filepath.Join("assignments", archiveDir, "ASSIGNMENT-2.json"),
+	}) {
 		t.Fatalf("done changed %v", changed)
 	}
-	if got := fileHash(t, filepath.Join(dir, "ASSIGNMENT-2.json")); got != original {
+	if got := fileHash(t, filepath.Join(dir, archiveDir, "ASSIGNMENT-2.json")); got != original {
 		t.Fatal("original changed")
 	}
 }
@@ -194,6 +198,7 @@ func TestOriginalNeverChangesAcrossLifecycle(t *testing.T) {
 	if _, err := s.Done("ASSIGNMENT-2", claim2); err != nil {
 		t.Fatal(err)
 	}
+	path = filepath.Join(dir, archiveDir, filepath.Base(path))
 	after, _ := os.Stat(path)
 	if fileHash(t, path) != original || !after.ModTime().Equal(info.ModTime()) || !os.SameFile(info, after) {
 		t.Fatal("original file was rewritten")
@@ -814,7 +819,7 @@ func TestListNeverShowsADoneAssignmentAsAvailableWhileItIsRemoved(t *testing.T) 
 		t.Fatal(err)
 	}
 	removing := s.beforeFirstLstat(recordPath(dir, "ASSIGNMENT-1"), func() {
-		mustRemove(t, filepath.Join(dir, "ASSIGNMENT-1.json"), recordPath(dir, "ASSIGNMENT-1"))
+		mustRemove(t, filepath.Join(dir, archiveDir, "ASSIGNMENT-1.json"), recordPath(dir, "ASSIGNMENT-1"))
 	})
 	result, err := removing.ListAll(Filter{View: ViewAll})
 	if err != nil || len(result.Invalid) != 0 {
@@ -1221,7 +1226,8 @@ func TestTransitionSyncsAssignmentDirectoryBeforeWritingRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	sync := "sync " + dir + " lifecycle-dir=true"
-	want := []string{sync, "replace ASSIGNMENT-1.json", sync, "replace ASSIGNMENT-1.json"}
+	want := []string{sync, "replace ASSIGNMENT-1.json", sync, "replace ASSIGNMENT-1.json",
+		"sync " + filepath.Join(dir, archiveDir) + " lifecycle-dir=false", sync}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("calls %q", calls)
 	}
@@ -1422,11 +1428,79 @@ func mustList(t *testing.T, list func(Filter) (ViewResult, error), filter Filter
 
 func deliveryLogPath(dir, id string) string { return filepath.Join(dir, ".delivery", id+".json") }
 
+func TestDoneRetryFinishesAnInterruptedArchiveMove(t *testing.T) {
+	s, dir := lifecycleStore(t, 1)
+	const id = "ASSIGNMENT-1"
+	taken := mustTake(t, s, id, 0, "worker")
+	writeRaw(t, dir, archiveDir, "occupied")
+	_, err := s.Done(id, taken.Holder.Claim)
+	if e := requireClass(t, err, ClassIOError); !strings.HasSuffix(e.Detail, uncertainSuffix) {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, archiveDir), filepath.Join(dir, "aside")); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := s.DoneByHolder(id, "worker")
+	if err != nil || retried.State != StateDone || retried.Revision != 2 {
+		t.Fatalf("repeated done: %+v, %v", retried, err)
+	}
+	requireAbsent(t, s.path(id))
+	if _, err := os.Stat(filepath.Join(dir, archiveDir, id+fileSuffix)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenViewsSkipEveryFileOfCompletedAssignments(t *testing.T) {
+	s, _ := lifecycleStore(t, 2)
+	done, err := s.AddMessage("Message", "Body", []string{"ply"}, nil, "owner", "planner", "mobile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTake(t, s, "ASSIGNMENT-1", 0, "worker")
+	mustDone(t, s, done.ID, "worker")
+	for _, view := range []View{ViewAvailable, ViewTaken} {
+		reader := s
+		reader.lstat = func(path string) (fs.FileInfo, error) {
+			if filepath.Base(path) == done.ID+fileSuffix {
+				t.Fatalf("%s inspected %s", view, path)
+			}
+			return os.Lstat(path)
+		}
+		result := mustList(t, reader.ListOpen, Filter{View: view})
+		if len(result.Items) != 1 || result.Items[0].State == StateDone {
+			t.Fatalf("%s: %+v", view, result)
+		}
+	}
+	for _, view := range []View{ViewAll, ViewArchive} {
+		result := mustList(t, s.ListAll, Filter{View: view, Refs: []string{"mobile"}})
+		if got := itemIDs(result); !slices.Equal(got, []string{done.ID}) {
+			t.Fatalf("%s by ref: %v", view, got)
+		}
+	}
+}
+
+func TestHistoryListsShowAssignmentInBothDirectoriesOnce(t *testing.T) {
+	const id = "ASSIGNMENT-1"
+	s, dir := lifecycleStore(t, 1)
+	mustDone(t, s, id, "worker")
+	if err := os.CopyFS(dir, os.DirFS(filepath.Join(dir, archiveDir))); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []View{ViewAll, ViewArchive} {
+		t.Run(string(view), func(t *testing.T) {
+			result := mustList(t, s.ListAll, Filter{View: view})
+			if !slices.Equal(itemIDs(result), []string{id}) || len(result.Invalid) != 0 {
+				t.Fatalf("items %v, invalid %v", itemIDs(result), result.Invalid)
+			}
+		})
+	}
+}
+
 func TestListOpenReadsNoDoneAssignment(t *testing.T) {
 	s, dir := lifecycleStore(t, 3)
 	mustTake(t, s, "ASSIGNMENT-1", 0, "a")
 	mustDone(t, s, "ASSIGNMENT-2", "b")
-	writeRaw(t, dir, "ASSIGNMENT-2.json", "{broken")
+	writeRaw(t, filepath.Join(dir, archiveDir), "ASSIGNMENT-2.json", "{broken")
 	for view, want := range map[View][]string{
 		"":            {"ASSIGNMENT-1", "ASSIGNMENT-3"},
 		ViewAll:       {"ASSIGNMENT-1", "ASSIGNMENT-3"},
@@ -1440,7 +1514,7 @@ func TestListOpenReadsNoDoneAssignment(t *testing.T) {
 		}
 	}
 	all := mustList(t, s.ListAll, Filter{})
-	if !reflect.DeepEqual(all.Invalid, []InvalidFile{{File: "ASSIGNMENT-2.json", Error: "invalid JSON"}}) {
+	if !reflect.DeepEqual(all.Invalid, []InvalidFile{{File: "archive/ASSIGNMENT-2.json", Error: "invalid JSON"}}) {
 		t.Fatalf("all invalid %+v", all.Invalid)
 	}
 }

@@ -38,7 +38,7 @@ func (s Store) removeExpiredLocked(cutoff time.Time, expiredRecipient func(Assig
 	if err != nil {
 		return RemovedAssignments{}, err
 	}
-	ids, err := s.storedIDs(func(string, string) {})
+	ids, err := s.storedIDs(true, func(string, string) {})
 	if err != nil {
 		return RemovedAssignments{}, err
 	}
@@ -67,10 +67,18 @@ func (s Store) removeExpiredLocked(cutoff time.Time, expiredRecipient func(Assig
 	if !apply {
 		return RemovedAssignments{Done: len(expired) - len(unanswered), Unanswered: len(unanswered)}, nil
 	}
+	dir, err := s.archiveDirectory()
+	if err != nil {
+		return RemovedAssignments{}, err
+	}
 	var failure error
 	var removed RemovedAssignments
 	for _, id := range expired {
-		if err := s.remove(s.path(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		path := s.path(id)
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) && dir != "" {
+			path = filepath.Join(dir, id+fileSuffix)
+		}
+		if err := s.remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			failure = cmp.Or(failure, ioError("remove "+id, err))
 			continue
 		}
@@ -83,6 +91,11 @@ func (s Store) removeExpiredLocked(cutoff time.Time, expiredRecipient func(Assig
 	}
 	if err := s.syncDir(s.dir); err != nil {
 		return removed, cmp.Or(failure, ioError("sync assignments directory", err))
+	}
+	if dir != "" {
+		if err := s.syncDir(dir); err != nil {
+			return removed, cmp.Or(failure, ioError("sync assignments archive", err))
+		}
 	}
 	for _, directory := range []string{lifecycleDir, DeliveryDirectory} {
 		failure = cmp.Or(failure, s.removeFilesWithoutAssignment(directory, stored))

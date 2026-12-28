@@ -133,20 +133,15 @@ func (s Store) storeReply(answer Assignment) (Assignment, error) {
 }
 
 func (s Store) storeReplyLocked(answer Assignment, after int) (Assignment, error) {
-	entries, err := os.ReadDir(s.dir)
+	ids, err := s.storedIDs(true, func(string, string) {})
 	if err != nil {
-		return Assignment{}, ioError("read assignments directory", err)
+		return Assignment{}, err
 	}
-	for _, entry := range entries {
-		match := filePattern.FindStringSubmatch(entry.Name())
-		if match == nil {
+	for _, id := range ids {
+		if idNumber(id) <= after {
 			continue
 		}
-		number, _ := strconv.Atoi(match[1])
-		if number <= after {
-			continue
-		}
-		a, err := s.read(strings.TrimSuffix(entry.Name(), fileSuffix))
+		a, err := s.read(id)
 		if err != nil {
 			return Assignment{}, err
 		}

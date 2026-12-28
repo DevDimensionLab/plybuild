@@ -455,6 +455,7 @@ func TestListOrdersNumericallyAndReportsInvalidFiles(t *testing.T) {
 	}
 	writeRaw(t, dir, "ASSIGNMENT-3.json", "{broken")
 	writeRaw(t, dir, "notes.json", validFile("ASSIGNMENT-4"))
+	writeRaw(t, filepath.Join(dir, archiveDir), "notes.json", "{}")
 	writeRaw(t, dir, ".atomicfile-1.tmp", "")
 	writeRaw(t, dir, ".hidden.json", "")
 	writeRaw(t, dir, "README.md", "")
@@ -470,7 +471,11 @@ func TestListOrdersNumericallyAndReportsInvalidFiles(t *testing.T) {
 	if !reflect.DeepEqual(ids, []string{"ASSIGNMENT-2", "ASSIGNMENT-10", "ASSIGNMENT-11"}) {
 		t.Fatalf("ids %v", ids)
 	}
-	want := []InvalidFile{{File: "ASSIGNMENT-3.json", Error: "invalid JSON"}, {File: "notes.json", Error: "invalid file name"}}
+	want := []InvalidFile{
+		{File: "ASSIGNMENT-3.json", Error: "invalid JSON"},
+		{File: "archive/notes.json", Error: "invalid file name"},
+		{File: "notes.json", Error: "invalid file name"},
+	}
 	if !reflect.DeepEqual(result.Invalid, want) {
 		t.Fatalf("invalid %+v", result.Invalid)
 	}
@@ -775,7 +780,11 @@ func TestRenamePartyRewritesToAndFromOfMessagesThatAreNotDone(t *testing.T) {
 `)
 	read := func(id string) string {
 		t.Helper()
-		contents, err := os.ReadFile(filepath.Join(dir, id+".json"))
+		path := filepath.Join(dir, id+".json")
+		if id == doneID {
+			path = filepath.Join(dir, archiveDir, id+".json")
+		}
+		contents, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}

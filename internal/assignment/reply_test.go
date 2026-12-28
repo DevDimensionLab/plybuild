@@ -153,6 +153,7 @@ func TestReplyAfterReplyReturnsTheStoredReply(t *testing.T) {
 	if err != nil || reply.ID != stored.ID || mustLifecycle(t, s, original.ID).State != StateDone {
 		t.Fatalf("reply after new take: %+v, %v", reply, err)
 	}
+	mustDone(t, s, stored.ID, "sender")
 	again, err := s.Reply(original.ID, "codex:session", "agent", "Answer", nil)
 	if err != nil || again.ID != stored.ID {
 		t.Fatalf("reply after reply: %+v, %v", again, err)

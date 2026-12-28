@@ -1,5 +1,5 @@
 // Package assignment stores a Project's Assignments as one JSON file each,
-// <directory>/ASSIGNMENT-<n>.json. An Assignment is written once by Add and
+// ASSIGNMENT-<n>.json in the active directory or its archive. An Assignment is written once by Add and
 // never changed, with one exception: RenameParty writes the new name of a
 // renamed agent in to and from of the messages that are not done. Add numbers
 // from <directory>/.counter under an exclusive lock on <directory>/.lock,
@@ -294,7 +294,7 @@ func (s Store) addLocked(assignment Assignment) (Assignment, error) {
 		return Assignment{}, &Error{Class: ClassIOError, Detail: "id space exhausted"}
 	}
 	assignment.ID = fmt.Sprintf("ASSIGNMENT-%d", last+1)
-	if _, err := s.lstat(s.path(assignment.ID)); !errors.Is(err, fs.ErrNotExist) {
+	if s.Stored(assignment.ID) {
 		return Assignment{}, invalid("the id counter " + counterName + " is behind " + assignment.ID)
 	}
 	if err := s.replace(filepath.Join(s.dir, counterName), []byte(strconv.Itoa(last+1)+"\n"), 0o644); err != nil {
@@ -322,14 +322,12 @@ func (s Store) lastNumber() (int, error) {
 }
 
 func (s Store) lastNumberWithoutCounter() (int, error) {
-	entries, err := os.ReadDir(s.dir)
+	ids, err := s.storedIDs(true, func(string, string) {})
 	if err != nil {
-		return 0, ioError("read assignments directory", err)
+		return 0, err
 	}
-	for _, entry := range entries {
-		if filePattern.MatchString(entry.Name()) {
-			return 0, invalid("the id counter " + counterName + " is missing; it must hold the highest ASSIGNMENT number ever given")
-		}
+	if len(ids) > 0 {
+		return 0, invalid("the id counter " + counterName + " is missing; it must hold the highest ASSIGNMENT number ever given")
 	}
 	return 0, nil
 }
@@ -349,7 +347,28 @@ func (a Assignment) summary() Summary {
 func (s Store) path(id string) string { return filepath.Join(s.dir, id+fileSuffix) }
 
 func (s Store) read(id string) (Assignment, error) {
-	contents, err := s.readLimited(s.path(id), id, invalid)
+	a, _, err := s.readLocated(id, false)
+	return a, err
+}
+
+func (s Store) readLocated(id string, activeOnly bool) (Assignment, string, error) {
+	a, err := s.readFrom(s.dir, id)
+	if activeOnly || !isNotFound(err) {
+		return a, "", err
+	}
+	dir, archiveErr := s.archiveDirectory()
+	if archiveErr != nil {
+		return Assignment{}, "", archiveErr
+	}
+	if dir == "" {
+		return a, "", err
+	}
+	a, err = s.readFrom(dir, id)
+	return a, archiveDir, err
+}
+
+func (s Store) readFrom(dir, id string) (Assignment, error) {
+	contents, err := s.readLimited(filepath.Join(dir, id+fileSuffix), id, invalid)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Assignment{}, &Error{Class: ClassNotFound, Detail: id}
 	}
@@ -360,7 +379,14 @@ func (s Store) read(id string) (Assignment, error) {
 }
 
 func (s Store) Stored(id string) bool {
-	_, err := s.lstat(s.path(id))
+	if _, err := s.lstat(s.path(id)); !errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	dir, err := s.archiveDirectory()
+	if err != nil || dir == "" {
+		return err != nil
+	}
+	_, err = s.lstat(filepath.Join(dir, id+fileSuffix))
 	return !errors.Is(err, fs.ErrNotExist)
 }
 

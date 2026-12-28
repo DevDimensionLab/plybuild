@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -100,7 +101,7 @@ func TestAssignmentMarkOwnerMessage(t *testing.T) {
 	if items := list("--since", cutoff); len(items) != 0 {
 		t.Fatalf("repeating the mark updated the message: %v", items)
 	}
-	if treeState(t, dir)[file] != original {
+	if treeState(t, dir)[filepath.Join("archive", file)] != original {
 		t.Fatal("mark changed the message file")
 	}
 }
@@ -244,7 +245,9 @@ func TestAssignmentLifecycleJourneyInText(t *testing.T) {
 	if out := mustRun(t, a, "done", "ASSIGNMENT-2", "--claim", claim); out != "ASSIGNMENT-2 done revision 2\n" {
 		t.Fatalf("done %q", out)
 	}
-	if changed := changedFiles(before, treeState(t, root)); fmt.Sprint(changed) != "["+filepath.Join("a", "data", "assignments", ".lifecycle", "ASSIGNMENT-2.json")+"]" {
+	base := filepath.Join("a", "data", "assignments")
+	wantChanged := []string{filepath.Join(base, ".lifecycle", "ASSIGNMENT-2.json"), filepath.Join(base, "ASSIGNMENT-2.json"), filepath.Join(base, "archive", "ASSIGNMENT-2.json")}
+	if changed := changedFiles(before, treeState(t, root)); !reflect.DeepEqual(changed, wantChanged) {
 		t.Fatalf("done changed %v", changed)
 	}
 	if ids := listIDs(t, a); fmt.Sprint(ids) != "[ASSIGNMENT-1 ASSIGNMENT-3]" {
@@ -264,7 +267,7 @@ func TestAssignmentLifecycleJourneyInText(t *testing.T) {
 	if out := mustRun(t, a, "show", "ASSIGNMENT-2"); !regexp.MustCompile(`\nstate: done by agent a at \S+Z \(revision 2\)\n\n`).MatchString(out) {
 		t.Fatalf("show done %q", out)
 	}
-	if treeState(t, filepath.Join(a, "data", "assignments"))["ASSIGNMENT-2.json"] != original {
+	if treeState(t, filepath.Join(a, "data", "assignments"))[filepath.Join("archive", "ASSIGNMENT-2.json")] != original {
 		t.Fatal("original changed")
 	}
 	_, err := runAssignment(t, a, "", "take", "ASSIGNMENT-2", "--revision", "2", "--as", "b")

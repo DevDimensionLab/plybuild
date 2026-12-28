@@ -602,6 +602,7 @@ func TestAssignmentAddWithApprovalRefusesWithoutTheOwnersYes(t *testing.T) {
 }
 
 type storedAssignmentFixture struct {
+	archived  bool
 	number    int
 	content   string
 	lifecycle string
@@ -623,7 +624,11 @@ func writeStoredAssignments(t *testing.T, directory string, fixtures ...storedAs
 	}
 	for _, f := range fixtures {
 		id := fmt.Sprintf("ASSIGNMENT-%d", f.number)
-		write(filepath.Join(directory, id+".json"), fmt.Sprintf(`{"id":%q,%s,"repos":["a-app"]}`, id, f.content))
+		bodyDir := directory
+		if f.archived {
+			bodyDir = filepath.Join(directory, "archive")
+		}
+		write(filepath.Join(bodyDir, id+".json"), fmt.Sprintf(`{"id":%q,%s,"repos":["a-app"]}`, id, f.content))
 		if f.lifecycle != "" {
 			write(filepath.Join(directory, ".lifecycle", id+".json"), fmt.Sprintf(`{"format":"ply-assignment-lifecycle/v1","id":%q,%s}`, id, f.lifecycle))
 		}
@@ -641,7 +646,7 @@ func TestAssignmentListKeepsTheJSONOfTheCallsPlyappServerMakes(t *testing.T) {
 		return fmt.Sprintf(`{"seq":%d,"at":%q,"kind":%q,"actor":%q,"claim":"c_00000000000000000000000000000001"}`, seq, at, kind, actor)
 	}
 	writeStoredAssignments(t, filepath.Join(root, "a", "data", "assignments"),
-		storedAssignmentFixture{number: 1,
+		storedAssignmentFixture{number: 1, archived: true,
 			content:   `"title":"Bygg","text":"x","created_at":"2026-12-20T09:00:00Z","to":"worker","from":"plan","refs":["a:PLAN-1"]`,
 			lifecycle: `"events":[` + event(1, "taken", "2026-12-20T09:30:00Z", "claude:w1") + "," + event(2, "done", "2026-12-20T10:05:00Z", "claude:w1") + `]`,
 			delivery:  `{"attempts":[{"at":"2026-12-20T09:00:05Z","session":"s1","pane":"p1","state":"idle","outcome":"delivered"}]}`},
@@ -657,10 +662,10 @@ func TestAssignmentListKeepsTheJSONOfTheCallsPlyappServerMakes(t *testing.T) {
 		storedAssignmentFixture{number: 5,
 			content:  `"title":"Venter","text":"x","created_at":"2026-12-20T09:58:00Z","to":"worker","from":"plan"`,
 			delivery: `{"attempts":[{"at":"2026-12-20T09:58:01Z","outcome":"not_delivered","reason":"recipient_working"}],"last_checked_at":"2026-12-20T10:03:00Z"}`},
-		storedAssignmentFixture{number: 6,
+		storedAssignmentFixture{number: 6, archived: true,
 			content:   `"title":"Gammel","text":"x","created_at":"2026-12-20T07:00:00Z","to":"other","from":"plan"`,
 			lifecycle: `"events":[` + event(1, "taken", "2026-12-20T07:10:00Z", "codex:o1") + "," + event(2, "done", "2026-12-20T07:20:00Z", "codex:o1") + `]`},
-		storedAssignmentFixture{number: 7,
+		storedAssignmentFixture{number: 7, archived: true,
 			content:   `"title":"Eier til worker","text":"x","created_at":"2026-12-20T09:00:00Z","to":"worker","from":"owner"`,
 			lifecycle: `"events":[` + event(1, "taken", "2026-12-20T09:05:00Z", "claude:w1") + "," + event(2, "done", "2026-12-20T10:10:00Z", "claude:w1") + `]`},
 	)
@@ -1014,16 +1019,16 @@ func TestAssignmentListReadsOnlyWhatTheViewNeeds(t *testing.T) {
 	root := createAssignmentWorkspace(t)
 	directory := filepath.Join(root, "a", "data", "assignments")
 	writeStoredAssignments(t, directory,
-		storedAssignmentFixture{number: 1,
+		storedAssignmentFixture{number: 1, archived: true,
 			content:   `"title":"Ferdig","text":"x","created_at":"2026-12-20T07:00:00Z"`,
 			lifecycle: `"events":[{"seq":1,"at":"2026-12-20T07:00:00Z","kind":"taken","actor":"a","claim":"c_00000000000000000000000000000001"},{"seq":2,"at":"2026-12-20T07:00:00Z","kind":"done","actor":"a","claim":"c_00000000000000000000000000000001"}]`,
 		},
 		storedAssignmentFixture{number: 2, content: `"title":"Ny","text":"x","created_at":"2026-12-20T10:30:00Z"`},
 	)
-	if err := os.WriteFile(filepath.Join(directory, "ASSIGNMENT-1.json"), []byte("{broken"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, "archive", "ASSIGNMENT-1.json"), []byte("{broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	notRead, read := []assignment.InvalidFile{}, []assignment.InvalidFile{{File: "ASSIGNMENT-1.json", Error: "invalid JSON"}}
+	notRead, read := []assignment.InvalidFile{}, []assignment.InvalidFile{{File: "archive/ASSIGNMENT-1.json", Error: "invalid JSON"}}
 	for name, tc := range map[string]struct {
 		args    []string
 		items   int
