@@ -9440,7 +9440,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workspace project repo-category set ply --repo ply --category cli --purpose 'The Ply command line'\n  ply workspace project repo-category set ply --repo plyloop --under-construction=false",
+        "example": "  ply workspace project repo-category set ply --repo ply --category cli --purpose 'The Ply command line'\n  ply workspace project repo-category set ply --repo plyloop --under-construction=false\n  ply workspace project repo-category set ply --repo plyapp-design-plan --category ''",
         "flags": [
           {
             "annotations": {},
@@ -9535,7 +9535,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Set the category, purpose or under construction of a repository in ply-workspace.json. Only the flags given change; give at least one. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "long": "Set the category, purpose or under construction of a repository in ply-workspace.json. Only the flags given change; give at least one. --category '' removes the category of a planning repository. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
         "path": "ply workspace project repo-category set",
         "runnable": true,
         "short": "Set the category, purpose or under construction of a repository",
@@ -9579,7 +9579,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Manage the category of a repository in ply-workspace.json: ui, service, batch, library, contract, cli, infra, docs, other, with one line on what it is for and whether it is under construction. The category says what the repository is, so that an application can plan how to present the repositories of a Project.",
+        "long": "Manage the category of a repository in ply-workspace.json: ui, service, batch, library, contract, cli, infra, docs, other. A planning repository, one registered as a planning companion of the Project, has none: --category '' removes it, and any other repository needs one. Each has one line on what it is for and whether it is under construction. The category says what the repository is, so that an application can plan how to present the repositories of a Project.",
         "path": "ply workspace project repo-category",
         "runnable": false,
         "short": "Register what a repository is",

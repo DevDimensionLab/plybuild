@@ -106,10 +106,13 @@ func SetProjectRepo(d Dependencies, id ProjectID, repo RepoID, props workspacede
 	if err := ValidateIdentifier("repository", string(repo)); err != nil {
 		return ProjectMetadataMutation{}, err
 	}
-	if err := ValidateNodeProperties(props); err != nil {
+	if err := ValidateRepoProperties(props); err != nil {
 		return ProjectMetadataMutation{}, err
 	}
-	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
+	return changeProject(d, id, func(root string, defs *workspacedef.Definitions) (bool, error) {
+		if props.Category != nil && *props.Category == "" && !isPlanningRepo(root, defs, string(id), string(repo)) {
+			return false, ValidateCategory("")
+		}
 		return workspacedef.SetRepo(defs, string(id), string(repo), props)
 	})
 }
@@ -117,6 +120,40 @@ func SetProjectRepo(d Dependencies, id ProjectID, repo RepoID, props workspacede
 // maxPurposeRunes bounds the purpose of a repository or a part and the name of
 // an external.
 const maxPurposeRunes = 120
+
+// ValidateRepoProperties is ValidateNodeProperties for a repository, which
+// also accepts an empty category: only a planning repository can have none,
+// and SetProjectRepo checks that.
+func ValidateRepoProperties(props workspacedef.NodeProperties) error {
+	if props.Category != nil && *props.Category == "" {
+		props.Category = nil
+		if props.Purpose == nil && props.UnderConstruction == nil {
+			return nil
+		}
+	}
+	return ValidateNodeProperties(props)
+}
+
+// isPlanningRepo reports whether member repo of project is registered as a
+// planning companion of the project.
+func isPlanningRepo(root string, defs *workspacedef.Definitions, project, repo string) bool {
+	for _, p := range defs.Projects {
+		if p.ID != project {
+			continue
+		}
+		for _, r := range p.Repos {
+			if r.ID != repo {
+				continue
+			}
+			for _, c := range p.Companions {
+				if c.Role == string(CompanionPlanning) && ResolveDefinitionPath(root, c.Path) == ResolveDefinitionPath(root, r.Path) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
 
 // ValidateNodeProperties refuses properties without any set, a category
 // outside the fixed list and a purpose that is not one line of at most 120

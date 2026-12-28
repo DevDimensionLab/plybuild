@@ -20,10 +20,10 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 		return err
 	}
 
-	category := &cobra.Command{Use: "repo-category", Short: "Register what a repository is", Long: "Manage the category of a repository in ply-workspace.json: " + workspace.CategoryList() + ", with one line on what it is for and whether it is under construction. The category says what the repository is, so that an application can plan how to present the repositories of a Project.", Example: "  ply workspace project repo-category set ply --repo ply --category cli\n  ply workspace project repo-category set ply --repo plyapp-pwa --purpose 'The app on the phone' --under-construction"}
+	category := &cobra.Command{Use: "repo-category", Short: "Register what a repository is", Long: "Manage the category of a repository in ply-workspace.json: " + workspace.CategoryList() + ". A planning repository, one registered as a planning companion of the Project, has none: --category '' removes it, and any other repository needs one. Each has one line on what it is for and whether it is under construction. The category says what the repository is, so that an application can plan how to present the repositories of a Project.", Example: "  ply workspace project repo-category set ply --repo ply --category cli\n  ply workspace project repo-category set ply --repo plyapp-pwa --purpose 'The app on the phone' --under-construction"}
 	var repo string
 	var repoProperties func() workspacedef.NodeProperties
-	set := newProjectChangeCommand("set", "Set the category, purpose or under construction of a repository", " Only the flags given change; give at least one.", "  ply workspace project repo-category set ply --repo ply --category cli --purpose 'The Ply command line'\n  ply workspace project repo-category set ply --repo plyloop --under-construction=false", false,
+	set := newProjectChangeCommand("set", "Set the category, purpose or under construction of a repository", " Only the flags given change; give at least one. --category '' removes the category of a planning repository.", "  ply workspace project repo-category set ply --repo ply --category cli --purpose 'The Ply command line'\n  ply workspace project repo-category set ply --repo plyloop --under-construction=false\n  ply workspace project repo-category set ply --repo plyapp-design-plan --category ''", false,
 		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
 			return mutation(workspace.SetProjectRepo(d, project, workspace.RepoID(repo), repoProperties()))
 		},
@@ -31,7 +31,7 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 			if err := repoID(repo); err != nil {
 				return err
 			}
-			return workspace.ValidateNodeProperties(repoProperties())
+			return workspace.ValidateRepoProperties(repoProperties())
 		})
 	set.Flags().StringVar(&repo, "repo", "", "registered repository ID belonging to the project")
 	repoProperties = nodePropertyFlags(set, "repository")

@@ -729,3 +729,29 @@ func TestProjectPurposeAndExternalsAreChecked(t *testing.T) {
 }
 
 func second[T any](_ T, err error) error { return err }
+
+func TestSetProjectRepoEmptyCategoryIsOnlyForAPlanningRepository(t *testing.T) {
+	t.Parallel()
+	d, root := categoryFixture(t)
+	for _, repo := range []RepoID{"api", "web"} {
+		if _, err := SetProjectRepo(d, "trip", repo, categoryOnly("docs")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := AddPlanningCompanionAt(d, root, "trip", filepath.Join(root, "api"), "api"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetProjectRepo(d, "trip", "web", categoryOnly("")); err == nil || !strings.Contains(err.Error(), "a category is required") {
+		t.Fatalf("repository that is no planning repository: %v", err)
+	}
+	out, err := SetProjectRepo(d, "trip", "api", categoryOnly(""))
+	if err != nil || !out.Changed {
+		t.Fatalf("planning repository = %#v, %v", out, err)
+	}
+	if got := definedRepos(t, root); got[0].Category != "" || got[1].Category != "docs" {
+		t.Fatalf("repos %#v", got)
+	}
+	if again, err := SetProjectRepo(d, "trip", "api", categoryOnly("")); err != nil || again.Changed {
+		t.Fatalf("again = %#v, %v", again, err)
+	}
+}
