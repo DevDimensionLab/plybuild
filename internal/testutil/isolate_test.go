@@ -90,10 +90,9 @@ func TestIsolateRemovesTheCallersAgentSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A new suite: the child does not inherit this suite's isolation.
 	cmd := exec.Command(executable, "-test.run=^TestIsolateRemovesTheCallersAgentSession$")
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "TESTKIT_ISOLATION=") {
+		if !strings.HasPrefix(entry, suiteMarker+"=") {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}

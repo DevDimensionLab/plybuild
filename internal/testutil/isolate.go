@@ -11,6 +11,8 @@ import (
 	"github.com/plybuild/ply-testkit/testenv"
 )
 
+const suiteMarker = "PLY_TESTUTIL_SUITE"
+
 // Isolate runs the tests of one test binary inside a fresh directory with
 // ply-testkit's testenv.IsolateMain: HOME, the XDG directories, TMPDIR and
 // GOTMPDIR point into it and Git discovery stops at its parent. Isolate adds
@@ -29,10 +31,13 @@ import (
 // A test binary that an isolated test starts again, such as a helper process,
 // keeps the directory and environment its parent gave it.
 func Isolate(m *testing.M) int {
-	// testenv marks the environment of a suite it isolates with this variable.
-	_, helper := os.LookupEnv("TESTKIT_ISOLATION")
+	_, helper := os.LookupEnv(suiteMarker)
 	return testenv.IsolateMain(func() int {
 		if !helper {
+			if err := os.Setenv(suiteMarker, "1"); err != nil {
+				fmt.Fprintf(os.Stderr, "testutil.Isolate: %v\n", err)
+				return 1
+			}
 			for _, entry := range os.Environ() {
 				name, _, _ := strings.Cut(entry, "=")
 				if strings.HasPrefix(name, "PLY_AGENT_") || slices.Contains(sessionVariables, name) {
