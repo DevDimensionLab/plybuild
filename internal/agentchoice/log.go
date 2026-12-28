@@ -100,6 +100,7 @@ type Entry struct {
 	Target       string  `json:"target,omitempty"`
 	Level        string  `json:"level,omitempty"`
 	Reason       string  `json:"reason,omitempty"`
+	ReasonCode   string  `json:"reason_code,omitempty"`
 	Provider     string  `json:"provider,omitempty"`
 	Model        string  `json:"model,omitempty"`
 	Effort       string  `json:"effort,omitempty"`

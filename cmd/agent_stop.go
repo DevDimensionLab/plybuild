@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -29,8 +30,11 @@ const (
 	agentStopNotObserved = "close_not_observed"
 	// agentStopAnswered is the reason of a request the agent answered: the
 	// stop is blocked, and the agent stays.
-	agentStopAnswered = "answered"
+	agentStopAnswered      = "answered"
+	agentStopReasonPattern = "^[a-z][a-z0-9_]{0,39}$"
 )
+
+var agentStopReasonCode = regexp.MustCompile(agentStopReasonPattern)
 
 // agentStopRef marks the stop requests to name among the messages.
 func agentStopRef(name string) string { return "agent-stop:" + name }
@@ -45,7 +49,8 @@ const agentStopSessionPrefix = "agent-stop-session:"
 
 type agentStopClose struct {
 	Outcome string  `json:"outcome"`
-	Reason  *string `json:"reason"`
+	Reason  string  `json:"reason"`
+	Detail  *string `json:"detail"`
 	At      string  `json:"at"`
 }
 
@@ -72,7 +77,8 @@ func newAgentStopCommand(d agentMessageDependencies) *cobra.Command {
 		Long: "Show whether the named agent runs, the last request to it to prepare a stop, and how Ply's close of it ended. The agent must be defined in the selected Project (by default the one Project that defines the name).\n" +
 			"With --request, when the agent runs and no request to its running session is open, Ply stores one message to it, from " + agentStopSender + " with the refs agent-stop:<name> and agent-stop-session:<actor> of that session and the title «" + agentStopTitle + "», naming the section «Stop requested by Ply» of the skill agent-restart, and delivers it once as ply agent message send does. Looking for an open request and storing a new one hold the assignments lock together, so overlapping calls store one message. A request is open until its message is done. When the agent does not run, nothing is sent and running is false. The command answers once the first delivery is tried and starts no agent or job.\n" +
 			"The agent prepares, reports restart_ready with ply agent-status set and marks the message done. restart_ready from the planner session the request was made for, when that session has taken or done it, starts the close (see ply agent close --when-idle): the tab is closed when the agent is idle and its input field is empty, and the agent is gone, as after ply agent close. Another session with the name that takes the request is not closed. A request the agent answers with ply agent message reply (the stop is blocked) closes nothing, and a request is used once: after its close is logged, a later restart_ready closes nothing. A close never uses --force.\n" +
-			"close is read from the agent choice log entry agent_close with the request as its message: outcome closed, or not_closed with the logged reason. Without a logged close, a request the agent answered with ply agent message reply (the stop is blocked) is not_closed with reason " + agentStopAnswered + " and at the time of the answer. When the request is done, not answered, the agent runs, no close is logged and 35 minutes have passed since done_at, close is not_closed with reason " + agentStopNotObserved + " and at the time that passed; this is read, not stored. An agent that no longer runs without a logged close or an answer has close null, as after a close by hand.\n" +
+			"close is read from the agent choice log entry agent_close with the request as its message: outcome closed or not_closed, reason from reason_code, and detail with the logged text (null when there is no text). A close with a warning has outcome closed and the warning in detail. Without a logged close, a request the agent answered with ply agent message reply (the stop is blocked) is not_closed with reason " + agentStopAnswered + " and at the time of the answer. When the request is done, not answered, the agent runs, no close is logged and 35 minutes have passed since done_at, close is not_closed with reason " + agentStopNotObserved + " and at the time that passed; this is read, not stored. An agent that no longer runs without a logged close or an answer has close null, as after a close by hand.\n" +
+			"close.reason is a code matching " + agentStopReasonPattern + ". Readers must accept codes they do not know. A logged close without a valid reason_code is an error.\n" +
 			"request has the fields of ply workspace project refresh. state, delivery.outcome and delivery.reason are those of the message; readers accept values they do not know.",
 		Example: "  ply agent stop plybuild-plan --project ply --format json\n  ply agent stop plybuild-plan --project ply --request --format json",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -172,10 +178,7 @@ func (d agentMessageDependencies) stopAgentFor(cmd *cobra.Command, project, name
 	out.requestForSession = out.Running && slices.Contains(last.Refs, agentStopSessionRef(session.Actor))
 	out.Request.Created = created
 	out.Close, err = d.stopClose(found, name, *last, out.Running)
-	if err != nil {
-		return out, agentObservationError{err}
-	}
-	return out, nil
+	return out, err
 }
 
 // stopClose is how the close after the stop request last ended: the last
@@ -184,11 +187,11 @@ func (d agentMessageDependencies) stopAgentFor(cmd *cobra.Command, project, name
 func (d agentMessageDependencies) stopClose(project workspace.ProjectRecord, name string, last assignment.ViewItem, running bool) (*agentStopClose, error) {
 	dir, err := project.Data().AgentChoice()
 	if err != nil {
-		return nil, err
+		return nil, agentObservationError{err}
 	}
 	entries, _, err := agentchoice.Read(dir, name)
 	if err != nil {
-		return nil, err
+		return nil, agentObservationError{err}
 	}
 	var logged *agentchoice.Entry
 	for i := range entries {
@@ -197,33 +200,34 @@ func (d agentMessageDependencies) stopClose(project workspace.ProjectRecord, nam
 		}
 	}
 	if logged != nil {
+		if !agentStopReasonCode.MatchString(logged.ReasonCode) {
+			return nil, fmt.Errorf("logged close of %s for %s has no valid reason_code", name, last.ID)
+		}
 		outcome := "not_closed"
 		if logged.Code == agentCloseClosed {
 			outcome = agentCloseClosed
 		}
-		return &agentStopClose{Outcome: outcome, Reason: optionalString(logged.Reason), At: logged.At}, nil
+		return &agentStopClose{Outcome: outcome, Reason: logged.ReasonCode, Detail: optionalString(logged.Reason), At: logged.At}, nil
 	}
 	answer, err := stopAnswer(project, last.ID)
 	if err != nil {
-		return nil, err
+		return nil, agentObservationError{err}
 	}
 	if answer != nil {
-		reason := agentStopAnswered
-		return &agentStopClose{Outcome: "not_closed", Reason: &reason, At: answer.CreatedAt}, nil
+		return &agentStopClose{Outcome: "not_closed", Reason: agentStopAnswered, At: answer.CreatedAt}, nil
 	}
 	if last.State != assignment.StateDone || !running {
 		return nil, nil
 	}
 	done, err := time.Parse(time.RFC3339, last.DoneAt)
 	if err != nil {
-		return nil, fmt.Errorf("read done time of %s: %w", last.ID, err)
+		return nil, agentObservationError{fmt.Errorf("read done time of %s: %w", last.ID, err)}
 	}
 	deadline := done.Add(agentCloseWait + agentStopCloseMargin)
 	if !d.now().After(deadline) {
 		return nil, nil
 	}
-	reason := agentStopNotObserved
-	return &agentStopClose{Outcome: "not_closed", Reason: &reason, At: deadline.UTC().Format(time.RFC3339)}, nil
+	return &agentStopClose{Outcome: "not_closed", Reason: agentStopNotObserved, At: deadline.UTC().Format(time.RFC3339)}, nil
 }
 
 // stopAnswer is the answer to the stop request id, which the agent gives
@@ -337,8 +341,10 @@ func writeAgentStop(cmd *cobra.Command, r agentStopResult) error {
 	closed := "none"
 	if r.Close != nil {
 		closed = r.Close.Outcome + " at " + r.Close.At
-		if r.Close.Reason != nil {
-			closed += ": " + *r.Close.Reason
+		if r.Close.Detail != nil {
+			closed += ": " + *r.Close.Detail
+		} else if r.Close.Outcome != agentCloseClosed {
+			closed += ": " + r.Close.Reason
 		}
 	}
 	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Running: %t\nRequest: %s\nClose: %s\n", r.Running, request, closed)

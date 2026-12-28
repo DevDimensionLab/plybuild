@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -42,6 +43,18 @@ const (
 	agentCloseClosed   = "closed"
 	agentCloseDeclined = "declined"
 	agentCloseStopped  = "stopped"
+
+	agentCloseRoleNotClosable    = "role_not_closable"
+	agentCloseMessageNotTaken    = "message_not_taken"
+	agentCloseIdentityChanged    = "identity_changed"
+	agentCloseOtherSession       = "other_session"
+	agentCloseStopRequestMissing = "stop_request_missing"
+	agentCloseWaitFailed         = "wait_failed"
+	agentCloseNoStatus           = "no_status"
+	agentCloseStatusNotReady     = "status_not_ready"
+	agentCloseStatusExpired      = "status_expired"
+	agentCloseDeliveryUnreadable = "delivery_unreadable"
+	agentCloseStopBlocked        = "stop_blocked"
 )
 
 // agentObservationError marks a failed read that can be retried before an effect.
@@ -55,6 +68,8 @@ func isAgentObservationError(err error) bool {
 
 // errNoLiveAgent says that Herdr shows no agent of a registered name.
 var errNoLiveAgent = errors.New("no live registered agent")
+
+var errAgentIdentityChanged = errors.New("the agent's Herdr identity changed")
 
 func newAgentCloseCommand(d agentRegisterDependencies) *cobra.Command {
 	var project, actor, stop string
@@ -106,9 +121,12 @@ func newAgentCloseCommand(d agentRegisterDependencies) *cobra.Command {
 }
 
 func (d agentRegisterDependencies) closeWhenIdleAndLog(cmd *cobra.Command, project, name, actor, stop string) (string, error) {
-	code, closing, err := d.closeWhenIdle(cmd.Context(), project, name, actor, stop)
+	code, reasonCode, closing, err := d.closeWhenIdle(cmd.Context(), project, name, actor, stop)
 	if code != "" {
-		entry := agentchoice.Entry{Event: agentchoice.EventAgentClose, By: agentChoiceBy(""), Target: name, Code: code, Message: stop}
+		entry := agentchoice.Entry{
+			Event: agentchoice.EventAgentClose, By: agentChoiceBy(""), Target: name,
+			Code: code, ReasonCode: cmp.Or(reasonCode, code), Message: stop,
+		}
 		if err != nil {
 			entry.Reason = err.Error()
 		}
@@ -120,98 +138,70 @@ func (d agentRegisterDependencies) closeWhenIdleAndLog(cmd *cobra.Command, proje
 	return code, err
 }
 
-// closeWhenIdle closes the tab of an agent that reported done, or of a
-// planner that reported restart_ready after the stop request stop, once
-// Herdr shows that its turn has ended. actor is the session whose post
-// started the close, or "" when a human runs it. It returns the code to log
-// with the reason as the error, or no code when there is nothing to tell: the
-// agent is gone, so another close or a human got there first. It also
-// returns the registration the close is of, the live post of name it last
-// resolved, or none when no check got that far.
-//
-// A closed delegate's or reviewer's post gets the Herdr workspace of the tab
-// as its ResumeWorkspace, which only this close sets: a new message to the
-// agent then starts its session again there
-// (agentMessageDependencies.resume). A closed planner is gone, as after
-// closeByHand.
-//
-// The agent is declined, and its tab left, unless it is registered by actor
-// with the role it had when the close started, one of agentCloseWhenDoneRoles
-// with a valid done post and no stop, or planner with a valid restart_ready
-// post and stop usable for its session (see checkStop), and no message
-// delivered to it waits to be taken; for a planner only one delivered since
-// stop was made counts (see stopRequestedAt). All of that is read under the
-// recipient's delivery lock, so no delivery sends while it is read and the
-// tab is closed. A delivery logs delivered before it releases that lock and
-// sets the post to working only afterwards, so the messages are read from the
-// delivery log and not from the post: a follow-up queued to a working Claude
-// holds the tab also when done from the turn that was running has replaced
-// the working post, and when the post is not yet set. A planner's input field
-// must also be empty, so text the owner typed is not lost.
-func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, project, name, actor, stop string) (string, agentregister.Record, error) {
+func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, project, name, actor, stop string) (string, string, agentregister.Record, error) {
 	var closing agentregister.Record
 	role := ""
-	resolve := func() (agentregister.Record, agentwork.Observation, string, error) {
+	resolve := func() (agentregister.Record, agentwork.Observation, string, string, error) {
 		record, agent, err := d.registeredHerdrAgent(project, name, false)
 		switch {
 		case errors.Is(err, errNoLiveAgent):
-			return record, agent, "", err
+			return record, agent, "", "", err
 		case err != nil:
-			return record, agent, agentCloseStopped, err
+			return record, agent, agentCloseStopped, "", err
 		case role == "" && !slices.Contains(agentCloseWhenDoneRoles, record.Role) && record.Role != agenttab.RolePlanner:
-			return record, agent, agentCloseDeclined, fmt.Errorf("the agent's role is %s, not %s or %s", record.Role, strings.Join(agentCloseWhenDoneRoles, ", "), agenttab.RolePlanner)
+			return record, agent, agentCloseDeclined, agentCloseRoleNotClosable, fmt.Errorf("the agent's role is %s, not %s or %s", record.Role, strings.Join(agentCloseWhenDoneRoles, ", "), agenttab.RolePlanner)
 		case role != "" && record.Role != role:
-			return record, agent, agentCloseDeclined, fmt.Errorf("the agent's role is %s, not %s", record.Role, role)
+			return record, agent, agentCloseDeclined, agentCloseRoleNotClosable, fmt.Errorf("the agent's role is %s, not %s", record.Role, role)
 		case actor != "" && record.Actor != actor:
-			return record, agent, agentCloseDeclined, fmt.Errorf("the agent is registered by another session than %s, which reported done", actor)
+			return record, agent, agentCloseDeclined, agentCloseOtherSession, fmt.Errorf("the agent is registered by another session than %s, which reported done", actor)
 		}
 		closing, role = record, record.Role
-		return record, agent, "", nil
+		return record, agent, "", "", nil
 	}
-	_, agent, code, err := resolve()
+	_, agent, code, reasonCode, err := resolve()
 	switch {
 	case err != nil:
-		return code, closing, err
+		return code, reasonCode, closing, err
 	case role == agenttab.RolePlanner && stop == "":
-		return agentCloseDeclined, closing, fmt.Errorf("a planner is closed only for its stop request, given with --stop-message; see ply agent stop")
+		return agentCloseDeclined, agentCloseStopRequestMissing, closing, fmt.Errorf("a planner is closed only for its stop request, given with --stop-message; see ply agent stop")
 	case role != agenttab.RolePlanner && stop != "":
-		return agentCloseDeclined, closing, fmt.Errorf("--stop-message is only for a planner; the agent's role is %s", role)
+		return agentCloseDeclined, agentCloseRoleNotClosable, closing, fmt.Errorf("--stop-message is only for a planner; the agent's role is %s", role)
 	}
 	limit := uint64(agentCloseWait / time.Millisecond)
 	matched, err := d.lifecycle.Wait(ctx, agent.Identity, []string{"idle", "done"}, &limit)
 	if err != nil {
-		if _, _, code, gone := resolve(); gone != nil {
-			return code, closing, gone
+		if _, _, code, reasonCode, gone := resolve(); gone != nil {
+			return code, reasonCode, closing, gone
 		}
-		return agentCloseStopped, closing, fmt.Errorf("wait for idle or done: %w", err)
+		return agentCloseStopped, agentCloseWaitFailed, closing, fmt.Errorf("wait for idle or done: %w", err)
 	}
 	found, err := resolveAssignmentProject(d.workspace, project)
 	if err != nil {
-		return agentCloseStopped, closing, err
+		return agentCloseStopped, "", closing, err
 	}
 	directory, err := found.Data().Assignments()
 	if err != nil {
-		return agentCloseStopped, closing, err
+		return agentCloseStopped, "", closing, err
 	}
 	lock, err := agentmessage.LockRecipient(directory, name)
 	if err != nil {
-		return agentCloseStopped, closing, err
+		return agentCloseStopped, "", closing, err
 	}
 	defer func() { _ = lock.Release() }()
-	record, current, code, err := resolve()
+	record, current, code, reasonCode, err := resolve()
 	if err != nil {
-		return code, closing, err
+		return code, reasonCode, closing, err
 	}
 	if matched.Identity != agent.Identity || current.Identity != agent.Identity {
-		return agentCloseStopped, closing, fmt.Errorf("the agent's Herdr identity changed")
+		return agentCloseStopped, agentCloseIdentityChanged, closing, errAgentIdentityChanged
 	}
 	status, err := openAgentStatus(found)
 	if err != nil {
-		return agentCloseStopped, closing, err
+		return agentCloseStopped, "", closing, err
 	}
 	posts, err := status.List()
 	if err != nil {
-		return agentCloseStopped, closing, err
+		return agentCloseStopped, "", closing, err
 	}
 	var post *agentstatus.Item
 	for _, item := range posts.Items {
@@ -225,24 +215,24 @@ func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, project, n
 	}
 	switch {
 	case post == nil:
-		return agentCloseDeclined, closing, fmt.Errorf("the agent has no status post")
+		return agentCloseDeclined, agentCloseNoStatus, closing, fmt.Errorf("the agent has no status post")
 	case post.State != ready:
-		return agentCloseDeclined, closing, fmt.Errorf("the agent's status is %s, not %s", post.State, ready)
+		return agentCloseDeclined, agentCloseStatusNotReady, closing, fmt.Errorf("the agent's status is %s, not %s", post.State, ready)
 	case post.Expired:
-		return agentCloseDeclined, closing, fmt.Errorf("the agent's %s post has expired", ready)
+		return agentCloseDeclined, agentCloseStatusExpired, closing, fmt.Errorf("the agent's %s post has expired", ready)
 	}
 	since, err := stopRequestedAt(directory, stop)
 	if err != nil {
-		return agentCloseStopped, closing, err
+		return agentCloseStopped, "", closing, err
 	}
 	messages, err := assignment.Open(directory).ListOpen(assignment.Filter{View: assignment.ViewAvailable, To: name})
 	if err != nil {
-		return agentCloseStopped, closing, err
+		return agentCloseStopped, "", closing, err
 	}
 	for _, message := range messages.Items {
 		delivery, err := agentmessage.StatusOf(directory, message)
 		if err != nil {
-			return agentCloseStopped, closing, err
+			return agentCloseStopped, "", closing, err
 		}
 		if delivery.Outcome != agentmessage.OutcomeDelivered {
 			continue
@@ -250,27 +240,30 @@ func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, project, n
 		// Every delivered message holds a delegate or reviewer, whatever
 		// time its log holds.
 		if since.IsZero() {
-			return agentCloseDeclined, closing, fmt.Errorf("%s is delivered to the agent and not yet taken", message.ID)
+			return agentCloseDeclined, agentCloseMessageNotTaken, closing, fmt.Errorf("%s is delivered to the agent and not yet taken", message.ID)
 		}
 		at, err := time.Parse(time.RFC3339, delivery.At)
 		if err != nil {
-			return agentCloseStopped, closing, fmt.Errorf("read delivery time of %s: %w", message.ID, err)
+			return agentCloseStopped, agentCloseDeliveryUnreadable, closing, fmt.Errorf("read delivery time of %s: %w", message.ID, err)
 		}
 		if !at.Before(since) {
-			return agentCloseDeclined, closing, fmt.Errorf("%s is delivered to the agent and not yet taken", message.ID)
+			return agentCloseDeclined, agentCloseMessageNotTaken, closing, fmt.Errorf("%s is delivered to the agent and not yet taken", message.ID)
 		}
 	}
 	if role == agenttab.RolePlanner {
 		reason, err := checkStop(found, stop, name, record.Actor, true)
 		switch {
 		case err != nil:
-			return agentCloseStopped, closing, err
+			return agentCloseStopped, "", closing, err
 		case reason != "":
-			return agentCloseDeclined, closing, errors.New(reason)
+			return agentCloseDeclined, agentCloseStopBlocked, closing, errors.New(reason)
 		}
 	}
 	if err := d.closeAgentTab(ctx, record, current, false, role == agenttab.RolePlanner); err != nil {
-		return agentCloseStopped, closing, err
+		if errors.Is(err, errAgentIdentityChanged) {
+			return agentCloseStopped, agentCloseIdentityChanged, closing, err
+		}
+		return agentCloseStopped, "", closing, err
 	}
 	// The tab is gone and the delivery lock is still held: the post now says
 	// where a new message starts the session again, or for a planner that
@@ -281,19 +274,19 @@ func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, project, n
 			err = store.ClearResume(record.Actor)
 		}
 		if err != nil {
-			return agentCloseClosed, closing, fmt.Errorf("the tab is closed, but a new message may start the session again: %w", err)
+			return agentCloseClosed, "", closing, fmt.Errorf("the tab is closed, but a new message may start the session again: %w", err)
 		}
-		return agentCloseClosed, closing, nil
+		return agentCloseClosed, "", closing, nil
 	}
 	if current.Workspace != "" {
 		if err == nil {
 			_, err = store.SetResume(record.Actor, current.Workspace)
 		}
 		if err != nil {
-			return agentCloseClosed, closing, fmt.Errorf("the tab is closed, but a new message will not start the session again: %w", err)
+			return agentCloseClosed, "", closing, fmt.Errorf("the tab is closed, but a new message will not start the session again: %w", err)
 		}
 	}
-	return agentCloseClosed, closing, nil
+	return agentCloseClosed, "", closing, nil
 }
 
 // stopRequestedAt is when the stop request stop in the assignments directory
@@ -420,7 +413,7 @@ func (d agentRegisterDependencies) closeAgentTab(ctx context.Context, record age
 		return fmt.Errorf("could not check the agent before closing its tab: %w", err)
 	}
 	if current.Identity != agent.Identity {
-		return fmt.Errorf("the agent's Herdr identity changed")
+		return errAgentIdentityChanged
 	}
 	if !force && current.Status != "idle" && current.Status != "done" {
 		return fmt.Errorf("agent state is %q; wait for idle or done, or use --force", current.Status)

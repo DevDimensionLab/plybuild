@@ -246,6 +246,29 @@ func TestProfileContinuesAnOpenStopWithoutSendingItAgainAfterAnAnswer(t *testing
 	}
 }
 
+func TestProfileReportsLoggedCloseWithoutAReasonCode(t *testing.T) {
+	h, root, _, id := stopRequested(t)
+	logCloseWithoutReasonCode(t, root, id)
+	s := fixtureProfileRuntime(t, root, h)
+	store := selectFixtureProfile(t, s, "quiet")
+	req, err := store.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.prepare(req, root); err != nil {
+		t.Fatal(err)
+	}
+	req.Initialized = true
+	row := &req.Switch.Agents[0]
+	if err := s.advance(&cobra.Command{}, store, req, row); err != nil {
+		t.Fatal(err)
+	}
+	want := "logged close of delegate for " + id + " has no valid reason_code"
+	if row.State != "failed" || row.Reason == nil || *row.Reason != want {
+		t.Fatalf("profile agent = %+v, want failure %q", row, want)
+	}
+}
+
 func TestProfileStartsTheNextMemberAfterAStartFailure(t *testing.T) {
 	root, start, h := planAgentFixture(t)
 	editFolderAgentDefinitions(t, root, func(d *workspacedef.Definitions) {

@@ -3,12 +3,14 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentchoice"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -27,6 +29,7 @@ type agentStopOutput struct {
 	Close         *struct {
 		Outcome string  `json:"outcome"`
 		Reason  *string `json:"reason"`
+		Detail  *string `json:"detail"`
 		At      string  `json:"at"`
 	} `json:"close"`
 }
@@ -216,15 +219,74 @@ func TestAgentStopClosesThePlannerWhenItIsReady(t *testing.T) {
 		t.Fatalf("close returned %q, %v after %d waits and closed %v", out, err, *waits, herdr.closedTabs)
 	}
 	log := closeLog(t, root)
-	if len(log) != 1 || log[0].Code != "closed" || log[0].Message != id || log[0].Reason != "" {
+	if len(log) != 1 || log[0].Code != "closed" || log[0].ReasonCode != "closed" || log[0].Message != id || log[0].Reason != "" {
 		t.Fatalf("close log %+v", log)
 	}
 	requireResumeMark(t, actor, "")
 
 	closed := stopJSON(t, herdr, root, registerNow)
 	if closed.Running || closed.Request == nil || closed.Request.Assignment != id || closed.Request.State != "done" || closed.Request.DoneAt == nil ||
-		closed.Close == nil || closed.Close.Outcome != "closed" || closed.Close.Reason != nil || closed.Close.At != log[0].At {
+		closed.Close == nil || closed.Close.Outcome != "closed" || closed.Close.Reason == nil || *closed.Close.Reason != "closed" || closed.Close.Detail != nil || closed.Close.At != log[0].At {
 		t.Fatalf("closed = %+v %+v", closed, closed.Close)
+	}
+}
+
+func TestAgentStopReportsAClosedTabWithAWarning(t *testing.T) {
+	herdr, root, actor, id := stopRequested(t)
+	setAgentState(t, herdr, root, actor, "restart_ready")
+	asAgent(t, herdr, root, "s-1", "done", id)
+	idleWhenWaitedFor(herdr, nil)
+	d := agentRegisterDependencies{
+		state: func() (string, error) {
+			if len(herdr.closedTabs) != 0 {
+				return "", errors.New("register unavailable after close")
+			}
+			return systemAbsoluteStateDirectory()
+		},
+		workspace: workspace.SystemDependenciesAt(root),
+		herdr:     herdr,
+		lifecycle: herdr,
+		now:       func() time.Time { return registerNow },
+	}
+	cmd := newAgentCloseCommand(d)
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs(stopStart(root, actor, id)[0].args[2:])
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "the tab is closed, but a new message may start the session again") {
+		t.Fatalf("close error = %v", err)
+	}
+	log := closeLog(t, root)
+	out := stopJSON(t, herdr, root, registerNow)
+	if len(log) != 1 || out.Running || out.Close == nil || out.Close.Outcome != "closed" ||
+		out.Close.Reason == nil || *out.Close.Reason != "closed" || out.Close.Detail == nil || *out.Close.Detail != log[0].Reason {
+		t.Fatalf("log %+v, close %+v", log, out.Close)
+	}
+}
+
+func TestAgentStopRefusesLoggedCloseWithoutAReasonCode(t *testing.T) {
+	herdr, root, _, id := stopRequested(t)
+	logCloseWithoutReasonCode(t, root, id)
+	_, stdout, err := runStop(t, herdr, root, registerNow, "delegate", "--project", "a", "--format", "json")
+	if stdout != "" || err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "reason_code") {
+		t.Fatalf("stop = %q, %v", stdout, err)
+	}
+}
+
+func logCloseWithoutReasonCode(t *testing.T, root, id string) {
+	t.Helper()
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := project.Data().AgentChoice()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agentchoice.Append(log, agentchoice.Entry{
+		At: registerNow.Format(time.RFC3339), Event: agentchoice.EventAgentClose,
+		Target: "delegate", Code: "declined", Reason: "the agent has no status post", Message: id,
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -246,9 +308,11 @@ func TestAgentStopLeavesThePlannerWhenAMessageArrivesAfterItIsReady(t *testing.T
 	if out, err := runDetached(t, herdr, starts[0]); out != "" || err == nil || len(herdr.closedTabs) != 0 {
 		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
 	}
-	requireCloseLog(t, root, "declined", "working")
+	requireCloseLog(t, root, "declined", "status_not_ready", "working")
 	out := stopJSON(t, herdr, root, registerNow)
-	if !out.Running || out.Close == nil || out.Close.Outcome != "not_closed" || out.Close.Reason == nil || !strings.Contains(*out.Close.Reason, "working") {
+	if !out.Running || out.Close == nil || out.Close.Outcome != "not_closed" ||
+		out.Close.Reason == nil || *out.Close.Reason != "status_not_ready" ||
+		out.Close.Detail == nil || *out.Close.Detail != "the agent's status is working, not restart_ready" {
 		t.Fatalf("read = %+v %+v", out, out.Close)
 	}
 }
@@ -332,7 +396,7 @@ func TestAgentStopReadsAnAnsweredRequestAsNotClosed(t *testing.T) {
 	}
 	answeredAt := list.Items[1].CreatedAt
 	out := stopJSON(t, herdr, root, registerNow)
-	if !out.Running || out.Close == nil || out.Close.Outcome != "not_closed" || out.Close.Reason == nil || *out.Close.Reason != "answered" || out.Close.At != answeredAt {
+	if !out.Running || out.Close == nil || out.Close.Outcome != "not_closed" || out.Close.Reason == nil || *out.Close.Reason != "answered" || out.Close.Detail != nil || out.Close.At != answeredAt {
 		t.Fatalf("read = %+v %+v", out, out.Close)
 	}
 	herdr.agents = nil
@@ -341,6 +405,8 @@ func TestAgentStopReadsAnAnsweredRequestAsNotClosed(t *testing.T) {
 	}
 
 	herdr, root, actor, id := stopRequested(t)
+	setAgentState(t, herdr, root, actor, "restart_ready")
+	asAgent(t, herdr, root, "s-1", "done", id)
 	if _, err := runMessage(t, herdr, root, "Blokkert.\n", "agent", "message", "reply", id, "--project", "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +415,8 @@ func TestAgentStopReadsAnAnsweredRequestAsNotClosed(t *testing.T) {
 		t.Fatal("the close of an answered request closed")
 	}
 	log := closeLog(t, root)
-	if out := stopJSON(t, herdr, root, registerNow); len(log) != 1 || out.Close == nil || out.Close.At != log[0].At || out.Close.Reason == nil || *out.Close.Reason != log[0].Reason {
+	if out := stopJSON(t, herdr, root, registerNow); len(log) != 1 || out.Close == nil || out.Close.At != log[0].At ||
+		out.Close.Reason == nil || *out.Close.Reason != "stop_blocked" || out.Close.Detail == nil || *out.Close.Detail != log[0].Reason {
 		t.Fatalf("logged %+v, read %+v", log, out.Close)
 	}
 }
@@ -433,7 +500,7 @@ func TestAgentStopLeavesAPlannerWithTextInItsField(t *testing.T) {
 	if out, err := runDetached(t, herdr, starts[0]); out != "" || err == nil || !strings.Contains(err.Error(), "input field has text") || len(herdr.closedTabs) != 0 {
 		t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
 	}
-	requireCloseLog(t, root, "stopped", "input field has text")
+	requireCloseLog(t, root, "stopped", "stopped", "input field has text")
 }
 
 // A request done without a close Ply logged is not closed once the close
@@ -455,7 +522,7 @@ func TestAgentStopReportsACloseThatWasNotObserved(t *testing.T) {
 	}
 	late := stopJSON(t, herdr, root, doneAt.Add(36*time.Minute))
 	if !late.Running || late.Close == nil || late.Close.Outcome != "not_closed" || late.Close.Reason == nil || *late.Close.Reason != "close_not_observed" ||
-		late.Close.At != doneAt.Add(35*time.Minute).UTC().Format(time.RFC3339) {
+		late.Close.Detail != nil || late.Close.At != doneAt.Add(35*time.Minute).UTC().Format(time.RFC3339) {
 		t.Fatalf("after the wait = %+v %+v", late, late.Close)
 	}
 	if len(closeLog(t, root)) != 0 || len(stopMessages(t)) != 1 {
@@ -546,7 +613,7 @@ func TestCloseWhenIdleLeavesAPlannerWithoutAStopMessage(t *testing.T) {
 	if out != "" || err == nil || !strings.Contains(err.Error(), "--stop-message") || *waits != 0 || len(herdr.closedTabs) != 0 {
 		t.Fatalf("close returned %q, %v after %d waits and closed %v", out, err, *waits, herdr.closedTabs)
 	}
-	requireCloseLog(t, root, "declined", "--stop-message")
+	requireCloseLog(t, root, "declined", "stop_request_missing", "--stop-message")
 }
 
 // sendToDelegateAt sends a message from the owner to delegate with the
@@ -576,12 +643,14 @@ func sendToDelegateAt(t *testing.T, herdr *fakeMessageHerdr, root string, at tim
 // the next start.
 func TestAgentStopCountsOnlyMessagesDeliveredAfterTheRequest(t *testing.T) {
 	for _, c := range []struct {
-		name   string
-		offset time.Duration
-		closed bool
+		name       string
+		offset     time.Duration
+		corrupt    bool
+		wantReason string
 	}{
-		{"an older message", -24 * time.Hour, true},
-		{"a message after the request", time.Second, false},
+		{"an older message", -24 * time.Hour, false, "closed"},
+		{"a message after the request", time.Second, false, "message_not_taken"},
+		{"a message with an unreadable delivery time", time.Second, true, "delivery_unreadable"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			herdr, root, actor, id := stopRequested(t)
@@ -594,18 +663,27 @@ func TestAgentStopCountsOnlyMessagesDeliveredAfterTheRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			message := sendToDelegateAt(t, herdr, root, created.Add(c.offset))
+			if c.corrupt {
+				corruptMessageDeliveryTime(t, root, message)
+			}
 			starts := setAgentState(t, herdr, root, actor, "restart_ready")
 			asAgent(t, herdr, root, "s-1", "done", id)
 			idleWhenWaitedFor(herdr, nil)
 			out, err := runDetached(t, herdr, starts[0])
-			if c.closed {
+			if c.wantReason == "closed" {
 				if err != nil || out != "delegate closed\n" || !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
 					t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
 				}
 				return
 			}
-			if out != "" || err == nil || !strings.Contains(err.Error(), message+" is delivered to the agent and not yet taken") || len(herdr.closedTabs) != 0 {
+			if out != "" || err == nil || !strings.Contains(err.Error(), message) || len(herdr.closedTabs) != 0 {
 				t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+			}
+			read := stopJSON(t, herdr, root, registerNow)
+			log := closeLog(t, root)
+			if len(log) != 1 || read.Close == nil || read.Close.Outcome != "not_closed" || read.Close.Reason == nil ||
+				*read.Close.Reason != c.wantReason || read.Close.Detail == nil || *read.Close.Detail != log[0].Reason {
+				t.Fatalf("log %+v, close %+v, want %s with logged detail", log, read.Close, c.wantReason)
 			}
 		})
 	}

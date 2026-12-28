@@ -287,9 +287,9 @@ func (s profileRuntime) stopOutside(cmd *cobra.Command, store profileStore, req 
 		if result.Close.Outcome == agentCloseClosed {
 			profileResult(row, nil)
 		} else {
-			reason := result.Close.Outcome
-			if result.Close.Reason != nil {
-				reason = *result.Close.Reason
+			reason := result.Close.Reason
+			if result.Close.Detail != nil {
+				reason = *result.Close.Detail
 			}
 			profileResult(row, errors.New(reason))
 		}
