@@ -17,6 +17,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/devdimensionlab/plybuild/internal/agentmessage"
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
@@ -1047,18 +1050,15 @@ func TestAnswerRequestsBacklogWake(t *testing.T) {
 	assertWakeRequested(t, "b", false)
 }
 
-// A newly recorded answer is sent as a Ply message to the registered, running
-// session that asked; that agent then gets no wake request for the same
-// answer. A session that is not registered or not running gets nothing, a
-// warning names why, and the answer is recorded all the same.
-func TestAnswerMessagesTheSessionThatAsked(t *testing.T) {
-	for _, scenario := range []string{"running", "not running", "not registered", "blocked", "unknown"} {
+func TestAnswerMessagesTheAgentThatAsked(t *testing.T) {
+	for _, scenario := range []string{"running", "restarted", "not running", "not registered", "blocked", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
 			root, herdr := messageWorld(t)
 			asker := messageRecipientID
 			switch scenario {
 			case "not running":
 				herdr.agents = nil
+				defineMessageTestAgent(t, root, "b", "b-app", "b-plan")
 			case "not registered":
 				asker = "unknown-session"
 			case "blocked":
@@ -1068,6 +1068,14 @@ func TestAnswerMessagesTheSessionThatAsked(t *testing.T) {
 			}
 			id := addBacklogItem(t, "b-plan", backlog.StatusOpen)
 			q := askAgentQuestion(t, root, "b", "claude", asker, id)
+			recipient := asker
+			if scenario == "restarted" {
+				recipient = "restarted-session"
+				registerPost(t, agentregister.Record{Actor: "claude:" + recipient, Name: "b-plan", Project: "b", Repo: "b-app", Cwd: filepath.Join(root, "b", "app")})
+				started := herdrAgent("claude", recipient, "w1:p3", "w1:t3", root)
+				started.Status = "idle"
+				herdr.agents = []agentwork.Observation{started}
+			}
 			d := humaninput.SystemDependencies()
 			answer := "JSON"
 			p, err := humaninput.PreviewAnswer(d, root, q.QuestionID, "answer-message", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: &answer})
@@ -1109,10 +1117,13 @@ func TestAnswerMessagesTheSessionThatAsked(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch scenario {
-			case "blocked":
-				// Ply delivers the stored message again by itself.
+			case "blocked", "not running":
 				if len(list.Items) != 1 || len(herdr.sent) != 0 || stderr.Len() != 0 {
 					t.Fatalf("messages = %+v, sent = %q, stderr = %q", list.Items, herdr.sent, stderr.String())
+				}
+				attempts, err := agentmessage.Log(dir, list.Items[0].ID)
+				if err != nil || len(attempts) != 1 || !agentmessage.Retries(attempts[0]) {
+					t.Fatalf("delivery attempts = %+v, err = %v, want a pending message", attempts, err)
 				}
 				assertWakeRequested(t, "b", false)
 				return
@@ -1123,8 +1134,7 @@ func TestAnswerMessagesTheSessionThatAsked(t *testing.T) {
 				}
 				assertWakeRequested(t, "b", true)
 				return
-			}
-			if scenario != "running" {
+			case "not registered":
 				if len(list.Items) != 0 || len(herdr.sent) != 0 {
 					t.Fatalf("messages = %+v, sent = %q, want none", list.Items, herdr.sent)
 				}
@@ -1137,11 +1147,15 @@ func TestAnswerMessagesTheSessionThatAsked(t *testing.T) {
 			if len(list.Items) != 1 {
 				t.Fatalf("messages = %+v, want one; stderr %q", list.Items, stderr.String())
 			}
+			attempts, err := agentmessage.Log(dir, list.Items[0].ID)
+			if err != nil || len(attempts) != 1 || attempts[0].Session != "claude:"+recipient || attempts[0].Outcome != agentmessage.OutcomeDelivered {
+				t.Fatalf("delivery attempts = %+v, err = %v, want delivery to %s", attempts, err, recipient)
+			}
 			message, err := store.Read(list.Items[0].ID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if message.To != "b-plan" || message.From != "ply:input-answer" || !slices.Equal(message.Refs, []string{q.QuestionID, "to-session:claude:" + messageRecipientID}) ||
+			if message.To != "b-plan" || message.From != "ply:input-answer" || !slices.Equal(message.Refs, []string{q.QuestionID}) ||
 				!strings.Contains(message.Title, q.QuestionID) || !strings.Contains(message.Text, q.QuestionID) || !strings.Contains(message.Text, "JSON") {
 				t.Fatalf("message = %+v", message)
 			}

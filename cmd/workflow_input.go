@@ -261,7 +261,7 @@ func inputWorkspace(d humaninput.Dependencies, override string) (root, cwd strin
 	return root, cwd, nil
 }
 
-// answerMessenger sends a newly recorded answer to the session that asked
+// answerMessenger sends a newly recorded answer to the agent that asked
 // and returns the agent name it was sent to, or "" with why it was not.
 type answerMessenger func(stderr io.Writer, root string, question humaninput.Question) (string, error)
 
@@ -269,7 +269,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 	input := &cobra.Command{
 		Use:   "input",
 		Short: "Publish and answer necessary human input for an ordinary cooperative agent",
-		Long:  "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-5 fixed choices plus Ply's Annet, or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Answer apply sends the answer as a Ply message to the registered, running session that asked and can request a wake job for linked backlog items. These commands start no agent and create no Task. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
+		Long:  "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-5 fixed choices plus Ply's Annet, or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Answer apply sends a Ply message to the asking agent's name in the question's Project, using the delivery rules of ply agent message send, and can request a wake job for linked backlog items. These commands create no Task. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
 		Example: "  ply workflow input ask --publication review/export --activity-id export --activity-title 'Document export' --text 'What should the section be called?' --reason 'The section needs a name.' --format text\n" +
 			"  ply workflow input list --workspace /physical/workspace --project ply\n" +
 			"  ply workflow input wait QUESTION_ID --workspace /physical/workspace --timeout-seconds 300",
@@ -400,7 +400,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 	apply := &cobra.Command{
 		Use:     "apply",
 		Short:   "Record one previewed answer request as the question's one winner",
-		Long:    "Apply only the complete unchanged request from answer preview. The same request again is an idempotent read of the same winner (state recorded, exit 0). Any other request, or the same request ID with other bytes, is refused without overwriting (state other_winner with winner). Refusals before any change are not_recorded with a reason. After a lost or interrupted reply, read answer status for the same request; never create a new request to retry. A nonzero exit still prints the status JSON when the request identity is known. A newly recorded answer is sent as a Ply message from ply:input-answer, with the question ID and to-session:<provider>:<session> as its refs, so that every delivery attempt reaches only that session, to the agent registered in the question’s Project with the session that asked (source provider and session_id) when Herdr shows it running, delivered as ply agent message send does. A newly recorded answer with backlog_items requests wake jobs for the open items’ agents in the question’s Project, except the agent the message was delivered to or waits to be delivered to again. A message that is not delivered for another reason, or whose delivery is unknown, prints a warning on stderr with its Assignment ID and outcome; a message or request failure prints a warning and leaves the answer recorded.",
+		Long:    "Apply only the complete unchanged request from answer preview. The same request again is an idempotent read of the same winner (state recorded, exit 0). Any other request, or the same request ID with other bytes, is refused without overwriting (state other_winner with winner). Refusals before any change are not_recorded with a reason. After a lost or interrupted reply, read answer status for the same request; never create a new request to retry. A nonzero exit still prints the status JSON when the request identity is known. A newly recorded answer is sent from ply:input-answer with the question ID as a ref. The session that asked identifies the recipient by agent name in the question’s Project. Delivery follows ply agent message send, including delivery to a new session of that agent, reopening a closed session or leaving a message pending under the usual rules. A newly recorded answer with backlog_items requests wake jobs for the open items’ agents in the question’s Project, except the agent the message was delivered to or waits to be delivered to again. A message that is not delivered for another reason, or whose delivery is unknown, prints a warning on stderr with its Assignment ID and outcome; a message or request failure prints a warning and leaves the answer recorded.",
 		Example: "  ply workflow input answer apply --workspace /physical/workspace --file /absolute/answer-request.json --format json",
 		Args:    exactArgs(0, "apply takes no positional arguments"),
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -583,11 +583,6 @@ func writeStatus(c *cobra.Command, s humaninput.AnswerStatus, e error) error {
 // answerSender is who the message with a recorded answer is from: Ply itself.
 const answerSender = "ply:input-answer"
 
-// messageAsker sends the recorded answer of question as a Ply message to the
-// agent registered in its Project with the session that asked, when Herdr
-// shows that session running. It returns the agent's name when the message
-// is delivered or waits for Ply to deliver it again; otherwise the error
-// names the message and its outcome.
 func (d agentMessageDependencies) messageAsker(stderr io.Writer, root string, question humaninput.Question) (string, error) {
 	if question.Source.SessionID == nil || *question.Source.SessionID == "" {
 		return "", errors.New("the question has no session to message")
@@ -609,13 +604,6 @@ func (d agentMessageDependencies) messageAsker(stderr io.Writer, root string, qu
 		return "", fmt.Errorf("the session %s that asked %s is not registered in project %s", actor, question.QuestionID, question.Scope.ProjectID)
 	}
 	asker := records[i]
-	agents, err := d.register.herdr.List()
-	if err != nil {
-		return "", fmt.Errorf("could not read Herdr to message %s: %w", asker.Name, err)
-	}
-	if boundPane(records, agents, actor) == "" {
-		return "", fmt.Errorf("%s, which asked %s, is not running", asker.Name, question.QuestionID)
-	}
 	var repos []string
 	if asker.Repo != "" {
 		repos = []string{asker.Repo}
@@ -623,7 +611,7 @@ func (d agentMessageDependencies) messageAsker(stderr io.Writer, root string, qu
 		repos = []string{*question.Scope.RepoID}
 	}
 	title, text := answerMessage(question, root)
-	sent, err := d.sendMessage(stderr, records, asker.Name, answerSender, title, strings.NewReader(text), repos, []string{question.QuestionID, agentmessage.SessionRef(actor)}, nil)
+	sent, err := d.sendMessage(stderr, []agentregister.Record{asker}, asker.Name, answerSender, title, strings.NewReader(text), repos, []string{question.QuestionID}, nil)
 	if err != nil {
 		return "", err
 	}
