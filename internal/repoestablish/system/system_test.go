@@ -14,8 +14,10 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/adapter/process"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/repoestablish"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
+	"github.com/devdimensionlab/plybuild/internal/workspaceview"
 )
 
 // fakeGH answers gh in process: each repository is NOT_FOUND until it is
@@ -266,7 +268,23 @@ func TestRunEstablishesUnderExplicitWorkspaceOnly(t *testing.T) {
 	if readme := f.read(filepath.Join(result.Resolved.RepoDir, "README.md")); readme != "# code-map\n" {
 		t.Fatalf("README %q", readme)
 	}
-	if tree, err := exec.Command("git", "-C", result.Resolved.RepoDir, "ls-tree", "--name-only", "main").Output(); err != nil || string(tree) != "README.md\n" {
+	d := taskwork.SystemDependencies()
+	d.Dependencies = workspace.SystemDependenciesAt(f.root)
+	check, err := workspaceview.CheckRepos(d, "ply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	for _, row := range check.Repos {
+		if row.Repo != nil && *row.Repo == "code-map" {
+			status = row.Status
+			break
+		}
+	}
+	if status != workspaceview.RepoBuildIgnored {
+		t.Fatalf("repo check for code-map = %q, want ok", status)
+	}
+	if tree, err := exec.Command("git", "-C", result.Resolved.RepoDir, "ls-tree", "--name-only", "main").Output(); err != nil || string(tree) != ".gitignore\nREADME.md\n" {
 		t.Fatalf("first commit %q, error %v", tree, err)
 	}
 	plan := filepath.Join(wrapper, "code-map-plan")
@@ -704,6 +722,25 @@ func TestProjectAtRootSelectsExactlyOnePhysicalRoot(t *testing.T) {
 	}
 	if _, err := ProjectAtRoot(filepath.Join(f.root, "apps"), f.projects); !errors.Is(err, repoestablish.ErrInvalid) {
 		t.Fatalf("no definitions: %v", err)
+	}
+}
+
+func TestFirstCommitKeepsExistingGitignore(t *testing.T) {
+	f := newFixture(t)
+	repoDir := filepath.Join(f.projects, "code-map", "main")
+	const contents = "*.log\n"
+	write(t, filepath.Join(repoDir, ".gitignore"), contents)
+	git(t, repoDir, "init", "-q", "-b", "main")
+
+	if _, err := repoestablish.Run(context.Background(), f.request(), f.deps(hooks{})); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.read(filepath.Join(repoDir, ".gitignore")); got != contents {
+		t.Fatalf("working .gitignore = %q, want %q", got, contents)
+	}
+	got, err := exec.Command("git", "-C", repoDir, "show", "HEAD:.gitignore").CombinedOutput()
+	if err != nil || string(got) != contents {
+		t.Fatalf("committed .gitignore = %q, error %v", got, err)
 	}
 }
 

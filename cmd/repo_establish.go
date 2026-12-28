@@ -37,10 +37,11 @@ func newRepoCreateCommand(env repoCreateEnv) *cobra.Command {
 		Use:   "create <repo-name>",
 		Short: "Create a Project repository with its wrapper, Git, GitHub, definition, metadata and planning repository",
 		Long: "Establish the repository <repo-name> of a Project in fixed order: wrapper directory <Project root>/<repo-name>,\n" +
-			"local Git repository, a first commit with README.md when the branch has none, private GitHub repository, remote,\n" +
+			"local Git repository, a first commit with README.md and .gitignore when the branch has none, private GitHub repository, remote,\n" +
 			"workspace definition, wrapper metadata and the planning repository <repo-name>-plan in the wrapper, which gets\n" +
 			"its own private GitHub repository, remote, workspace definition and wrapper metadata, and is registered as\n" +
-			"planning companion of the Project for the repository.\n" +
+			"planning companion of the Project for the repository. The new .gitignore contains .build/. An existing\n" +
+			".gitignore is preserved.\n" +
 			"A repository that a planning companion of the Project already plans for, by naming it or by planning for the\n" +
 			"whole Project, gets no planning repository: the planning steps are left out and the output names the companion.\n" +
 			"--planned-by <repo-id> assigns the repository to an existing planning companion registered as a member of\n" +

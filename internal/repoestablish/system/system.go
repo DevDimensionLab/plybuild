@@ -148,28 +148,33 @@ func ensurePlan(ctx context.Context, runner process.Runner, req wrapperplan.Requ
 	return changed, capability(err, wrapperplan.ErrInvalid, wrapperplan.ErrConflict)
 }
 
-// firstCommit commits a README.md naming the repository when its branch has
-// no commit yet, so that Epic commands have a parent; an existing history is
-// left as it is.
 func firstCommit(ctx context.Context, runner process.Runner, r repoestablish.Resolved) (bool, error) {
 	committed, err := gitrepo.HasCommit(ctx, runner, r.RepoDir)
 	if err != nil || committed {
 		return false, capability(err, gitrepo.ErrInvalid, gitrepo.ErrConflict)
 	}
-	readme := filepath.Join(r.RepoDir, "README.md")
-	file, err := os.OpenFile(readme, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err == nil {
-		_, err = file.WriteString("# " + r.RepoName + "\n")
-		if closeErr := file.Close(); err == nil {
-			err = closeErr
+	files := []struct{ name, contents string }{
+		{"README.md", "# " + r.RepoName + "\n"},
+		{".gitignore", ".build/\n"},
+	}
+	names := make([]string, 0, len(files))
+	for _, entry := range files {
+		path := filepath.Join(r.RepoDir, entry.name)
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			_, err = file.WriteString(entry.contents)
+			if closeErr := file.Close(); err == nil {
+				err = closeErr
+			}
+		} else if errors.Is(err, os.ErrExist) {
+			err = nil
 		}
-	} else if errors.Is(err, os.ErrExist) {
-		err = nil
+		if err != nil {
+			return false, fail(repoestablish.ErrUnknown, "write %s: %v", path, err)
+		}
+		names = append(names, entry.name)
 	}
-	if err != nil {
-		return false, fail(repoestablish.ErrUnknown, "write %s: %v", readme, err)
-	}
-	changed, err := gitrepo.EnsureInitialCommit(ctx, runner, r.RepoDir, r.Branch, readmeMessage, []string{"README.md"})
+	changed, err := gitrepo.EnsureInitialCommit(ctx, runner, r.RepoDir, r.Branch, readmeMessage, names)
 	return changed, capability(err, gitrepo.ErrInvalid, gitrepo.ErrConflict)
 }
 
