@@ -15,6 +15,7 @@ const PipelineKind = "PlyBacklogPipeline@1"
 type PipelinePhase string
 
 const (
+	PipelinePlanning    PipelinePhase = "planning"
 	PipelineQueue       PipelinePhase = "queue"
 	PipelineDesign      PipelinePhase = "design"
 	PipelineDevelopment PipelinePhase = "development"
@@ -24,7 +25,7 @@ const (
 )
 
 // PipelinePhaseValues lists the pipeline phases in their order.
-const PipelinePhaseValues = "queue, design, development, review, test, prod"
+const PipelinePhaseValues = "planning, queue, design, development, review, test, prod"
 
 // PipelineFacts are what the pipeline reads besides the items.
 type PipelineFacts struct {
@@ -48,6 +49,7 @@ type PipelineFacts struct {
 }
 
 type PipelineCounts struct {
+	Planning    int `json:"planning"`
 	Queue       int `json:"queue"`
 	Design      int `json:"design"`
 	Development int `json:"development"`

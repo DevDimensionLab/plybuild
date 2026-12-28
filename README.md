@@ -9,12 +9,29 @@ same commands to read and change it.
 - **Plans and Assignments:** write plans with steps, and hand an agent a written
   Assignment that it takes, works on and marks done.
 - **Backlog:** keep items with priority, type, notes, attachments and a pipeline from
-  idea to delivery.
+  planning to delivery.
 - **Agents and messages:** define agents, start them with a fitting provider and model,
   let them report their status, and send messages between them.
 - **Loop jobs:** run recurring jobs that start agents on a schedule or on demand.
 - **Deliveries:** squash an approved Epic onto its target branch, install and push it.
 - **Machine:** run heavy commands through a queue so the machine is not overloaded.
+
+### Backlog pipeline
+
+`ply backlog pipeline --project <project> --format json` reports the phases in
+order as planning, queue, design, development, review, test and prod. The
+`planning` array contains one entry per live planner with an unexpired
+`working` or `waiting_background` status, provided the planner has neither a
+live worker nor an assigned item in design, development, review or test.
+`counts.planning` gives the number of entries.
+
+Each entry gives `agent`, `plan` with `project` and `id`, `title` and `since`.
+The registered plan supplies the title of its sole active step, or the plan
+title when it has zero or more than one active step. Both `plan` and `title`
+are null when the registered plan is absent, finished or unreadable. A plan
+in an unknown project is unreadable. The `plans` source is always present
+and reports `unavailable` if any plan lookup fails. `since` is the time the
+agent reported its status. The array is empty when no planner qualifies.
 
 ## Install
 

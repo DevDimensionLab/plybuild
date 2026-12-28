@@ -10,12 +10,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/machine"
+	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
@@ -109,7 +112,8 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 	delete(got, "observed_at")
 	var want map[string]any
 	wantJSON := fmt.Sprintf(`{"kind":"PlyBacklogPipeline@1","schema_version":1,"project":"example","limit":10,
-		"counts":{"queue":1,"design":0,"development":1,"review":0,"test":0,"prod":2},
+		"counts":{"planning":0,"queue":1,"design":0,"development":1,"review":0,"test":0,"prod":2},
+		"planning":[],
 		"items":[
 			{"id":%q,"title":"second","type":null,"agent":"plan","repos":[],"phase":"queue","since":%q,"waits_on":null},
 			{"id":%q,"title":"first","type":"funksjon","agent":"plan","repos":[],"phase":"development","since":%q,"waits_on":null},
@@ -117,7 +121,7 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 			{"id":%q,"title":"Closed %s","type":"feil","agent":"plan","repos":["code"],"phase":"prod","since":%q,"waits_on":null}],
 		"waits":[],
 		"workers":[],
-		"sources":[{"source":"epics","status":"ok"},{"source":"deliveries","status":"ok"},{"source":"agents","status":"ok"},{"source":"machine-queue","status":"ok"}],
+		"sources":[{"source":"epics","status":"ok"},{"source":"deliveries","status":"ok"},{"source":"agents","status":"ok"},{"source":"machine-queue","status":"ok"},{"source":"plans","status":"ok"}],
 		"invalid":[]}`, w.second, w.createdAt(t, w.second), w.first, pipelineAt(5), pushed, pushed, pipelineAt(8), installed, installed, pipelineAt(7))
 	if err := json.Unmarshal([]byte(wantJSON), &want); err != nil {
 		t.Fatal(err)
@@ -375,7 +379,7 @@ func TestBacklogPipelineAnswersWhenTheDeliveriesCannotBeRead(t *testing.T) {
 		t.Fatalf("pipeline with readable deliveries = %s", before)
 	}
 	got := decode(out)
-	if got.Counts["queue"] != 1 || got.Counts["development"] != 1 || got.Counts["prod"] != 0 || len(got.Sources) != 4 ||
+	if got.Counts["queue"] != 1 || got.Counts["development"] != 1 || got.Counts["prod"] != 0 || len(got.Sources) != 5 ||
 		got.Sources[0] != (source{"epics", "ok", ""}) || got.Sources[1].Source != "deliveries" || got.Sources[1].Status != "unavailable" || got.Sources[1].Error == "" {
 		t.Fatalf("pipeline = %s", out)
 	}
@@ -584,6 +588,224 @@ func TestBacklogPipelineWorkersListTheItemsOfEachLiveDelegatesEpic(t *testing.T)
 				}
 			}
 			t.Errorf("sources = %+v; want agents %s", got.Sources, c.source)
+		})
+	}
+}
+
+func TestBacklogPipelineListsWorkingPlannersWithoutWorkersOrItemsInWork(t *testing.T) {
+	w := newPipelineWorld(t)
+	project, err := workspace.ShowProject(w.d.Dependencies, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Project.Data().Plans()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans := plan.Open(dir)
+	addPlan := func(title, snapshot string) *agentregister.Plan {
+		t.Helper()
+		snapshot = strings.Replace(snapshot, "Planverk i Ply", title, 1)
+		view, err := plans.Add([]byte(snapshot), "plan", "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &agentregister.Plan{Project: "example", ID: view.ID}
+	}
+	noActiveStep := addPlan("Plan without active steps", planV1Snapshot)
+	oneActive := strings.Replace(planV1Snapshot, `"status":"planned"`, `"status":"active"`, 1)
+	oneActiveStep := addPlan("Plan with one active step", oneActive)
+	twoActiveSteps := addPlan("Plan with two active steps", strings.Replace(oneActive, `"status":"done"`, `"status":"active"`, 1))
+
+	statuses, err := openAgentStatus(project.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	register := agentregister.Open(registerSession(t, "", ""), time.Now)
+	herdr := &fakeAgentHerdr{}
+	d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now, herdr: herdr}
+	w.readers.agents = func(project workspace.ProjectRecord) (pipelineAgents, error) {
+		return readPipelineAgents(d, project)
+	}
+
+	starter := "has-worker"
+	since := map[string]string{}
+	for i, fixture := range []struct {
+		name, role, project, state string
+		plan                       *agentregister.Plan
+		starter                    *string
+		gone, expired              bool
+	}{
+		{name: "plan", role: "planner", project: "example", state: agentstatus.StateWorking},
+		{name: "has-worker", role: "planner", project: "example", state: agentstatus.StateWorking},
+		{name: "worker", role: "delegate", project: "example", state: agentstatus.StateDone, starter: &starter},
+		{name: "gone", role: "planner", project: "example", state: agentstatus.StateWorking, gone: true},
+		{name: "done", role: "planner", project: "example", state: agentstatus.StateDone},
+		{name: "needs-answer", role: "planner", project: "example", state: agentstatus.StateNeedsAnswer},
+		{name: "no-status", role: "planner", project: "example"},
+		{name: "foreign", role: "planner", project: "elsewhere", state: agentstatus.StateWorking},
+		{name: "other-role", role: "delegate", project: "example", state: agentstatus.StateWorking},
+		{name: "a-no-active-step", role: "planner", project: "example", state: agentstatus.StateWorking, plan: noActiveStep},
+		{name: "b-one-active-step", role: "planner", project: "example", state: agentstatus.StateWaitingBackground, plan: oneActiveStep},
+		{name: "c-two-active-steps", role: "planner", project: "example", state: agentstatus.StateWorking, plan: twoActiveSteps},
+		{name: "d-no-plan", role: "planner", project: "example", state: agentstatus.StateWorking},
+		{name: "expired", role: "planner", project: "example", state: agentstatus.StateWorking, expired: true},
+	} {
+		actor := "claude:" + fixture.name
+		pane := fmt.Sprintf("w1:p%d", i)
+		if _, _, err := register.Hello(agentregister.Record{
+			Actor: actor, Name: fixture.name, Role: fixture.role, Project: fixture.project, Provider: "claude",
+			Cwd: w.repo, StartedBy: agentregister.StartedByPly, StartedByAgent: fixture.starter,
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if fixture.plan != nil {
+			if _, err := register.SetPlan(actor, fixture.plan, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !fixture.gone {
+			herdr.agents = append(herdr.agents, herdrAgent("claude", fixture.name, pane, fmt.Sprintf("w1:t%d", i), w.repo))
+		}
+		report := func(t *testing.T) {
+			post, err := statuses.Set(actor, pane, fixture.state, "PLAN-999", time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			since[fixture.name] = post.ReportedAt
+		}
+		if fixture.expired {
+			synctest.Test(t, report)
+		} else if fixture.state != "" {
+			report(t)
+		}
+	}
+	if _, err := backlog.Open(w.backlogDir).SetAgent(w.second, "b-one-active-step"); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _ := w.backlog(t, "pipeline", "--project", "example", "--limit", "0", "--format", "json")
+	type entry struct {
+		Agent string              `json:"agent"`
+		Plan  *agentregister.Plan `json:"plan"`
+		Title *string             `json:"title"`
+		Since string              `json:"since"`
+	}
+	var got struct {
+		Planning []entry        `json:"planning"`
+		Counts   map[string]int `json:"counts"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []entry{
+		{"a-no-active-step", noActiveStep, new("Plan without active steps"), since["a-no-active-step"]},
+		{"b-one-active-step", oneActiveStep, new("Kontroller"), since["b-one-active-step"]},
+		{"c-two-active-steps", twoActiveSteps, new("Plan with two active steps"), since["c-two-active-steps"]},
+		{"d-no-plan", nil, nil, since["d-no-plan"]},
+	}
+	if !reflect.DeepEqual(got.Planning, want) || got.Counts["planning"] != len(want) {
+		t.Fatalf("pipeline planning = %s; want %d entries for %v", out, len(want), since)
+	}
+	out, _ = w.backlog(t, "pipeline", "--project", "example")
+	if !strings.HasPrefix(out, "example:"+noActiveStep.ID+"  planning  "+since["a-no-active-step"]) ||
+		!strings.Contains(out, "planning 4, queue 1, design 0, development 1") {
+		t.Errorf("pipeline text = %s", out)
+	}
+
+	if out, err := w.createEpic("working-on-second", w.second); err != nil {
+		t.Fatalf("epic create: %v\n%s", err, out)
+	}
+	out, _ = w.backlog(t, "pipeline", "--project", "example", "--format", "json")
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	want = append(want[:1], want[2:]...)
+	if !reflect.DeepEqual(got.Planning, want) || got.Counts["planning"] != len(want) || got.Counts["development"] != 2 {
+		t.Errorf("pipeline after the planner's item moved to development = %s", out)
+	}
+}
+
+func TestBacklogPipelineReadsTheNewestSessionsRegisteredPlan(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	project, err := workspace.ShowProject(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Project.Data().Plans()
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(project, snapshot string) *agentregister.Plan {
+		t.Helper()
+		out, err := runPlan(t, root, snapshot, "add", "--project", project, "--actor", "planner", "--reason", "fixture", "--format", "json")
+		if err != nil {
+			t.Fatalf("plan add: %v\n%s", err, out)
+		}
+		var result struct{ ID string }
+		if err := json.Unmarshal([]byte(out), &result); err != nil {
+			t.Fatal(err)
+		}
+		return &agentregister.Plan{Project: project, ID: result.ID}
+	}
+	done := strings.NewReplacer(`"status": "active"`, `"status": "done"`, `"status":"waiting"`, `"status":"done"`,
+		`"status":"planned"`, `"status":"done"`, `"attention": {"reason":"Velg lagringsmodell","who":"bruker"},`, "").Replace(planV1Snapshot)
+	donePlan := add("a", done)
+	corruptPlan := add("a", planV1Snapshot)
+	if err := os.WriteFile(filepath.Join(dir, corruptPlan.ID+".json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	foreignPlan := add("b", planV1Snapshot)
+	for _, tc := range []struct {
+		name   string
+		ref    *agentregister.Plan
+		older  *agentregister.Plan
+		title  *string
+		failed bool
+	}{
+		{name: "finished", ref: donePlan},
+		{name: "missing", ref: &agentregister.Plan{Project: "a", ID: "PLAN-999"}, failed: true},
+		{name: "unreadable", ref: corruptPlan, failed: true},
+		{name: "unknown project", ref: &agentregister.Plan{Project: "unknown", ID: "PLAN-1"}, failed: true},
+		{name: "another project", ref: foreignPlan, title: new("Planverk i Ply")},
+		{name: "newest status wins", ref: foreignPlan, older: corruptPlan, title: new("Planverk i Ply")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newest := agentregister.Agent{
+				Record: agentregister.Record{Name: "planner", Actor: "claude:new", Plan: tc.ref},
+				Status: &agentregister.Status{Item: agentstatus.Item{ReportedAt: pipelineAt(9)}},
+			}
+			planners := []agentregister.Agent{newest}
+			if tc.older != nil {
+				planners = append(planners, agentregister.Agent{
+					Record: agentregister.Record{Name: "planner", Actor: "claude:old", Plan: tc.older},
+					Status: &agentregister.Status{Item: agentstatus.Item{ReportedAt: pipelineAt(8)}},
+				})
+			}
+			w := inWorkWorld{readers: pipelineReaders{
+				agents: func(workspace.ProjectRecord) (pipelineAgents, error) { return pipelineAgents{planners: planners}, nil },
+				jobs:   func() (machine.Queue, error) { return machine.Queue{}, nil },
+			}}
+			out, _ := w.backlog(t, "pipeline", "--project", "a", "--format", "json")
+			var got struct {
+				Planning []pipelinePlanner
+				Sources  []agentListSource
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			want := pipelinePlanner{Agent: "planner", Since: pipelineAt(9), Title: tc.title}
+			if tc.title != nil {
+				want.Plan = tc.ref
+			}
+			if !reflect.DeepEqual(got.Planning, []pipelinePlanner{want}) {
+				t.Errorf("planning rows in %s; want %+v", out, want)
+			}
+			i := slices.IndexFunc(got.Sources, func(source agentListSource) bool { return source.Source == "plans" })
+			if i < 0 || tc.failed && (got.Sources[i].Status != "unavailable" || got.Sources[i].Error == "") ||
+				!tc.failed && (got.Sources[i].Status != "ok" || got.Sources[i].Error != "") {
+				t.Errorf("plans source in %s; want failure = %t", out, tc.failed)
+			}
 		})
 	}
 }
