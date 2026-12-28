@@ -241,6 +241,24 @@ func (s Store) List(limit int) (ListResult, error) {
 	return result, nil
 }
 
+// Show reads the record with this ID.
+func (s Store) Show(id string) (Record, error) {
+	if !filepath.IsAbs(s.dir) {
+		return Record{}, fmt.Errorf("learning directory must be absolute")
+	}
+	if !idPattern.MatchString(id) {
+		return Record{}, fmt.Errorf("learning record ID must be lrn-<uuid>: %q", id)
+	}
+	if _, err := os.Lstat(filepath.Join(s.dir, id+".json")); os.IsNotExist(err) {
+		return Record{}, fmt.Errorf("learning record not found: %s", id)
+	}
+	record, err := s.read(id + ".json")
+	if err != nil {
+		return Record{}, fmt.Errorf("learning record %s: %w", id, err)
+	}
+	return record, nil
+}
+
 func (s Store) read(name string) (Record, error) {
 	var r Record
 	path := filepath.Join(s.dir, name)

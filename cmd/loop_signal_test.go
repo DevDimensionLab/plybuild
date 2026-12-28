@@ -100,7 +100,13 @@ func TestLoopRunHandlesTerminationSignals(t *testing.T) {
 			}
 			loopDir := filepath.Join(root, "a", "data", "loop")
 			raw, err := os.ReadFile(filepath.Join(loopDir, "runs", "sweep", run.ID+".json"))
-			if err != nil || !bytes.Equal(raw, stdout.Bytes()) {
+			var stored loop.Run
+			if err == nil {
+				err = json.Unmarshal(raw, &stored)
+			}
+			stored.Material = []loop.Material{}
+			shown, _ := json.Marshal(stored)
+			if err != nil || !bytes.Equal(append(shown, '\n'), stdout.Bytes()) {
 				t.Fatalf("interruption was not persisted before exit: %s, %v", raw, err)
 			}
 			lock, err := filelock.Acquire(filepath.Join(loopDir, "locks", "sweep.lock"), filelock.Options{Nonblocking: true})

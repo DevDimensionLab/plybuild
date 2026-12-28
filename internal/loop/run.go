@@ -123,6 +123,7 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 		return Run{}, err
 	}
 	if run.Status == Skipped {
+		run.Material = []Material{}
 		return run, run.Error
 	}
 	var status Status
@@ -145,6 +146,7 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 	if err := s.writeRun(run); err != nil {
 		return Run{}, err
 	}
+	s.withMaterial(&run)
 	if job.Owner != "" && run.Worktree != nil {
 		epic, wakeErr := s.pendingReview([]Run{run})
 		if wakeErr == nil && epic != nil {

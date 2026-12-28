@@ -281,7 +281,7 @@ owner on update and remove.`
 	runs := loopLeaf("runs", "List recent runs, newest first", 0, false, func(_ *cobra.Command, _ []string, id string) (any, error) {
 		return listLoopRuns(d, id, jobID, limit)
 	})
-	runs.Long = "List recent runs, newest first. ply workspace clean deletes runs that ended more than 48 hours ago, except each job's newest run, newest successful run and newest run with a worktree."
+	runs.Long = "List recent runs, newest first. ply workspace clean deletes runs that ended more than 48 hours ago, with their material, except each job's newest run, newest successful run and newest run with a worktree.\n\n" + loopMaterialHelp
 	runs.Flags().StringVar(&jobID, "job", "", "only runs of this job ID")
 	runs.Flags().IntVar(&limit, "limit", loop.DefaultLimit, "maximum number of runs (1–200)")
 	parent.AddCommand(runs)

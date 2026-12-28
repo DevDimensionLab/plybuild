@@ -21,6 +21,9 @@ type Worktrees interface {
 	Inspect(RunWorktree) (Inspection, error)
 	// Discard removes the Epic's worktree and branch at HeadOID and archives it.
 	Discard(worktree RunWorktree, actor string) error
+	// Knowledge gives the knowledge posts that differ between BaseOID and
+	// HeadOID as material.
+	Knowledge(RunWorktree) ([]Material, error)
 }
 
 type WorktreeRequest struct {
@@ -158,6 +161,14 @@ func (s Store) checkWorktree(run *Run, job Job) {
 	}
 	if inspection.HeadOID == w.BaseOID {
 		s.discard(run, job)
+		return
+	}
+	knowledge, err := s.worktrees.Knowledge(*w)
+	if err == nil {
+		err = s.RecordMaterial(run.Job, run.ID, knowledge...)
+	}
+	if err != nil {
+		s.note(run, "material_failed: the knowledge the run committed could not be read: "+err.Error())
 	}
 }
 
@@ -176,7 +187,11 @@ func (s Store) report(run *Run, failure *Error) {
 		run.Error = failure
 		return
 	}
-	note := failure.Code + ": " + failure.Description
+	s.note(run, failure.Code+": "+failure.Description)
+}
+
+// note appends a line to last_message, shortening what was there.
+func (s Store) note(run *Run, note string) {
 	if run.LastMessage == "" {
 		run.LastMessage = shortMessage(note)
 		return

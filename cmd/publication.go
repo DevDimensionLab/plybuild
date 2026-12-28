@@ -12,6 +12,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -135,7 +136,8 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			"--category review requires review.json with format_version 2 and a non-empty title. Optional images must list .png or .svg files at the root of --dir and include every inline image in a Markdown entry. Optional video and poster must name files at the root of --dir. A video must be a readable mp4 of at least 6 seconds; optional video_steps (a positive integer, requires video) raises that to 6 seconds per step. Optional image_density maps a listed .png file name to 1, 2 or 3 (pixels per displayed point; unlisted images have 1).\n" +
 			"With --category review, --epic fills changes in the stored review.json from every repository bound to that Epic. The source review.json must omit changes.\n" +
 			"With --category review, --text, --reason, --activity-id and --activity-title ask a question scoped to the publication's Project and repository. Repeat --option, --label and --consequence for 2–5 custom choices, or omit them for Godta and Avvis. Ply adds Annet as the last choice. Repeat --backlog-item for up to 32 backlog items in the Project that wait on the answer. With --plan the question also waits on that plan, so ply plan show lists it until it is answered. The question requires CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID and adds question_id to the result.\n" +
-			"Symlinks, publication.json at the top, and more than 1000 files are refused before anything is stored. The actor is --actor or PLY_ACTOR.",
+			"Symlinks, publication.json at the top, and more than 1000 files are refused before anything is stored. The actor is --actor or PLY_ACTOR.\n" +
+			"The stored run is recorded as material on the ply loop run it belongs to (see ply loop runs --help).",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			asked := slices.DeleteFunc(slices.Clone(questionFlagNames), func(name string) bool { return !cmd.Flags().Changed(name) })
 			ask := len(asked) != 0
@@ -179,6 +181,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			if v.Run == "" {
 				return err
 			}
+			recordLoopMaterial(d, cmd.ErrOrStderr(), loop.Material{Effect: loop.Created, Kind: loop.PublicationMaterial, Project: v.Project, Repo: v.Repo, Module: v.Publication.Module, Agent: v.Agent, Category: v.Category, Run: v.Run})
 			var questionID string
 			if ask {
 				var askErr error

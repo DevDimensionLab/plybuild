@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/intelligence"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -39,6 +40,7 @@ func newIntelligenceCommand(d workspace.Dependencies) *cobra.Command {
 		Long: "Agents record experience as immutable posts and read it back only through these commands.\n" +
 			"A post's schema is its kind: " + strings.Join(intelligence.Kinds, ", ") + ". draft gives a post with ID, time and origin to fill in; observe validates and stores it.\n" +
 			"The same post again is already_recorded; the same ID with other content is a conflict. Posts live in <project wrapper>/data/intelligence/.\n" +
+			"observe records a new post as material on the ply loop run it belongs to (see ply loop runs --help).\n" +
 			"Without --project the single Project whose wrapper contains the current directory is used.",
 		Example: "  ply intelligence draft --kind observation --repo ply --activity PLAN-77/spec --role author --provider claude > draft.json\n" +
 			"  ply intelligence observe --file draft.json\n" +
@@ -159,6 +161,9 @@ func newIntelligenceCommand(d workspace.Dependencies) *cobra.Command {
 			receipt, err := s.Observe(raw)
 			if err != nil {
 				return err
+			}
+			if receipt.State == intelligence.StateRecorded {
+				recordLoopMaterial(d, cmd.ErrOrStderr(), loop.Material{Effect: loop.Created, Kind: loop.ObservationMaterial, Project: string(resolved.ID), ID: receipt.ID})
 			}
 			if format == "json" {
 				return writeAssignmentJSON(cmd.OutOrStdout(), struct {

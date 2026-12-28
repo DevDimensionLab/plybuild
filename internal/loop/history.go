@@ -54,6 +54,8 @@ type Run struct {
 	Wake          *WakeState   `json:"wake,omitempty"`
 	Delivery      *Delivery    `json:"delivery,omitempty"`
 	Worktree      *RunWorktree `json:"worktree"`
+	Material      []Material   `json:"material,omitzero"`
+	MaterialError *Error       `json:"material_error,omitempty"`
 }
 
 func (r *Run) finish(status Status, now time.Time, elapsed time.Duration) {
@@ -77,7 +79,11 @@ func (s Store) Runs(id string, limit int) ([]Run, error) {
 			return nil, err
 		}
 		runs, err := s.jobRuns(id)
-		return runs[:min(len(runs), limit)], err
+		runs = runs[:min(len(runs), limit)]
+		for i := range runs {
+			s.withMaterial(&runs[i])
+		}
+		return runs, err
 	}
 	dirs, err := readDir(filepath.Join(s.root, "runs"))
 	if err != nil {
@@ -95,7 +101,11 @@ func (s Store) Runs(id string, limit int) ([]Run, error) {
 		runs = append(runs, rows[:min(len(rows), limit)]...)
 	}
 	SortRuns(runs)
-	return runs[:min(len(runs), limit)], nil
+	runs = runs[:min(len(runs), limit)]
+	for i := range runs {
+		s.withMaterial(&runs[i])
+	}
+	return runs, nil
 }
 
 // jobRuns recovers abandoned records only while holding the run lock.
@@ -211,6 +221,7 @@ func (s Store) Running(runID string) (Run, bool, error) {
 }
 
 func (s Store) writeRun(run Run) error {
+	run.Material, run.MaterialError = nil, nil
 	return writeJSON(filepath.Join(s.root, "runs", run.Job, run.ID+".json"), run)
 }
 
@@ -252,6 +263,11 @@ func (s Store) RemoveEndedBefore(cutoff time.Time, apply bool) (int, error) {
 				if err != nil {
 					failures = append(failures, err)
 					continue
+				}
+				for _, dir := range []string{s.materialDir(run.Job, run.ID), s.takerDir(run.Job, run.ID)} {
+					if err := os.RemoveAll(dir); err != nil {
+						failures = append(failures, err)
+					}
 				}
 			}
 			removed++

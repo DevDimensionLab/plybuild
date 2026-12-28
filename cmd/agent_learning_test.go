@@ -307,3 +307,41 @@ func TestAgentLearningAddReportsStoredIDWhenLockReleaseFails(t *testing.T) {
 		t.Fatalf("stderr %q, want one release warning", warning)
 	}
 }
+
+func TestAgentLearningShowReadsOneRecordByID(t *testing.T) {
+	planAgentFixture(t)
+	var ids []string
+	for _, what := range []string{"first", "second"} {
+		out, err := runAgentLearning(t, "add", "planner", "--what", what, "--evidence", "test", "--next", "act", "--format", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record agentlearning.Record
+		if err := json.Unmarshal([]byte(out), &record); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, record.ID)
+	}
+	out, err := runAgentLearning(t, "show", "planner", ids[1], "--format", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown agentlearning.Record
+	if err := json.Unmarshal([]byte(out), &shown); err != nil {
+		t.Fatal(err)
+	}
+	if shown.ID != ids[1] || shown.What != "second" {
+		t.Fatalf("shown learning: %+v", shown)
+	}
+	text, err := runAgentLearning(t, "show", "planner", ids[0])
+	if err != nil || !strings.HasPrefix(text, ids[0]+" ") || !strings.Contains(text, "What: first\n") {
+		t.Fatalf("show text: %q, %v", text, err)
+	}
+	missing := "lrn-00000000-0000-0000-0000-000000000000"
+	if _, err := runAgentLearning(t, "show", "planner", missing); err == nil || !strings.Contains(err.Error(), "learning record not found: "+missing) {
+		t.Fatalf("show unknown ID: %v", err)
+	}
+	if _, err := runAgentLearning(t, "show", "planner", "../other"); err == nil || !strings.Contains(err.Error(), "learning record ID must be lrn-<uuid>") {
+		t.Fatalf("show invalid ID: %v", err)
+	}
+}

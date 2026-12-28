@@ -4,7 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os/exec"
+	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -161,4 +164,44 @@ func (w loopWorktrees) Inspect(run loop.RunWorktree) (loop.Inspection, error) {
 func (w loopWorktrees) Discard(run loop.RunWorktree, actor string) error {
 	_, err := taskwork.DiscardEpic(w.d, taskwork.EpicDiscardInput{EpicID: taskwork.EpicID(run.Epic), RepoID: workspace.RepoID(run.Repo), ExpectedOID: *run.HeadOID, Actor: actor, Apply: true})
 	return err
+}
+
+// Knowledge gives the knowledge posts of the Project's knowledge path that
+// differ between the run's base and head, when that path is in the run's repo.
+func (w loopWorktrees) Knowledge(run loop.RunWorktree) ([]loop.Material, error) {
+	project, _, err := workspace.ResolveDefinedProjectWithRoot(w.d.Dependencies, w.project)
+	if err != nil {
+		return nil, err
+	}
+	pointer := project.Knowledge
+	if pointer == nil || string(pointer.Repo) != run.Repo {
+		return nil, nil
+	}
+	return knowledgeChanges(string(w.project), run, pointer.Path)
+}
+
+func knowledgeChanges(project string, run loop.RunWorktree, dir string) ([]loop.Material, error) {
+	out, err := exec.Command("git", "-C", run.Path, "diff", "--name-status", "--no-renames", "-z", run.BaseOID, *run.HeadOID, "--", dir).Output()
+	if err != nil {
+		return nil, fmt.Errorf("git diff in %s: %w", run.Path, err)
+	}
+	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	var items []loop.Material
+	for i := 0; i+1 < len(fields); i += 2 {
+		status, file := fields[i], fields[i+1]
+		name := path.Base(file)
+		if !strings.HasPrefix(name, "k-") || !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		effect := loop.Changed
+		switch status {
+		case "A":
+			effect = loop.Created
+		case "D":
+			effect = loop.Removed
+		}
+		items = append(items, loop.Material{Effect: effect, Kind: loop.KnowledgeMaterial, Project: project, Repo: run.Repo,
+			ID: strings.TrimSuffix(name, ".md"), Path: file, Commit: *run.HeadOID})
+	}
+	return items, nil
 }

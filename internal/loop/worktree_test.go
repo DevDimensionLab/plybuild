@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -29,6 +30,9 @@ type fakeWorktrees struct {
 	onInspect  func(RunWorktree)
 	discarded  []RunWorktree
 	actors     []string
+	knowledge  []Material
+	readErr    error
+	read       []RunWorktree
 }
 
 func (f *fakeWorktrees) Pending(epic string) (bool, error) { return f.pending[epic], nil }
@@ -63,6 +67,11 @@ func (f *fakeWorktrees) Inspect(w RunWorktree) (Inspection, error) {
 		f.onInspect(w)
 	}
 	return f.inspection, f.inspectErr
+}
+
+func (f *fakeWorktrees) Knowledge(w RunWorktree) ([]Material, error) {
+	f.read = append(f.read, w)
+	return f.knowledge, f.readErr
 }
 
 func (f *fakeWorktrees) Discard(w RunWorktree, actor string) error {
@@ -378,5 +387,56 @@ func TestPendingEpicsSkipsRunningWorktree(t *testing.T) {
 	pending, err := store.PendingEpics(job.Owner)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("running worktree reported as pending review: %+v, %v", pending, err)
+	}
+}
+
+func TestWorktreeRunRecordsTheKnowledgeItCommitted(t *testing.T) {
+	store, job, fake := worktreeFixture(t)
+	fake.knowledge = []Material{
+		{Effect: Created, Kind: KnowledgeMaterial, Project: "test", Repo: "app", ID: "k-new", Path: "knowledge/k-new.md", Commit: headOID},
+		{Effect: Changed, Kind: KnowledgeMaterial, Project: "test", Repo: "app", ID: "k-old", Path: "knowledge/k-old.md", Commit: headOID},
+	}
+	run, err := store.Run(context.Background(), job.ID, "manual")
+	if err != nil || run.Status != OK {
+		t.Fatalf("run = %+v, %v", run, err)
+	}
+	if len(fake.read) != 1 || fake.read[0].HeadOID == nil || *fake.read[0].HeadOID != headOID {
+		t.Fatalf("knowledge read at %+v", fake.read)
+	}
+	if !slices.Equal(run.Material, fake.knowledge) {
+		t.Fatalf("material %+v", run.Material)
+	}
+	rows, err := store.Runs(job.ID, 1)
+	if err != nil || !slices.Equal(rows[0].Material, fake.knowledge) {
+		t.Fatalf("runs = %+v, %v", rows, err)
+	}
+}
+
+func TestWorktreeRunReadsNoKnowledgeWithoutACleanCommit(t *testing.T) {
+	for name, inspection := range map[string]Inspection{
+		"no commit": {BaseOID: baseOID, HeadOID: baseOID, OnBase: true, Clean: true},
+		"dirty":     {BaseOID: baseOID, HeadOID: headOID, OnBase: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, job, fake := worktreeFixture(t)
+			fake.inspection = inspection
+			fake.knowledge = []Material{{Effect: Created, Kind: KnowledgeMaterial, Project: "test", ID: "k-new"}}
+			run, _ := store.Run(context.Background(), job.ID, "manual")
+			if len(fake.read) != 0 || len(run.Material) != 0 {
+				t.Fatalf("read %+v, material %+v", fake.read, run.Material)
+			}
+		})
+	}
+}
+
+func TestWorktreeRunThatCannotReadItsKnowledgeSaysSoAndStaysOK(t *testing.T) {
+	store, job, fake := worktreeFixture(t)
+	fake.readErr = errors.New("git diff failed")
+	run, err := store.Run(context.Background(), job.ID, "manual")
+	if err != nil || run.Status != OK || len(run.Material) != 0 {
+		t.Fatalf("run = %+v, %v", run, err)
+	}
+	if !strings.HasSuffix(run.LastMessage, "material_failed: the knowledge the run committed could not be read: git diff failed") {
+		t.Fatalf("last_message %q", run.LastMessage)
 	}
 }

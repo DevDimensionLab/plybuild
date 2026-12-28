@@ -254,7 +254,8 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 		Use:   "take <ASSIGNMENT-n> --revision <r> [--as <actor>]",
 		Short: "Take an available Assignment before working on it",
 		Long: "Take an available Assignment for one agent. --revision is the lifecycle revision just read with show; a take with an older revision is refused, so of two simultaneous takes exactly one succeeds. --as is a one-line display label of at most 100 characters, such as claude:<session-id>.\n" +
-			"It prints the new claim, which release and done need. If the answer is lost, run show: the holder label says whether the take succeeded.",
+			"It prints the new claim, which release and done need. If the answer is lost, run show: the holder label says whether the take succeeded.\n" +
+			"A message from a wake job (refs loop:<project>/<job> and loop-run:<id>) is noted on that run with the actor and the time, so the session's writes become its material (see ply loop runs --help).",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(1)(cmd, args); err != nil {
 				return err
@@ -266,7 +267,16 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return transition(cmd, args[0], func(store assignment.Store) (assignment.Lifecycle, error) {
-				return store.Take(args[0], revision, actor)
+				lifecycle, err := store.Take(args[0], revision, actor)
+				if err != nil {
+					return lifecycle, err
+				}
+				if read, err := store.Read(args[0]); err == nil {
+					noteLoopTake(rooted, cmd.ErrOrStderr(), string(resolved.ID), args[0], read.Refs, actor, now())
+				} else {
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: the ply loop run of %s could not be noted: %v\n", args[0], err)
+				}
+				return lifecycle, nil
 			})
 		},
 	})

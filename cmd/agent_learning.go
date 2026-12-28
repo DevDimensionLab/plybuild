@@ -13,6 +13,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentlearning"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
@@ -22,7 +23,7 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time, loc
 	var project, format, what, evidence, next string
 	var limit int
 	command := &cobra.Command{Use: "learning", Short: "Record, read, and remove an agent's learning",
-		Long: "Record, read, and remove an agent's learning in <workspace>/agent-data/<project>/<name>/learning/<id>.json. add stores who recorded it as recorded_by, in the form of created_by on a backlog item (see ply backlog --help)."}
+		Long: "Record, read, and remove an agent's learning in <workspace>/agent-data/<project>/<name>/learning/<id>.json. add stores who recorded it as recorded_by, in the form of created_by on a backlog item (see ply backlog --help). add and remove record the learning as material on the ply loop run they belong to (see ply loop runs --help)."}
 	command.PersistentFlags().StringVar(&project, "project", "", "Project ID (default: the named agent's Project)")
 	command.PersistentFlags().StringVar(&format, "format", "text", "output format (text or json)")
 	validate := func(c *cobra.Command, args []string) error {
@@ -37,6 +38,7 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time, loc
 		}
 		return nil
 	}
+	var learningProject string
 	store := func(name string, writing bool) (agentlearning.Store, error) {
 		root, defs, err := agentDefinitions(d)
 		if err != nil {
@@ -51,6 +53,7 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time, loc
 				return agentlearning.Store{}, err
 			}
 		}
+		learningProject = p.ID
 		s, err := openAgentLearning(root, p.ID, name, now)
 		return s.WithLockOptions(lockOptions), err
 	}
@@ -63,6 +66,7 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time, loc
 		if err != nil {
 			return err
 		}
+		recordLoopMaterial(d, c.ErrOrStderr(), loop.Material{Effect: loop.Created, Kind: loop.LearningMaterial, Project: learningProject, Agent: args[0], ID: record.ID})
 		if format == "json" {
 			return writeAssignmentJSON(c.OutOrStdout(), record)
 		}
@@ -86,7 +90,15 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time, loc
 			if err != nil {
 				return err
 			}
-			return s.Remove(c.ErrOrStderr(), args[1:])
+			if err := s.Remove(c.ErrOrStderr(), args[1:]); err != nil {
+				return err
+			}
+			var removed []loop.Material
+			for _, id := range args[1:] {
+				removed = append(removed, loop.Material{Effect: loop.Removed, Kind: loop.LearningMaterial, Project: learningProject, Agent: args[0], ID: id})
+			}
+			recordLoopMaterial(d, c.ErrOrStderr(), removed...)
+			return nil
 		},
 	}
 	list := &cobra.Command{Use: "list <name>", Short: "Read learning, including after the definition is removed", Args: validate, RunE: func(c *cobra.Command, args []string) error {
@@ -104,7 +116,31 @@ func newAgentLearningCommand(d workspace.Dependencies, now func() time.Time, loc
 		return writeAgentLearningList(c.OutOrStdout(), result)
 	}}
 	list.Flags().IntVar(&limit, "limit", 20, "maximum number of records, newest first")
-	command.AddCommand(add, list, remove)
+	show := &cobra.Command{
+		Use:   "show <name> <id>",
+		Short: "Read one learning record by its ID, including after the definition is removed",
+		Args: func(c *cobra.Command, args []string) error {
+			if err := cobra.ExactArgs(2)(c, args); err != nil {
+				return err
+			}
+			return validate(c, args[:1])
+		},
+		RunE: func(c *cobra.Command, args []string) error {
+			s, err := store(args[0], false)
+			if err != nil {
+				return err
+			}
+			record, err := s.Show(args[1])
+			if err != nil {
+				return err
+			}
+			if format == "json" {
+				return writeAssignmentJSON(c.OutOrStdout(), record)
+			}
+			return writeAgentLearningText(c.OutOrStdout(), record)
+		},
+	}
+	command.AddCommand(add, list, remove, show)
 	return command
 }
 
