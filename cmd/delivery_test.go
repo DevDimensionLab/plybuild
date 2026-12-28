@@ -15,6 +15,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/delivery"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -163,6 +164,76 @@ func TestDeliveryAcceptAfterKeepingWorktree(t *testing.T) {
 	if loopGit(t, f.repo, "rev-parse", "main") != delivered || loopGit(t, f.remote, "rev-parse", "main") != delivered {
 		t.Fatal("refused delivery moved main")
 	}
+}
+
+func TestDeliveryAcceptClosesItemAfterLastActiveEpic(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	item, err := f.backlog.Add("Shared work", "Work delivered in two Epics", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	followup := filepath.Join(f.root, "followup")
+	loopGit(t, f.repo, "worktree", "add", "-b", "followup", followup)
+	if _, err := taskwork.AdoptEpic(f.d, taskwork.EpicAdoptInput{EpicID: "followup", Title: "Follow-up", ProjectID: "project", RepoID: "repo", Worktree: followup, Ref: "refs/heads/followup", ExpectedOID: f.base}); err != nil {
+		t.Fatal(err)
+	}
+	for _, epic := range []taskwork.EpicID{"epic", "followup"} {
+		if _, err := taskwork.SetEpicBacklogItems(f.d, epic, []string{item.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	accept := func(epic string, flags ...string) string {
+		t.Helper()
+		args := []string{"accept", epic, "--repo", "repo", "--mandate", "--format", "json"}
+		out, err := f.delivery(t, append(args, flags...)...)
+		var rec delivery.Record
+		if err != nil || json.Unmarshal([]byte(out), &rec) != nil || !slices.Equal(rec.BacklogItems, []string{item.ID}) {
+			t.Fatalf("accept %s: %s %v", epic, out, err)
+		}
+		return rec.IntegratedOID
+	}
+	check := func(status backlog.Status, phase backlog.PipelinePhase, notes ...string) {
+		t.Helper()
+		got, err := f.backlog.Read(item.ID)
+		if err != nil || got.Status != status || len(got.Notes) != len(notes) {
+			t.Fatalf("item after delivery = %+v, %v, want status %s and %d notes", got, err, status, len(notes))
+		}
+		for i, note := range notes {
+			if got.Notes[i].Text != note {
+				t.Errorf("note %d = %q, want %q", i, got.Notes[i].Text, note)
+			}
+		}
+		c := newBacklogCommandReading(f.d.Dependencies, pipelineReaders{
+			agents: func(workspace.ProjectRecord) (pipelineAgents, error) { return pipelineAgents{}, nil },
+			jobs:   func() (machine.Queue, error) { return machine.Queue{}, nil },
+		})
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetArgs([]string{"pipeline", "--project", "project", "--format", "json"})
+		var pipeline backlog.Pipeline
+		if err := c.Execute(); err != nil || json.Unmarshal(out.Bytes(), &pipeline) != nil {
+			t.Fatalf("pipeline: %s %v", &out, err)
+		}
+		if len(pipeline.Items) != 1 || pipeline.Items[0].ID != item.ID || pipeline.Items[0].Phase != phase {
+			t.Fatalf("pipeline items = %+v, want %s in %s", pipeline.Items, item.ID, phase)
+		}
+	}
+
+	first := "Delivered part of this item in Epic epic at commit " + accept("epic", "--keep-worktree") + "."
+	check(backlog.StatusOpen, backlog.PipelineDevelopment, first)
+	accept("epic", "--keep-worktree")
+	check(backlog.StatusOpen, backlog.PipelineDevelopment, first)
+
+	loopGit(t, followup, "merge", "--ff-only", "main")
+	if err := os.WriteFile(filepath.Join(followup, "followup.txt"), []byte("follow-up\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loopGit(t, followup, "add", "followup.txt")
+	loopGit(t, followup, "commit", "-m", "follow-up")
+	second := "Delivered in Epic followup at commit " + accept("followup") + "."
+	check(backlog.StatusDone, backlog.PipelineProd, first, second)
 }
 
 func TestDeliveryAcceptAfterRetiringWorktree(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 type EpicDeliveryTarget struct {
 	Title        string
 	Project      workspace.ProjectRecord
+	Work         workspace.ProjectWork
 	Repo         workspace.RepoRecord
 	Binding      EpicRepoBinding
 	BacklogItems []string
@@ -41,6 +42,7 @@ func LocateEpicDelivery(d Dependencies, epicID EpicID, repoID workspace.RepoID) 
 			return workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("Epic %s has no binding for repository %s", epicID, repoID), nil)
 		}
 		out.Project, out.Repo, err = projectAndRepo(projects, work.Project, repoID)
+		out.Work = work
 		out.Title, out.Binding = epic.Title, *binding
 		out.BacklogItems = epic.BacklogItems
 		return err

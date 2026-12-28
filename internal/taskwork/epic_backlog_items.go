@@ -133,6 +133,10 @@ func snapshotProject(projects workspace.ProjectSnapshot, id workspace.ProjectID)
 // Epic of work's Project names. An Epic that is integrated or discarded is
 // archived and names none.
 func ActiveEpicBacklogItems(work workspace.ProjectWork) (map[string]bool, error) {
+	return ActiveEpicBacklogItemsExcept(work, nil)
+}
+
+func ActiveEpicBacklogItemsExcept(work workspace.ProjectWork, excluded map[EpicID]bool) (map[string]bool, error) {
 	registry, err := newSystemWorkItemStore().SnapshotRegistrations(work)
 	if err != nil {
 		return nil, err
@@ -143,7 +147,7 @@ func ActiveEpicBacklogItems(work workspace.ProjectWork) (map[string]bool, error)
 	}
 	items := map[string]bool{}
 	for _, epic := range registry.Epics {
-		if epic.ProjectID != work.Project || lifecycle.Epic(epic.ID) != LifecycleActive {
+		if epic.ProjectID != work.Project || excluded[epic.ID] || lifecycle.Epic(epic.ID) != LifecycleActive {
 			continue
 		}
 		for _, id := range epic.BacklogItems {

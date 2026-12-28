@@ -48,6 +48,14 @@ func (s Store) SetTags(id string, repos, topics []string) (Item, error) {
 
 // AddNoteTagged is AddNoteAs that also sets the new note's repo IDs and topics.
 func (s Store) AddNoteTagged(id, text, author string, repos, topics []string) (Item, error) {
+	return s.addNote(id, text, author, repos, topics, false)
+}
+
+func (s Store) NoteOpenItemOnce(id, text string) (Item, error) {
+	return s.addNote(id, text, "", nil, nil, true)
+}
+
+func (s Store) addNote(id, text, author string, repos, topics []string, openOnce bool) (Item, error) {
 	if err := s.checkDirectory(); err != nil {
 		return Item{}, err
 	}
@@ -76,6 +84,9 @@ func (s Store) AddNoteTagged(id, text, author string, repos, topics []string) (I
 	item, err := s.read(id)
 	if err != nil {
 		return Item{}, err
+	}
+	if openOnce && (item.Status != StatusOpen || slices.ContainsFunc(item.Notes, func(note Note) bool { return note.Text == text })) {
+		return item, nil
 	}
 	item.appendNote(Note{At: s.now().UTC().Format(timestampStyle), Text: text, Author: author, Repos: repos, Topics: topics})
 	return item, s.write(item)

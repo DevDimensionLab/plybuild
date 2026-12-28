@@ -28,6 +28,7 @@ type Ports struct {
 	Push                func(ref, expected, result string) (string, error)
 	Backlog             func() (backlog.Store, error)
 	ArchivedBacklogItem func(id string) (backlog.ArchivedItem, error)
+	PendingBacklogItems func() (map[string]bool, error)
 	Now                 func() time.Time
 	After               func(time.Duration) <-chan time.Time
 	Turn                func() (leave func(), err error)
@@ -342,10 +343,20 @@ func complete(dir, targetDir string, rec *Record, expected string, done Status, 
 	default:
 		rec.Status = StatusIntegrated
 	}
-	if err := updateBacklog(p, *rec); err != nil {
-		return *rec, err
+	err = recordCompletion(dir, rec, p)
+	return *rec, err
+}
+
+func recordCompletion(dir string, rec *Record, p Ports) error {
+	unlock, err := lock(dir, ".finalization")
+	if err != nil {
+		return err
 	}
-	return *rec, save(dir, rec, p.Now())
+	defer unlock()
+	if err := updateBacklog(p, *rec); err != nil {
+		return err
+	}
+	return save(dir, rec, p.Now())
 }
 
 func updateBacklog(p Ports, rec Record) error {
@@ -354,16 +365,28 @@ func updateBacklog(p Ports, rec Record) error {
 	}
 	note := fmt.Sprintf("Delivered in Epic %s at commit %s.", rec.EpicID, rec.IntegratedOID)
 	status, previousNote := backlog.StatusDone, ""
+	var pendingItems map[string]bool
 	if rec.Status == StatusReverted {
 		status, previousNote = backlog.StatusOpen, note
 		note = fmt.Sprintf("Reverted delivery of Epic %s at commit %s.", rec.EpicID, *rec.RevertOID)
+	} else if p.PendingBacklogItems != nil {
+		var err error
+		pendingItems, err = p.PendingBacklogItems()
+		if err != nil {
+			return fmt.Errorf("read pending Epics for delivery %s: %w", rec.ID, err)
+		}
 	}
 	store, err := p.Backlog()
 	if err != nil {
 		return backlogUpdateError(p, rec, fmt.Errorf("update backlog items %s for delivery %s: %w", strings.Join(rec.BacklogItems, ", "), rec.ID, err))
 	}
 	for _, id := range rec.BacklogItems {
-		_, err := store.SetStatusWithNote(id, status, note, previousNote)
+		var err error
+		if pendingItems[id] {
+			_, err = store.NoteOpenItemOnce(id, fmt.Sprintf("Delivered part of this item in Epic %s at commit %s.", rec.EpicID, rec.IntegratedOID))
+		} else {
+			_, err = store.SetStatusWithNote(id, status, note, previousNote)
+		}
 		if e, ok := errors.AsType[*backlog.Error](err); ok && e.Class == backlog.ClassItemNotFound {
 			archived, archiveErr := p.ArchivedBacklogItem(id)
 			err = archiveErr
