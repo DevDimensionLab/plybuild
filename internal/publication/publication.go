@@ -159,9 +159,10 @@ type ListResult struct {
 
 // Store reads and writes the publications of one root directory.
 type Store struct {
-	root     string
-	now      func() time.Time
-	planDone func(id string) bool
+	root                  string
+	now                   func() time.Time
+	planDone              func(id string) bool
+	reviewQuestionPending func(key string) (bool, error)
 }
 
 // Open returns the store for root, the absolute publications directory.
@@ -173,6 +174,11 @@ func Open(root string) Store { return Store{root: root, now: time.Now} }
 // cannot read, so a run is never removed in doubt.
 func (s Store) WithPlanDone(done func(id string) bool) Store {
 	s.planDone = done
+	return s
+}
+
+func (s Store) WithReviewQuestionPending(pending func(key string) (bool, error)) Store {
+	s.reviewQuestionPending = pending
 	return s
 }
 
@@ -353,10 +359,8 @@ func collect(dir string) ([]sourceFile, error) {
 	return files, err
 }
 
-// Publish validates r and its files before any effect, then stores a new run
-// and removes runs without plan or with a done plan beyond the newest two of
-// the same path. A
-// failure of that removal is returned with the stored view.
+// Publish validates r and its files before any effect, then stores a new run.
+// A retention failure is returned with the stored view.
 func (s Store) Publish(r Request) (View, error) {
 	relative, err := location(r.Repo, r.Module, r.Category, r.Agent)
 	if err != nil {
@@ -609,8 +613,6 @@ func after(runs []string, through string) []string {
 	return visible
 }
 
-// prune removes runs without plan, or with a plan planDone reports done,
-// beyond the newest keepWithout in directory.
 func (s Store) prune(directory string) error {
 	runs, err := runNames(directory)
 	if err != nil {
@@ -622,10 +624,20 @@ func (s Store) prune(directory string) error {
 		if err != nil || (p.Plan != "" && (s.planDone == nil || !s.planDone(p.Plan))) {
 			continue // an unreadable run is reported by list, never removed
 		}
-		if kept++; kept > keepWithout {
-			if err := os.RemoveAll(filepath.Join(directory, runs[i])); err != nil {
-				return ioError("remove run "+runs[i], err)
+		if kept++; kept <= keepWithout {
+			continue
+		}
+		if p.Category == ReviewCategory && s.reviewQuestionPending != nil {
+			pending, err := s.reviewQuestionPending(ReviewKey(p.Run))
+			if err != nil {
+				return ioError("read review question for "+p.Run, err)
 			}
+			if pending {
+				continue
+			}
+		}
+		if err := os.RemoveAll(filepath.Join(directory, p.Run)); err != nil {
+			return ioError("remove run "+p.Run, err)
 		}
 	}
 	return nil

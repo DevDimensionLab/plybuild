@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
@@ -582,6 +583,66 @@ func TestPublicationRetentionKeepsPlanRuns(t *testing.T) {
 	if list := listJSON(t, root, "--project", "a", "--plan", "PLAN-1"); len(list.Items) != 1 || list.Items[0].Run != planned.Run {
 		t.Fatalf("plan filter %+v", list.Items)
 	}
+}
+
+func TestPublicationRetentionKeepsReviewUntilAnswerIsAcknowledged(t *testing.T) {
+	registerSession(t, "", "review-publisher")
+	root := createWorkspaceWithQuestionRepos(t)
+	origin := filepath.Join(root, "a", "app")
+	t.Chdir(origin)
+	dir := producerDir(t, root, "review", map[string]string{
+		"review.json": `{"format_version":2,"title":"Review"}`,
+	})
+	synctest.Test(t, func(t *testing.T) {
+		args := []string{"--repo", "a-app", "--category", "review", "--dir", dir, "--entry", "review.json", "--title", "Review"}
+		ask := append([]string{"publish", "--project", "a", "--format", "json"}, args...)
+		ask = append(ask, "--activity-id", "review", "--activity-title", "Review", "--text", "Godta?", "--reason", "Saken venter.")
+		out, err := runPublication(t, origin, ask...)
+		var published struct {
+			publication.View
+			QuestionID string `json:"question_id"`
+		}
+		if err != nil || json.Unmarshal([]byte(out), &published) != nil || published.QuestionID == "" {
+			t.Fatalf("publish review: %s, %v", out, err)
+		}
+		checkRuns := func(state string, want ...string) {
+			t.Helper()
+			q, err := humaninput.Show(humaninput.SystemDependencies(), root, published.QuestionID)
+			if err != nil || q.State != state || q.PublicationKey != publication.ReviewKey(published.Run) {
+				t.Fatalf("question: state %q, publication %q, error %v", q.State, q.PublicationKey, err)
+			}
+			result := listJSON(t, origin, "--project", "a", "--repo", "a-app", "--category", "review", "--all")
+			var got []string
+			for _, item := range result.Items {
+				got = append(got, item.Run)
+			}
+			if !reflect.DeepEqual(got, want) || len(result.Invalid) != 0 {
+				t.Fatalf("runs while question is %s: got %v, want %v, invalid %v", state, got, want, result.Invalid)
+			}
+		}
+		second := publishJSON(t, origin, args...)
+		third := publishJSON(t, origin, args...)
+		checkRuns(humaninput.StateWaiting, third.Run, second.Run, published.Run)
+
+		deps := humaninput.SystemDependencies()
+		preview, err := humaninput.PreviewAnswer(deps, root, published.QuestionID, "answer-review", humaninput.AnswerValue{
+			AnswerKind: humaninput.AnswerChoice, OptionID: ptrTo("godta"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, err := humaninput.Apply(deps, root, preview.Request); err != nil || status.State != humaninput.StatusRecorded {
+			t.Fatalf("answer review: %s, %v", status.State, err)
+		}
+		fourth := publishJSON(t, origin, args...)
+		checkRuns(humaninput.StateAnswered, fourth.Run, third.Run, published.Run)
+
+		if _, err := humaninput.Acknowledge(deps, root, published.QuestionID, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		fifth := publishJSON(t, origin, args...)
+		checkRuns(humaninput.StateReceived, fifth.Run, fourth.Run)
+	})
 }
 
 const donePlanSnapshot = `{"title":"Ferdig","goal":"Mål","scope":"Omfang","owner":"ply-epic","selection":"selected","status":"done",

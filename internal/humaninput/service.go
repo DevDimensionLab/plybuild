@@ -351,6 +351,15 @@ func errorCode(e error) string {
 
 var states = map[string]bool{StateWaiting: true, StateAnswered: true, StateReceived: true, StateContinued: true, StateWithdrawn: true}
 
+func PublicationQuestionPending(work workspace.ProjectWork, key string) (bool, error) {
+	id := questionIDFor(work.Workspace, string(work.Project), key)
+	q, err := view(store{work}, id)
+	if errorCode(err) == CodeNotFound {
+		return false, nil
+	}
+	return q.State == StateWaiting || q.State == StateAnswered, err
+}
+
 // WaitingQuestionActors reads only the questions that wait for an answer.
 // A failed read returns no actor set, since absence could not be established.
 func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) {

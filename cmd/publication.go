@@ -110,15 +110,24 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 	}
 	var resolved workspace.ProjectRecord
 	open := func() (publication.Store, error) {
+		var root string
 		var err error
-		if resolved, err = resolvePublicationProject(d, project); err != nil {
+		if resolved, root, err = resolvePublicationProject(d, project); err != nil {
 			return publication.Store{}, err
 		}
 		directory, err := resolved.Data().Publications()
 		if err != nil {
 			return publication.Store{}, err
 		}
-		return publication.Open(directory).WithPlanDone(publicationPlanDone(resolved)), nil
+		return publication.Open(directory).
+			WithPlanDone(publicationPlanDone(resolved)).
+			WithReviewQuestionPending(func(key string) (bool, error) {
+				work, err := resolved.Work(root)
+				if err != nil {
+					return false, err
+				}
+				return humaninput.PublicationQuestionPending(work, key)
+			}), nil
 	}
 	readback := func(cmd *cobra.Command, v publication.View) error {
 		if format == "json" {
@@ -322,13 +331,16 @@ func writePublicationPublish(out io.Writer, format string, v publication.View, q
 
 // resolvePublicationProject maps Project lookup failures to fixed details
 // without paths, as resolvePlanProject does.
-func resolvePublicationProject(d workspace.Dependencies, value string) (workspace.ProjectRecord, error) {
-	project, err := resolveAssignmentProject(d, value)
+func resolvePublicationProject(d workspace.Dependencies, value string) (workspace.ProjectRecord, string, error) {
+	project, root, err := workspace.ResolveDefinedProjectWithRoot(d, workspace.ProjectID(value))
+	if err != nil {
+		err = assignmentProjectError(value, err)
+	}
 	var projectError *workspace.ProjectError
 	if err != nil && !errors.As(err, &projectError) {
-		return workspace.ProjectRecord{}, &publication.Error{Class: publication.ClassIOError, Detail: "could not resolve the project"}
+		return workspace.ProjectRecord{}, "", &publication.Error{Class: publication.ClassIOError, Detail: "could not resolve the project"}
 	}
-	return project, err
+	return project, root, err
 }
 
 // publicationPlanDone reports whether a plan of project has status done; a
