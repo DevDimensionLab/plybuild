@@ -940,3 +940,28 @@ func TestTheStartedAgentStaysOnADoneArchivedAssignment(t *testing.T) {
 		t.Fatalf("archive text %q: %v", text, err)
 	}
 }
+
+func TestAssignmentListFromIncludesTheAssignmentsTheAgentStartedAnAgentFor(t *testing.T) {
+	_, cwd, _, _ := startAssignmentBy(t, nil, "", "child", "a-plan")
+	if _, err := runAssignment(t, cwd, "x", "add", "--project", "b", "--title", "T", "--repo", "b-app"); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []string{"available", "all"} {
+		out, err := runAssignment(t, cwd, "", "list", "--project", "a", "--project", "b", "--view", view, "--from", "a-plan", "--format", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listed struct {
+			Items []struct {
+				ProjectID string `json:"project_id"`
+				ID        string `json:"id"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(out), &listed); err != nil || len(listed.Items) != 1 || listed.Items[0].ProjectID != "a" || listed.Items[0].ID != "ASSIGNMENT-1" {
+			t.Fatalf("view %s from a-plan: %s %v", view, out, err)
+		}
+	}
+	if out, err := runAssignment(t, cwd, "", "list", "--project", "a", "--from", "someone-else", "--format", "json"); err != nil || strings.Contains(out, "ASSIGNMENT-1") {
+		t.Fatalf("from someone-else: %s %v", out, err)
+	}
+}
