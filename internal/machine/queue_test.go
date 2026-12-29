@@ -5,6 +5,7 @@ package machine
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -25,6 +27,48 @@ import (
 )
 
 var queueTime = time.Date(2026, 12, 25, 21, 0, 0, 0, time.UTC)
+
+func TestCompletedJobsKeepNewestRecordsAcrossConcurrentFinishes(t *testing.T) {
+	dir := t.TempDir()
+	if empty, err := ReadCompletedJobs(filepath.Join(dir, "missing")); err != nil || empty.Jobs == nil || len(empty.Jobs) != 0 {
+		t.Fatalf("missing queue: %+v, %v", empty, err)
+	}
+	jobs := make([]CompletedJob, CompletedJobLimit)
+	for i := range jobs {
+		jobs[i] = CompletedJob{EndedAt: queueTime.Add(-time.Duration(i) * time.Second)}
+	}
+	data, err := json.Marshal(jobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, completedJobsFile), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const concurrentFinishes = 4
+	var finishes sync.WaitGroup
+	for i := 1; i <= concurrentFinishes; i++ {
+		finishes.Go(func() {
+			job := CompletedJob{EndedAt: queueTime.Add(time.Duration(i) * time.Second)}
+			if err := recordCompletedJob(dir, job); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	finishes.Wait()
+
+	got, err := ReadCompletedJobs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Jobs) != CompletedJobLimit {
+		t.Fatalf("%d completed jobs, want %d", len(got.Jobs), CompletedJobLimit)
+	}
+	for i, job := range got.Jobs {
+		if want := queueTime.Add(time.Duration(concurrentFinishes-i) * time.Second); !job.EndedAt.Equal(want) {
+			t.Fatalf("job %d ended at %v, want %v", i, job.EndedAt, want)
+		}
+	}
+}
 
 func joinQueue(t *testing.T, dir, kind string) *QueuePlace {
 	t.Helper()
@@ -81,7 +125,7 @@ func jobFiles(t *testing.T, dir string) []string {
 	}
 	names := []string{}
 	for _, f := range files {
-		if f.Name() != queueLock {
+		if f.Name() != queueLock && f.Name() != completedJobsFile {
 			names = append(names, f.Name())
 		}
 	}
@@ -808,6 +852,26 @@ func TestQueuedRunEndsWithTheExitCodeOfItsCommand(t *testing.T) {
 	}
 }
 
+func TestQueuedRunReportsAnUnreadableCompletionFileAndKeepsTheCommandExitCode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, completedJobsFile)
+	if err := os.WriteFile(path, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := startRun(t, dir, "go-test", "", helperCommand("exit", "7"))
+	run.notice(noticeStarting)
+	run.notice("ply machine run: the completed job could not be recorded:")
+	if code := run.wait().ExitCode(); code != 7 {
+		t.Fatalf("exit %d, want 7", code)
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != "broken" {
+		t.Fatalf("previous completion file: %q, %v", content, err)
+	}
+	if files := jobFiles(t, dir); len(files) != 0 {
+		t.Fatalf("job files left: %v", files)
+	}
+}
+
 func TestQueuedRunPassesTerminateAndHangupToItsCommand(t *testing.T) {
 	for _, s := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
 		t.Run(s.String(), func(t *testing.T) {
@@ -958,6 +1022,9 @@ func TestQueuedRunOfAMissingCommandFailsAndLeavesTheQueue(t *testing.T) {
 	}
 	if files := jobFiles(t, dir); len(files) != 0 {
 		t.Fatalf("job files left: %v", files)
+	}
+	if completed, err := ReadCompletedJobs(dir); err != nil || len(completed.Jobs) != 0 {
+		t.Fatalf("completed jobs: %+v, %v", completed, err)
 	}
 }
 

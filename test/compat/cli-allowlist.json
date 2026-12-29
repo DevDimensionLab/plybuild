@@ -22235,6 +22235,76 @@
             "default": "false",
             "deprecated": "",
             "hidden": false,
+            "name": "completed",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "show the last 100 completed ply machine run jobs, newest first"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for queue"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Show the jobs of ply machine run on this machine: running, and waiting in the order they came. Each job has its kind, agent (null when only the process is known), cwd (the working directory of ply machine run, null when the job did not record it), repo (the repository checkout the job runs alone for, null for a job that runs alone for its kind), pid, estimate_seconds (null without --estimate), queued_at, started_at (null while it waits) and waited_seconds: the time from queued_at until it started, or until now while it waits. In JSON, short_slot reports whether a job is running in the short slot. Text marks those jobs. The text shows a running job since it started and a waiting job since it was queued. unreadable names the files of live jobs that cannot be read; each of them holds a place. Entries whose process has ended are removed from the active queue. Use --completed to show completed ply machine run jobs, with the command and its arguments, cwd, Git repository and HEAD at start when available, exit code, start and end times, and agent. Without a queue directory nothing is created. macOS and Linux.",
+        "path": "ply machine queue",
+        "runnable": true,
+        "short": "Show the heavy jobs that run and wait on this machine",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "queue"
+      },
+      "kind": "command_added",
+      "path": "ply machine queue"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
             "name": "continue",
             "no_opt_default": "true",
             "scope": "local",
@@ -24722,63 +24792,6 @@
       },
       "kind": "command_added",
       "path": "ply agent choose preview"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "text",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (text or json)"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for queue"
-          }
-        ],
-        "has_args_validator": true,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "Show the jobs of ply machine run on this machine: running, and waiting in the order they came. Each job has its kind, agent (null when only the process is known), cwd (the working directory of ply machine run, null when the job did not record it), repo (the repository checkout the job runs alone for, null for a job that runs alone for its kind), pid, estimate_seconds (null without --estimate), queued_at, started_at (null while it waits) and waited_seconds: the time from queued_at until it started, or until now while it waits. In JSON, short_slot reports whether a job is running in the short slot. Text marks those jobs. The text shows a running job since it started and a waiting job since it was queued. unreadable names the files of live jobs that cannot be read; each of them holds a place. Entries whose process has ended are removed. Without a queue directory nothing is created. macOS and Linux.",
-        "path": "ply machine queue",
-        "runnable": true,
-        "short": "Show the heavy jobs that run and wait on this machine",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "queue"
-      },
-      "kind": "command_added",
-      "path": "ply machine queue"
     },
     {
       "after": {

@@ -104,9 +104,10 @@ func newMachineRunCommand(q machineQueue) *cobra.Command {
 
 func newMachineQueueCommand(q machineQueue) *cobra.Command {
 	format := "text"
+	completed := false
 	c := &cobra.Command{
 		Use: "queue", Short: "Show the heavy jobs that run and wait on this machine", Args: cobra.NoArgs,
-		Long: "Show the jobs of ply machine run on this machine: running, and waiting in the order they came. Each job has its kind, agent (null when only the process is known), cwd (the working directory of ply machine run, null when the job did not record it), repo (the repository checkout the job runs alone for, null for a job that runs alone for its kind), pid, estimate_seconds (null without --estimate), queued_at, started_at (null while it waits) and waited_seconds: the time from queued_at until it started, or until now while it waits. In JSON, short_slot reports whether a job is running in the short slot. Text marks those jobs. The text shows a running job since it started and a waiting job since it was queued. unreadable names the files of live jobs that cannot be read; each of them holds a place. Entries whose process has ended are removed. Without a queue directory nothing is created. macOS and Linux.",
+		Long: "Show the jobs of ply machine run on this machine: running, and waiting in the order they came. Each job has its kind, agent (null when only the process is known), cwd (the working directory of ply machine run, null when the job did not record it), repo (the repository checkout the job runs alone for, null for a job that runs alone for its kind), pid, estimate_seconds (null without --estimate), queued_at, started_at (null while it waits) and waited_seconds: the time from queued_at until it started, or until now while it waits. In JSON, short_slot reports whether a job is running in the short slot. Text marks those jobs. The text shows a running job since it started and a waiting job since it was queued. unreadable names the files of live jobs that cannot be read; each of them holds a place. Entries whose process has ended are removed from the active queue. Use --completed to show completed ply machine run jobs, with the command and its arguments, cwd, Git repository and HEAD at start when available, exit code, start and end times, and agent. Without a queue directory nothing is created. macOS and Linux.",
 		RunE: func(c *cobra.Command, _ []string) error {
 			if err := checkFormat(format); err != nil {
 				return err
@@ -115,6 +116,13 @@ func newMachineQueueCommand(q machineQueue) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if completed {
+				jobs, err := machine.ReadCompletedJobs(dir)
+				if err != nil {
+					return err
+				}
+				return writeMachine(c.OutOrStdout(), format, jobs, jobs.Text())
+			}
 			queue, err := machine.ReadQueue(dir, q.now())
 			if err != nil {
 				return err
@@ -122,5 +130,6 @@ func newMachineQueueCommand(q machineQueue) *cobra.Command {
 			return writeMachine(c.OutOrStdout(), format, queue, queue.Text())
 		}}
 	c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
+	c.Flags().BoolVar(&completed, "completed", false, fmt.Sprintf("show the last %d completed ply machine run jobs, newest first", machine.CompletedJobLimit))
 	return c
 }
