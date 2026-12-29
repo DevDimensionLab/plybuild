@@ -19,3 +19,7 @@ func startProcess(command *exec.Cmd) (processGroup, error) {
 
 func (group processGroup) kill() { _ = syscall.Kill(-group.pid, syscall.SIGKILL) }
 func (processGroup) close()      {}
+
+func processGroupGone(run Run) bool {
+	return run.processGroup > 1 && syscall.Kill(-run.processGroup, 0) == syscall.ESRCH
+}

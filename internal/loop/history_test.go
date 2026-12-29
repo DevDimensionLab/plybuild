@@ -153,16 +153,22 @@ func TestRemoveEndedBeforeKeepsWhatTheNextRunReads(t *testing.T) {
 	write("fresh", "expired", OK, old.Add(-time.Hour), false)
 	write("fresh", "boundary", Failed, cutoff, false)
 	write("fresh", "recent", OK, cutoff.Add(time.Hour), false)
+	write("stale", "unknown", Interrupted, old.Add(-4*time.Hour), false)
 	write("stale", "oldest", OK, old.Add(-3*time.Hour), false)
 	write("stale", "worktree", Failed, old.Add(-2*time.Hour), true)
 	write("stale", "lastok", OK, old.Add(-90*time.Minute), false)
 	write("stale", "failed", Failed, old.Add(-time.Hour), false)
 	write("stale", "running", Running, old.Add(-30*time.Minute), false)
 	write("stale", "newest", Skipped, old, false)
-	want := map[string][]string{"fresh": {"recent", "boundary"}, "stale": {"newest", "running", "lastok", "worktree"}}
+	want := map[string][]string{"fresh": {"recent", "boundary"}, "stale": {"newest", "running", "lastok", "worktree", "unknown"}}
 
+	pending := map[string]bool{"unknown": true}
+	store = store.WithAgentRetirement(func(id string) error {
+		t.Fatalf("retired %s without a known process group", id)
+		return nil
+	})
 	for _, apply := range []bool{false, true} {
-		removed, err := store.RemoveEndedBefore(cutoff, apply)
+		removed, err := store.RemoveEndedBefore(cutoff, apply, pending)
 		if err != nil || removed != 3 {
 			t.Fatalf("apply %v: removed %d, %v", apply, removed, err)
 		}
@@ -180,7 +186,7 @@ func TestRemoveEndedBeforeKeepsWhatTheNextRunReads(t *testing.T) {
 			t.Fatalf("%s kept %v, want %v", job, got, ids)
 		}
 	}
-	if removed, err := store.RemoveEndedBefore(cutoff, true); err != nil || removed != 0 {
+	if removed, err := store.RemoveEndedBefore(cutoff, true, pending); err != nil || removed != 0 {
 		t.Fatalf("second clean removed %d, %v", removed, err)
 	}
 }

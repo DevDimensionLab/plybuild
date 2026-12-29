@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/projectdata"
+	"github.com/plybuild/ply-testkit/wait"
 )
 
 func installFake(t *testing.T, dir, provider string) {
@@ -226,6 +227,10 @@ func TestRunsRecoversAfterRunnerProcessIsKilled(t *testing.T) {
 	if err != nil || len(runs) != 1 || runs[0].Status != Running || runs[0].PID != runner.Process.Pid {
 		t.Fatalf("before kill: %+v, %v", runs, err)
 	}
+	wait.Until(t, "runner recorded the child process group", 30*time.Second, func() (bool, string) {
+		runs, err := store.readRuns(job.ID)
+		return err == nil && len(runs) == 1 && runs[0].processGroup > 1, fmt.Sprint(runs, err)
+	})
 	if err := runner.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -236,6 +241,18 @@ func TestRunsRecoversAfterRunnerProcessIsKilled(t *testing.T) {
 	if err != nil || len(runs) != 1 || runs[0].Status != Interrupted {
 		t.Fatalf("after kill: %+v, %v", runs, err)
 	}
+	retired := false
+	store = store.WithAgentRetirement(func(string) error { retired = true; return nil })
+	clean := func() bool {
+		t.Helper()
+		if _, err := store.RemoveEndedBefore(time.Now(), true, map[string]bool{runs[0].ID: true}); err != nil {
+			t.Fatal(err)
+		}
+		return retired
+	}
+	if runtime.GOOS != "windows" && clean() {
+		t.Fatal("retired the orphan while it was still connected")
+	}
 	if err := connection.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
@@ -245,6 +262,9 @@ func TestRunsRecoversAfterRunnerProcessIsKilled(t *testing.T) {
 	if _, err := connection.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("fake agent did not close after test: %v", err)
 	}
+	wait.Until(t, "clean retired the terminated agent", 30*time.Second, func() (bool, string) {
+		return clean(), fmt.Sprintf("interrupted run %s, process group %d", runs[0].ID, runs[0].processGroup)
+	})
 }
 
 func agentListener(t *testing.T) *net.UnixListener {

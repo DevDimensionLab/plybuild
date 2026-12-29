@@ -271,7 +271,7 @@ func TestCleanAbsentKeepsAmbiguousSessionsInAnOccupiedPane(t *testing.T) {
 		}
 	}
 	herdr := func() Herdr { return Herdr{Agents: []LiveAgent{{Provider: "claude", Session: "shown", Pane: "w1:p1"}}} }
-	removed, err := s.CleanAbsent(herdr, "", func(Record) bool { return true }, nil, true, func(Retirement) error { return nil })
+	removed, err := s.CleanAbsent(herdr, RetirementRule{Match: func(Record) bool { return true }}, nil, true, func(Retirement) error { return nil })
 	if err != nil || len(removed) != 0 {
 		t.Fatalf("ambiguous pane lost posts: %+v, %v", removed, err)
 	}
@@ -285,7 +285,7 @@ func TestHelloRestoresARemovedPlyStartedAgent(t *testing.T) {
 	if _, err := s.RegisterStart(r, false, id); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := s.CleanAbsent(func() Herdr { return Herdr{} }, "", func(Record) bool { return true }, nil, true, func(Retirement) error { return nil })
+	removed, err := s.CleanAbsent(func() Herdr { return Herdr{} }, RetirementRule{Match: func(Record) bool { return true }}, nil, true, func(Retirement) error { return nil })
 	if err != nil || len(removed) != 1 {
 		t.Fatalf("removed: %+v, %v", removed, err)
 	}
@@ -723,5 +723,62 @@ func TestHelloKeepsTheDirectoryGivenByThePlyStart(t *testing.T) {
 	hello.Cwd = "/another/directory"
 	if got, err := s.Hello(hello, nil, HelloStart{}); err != nil || got.Cwd != started.Cwd {
 		t.Fatalf("hello %+v %v", got, err)
+	}
+}
+
+func TestRetirementOfConfirmedHeadlessSessionsChecksHerdrAndExpectationBeforeDeletion(t *testing.T) {
+	store := testStore(t)
+	directory := t.TempDir()
+	for _, name := range []string{"old", "live", "other"} {
+		_, err := store.Put(Record{Actor: "claude:" + name, Provider: "claude", Name: name, Role: "reviewer", Cwd: directory, StartedBy: StartedByAgent})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	match := func(r Record) bool { return r.Name != "other" }
+	rule := RetirementRule{Match: match, Ended: match}
+	read := func() Herdr { return Herdr{Agents: []LiveAgent{{Provider: "claude", Session: "live", Pane: "p1"}}} }
+	expect := func(group Retirement) error {
+		if len(group.Dead) != 1 || group.Dead[0].Name != "old" {
+			t.Fatalf("candidate IDs: %+v", group.Dead)
+		}
+		return nil
+	}
+	rejected := errors.New("expected another set of IDs")
+	for _, trial := range []struct {
+		read  func() Herdr
+		apply bool
+		check func(Retirement) error
+		want  error
+		old   bool
+	}{
+		{read, false, expect, nil, true},
+		{func() Herdr { return Herdr{Error: "unavailable"} }, true, expect, nil, true},
+		{read, true, func(Retirement) error { return rejected }, rejected, true},
+		{read, true, expect, nil, false},
+	} {
+		if _, err := store.CleanAbsent(trial.read, rule, nil, trial.apply, trial.check); !errors.Is(err, trial.want) {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]bool{"old": trial.old, "live": true, "other": true} {
+			if _, found, err := store.Find("claude:" + name); err != nil || found != want {
+				t.Fatalf("%s found=%t, want %t, %v", name, found, want, err)
+			}
+		}
+	}
+}
+
+func TestAbsentPaneDoesNotEndAnotherHeadlessRunWithAMissingDirectory(t *testing.T) {
+	store := testStore(t)
+	post := planner()
+	post.LoopRunID = "other-run"
+	post.Cwd = filepath.Join(t.TempDir(), "missing")
+	if _, err := store.Put(post); err != nil {
+		t.Fatal(err)
+	}
+	rule := RetirementRule{Match: func(Record) bool { return true }}
+	removed, err := store.CleanAbsent(func() Herdr { return Herdr{} }, rule, nil, true, func(Retirement) error { return nil })
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("clean of another headless run: %+v, %v", removed, err)
 	}
 }

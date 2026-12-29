@@ -63,6 +63,7 @@ type QuotaOverride struct {
 // are empty when they are not set. Plan is the plan the agent works on now, or
 // nil; only ply agent plan, a hello that creates the post and a Ply start set it.
 type Record struct {
+	LoopRunID     string `json:"-"`
 	goneSince     time.Time
 	QuotaOverride *QuotaOverride `json:"quota_override,omitempty"`
 
@@ -163,6 +164,7 @@ var (
 
 // document is the content of one post file.
 type document struct {
+	LoopRunID     string    `json:"loop_run_id,omitempty"`
 	GoneSince     time.Time `json:"gone_since,omitzero"`
 	SchemaVersion int       `json:"schema_version"`
 	Record
@@ -349,6 +351,7 @@ func (s Store) bindHello(r Record, supplied map[string]bool, start HelloStart, r
 		}
 	}
 	previous := record
+	record.LoopRunID = r.LoopRunID
 	if supplied["repo"] && record.Repo == "" && r.Repo != "" {
 		if start.CheckRepo != nil {
 			if err := start.CheckRepo(record.Project, r.Repo); err != nil {
@@ -544,7 +547,7 @@ func (s Store) write(r Record) (Record, error) {
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(document{SchemaVersion: schemaVersion, Record: r, GoneSince: r.goneSince}); err != nil {
+	if err := encoder.Encode(document{SchemaVersion: schemaVersion, Record: r, GoneSince: r.goneSince, LoopRunID: r.LoopRunID}); err != nil {
 		return Record{}, ioError("encode post", err)
 	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
@@ -604,6 +607,23 @@ func (s Store) List() ([]Record, []InvalidFile, error) {
 	return records, invalid, nil
 }
 
+func (f InvalidFile) readError() error {
+	return fmt.Errorf("cannot determine agent identities: %s: %s", f.File, f.Error)
+}
+
+func (s Store) WithRecords(visit func([]Record) error) error {
+	return s.withLock(func() error {
+		records, invalid, err := s.List()
+		if err != nil {
+			return err
+		}
+		if len(invalid) != 0 {
+			return invalid[0].readError()
+		}
+		return visit(records)
+	})
+}
+
 // Find reads the post of actor. found is false when the session has no post;
 // an error means it has one that cannot be read, which is not the same.
 func (s Store) Find(actor string) (r Record, found bool, err error) {
@@ -654,6 +674,7 @@ func (s Store) read(name string) (Record, string) {
 		return Record{}, "actor does not match file name"
 	}
 	d.Record.goneSince = d.GoneSince
+	d.Record.LoopRunID = d.LoopRunID
 	return d.Record, ""
 }
 

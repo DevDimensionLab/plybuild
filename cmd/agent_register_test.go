@@ -331,6 +331,11 @@ func TestAgentCloseReleasesPlannerMessageBeforeSuccessorRegisters(t *testing.T) 
 		agentHelloJSON(t, herdr, cwd, "--name", "plan", "--role", "planner", "--project", "a", "--repo", "a-app")
 	}
 	register()
+	store := agentregister.Open(registerDirectory(), time.Now)
+	child := agentregister.Record{Actor: "claude:child", Name: "child", Role: "delegate", Cwd: cwd, Provider: "claude", Project: "a", StartedBy: agentregister.StartedByPly, StartedByAgent: new("plan"), ResumeWorkspace: "w1"}
+	if _, err := store.Put(child); err != nil {
+		t.Fatal(err)
+	}
 	messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
 	msg, err := messages.AddMessage("T", "text", []string{"a-app"}, nil, "plan", "owner")
 	if err != nil {
@@ -341,6 +346,9 @@ func TestAgentCloseReleasesPlannerMessageBeforeSuccessorRegisters(t *testing.T) 
 	}
 	if _, err := runAgentRegister(t, herdr, cwd, "close", "plan", "--project", "a", "--force"); err != nil {
 		t.Fatal(err)
+	}
+	if _, found, err := store.Find(child.Actor); err != nil || !found {
+		t.Fatalf("child after manual close: found=%t, %v", found, err)
 	}
 	life, err := messages.Lifecycle(msg.ID)
 	if err != nil || life.State != assignment.StateAvailable || len(life.Events) != 2 || life.Events[1].Kind != assignment.EventRevoked || life.Events[1].Actor != assignment.AgentCloseActor {
@@ -2244,5 +2252,28 @@ func TestAgentHelloBindsTheNewStartOfAnExistingPlySession(t *testing.T) {
 	got := agentHelloJSON(t, herdr, started.Cwd, "--name", "hand", "--role", "developer").Agent
 	if got.Name != "hand" || got.StartedBy != agentregister.StartedByAgent {
 		t.Fatalf("new session inherited the resumed start: %+v", got)
+	}
+}
+
+func writeInvalidAgentPost(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := "00000000000000000000000000000000.json"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func TestAgentHelloWarnsWhenConversationMetadataCannotBeRead(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	file := writeInvalidAgentPost(t, registerSession(t, "session", ""))
+	cwd := filepath.Join(root, "a", "app")
+	out, stderr, err := runAgentRegisterWithStderr(t, &fakeAgentHerdr{}, cwd, "hello", "--name", "reader", "--role", "delegate", "--project", "a", "--format", "json")
+	var hello registerHello
+	if err != nil || json.Unmarshal([]byte(out), &hello) != nil || hello.Agent.Actor != "claude:session" || !strings.Contains(stderr, "warning:") || !strings.Contains(stderr, file+": invalid JSON") {
+		t.Fatalf("hello = %s, stderr = %s, error = %v", out, stderr, err)
 	}
 }

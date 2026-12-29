@@ -69,3 +69,20 @@ func joinJob(group processGroup, pid uint32) error {
 
 func (group processGroup) kill()  { _ = windows.TerminateJobObject(group.handle, 1) }
 func (group processGroup) close() { _ = windows.CloseHandle(group.handle) }
+
+func processGroupGone(run Run) bool {
+	return processGone(run.PID) && processGone(run.processGroup)
+}
+
+func processGone(pid int) bool {
+	if pid <= 1 {
+		return false
+	}
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return err == windows.ERROR_INVALID_PARAMETER
+	}
+	defer windows.CloseHandle(handle)
+	state, err := windows.WaitForSingleObject(handle, 0)
+	return err == nil && state == windows.WAIT_OBJECT_0
+}

@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentretire"
 	"github.com/devdimensionlab/plybuild/internal/inbox"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -240,8 +242,8 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 		func(store *inbox.Conversations) (inbox.FollowResult, error) { return store.FollowSet(conversations) })
 	followSet.Flags().StringArrayVar(&conversations, "conversation", nil, "conversation ID, repeatable in order; none follows nothing")
 
-	nameSet := conversationFlag(verb("set", "Set the name of a conversation; the same name again changes nothing", func(cmd *cobra.Command, store *inbox.Conversations) error {
-		result, err := store.NameSet(conversation, name)
+	nameSet := conversationFlag(verb("set", "Set a conversation name and store known agent metadata", func(cmd *cobra.Command, store *inbox.Conversations) error {
+		result, err := setConversationName(systemAgentRegisterDependencies(), store, conversation, name, cmd.ErrOrStderr())
 		if err != nil {
 			return err
 		}
@@ -425,4 +427,35 @@ func inboxV2ChangesText(changes inbox.Changes) string {
 		b.WriteString("More: yes\n")
 	}
 	return b.String()
+}
+
+func setConversationName(d agentRegisterDependencies, chat *inbox.Conversations, id, name string, stderr io.Writer) (inbox.NameResult, error) {
+	withoutAgent := func(err error) (inbox.NameResult, error) {
+		fmt.Fprintf(stderr, "warning: could not save agent metadata: %v\n", err)
+		return chat.NameSet(id, name)
+	}
+	store, err := d.store()
+	if err != nil {
+		return withoutAgent(err)
+	}
+	var result inbox.NameResult
+	wrote := false
+	err = store.WithRecords(func(records []agentregister.Record) error {
+		var metadata inbox.AgentMetadata
+		known := agentretire.RegisteredConversations(records, func() agentregister.Herdr { return d.readHerdr().register() }, "")
+		if posts := known[id]; len(posts) == 1 {
+			metadata = agentretire.Metadata(posts[0])
+		}
+		wrote = true
+		var err error
+		result, err = chat.NameSetWithAgent(id, name, metadata)
+		if err != nil && metadata != (inbox.AgentMetadata{}) {
+			result, err = withoutAgent(err)
+		}
+		return err
+	})
+	if err != nil && !wrote {
+		return withoutAgent(err)
+	}
+	return result, err
 }

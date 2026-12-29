@@ -34,7 +34,13 @@ const (
 	Skipped      Status = "skipped"
 )
 
+type runDocument struct {
+	Run
+	ProcessGroup int `json:"process_group,omitempty"`
+}
+
 type Run struct {
+	processGroup  int
 	Kind          string       `json:"kind"`
 	SchemaVersion int          `json:"schema_version"`
 	ID            string       `json:"id"`
@@ -142,14 +148,16 @@ func (s Store) readRuns(id string) ([]Run, error) {
 		if !jsonFile || !entry.Type().IsRegular() {
 			continue
 		}
-		var run Run
-		err := readJSON(filepath.Join(dir, entry.Name()), &run)
+		var stored runDocument
+		err := readJSON(filepath.Join(dir, entry.Name()), &stored)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // removed by a ply job's run since ReadDir
 		}
 		if err != nil {
 			return nil, err
 		}
+		run := stored.Run
+		run.processGroup = stored.ProcessGroup
 		if run.Project != s.project || run.Job != id || run.ID != runID || run.Kind != RunKind || run.SchemaVersion != 1 {
 			return nil, fmt.Errorf("stored run %s does not match its identity", runID)
 		}
@@ -222,10 +230,10 @@ func (s Store) Running(runID string) (Run, bool, error) {
 
 func (s Store) writeRun(run Run) error {
 	run.Material, run.MaterialError = nil, nil
-	return writeJSON(filepath.Join(s.root, "runs", run.Job, run.ID+".json"), run)
+	return writeJSON(filepath.Join(s.root, "runs", run.Job, run.ID+".json"), runDocument{Run: run, ProcessGroup: run.processGroup})
 }
 
-func (s Store) RemoveEndedBefore(cutoff time.Time, apply bool) (int, error) {
+func (s Store) RemoveEndedBefore(cutoff time.Time, apply bool, pending map[string]bool) (int, error) {
 	dirs, err := readDir(filepath.Join(s.root, "runs"))
 	if err != nil {
 		return 0, err
@@ -252,6 +260,15 @@ func (s Store) RemoveEndedBefore(cutoff time.Time, apply bool) (int, error) {
 			kept[runs[i].ID] = true
 		}
 		for _, run := range runs {
+			if run.EndedAt != nil && pending[run.ID] {
+				if s.retireAgents == nil || (run.ExitCode == nil && (run.Status != Interrupted || !processGroupGone(run))) {
+					continue
+				}
+				if err := s.retireAgents(run.ID); err != nil {
+					failures = append(failures, err)
+					continue
+				}
+			}
 			if kept[run.ID] || run.EndedAt == nil || !run.EndedAt.Before(cutoff) {
 				continue
 			}

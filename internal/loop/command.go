@@ -43,7 +43,7 @@ func (s Store) runPly(ctx context.Context, run *Run, job Job) {
 	command := exec.Command(path, job.Args...)
 	command.Dir = s.workspaceRoot
 	command.Env = append(jobEnviron(command), RunIDEnv+"="+run.ID, ResultEnv+"="+result)
-	stderr, exit, err := runProcess(deadline, command, commandStderr)
+	stderr, exit, err := s.runProcess(deadline, run, command, commandStderr)
 	run.ExitCode = exit
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):

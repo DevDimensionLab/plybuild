@@ -10,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/inbox"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
@@ -442,4 +444,176 @@ func TestInboxV2StartsFromTheEndAndListsEveryConversation(t *testing.T) {
 		t.Fatalf("changes after the start %+v", changes)
 	}
 	inboxV2Error(t, root, "", inbox.ClassInvalidArguments, "changes", "--from-end", "--after", cursor, "--project", "a", "--owner", "owner-1")
+}
+
+func TestNamedConversationKeepsCurrentAgentAfterItsPaneDisappears(t *testing.T) {
+	herdr, root, actor := doneAgent(t, "codex", "reviewer")
+	cwd := filepath.Join(root, "a", "app")
+	id := agentregister.ActorConversationID(actor)
+	register := func(model string) {
+		agentHelloJSON(t, &herdr.fakeAgentHerdr, cwd, "--name", "delegate", "--role", "reviewer", "--project", "a", "--model", model)
+	}
+	register("model-one")
+	var set inbox.NameResult
+	inboxV2JSON(t, root, "", &set, "name", "set", "--conversation", id, "--name", "Min samtale")
+	want := inbox.AgentMetadata{AgentName: "delegate", AgentProject: "a", Model: "model-one"}
+	if set.Name.AgentMetadata != want {
+		t.Errorf("metadata at name set: %+v, want %+v", set.Name, want)
+	}
+	register("model-two")
+	herdr.agents = nil
+	list := agentListJSON(t, &herdr.fakeAgentHerdr, cwd)
+	if len(list.Agents) != 1 || !slices.Contains(list.Agents[0].Deviations, agentregister.DeviationGone) || list.Agents[0].ConversationID != id {
+		t.Fatalf("agents after external close: %+v", list.Agents)
+	}
+	var names inbox.NameList
+	inboxV2JSON(t, root, "", &names, "name", "list")
+	want.Model = "model-two"
+	if len(names.Names) != 1 || names.Names[0].AgentMetadata != want || names.Names[0].NamedAtUTC != set.Name.NamedAtUTC {
+		t.Fatalf("metadata after external close: %+v, want %+v", names, want)
+	}
+}
+
+func TestConversationCanBeNamedWhenAgentMetadataIsUnavailable(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	dir := registerSession(t, "", "")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "invalid.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var result inbox.NameResult
+	inboxV2JSON(t, root, "", &result, "name", "set", "--conversation", agentregister.ActorConversationID("codex:absent"), "--name", "Les senere")
+	if result.Name.Name != "Les senere" || result.Name.AgentMetadata != (inbox.AgentMetadata{}) {
+		t.Fatal(result)
+	}
+}
+
+func TestHelloFillsOnlyExistingConversationRowsOnceWithoutAModel(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "first", "")
+	id := agentregister.ActorConversationID("claude:first")
+	cwd := filepath.Join(root, "a", "app")
+	var chats []*inbox.Conversations
+	for _, project := range []string{"a", "b"} {
+		dir, err := inboxV2Directory(workspace.SystemDependenciesAt(root), project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, owner := range []string{"named", "only-followed"} {
+			c, err := inbox.OpenConversations(dir, project, owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chats = append(chats, c)
+			if owner == "named" {
+				_, err = c.NameSet(id, "Min samtale")
+			} else {
+				_, err = c.FollowAdd(id)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for range 2 {
+		agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "review", "--role", "reviewer", "--project", "a")
+	}
+	for i, c := range chats {
+		names, err := c.NameList()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i%2 == 1 {
+			if len(names.Names) != 0 {
+				t.Fatal(names)
+			}
+			continue
+		}
+		want := inbox.AgentMetadata{AgentName: "review", AgentProject: "a"}
+		if len(names.Names) != 1 || names.Names[0].AgentMetadata != want {
+			t.Errorf("names after hello: %+v", names)
+		}
+		changes, err := c.Changes("", 20)
+		if err != nil || len(changes.Changes) != 2 {
+			t.Errorf("expected name and one metadata change, got %+v %v", changes, err)
+		}
+	}
+}
+
+func TestRegisteredMetadataBackfillCoversLiveAndAbsentSessions(t *testing.T) {
+	herdr, root, actor := doneAgent(t, "codex", "reviewer")
+	d := messageDependencies(herdr, workspace.SystemDependenciesAt(root)).register
+	store, err := d.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := agentregister.Record{Actor: "claude:closed", Name: "another", Role: "delegate", Project: "a", Cwd: root, Provider: "claude", Model: "last-model", StartedBy: agentregister.StartedByAgent}
+	if _, err := store.Put(dead); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := inboxV2Directory(d.workspace, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := inbox.OpenConversations(dir, "a", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{actor, dead.Actor} {
+		if _, err := chat.NameSet(agentregister.ActorConversationID(a), "My chat"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projects, err := workspace.DefinedProjects(d.workspace, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.preserveConversation(projects.Projects, "", true); err != nil {
+		t.Fatal(err)
+	}
+	names, err := chat.NameList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{agentregister.ActorConversationID(actor): "delegate", agentregister.ActorConversationID(dead.Actor): dead.Name}
+	for _, n := range names.Names {
+		if n.AgentName != want[n.ConversationID] {
+			t.Errorf("metadata after backfill: %+v", n)
+		}
+	}
+}
+
+func TestNameSetKeepsTheExistingNameWhenOnlyMetadataCannotBeWritten(t *testing.T) {
+	herdr, root, actor := doneAgent(t, "codex", "reviewer")
+	d := messageDependencies(herdr, workspace.SystemDependenciesAt(root)).register
+	dir, err := inboxV2Directory(d.workspace, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := inbox.OpenConversations(dir, "a", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := agentregister.ActorConversationID(actor)
+	prior, err := chat.NameSet(id, "Min samtale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "owner", "v2", "log.jsonl")
+	if err := os.Rename(log, log+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(log, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var warnings bytes.Buffer
+	got, err := setConversationName(d, chat, id, prior.Name.Name, &warnings)
+	if err != nil || got.Effect != inbox.EffectUnchanged || got.Name != prior.Name || !strings.Contains(warnings.String(), "warning:") {
+		t.Fatalf("name = %+v, warnings = %q, err = %v", got, warnings.String(), err)
+	}
+	if _, err := setConversationName(d, chat, id, "Nytt navn", &warnings); err == nil {
+		t.Fatal("reported success when the new name could not be saved")
+	}
 }

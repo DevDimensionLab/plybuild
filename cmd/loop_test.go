@@ -1520,3 +1520,48 @@ func TestPendingEpicWakeIncludesReviewInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadlessRunRetiresTheSessionItRegistered(t *testing.T) {
+	if os.Getenv("PLY_TEST_LOOP_HELLO") == "1" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--project", "a", "--name", "worker", "--role", "night-job")
+		return
+	}
+	root := newAssignmentWorkspace(t)
+	dir := registerSession(t, "", "runner-session")
+	cwd := filepath.Join(root, "a", "app")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PLY_TEST_LOOP_BINARY", exe)
+	t.Setenv("PLY_TEST_LOOP_HELLO", "1")
+	t.Setenv("PATH", cwd)
+	const script = `#!/bin/sh
+export CLAUDE_CODE_SESSION_ID=job-session
+"$PLY_TEST_LOOP_BINARY" -test.run '^TestHeadlessRunRetiresTheSessionItRegistered$' >&2 || exit 1
+printf '%s\n' '{"result":"{\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"backlog_items\":[],\"since\":null}"}'
+`
+	if err := os.WriteFile(filepath.Join(cwd, "claude"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "prompt"), []byte("work"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = projectLoopStore(t).Add(loop.Job{ID: "sweep", Title: "Sweep", Enabled: true, Schedule: "0 3 * * *", Provider: "claude", CWD: cwd, PromptFile: "prompt", MaxDuration: "1m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := messageDependencies(&fakeMessageHerdr{}, workspace.SystemDependenciesAt(root))
+	out, err := executeLoopWith(t, d, "", "run", "sweep", "--trigger", "manual", "--project", "a")
+	if err != nil {
+		t.Fatalf("run: %s, %v", out, err)
+	}
+	store := agentregister.Open(dir, time.Now)
+	if _, found, err := store.Find("claude:job-session"); err != nil || found {
+		t.Fatalf("headless session after run: found=%t, %v", found, err)
+	}
+}

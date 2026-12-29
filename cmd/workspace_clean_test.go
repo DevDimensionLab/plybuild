@@ -1237,7 +1237,7 @@ func TestWorkspaceCleanRemovesLoopRunsEndedMoreThanFortyEightHoursAgo(t *testing
 	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 	for i, id := range []string{"expired", "boundary", "newest"} {
 		ended := now.Add(-48*time.Hour - time.Second + time.Duration(i)*time.Second)
-		run := loop.Run{Kind: loop.RunKind, SchemaVersion: 1, ID: id, Project: "p", Job: "record", Status: loop.Failed, StartedAt: ended, Trigger: "schedule", EndedAt: &ended}
+		run := loop.Run{Kind: loop.RunKind, SchemaVersion: 1, ID: id, Project: "p", Job: "record", ExitCode: new(1), Status: loop.Failed, StartedAt: ended, Trigger: "schedule", EndedAt: &ended}
 		raw, err := json.Marshal(run)
 		if err != nil {
 			t.Fatal(err)
@@ -1252,14 +1252,48 @@ func TestWorkspaceCleanRemovesLoopRunsEndedMoreThanFortyEightHoursAgo(t *testing
 	}
 	d.WorkClock = workspaceListClock{now}
 	env := workspaceCleanTestEnv(t)
+	state, err := env.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	register := agentregister.OpenState(state, time.Now)
+	post := agentregister.Record{Actor: "claude:old-job", Name: "old-job", Provider: "claude", Role: "night-job", Project: "p", Cwd: root, LoopRunID: "expired", StartedBy: agentregister.StartedByAgent}
+	if _, err := register.Put(post); err != nil {
+		t.Fatal(err)
+	}
+	messagesDir, err := added.Project.Data().Assignments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := assignment.Open(messagesDir)
+	msg, err := messages.AddMessage("Arbeid", "Tekst", []string{"repo"}, nil, post.Name, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := messages.Take(msg.ID, 0, post.Actor); err != nil {
+		t.Fatal(err)
+	}
+	env.herdr = func() agentregister.Herdr { return agentregister.Herdr{Error: "offline"} }
+	out, err := executeWorkspaceClean(t, d, env)
+	if err != nil || !strings.Contains(out, "offline") || !strings.Contains(out, "Removed 0 loop runs") {
+		t.Fatalf("clean while uncertain: %s, %v", out, err)
+	}
+	env.herdr = func() agentregister.Herdr { return agentregister.Herdr{} }
+	file := writeInvalidAgentPost(t, filepath.Join(state, "ply", "agents"))
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{{[]string{"--dry-run"}, "Would remove 1 loop runs"}, {nil, "Removed 1 loop runs"}, {nil, "Removed 0 loop runs"}} {
 		out, err := executeWorkspaceClean(t, d, env, tc.args...)
-		if err != nil || !strings.Contains(out, tc.want+"\n") {
+		if err != nil || !strings.Contains(out, tc.want+"\n") || !strings.Contains(out, file) {
 			t.Fatalf("clean: %s %v", out, err)
 		}
+	}
+	if _, ok, err := register.Find(post.Actor); err != nil || ok {
+		t.Fatalf("ended job post after clean: %t %v", ok, err)
+	}
+	if life, err := messages.Lifecycle(msg.ID); err != nil || life.State != assignment.StateAvailable {
+		t.Fatalf("message held by the retired session: %+v, %v", life, err)
 	}
 	store, err := loop.Open("p", added.Project.Data())
 	if err != nil {

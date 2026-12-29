@@ -19,7 +19,7 @@ const outputLimit = 4 * 1024 * 1024
 // RunIDEnv carries the ID of the run to the job's agent.
 const RunIDEnv = "PLY_LOOP_RUN_ID"
 
-func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, lastAt, epic string) (string, *int, *Error) {
+func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, run *Run, lastAt, epic string) (string, *int, *Error) {
 	var args []string
 	var outputPath string
 	switch job.Provider {
@@ -34,7 +34,7 @@ func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, l
 		if job.Model != nil {
 			args = append(args, "-m", *job.Model)
 		}
-		outputPath = s.codexOutput(runID)
+		outputPath = s.codexOutput(run.ID)
 		if err := os.MkdirAll(filepath.Dir(outputPath), 0o700); err != nil {
 			return "", nil, fail("agent_failed", "cannot prepare Codex output directory")
 		}
@@ -46,7 +46,7 @@ func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, l
 
 	command := exec.Command(job.Provider, args...)
 	command.Dir, command.Stdin = job.CWD, prompt
-	command.Env = append(jobEnviron(command), RunIDEnv+"="+runID, "PLY_LOOP_LAST_OK_AT="+lastAt)
+	command.Env = append(jobEnviron(command), RunIDEnv+"="+run.ID, "PLY_LOOP_LAST_OK_AT="+lastAt)
 	if epic != "" {
 		command.Env = append(command.Env, "PLY_LOOP_EPIC="+epic)
 	}
@@ -55,7 +55,7 @@ func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, l
 	if job.Provider == "claude" {
 		stream = agentStdout
 	}
-	stdout, exit, err := runProcess(ctx, command, stream)
+	stdout, exit, err := s.runProcess(ctx, run, command, stream)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "", exit, fail(string(Timeout), "agent exceeded max_duration")
@@ -78,7 +78,12 @@ func (s Store) callAgent(ctx context.Context, job Job, prompt *os.File, runID, l
 // Loop jobs run outside the Herdr pane that started the loop.
 func jobEnviron(command *exec.Cmd) []string {
 	return slices.DeleteFunc(command.Environ(), func(entry string) bool {
-		return strings.HasPrefix(entry, "HERDR_")
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PLY_AGENT_START_RECORD", "PLY_AGENT_STARTED_BY":
+			return true
+		}
+		return strings.HasPrefix(name, "HERDR_")
 	})
 }
 
@@ -114,7 +119,7 @@ const (
 
 // runProcess waits for the process and any inherited output pipes, under
 // the same deadline. Closing the reader also unblocks the waiter on timeout.
-func runProcess(ctx context.Context, command *exec.Cmd, stream outputStream) ([]byte, *int, error) {
+func (s Store) runProcess(ctx context.Context, run *Run, command *exec.Cmd, stream outputStream) ([]byte, *int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, errors.Join(err, context.Cause(ctx))
 	}
@@ -138,6 +143,12 @@ func runProcess(ctx context.Context, command *exec.Cmd, stream outputStream) ([]
 		return nil, nil, err
 	}
 	defer group.close()
+	run.processGroup = command.Process.Pid
+	if err := s.writeRun(*run); err != nil {
+		group.kill()
+		_ = command.Wait()
+		return nil, nil, err
+	}
 
 	var output bytes.Buffer
 	var tail stderrTail

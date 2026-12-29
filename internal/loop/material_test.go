@@ -124,13 +124,13 @@ func TestRemoveEndedBeforeRemovesTheMaterialOfTheRun(t *testing.T) {
 	if err := store.RecordMaterial("sweep", materialRun, Material{Effect: Created, Kind: BacklogItemMaterial, Project: "test", ID: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := store.RemoveEndedBefore(newest.Add(time.Hour), false); err != nil || removed != 1 {
+	if removed, err := store.RemoveEndedBefore(newest.Add(time.Hour), false, nil); err != nil || removed != 1 {
 		t.Fatalf("dry run removed %d, %v", removed, err)
 	}
 	if _, err := os.Stat(store.materialDir("sweep", materialRun)); err != nil {
 		t.Fatalf("dry run removed material: %v", err)
 	}
-	if removed, err := store.RemoveEndedBefore(newest.Add(time.Hour), true); err != nil || removed != 1 {
+	if removed, err := store.RemoveEndedBefore(newest.Add(time.Hour), true, nil); err != nil || removed != 1 {
 		t.Fatalf("removed %d, %v", removed, err)
 	}
 	if _, err := os.Stat(store.materialDir("sweep", materialRun)); !errors.Is(err, fs.ErrNotExist) {
@@ -169,7 +169,7 @@ func TestAnInvalidMaterialFileIsSkippedAndReportedWithoutBlockingTheJob(t *testi
 	if run, err := store.Run(context.Background(), job.ID, "manual"); err != nil || run.Status != OK {
 		t.Fatalf("next run = %+v, %v", run, err)
 	}
-	if removed, err := store.RemoveEndedBefore(time.Now(), true); err != nil || removed != 1 {
+	if removed, err := store.RemoveEndedBefore(time.Now(), true, nil); err != nil || removed != 1 {
 		t.Fatalf("clean removed %d, %v", removed, err)
 	}
 	if _, err := os.Stat(store.materialDir(job.ID, materialRun)); !errors.Is(err, fs.ErrNotExist) {
@@ -231,7 +231,7 @@ func TestRemoveEndedBeforeRemovesTheTakersOfTheRun(t *testing.T) {
 	if err := store.writeRun(run); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := store.RemoveEndedBefore(newest.Add(time.Hour), true); err != nil || removed != 1 {
+	if removed, err := store.RemoveEndedBefore(newest.Add(time.Hour), true, nil); err != nil || removed != 1 {
 		t.Fatalf("removed %d, %v", removed, err)
 	}
 	if _, err := os.Stat(store.takerDir("round", materialRun)); !errors.Is(err, fs.ErrNotExist) {

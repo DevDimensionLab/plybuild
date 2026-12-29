@@ -124,6 +124,10 @@ func (c *Conversations) NameList() (NameList, error) {
 // NameSet sets the name of conversation. The same name again is unchanged and
 // keeps its time; a new name is logged whole, then written, with the time now.
 func (c *Conversations) NameSet(conversation, name string) (NameResult, error) {
+	return c.NameSetWithAgent(conversation, name, AgentMetadata{})
+}
+
+func (c *Conversations) NameSetWithAgent(conversation, name string, agent AgentMetadata) (NameResult, error) {
 	if !conversationPattern.MatchString(conversation) {
 		return NameResult{}, invalidArguments("conversation must match conv_ and 32 lowercase hex")
 	}
@@ -141,13 +145,28 @@ func (c *Conversations) NameSet(conversation, name string) (NameResult, error) {
 	}
 	set := ConversationName{ConversationID: conversation, Name: name, NamedAtUTC: c.nowUTC()}
 	i := sort.Search(len(names), func(i int) bool { return names[i].ConversationID >= conversation })
-	switch {
-	case i < len(names) && names[i].ConversationID == conversation && names[i].Name == name:
-		return NameResult{NameResultKindV2, SchemaVersionV2, EffectUnchanged, names[i]}, nil
-	case i < len(names) && names[i].ConversationID == conversation:
-		set.AgentMetadata = names[i].AgentMetadata
+	if i < len(names) && names[i].ConversationID == conversation {
+		prior := names[i]
+		set.AgentMetadata = prior.AgentMetadata
+		if prior.Name == name {
+			set.NamedAtUTC = prior.NamedAtUTC
+		}
+	}
+	if agent.AgentName != "" {
+		set.AgentName = agent.AgentName
+	}
+	if agent.AgentProject != "" {
+		set.AgentProject = agent.AgentProject
+	}
+	if agent.Model != "" {
+		set.Model = agent.Model
+	}
+	if i < len(names) && names[i].ConversationID == conversation {
+		if set == names[i] {
+			return NameResult{NameResultKindV2, SchemaVersionV2, EffectUnchanged, set}, nil
+		}
 		names[i] = set
-	default:
+	} else {
 		names = append(names[:i], append([]ConversationName{set}, names[i:]...)...)
 	}
 	if err := c.writeNames(names, []ConversationName{set}); err != nil {

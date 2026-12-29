@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentretire"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/delivery"
@@ -160,7 +161,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			now := d.WorkClock.Now()
 			result.cleanTemp(dir, now.Add(-workspaceCleanAge))
 			result.cleanCards(root, projects.Projects, now.Add(-humaninput.Retention))
-			result.cleanLoopRuns(projects.Projects, now.Add(-workspaceCleanAge))
+			result.cleanLoopRuns(env, projects.Projects, now.Add(-workspaceCleanAge))
 			result.archiveSettledTasks(d, root)
 			result.moveSettledEpics(d, root, projects.Projects)
 			result.cleanAssignments(projects.Projects, now.Add(-workspaceCleanAge))
@@ -298,14 +299,34 @@ func (r *workspaceCleanResult) cleanCards(root string, projects []workspace.Proj
 	}
 }
 
-func (r *workspaceCleanResult) cleanLoopRuns(projects []workspace.ProjectRecord, cutoff time.Time) {
+func (r *workspaceCleanResult) cleanLoopRuns(env workspaceCleanEnv, projects []workspace.ProjectRecord, cutoff time.Time) {
+	state, err := env.state()
+	if err != nil {
+		r.failure("$XDG_STATE_HOME", err)
+		return
+	}
+	register := agentregister.OpenState(state, time.Now)
+	pending, err := register.LoopRunsWithPosts()
+	if err != nil {
+		r.failure(filepath.Join(state, "ply", "agents"), err)
+		return
+	}
+
 	for _, project := range projects {
 		store, err := loop.Open(string(project.ID), project.Data())
 		if err != nil {
 			r.failure(string(project.ID), err)
 			continue
 		}
-		count, err := store.RemoveEndedBefore(cutoff, !r.DryRun)
+		store = store.WithAgentRetirement(func(id string) error {
+			removed, archived, err := agentretire.EndLoop(register, env.herdr, projects, id, !r.DryRun)
+			r.countRetiredAgents(removed, archived)
+			if err != nil {
+				return fmt.Errorf("%s: loop run %s: %w", filepath.Join(state, "ply", "agents"), id, err)
+			}
+			return nil
+		})
+		count, err := store.RemoveEndedBefore(cutoff, !r.DryRun, pending)
 		if err != nil {
 			r.failure(string(project.ID), err)
 		}
@@ -447,14 +468,18 @@ func (r *workspaceCleanResult) cleanAgentPosts(env workspaceCleanEnv, projects [
 	}
 	path := filepath.Join(state, "ply", "agents")
 	store := agentregister.OpenState(state, clock)
-	removed, archived, err := retireAgentPosts(store, env.herdr, projects, agentCannotResume, "", !r.DryRun)
-	if r.DryRun {
-		*r.Unanswered.WouldArchive = archived
-	} else {
-		r.Unanswered.Archived = archived
-	}
+	removed, archived, err := agentretire.Posts(store, env.herdr, projects, agentregister.RetirementRule{Match: agentCannotResume}, "", !r.DryRun, nil)
 	if err != nil {
 		r.failure(path, err)
+	}
+	r.countRetiredAgents(removed, archived)
+}
+
+func (r *workspaceCleanResult) countRetiredAgents(removed []agentregister.Removed, archived int) {
+	if r.DryRun {
+		*r.Unanswered.WouldArchive += archived
+	} else {
+		r.Unanswered.Archived += archived
 	}
 	for _, post := range removed {
 		count := &r.Deleted

@@ -94,6 +94,11 @@ func (s Store) WithFailureNotifier(notify FailureNotifier) Store {
 	return s
 }
 
+func (s Store) WithAgentRetirement(retire func(string) error) Store {
+	s.retireAgents = retire
+	return s
+}
+
 func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error) {
 	if trigger != "schedule" && trigger != "manual" {
 		return Run{}, errors.New("trigger must be schedule or manual")
@@ -139,6 +144,11 @@ func (s Store) Run(ctx context.Context, id, trigger string) (run Run, err error)
 		}
 		status = finalStatus(run.Error)
 	}
+	if job.Type != WakeJob && s.retireAgents != nil {
+		if err := s.retireAgents(run.ID); err != nil && run.Error != nil {
+			run.Error.Description += "; could not retire agent: " + err.Error()
+		}
+	}
 	run.finish(status, time.Now(), time.Since(started))
 	if status == Failed && job.Type != WakeJob && job.Owner != "" && s.notifyFailure != nil {
 		run.Delivery = s.notifyFailure(job, run)
@@ -177,7 +187,7 @@ func (s Store) runModel(ctx context.Context, run *Run, job Job, prompt *os.File,
 		deadline, cancel := context.WithTimeout(ctx, duration)
 		defer cancel()
 
-		output, exitCode, failure := s.callAgent(deadline, job, prompt, run.ID, lastOK(history), epic)
+		output, exitCode, failure := s.callAgent(deadline, job, prompt, run, lastOK(history), epic)
 		run.LastMessage, run.ExitCode, run.Error = shortMessage(output), exitCode, failure
 		if run.Error == nil {
 			run.Result, run.Error = s.receipt(output)

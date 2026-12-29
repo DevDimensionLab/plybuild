@@ -9,7 +9,7 @@ import (
 	"slices"
 )
 
-func PreserveAgentMetadata(root, project string, agents map[string]AgentMetadata) error {
+func PreserveAgentMetadata(root, project string, agents map[string]AgentMetadata, namedOnly bool) error {
 	owners, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -30,14 +30,14 @@ func PreserveAgentMetadata(root, project string, agents map[string]AgentMetadata
 		} else if !exists {
 			continue
 		}
-		if err := c.preserveAgentMetadata(agents); err != nil {
+		if err := c.preserveAgentMetadata(agents, namedOnly); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *Conversations) preserveAgentMetadata(agents map[string]AgentMetadata) error {
+func (c *Conversations) preserveAgentMetadata(agents map[string]AgentMetadata, namedOnly bool) error {
 	unlock, err := c.lock()
 	if err != nil {
 		return err
@@ -47,15 +47,16 @@ func (c *Conversations) preserveAgentMetadata(agents map[string]AgentMetadata) e
 	if err != nil {
 		return err
 	}
-	follow, err := c.readFollow()
-	if err != nil {
-		return err
-	}
-
 	known := map[string]ConversationName{}
-	followed := make(map[string]bool, len(follow.Conversations))
-	for _, entry := range follow.Conversations {
-		followed[entry.ConversationID] = true
+	followed := map[string]bool{}
+	if !namedOnly {
+		follow, err := c.readFollow()
+		if err != nil {
+			return err
+		}
+		for _, entry := range follow.Conversations {
+			followed[entry.ConversationID] = true
+		}
 	}
 	for _, name := range names {
 		known[name.ConversationID] = name
@@ -63,6 +64,9 @@ func (c *Conversations) preserveAgentMetadata(agents map[string]AgentMetadata) e
 	var changed []ConversationName
 	for _, id := range slices.Sorted(maps.Keys(agents)) {
 		name, ok := known[id]
+		if !ok && namedOnly {
+			continue
+		}
 		if !ok && !followed[id] {
 			messages, _, err := c.messageFiles(id)
 			if err != nil {

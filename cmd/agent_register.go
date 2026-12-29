@@ -20,6 +20,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/detached"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -177,7 +178,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"Flags --name, --role and --project must match the start. --repo can fill in a missing repository. A reviewer keeps that role if hello says --role delegate, with a role_kept warning.\n" +
 			"Use --model and --effort to report changes during the session.\n" +
 			"For an agent started by hand, --name and --role are required. The working directory is where hello runs. The name matches " + agentregister.NamePattern.String() + "; owner is reserved.\n" +
-			"In a workspace --project and --repo must be registered there. After registration, hello retires absent, non-resumable sessions with the same name and Project. Outside a workspace any valid ID is accepted.\n" +
+			"In a workspace --project and --repo must be registered there. After registration, hello refreshes agent metadata in existing conversation entries and retires absent, non-resumable sessions with the same name and Project. Outside a workspace any valid ID is accepted.\n" +
 			"The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below ~/.local/state). Use ply agent plan to change its plan.\n" +
 			"The answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\n" +
 			"With role planner and a Project, hello also gives planning_companion_missing when the working directory is in a registered\n" +
@@ -445,6 +446,9 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	}
 	r.Provider, r.Actor = provider, provider+":"+session
 	r.RegisteredPane = os.Getenv("HERDR_PANE_ID")
+	if r.RegisteredPane == "" {
+		r.LoopRunID = os.Getenv(loop.RunIDEnv)
+	}
 	store, err := d.store()
 	if err != nil {
 		return agentHello{}, err
@@ -525,11 +529,16 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 		}
 	}
 	if found.physical != nil && herdr.Error == "" {
-		err := d.retireAgentPosts(found.projects, "", func(other agentregister.Record) bool {
+		err := d.retireAgentPosts(found.projects, "", agentregister.RetirementRule{Match: func(other agentregister.Record) bool {
 			return other.Actor != stored.Actor && other.Name == stored.Name && other.Project == stored.Project && agentCannotResume(other)
-		})
+		}})
 		if err != nil {
 			fmt.Fprintf(stderr, "warning: could not retire previous sessions: %v\n", err)
+		}
+	}
+	if found.physical != nil {
+		if err := d.preserveConversation(found.projects, stored.Actor, true); err != nil {
+			fmt.Fprintf(stderr, "warning: could not save conversation metadata: %v\n", err)
 		}
 	}
 	display := d.syncAgentDisplay(r.Actor, stderr)

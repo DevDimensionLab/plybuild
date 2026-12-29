@@ -653,3 +653,24 @@ func TestRenameOwnerRefusesAStoredWakeJobWithContentBeforeWriting(t *testing.T) 
 		t.Fatalf("stored %s %v", stored, err)
 	}
 }
+
+func TestAgentRetirementFailureKeepsTheJobOutcome(t *testing.T) {
+	for _, exit := range []string{"", "1"} {
+		store, job := loopFixture(t)
+		installFake(t, job.CWD, "claude")
+		t.Setenv("PLY_TEST_AGENT_REPLY", receipt)
+		t.Setenv("PLY_TEST_AGENT_EXIT", exit)
+		store = store.WithAgentRetirement(func(string) error { return errors.New("state/ply/agents: cannot preserve metadata") })
+		if _, err := store.Add(job); err != nil {
+			t.Fatal(err)
+		}
+		run, err := store.Run(t.Context(), job.ID, "manual")
+		if exit == "" {
+			if err != nil || run.Status != OK || run.Error != nil {
+				t.Fatalf("success with cleanup failure: %+v %v", run, err)
+			}
+		} else if err == nil || run.Error == nil || run.Error.Code != "agent_failed" || !strings.Contains(run.Error.Description, "cannot preserve metadata") {
+			t.Fatalf("failure with cleanup failure: %+v %v", run, err)
+		}
+	}
+}

@@ -18,6 +18,7 @@ import (
 type Store struct {
 	workspaceRoot string
 	notifyFailure FailureNotifier
+	retireAgents  func(string) error
 	executable    func() (string, error)
 	project       string
 	area          projectdata.Area

@@ -17,23 +17,21 @@ type Removed struct {
 }
 
 type Retirement struct {
-	Dead          []Record
-	Remaining     []Record
-	Conversations map[string][]Record
+	IncompleteRegister bool
+	Dead               []Record
+	Remaining          []Record
+	Conversations      map[string][]Record
 }
 
-func (s Store) CleanAbsent(read func() Herdr, closedActor string, match func(Record) bool, busy func(Record) (bool, error), apply bool, prepare func(Retirement) error) ([]Removed, error) {
-	for _, path := range []string{filepath.Dir(s.dir), s.dir} {
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !info.IsDir() {
-			return nil, fmt.Errorf("%s: not a directory", path)
-		}
+type RetirementRule struct {
+	Match                   func(Record) bool
+	Ended                   func(Record) bool
+	AllowIncompleteRegister bool
+}
+
+func (s Store) CleanAbsent(read func() Herdr, rule RetirementRule, busy func(Record) (bool, error), apply bool, prepare func(Retirement) error) ([]Removed, error) {
+	if exists, err := s.retirementDirectory(); err != nil || !exists {
+		return nil, err
 	}
 	var removed []Removed
 	err := s.withLock(func() error {
@@ -41,18 +39,22 @@ func (s Store) CleanAbsent(read func() Herdr, closedActor string, match func(Rec
 		if err != nil {
 			return err
 		}
-		if len(invalid) > 0 {
-			return fmt.Errorf("cannot determine agent identities: %s: %s", invalid[0].File, invalid[0].Error)
+		if len(invalid) != 0 && !rule.AllowIncompleteRegister {
+			var failures []error
+			for _, file := range invalid {
+				failures = append(failures, file.readError())
+			}
+			return errors.Join(failures...)
 		}
-		if !slices.ContainsFunc(records, match) {
+		if !slices.ContainsFunc(records, rule.Match) {
 			return nil
 		}
 		herdr := read()
 		if herdr.Error != "" {
 			return nil
 		}
-		observeAbsence(records, herdr, closedActor, s.now().UTC())
-		group, err := retiringPosts(records, match, busy)
+		observeAbsence(records, herdr, rule.Ended, s.now().UTC())
+		group, err := retiringPosts(records, rule, busy, len(invalid) != 0)
 		if err != nil {
 			return err
 		}
@@ -68,10 +70,43 @@ func (s Store) CleanAbsent(read func() Herdr, closedActor string, match func(Rec
 	return removed, err
 }
 
-func retiringPosts(records []Record, match func(Record) bool, busy func(Record) (bool, error)) (Retirement, error) {
-	group := Retirement{Conversations: make(map[string][]Record)}
+func (s Store) retirementDirectory() (bool, error) {
+	for _, path := range []string{filepath.Dir(s.dir), s.dir} {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.IsDir() {
+			return false, fmt.Errorf("%s: not a directory", path)
+		}
+	}
+	return true, nil
+}
+
+func (s Store) LoopRunsWithPosts() (map[string]bool, error) {
+	if exists, err := s.retirementDirectory(); err != nil || !exists {
+		return nil, err
+	}
+	records, _, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]bool)
 	for _, r := range records {
-		retire := !r.goneSince.IsZero() && match(r)
+		if r.LoopRunID != "" {
+			ids[r.LoopRunID] = true
+		}
+	}
+	return ids, nil
+}
+
+func retiringPosts(records []Record, rule RetirementRule, busy func(Record) (bool, error), incomplete bool) (Retirement, error) {
+	group := Retirement{IncompleteRegister: incomplete, Conversations: make(map[string][]Record)}
+	for _, r := range records {
+		retire := !r.goneSince.IsZero() && rule.Match(r)
 		if retire && busy != nil {
 			inUse, err := busy(r)
 			if err != nil {
@@ -85,7 +120,7 @@ func retiringPosts(records []Record, match func(Record) bool, busy func(Record) 
 		}
 		group.Dead = append(group.Dead, r)
 		group.Conversations[ActorConversationID(r.Actor)] = []Record{r}
-		if plannerKey(r) != "" {
+		if !incomplete && plannerKey(r) != "" {
 			id := plannerConversationID(r.Project, r.Repo)
 			group.Conversations[id] = lastPlannerPosts(group.Conversations[id], r)
 		}
@@ -119,7 +154,7 @@ func (r Record) WorkingDirectoryGone() bool {
 	return errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir())
 }
 
-func observeAbsence(records []Record, herdr Herdr, closedActor string, now time.Time) {
+func observeAbsence(records []Record, herdr Herdr, ended func(Record) bool, now time.Time) {
 	bound := Bind(records, herdr.Agents)
 	known := map[int]bool{}
 	paneOwners := map[string]string{}
@@ -150,7 +185,12 @@ func observeAbsence(records []Record, herdr Herdr, closedActor string, now time.
 	for i, r := range records {
 		_, live := bound[r.Actor]
 		owner, occupied := paneOwners[r.RegisteredPane]
-		neverObserved := r.RegisteredPane == "" && r.ResumeWorkspace == "" && r.Actor != closedActor
+		confirmedEnd := ended != nil && ended(r)
+		neverObserved := r.RegisteredPane == "" && r.ResumeWorkspace == "" && !confirmedEnd
+		if r.LoopRunID != "" && !confirmedEnd {
+			records[i].goneSince = time.Time{}
+			continue
+		}
 		if live || neededForBinding[r.Actor] || unboundNames[r.Name] || unboundPanes[r.RegisteredPane] ||
 			(occupied && r.RegisteredAt >= owner) || (neverObserved && !r.WorkingDirectoryGone()) {
 			records[i].goneSince = time.Time{}

@@ -118,8 +118,8 @@ decode each one back with the production types:
   one above the highest follow revision in the log, so it never goes back.
 - `name set` stores the last set name of a conversation, followed or not:
   `name` (one line of 1-64 code points without control characters) and
-  `named_at_utc`, when Ply stored it. A new name is `changed`; the same name
-  is `unchanged` and keeps its time. `name list` gives every name of the
+  `named_at_utc`, when Ply stored it. The same display name keeps its time. A change to the name or known agent
+  metadata returns `changed`. An identical row returns `unchanged`. `name list` gives every name of the
   owner ordered by `conversation_id`. Before expiring an agent post,
   `ply workspace clean` records its `agent_name`, `agent_project` and `model` in each inbox that
   knows its conversation ID from a name, a message or a follow. Fields with unknown
@@ -129,7 +129,9 @@ decode each one back with the production types:
   takes precedence, then the latest registration time. Posts tied on both times
   contribute only the field values they agree on. Each actor conversation keeps
   the metadata of its own post.
-  Setting a display name preserves the agent metadata.
+  Setting a display name also stores known metadata of the registered agent for
+  that conversation. Each agent hello refreshes its metadata in existing entries. Closing a resumable delegate or reviewer records its metadata in
+  known conversations while its agent post is still available.
   The names lie in `names.json` and survive a restart. A malformed
   `names.json` fails `name set` and `name list` with `inbox_item_invalid`.
   The log line is written before `names.json`: when a set fails after its
@@ -140,7 +142,7 @@ decode each one back with the production types:
 - `changes` returns, in write order, `message`, `event`, `read_mark`,
   `follow` and `name` changes after `--after`; the empty cursor starts at the
   beginning. Every accepted write is logged, also an unchanged one, except
-  `name set`, which is logged only when the name changes. A reader may get
+  `name set`, which is logged only when the name or its metadata changes. A reader may get
   the same change twice and applies changes by key. A `follow` change carries
   the follow list as it is when `changes` reads it; a `name` change carries
   the conversation entry including any agent metadata as it was set, read from the

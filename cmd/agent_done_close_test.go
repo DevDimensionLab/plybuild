@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/inbox"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -316,6 +318,18 @@ func TestDoneAgentIsClosedWhenHerdrShowsItIdle(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			herdr, root, actor := doneAgent(t, c.provider, c.role)
+			agentHelloJSON(t, &herdr.fakeAgentHerdr, filepath.Join(root, "a", "app"), "--name", "delegate", "--role", c.role, "--project", "a", "--model", "review-model")
+			dir, err := inboxV2Directory(workspace.SystemDependenciesAt(root), "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			chat, err := inbox.OpenConversations(dir, "b", "owner")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := chat.FollowAdd(agentregister.ActorConversationID(actor)); err != nil {
+				t.Fatal(err)
+			}
 			starts := setAgentState(t, herdr, root, actor, "done")
 			if len(starts) != 1 {
 				t.Fatalf("started %+v", starts)
@@ -351,6 +365,11 @@ func TestDoneAgentIsClosedWhenHerdrShowsItIdle(t *testing.T) {
 			// The post says where a new message starts the session again;
 			// the list does not show it.
 			requireResumeMark(t, actor, "w1")
+			names, err := chat.NameList()
+			want := inbox.AgentMetadata{AgentName: "delegate", AgentProject: "a", Model: "review-model"}
+			if err != nil || len(names.Names) != 1 || names.Names[0].AgentMetadata != want {
+				t.Fatalf("conversation after close: %+v, %v, want %+v", names, err, want)
+			}
 			if out, err := runAgentRegister(t, &herdr.fakeAgentHerdr, root, "list", "--project", "a", "--format", "json"); err != nil || strings.Contains(out, "resume_workspace") {
 				t.Fatalf("list %s, %v", out, err)
 			}
@@ -1306,5 +1325,27 @@ func TestMessageToAClosedDelegateKeepsTheStatusItReportsDuringTheStart(t *testin
 	}
 	if posts := messageStatusPosts(t, root, "a"); len(posts) != 1 || posts[0].State != "done" {
 		t.Fatalf("status posts %+v, want the agent's own done", posts)
+	}
+}
+
+func TestAgentCloseWarnsWhenMetadataCannotBeSaved(t *testing.T) {
+	for _, idle := range []bool{false, true} {
+		t.Run(fmt.Sprintf("when-idle=%t", idle), func(t *testing.T) {
+			herdr, root, actor := doneAgent(t, "claude", "delegate")
+			args := []string{"close", "delegate", "--project", "a", "--force"}
+			if idle {
+				starts := setAgentState(t, herdr, root, actor, "done")
+				args = starts[0].args[1:]
+				idleWhenWaitedFor(herdr, nil)
+			}
+			herdr.beforeCloseTab = func() { writeInvalidAgentPost(t, registerDirectory()) }
+			out, stderr, err := runAgentRegisterWithStderr(t, &herdr.fakeAgentHerdr, root, args...)
+			if err != nil || out != "delegate closed\n" || !strings.Contains(stderr, "warning:") || !strings.Contains(stderr, "invalid JSON") {
+				t.Fatalf("close = %q, stderr = %q, error = %v", out, stderr, err)
+			}
+			if idle {
+				requireResumeMark(t, actor, "w1")
+			}
+		})
 	}
 }

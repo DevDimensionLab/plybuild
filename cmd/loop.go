@@ -7,10 +7,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentretire"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
@@ -19,6 +21,8 @@ import (
 const loopRunHelp = `Run one enabled job now. --trigger schedule|manual is required and records why the job ran.
 One model job run costs one agent execution and uses the provider's quota. Ply passes the
 prompt on stdin in the job's cwd and stops the process group at max_duration.
+When a headless job exits, Ply retires its registered sessions after checking Herdr
+and preserving their conversation metadata and messages.
 
 A ply job runs in the workspace root and executes this Ply binary with args and
 PLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok, with the
@@ -262,6 +266,23 @@ owner on update and remove.`
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer stop()
 		store = store.WithWake(messages.wake(cmd.ErrOrStderr())).WithFailureNotifier(messages.notifyFailure(cmd.ErrOrStderr()))
+		store = store.WithAgentRetirement(func(id string) error {
+			stateRoot, err := messages.register.state()
+			if err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not resolve agent posts for loop run %s: %v\n", id, err)
+				return err
+			}
+			projects, err := dataUsageProjects(d, "")
+			if err == nil {
+				register := agentregister.OpenState(stateRoot, messages.register.now)
+				_, _, err = agentretire.EndLoop(register, func() agentregister.Herdr { return messages.register.readHerdr().register() }, projects, id, true)
+			}
+			if err != nil {
+				err = fmt.Errorf("%s: %w", filepath.Join(stateRoot, "ply", "agents"), err)
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not retire agents of loop run %s: %v\n", id, err)
+			}
+			return err
+		})
 		store = store.WithWakeRequestWarning(func(job loop.Job, err error) {
 			warnWakeRequest(cmd.ErrOrStderr(), job.Project, err)
 		})

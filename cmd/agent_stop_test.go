@@ -210,6 +210,10 @@ func TestAgentStopClosesThePlannerWhenItIsReady(t *testing.T) {
 		t.Fatalf("taken = %+v", taken)
 	}
 	store := agentregister.Open(registerDirectory(), func() time.Time { return registerNow })
+	child := agentregister.Record{Name: "review", Actor: "codex:review", Role: "reviewer", Project: "a", Provider: "codex", Cwd: root, StartedBy: agentregister.StartedByPly, StartedByAgent: new("delegate"), ResumeWorkspace: "w1"}
+	if _, err := store.Put(child); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.SetResume(actor, "w1"); err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +235,9 @@ func TestAgentStopClosesThePlannerWhenItIsReady(t *testing.T) {
 		t.Fatalf("planner post after close: found=%t, %v", found, err)
 	}
 
+	if _, found, err := store.Find(child.Actor); err != nil || !found {
+		t.Fatalf("reviewer after planner stop: found=%t, %v", found, err)
+	}
 	closed := stopJSON(t, herdr, root, registerNow)
 	if closed.Running || closed.Request == nil || closed.Request.Assignment != id || closed.Request.State != "done" || closed.Request.DoneAt == nil ||
 		closed.Close == nil || closed.Close.Outcome != "closed" || closed.Close.Reason == nil || *closed.Close.Reason != "closed" || closed.Close.Detail != nil || closed.Close.At != log[0].At {
