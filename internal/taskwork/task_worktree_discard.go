@@ -126,10 +126,17 @@ func discardTaskWorktreeLocked(d Dependencies, projects workspace.ProjectSnapsho
 	}
 	if result.Lifecycle != LifecycleArchived {
 		var archived WorkItemLifecycleMutation
-		if err = publishLifecycle(d, work, archive, workspaceMetadataPublisher{}, &archived, func() error { return nil }); err != nil {
+		if err = publishLifecycle(d, work, archive, workspaceMetadataPublisher{}, &archived, func() error {
+			return publishPendingTaskRemoval(d, session, registry, input.Actor, "ply workspace task worktree discard",
+				func(id TaskID) bool { return id == input.TaskID })
+		}); err != nil {
 			return err
 		}
 		result.Lifecycle = archived.Lifecycle
+		registry, err = session.Snapshot()
+		if err != nil {
+			return err
+		}
 	}
 	if input.Record != nil {
 		if err = input.Record(*result); err != nil {

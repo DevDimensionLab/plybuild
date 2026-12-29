@@ -150,6 +150,10 @@ func removeTaskWorktreeLocked(d Dependencies, projects workspace.ProjectSnapshot
 	if !apply {
 		return result, nil
 	}
+	const operation = "ply workspace task worktree"
+	if _, err := removePendingTasks(d, &registry, operation, operation, func(queued TaskID) bool { return queued == id }); err != nil {
+		return taskWorktreeRemoval{}, err
+	}
 	if result.Worktree, result.Branch, err = removeWorktreeAndBranch(d, repo, w.Locator, worktreePresent, ref); err != nil {
 		return taskWorktreeRemoval{}, err
 	}

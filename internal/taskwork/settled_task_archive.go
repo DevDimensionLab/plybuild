@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -28,6 +29,10 @@ func ArchiveSettledTasks(d Dependencies, work workspace.ProjectWork, apply bool)
 		settled = settledTasks(registry, lifecycle)
 		if !apply || len(settled) == 0 {
 			return nil
+		}
+		if err := publishPendingTaskRemoval(d, session, registry, SettledTaskArchiveActor, SettledTaskArchiveActor,
+			func(id TaskID) bool { return slices.Contains(settled, id) }); err != nil {
+			return err
 		}
 		return publishArchivedTasks(d, work, lifecycle, settled, SettledTaskArchiveActor)
 	})

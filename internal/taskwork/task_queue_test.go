@@ -6,9 +6,11 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func queueFixtureDraft(t *testing.T, f workItemJourneyFixture, id TaskID, key string, prev *TaskRevisionRef) TaskContentInput {
@@ -262,4 +264,124 @@ func TestEpicBaseB1B2AndCurrentSpecFreshness(t *testing.T) {
 	if e != nil || eval.TargetFreshness != "stale" || eval.ContentIntegrity != "valid" {
 		t.Fatalf("historical integrity confused with current: %#v %v", eval, e)
 	}
+}
+
+func TestTaskQueueDropsClosedTasks(t *testing.T) {
+	for _, operation := range []string{"retire", "discard", "archive-task", "archive-settled-task"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newWorkItemJourneyFixture(t)
+			createRegisteredQueueTask(t, f, "closing")
+			closing := goalFixture(t, f, "closing", "closing")
+			other := goalFixture(t, f, "task", "other")
+			queuedAt := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+			f.dependencies.WorkClock = fixedWorkClock{value: queuedAt}
+			before := goalQueueFixture(t, f, []TaskGoalQueueEntry{{TaskID: "closing", Goal: &closing}, {TaskID: "task", Goal: &other}})
+			if len(before.Pending) != 2 {
+				t.Fatalf("expected both Tasks in queue, got %+v", before.Pending)
+			}
+
+			epicPath := filepath.Join(f.wrapper, "epic")
+			head := runLocalGit(t, epicPath, "rev-parse", "HEAD")
+			if operation == "retire" || operation == "discard" || operation == "archive-settled-task" {
+				_, err := CreateTaskWorktree(f.dependencies, TaskWorktreeCreateInput{TaskID: "closing", Branch: "closing", Path: filepath.Join(f.wrapper, "closing"), ExpectedParentOID: head})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			work := testWork(t, filepath.Dir(f.wrapper))
+			if operation == "archive-settled-task" {
+				err := f.dependencies.WorkItems.WithLock(work, func(session WorkItemStoreSession) error {
+					registry, err := session.Snapshot()
+					if err != nil {
+						return err
+					}
+					_, index := findTask(registry, "closing")
+					registry.Tasks[index].WorktreeState = WorkItemRetired
+					return session.Publish(registry)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			closeTask := func(apply bool) error {
+				switch operation {
+				case "retire":
+					_, err := RetireTaskWorktree(f.dependencies, TaskWorktreeRetireInput{TaskID: "closing", Apply: apply})
+					return err
+				case "discard":
+					_, err := DiscardTaskWorktree(f.dependencies, TaskWorktreeDiscardInput{TaskID: "closing", ExpectedOID: head, Actor: "fixture", Apply: apply})
+					return err
+				case "archive-task":
+					_, err := SetWorkItemLifecycle(f.dependencies, WorkItemLifecycleInput{SubjectKind: "task", SubjectID: "closing", State: LifecycleArchived, ActorClaim: "fixture"})
+					return err
+				default:
+					_, err := ArchiveSettledTasks(f.dependencies, work, apply)
+					return err
+				}
+			}
+			readQueue := func() WorkspaceTaskQueueReadback {
+				t.Helper()
+				out, err := ListTaskQueue(f.dependencies, queueTargetFixture(), false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			if operation == "retire" || operation == "discard" || operation == "archive-settled-task" {
+				if err := closeTask(false); err != nil {
+					t.Fatal(err)
+				}
+				if got := readQueue(); got.Revision != before.Revision || len(got.Pending) != 2 {
+					t.Fatalf("preview changed queue: %+v", got)
+				}
+			}
+			closedAt := queuedAt.Add(time.Hour)
+			f.dependencies.WorkClock = fixedWorkClock{value: closedAt}
+			if err := closeTask(true); err != nil {
+				t.Fatal(err)
+			}
+			after := readQueue()
+			if after.Revision != before.Revision+1 {
+				t.Fatalf("queue revision after %s = %d, want %d", operation, after.Revision, before.Revision+1)
+			}
+			if len(after.Pending) != 1 || after.Pending[0].TaskID != "task" || after.Pending[0].Rank != 1 || !reflect.DeepEqual(after.Pending[0].Goal, &other) {
+				t.Fatalf("expected only the other Task and its Goal at rank 1, got %+v", after.Pending)
+			}
+			wantActivity := closedAt.Format(time.RFC3339)
+			if operation == "archive-settled-task" {
+				wantActivity = queuedAt.Format(time.RFC3339)
+			}
+			basis := registeredQueueBasis(t, f)
+			if got := RegisteredEpicActivityTimes(basis.Registry)["epic"]; got == nil || *got != wantActivity {
+				t.Errorf("Epic activity after %s = %v, want %s", operation, activityTimeText(got), wantActivity)
+			}
+			events := basis.Registry.TaskQueueEvents
+			if got := events[len(events)-1].RecordedAtUTC; got != closedAt.Format(time.RFC3339) {
+				t.Errorf("queue event recorded at %s, want %s", got, closedAt)
+			}
+			queues := readRegisteredQueueFixture(f, basis).Queues
+			if len(queues) != 1 || len(queues[0].Pending) != 1 || queues[0].Revision != after.Revision {
+				t.Fatalf("registered queue after %s = %+v", operation, queues)
+			}
+			if got := activityTimeText(queues[0].SinceUTC); got != wantActivity {
+				t.Errorf("queue since after %s = %s, want %s", operation, got, wantActivity)
+			}
+			if got := queues[0].Pending[0].SinceUTC; got == nil || *got != wantActivity {
+				t.Errorf("pending since after %s = %v, want %s", operation, activityTimeText(got), wantActivity)
+			}
+			if err := closeTask(true); err != nil {
+				t.Fatal(err)
+			}
+			if got := readQueue(); !reflect.DeepEqual(after.Pending, got.Pending) || after.Revision != got.Revision {
+				t.Fatalf("repeat changed queue: %+v", got)
+			}
+		})
+	}
+}
+
+func activityTimeText(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }

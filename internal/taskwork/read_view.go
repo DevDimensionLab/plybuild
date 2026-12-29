@@ -209,6 +209,9 @@ func RegisteredEpicActivityTimes(r WorkItemRegistry) map[EpicID]*string {
 		out[id] = recordedLatestTime(out[id], update.RecordedAtUTC)
 	}
 	for _, event := range r.TaskQueueEvents {
+		if !event.activity() {
+			continue
+		}
 		fields := contentFields(queueRequestValue(event.Request))
 		id := EpicID(contentString(fields, "epic_id"))
 		if id != "" {

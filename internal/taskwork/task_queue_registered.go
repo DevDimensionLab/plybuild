@@ -93,14 +93,19 @@ func (out *RegisteredTaskQueues) readProject(d Dependencies, content *taskConten
 			pendingEvidence := []string{id}
 			validTarget := true
 			for _, event := range events {
-				q.SinceUTC = recordedLatestTime(q.SinceUTC, event.RecordedAtUTC)
+				activity := event.activity()
+				if activity {
+					q.SinceUTC = recordedLatestTime(q.SinceUTC, event.RecordedAtUTC)
+				}
 				q.EvidenceIDs = append(q.EvidenceIDs, event.RequestSHA256)
 				if event.Kind == "set" {
 					draft := decodeQueueDraft(queueRequestValue(event.Request))
 					if draft.ProjectID != target.ProjectID || draft.RepoID != target.RepoID || draft.EpicID != target.EpicID {
 						validTarget = false
 					}
-					pendingSince = recordedLatestTime(nil, event.RecordedAtUTC)
+					if activity {
+						pendingSince = recordedLatestTime(nil, event.RecordedAtUTC)
+					}
 					pendingEvidence = []string{id, event.RequestSHA256}
 				}
 			}

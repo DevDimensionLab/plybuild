@@ -32,6 +32,15 @@ type TaskQueueEvent struct {
 	RecordedAtUTC string         `yaml:"recorded_at_utc" json:"recorded_at_utc"`
 }
 
+func (e TaskQueueEvent) activity() bool {
+	if e.Kind != "set" {
+		return true
+	}
+	recorder, _ := e.Request["recorder"].(map[string]any)
+	actor, _ := recorder["actor_claim"].(string)
+	return actor != SettledTaskArchiveActor
+}
+
 type EpicBaseVersion struct {
 	ProjectID        workspace.ProjectID `yaml:"project_id" json:"project_id"`
 	RepoID           workspace.RepoID    `yaml:"repo_id" json:"repo_id"`

@@ -124,6 +124,70 @@ func foldQueue(r WorkItemRegistry, id string) queueFold {
 	}
 	return q
 }
+
+func removePendingTasks(d Dependencies, r *WorkItemRegistry, actor, operation string, remove func(TaskID) bool) (bool, error) {
+	revisions := map[string]int{}
+	latestSets := map[string]TaskQueueEvent{}
+	keys := map[string]bool{}
+	for _, event := range r.TaskQueueEvents {
+		revisions[event.QueueID] = event.Revision
+		if event.Kind == "set" {
+			latestSets[event.QueueID] = event
+			key, _ := event.Request["publication_key"].(string)
+			keys[key] = true
+		}
+	}
+	var updates []TaskQueueEvent
+	var recordedAt string
+	for id, event := range latestSets {
+		draft := decodeQueueDraft(queueRequestValue(event.Request))
+		entries := make([]TaskGoalQueueEntry, 0, len(draft.Entries))
+		for _, entry := range draft.Entries {
+			if !remove(entry.TaskID) {
+				entries = append(entries, entry)
+			}
+		}
+		if len(entries) == len(draft.Entries) {
+			continue
+		}
+		revision := revisions[id]
+		if revision == 2147483647 {
+			return false, queueError("task_queue_revision_conflict", "queue revision is exhausted")
+		}
+		if recordedAt == "" {
+			if d.WorkClock == nil {
+				return false, fmt.Errorf("clock dependency is required to update the Task queue")
+			}
+			recordedAt = queueNow(d)
+		}
+		key := fmt.Sprintf("queue-close/%s/%d", id, revision+1)
+		for suffix := 1; keys[key]; suffix++ {
+			key = fmt.Sprintf("queue-close/%s/%d/%d", id, revision+1, suffix)
+		}
+		request := queueRequest(WorkspaceTaskGoalQueueDraft{
+			Kind: "WorkspaceTaskQueueDraft@2", SchemaVersion: 2, PublicationKey: key,
+			ProjectID: draft.ProjectID, RepoID: draft.RepoID, EpicID: draft.EpicID,
+			ExpectedRevision: revision, Entries: entries,
+			Recorder: TaskGoalQueueRecorder{ActorClaim: actor, ControlSurface: operation, RecordedAtUTC: recordedAt},
+		})
+		updates = append(updates, TaskQueueEvent{id, revision + 1, "set", queueDigest(request), request, recordedAt})
+	}
+	if len(updates) == 0 {
+		return false, nil
+	}
+	r.TaskQueueEvents = slices.Concat(r.TaskQueueEvents, updates)
+	sortQueueRegistry(r)
+	return true, nil
+}
+
+func publishPendingTaskRemoval(d Dependencies, session WorkItemStoreSession, registry WorkItemRegistry, actor, operation string, remove func(TaskID) bool) error {
+	changed, err := removePendingTasks(d, &registry, actor, operation, remove)
+	if err != nil || !changed {
+		return err
+	}
+	return session.Publish(registry)
+}
+
 func validateQueueTarget(r WorkItemRegistry, t QueueTarget) error {
 	e, _ := findEpic(r, t.EpicID)
 	if e == nil || e.ProjectID != t.ProjectID {

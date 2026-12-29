@@ -286,46 +286,47 @@ func setWorkItemLifecycle(d Dependencies, input WorkItemLifecycleInput, publishe
 	}
 	err = withWorkIDsLock(root, func() error {
 		return d.WorkItems.WithLock(work, func(session WorkItemStoreSession) error {
-			archived, err := archivedPlacement(d, work, input.SubjectKind, input.SubjectID)
+			registry, archived, err := archivedPlacement(d, work, input.SubjectKind, input.SubjectID)
 			if err != nil {
 				return err
 			}
 			return publishLifecycle(d, work, input, publisher, &result, func() error {
-				if archived == nil {
+				if archived != nil {
+					if input.SubjectKind == "task" {
+						return archivedWorkError("Task "+input.SubjectID, *archived)
+					}
+					return restoreArchivedEpic(work, session, *archived)
+				}
+				if input.SubjectKind != "task" || input.State != LifecycleArchived {
 					return nil
 				}
-				if input.SubjectKind == "task" {
-					return archivedWorkError("Task "+input.SubjectID, *archived)
-				}
-				return restoreArchivedEpic(work, session, *archived)
+				return publishPendingTaskRemoval(d, session, registry, input.ActorClaim, "ply workspace task lifecycle set",
+					func(id TaskID) bool { return id == TaskID(input.SubjectID) })
 			})
 		})
 	})
 	return result, err
 }
 
-// archivedPlacement is the archived Epic in work's archive that holds the Epic
-// or Task, or nil when work's registry holds it. The caller holds the work
-// lock, so a move cannot come between this read and the change.
-func archivedPlacement(d Dependencies, work workspace.ProjectWork, kind, id string) (*EpicID, error) {
+func archivedPlacement(d Dependencies, work workspace.ProjectWork, kind, id string) (WorkItemRegistry, *EpicID, error) {
 	holds := func(r WorkItemRegistry) bool { return hasTask(r, TaskID(id)) }
 	if kind == "epic" {
 		holds = func(r WorkItemRegistry) bool { return hasEpic(r, EpicID(id)) }
 	}
 	registry, err := d.WorkItems.Snapshot(work)
 	if err != nil || holds(registry) {
-		return nil, err
+		return registry, nil, err
 	}
 	parts, err := d.WorkItems.SnapshotArchive(work)
 	if err != nil {
-		return nil, err
+		return registry, nil, err
 	}
 	for _, part := range parts {
 		if holds(part) {
-			return &part.Epics[0].ID, nil
+			return registry, &part.Epics[0].ID, nil
 		}
 	}
-	return nil, workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("%s %s is not registered", kind, id), nil)
+	return registry, nil, workspace.WorkError(workspace.ErrorWorkNotFound, fmt.Sprintf("%s %s is not registered", kind, id), nil)
 }
 
 // publishLifecycle records input's state. beforeChange runs after every
