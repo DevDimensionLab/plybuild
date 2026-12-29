@@ -109,4 +109,8 @@ for subcommand in test build vet run install fmt mod list env get generate tool 
 	[[ ! -s "$run_root/sub-$subcommand" && ! -s "$calls_file" ]] || fail "first argument $subcommand ran a command or any go"
 done
 
+test_recipe=$(env -u GO make --no-print-directory -n -C "$repo_root" test)
+grep -Fq "go test -timeout 20m " <<<"$test_recipe" ||
+	fail 'make test did not pass the fixed 20m timeout to go test'
+
 printf 'with-go contract: PASS (explicit go1.27.4 beats stale PATH, GOTOOLCHAIN, and GOROOT; missing, relative, and wrong selections, failed probes and a go subcommand without go fail closed)\n'

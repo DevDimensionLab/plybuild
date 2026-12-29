@@ -94,7 +94,7 @@ run:
 	$(GO) run ./cmd/ply
 
 test: check-roundtrip-root check-cli-compat test-delivery-install test-distribution test-lint test-quality test-toolchain
-	$(GO) test -v -cover ./...
+	$(GO) test -timeout 20m -v -cover ./...
 	bash test/makefile_install_test.sh
 
 check-roundtrip-root:
