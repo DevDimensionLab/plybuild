@@ -79,6 +79,20 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
+	if strings.TrimSpace(in.Message) == "" {
+		return Record{}, fail(ClassInvalidArguments, "the squash commit needs a message")
+	}
+	if !in.Mandate {
+		rec, found, err := load(in.Dir, id)
+		if err != nil {
+			return Record{}, err
+		}
+		if !found || rec.Status == StatusInstallFailed && rec.RevertIntent == nil {
+			if _, err := readApproval(p, in.Approval, in.ProjectID, rec); err != nil {
+				return rec, err
+			}
+		}
+	}
 	run := CheckRun{RepoID: in.RepoID, EpicID: in.EpicID, QueuedAt: stamp(p.Now())}
 	startedWith, err := branchHead(in.Target, in.EpicRef)
 	if err != nil {
@@ -118,9 +132,6 @@ func Accept(in AcceptInput, p Ports) (Record, error) {
 			return rec, err
 		}
 		return complete(in.Dir, in.Target, &rec, rec.IntegratedOID+"^", StatusInstalled, reapproved, p)
-	}
-	if strings.TrimSpace(in.Message) == "" {
-		return Record{}, fail(ClassInvalidArguments, "the squash commit needs a message")
 	}
 	targetRef, err := TargetRef(in.Target, in.Remote)
 	if err != nil {
@@ -231,16 +242,11 @@ func authorize(rec *Record, in AcceptInput, p Ports, head string, older func() (
 		rec.Basis, rec.QuestionID, rec.PublicationKey, rec.ApprovedOID = BasisMandate, nil, nil, head
 		return false, nil
 	}
-	q, err := p.Question(in.Approval)
-	if err != nil {
-		failure, typed := errors.AsType[*humaninput.Error](err)
-		sameApproval := rec.Basis == BasisApproval && rec.QuestionID != nil && *rec.QuestionID == in.Approval
-		if rec.Status == StatusInstallFailed && sameApproval && typed && failure.Code == humaninput.CodeNotFound {
-			return false, nil
-		}
-		return false, workspace.WorkError(workspace.ErrorApprovalMissing, fmt.Sprintf("cannot read approval %q: %v", in.Approval, err), err)
+	q, err := readApproval(p, in.Approval, rec.ProjectID, *rec)
+	if err != nil || q == nil {
+		return false, err
 	}
-	approved, err := checkApproval(p, q, rec.ProjectID, rec.RepoID, head, older)
+	approved, err := checkApprovalChange(p, *q, rec.RepoID, head, older)
 	if err != nil {
 		return false, err
 	}
@@ -285,19 +291,32 @@ func remoteAt(dir, remote, ref, base, squash string) error {
 	return nil
 }
 
-func checkApproval(p Ports, q humaninput.Question, project, repo, head string, older func() ([]string, error)) (string, error) {
+func readApproval(p Ports, approval, project string, rec Record) (*humaninput.Question, error) {
+	q, err := p.Question(approval)
+	if err != nil {
+		failure, typed := errors.AsType[*humaninput.Error](err)
+		sameApproval := rec.Basis == BasisApproval && rec.QuestionID != nil && *rec.QuestionID == approval
+		if rec.Status == StatusInstallFailed && sameApproval && typed && failure.Code == humaninput.CodeNotFound {
+			return nil, nil
+		}
+		return nil, workspace.WorkError(workspace.ErrorApprovalMissing, fmt.Sprintf("cannot read approval %q: %v", approval, err), err)
+	}
 	if q.Answer == nil {
-		return "", workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" has no recorded answer", nil)
+		return nil, workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" has no recorded answer", nil)
 	}
 	if q.Answer.OptionID == nil || *q.Answer.OptionID != ApprovalOptionID {
-		return "", workspace.WorkError(workspace.ErrorApprovalNotGodta, "the recorded answer to "+q.QuestionID+" is not godta", nil)
+		return nil, workspace.WorkError(workspace.ErrorApprovalNotGodta, "the recorded answer to "+q.QuestionID+" is not godta", nil)
 	}
 	if !q.Answer.WithinApprovalWindow(p.Now()) {
-		return "", workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" needs a new approval after 48 hours", nil)
+		return nil, workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" needs a new approval after 48 hours", nil)
 	}
 	if q.Scope.ProjectID != project {
-		return "", workspace.WorkError(workspace.ErrorApprovalPackageMissing, "question "+q.QuestionID+" belongs to another Project", nil)
+		return nil, workspace.WorkError(workspace.ErrorApprovalPackageMissing, "question "+q.QuestionID+" belongs to another Project", nil)
 	}
+	return &q, nil
+}
+
+func checkApprovalChange(p Ports, q humaninput.Question, repo, head string, older func() ([]string, error)) (string, error) {
 	holds := func(oid string) (bool, error) {
 		match, err := p.ReviewHasChange(q.PublicationKey, repo, oid)
 		if err != nil {

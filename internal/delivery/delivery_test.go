@@ -36,7 +36,6 @@ type fixture struct {
 	journals                             []string
 	integrations                         int
 	pushFailures                         int
-	onQuestion                           func()
 	check                                []string
 	checkTimeout                         string
 	after                                func(time.Duration) <-chan time.Time
@@ -121,9 +120,6 @@ func (f *fixture) ports(t *testing.T) Ports {
 	git := taskwork.SystemDependencies().WorkGit
 	return Ports{
 		Question: func(id string) (humaninput.Question, error) {
-			if f.onQuestion != nil {
-				f.onQuestion()
-			}
 			q := humaninput.Question{QuestionID: id, PublicationKey: "review/" + id, Scope: humaninput.Scope{ProjectID: "project"}}
 			option, ok := f.answers[id]
 			if !ok {
@@ -385,9 +381,27 @@ func TestAcceptStopsWhenTheCheckoutHasCommitsTheRemoteLacks(t *testing.T) {
 func TestAcceptDeliversOnlyTheApprovedCommit(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, true)
-	f.onQuestion = func() { commitFile(t, f.epic, "late.txt", "late\n") }
-	if _, err := f.accept(t, "hiq_1"); err == nil {
+	ports := f.ports(t)
+	reviewHasChange := ports.ReviewHasChange
+	ports.ReviewHasChange = func(key, repoID, oid string) (bool, error) {
+		commitFile(t, f.epic, "late.txt", "late\n")
+		return reviewHasChange(key, repoID, oid)
+	}
+	if _, err := Accept(f.input("hiq_1"), ports); err == nil {
 		t.Fatal("delivered although the Epic moved after the check")
+	}
+	f.requireUnchanged(t, f.base)
+}
+
+func TestAcceptRechecksApprovalAfterItsTurnStarts(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, false)
+	f.onTurn = func() { f.answers["hiq_1"] = "avvis" }
+
+	_, err := f.accept(t, "hiq_1")
+	requireClass(t, err, string(workspace.ErrorApprovalNotGodta))
+	if f.turns != 1 || f.left != 1 {
+		t.Fatalf("turns: %d entered, %d left", f.turns, f.left)
 	}
 	f.requireUnchanged(t, f.base)
 }

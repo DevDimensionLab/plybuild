@@ -255,22 +255,47 @@ func (s Store) Done(id, claim string) (Lifecycle, error) {
 // DoneByHolder is Done for the session whose label holds the Assignment, the
 // actor it gave to take, without the claim. Repeating it writes nothing.
 func (s Store) DoneByHolder(id, actor string) (Lifecycle, error) {
+	return s.DoneBySession(id, actor, func() (string, error) { return "", nil })
+}
+
+func (s Store) DoneBySession(id, actor string, registeredName func() (string, error)) (Lifecycle, error) {
 	if err := checkTransition(s, id, 0); err != nil {
 		return Lifecycle{}, err
 	}
 	if !validLine(actor, maxActorRunes) {
 		return Lifecycle{}, invalidArguments("actor must be one line of 1 to 100 characters without control characters")
 	}
-	return s.transition(id, func(l Lifecycle) (*Event, error) {
-		switch {
-		case l.State == StateDone && l.Done.Actor == actor:
-			return nil, nil
-		case l.State == StateDone:
-			return nil, conflict(id + " is done")
-		case l.Holder == nil || l.Holder.Actor != actor:
-			return nil, conflict("this session does not hold " + id)
+	return s.updateAndArchive(id, func(_ Assignment, l Lifecycle, r record) (Lifecycle, bool, error) {
+		if l.State == StateDone && l.Done.Actor == actor {
+			return l, false, nil
 		}
-		return &Event{Kind: EventDone, Actor: actor, Claim: l.Holder.Claim}, nil
+		if l.Holder != nil && l.Holder.Actor == actor {
+			return s.appendEvents(l, r, Event{Kind: EventDone, Actor: actor, Claim: l.Holder.Claim})
+		}
+		if l.StartedAgent != nil && l.StartedAgent.By != "" {
+			name, err := registeredName()
+			if err != nil {
+				return l, false, err
+			}
+			if name == l.StartedAgent.By {
+				switch l.State {
+				case StateDone:
+					return l, false, nil
+				case StateTaken:
+					return s.appendEvents(l, r, Event{Kind: EventDone, Actor: l.Holder.Actor, Claim: l.Holder.Claim})
+				case StateAvailable:
+					claim, err := s.claim()
+					if err != nil {
+						return l, false, ioError("generate claim", err)
+					}
+					return s.appendEvents(l, r, Event{Kind: EventTaken, Actor: actor, Claim: claim}, Event{Kind: EventDone, Actor: actor, Claim: claim})
+				}
+			}
+		}
+		if l.State == StateDone {
+			return l, false, conflict(id + " is done")
+		}
+		return l, false, conflict("this session does not hold " + id)
 	})
 }
 
@@ -346,8 +371,14 @@ func requireAvailable(id string, l Lifecycle, revision int) error {
 // validate, let decide pick the event (nil for an idempotent repeat), append
 // it and replace the record atomically.
 func (s Store) transition(id string, decide func(Lifecycle) (*Event, error)) (Lifecycle, error) {
-	return s.updateLifecycle(id, func(_ Assignment, l Lifecycle, r record) (Lifecycle, bool, error) {
-		after, wrote, err := s.recordTransition(l, r, decide)
+	return s.updateAndArchive(id, func(_ Assignment, l Lifecycle, r record) (Lifecycle, bool, error) {
+		return s.recordTransition(l, r, decide)
+	})
+}
+
+func (s Store) updateAndArchive(id string, update func(Assignment, Lifecycle, record) (Lifecycle, bool, error)) (Lifecycle, error) {
+	return s.updateLifecycle(id, func(a Assignment, l Lifecycle, r record) (Lifecycle, bool, error) {
+		after, wrote, err := update(a, l, r)
 		if err == nil && after.State == StateDone {
 			if err := s.archiveCompleted(id); err != nil {
 				return Lifecycle{}, wrote, &Error{Class: ClassIOError, Detail: detail(err) + uncertainSuffix}

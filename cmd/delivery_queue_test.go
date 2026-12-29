@@ -95,6 +95,31 @@ func (f deliveryFixture) acceptInBackground(t *testing.T, epic string) <-chan ac
 	return done
 }
 
+func TestDeliveryAcceptRejectsInvalidArgumentsBeforeJoiningQueue(t *testing.T) {
+	t.Parallel()
+	f := newDeliveryFixture(t)
+	f.queue.dir = func() (string, error) {
+		t.Error("invalid delivery tried to enter the machine queue")
+		return "", fmt.Errorf("queue unavailable")
+	}
+	for _, test := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"approval", []string{"--approval", "hiq_12345678=godta"}, `approval_missing: cannot read approval "hiq_12345678=godta": human_input_invalid_arguments: expected one exact hiq_ question ID`},
+		{"missing approval", []string{"--approval", "hiq_" + strings.Repeat("0", 32)}, "approval_missing:"},
+		{"message", []string{"--mandate", "--message", " "}, "delivery_invalid_arguments:"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := f.delivery(t, append([]string{"accept", "epic", "--repo", "repo"}, test.args...)...)
+			if err == nil || !strings.HasPrefix(err.Error(), test.want) {
+				t.Fatalf("accept error %v, want %s", err, test.want)
+			}
+		})
+	}
+}
+
 func TestDeliveryAcceptWaitsForItsTurnPerRepoAndQueueShowsRunningAndWaiting(t *testing.T) {
 	t.Parallel()
 	f := newDeliveryFixture(t)

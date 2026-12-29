@@ -612,6 +612,60 @@ func TestAssignmentDoneWithoutClaimIsForTheSessionThatHoldsIt(t *testing.T) {
 	}
 }
 
+func TestAssignmentDoneByStarterRequiresSameProject(t *testing.T) {
+	registerSession(t, "", "other-project")
+	root, cwd := lifecycleWorkspace(t)
+	agentHelloJSON(t, &fakeAgentHerdr{}, filepath.Join(root, "b"), "--name", "planner", "--role", "planner", "--project", "b", "--repo", "b-app")
+	store := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	if _, err := store.SetStartedAgent("ASSIGNMENT-1", assignment.StartedAgent{Name: "delegate", Project: "a", Actor: "codex:delegate-session", By: "planner"}); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, cwd, "take", "ASSIGNMENT-1", "--revision", "0", "--as", "codex:delegate-session")
+
+	_, err := runAssignment(t, cwd, "", "done", "ASSIGNMENT-1")
+	requireAssignmentError(t, err, "assignment_conflict: this session does not hold ASSIGNMENT-1")
+
+	t.Setenv("CODEX_THREAD_ID", "planner-session")
+	agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "planner", "--role", "planner", "--project", "a", "--repo", "a-app")
+	for range 2 {
+		if out := mustRun(t, cwd, "done", "ASSIGNMENT-1"); out != "ASSIGNMENT-1 done revision 2\n" {
+			t.Fatalf("done %q", out)
+		}
+	}
+	var shown struct {
+		Lifecycle struct {
+			Events []map[string]any
+		}
+	}
+	decodeAssignmentJSON(t, mustRun(t, cwd, "show", "ASSIGNMENT-1", "--format", "json"), &shown)
+	event := shown.Lifecycle.Events[1]
+	if len(event) != 5 || event["kind"] != "done" || event["actor"] != "codex:delegate-session" || event["claim"] != shown.Lifecycle.Events[0]["claim"] {
+		t.Fatalf("done event: %+v", event)
+	}
+}
+
+func TestAssignmentMessageSenderCannotCloseItWithoutTheClaim(t *testing.T) {
+	registerSession(t, "", "planner-session")
+	root, cwd := lifecycleWorkspace(t)
+	agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "planner", "--role", "planner", "--project", "a", "--repo", "a-app")
+	store := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	message, err := store.AddMessage("Message", "Body", []string{"a-app"}, nil, "delegate", "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"available", "taken"} {
+		t.Run(state, func(t *testing.T) {
+			if state == "taken" {
+				mustRun(t, cwd, "take", message.ID, "--revision", "0", "--as", "codex:delegate-session")
+			}
+			_, err := runAssignment(t, cwd, "", "done", message.ID)
+			requireAssignmentError(t, err, "assignment_conflict: this session does not hold "+message.ID)
+		})
+	}
+	t.Setenv("CODEX_THREAD_ID", "delegate-session")
+	mustRun(t, cwd, "done", message.ID)
+}
+
 func TestAssignmentTakeInfersOnlyAnUnambiguousSession(t *testing.T) {
 	_, cwd := lifecycleWorkspace(t)
 	t.Setenv("CODEX_THREAD_ID", "thread-1")

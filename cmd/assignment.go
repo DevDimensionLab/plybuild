@@ -17,6 +17,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/knowledge"
 	"github.com/devdimensionlab/plybuild/internal/loop"
+	"github.com/devdimensionlab/plybuild/internal/origin"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -332,9 +333,9 @@ func newAssignmentCommand(register agentRegisterDependencies) *cobra.Command {
 
 	doneCommand := addFlags(&cobra.Command{
 		Use:   "done <ASSIGNMENT-n> [--claim <claim>]",
-		Short: "Mark a taken Assignment done; it moves to the archive view",
-		Long: "The holder marks the work done. In the same atomic write the Assignment leaves the available and taken views and appears in list --view archive. A closed delegate is retired when its starting Assignment is done and no open message to its name remains. Done is final; a follow-up is a new Assignment.\n" +
-			"Without --claim the session itself must hold the Assignment: it was taken --as <provider>:<session-id>, the session in CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. With --claim the claim printed by take decides, whoever runs the command.\n" +
+		Short: "Mark an Assignment done; it moves to the archive view",
+		Long: "The holder or the agent that started the delegate marks the work done. In the same atomic write the Assignment leaves the available and taken views and appears in list --view archive. A closed delegate is retired when its starting Assignment is done and no open message to its name remains. Done is final; a follow-up is a new Assignment.\n" +
+			"Without --claim, the session in CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID must hold the Assignment or be registered in its Project as the agent that started its delegate. With --claim the claim printed by take decides, whoever runs the command.\n" +
 			"Repeating it changes nothing. On an uncertain result (result unknown, run show) run show before anything else.",
 		Args: validate(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -353,7 +354,23 @@ func newAssignmentCommand(register agentRegisterDependencies) *cobra.Command {
 				var lifecycle assignment.Lifecycle
 				var err error
 				if holder != "" {
-					lifecycle, err = store.DoneByHolder(args[0], holder)
+					lifecycle, err = store.DoneBySession(args[0], holder, func() (string, error) {
+						agents, err := register.store()
+						if err != nil {
+							return "", err
+						}
+						writer, err := origin.Find(origin.Surroundings{
+							Actor: holder,
+							Post: func(actor string) (origin.Agent, bool, error) {
+								post, found, err := agents.Find(actor)
+								return origin.Agent{Name: post.Name, Actor: post.Actor, Project: post.Project}, found, err
+							},
+						})
+						if writer.Project != string(resolved.ID) {
+							return "", err
+						}
+						return writer.Agent, err
+					})
 				} else {
 					lifecycle, err = store.Done(args[0], claim)
 				}
@@ -365,7 +382,7 @@ func newAssignmentCommand(register agentRegisterDependencies) *cobra.Command {
 			})
 		},
 	})
-	doneCommand.Flags().StringVar(&claim, "claim", "", "claim printed by take (default: the session that holds the Assignment)")
+	doneCommand.Flags().StringVar(&claim, "claim", "", "claim printed by take (default: the holder or the agent that started the delegate)")
 
 	var read, unread bool
 	markCommand := addFlags(&cobra.Command{
