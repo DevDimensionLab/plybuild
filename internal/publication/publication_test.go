@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/devdimensionlab/plybuild/internal/filelock"
 )
 
 func reviewSource(t *testing.T) string {
@@ -74,6 +76,45 @@ func TestPublishRejectsInvalidReviewBeforeCreatingStore(t *testing.T) {
 				t.Fatalf("refusal created the publication store or it cannot be checked: %v", err)
 			}
 		})
+	}
+}
+
+func TestReviewIsProtectedByThePublicationLockWhileLinkingAQuestion(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "review.json"), []byte(`{"format_version":2,"title":"Review"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	checkLock := func() {
+		t.Helper()
+		lock, err := filelock.Acquire(filepath.Join(root, lockName), filelock.Options{Nonblocking: true})
+		if err == nil {
+			_ = lock.Release()
+		}
+		if !errors.Is(err, filelock.ErrBusy) {
+			t.Fatalf("publication lock while linking review: got %v, want busy", err)
+		}
+	}
+	var linkedRun string
+	store := Open(root).WithReviewStored(func(review View) {
+		if _, err := os.Stat(filepath.Join(review.Path, "review.json")); err != nil {
+			t.Fatal(err)
+		}
+		checkLock()
+		linkedRun = review.Run
+	})
+	run, err := store.Publish(Request{Project: "a", Category: ReviewCategory, Dir: source, Entry: "review.json", Title: "Review"})
+	if err != nil || linkedRun == "" || linkedRun != run.Run {
+		t.Fatalf("published %q, linked %q: %v", run.Run, linkedRun, err)
+	}
+	called := false
+	err = store.WithReview("a", ReviewKey(run.Run), func() error {
+		checkLock()
+		called = true
+		return nil
+	})
+	if err != nil || !called {
+		t.Fatalf("link existing review: called %t, %v", called, err)
 	}
 }
 

@@ -281,36 +281,44 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 		}
 		return q, true, nil
 	}
-	if q, found, e := existing(); found {
-		return q, e
-	}
-	if e := checkPlans(*project, draft.Plans); e != nil {
-		return Question{}, e
-	}
 	var out Question
 	created := false
-	e = withLock(st, func() error {
-		q, found, e := existing()
-		if found {
+	writeQuestion := func() error {
+		if q, found, e := existing(); found {
 			out = q
 			return e
 		}
-		if e := scopeStillRegistered(d, root, draft); e != nil {
+		if e := checkPlans(*project, draft.Plans); e != nil {
 			return e
 		}
-		for _, kind := range stateKinds {
-			if _, err := os.Lstat(factPath(st, kind, record.QuestionID)); !os.IsNotExist(err) {
-				return invalidState("question " + record.QuestionID + " has remaining state; run workspace clean before publishing it again")
+		return withLock(st, func() error {
+			q, found, e := existing()
+			if found {
+				out = q
+				return e
 			}
-		}
-		record.CreatedAtUTC = d.now()
-		if e = publish(questionPath(st, record.QuestionID), record); e != nil {
+			if e := scopeStillRegistered(d, root, draft); e != nil {
+				return e
+			}
+			for _, kind := range stateKinds {
+				if _, err := os.Lstat(factPath(st, kind, record.QuestionID)); !os.IsNotExist(err) {
+					return invalidState("question " + record.QuestionID + " has remaining state; run workspace clean before publishing it again")
+				}
+			}
+			record.CreatedAtUTC = d.now()
+			if e = publish(questionPath(st, record.QuestionID), record); e != nil {
+				return e
+			}
+			created = true
+			out, e = view(st, record.QuestionID)
 			return e
-		}
-		created = true
-		out, e = view(st, record.QuestionID)
-		return e
-	})
+		})
+	}
+	if d.WithPublication == nil {
+		e = writeQuestion()
+	} else {
+		e = d.WithPublication(*project, draft.PublicationKey, writeQuestion)
+	}
 	if e != nil && errorCode(e) == "" {
 		return out, fail(CodeOutcomeUnknown, "publication did not complete: "+e.Error()+"; ask again with the same publication key")
 	}
@@ -366,13 +374,13 @@ func errorCode(e error) string {
 
 var states = map[string]bool{StateWaiting: true, StateAnswered: true, StateReceived: true, StateContinued: true, StateWithdrawn: true}
 
-func PublicationQuestionPending(work workspace.ProjectWork, key string) (bool, error) {
+func PublicationQuestion(work workspace.ProjectWork, key string) (Question, error) {
 	id := questionIDFor(work.Workspace, string(work.Project), key)
 	q, err := view(store{work}, id)
 	if errorCode(err) == CodeNotFound {
-		return false, nil
+		return Question{}, nil
 	}
-	return q.State == StateWaiting || q.State == StateAnswered, err
+	return q, err
 }
 
 // WaitingQuestionActors reads only the questions that wait for an answer.

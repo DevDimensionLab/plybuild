@@ -13,6 +13,8 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
+const ApprovalOptionID = "godta"
+
 // Ports are the operations a delivery borrows from the workspace: reading a
 // question and its review package, the Epic squash integration, the Task
 // journals and the push of the target branch to the registered remote.
@@ -287,7 +289,7 @@ func checkApproval(p Ports, q humaninput.Question, project, repo, head string, o
 	if q.Answer == nil {
 		return "", workspace.WorkError(workspace.ErrorApprovalMissing, "question "+q.QuestionID+" has no recorded answer", nil)
 	}
-	if q.Answer.OptionID == nil || *q.Answer.OptionID != "godta" {
+	if q.Answer.OptionID == nil || *q.Answer.OptionID != ApprovalOptionID {
 		return "", workspace.WorkError(workspace.ErrorApprovalNotGodta, "the recorded answer to "+q.QuestionID+" is not godta", nil)
 	}
 	if !q.Answer.WithinApprovalWindow(p.Now()) {

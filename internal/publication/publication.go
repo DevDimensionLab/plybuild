@@ -170,11 +170,12 @@ type ListResult struct {
 
 // Store reads and writes the publications of one root directory.
 type Store struct {
-	root                  string
-	now                   func() time.Time
-	planDone              func(id string) bool
-	reviewQuestionPending func(key string) (bool, error)
-	approvedDeliveries    func() (map[string][]string, error)
+	root               string
+	now                func() time.Time
+	planDone           func(id string) bool
+	removeReview       func(View, func() error) error
+	reviewStored       func(View)
+	approvedDeliveries func() (map[string][]string, error)
 }
 
 // Open returns the store for root, the absolute publications directory.
@@ -189,8 +190,13 @@ func (s Store) WithPlanDone(done func(id string) bool) Store {
 	return s
 }
 
-func (s Store) WithReviewQuestionPending(pending func(key string) (bool, error)) Store {
-	s.reviewQuestionPending = pending
+func (s Store) WithReviewRemoval(remove func(View, func() error) error) Store {
+	s.removeReview = remove
+	return s
+}
+
+func (s Store) WithReviewStored(stored func(View)) Store {
+	s.reviewStored = stored
 	return s
 }
 
@@ -469,7 +475,10 @@ func (s Store) store(r Request, relative string, files []sourceFile, withCommit 
 		return View{}, err
 	}
 	v := newView(p, filepath.Join(directory, run))
-	if err := s.prune(directory, r.Category); err != nil {
+	if r.Category == ReviewCategory && s.reviewStored != nil {
+		s.reviewStored(v)
+	}
+	if err := s.prune(directory, r.Category, ""); err != nil {
 		return v, &Error{Class: ClassIOError, Detail: fmt.Sprintf("run %s was stored; removing older runs failed: %s", run, err)}
 	}
 	return v, nil
@@ -635,16 +644,23 @@ func after(runs []string, through string) []string {
 	return visible
 }
 
-func (s Store) prune(directory, category string) error {
+func (s Store) prune(directory, category, onlyRun string) error {
 	runs, err := runNames(directory)
 	if err != nil {
 		return err
 	}
 	var approved map[string][]string
-	if category == ReviewCategory && len(runs) > keepWithout && s.approvedDeliveries != nil {
-		approved, err = s.approvedDeliveries()
+	var share Share
+	if category == ReviewCategory && len(runs) > keepWithout {
+		share, _, err = readShare(directory)
 		if err != nil {
-			return ioError("read approved deliveries", err)
+			return err
+		}
+		if s.approvedDeliveries != nil {
+			approved, err = s.approvedDeliveries()
+			if err != nil {
+				return ioError("read approved deliveries", err)
+			}
 		}
 	}
 	kept := 0
@@ -656,20 +672,22 @@ func (s Store) prune(directory, category string) error {
 		if len(approved[ReviewKey(p.Run)]) != 0 {
 			continue
 		}
-		if kept++; kept <= keepWithout {
+		if kept++; kept <= keepWithout || onlyRun != "" && p.Run != onlyRun {
 			continue
 		}
-		if p.Category == ReviewCategory && s.reviewQuestionPending != nil {
-			pending, err := s.reviewQuestionPending(ReviewKey(p.Run))
-			if err != nil {
-				return ioError("read review question for "+p.Run, err)
-			}
-			if pending {
-				continue
-			}
+		if share.Run == p.Run && share.open() {
+			continue
 		}
-		if err := os.RemoveAll(filepath.Join(directory, p.Run)); err != nil {
-			return ioError("remove run "+p.Run, err)
+		path := filepath.Join(directory, p.Run)
+		remove := func() error { return os.RemoveAll(path) }
+		var removeErr error
+		if category == ReviewCategory && s.removeReview != nil {
+			removeErr = s.removeReview(newView(p, path), remove)
+		} else {
+			removeErr = remove()
+		}
+		if removeErr != nil {
+			return ioError("remove run "+p.Run, removeErr)
 		}
 	}
 	return nil

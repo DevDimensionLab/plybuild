@@ -3988,7 +3988,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workflow input ask --publication review/export --activity-id export --activity-title 'Document export' --text 'What should the section be called?' --reason 'The section needs a name.' --format text\n  ply workflow input list --workspace /physical/workspace --project ply\n  ply workflow input wait QUESTION_ID --workspace /physical/workspace --timeout-seconds 300",
+        "example": "  ply workflow input ask --publication 'review/<run>' --activity-id export --activity-title 'Document export' --text 'What should the section be called?' --reason 'The section needs a name.' --format text\n  ply workflow input list --workspace /physical/workspace --project ply\n  ply workflow input wait QUESTION_ID --workspace /physical/workspace --timeout-seconds 300",
         "flags": [
           {
             "annotations": {
@@ -4032,7 +4032,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workflow input ask --publication review/export --activity-id export --activity-title 'Document export' --text 'Which section should we write?' --reason 'The format needs documentation.' --option short --label 'Short note' --consequence 'One paragraph.' --option full --label 'Full reference' --consequence 'One section.' --format text",
+        "example": "  ply workflow input ask --publication 'review/<run>' --activity-id export --activity-title 'Document export' --text 'Which section should we write?' --reason 'The format needs documentation.' --option short --label 'Short note' --consequence 'One paragraph.' --option full --label 'Full reference' --consequence 'One section.' --format text",
         "flags": [
           {
             "annotations": {},
@@ -4266,7 +4266,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Publish a question with --publication review/<run>, --activity-id, --activity-title, --text and --reason. Use the lowercase run ID of the review package. For a choice question, repeat --option, --label and --consequence 2\u20135 times each. The first ID, label and consequence form the first option, and so on. Ply adds the option annet (Annet) last; its answer carries the human's text. The ID annet and the label Annet are reserved. Omit all three for an exact text answer. The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. Repeat --plan PLAN-n or --plan PLAN-n/step for up to 32 distinct plan or step references in the Project that wait on this question (plans in a JSON draft). Repeating the same key and content returns the original question. Changed content needs a new key. Use --format text for one question_id line, or --format json for the full result. An explicit --file requires --workspace and takes a schema 1 JSON draft with publication_key set to review/<run> instead of the question flags. Both output formats print the full JSON result with --file.",
+        "long": "Publish a question with --publication review/<run>, --activity-id, --activity-title, --text and --reason. Use the lowercase run ID of an existing review package. For a choice question, repeat --option, --label and --consequence 2\u20135 times each. The first ID, label and consequence form the first option, and so on. Ply adds the option annet (Annet) last; its answer carries the human's text. The ID annet and the label Annet are reserved. Omit all three for an exact text answer. The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. Use --task for an existing Task and repeat --backlog-item for up to 32 existing backlog items in the Project that wait on the answer. Repeat --plan PLAN-n or --plan PLAN-n/step for up to 32 distinct plan or step references in the Project that wait on this question (plans in a JSON draft). Repeating the same key and content returns the original question. Changed content needs a new key. Use --format text for one question_id line, or --format json for the full result. An explicit --file requires --workspace and takes a schema 1 JSON draft with publication_key set to review/<run> instead of the question flags. Both output formats print the full JSON result with --file.",
         "path": "ply workflow input ask",
         "runnable": true,
         "short": "Publish, or find again, one question for a review package",

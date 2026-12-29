@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 // Schema 1 of cooperative_agent_v1. Nullable fields are always present as
@@ -290,8 +291,9 @@ type ErrorResult struct {
 }
 
 type Dependencies struct {
-	Workspace taskwork.Dependencies
-	Now       func() time.Time
+	Workspace       taskwork.Dependencies
+	Now             func() time.Time
+	WithPublication func(workspace.ProjectRecord, string, func() error) error
 	// AnswerRecorded observes a newly published answer after releasing the question lock.
 	AnswerRecorded func(Question)
 	// WaitingChanged observes a question that newly started or stopped

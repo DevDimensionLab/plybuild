@@ -214,22 +214,69 @@ func (s Store) ReviewHasChange(project, key, repo, head string) (bool, error) {
 	if !ok || run == "" {
 		return false, fmt.Errorf("%q is not a review publication key", key)
 	}
-	runs, err := s.List(Filter{Category: ReviewCategory, All: true, Modules: true})
+	review, err := s.reviewByKey(project, key, false)
 	if err != nil {
 		return false, err
+	}
+	if review == nil {
+		return false, fmt.Errorf("no review matches %s in Project %s", key, project)
+	}
+	return review.hasChange(func(changeRepo, changeHead string) bool { return changeRepo == repo && changeHead == head })
+}
+
+func (s Store) reviewByKey(project, key string, includeWithdrawn bool) (*View, error) {
+	runs, err := s.list(Filter{Category: ReviewCategory, All: true, Modules: true}, includeWithdrawn)
+	if err != nil {
+		return nil, err
 	}
 	var review *View
 	for _, v := range runs.Items {
 		if v.Project == project && v.Category == ReviewCategory && ReviewKey(v.Run) == key {
 			if review != nil {
-				return false, fmt.Errorf("more than one review matches %s in Project %s", key, project)
+				return nil, fmt.Errorf("more than one review matches %s in Project %s", key, project)
 			}
 			review = &v
 		}
 	}
-	if review == nil {
-		return false, fmt.Errorf("no review matches %s in Project %s", key, project)
+	return review, nil
+}
+
+func (s Store) PruneReview(project, key string) error {
+	if _, err := os.Stat(s.root); errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
+	return s.locked(func() error {
+		review, err := s.reviewByKey(project, key, true)
+		if err != nil || review == nil {
+			return err
+		}
+		return s.prune(filepath.Dir(review.Path), ReviewCategory, review.Run)
+	})
+}
+
+func (s Store) WithReview(project, key string, fn func() error) error {
+	return s.locked(func() error {
+		review, err := s.reviewByKey(project, key, true)
+		if err != nil {
+			return err
+		}
+		if review == nil {
+			return &Error{Class: ClassNotFound, Detail: "review package " + key + " does not exist in project " + project}
+		}
+		return fn()
+	})
+}
+
+func (review View) HasDeliveryChanges() (bool, error) {
+	directory := filepath.Dir(review.Path)
+	withdrawal, withdrawn, err := readWithdrawal(directory)
+	if err != nil || withdrawn && review.Run <= withdrawal.Through {
+		return false, err
+	}
+	return review.hasChange(func(repo, head string) bool { return repo != "" && head != "" })
+}
+
+func (review View) hasChange(matches func(repo, head string) bool) (bool, error) {
 	raw, err := os.ReadFile(filepath.Join(review.Path, reviewManifest))
 	if err != nil {
 		return false, ioError("read "+reviewManifest, err)
@@ -246,7 +293,7 @@ func (s Store) ReviewHasChange(project, key, repo, head string) (bool, error) {
 	}
 	for _, row := range rows {
 		var change struct{ Repo, Head string }
-		if json.Unmarshal(row, &change) == nil && change.Repo == repo && change.Head == head {
+		if json.Unmarshal(row, &change) == nil && matches(change.Repo, change.Head) {
 			return true, nil
 		}
 	}

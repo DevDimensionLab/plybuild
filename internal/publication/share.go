@@ -224,7 +224,7 @@ func (s Store) locked(f func() error) error {
 	}
 	err = f()
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
-		err = &Error{Class: ClassIOError, Detail: "the share was stored; releasing the lock failed"}
+		err = ioError("release publication lock", releaseErr)
 	}
 	return err
 }

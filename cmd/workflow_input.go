@@ -138,13 +138,14 @@ func (f questionDraftFlags) prepare(requirePublication bool) (humaninput.Questio
 }
 
 func newWorkflowInputAskCommand(d humaninput.Dependencies, display questionDisplay) *cobra.Command {
+	d.WithPublication = withQuestionReview
 	var f inputFlags
 	var question questionDraftFlags
 	var file, task, project, repo string
 	ask := &cobra.Command{
 		Use:   "ask",
 		Short: "Publish, or find again, one question for a review package",
-		Long: "Publish a question with --publication review/<run>, --activity-id, --activity-title, --text and --reason. Use the lowercase run ID of the review package. " +
+		Long: "Publish a question with --publication review/<run>, --activity-id, --activity-title, --text and --reason. Use the lowercase run ID of an existing review package. " +
 			"For a choice question, repeat --option, --label and --consequence 2–5 times each. The first ID, label and consequence form the first option, and so on. Ply adds the option annet (Annet) last; its answer carries the human's text. The ID annet and the label Annet are reserved. Omit all three for an exact text answer. " +
 			"The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. " +
 			"With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. " +
@@ -152,7 +153,7 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies, display questionDispl
 			"Repeating the same key and content returns the original question. Changed content needs a new key. " +
 			"Use --format text for one question_id line, or --format json for the full result. " +
 			"An explicit --file requires --workspace and takes a schema 1 JSON draft with publication_key set to review/<run> instead of the question flags. Both output formats print the full JSON result with --file.",
-		Example: "  ply workflow input ask --publication review/export --activity-id export --activity-title 'Document export' --text 'Which section should we write?' --reason 'The format needs documentation.' --option short --label 'Short note' --consequence 'One paragraph.' --option full --label 'Full reference' --consequence 'One section.' --format text",
+		Example: "  ply workflow input ask --publication 'review/<run>' --activity-id export --activity-title 'Document export' --text 'Which section should we write?' --reason 'The format needs documentation.' --option short --label 'Short note' --consequence 'One paragraph.' --option full --label 'Full reference' --consequence 'One section.' --format text",
 		Args:    exactArgs(0, "ask takes no positional arguments"),
 		RunE: func(c *cobra.Command, _ []string) error {
 			if e := f.check(false); e != nil {
@@ -270,7 +271,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 		Use:   "input",
 		Short: "Publish and answer necessary human input for an ordinary cooperative agent",
 		Long:  "Mode cooperative_agent_v1, schema 1. An ordinary Claude or Codex agent publishes one necessary question (2-5 fixed choices plus Ply's Annet, or one exact short text) for a named activity in a registered project, with an optional existing Task. A configured app discovers questions with list/show, previews and applies one immutable answer, and reads status after a lost reply. The agent waits, acknowledges the exact answer and reports its use. Answer apply sends a Ply message to the asking agent's name in the question's Project, using the delivery rules of ply agent message send, and can request a wake job for linked backlog items. These commands create no Task. Reads create no files or locks. The contract bundle is schemas/workflow-human-input-v1.",
-		Example: "  ply workflow input ask --publication review/export --activity-id export --activity-title 'Document export' --text 'What should the section be called?' --reason 'The section needs a name.' --format text\n" +
+		Example: "  ply workflow input ask --publication 'review/<run>' --activity-id export --activity-title 'Document export' --text 'What should the section be called?' --reason 'The section needs a name.' --format text\n" +
 			"  ply workflow input list --workspace /physical/workspace --project ply\n" +
 			"  ply workflow input wait QUESTION_ID --workspace /physical/workspace --timeout-seconds 300",
 		PersistentPreRunE: func(_ *cobra.Command, _ []string) error { return nil },
@@ -513,6 +514,9 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 				} else {
 					q, e = humaninput.Acknowledge(d, root, args[0], rid, sha)
 				}
+				if e == nil {
+					e = pruneClosedQuestionReview(q, d.Now)
+				}
 				return writeInputOrArgs(c, root, q, e)
 			},
 		}
@@ -548,6 +552,9 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 				return inputInvalid("--reason is required")
 			}
 			q, e := humaninput.Withdraw(displayed(d, c, withdrawFlags.workspace, display), withdrawFlags.workspace, args[0], reason)
+			if e == nil {
+				e = pruneClosedQuestionReview(q, d.Now)
+			}
 			return writeInputOrArgs(c, withdrawFlags.workspace, q, e)
 		},
 	}

@@ -1114,7 +1114,7 @@ func TestPublicationRetentionKeepsReviewUntilAnswerIsAcknowledged(t *testing.T) 
 		"review.json": `{"format_version":2,"title":"Review"}`,
 	})
 	synctest.Test(t, func(t *testing.T) {
-		args := []string{"--repo", "a-app", "--category", "review", "--dir", dir, "--entry", "review.json", "--title", "Review"}
+		args := []string{"--category", "review", "--dir", dir, "--entry", "review.json", "--title", "Review"}
 		ask := append([]string{"publish", "--project", "a", "--format", "json"}, args...)
 		ask = append(ask, "--activity-id", "review", "--activity-title", "Review", "--text", "Godta?", "--reason", "Saken venter.")
 		out, err := runPublication(t, origin, ask...)
@@ -1131,7 +1131,7 @@ func TestPublicationRetentionKeepsReviewUntilAnswerIsAcknowledged(t *testing.T) 
 			if err != nil || q.State != state || q.PublicationKey != publication.ReviewKey(published.Run) {
 				t.Fatalf("question: state %q, publication %q, error %v", q.State, q.PublicationKey, err)
 			}
-			result := listJSON(t, origin, "--project", "a", "--repo", "a-app", "--category", "review", "--all")
+			result := listJSON(t, origin, "--project", "a", "--category", "review", "--all")
 			var got []string
 			for _, item := range result.Items {
 				got = append(got, item.Run)
@@ -1157,12 +1157,141 @@ func TestPublicationRetentionKeepsReviewUntilAnswerIsAcknowledged(t *testing.T) 
 		fourth := publishJSON(t, origin, args...)
 		checkRuns(humaninput.StateAnswered, fourth.Run, third.Run, published.Run)
 
-		if _, err := humaninput.Acknowledge(deps, root, published.QuestionID, "", ""); err != nil {
+		if _, err := hiRun(t, deps, "acknowledge", published.QuestionID, "--workspace", root); err != nil {
 			t.Fatal(err)
 		}
-		fifth := publishJSON(t, origin, args...)
-		checkRuns(humaninput.StateReceived, fifth.Run, fourth.Run)
+		checkRuns(humaninput.StateReceived, fourth.Run, third.Run)
+		if _, err := os.Stat(published.Path); !os.IsNotExist(err) {
+			t.Fatalf("closed review remains on disk: %v", err)
+		}
 	})
+}
+
+func TestWorkflowInputAskRefusesAPrunedReview(t *testing.T) {
+	registerSession(t, "", "review-publisher")
+	root := createWorkspaceWithQuestionRepos(t)
+	origin := filepath.Join(root, "a", "app")
+	t.Chdir(origin)
+	dir := producerDir(t, root, "review", map[string]string{"review.json": `{"format_version":2,"title":"Review"}`})
+	args := []string{"--category", "review", "--dir", dir, "--entry", "review.json", "--title", "Review"}
+	pruned := publishJSON(t, origin, args...)
+	for range 2 {
+		publishJSON(t, origin, args...)
+	}
+	if _, err := os.Stat(pruned.Path); !os.IsNotExist(err) {
+		t.Fatalf("review to ask about must have been pruned: %v", err)
+	}
+	key := publication.ReviewKey(pruned.Run)
+	draft := humaninput.QuestionDraft{
+		Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, PublicationKey: key,
+		ProjectID: "a", ActivityID: "review", ActivityTitle: "Review", OriginCWD: origin, Provider: "codex",
+		Text: "Which format?", Reason: "Choose a format.", AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{},
+	}
+	path := filepath.Join(root, "draft.json")
+	if err := os.WriteFile(path, mustRaw(t, draft), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps := humaninput.SystemDependencies()
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"flags", []string{"--project", "a", "--publication", key, "--activity-id", draft.ActivityID, "--activity-title", draft.ActivityTitle, "--text", draft.Text, "--reason", draft.Reason}},
+		{"file", []string{"--file", path}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"ask", "--workspace", root}, tc.args...)
+			out, err := hiRun(t, deps, args...)
+			var refusal humaninput.ErrorResult
+			if err == nil || json.Unmarshal(out, &refusal) != nil || refusal.Code != humaninput.CodeNotFound || !strings.Contains(refusal.Detail, key) {
+				t.Fatalf("ask for pruned review: %s, %v", out, err)
+			}
+		})
+	}
+	cards, err := humaninput.List(deps, root, humaninput.ListQuery{ProjectID: "a"})
+	if err != nil || len(cards.Questions) != 0 {
+		t.Fatalf("ask for a pruned review created a card: %+v, %v", cards.Questions, err)
+	}
+}
+
+func TestPublicationRetentionOnReviewQuestionClosure(t *testing.T) {
+	registerSession(t, "", "review-publisher")
+	for _, tc := range []struct {
+		name, verb string
+		args       []string
+		changes    string
+		newer      int
+		keep       bool
+		sharing    bool
+	}{
+		{name: "withdraw old review", verb: "withdraw", args: []string{"--reason", "No answer needed"}, newer: 2},
+		{name: "continue from answer", verb: "continue", args: []string{"--summary", "Used the answer"}, newer: 2},
+		{name: "withdraw latest review", verb: "withdraw", args: []string{"--reason", "No answer needed"}, keep: true},
+		{name: "withdraw review being shared", verb: "withdraw", args: []string{"--reason", "No answer needed"}, newer: 2, keep: true, sharing: true},
+		{name: "acknowledge delivery approval", verb: "acknowledge", newer: 2, keep: true,
+			changes: `,"changes":[{"repo":"a-app","head":"` + strings.Repeat("a", 40) + `"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := createWorkspaceWithQuestionRepos(t)
+			origin := filepath.Join(root, "a", "app")
+			t.Chdir(origin)
+			dir := producerDir(t, root, "review", map[string]string{
+				"review.json": `{"format_version":2,"title":"Review"` + tc.changes + `}`,
+			})
+			synctest.Test(t, func(t *testing.T) {
+				args := []string{"--repo", "a-app", "--module", "app/component", "--agent", "plan", "--category", "review", "--dir", dir, "--entry", "review.json", "--title", "Review"}
+				ask := append([]string{"publish", "--project", "a", "--format", "json"}, args...)
+				ask = append(ask, "--activity-id", "review", "--activity-title", "Review", "--text", "Godta?", "--reason", "Saken venter.")
+				out, err := runPublication(t, origin, ask...)
+				var published struct {
+					publication.View
+					QuestionID string `json:"question_id"`
+				}
+				if err != nil || json.Unmarshal([]byte(out), &published) != nil || published.QuestionID == "" {
+					t.Fatalf("publish review: %s, %v", out, err)
+				}
+				for range tc.newer {
+					publishJSON(t, origin, args...)
+				}
+				if tc.sharing {
+					project, err := workspace.ResolveDefinedProject(workspace.SystemDependenciesAt(origin), "a")
+					if err != nil {
+						t.Fatal(err)
+					}
+					s, err := openProjectPublications(project, root, time.Now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					p := publication.Path{Repo: published.Repo, Module: published.Module, Category: published.Category, Agent: published.Agent}
+					if _, started, err := s.ReserveShare("a", p, published.Run, "review-publisher"); err != nil || !started {
+						t.Fatalf("reserve share: started %t, %v", started, err)
+					}
+				}
+				deps := humaninput.SystemDependencies()
+				if tc.verb != "withdraw" {
+					preview, err := humaninput.PreviewAnswer(deps, root, published.QuestionID, "answer-review", humaninput.AnswerValue{
+						AnswerKind: humaninput.AnswerChoice, OptionID: ptrTo(delivery.ApprovalOptionID),
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if status, err := humaninput.Apply(deps, root, preview.Request); err != nil || status.State != humaninput.StatusRecorded {
+						t.Fatalf("answer review: %s, %v", status.State, err)
+					}
+				}
+				close := append([]string{tc.verb, published.QuestionID, "--workspace", root}, tc.args...)
+				for range 2 {
+					if _, err := hiRun(t, deps, close...); err != nil {
+						t.Fatal(err)
+					}
+					_, err := os.Stat(published.Path)
+					if tc.keep && err != nil || !tc.keep && !os.IsNotExist(err) {
+						t.Fatalf("review after %s: stat error %v, want kept %t", tc.verb, err, tc.keep)
+					}
+				}
+			})
+		})
+	}
 }
 
 const donePlanSnapshot = `{"title":"Ferdig","goal":"Mål","scope":"Omfang","owner":"ply-epic","selection":"selected","status":"done",

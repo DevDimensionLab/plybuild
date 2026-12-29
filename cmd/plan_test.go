@@ -497,7 +497,7 @@ func TestPlanReadbacksReportBrokenQuestionsAndKeepValidLinks(t *testing.T) {
 	if _, err := runPlan(t, repo, planV1Snapshot, "add", "--actor", "a", "--reason", "r"); err != nil {
 		t.Fatal(err)
 	}
-	card, err := hiRun(t, d, "ask", "--publication", "review/plan-readback", "--activity-id", "review", "--activity-title", "Review", "--text", "Which format?", "--reason", "Choose format", "--plan", "PLAN-1")
+	card, err := hiRun(t, d, "ask", "--publication", hiPublishReview(t, root, "ply"), "--activity-id", "review", "--activity-title", "Review", "--text", "Which format?", "--reason", "Choose format", "--plan", "PLAN-1")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentlaunch"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
@@ -116,20 +117,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 		if resolved, root, err = resolvePublicationProject(d, project); err != nil {
 			return publication.Store{}, err
 		}
-		directory, err := resolved.Data().Publications()
-		if err != nil {
-			return publication.Store{}, err
-		}
-		return publication.Open(directory).
-			WithPlanDone(publicationPlanDone(resolved)).
-			WithApprovedDeliveries(func() (map[string][]string, error) { return approvedDeliveriesByKey(resolved) }).
-			WithReviewQuestionPending(func(key string) (bool, error) {
-				work, err := resolved.Work(root)
-				if err != nil {
-					return false, err
-				}
-				return humaninput.PublicationQuestionPending(work, key)
-			}), nil
+		return openProjectPublications(resolved, root, time.Now)
 	}
 	readback := func(cmd *cobra.Command, v publication.View) error {
 		if format == "json" {
@@ -207,6 +195,15 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 				request.Actor = os.Getenv("PLY_ACTOR")
 			}
 			request.ConversationID = publisherConversation()
+			var questionID string
+			var askErr error
+			var createdQuestion humaninput.Question
+			if ask {
+				deps.WaitingChanged = func(q humaninput.Question) { createdQuestion = q }
+				s = s.WithReviewStored(func(v publication.View) {
+					questionID, askErr = question.ask(deps, v.Run)
+				})
+			}
 			var v publication.View
 			if len(request.Deliveries) != 0 {
 				slices.Sort(request.Deliveries)
@@ -218,12 +215,10 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 				return err
 			}
 			recordLoopMaterial(d, cmd.ErrOrStderr(), loop.Material{Effect: loop.Created, Kind: loop.PublicationMaterial, Project: v.Project, Repo: v.Repo, Module: v.Publication.Module, Agent: v.Agent, Category: v.Category, Run: v.Run})
-			var questionID string
-			if ask {
-				var askErr error
-				questionID, askErr = question.ask(displayed(deps, cmd, question.root, display), v.Run)
-				err = errors.Join(err, askErr)
+			if createdQuestion.QuestionID != "" {
+				display(cmd.ErrOrStderr(), question.root, createdQuestion)
 			}
+			err = errors.Join(err, askErr)
 			if writeErr := writePublicationPublish(cmd.OutOrStdout(), format, v, questionID); writeErr != nil && err == nil {
 				err = &publication.Error{Class: publication.ClassIOError, Detail: fmt.Sprintf("run %s was stored; writing its readback failed", v.Run)}
 			}

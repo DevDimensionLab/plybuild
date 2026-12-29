@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/delivery"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
@@ -11,6 +13,64 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
+
+func withQuestionReview(project workspace.ProjectRecord, key string, fn func() error) error {
+	directory, err := project.Data().Publications()
+	if err != nil {
+		return err
+	}
+	err = publication.Open(directory).WithReview(string(project.ID), key, fn)
+	if e, ok := errors.AsType[*publication.Error](err); ok && e.Class == publication.ClassNotFound {
+		return &humaninput.Error{Code: humaninput.CodeNotFound, Detail: e.Detail}
+	}
+	return err
+}
+
+func openProjectPublications(project workspace.ProjectRecord, root string, now func() time.Time) (publication.Store, error) {
+	directory, err := project.Data().Publications()
+	if err != nil {
+		return publication.Store{}, err
+	}
+	return publication.Open(directory).
+		WithPlanDone(publicationPlanDone(project)).
+		WithApprovedDeliveries(func() (map[string][]string, error) { return approvedDeliveriesByKey(project) }).
+		WithReviewRemoval(func(review publication.View, remove func() error) error {
+			work, err := project.Work(root)
+			if err != nil {
+				return err
+			}
+			return humaninput.WithStoreLock(work, func() error {
+				q, err := humaninput.PublicationQuestion(work, publication.ReviewKey(review.Run))
+				if err != nil || q.State == humaninput.StateWaiting || q.State == humaninput.StateAnswered {
+					return err
+				}
+				if q.Answer != nil && q.Answer.OptionID != nil && *q.Answer.OptionID == delivery.ApprovalOptionID && q.Answer.WithinApprovalWindow(now()) {
+					if needed, err := review.HasDeliveryChanges(); err != nil || needed {
+						return err
+					}
+				}
+				return remove()
+			})
+		}), nil
+}
+
+func pruneClosedQuestionReview(q humaninput.Question, now func() time.Time) error {
+	if !isReviewPublicationKey(q.PublicationKey) {
+		return nil
+	}
+	project, err := workspace.ResolveDefinedProject(workspace.SystemDependenciesAt(q.Workspace), workspace.ProjectID(q.Scope.ProjectID))
+	if err != nil {
+		return err
+	}
+	if now == nil {
+		now = time.Now
+	}
+	s, err := openProjectPublications(project, q.Workspace, now)
+	if err != nil {
+		return err
+	}
+	return s.PruneReview(q.Scope.ProjectID, q.PublicationKey)
+}
 
 type publicationQuestion struct {
 	root  string
@@ -32,7 +92,7 @@ func preparePublicationQuestion(d humaninput.Dependencies, r publication.Request
 		return publicationQuestion{}, inputInvalid(listed + " " + verb + " to a question, which requires --activity-id, --activity-title, --text and --reason; to publish without a question, leave out " + listed)
 	}
 	if len(flags.ids) == 0 && len(flags.labels) == 0 && len(flags.consequences) == 0 {
-		flags.ids = []string{"godta", "avvis"}
+		flags.ids = []string{delivery.ApprovalOptionID, "avvis"}
 		flags.labels = []string{"Godta (anbefalt)", "Avvis"}
 		flags.consequences = []string{"Pakken godkjennes.", "Pakken avvises."}
 	}
