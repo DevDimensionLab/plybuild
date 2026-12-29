@@ -9070,7 +9070,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workspace project refresh ply --format json\n  ply workspace project refresh ply --request --format json",
+        "example": "  ply workspace project refresh ply --format json\n  ply workspace project refresh ply --request --wish='Flytt boksen' --format json",
         "flags": [
           {
             "annotations": {},
@@ -9114,6 +9114,19 @@
             "shorthand_deprecated": "",
             "type": "bool",
             "usage": "ask the owner to refresh the registration, unless a request is open"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "wish",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "include a wish in the message to the owner (requires --request)"
           }
         ],
         "has_args_validator": true,
@@ -9122,7 +9135,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Show the owner of a Project, the result of 'ply workspace repo check' for it, the open request to the owner to refresh the registration, when the last request was done and the owner's reply to it (last_reply, read it with ply assignment show). With --request, when no request to the owner is open, Ply stores one message to the owner, from ply:project-refresh with the ref project-refresh:<project>, naming the Project and the skill ply-project-setup, and delivers it once as 'ply agent message send' does; the command answers at once and starts no agent or job. Looking for an open request and storing a new one hold the assignments lock together, so overlapping calls store one message, and only the call that stored it delivers it. A request is open until its message is done; a new one is given as it is when the command answers. An open request to an earlier owner stays with that agent. Without an owner, or with one that is no agent defined in the Project, error has the code owner_missing or owner_unknown, nothing is sent and the command exits 0 when the assignments can be read. check has status findings when it reports deviations and is null when the check itself fails. An unknown Project or an unreadable assignment file exits 1 with the error on stderr and nothing on stdout. state, delivery.outcome and delivery.reason are those of the message; readers accept values they do not know.",
+        "long": "Show the owner of a Project, the result of 'ply workspace repo check' for it, the open request to the owner to refresh the registration, when the last request was done and the owner's reply to it (last_reply, read it with ply assignment show). With --request, when no request to the owner is open, Ply stores one message to the owner, from ply:project-refresh with the ref project-refresh:<project>, naming the Project and the skill ply-project-setup, and delivers it once as 'ply agent message send' does; the command answers at once and starts no agent or job. Use --wish with --request to include a wish of at most 2000 Unicode code points in the message, including line feeds. Other control characters return workspace_project_invalid_arguments. For a non-blank wish, wish_stored reports whether it was stored with a new request. Looking for an open request and storing a new one hold the assignments lock together, so overlapping calls store one message, and only the call that stored it delivers it. A request is open until its message is done; a new one is given as it is when the command answers. An open request to an earlier owner stays with that agent. Without an owner, or with one that is no agent defined in the Project, error has the code owner_missing or owner_unknown, nothing is sent and the command exits 0 when the assignments can be read. check has status findings when it reports deviations and is null when the check itself fails. An unknown Project or an unreadable assignment file exits 1 with the error on stderr and nothing on stdout. state, delivery.outcome and delivery.reason are those of the message; readers accept values they do not know.",
         "path": "ply workspace project refresh",
         "runnable": true,
         "short": "Ask the owner of a Project to bring its registration up to date",

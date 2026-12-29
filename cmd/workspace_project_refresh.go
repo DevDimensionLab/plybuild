@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
@@ -14,7 +17,8 @@ import (
 )
 
 const (
-	projectRefreshKind = "PlyProjectRefresh@1"
+	projectRefreshKind         = "PlyProjectRefresh@1"
+	projectRefreshWishMaxRunes = 2000
 	// projectRefreshSender is who a refresh request is from: Ply itself,
 	// whoever runs the command.
 	projectRefreshSender = "ply:project-refresh"
@@ -54,6 +58,7 @@ type projectRefreshResult struct {
 	Owner         *string                        `json:"owner"`
 	Check         *workspaceview.RepoCheckResult `json:"check"`
 	Request       *projectRefreshRequest         `json:"request"`
+	WishStored    *bool                          `json:"wish_stored,omitempty"`
 	LastDoneAt    *string                        `json:"last_done_at"`
 	LastReply     *string                        `json:"last_reply"`
 	Error         *projectRefreshError           `json:"error"`
@@ -67,13 +72,15 @@ type projectRefreshResult struct {
 func newWorkspaceProjectRefreshCommand(d agentMessageDependencies, check func(string) (workspaceview.RepoCheckResult, error)) *cobra.Command {
 	var request bool
 	var format string
+	var wish string
 	command := &cobra.Command{Use: "refresh <project-id>", Short: "Ask the owner of a Project to bring its registration up to date",
 		Long: "Show the owner of a Project, the result of 'ply workspace repo check' for it, the open request to the owner to refresh the registration, when the last request was done and the owner's reply to it (last_reply, read it with ply assignment show). " +
 			"With --request, when no request to the owner is open, Ply stores one message to the owner, from " + projectRefreshSender + " with the ref project-refresh:<project>, naming the Project and the skill ply-project-setup, and delivers it once as 'ply agent message send' does; the command answers at once and starts no agent or job. " +
+			"Use --wish with --request to include a wish of at most " + fmt.Sprint(projectRefreshWishMaxRunes) + " Unicode code points in the message, including line feeds. Other control characters return workspace_project_invalid_arguments. For a non-blank wish, wish_stored reports whether it was stored with a new request. " +
 			"Looking for an open request and storing a new one hold the assignments lock together, so overlapping calls store one message, and only the call that stored it delivers it. A request is open until its message is done; a new one is given as it is when the command answers. An open request to an earlier owner stays with that agent. " +
 			"Without an owner, or with one that is no agent defined in the Project, error has the code owner_missing or owner_unknown, nothing is sent and the command exits 0 when the assignments can be read. check has status findings when it reports deviations and is null when the check itself fails. An unknown Project or an unreadable assignment file exits 1 with the error on stderr and nothing on stdout. " +
 			"state, delivery.outcome and delivery.reason are those of the message; readers accept values they do not know.",
-		Example: "  ply workspace project refresh ply --format json\n  ply workspace project refresh ply --request --format json",
+		Example: "  ply workspace project refresh ply --format json\n  ply workspace project refresh ply --request --wish='Flytt boksen' --format json",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 1 {
 				return workspace.ProjectInvalidArguments("expected exactly one Project ID")
@@ -81,13 +88,32 @@ func newWorkspaceProjectRefreshCommand(d agentMessageDependencies, check func(st
 			if err := validateProjectFormat(format); err != nil {
 				return err
 			}
+			if strings.ContainsFunc(wish, func(r rune) bool {
+				return r != '\n' && unicode.IsControl(r)
+			}) {
+				return workspace.ProjectInvalidArguments("--wish must not contain control characters other than line feed (LF)")
+			}
+			if strings.TrimSpace(wish) != "" {
+				if !request {
+					return workspace.ProjectInvalidArguments("--wish requires --request")
+				}
+				if utf8.RuneCountInString(wish) > projectRefreshWishMaxRunes {
+					return workspace.ProjectInvalidArguments(fmt.Sprintf("--wish must be at most %d characters", projectRefreshWishMaxRunes))
+				}
+			}
 			_, err := workspace.ParseProjectID(args[0])
 			return err
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			result, err := d.refreshProject(cmd, workspace.ProjectID(args[0]), request, check)
+			if strings.TrimSpace(wish) == "" {
+				wish = ""
+			}
+			result, err := d.refreshProject(cmd, workspace.ProjectID(args[0]), request, wish, check)
 			if err != nil {
 				return err
+			}
+			if wish != "" {
+				result.WishStored = new(result.Request != nil && result.Request.Created)
 			}
 			if format == "json" {
 				raw, err := json.Marshal(result)
@@ -100,12 +126,13 @@ func newWorkspaceProjectRefreshCommand(d agentMessageDependencies, check func(st
 			return writeProjectRefresh(cmd, result)
 		}}
 	command.Flags().BoolVar(&request, "request", false, "ask the owner to refresh the registration, unless a request is open")
+	command.Flags().StringVar(&wish, "wish", "", "include a wish in the message to the owner (requires --request)")
 	command.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 	setProjectFlagErrors(command)
 	return command
 }
 
-func (d agentMessageDependencies) refreshProject(cmd *cobra.Command, id workspace.ProjectID, request bool, check func(string) (workspaceview.RepoCheckResult, error)) (projectRefreshResult, error) {
+func (d agentMessageDependencies) refreshProject(cmd *cobra.Command, id workspace.ProjectID, request bool, wish string, check func(string) (workspaceview.RepoCheckResult, error)) (projectRefreshResult, error) {
 	out := projectRefreshResult{Kind: projectRefreshKind, SchemaVersion: 1, Project: id}
 	project, err := resolveAssignmentProject(d.register.workspace, string(id))
 	if err != nil {
@@ -151,8 +178,11 @@ func (d agentMessageDependencies) refreshProject(cmd *cobra.Command, id workspac
 	if err != nil || open || !request || out.Error != nil {
 		return out, err
 	}
-	added, created, err := store.AddMessageUnlessOpen("Oppdater registreringen av Project "+string(id),
-		"Oppdater registreringen av Project "+string(id)+" etter skillen ply-project-setup, delen «Refresh the registration».",
+	message := "Oppdater registreringen av Project " + string(id) + " etter skillen ply-project-setup, delen «Refresh the registration»."
+	if wish != "" {
+		message += "\n\nEierens ønske:\n" + wish
+	}
+	added, created, err := store.AddMessageUnlessOpen("Oppdater registreringen av Project "+string(id), message,
 		[]string{repo}, owner, projectRefreshSender, projectRefreshRef(id))
 	if err != nil {
 		return out, err
@@ -261,6 +291,9 @@ func writeProjectRefresh(cmd *cobra.Command, r projectRefreshResult) error {
 	text := fmt.Sprintf("Owner: %s\nCheck: %s\nRequest: %s\n", owner, check, request)
 	if r.Error != nil {
 		text += "Error: " + r.Error.Message + "\n"
+	}
+	if r.WishStored != nil {
+		text += fmt.Sprintf("Wish stored: %t\n", *r.WishStored)
 	}
 	_, err := fmt.Fprint(cmd.OutOrStdout(), text)
 	return err

@@ -26,6 +26,7 @@ type projectRefreshOutput struct {
 	Owner         *string                         `json:"owner"`
 	Check         *workspaceview.RepoCheckResult  `json:"check"`
 	Request       *projectRefreshRequestOutput    `json:"request"`
+	WishStored    *bool                           `json:"wish_stored"`
 	LastDoneAt    *string                         `json:"last_done_at"`
 	LastReply     *string                         `json:"last_reply"`
 	Error         *struct{ Code, Message string } `json:"error"`
@@ -66,6 +67,20 @@ func refreshWorld(t *testing.T, owner string) (string, *fakeMessageHerdr) {
 // recipient's Herdr and check as the repo check, and decodes the JSON.
 func runRefresh(t *testing.T, root string, herdr *fakeMessageHerdr, check func(string) (workspaceview.RepoCheckResult, error), args ...string) (projectRefreshOutput, string) {
 	t.Helper()
+	stdout, err := executeRefresh(root, herdr, check, args...)
+	if err != nil {
+		t.Fatalf("refresh %v: %v", args, err)
+	}
+	var out projectRefreshOutput
+	if slices.Contains(args, "json") {
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+			t.Fatalf("refresh %v = %s: %v", args, stdout, err)
+		}
+	}
+	return out, stdout
+}
+
+func executeRefresh(root string, herdr *fakeMessageHerdr, check func(string) (workspaceview.RepoCheckResult, error), args ...string) (string, error) {
 	d := taskwork.SystemDependencies()
 	d.Dependencies = workspace.SystemDependenciesAt(root)
 	project := &cobra.Command{Use: "project"}
@@ -75,16 +90,8 @@ func runRefresh(t *testing.T, root string, herdr *fakeMessageHerdr, check func(s
 	project.SetOut(&stdout)
 	project.SetErr(&bytes.Buffer{})
 	project.SetArgs(append([]string{"refresh"}, args...))
-	if err := project.Execute(); err != nil {
-		t.Fatalf("refresh %v: %v", args, err)
-	}
-	var out projectRefreshOutput
-	if slices.Contains(args, "json") {
-		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
-			t.Fatalf("refresh %v = %s: %v", args, stdout.String(), err)
-		}
-	}
-	return out, stdout.String()
+	err := project.Execute()
+	return stdout.String(), err
 }
 
 func okCheck(project string) (workspaceview.RepoCheckResult, error) {
@@ -113,6 +120,82 @@ func refreshMessages(t *testing.T, root string) []assignment.ViewItem {
 		t.Fatal(err)
 	}
 	return list.Items
+}
+
+func TestProjectRefreshStoresWishVerbatimOnlyOnNewRequest(t *testing.T) {
+	root, herdr := refreshWorld(t, "b-plan")
+	wish := "- Flytt Å\n   etter B\n  "
+	out, raw := runRefresh(t, root, herdr, okCheck, "b", "--request", "--wish="+wish, "--format", "json")
+	if out.WishStored == nil || !*out.WishStored || out.Request == nil || !out.Request.Created {
+		t.Fatalf("new request = %s", raw)
+	}
+	again, raw := runRefresh(t, root, herdr, okCheck, "b", "--request", "--wish", "Et annet ønske", "--format", "json")
+	if again.WishStored == nil || *again.WishStored || again.Request == nil || again.Request.Created || again.Request.Assignment != out.Request.Assignment {
+		t.Fatalf("open request = %s", raw)
+	}
+	if _, output := runRefresh(t, root, herdr, okCheck, "b", "--request", "--wish", "Et annet ønske"); !strings.HasSuffix(output, "Wish stored: false\n") {
+		t.Fatalf("open request text = %q", output)
+	}
+	message, err := refreshStore(t, root).Read(out.Request.Assignment)
+	want := "Oppdater registreringen av Project b etter skillen ply-project-setup, delen «Refresh the registration».\n\nEierens ønske:\n" + wish
+	if err != nil || message.Text != want {
+		t.Fatalf("stored message = %q, %v", message.Text, err)
+	}
+	if len(refreshMessages(t, root)) != 1 || len(herdr.sent) != 1 {
+		t.Fatal("a second refresh request was stored or sent")
+	}
+	if _, raw := runRefresh(t, root, herdr, okCheck, "b", "--format", "json"); strings.Contains(raw, "wish_stored") || strings.Contains(raw, "Flytt") {
+		t.Fatalf("read = %s", raw)
+	}
+}
+
+func TestProjectRefreshTreatsBlankWishAsAbsent(t *testing.T) {
+	root, herdr := refreshWorld(t, "b-plan")
+	out, raw := runRefresh(t, root, herdr, okCheck, "b", "--request", "--wish", strings.Repeat(" ", 2001)+"\n\u00a0", "--format", "json")
+	if strings.Contains(raw, "wish_stored") || out.Request == nil || !out.Request.Created {
+		t.Fatalf("request = %s", raw)
+	}
+	message, err := refreshStore(t, root).Read(out.Request.Assignment)
+	if err != nil || message.Text != "Oppdater registreringen av Project b etter skillen ply-project-setup, delen «Refresh the registration»." {
+		t.Fatalf("stored message = %q, %v", message.Text, err)
+	}
+}
+
+func TestProjectRefreshWishLengthCountsUnicodeCharacters(t *testing.T) {
+	root, herdr := refreshWorld(t, "b-plan")
+	wish := " " + strings.Repeat("ø", 1998) + "\n"
+	if output, err := executeRefresh(root, herdr, okCheck, "b", "--request", "--wish", wish+"\n"); err == nil || err.Error() != "workspace_project_invalid_arguments: --wish must be at most 2000 characters" || output != "" {
+		t.Fatalf("overlong wish = %q, %v", output, err)
+	}
+	if len(refreshMessages(t, root)) != 0 || len(herdr.sent) != 0 {
+		t.Fatal("overlong wish stored or sent a message")
+	}
+	if _, output := runRefresh(t, root, herdr, okCheck, "b", "--request", "--wish", wish); !strings.HasSuffix(output, "Wish stored: true\n") {
+		t.Fatalf("wish at the limit = %q", output)
+	}
+}
+
+func TestProjectRefreshRejectsControlCharactersOtherThanLineFeedInWish(t *testing.T) {
+	root, herdr := refreshWorld(t, "b-plan")
+	for _, wish := range []string{"\t", "Flytt\rB", "Flytt\x1bB", "Flytt\x7fB", "Flytt\u0085B"} {
+		output, err := executeRefresh(root, herdr, okCheck, "b", "--request", "--wish="+wish)
+		if err == nil || err.Error() != "workspace_project_invalid_arguments: --wish must not contain control characters other than line feed (LF)" || output != "" {
+			t.Errorf("wish %q = %q, %v", wish, output, err)
+		}
+	}
+	if len(refreshMessages(t, root)) != 0 || len(herdr.sent) != 0 {
+		t.Fatal("a wish with control characters stored or sent a message")
+	}
+}
+
+func TestProjectRefreshWishRequiresRequest(t *testing.T) {
+	root, herdr := refreshWorld(t, "b-plan")
+	if output, err := executeRefresh(root, herdr, okCheck, "b", "--wish", "Flytt A"); err == nil || !strings.Contains(err.Error(), "--wish requires --request") || output != "" {
+		t.Fatalf("wish without request = %q, %v", output, err)
+	}
+	if len(refreshMessages(t, root)) != 0 || len(herdr.sent) != 0 {
+		t.Fatal("wish without --request stored or sent a message")
+	}
 }
 
 func TestProjectRefreshWithoutOwnerSendsNothing(t *testing.T) {
