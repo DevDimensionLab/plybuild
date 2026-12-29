@@ -319,15 +319,15 @@ func TestDoneAgentIsClosedWhenHerdrShowsItIdle(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			herdr, root, actor := doneAgent(t, c.provider, c.role)
 			agentHelloJSON(t, &herdr.fakeAgentHerdr, filepath.Join(root, "a", "app"), "--name", "delegate", "--role", c.role, "--project", "a", "--model", "review-model")
-			dir, err := inboxV2Directory(workspace.SystemDependenciesAt(root), "b")
+			dir, err := inboxV2Directory(workspace.SystemDependenciesAt(root), "a")
 			if err != nil {
 				t.Fatal(err)
 			}
-			chat, err := inbox.OpenConversations(dir, "b", "owner")
+			chat, err := inbox.OpenConversations(dir, "a", "owner")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := chat.FollowAdd(agentregister.ActorConversationID(actor)); err != nil {
+			if err := os.MkdirAll(filepath.Join(dir, "owner"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			starts := setAgentState(t, herdr, root, actor, "done")

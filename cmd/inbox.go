@@ -40,15 +40,15 @@ func newInboxCommand(dependencies workspace.Dependencies) *cobra.Command {
 	command.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return inboxInvalidArguments(flagErrorDetail(err))
 	})
-	command.AddCommand(newInboxV2Commands(func(project string) (string, error) {
+	command.AddCommand(newInboxV2Commands(func() (workspace.Dependencies, error) {
 		d := dependencies
 		if root != "" {
 			var err error
 			if d, err = workspace.AtRoot(dependencies, root); err != nil {
-				return "", inboxInvalidArguments("workspace must be its physical root")
+				return d, inboxInvalidArguments("workspace must be its physical root")
 			}
 		}
-		return inboxV2Directory(d, project)
+		return d, nil
 	})...)
 	return command
 }

@@ -67,9 +67,8 @@ func inboxV2Capabilities() []capabilityOperation {
 	return operations
 }
 
-// newInboxV2Commands are message, event, follow, name, changes and delete of ply inbox;
-// resolve maps a project ID to its Inbox data path.
-func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
+// newInboxV2Commands are message, event, follow, name, changes and delete of ply inbox.
+func newInboxV2Commands(dependencies func() (workspace.Dependencies, error)) []*cobra.Command {
 	var project, owner, format, file, conversation, message, value, cursor, state, occurredAt, writeKind, name, after, before, answerSource string
 	var limit, changesLimit int
 	var fromEnd bool
@@ -113,7 +112,11 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 			if err := inbox.CheckOwner(owner); err != nil {
 				return fail(cmd, err)
 			}
-			directory, err := resolve(project)
+			d, err := dependencies()
+			if err != nil {
+				return fail(cmd, err)
+			}
+			directory, err := inboxV2Directory(d, project)
 			if err != nil {
 				return fail(cmd, err)
 			}
@@ -243,14 +246,20 @@ func newInboxV2Commands(resolve func(string) (string, error)) []*cobra.Command {
 	followSet.Flags().StringArrayVar(&conversations, "conversation", nil, "conversation ID, repeatable in order; none follows nothing")
 
 	nameSet := conversationFlag(verb("set", "Set a conversation name and store known agent metadata", func(cmd *cobra.Command, store *inbox.Conversations) error {
-		result, err := setConversationName(systemAgentRegisterDependencies(), store, conversation, name, cmd.ErrOrStderr())
+		d := systemAgentRegisterDependencies()
+		selected, err := dependencies()
+		if err != nil {
+			return err
+		}
+		d.workspace = selected
+		result, err := setConversationName(d, store, conversation, name, cmd.ErrOrStderr())
 		if err != nil {
 			return err
 		}
 		return render(cmd, result, fmt.Sprintf("%s %s %s\n", result.Effect, result.Name.ConversationID, result.Name.Name))
 	}))
 	nameSet.Flags().StringVar(&name, "name", "", "name, one line of 1-64 code points")
-	nameList := verb("list", "List the name of every named conversation", func(cmd *cobra.Command, store *inbox.Conversations) error {
+	nameList := verb("list", "List conversation names and stored agent metadata", func(cmd *cobra.Command, store *inbox.Conversations) error {
 		result, err := store.NameList()
 		if err != nil {
 			return err
@@ -431,7 +440,7 @@ func inboxV2ChangesText(changes inbox.Changes) string {
 
 func setConversationName(d agentRegisterDependencies, chat *inbox.Conversations, id, name string, stderr io.Writer) (inbox.NameResult, error) {
 	withoutAgent := func(err error) (inbox.NameResult, error) {
-		fmt.Fprintf(stderr, "warning: could not save agent metadata: %v\n", err)
+		agentretire.WarnMetadata(stderr, err)
 		return chat.NameSet(id, name)
 	}
 	store, err := d.store()
@@ -451,6 +460,13 @@ func setConversationName(d agentRegisterDependencies, chat *inbox.Conversations,
 		result, err = chat.NameSetWithAgent(id, name, metadata)
 		if err != nil && metadata != (inbox.AgentMetadata{}) {
 			result, err = withoutAgent(err)
+		}
+		if err == nil && metadata != (inbox.AgentMetadata{}) {
+			projects, metadataErr := dataUsageProjects(d.workspace, "")
+			if metadataErr == nil {
+				metadataErr = agentretire.PreserveMetadata(projects, map[string][]agentregister.Record{id: known[id]}, false, chat)
+			}
+			agentretire.WarnMetadata(stderr, metadataErr)
 		}
 		return err
 	})

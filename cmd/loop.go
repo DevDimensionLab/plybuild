@@ -275,7 +275,7 @@ owner on update and remove.`
 			projects, err := dataUsageProjects(d, "")
 			if err == nil {
 				register := agentregister.OpenState(stateRoot, messages.register.now)
-				_, _, err = agentretire.EndLoop(register, func() agentregister.Herdr { return messages.register.readHerdr().register() }, projects, id, true)
+				_, _, err = agentretire.EndLoop(register, func() agentregister.Herdr { return messages.register.readHerdr().register() }, projects, id, true, cmd.ErrOrStderr())
 			}
 			if err != nil {
 				err = fmt.Errorf("%s: %w", filepath.Join(stateRoot, "ply", "agents"), err)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentinput"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentretire"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
@@ -394,6 +395,15 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			if err != nil {
 				return err
 			}
+			_, found, metadataErr := store.Find(actor)
+			if found {
+				var w agentWorkspace
+				w, metadataErr = d.readWorkspace()
+				if metadataErr == nil {
+					metadataErr = d.preserveConversation(w.projects, actor)
+				}
+			}
+			agentretire.WarnMetadata(cmd.ErrOrStderr(), metadataErr)
 			removed, display, err := d.forget(store, actor, cmd.ErrOrStderr())
 			if err != nil {
 				return err
@@ -531,13 +541,13 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	if found.physical != nil && herdr.Error == "" {
 		err := d.retireAgentPosts(found.projects, "", agentregister.RetirementRule{Match: func(other agentregister.Record) bool {
 			return other.Actor != stored.Actor && other.Name == stored.Name && other.Project == stored.Project && agentCannotResume(other)
-		}})
+		}}, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "warning: could not retire previous sessions: %v\n", err)
 		}
 	}
 	if found.physical != nil {
-		if err := d.preserveConversation(found.projects, stored.Actor, true); err != nil {
+		if err := d.preserveConversation(found.projects, stored.Actor); err != nil {
 			fmt.Fprintf(stderr, "warning: could not save conversation metadata: %v\n", err)
 		}
 	}

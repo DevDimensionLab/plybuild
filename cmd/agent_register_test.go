@@ -21,6 +21,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
+	"github.com/devdimensionlab/plybuild/internal/inbox"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
@@ -1364,7 +1365,10 @@ func TestAgentForgetRemovesThePostOfTheSession(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	registerSession(t, "s-1", "")
 	herdr := &fakeAgentHerdr{}
-	agentHelloJSON(t, herdr, filepath.Join(root, "a", "app"), "--name", "dev", "--role", "developer")
+	agentHelloJSON(t, herdr, filepath.Join(root, "a", "app"), "--name", "dev", "--role", "developer", "--project", "a", "--model", "dev-model")
+	if err := os.MkdirAll(filepath.Join(root, "a", "data", "inbox", "owner-1"), 0700); err != nil {
+		t.Fatal(err)
+	}
 
 	out, err := runAgentRegister(t, herdr, root, "forget", "--actor", "claude:s-1", "--format", "json")
 	if err != nil {
@@ -1378,6 +1382,15 @@ func TestAgentForgetRemovesThePostOfTheSession(t *testing.T) {
 	}
 	if list := agentListJSON(t, herdr, root); len(list.Agents) != 0 {
 		t.Fatalf("agents after forget %+v", list.Agents)
+	}
+	var names inbox.NameList
+	inboxV2JSON(t, root, "", &names, "name", "list")
+	want := inbox.ConversationName{
+		ConversationID: agentregister.ActorConversationID("claude:s-1"),
+		AgentMetadata:  inbox.AgentMetadata{AgentName: "dev", AgentProject: "a", Model: "dev-model"},
+	}
+	if len(names.Names) != 1 || names.Names[0] != want {
+		t.Fatalf("name list after forget: %+v, want %+v", names, want)
 	}
 	text, err := runAgentRegister(t, herdr, root, "forget", "--actor", "claude:s-1")
 	if err != nil || text != "claude:s-1 removed: false\n" {

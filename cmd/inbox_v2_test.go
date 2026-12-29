@@ -472,6 +472,25 @@ func TestNamedConversationKeepsCurrentAgentAfterItsPaneDisappears(t *testing.T) 
 	if len(names.Names) != 1 || names.Names[0].AgentMetadata != want || names.Names[0].NamedAtUTC != set.Name.NamedAtUTC {
 		t.Fatalf("metadata after external close: %+v, want %+v", names, want)
 	}
+
+	out, err := runAgentRegister(t, &herdr.fakeAgentHerdr, cwd, "forget", "--actor", actor)
+	if err != nil || !strings.Contains(out, "removed: true") {
+		t.Fatalf("forget agent: %q, %v", out, err)
+	}
+	var before inbox.Changes
+	inboxV2JSON(t, root, "", &before, "changes", "--from-end")
+	var renamed inbox.NameResult
+	inboxV2JSON(t, root, "", &renamed, "name", "set", "--conversation", id, "--name", "Nytt navn")
+	wantRow := inbox.ConversationName{ConversationID: id, Name: "Nytt navn", NamedAtUTC: renamed.Name.NamedAtUTC, AgentMetadata: want}
+	if renamed.Effect != inbox.EffectChanged || renamed.Name.NamedAtUTC == "" || renamed.Name != wantRow {
+		t.Fatalf("rename with stored metadata: %+v, want %+v", renamed, wantRow)
+	}
+	var after inbox.Changes
+	inboxV2JSON(t, root, "", &after, "changes", "--after", before.NextCursor)
+	if len(after.Invalid) != 0 || len(after.Changes) != 1 || after.Changes[0].Type != inbox.ChangeName ||
+		after.Changes[0].Name == nil || *after.Changes[0].Name != wantRow {
+		t.Fatalf("changes after rename: %+v, want %+v", after, wantRow)
+	}
 }
 
 func TestConversationCanBeNamedWhenAgentMetadataIsUnavailable(t *testing.T) {
@@ -490,26 +509,28 @@ func TestConversationCanBeNamedWhenAgentMetadataIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestHelloFillsOnlyExistingConversationRowsOnceWithoutAModel(t *testing.T) {
+func TestHelloUpsertsMetadataForConversationsInBothProjects(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	registerSession(t, "first", "")
 	id := agentregister.ActorConversationID("claude:first")
 	cwd := filepath.Join(root, "a", "app")
-	var chats []*inbox.Conversations
 	for _, project := range []string{"a", "b"} {
 		dir, err := inboxV2Directory(workspace.SystemDependenciesAt(root), project)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, owner := range []string{"named", "only-followed"} {
+		for _, owner := range []string{"named", "only-followed", "empty-owner"} {
+			if err := os.MkdirAll(filepath.Join(dir, owner), 0700); err != nil {
+				t.Fatal(err)
+			}
 			c, err := inbox.OpenConversations(dir, project, owner)
 			if err != nil {
 				t.Fatal(err)
 			}
-			chats = append(chats, c)
-			if owner == "named" {
+			switch owner {
+			case "named":
 				_, err = c.NameSet(id, "Min samtale")
-			} else {
+			case "only-followed":
 				_, err = c.FollowAdd(id)
 			}
 			if err != nil {
@@ -520,25 +541,75 @@ func TestHelloFillsOnlyExistingConversationRowsOnceWithoutAModel(t *testing.T) {
 	for range 2 {
 		agentHelloJSON(t, &fakeAgentHerdr{}, cwd, "--name", "review", "--role", "reviewer", "--project", "a")
 	}
-	for i, c := range chats {
-		names, err := c.NameList()
-		if err != nil {
-			t.Fatal(err)
+	want := inbox.AgentMetadata{AgentName: "review", AgentProject: "a"}
+	for _, project := range []string{"a", "b"} {
+		for _, owner := range []string{"named", "only-followed", "empty-owner"} {
+			t.Run(project+"/"+owner, func(t *testing.T) {
+				scope := []string{"--project", project, "--owner", owner, "--format", "json"}
+				out, err := runInboxV2(t, root, "", append([]string{"name", "list"}, scope...)...)
+				var names inbox.NameList
+				if err != nil || json.Unmarshal([]byte(out), &names) != nil {
+					t.Fatalf("name list: %s, %v", out, err)
+				}
+				if project == "b" && owner == "empty-owner" {
+					if len(names.Names) != 0 {
+						t.Fatal(names)
+					}
+					return
+				}
+				if len(names.Names) != 1 || names.Names[0].AgentMetadata != want || names.Names[0].ConversationID != id {
+					t.Fatalf("names after hello: %+v", names)
+				}
+				name := names.Names[0]
+				if owner == "named" {
+					if name.Name != "Min samtale" || name.NamedAtUTC == "" {
+						t.Fatal(name)
+					}
+				} else if name.Name != "" || name.NamedAtUTC != "" || strings.Contains(out, `"named_at_utc"`) || strings.Contains(out, `"name"`) {
+					t.Fatalf("name fields on metadata-only row: %s", out)
+				}
+				out, err = runInboxV2(t, root, "", append([]string{"changes"}, scope...)...)
+				var changes inbox.Changes
+				if err != nil || json.Unmarshal([]byte(out), &changes) != nil || len(changes.Invalid) != 0 {
+					t.Fatalf("changes: %s, %v", out, err)
+				}
+				count := 2
+				if owner == "empty-owner" {
+					count = 1
+				}
+				if len(changes.Changes) != count || changes.Changes[count-1].Name == nil || *changes.Changes[count-1].Name != name {
+					t.Fatalf("expected one metadata change, got %s", out)
+				}
+			})
 		}
-		if i%2 == 1 {
-			if len(names.Names) != 0 {
-				t.Fatal(names)
-			}
-			continue
-		}
-		want := inbox.AgentMetadata{AgentName: "review", AgentProject: "a"}
-		if len(names.Names) != 1 || names.Names[0].AgentMetadata != want {
-			t.Errorf("names after hello: %+v", names)
-		}
-		changes, err := c.Changes("", 20)
-		if err != nil || len(changes.Changes) != 2 {
-			t.Errorf("expected name and one metadata change, got %+v %v", changes, err)
-		}
+	}
+}
+
+func TestNameSetUpsertsMetadataInTheAgentsProject(t *testing.T) {
+	_, root, actor := doneAgent(t, "codex", "reviewer")
+	dir, err := inboxV2Directory(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := "another-owner"
+	if err := os.MkdirAll(filepath.Join(dir, owner), 0700); err != nil {
+		t.Fatal(err)
+	}
+	id := agentregister.ActorConversationID(actor)
+	var result inbox.NameResult
+	inboxV2JSON(t, root, "", &result, "name", "set", "--conversation", id, "--name", "Min samtale")
+	chat, err := inbox.OpenConversations(dir, "a", owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := chat.NameList()
+	want := inbox.ConversationName{ConversationID: id, AgentMetadata: result.Name.AgentMetadata}
+	if err != nil || want.AgentName != "delegate" || len(names.Names) != 1 || names.Names[0] != want {
+		t.Fatalf("other owner's name list: %+v, %v, want %+v", names, err, want)
+	}
+	changes, err := chat.Changes("", 20)
+	if err != nil || len(changes.Changes) != 1 || changes.Changes[0].Name == nil || *changes.Changes[0].Name != want {
+		t.Fatalf("other owner's changes: %+v, %v", changes, err)
 	}
 }
 
@@ -570,7 +641,7 @@ func TestRegisteredMetadataBackfillCoversLiveAndAbsentSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.preserveConversation(projects.Projects, "", true); err != nil {
+	if err := d.preserveConversation(projects.Projects, ""); err != nil {
 		t.Fatal(err)
 	}
 	names, err := chat.NameList()

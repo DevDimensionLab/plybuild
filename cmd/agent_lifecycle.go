@@ -276,7 +276,7 @@ func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, stderr io.
 
 	w, err := d.readWorkspace()
 	if err == nil {
-		err = d.preserveConversation(w.projects, record.Actor, false)
+		err = d.preserveConversation(w.projects, record.Actor)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "warning: the tab is closed, but its conversation metadata could not be saved: %v\n", err)
@@ -370,7 +370,7 @@ func (d agentRegisterDependencies) retireClosedAgent(stderr io.Writer, actor str
 	w, err := d.readWorkspace()
 	if err == nil {
 		ended := func(r agentregister.Record) bool { return r.Actor == actor }
-		err = d.retireAgentPosts(w.projects, actor, agentregister.RetirementRule{Match: ended, Ended: ended})
+		err = d.retireAgentPosts(w.projects, actor, agentregister.RetirementRule{Match: ended, Ended: ended}, stderr)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "warning: the tab is closed, but the agent post could not be retired: %v\n", err)

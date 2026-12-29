@@ -22,6 +22,25 @@ func planner() Record {
 		Cwd: "/work/ply/plan", Provider: "claude", StartedBy: StartedByAgent}
 }
 
+func TestWithRecordsVisitsAnEmptyRegisterWithoutCreatingState(t *testing.T) {
+	state := t.TempDir()
+	store := OpenState(state, func() time.Time { return storeNow })
+	visitErr := errors.New("visit result")
+	err := store.WithRecords(func(records []Record) error {
+		if len(records) != 0 {
+			t.Fatalf("records in missing register: %+v", records)
+		}
+		return visitErr
+	})
+	if !errors.Is(err, visitErr) {
+		t.Fatalf("missing register visit: %v", err)
+	}
+	entries, err := os.ReadDir(state)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("read created state: %v, %v", entries, err)
+	}
+}
+
 func TestPutStoresOnePostPerSessionAndListReadsThem(t *testing.T) {
 	s := testStore(t)
 	stored, err := s.Put(planner())

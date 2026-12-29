@@ -546,127 +546,141 @@ func TestWorkspaceCleanRemovesPostsOnFirstConfirmedAbsence(t *testing.T) {
 	}
 }
 
-func TestWorkspaceCleanPreservesTheAgentInEachKnownConversationBeforeExpiry(t *testing.T) {
+func TestWorkspaceCleanBackfillsRegisteredConversationsAndRetiresPostsOnMetadataErrors(t *testing.T) {
 	root := createWorkspaceWithQuestionRepos(t)
 	d := taskwork.SystemDependencies()
 	d.Files = viewCWD{d.Files, root}
 	now := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	d.WorkClock = workspaceListClock{now}
 	env := workspaceCleanTestEnv(t)
 	env.herdr = func() agentregister.Herdr { return agentregister.Herdr{} }
 	state, _ := env.state()
 	store := agentregister.OpenState(state, func() time.Time { return now })
-	post := agentregister.Record{Actor: "claude:expired", RegisteredPane: "w1:p1", Name: "asker", Project: "b", Repo: "b-app", Model: "model-one", Provider: "claude", Role: agentregister.RolePlanner, Cwd: root, StartedBy: agentregister.StartedByAgent}
-	if _, err := store.Put(post); err != nil {
-		t.Fatal(err)
-	}
-	unknown := post
-	unknown.RegisteredPane = "w1:p2"
-	unknown.Actor, unknown.Role = "claude:no-conversation", agentregister.RoleDelegate
-	if _, err := store.Put(unknown); err != nil {
-		t.Fatal(err)
+	dead := agentregister.Record{Actor: "claude:expired", RegisteredPane: "w1:p1", Name: "asker", Project: "b", Repo: "b-app", Model: "model-one", Provider: "claude", Role: agentregister.RoleDelegate, Cwd: root, StartedBy: agentregister.StartedByAgent}
+	resumable := dead
+	resumable.RegisteredPane, resumable.Actor, resumable.Name = "w1:p2", "claude:resumable", "worker"
+	resumable.ResumeWorkspace = "w1"
+	for _, post := range []agentregister.Record{dead, resumable} {
+		if _, err := store.Put(post); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assignments := assignment.Open(filepath.Join(root, "b", "data", "assignments"))
-	message, err := assignments.AddMessage("T", "text", []string{"b-app"}, nil, unknown.Name, "owner", agentmessage.SessionRef(unknown.Actor))
+	message, err := assignments.AddMessage("T", "text", []string{"b-app"}, nil, dead.Name, "owner", agentmessage.SessionRef(dead.Actor))
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := agentregister.Merge([]agentregister.Record{post}, env.herdr(), nil, nil)[0].ConversationID
-	live := agentregister.Herdr{Agents: []agentregister.LiveAgent{{Provider: "claude", Session: "expired", Pane: "w1:p1"}}}
-	plannerID := agentregister.Merge([]agentregister.Record{post}, live, nil, nil)[0].ConversationID
-	if plannerID == id {
-		t.Fatal("live planner and actor need distinct conversations")
-	}
-	open := func(project, owner string) *inbox.Conversations {
-		t.Helper()
-		path, err := inboxV2Directory(workspace.SystemDependenciesAt(root), project)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, err := inbox.OpenConversations(path, project, owner)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	named, followed, messaged := open("a", "one"), open("a", "two"), open("b", "three")
-	original, err := named.NameSet(id, "Chat")
+	dir, err := inboxV2Directory(workspace.SystemDependenciesAt(root), "b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := followed.FollowAdd(id); err != nil {
+	broken := filepath.Join(dir, "broken", "v2")
+	if err := os.MkdirAll(broken, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := messaged.PutMessage(inbox.MessagePutRequest{Kind: inbox.MessagePutRequestKindV2, ConversationID: plannerID, MessageID: "msg_00000000000000000000000000000001", Direction: inbox.DirectionOwner, SentAtUTC: now.Format(time.RFC3339), Text: "Hei", WriteKind: inbox.WriteKindLive}); err != nil {
+	if err := os.WriteFile(filepath.Join(broken, "names.json"), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	clean := func(dry bool) workspaceCleanResult {
+	if err := os.Mkdir(filepath.Join(dir, "healthy"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := inbox.OpenConversations(dir, "b", "healthy")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	otherDir, err := inboxV2Directory(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	followed, err := inbox.OpenConversations(otherDir, "a", "followed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	messaged, err := inbox.OpenConversations(otherDir, "a", "messaged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadID := agentregister.ActorConversationID(dead.Actor)
+	resumableID := agentregister.ActorConversationID(resumable.Actor)
+	if _, err := followed.FollowSet([]string{deadID, resumableID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := messaged.PutMessage(inbox.MessagePutRequest{
+		Kind: inbox.MessagePutRequestKindV2, ConversationID: deadID, MessageID: "msg_00000000000000000000000000000001",
+		Direction: inbox.DirectionOwner, SentAtUTC: now.Format(time.RFC3339), Text: "Hei", WriteKind: inbox.WriteKindLive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	clean := func(args ...string) string {
 		t.Helper()
-		d.WorkClock = workspaceListClock{now}
-		args := []string{"--format", "json"}
-		if dry {
-			args = append(args, "--dry-run")
-		}
-		out, err := executeWorkspaceClean(t, d, env, args...)
+		c := newWorkspaceCleanCommand(d, env)
+		var out, stderr bytes.Buffer
+		c.SetOut(&out)
+		c.SetErr(&stderr)
+		c.SetArgs(append([]string{"--format", "json"}, args...))
+		err := c.Execute()
 		var result workspaceCleanResult
-		if err != nil || json.Unmarshal([]byte(out), &result) != nil {
-			t.Fatalf("clean: %s, %v", out, err)
+		if err != nil || json.Unmarshal(out.Bytes(), &result) != nil || len(result.Failures) != 0 {
+			t.Fatalf("clean: %s, %s, %v", &out, &stderr, err)
 		}
-		return result
+		return stderr.String()
 	}
-	clean(true)
-	if names, err := followed.NameList(); err != nil || len(names.Names) != 0 {
+	clean("--dry-run")
+	if names, err := chat.NameList(); err != nil || len(names.Names) != 0 {
 		t.Fatalf("preview wrote metadata: %+v %v", names, err)
 	}
-	broken := filepath.Join(root, "b", "data", "inbox", "three", "v2", "names.json")
-	if err := os.WriteFile(broken, []byte("{"), 0600); err != nil {
-		t.Fatal(err)
+	if stderr := clean(); !strings.Contains(stderr, "warning:") || !strings.Contains(stderr, "names:") {
+		t.Fatalf("clean warnings: %q", stderr)
 	}
-	if result := clean(false); len(result.Failures) == 0 {
-		t.Fatal("clean did not report unreadable conversation data")
-	}
-	if _, found, err := store.Find(post.Actor); !found || err != nil {
-		t.Fatalf("post lost before copy: found=%t, %v", found, err)
-	}
-	if life, err := assignments.Lifecycle(message.ID); err != nil || life.State != assignment.StateAvailable {
-		t.Fatalf("message before metadata copy: %+v %v", life, err)
-	}
-	if err := os.Remove(broken); err != nil {
-		t.Fatal(err)
-	}
-	if result := clean(false); len(result.Failures) != 0 {
-		t.Fatal(result.Failures)
-	}
-	if _, found, err := store.Find(post.Actor); found || err != nil {
+	if _, found, err := store.Find(dead.Actor); found || err != nil {
 		t.Fatalf("expired post found=%t, %v", found, err)
 	}
-	if life, err := assignments.Lifecycle(message.ID); err != nil || life.State != assignment.StateDone {
-		t.Fatalf("message after retry: %+v %v", life, err)
+	if _, found, err := store.Find(resumable.Actor); !found || err != nil {
+		t.Fatalf("resumable post found=%t, %v", found, err)
 	}
-	clean(false)
-	for _, c := range []*inbox.Conversations{named, followed, messaged} {
-		names, err := c.NameList()
-		if err != nil || len(names.Names) != 1 {
-			t.Fatalf("names: %+v %v", names, err)
+	if life, err := assignments.Lifecycle(message.ID); err != nil || life.State != assignment.StateDone {
+		t.Fatalf("message after cleanup: %+v %v", life, err)
+	}
+	clean()
+	names, err := chat.NameList()
+	want := map[string]inbox.AgentMetadata{
+		agentregister.ActorConversationID(dead.Actor):      {AgentName: dead.Name, AgentProject: dead.Project, Model: dead.Model},
+		agentregister.ActorConversationID(resumable.Actor): {AgentName: resumable.Name, AgentProject: resumable.Project, Model: resumable.Model},
+	}
+	got := map[string]inbox.AgentMetadata{}
+	for _, n := range names.Names {
+		if n.Name != "" || n.NamedAtUTC != "" {
+			t.Fatalf("invented name: %+v", n)
 		}
-		b, _ := json.Marshal(names.Names[0])
-		var fields map[string]string
-		if err := json.Unmarshal(b, &fields); err != nil {
-			t.Fatal(err)
+		got[n.ConversationID] = n.AgentMetadata
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("names: %+v %v, want %+v", names, err, want)
+	}
+	for _, other := range []struct {
+		chat *inbox.Conversations
+		ids  []string
+	}{
+		{followed, []string{deadID, resumableID}},
+		{messaged, []string{deadID}},
+	} {
+		otherNames, err := other.chat.NameList()
+		var wantNames []inbox.ConversationName
+		for _, id := range other.ids {
+			wantNames = append(wantNames, inbox.ConversationName{ConversationID: id, AgentMetadata: want[id]})
 		}
-		if fields["agent_name"] != post.Name || fields["agent_project"] != post.Project || fields["model"] != post.Model {
-			t.Fatalf("lost metadata: %s", b)
+		slices.SortFunc(wantNames, func(a, b inbox.ConversationName) int {
+			return strings.Compare(a.ConversationID, b.ConversationID)
+		})
+		if err != nil || !slices.Equal(otherNames.Names, wantNames) {
+			t.Errorf("names in %s/%s: %+v %v, want %+v", otherNames.ProjectID, otherNames.Owner, otherNames.Names, err, wantNames)
 		}
-		if c == named {
-			if fields["name"] != "Chat" || fields["named_at_utc"] != original.Name.NamedAtUTC {
-				t.Fatalf("display name changed: %s", b)
-			}
-		} else if _, named := fields["name"]; named || fields["named_at_utc"] != "" {
-			t.Fatalf("invented name: %s", b)
-		}
-		changes, err := c.Changes("", 20)
-		if err != nil || len(changes.Invalid) != 0 || len(changes.Changes) != 2 || changes.Changes[1].Name == nil || *changes.Changes[1].Name != names.Names[0] {
-			t.Fatalf("changes: %+v %v", changes, err)
-		}
+	}
+	changes, err := chat.Changes("", 20)
+	if err != nil || len(changes.Invalid) != 0 || len(changes.Changes) != len(want) {
+		t.Fatalf("changes: %+v %v", changes, err)
 	}
 }
 
@@ -750,8 +764,12 @@ func TestWorkspaceCleanUsesTheLastPlannerGroupForTheSharedConversation(t *testin
 				got[n.ConversationID] = n.AgentMetadata
 			}
 			want := map[string]inbox.AgentMetadata{actorID: {AgentName: second.Name, AgentProject: "b", Model: second.Model}}
-			if !tc.keepFirstLive {
-				want[id] = tc.want
+			want[id] = tc.want
+			if tc.keepFirstLive {
+				want[id] = inbox.AgentMetadata{AgentName: first.Name, AgentProject: first.Project, Model: first.Model}
+			} else {
+				firstID := agentregister.ActorConversationID(first.Actor)
+				want[firstID] = inbox.AgentMetadata{AgentName: first.Name, AgentProject: first.Project, Model: first.Model}
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("metadata: got %+v, want %+v", got, want)

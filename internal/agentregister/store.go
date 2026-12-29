@@ -612,6 +612,13 @@ func (f InvalidFile) readError() error {
 }
 
 func (s Store) WithRecords(visit func([]Record) error) error {
+	exists, err := s.retirementDirectory()
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return visit(nil)
+	}
 	return s.withLock(func() error {
 		records, invalid, err := s.List()
 		if err != nil {

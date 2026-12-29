@@ -1,7 +1,9 @@
 package agentretire
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
@@ -11,7 +13,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
-func Posts(store agentregister.Store, read func() agentregister.Herdr, projects []workspace.ProjectRecord, rule agentregister.RetirementRule, lockedActor string, apply bool, before func(agentregister.Retirement) error) ([]agentregister.Removed, int, error) {
+func Posts(store agentregister.Store, read func() agentregister.Herdr, projects []workspace.ProjectRecord, rule agentregister.RetirementRule, lockedActor string, apply bool, warnings io.Writer) ([]agentregister.Removed, int, error) {
 	archived := 0
 	byProject := map[string]workspace.ProjectRecord{}
 	for _, project := range projects {
@@ -32,15 +34,8 @@ func Posts(store agentregister.Store, read func() agentregister.Herdr, projects 
 		return agentmessage.RecipientBusy(dir, r.Name)
 	}
 	removed, err := store.CleanAbsent(read, rule, busy, apply, func(group agentregister.Retirement) error {
-		if before != nil {
-			if err := before(group); err != nil {
-				return err
-			}
-		}
 		if apply {
-			if err := PreserveMetadata(projects, group.Conversations, false); err != nil {
-				return err
-			}
+			WarnMetadata(warnings, PreserveMetadata(projects, group.Conversations, false, nil))
 		}
 		for _, project := range projects {
 			count, err := retireAgentMessages(project, group, apply)
@@ -54,7 +49,7 @@ func Posts(store agentregister.Store, read func() agentregister.Herdr, projects 
 	return removed, archived, err
 }
 
-func EndLoop(store agentregister.Store, read func() agentregister.Herdr, projects []workspace.ProjectRecord, id string, apply bool) ([]agentregister.Removed, int, error) {
+func EndLoop(store agentregister.Store, read func() agentregister.Herdr, projects []workspace.ProjectRecord, id string, apply bool, warnings io.Writer) ([]agentregister.Removed, int, error) {
 	matched := map[string]bool{}
 	match := func(r agentregister.Record) bool {
 		if r.LoopRunID != id || r.RegisteredPane != "" {
@@ -68,7 +63,7 @@ func EndLoop(store agentregister.Store, read func() agentregister.Herdr, project
 		h := read()
 		observation = h.Error
 		return h
-	}, projects, agentregister.RetirementRule{Match: match, Ended: match, AllowIncompleteRegister: true}, "", apply, nil)
+	}, projects, agentregister.RetirementRule{Match: match, Ended: match, AllowIncompleteRegister: true}, "", apply, warnings)
 	if err == nil && len(removed) < len(matched) {
 		if observation != "" {
 			err = fmt.Errorf("Herdr: %s", observation)
@@ -153,7 +148,7 @@ func RegisteredConversations(records []agentregister.Record, read func() agentre
 	return conversations
 }
 
-func PreserveMetadata(projects []workspace.ProjectRecord, conversations map[string][]agentregister.Record, namedOnly bool) error {
+func PreserveMetadata(projects []workspace.ProjectRecord, conversations map[string][]agentregister.Record, missingOnly bool, skip *inbox.Conversations) error {
 	if len(conversations) == 0 {
 		return nil
 	}
@@ -161,16 +156,23 @@ func PreserveMetadata(projects []workspace.ProjectRecord, conversations map[stri
 	for id, posts := range conversations {
 		agents[id] = sharedMetadata(posts)
 	}
+	var failures []error
 	for _, project := range projects {
 		dir, err := project.Data().Inbox()
-		if err != nil {
-			return err
+		if err == nil {
+			err = inbox.PreserveAgentMetadata(dir, string(project.ID), agents, missingOnly, skip)
 		}
-		if err := inbox.PreserveAgentMetadata(dir, string(project.ID), agents, namedOnly); err != nil {
-			return fmt.Errorf("preserve conversations in %s: %w", dir, err)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("project %s: %w", project.ID, err))
 		}
 	}
-	return nil
+	return errors.Join(failures...)
+}
+
+func WarnMetadata(warnings io.Writer, err error) {
+	if err != nil {
+		fmt.Fprintf(warnings, "warning: could not save conversation metadata: %v\n", err)
+	}
 }
 
 func Metadata(r agentregister.Record) inbox.AgentMetadata {

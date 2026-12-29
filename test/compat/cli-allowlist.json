@@ -24116,7 +24116,7 @@
         "long": "",
         "path": "ply inbox name list",
         "runnable": true,
-        "short": "List the name of every named conversation",
+        "short": "List conversation names and stored agent metadata",
         "suggest_for": null,
         "traverse_children": false,
         "use": "list"

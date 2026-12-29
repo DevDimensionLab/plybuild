@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -161,11 +162,11 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			now := d.WorkClock.Now()
 			result.cleanTemp(dir, now.Add(-workspaceCleanAge))
 			result.cleanCards(root, projects.Projects, now.Add(-humaninput.Retention))
-			result.cleanLoopRuns(env, projects.Projects, now.Add(-workspaceCleanAge))
+			result.cleanLoopRuns(env, projects.Projects, now.Add(-workspaceCleanAge), c.ErrOrStderr())
 			result.archiveSettledTasks(d, root)
 			result.moveSettledEpics(d, root, projects.Projects)
 			result.cleanAssignments(projects.Projects, now.Add(-workspaceCleanAge))
-			result.cleanAgentPosts(env, projects.Projects, d.WorkClock.Now)
+			result.cleanAgentPosts(env, projects.Projects, d.WorkClock.Now, c.ErrOrStderr())
 			result.measureBuilds(d, root, projects)
 			result.addAlerts(env, root)
 			if err := writeWorkspaceClean(c, result); err != nil {
@@ -299,7 +300,7 @@ func (r *workspaceCleanResult) cleanCards(root string, projects []workspace.Proj
 	}
 }
 
-func (r *workspaceCleanResult) cleanLoopRuns(env workspaceCleanEnv, projects []workspace.ProjectRecord, cutoff time.Time) {
+func (r *workspaceCleanResult) cleanLoopRuns(env workspaceCleanEnv, projects []workspace.ProjectRecord, cutoff time.Time, warnings io.Writer) {
 	state, err := env.state()
 	if err != nil {
 		r.failure("$XDG_STATE_HOME", err)
@@ -319,7 +320,7 @@ func (r *workspaceCleanResult) cleanLoopRuns(env workspaceCleanEnv, projects []w
 			continue
 		}
 		store = store.WithAgentRetirement(func(id string) error {
-			removed, archived, err := agentretire.EndLoop(register, env.herdr, projects, id, !r.DryRun)
+			removed, archived, err := agentretire.EndLoop(register, env.herdr, projects, id, !r.DryRun, warnings)
 			r.countRetiredAgents(removed, archived)
 			if err != nil {
 				return fmt.Errorf("%s: loop run %s: %w", filepath.Join(state, "ply", "agents"), id, err)
@@ -460,7 +461,7 @@ func (r *workspaceCleanResult) cleanAssignments(projects []workspace.ProjectReco
 	}
 }
 
-func (r *workspaceCleanResult) cleanAgentPosts(env workspaceCleanEnv, projects []workspace.ProjectRecord, clock func() time.Time) {
+func (r *workspaceCleanResult) cleanAgentPosts(env workspaceCleanEnv, projects []workspace.ProjectRecord, clock func() time.Time, warnings io.Writer) {
 	state, err := env.state()
 	if err != nil {
 		r.failure("$XDG_STATE_HOME", err)
@@ -468,9 +469,15 @@ func (r *workspaceCleanResult) cleanAgentPosts(env workspaceCleanEnv, projects [
 	}
 	path := filepath.Join(state, "ply", "agents")
 	store := agentregister.OpenState(state, clock)
-	removed, archived, err := agentretire.Posts(store, env.herdr, projects, agentregister.RetirementRule{Match: agentCannotResume}, "", !r.DryRun, nil)
+	removed, archived, err := agentretire.Posts(store, env.herdr, projects, agentregister.RetirementRule{Match: agentCannotResume}, "", !r.DryRun, warnings)
 	if err != nil {
 		r.failure(path, err)
+	}
+	if !r.DryRun {
+		agentretire.WarnMetadata(warnings, store.WithRecords(func(records []agentregister.Record) error {
+			conversations := agentretire.RegisteredConversations(records, env.herdr, "")
+			return agentretire.PreserveMetadata(projects, conversations, true, nil)
+		}))
 	}
 	r.countRetiredAgents(removed, archived)
 }
