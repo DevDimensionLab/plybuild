@@ -927,6 +927,120 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply backlog pipeline record",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for record"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Record Pipeline for every registered Project at the start of a run and again about 30 seconds later. An overlapping run exits successfully. A Project read failure leaves a gap and returns an error after the other Projects have been recorded. Recordings stay under $XDG_STATE_HOME/ply/pipeline-recording (default ~/.local/state/ply/pipeline-recording) and older local dates are removed at the next recording.",
+        "path": "ply backlog pipeline record",
+        "runnable": true,
+        "short": "Record Pipeline twice for every Project in the workspace",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "record"
+      },
+      "kind": "command_added",
+      "path": "ply backlog pipeline record"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply backlog pipeline recording --project ply --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "json",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for recording"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read the selected Project's Pipeline recordings for the machine's local date. Each frame has a UTC observation time and references in maps and states. State prod_times counts items with a known UTC delivery time. Compute client-local calendar windows using the frame time.",
+        "path": "ply backlog pipeline recording",
+        "runnable": true,
+        "short": "Read this Project's Pipeline recordings for the machine's local date",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "recording"
+      },
+      "kind": "command_added",
+      "path": "ply backlog pipeline recording"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply backlog status --project ply --value done 20261104-47530e79",
         "flags": [
           {

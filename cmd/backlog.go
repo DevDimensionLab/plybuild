@@ -42,14 +42,17 @@ func backlogItemCanRequestWake(item backlog.Item) bool {
 }
 
 type pipelineReaders struct {
-	agents func(workspace.ProjectRecord) (pipelineAgents, error)
-	jobs   func() (machine.Queue, error)
+	agentsWithContext func(workspace.ProjectRecord) (pipelineAgents, error)
+	now               func() time.Time
+	agents            func(workspace.ProjectRecord) (pipelineAgents, error)
+	jobs              func() (machine.Queue, error)
 }
 
 type pipelineAgents struct {
 	reviewers []agentregister.Agent
 	workers   []agentregister.Agent
 	planners  []agentregister.Agent
+	observed  []agentregister.Agent
 }
 
 type pipelineWorker struct {
@@ -62,14 +65,18 @@ type pipelineWorker struct {
 }
 
 type pipelinePlanner struct {
-	Agent string              `json:"agent"`
-	Plan  *agentregister.Plan `json:"plan"`
-	Title *string             `json:"title"`
-	Since string              `json:"since"`
+	Agent    string              `json:"agent"`
+	Plan     *agentregister.Plan `json:"plan"`
+	Title    *string             `json:"title"`
+	Since    string              `json:"since"`
+	observed pipelineAgentObservation
 }
 
 func systemPipelineReaders() pipelineReaders {
 	return pipelineReaders{
+		agentsWithContext: func(project workspace.ProjectRecord) (pipelineAgents, error) {
+			return readPipelineAgentsObserved(systemAgentRegisterDependencies(), project, true)
+		},
 		agents: func(project workspace.ProjectRecord) (pipelineAgents, error) {
 			return readPipelineAgents(systemAgentRegisterDependencies(), project)
 		},
@@ -89,13 +96,20 @@ func newBacklogCommand(dependencies workspace.Dependencies) *cobra.Command {
 
 func newBacklogCommandReading(dependencies workspace.Dependencies, readers pipelineReaders) *cobra.Command {
 	var root string
+	resolveWorkspace := func() (workspace.Dependencies, error) {
+		if root == "" {
+			return dependencies, nil
+		}
+		d, err := workspace.AtRoot(dependencies, root)
+		if err != nil {
+			return workspace.Dependencies{}, backlogInvalidArguments("workspace must be its physical root")
+		}
+		return d, nil
+	}
 	command := newBacklogCommandWithDirectory(dependencies.Files, func(project string) (backlogPaths, error) {
-		d := dependencies
-		if root != "" {
-			var err error
-			if d, err = workspace.AtRoot(dependencies, root); err != nil {
-				return backlogPaths{}, backlogInvalidArguments("workspace must be its physical root")
-			}
+		d, err := resolveWorkspace()
+		if err != nil {
+			return backlogPaths{}, err
 		}
 		paths, err := backlogDirectory(func(id workspace.ProjectID) (workspace.ProjectResult, error) {
 			return workspace.ShowProject(d, id)
@@ -104,6 +118,7 @@ func newBacklogCommandReading(dependencies workspace.Dependencies, readers pipel
 		paths.material = func(warnings io.Writer, material loop.Material) { recordLoopMaterial(d, warnings, material) }
 		return paths, err
 	})
+	addBacklogRecordingCommands(command, resolveWorkspace, readers)
 	command.PersistentFlags().StringVar(&root, "workspace", "", "physical workspace root (default: the workspace containing the current directory)")
 	return command
 }
@@ -1028,38 +1043,15 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store, archive, err := openArchive()
+			paths, err := resolve(project)
 			if err != nil {
 				return err
 			}
-			active, err := store.ListMatching(nil, nil, nil)
+			read, err := readBacklogPipeline(cmd.Context(), paths, project, limit, false)
 			if err != nil {
 				return err
 			}
-			facts, workers, planners, sources, err := pipelineFacts(cmd.Context(), paths, project, backlog.PipelineWorkFrom(active.Items))
-			if err != nil {
-				return err
-			}
-			items, invalid, err := backlog.PipelineItems(active, archive, facts, func() map[string]bool {
-				waiting, err := waitingOnOwner()
-				failure := ""
-				if err != nil {
-					failure = "could not read the questions of project " + project
-				}
-				sources = append(sources, agentSource("questions", failure))
-				return waiting
-			})
-			if err != nil {
-				return err
-			}
-			pipeline := backlog.NewPipeline(items, facts, limit)
-			planning, unreadablePlan := pipelinePlanning(planners, workers, pipeline.Items, paths.plan)
-			planFailure := ""
-			if unreadablePlan {
-				planFailure = "could not read one or more registered plans"
-			}
-			sources = append(sources, agentSource("plans", planFailure))
-			pipeline.Counts.Planning = len(planning)
+			pipeline, planning, workers, sources, invalid := read.pipeline, read.planning, read.workers, read.sources, read.invalid
 			if format == "json" {
 				return writeBacklogJSON(cmd.OutOrStdout(), struct {
 					Kind          string                 `json:"kind"`
@@ -1155,6 +1147,52 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 	})
 	backlogCommand.AddCommand(listCommand, searchCommand, exportCommand, historyCommand, pipelineCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, waitCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand)
 	return backlogCommand
+}
+
+type backlogPipelineRead struct {
+	pipeline backlog.Pipeline
+	planning []pipelinePlanner
+	workers  []pipelineWorker
+	sources  []agentListSource
+	invalid  []backlog.InvalidFile
+}
+
+func readBacklogPipeline(ctx context.Context, paths backlogPaths, project string, limit int, allProd bool) (backlogPipelineRead, error) {
+	active, err := backlog.Open(paths.directory).WithProjects(paths.projects).ListMatching(nil, nil, nil)
+	if err != nil {
+		return backlogPipelineRead{}, err
+	}
+	facts, workers, planners, sources, err := pipelineFacts(ctx, paths, project, backlog.PipelineWorkFrom(active.Items))
+	if err != nil {
+		return backlogPipelineRead{}, err
+	}
+	items, invalid, err := backlog.PipelineItems(active, backlog.OpenArchive(paths.archive, paths.wrapper), facts, func() map[string]bool {
+		var waiting map[string]bool
+		failure := "could not read the questions of project " + project
+		if paths.waitingOnOwner != nil {
+			if result, err := paths.waitingOnOwner(); err == nil {
+				waiting, failure = result, ""
+			}
+		}
+		sources = append(sources, agentSource("questions", failure))
+		return waiting
+	})
+	if err != nil {
+		return backlogPipelineRead{}, err
+	}
+	prodLimit := limit
+	if allProd {
+		prodLimit = len(items)
+	}
+	pipeline := backlog.NewPipelineWithLimits(items, facts, limit, prodLimit)
+	planning, unreadablePlan := pipelinePlanning(planners, workers, pipeline.Items, paths.plan)
+	planFailure := ""
+	if unreadablePlan {
+		planFailure = "could not read one or more registered plans"
+	}
+	sources = append(sources, agentSource("plans", planFailure))
+	pipeline.Counts.Planning = len(planning)
+	return backlogPipelineRead{pipeline, planning, workers, sources, invalid}, nil
 }
 
 // pipelineFacts reads what ply backlog pipeline needs besides the items, and
@@ -1257,7 +1295,7 @@ func pipelinePlanning(planners []agentregister.Agent, workers []pipelineWorker, 
 	unreadablePlan := false
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		planner := byName[name]
-		entry := pipelinePlanner{Agent: name, Since: planner.Status.ReportedAt}
+		entry := pipelinePlanner{Agent: name, Since: planner.Status.ReportedAt, observed: recordingAgentObservation(planner)}
 		if planner.Plan != nil {
 			view, err := readPlan(*planner.Plan)
 			switch {
@@ -1342,6 +1380,10 @@ func pipelineTestJobs(ctx context.Context, folders taskwork.EpicFolders, jobs []
 }
 
 func readPipelineAgents(d agentRegisterDependencies, project workspace.ProjectRecord) (pipelineAgents, error) {
+	return readPipelineAgentsObserved(d, project, false)
+}
+
+func readPipelineAgentsObserved(d agentRegisterDependencies, project workspace.ProjectRecord, withContext bool) (pipelineAgents, error) {
 	var live pipelineAgents
 	store, err := d.store()
 	if err != nil {
@@ -1366,7 +1408,22 @@ func readPipelineAgents(d agentRegisterDependencies, project workspace.ProjectRe
 		return live, fmt.Errorf("%d status posts of project %s cannot be read", len(invalid), project.ID)
 	}
 	workers := liveDelegateActors(records, herdr.agents)
-	for _, agent := range agentregister.Merge(records, herdr.register(), agentStatuses(records, posts), nil) {
+	observed := herdr.register()
+	if withContext {
+		bound := agentregister.Bind(records, observed.Agents)
+		contextReads := agentHerdrReading{}
+		for _, record := range records {
+			if record.Project == string(project.ID) {
+				for _, index := range bound[record.Actor].Indexes {
+					contextReads.agents = append(contextReads.agents, herdr.agents[index])
+				}
+			}
+		}
+		contextReads.readContexts(d.herdr)
+		herdr.context = contextReads.context
+		observed = herdr.registerWithClaudeContext(store, records, d.now())
+	}
+	for _, agent := range agentregister.Merge(records, observed, agentStatuses(records, posts), nil) {
 		if agent.Project != string(project.ID) {
 			continue
 		}
@@ -1376,6 +1433,7 @@ func readPipelineAgents(d agentRegisterDependencies, project workspace.ProjectRe
 		if slices.Contains(agent.Deviations, agentregister.DeviationGone) {
 			continue
 		}
+		live.observed = append(live.observed, agent)
 		if agent.Role == taskactor.RoleReviewer &&
 			(agent.Status == nil || agent.Status.State != agentstatus.StateDone) {
 			live.reviewers = append(live.reviewers, agent)

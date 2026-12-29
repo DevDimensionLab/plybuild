@@ -115,6 +115,10 @@ type pipelineEntry struct {
 // limit latest of prod. Counts counts every item in the pipeline. Waits
 // includes every item in waiting_on_item, regardless of the limit.
 func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
+	return NewPipelineWithLimits(items, facts, limit, limit)
+}
+
+func NewPipelineWithLimits(items []Summary, facts PipelineFacts, queueLimit, prodLimit int) Pipeline {
 	phases := map[PipelinePhase][]pipelineEntry{}
 	waits := []PipelineWait{}
 	for _, item := range items {
@@ -178,8 +182,10 @@ func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
 	for _, phase := range []PipelinePhase{PipelineQueue, PipelineDesign, PipelineDevelopment, PipelineReview, PipelineTest, PipelineProd} {
 		entries := phases[phase]
 		switch phase {
-		case PipelineQueue, PipelineProd:
-			entries = entries[:min(len(entries), max(limit, 0))]
+		case PipelineQueue:
+			entries = entries[:min(len(entries), max(queueLimit, 0))]
+		case PipelineProd:
+			entries = entries[:min(len(entries), max(prodLimit, 0))]
 		default:
 			slices.SortFunc(entries, func(a, b pipelineEntry) int {
 				return cmp.Or(a.since.Compare(b.since), cmp.Compare(a.item.ID, b.item.ID))

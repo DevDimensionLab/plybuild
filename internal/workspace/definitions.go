@@ -182,6 +182,9 @@ func readableProjects(root string, only ProjectID, repo RepoID) ([]ProjectRecord
 	for _, p := range defs.Projects {
 		project, err := definitionProject(files, root, p)
 		if err != nil {
+			if only != "" && ProjectID(p.ID) != only {
+				continue
+			}
 			return nil, nil, err
 		}
 		repos := []RepoRecord{}
