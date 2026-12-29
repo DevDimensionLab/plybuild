@@ -20,6 +20,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
@@ -284,7 +285,7 @@ func registerAgentWithTab(t *testing.T) (*fakeAgentHerdr, string) {
 	return herdr, cwd
 }
 
-func TestAgentCloseChecksWorkAndKeepsTheGoneRegistration(t *testing.T) {
+func TestAgentCloseChecksWorkAndRemovesTheGoneRegistration(t *testing.T) {
 	herdr, cwd := registerAgentWithTab(t)
 	loopGit(t, cwd, "init")
 	adoptAgentWorktree(t, cwd)
@@ -313,8 +314,43 @@ func TestAgentCloseChecksWorkAndKeepsTheGoneRegistration(t *testing.T) {
 		t.Fatalf("closed %v, remaining tabs %v", herdr.closedTabs, herdr.tabs)
 	}
 	list := agentListJSON(t, herdr, cwd, "--project", "a")
-	if len(list.Agents) != 1 || list.Agents[0].Name != "delegate" || !slices.Contains(list.Agents[0].Deviations, agentregister.DeviationGone) {
+	if len(list.Agents) != 0 {
 		t.Fatalf("remaining agents %+v", list.Agents)
+	}
+}
+
+func TestAgentCloseReleasesPlannerMessageBeforeSuccessorRegisters(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "old", "")
+	cwd := filepath.Join(root, "a", "app")
+	herdr := &fakeAgentHerdr{
+		agents: []agentwork.Observation{herdrAgent("claude", "old", "w1:p1", "w1:t1", cwd)},
+		tabs:   []agentwork.Tab{{Workspace: "w1", ID: "w1:t1"}},
+	}
+	register := func() {
+		agentHelloJSON(t, herdr, cwd, "--name", "plan", "--role", "planner", "--project", "a", "--repo", "a-app")
+	}
+	register()
+	messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	msg, err := messages.AddMessage("T", "text", []string{"a-app"}, nil, "plan", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := messages.Take(msg.ID, 0, "claude:old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runAgentRegister(t, herdr, cwd, "close", "plan", "--project", "a", "--force"); err != nil {
+		t.Fatal(err)
+	}
+	life, err := messages.Lifecycle(msg.ID)
+	if err != nil || life.State != assignment.StateAvailable || len(life.Events) != 2 || life.Events[1].Kind != assignment.EventRevoked || life.Events[1].Actor != assignment.AgentCloseActor {
+		t.Fatalf("message before successor registers: %+v, %v", life, err)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "new")
+	herdr.agents = []agentwork.Observation{herdrAgent("claude", "new", "w1:p2", "w1:t2", cwd)}
+	register()
+	if _, err := messages.Take(msg.ID, life.Revision, "claude:new"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -586,6 +622,42 @@ func TestAgentHelloRegistersTheSessionAndReportsOnlyItsOwnDisplay(t *testing.T) 
 	text, err := runAgentRegister(t, herdr, cwd, "hello", "--name", "ply-planner", "--role", "planner", "--project", "a")
 	if err != nil || text != "ply-planner claude:s-1 registered\n" {
 		t.Fatalf("text %q %v", text, err)
+	}
+}
+
+func TestAgentHelloRemovesOnlyDeadSessionsWithTheSameNameAndProject(t *testing.T) {
+	herdr, cwd := registerAgentWithTab(t)
+	other := herdrAgent("claude", "new", "w1:p3", "w1:t3", cwd)
+	herdr.agents = append(herdr.agents, other)
+	register := func() {
+		agentHelloJSON(t, herdr, cwd, "--name", "delegate", "--role", "delegate", "--project", "a", "--repo", "a-app")
+	}
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	register()
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "new")
+	t.Setenv("HERDR_PANE_ID", "w1:p3")
+	register()
+	if list := agentListJSON(t, herdr, cwd); len(list.Agents) != 2 {
+		t.Fatalf("live sessions: %+v", list.Agents)
+	}
+	store := agentregister.Open(registerDirectory(), time.Now)
+	old, ok, err := store.Find("claude:s-1")
+	if !ok || err != nil {
+		t.Fatalf("old post: %+v, %v", old, err)
+	}
+	for _, other := range []struct{ actor, name, project string }{{"claude:elsewhere", "delegate", "b"}, {"claude:other", "other", "a"}} {
+		r := old
+		r.Actor, r.Name, r.Project = other.actor, other.name, other.project
+		if _, err := store.Put(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	herdr.agents = []agentwork.Observation{other}
+	register()
+	for actor, want := range map[string]bool{"claude:s-1": false, "claude:new": true, "claude:elsewhere": true, "claude:other": true} {
+		if _, found, err := store.Find(actor); err != nil || found != want {
+			t.Fatalf("after replacement: %s found=%t, want %t: %v", actor, found, want, err)
+		}
 	}
 }
 
@@ -1496,6 +1568,7 @@ func TestAgentListGivesThePlannerOfARepoOneConversation(t *testing.T) {
 	cwd := filepath.Join(root, "a", "app")
 	herdr := &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "s-1", "w1:p1", "w1:t1", cwd)}}
 	registerSession(t, "s-1", "")
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
 	agentHelloJSON(t, herdr, cwd, "--name", "a-plan", "--role", "planner", "--project", "a", "--repo", "a-app")
 	conversation := func(list registerList, actor string) string {
 		for _, a := range list.Agents {
@@ -1514,19 +1587,21 @@ func TestAgentListGivesThePlannerOfARepoOneConversation(t *testing.T) {
 	// Restart: the old session is gone and a new one says hello as planner.
 	herdr.agents = []agentwork.Observation{herdrAgent("claude", "s-2", "w1:p2", "w1:t1", cwd)}
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "s-2")
+	t.Setenv("HERDR_PANE_ID", "w1:p2")
 	agentHelloJSON(t, herdr, cwd, "--name", "a-plan", "--role", "planner", "--project", "a", "--repo", "a-app")
 	list := agentListJSON(t, herdr, root)
 	if after := conversation(list, "claude:s-2"); after != before {
 		t.Fatalf("conversation after restart %q, before %q", after, before)
 	}
-	if old := conversation(list, "claude:s-1"); old == before || old == "" {
-		t.Fatalf("gone planner conversation %q", old)
+	if len(list.Agents) != 1 {
+		t.Fatalf("sessions after restart: %+v", list.Agents)
 	}
 
 	// A second live planner of the repo.
 	herdr.agents = append(herdr.agents, herdrAgent("codex", "x-3", "w1:p3", "w1:t3", cwd))
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	t.Setenv("CODEX_THREAD_ID", "x-3")
+	t.Setenv("HERDR_PANE_ID", "w1:p3")
 	out, err := runAgentRegister(t, herdr, cwd, "hello", "--name", "a-plan-2", "--role", "planner", "--project", "a", "--repo", "a-app")
 	if err != nil || !strings.Contains(out, "deviation duplicate_planner: another live session is registered as planner of this project and repo\n") {
 		t.Fatalf("hello %q %v", out, err)

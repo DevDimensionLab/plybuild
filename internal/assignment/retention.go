@@ -13,66 +13,54 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 )
 
-type RemovedAssignments struct {
-	Done       int
-	Unanswered int
-}
-
-func (s Store) RemoveExpired(cutoff time.Time, expiredRecipient func(Assignment) bool, apply bool) (RemovedAssignments, error) {
+func (s Store) RemoveDoneBefore(cutoff time.Time, apply bool) (int, error) {
 	if _, err := os.Lstat(s.dir); errors.Is(err, fs.ErrNotExist) {
-		return RemovedAssignments{}, nil
+		return 0, nil
 	}
 	lock, err := filelock.Acquire(filepath.Join(s.dir, lockName), s.lock)
 	if err != nil {
-		return RemovedAssignments{}, &Error{Class: ClassIOError, Detail: "lock assignments"}
+		return 0, &Error{Class: ClassIOError, Detail: "lock assignments"}
 	}
-	removed, err := s.removeExpiredLocked(cutoff, expiredRecipient, apply)
+	removed, err := s.removeDoneLocked(cutoff, apply)
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
 		return removed, ioError("release assignments lock after removing", releaseErr)
 	}
 	return removed, err
 }
 
-func (s Store) removeExpiredLocked(cutoff time.Time, expiredRecipient func(Assignment) bool, apply bool) (RemovedAssignments, error) {
+func (s Store) removeDoneLocked(cutoff time.Time, apply bool) (int, error) {
 	last, err := s.lastNumber()
 	if err != nil {
-		return RemovedAssignments{}, err
+		return 0, err
 	}
 	ids, err := s.storedIDs(true, func(string, string) {})
 	if err != nil {
-		return RemovedAssignments{}, err
+		return 0, err
 	}
 	if len(ids) > 0 && idNumber(ids[len(ids)-1]) > last {
-		return RemovedAssignments{}, invalid("the id counter " + counterName + " is behind " + ids[len(ids)-1])
+		return 0, invalid("the id counter " + counterName + " is behind " + ids[len(ids)-1])
 	}
 	stored := map[string]bool{}
 	var expired []string
-	unanswered := map[string]bool{}
 	for _, id := range ids {
 		stored[id] = true
 		l, _, err := s.readLifecycle(id)
 		if err != nil {
 			continue
 		}
-		if l.State == StateAvailable && expiredRecipient != nil {
-			a, err := s.read(id)
-			if err == nil && a.To != "" && timestampBefore(a.CreatedAt, cutoff) && expiredRecipient(a) {
-				unanswered[id] = true
-			}
-		}
-		if unanswered[id] || doneBefore(l, cutoff) {
+		if doneBefore(l, cutoff) {
 			expired = append(expired, id)
 		}
 	}
 	if !apply {
-		return RemovedAssignments{Done: len(expired) - len(unanswered), Unanswered: len(unanswered)}, nil
+		return len(expired), nil
 	}
 	dir, err := s.archiveDirectory()
 	if err != nil {
-		return RemovedAssignments{}, err
+		return 0, err
 	}
 	var failure error
-	var removed RemovedAssignments
+	var removed int
 	for _, id := range expired {
 		path := s.path(id)
 		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) && dir != "" {
@@ -83,11 +71,7 @@ func (s Store) removeExpiredLocked(cutoff time.Time, expiredRecipient func(Assig
 			continue
 		}
 		delete(stored, id)
-		if unanswered[id] {
-			removed.Unanswered++
-		} else {
-			removed.Done++
-		}
+		removed++
 	}
 	if err := s.syncDir(s.dir); err != nil {
 		return removed, cmp.Or(failure, ioError("sync assignments directory", err))

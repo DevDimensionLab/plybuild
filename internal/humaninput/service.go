@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/privatestore"
+	"github.com/devdimensionlab/plybuild/internal/procenv"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
@@ -259,7 +261,7 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 	if e != nil {
 		return Question{}, e
 	}
-	record := questionRecord{Workspace: root, QuestionID: questionIDFor(root, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Source: Source{draft.Provider, draft.SessionID, draft.OriginCWD, ProvenanceAgent}, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: storedOptions(draft), Plans: draft.Plans, BacklogItems: draft.BacklogItems}
+	record := questionRecord{Workspace: root, QuestionID: questionIDFor(root, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: storedOptions(draft), Plans: draft.Plans, BacklogItems: draft.BacklogItems}
 	record.QuestionSHA256 = questionDigest(record)
 	st, found, e := projectStore(root, draft.ProjectID)
 	if e != nil {
@@ -305,6 +307,10 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 					return invalidState("question " + record.QuestionID + " has remaining state; run workspace clean before publishing it again")
 				}
 			}
+			record.Source, e = questionSource(draft)
+			if e != nil {
+				return e
+			}
 			record.CreatedAtUTC = d.now()
 			if e = publish(questionPath(st, record.QuestionID), record); e != nil {
 				return e
@@ -326,6 +332,22 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 		d.waitingChanged(out)
 	}
 	return out, e
+}
+
+func questionSource(draft QuestionDraft) (Source, error) {
+	source := Source{Provider: draft.Provider, SessionID: draft.SessionID, OriginCWD: draft.OriginCWD, Provenance: ProvenanceAgent}
+	if draft.SessionID == nil {
+		return source, nil
+	}
+	root, err := procenv.StateRoot(os.Getenv, os.UserHomeDir, true)
+	if err != nil {
+		return source, err
+	}
+	post, found, err := agentregister.OpenState(root, time.Now).Find(draft.Provider + ":" + *draft.SessionID)
+	if found {
+		source.AgentName, source.AgentProject = post.Name, post.Project
+	}
+	return source, err
 }
 
 // scopeStillRegistered checks the scope of draft again under the store lock,

@@ -22,7 +22,7 @@ func TestConversationIDsMatchTheGoldenVectors(t *testing.T) {
 	if got := plannerConversationID("ply", "plyapp-plan"); got != goldenPlannerConversation {
 		t.Fatalf("planner conversation %s, want %s", got, goldenPlannerConversation)
 	}
-	if got := actorConversationID("claude:s-1"); got != goldenActorConversation {
+	if got := ActorConversationID("claude:s-1"); got != goldenActorConversation {
 		t.Fatalf("actor conversation %s, want %s", got, goldenActorConversation)
 	}
 }
@@ -39,7 +39,7 @@ func TestPlannerKeepsItsConversationAcrossARestartWithANewActor(t *testing.T) {
 		t.Fatalf("restarted planner deviations %v", second.Deviations)
 	}
 	// The gone post keeps a conversation of its own.
-	if gone := byActor(t, after, "claude:old"); gone.ConversationID != actorConversationID("claude:old") {
+	if gone := byActor(t, after, "claude:old"); gone.ConversationID != ActorConversationID("claude:old") {
 		t.Fatalf("gone planner conversation %q", gone.ConversationID)
 	}
 }
@@ -66,7 +66,7 @@ func TestTwoLivePlannersGetNeitherThePlannerConversation(t *testing.T) {
 	agents := Merge(records, herdr, nil, underWork)
 	for _, actor := range []string{"claude:a", "codex:b"} {
 		a := byActor(t, agents, actor)
-		if a.ConversationID != actorConversationID(actor) {
+		if a.ConversationID != ActorConversationID(actor) {
 			t.Errorf("%s conversation %q, want its own", actor, a.ConversationID)
 		}
 		// Both share the name too, so duplicate_name holds as before.
@@ -119,7 +119,7 @@ func TestPlannerWithoutRepoOrProjectUsesItsActor(t *testing.T) {
 	if a := byActor(t, agents, "claude:s-1"); a.ConversationID != goldenActorConversation || len(a.Deviations) != 0 {
 		t.Fatalf("planner without repo %q %v", a.ConversationID, a.Deviations)
 	}
-	if a := byActor(t, agents, "claude:np"); a.ConversationID != actorConversationID("claude:np") {
+	if a := byActor(t, agents, "claude:np"); a.ConversationID != ActorConversationID("claude:np") {
 		t.Fatalf("planner without project %q", a.ConversationID)
 	}
 }
@@ -145,7 +145,7 @@ func TestAgentWithoutASessionHasNoConversation(t *testing.T) {
 	if a := byActor(t, agents, ""); a.ConversationID != "" {
 		t.Fatalf("agent without session conversation %q", a.ConversationID)
 	}
-	if a := byActor(t, agents, "codex:stranger"); a.ConversationID != actorConversationID("codex:stranger") {
+	if a := byActor(t, agents, "codex:stranger"); a.ConversationID != ActorConversationID("codex:stranger") {
 		t.Fatalf("unregistered agent with a session conversation %q", a.ConversationID)
 	}
 }

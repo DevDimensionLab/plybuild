@@ -142,7 +142,7 @@ func Merge(records []Record, herdr Herdr, statuses map[string]Status, inRepo fun
 		r.ResumeWorkspace = ""
 		agent := Agent{Record: r, Observed: observed, Deviations: deviations}
 		if r.Actor != "" && (answered || plannerKey(r) == "") {
-			agent.ConversationID = actorConversationID(r.Actor)
+			agent.ConversationID = ActorConversationID(r.Actor)
 		}
 		if status, found := statuses[r.Actor]; found && r.Actor != "" {
 			agent.Status = &status

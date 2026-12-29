@@ -67,12 +67,16 @@ func compactLine(value any) ([]byte, error) {
 
 // appendLog adds entry to the log under the lock. A missing or empty log is
 // started with a new header; a last line without its line break is cut first.
-func (c *Conversations) appendLog(entry logEntry) error {
-	line, err := compactLine(entry)
-	if err != nil {
-		return ioError("encode log line", err)
+func (c *Conversations) appendLog(entries ...logEntry) error {
+	var lines bytes.Buffer
+	encoder := json.NewEncoder(&lines)
+	encoder.SetEscapeHTML(false)
+	for _, entry := range entries {
+		if err := encoder.Encode(entry); err != nil {
+			return ioError("encode log line", err)
+		}
 	}
-	return c.appendLine(c.logPath(), line, func() ([]byte, error) {
+	return c.appendLine(c.logPath(), lines.Bytes(), func() ([]byte, error) {
 		id, err := c.newLogID()
 		if err != nil {
 			return nil, err

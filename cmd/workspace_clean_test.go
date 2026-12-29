@@ -14,15 +14,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/delivery"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/inbox"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	notification "github.com/devdimensionlab/plybuild/internal/workflownotification"
@@ -367,123 +368,395 @@ func TestWorkspaceCleanBuildAlertUsesStrictThreshold(t *testing.T) {
 	}
 }
 
-// Clean removes gone agent posts that have not changed for 30 days from the
-// machine state and leaves the notification state alone.
-func TestWorkspaceCleanRemovesOldPostsOfGoneAgents(t *testing.T) {
-	t.Parallel()
-	for _, dry := range []bool{false, true} {
-		t.Run(fmt.Sprintf("dry=%v", dry), func(t *testing.T) {
-			d, _ := viewFixture(t)
-			now := time.Date(2026, 12, 25, 4, 0, 0, 0, time.UTC)
-			d.WorkClock = workspaceListClock{now}
-			old, recent := now.Add(-31*24*time.Hour), now.Add(-29*24*time.Hour)
-			state := t.TempDir()
-			notifications := filepath.Join(state, "ply", "agent-notifications")
-			touch := func(path string, at time.Time) {
-				t.Helper()
-				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte("abc"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Chtimes(path, at, at); err != nil {
-					t.Fatal(err)
-				}
+func TestUnobservedAgentKeepsItsRegistrationAndMessages(t *testing.T) {
+	for _, command := range []string{"clean", "hello"} {
+		t.Run(command, func(t *testing.T) {
+			root := newAssignmentWorkspace(t)
+			registerSession(t, "outside", "")
+			cwd := filepath.Join(root, "a", "app")
+			herdr := &fakeAgentHerdr{}
+			register := func() {
+				agentHelloJSON(t, herdr, cwd, "--name", "shared", "--role", "delegate", "--project", "a", "--repo", "a-app")
 			}
-			oldActivity := filepath.Join(notifications, "old-activity")
-			touch(filepath.Join(oldActivity, "notification-events", "e.json"), old)
-			for _, dir := range []string{filepath.Join(oldActivity, "notification-events"), oldActivity} {
-				if err := os.Chtimes(dir, old, old); err != nil {
-					t.Fatal(err)
-				}
-			}
-			store := agentregister.OpenState(state, func() time.Time { return now })
-			post := func(session string, at time.Time) string {
-				t.Helper()
-				before, _ := filepath.Glob(filepath.Join(state, "ply", "agents", "*.json"))
-				if _, err := store.Put(agentregister.Record{Actor: "claude:" + session, Name: session, Role: "delegate", Provider: "claude", Cwd: state, StartedBy: agentregister.StartedByAgent}); err != nil {
-					t.Fatal(err)
-				}
-				after, _ := filepath.Glob(filepath.Join(state, "ply", "agents", "*.json"))
-				for _, m := range after {
-					if !slices.Contains(before, m) {
-						if err := os.Chtimes(m, at, at); err != nil {
-							t.Fatal(err)
-						}
-						return m
-					}
-				}
-				t.Fatalf("no post file for %s", session)
-				return ""
-			}
-			goneOld, goneRecent, liveOld := post("gone-old", old), post("gone-recent", recent), post("live-old", old)
-			env := workspaceCleanTestEnv(t)
-			env.state = func() (string, error) { return state, nil }
-			env.herdr = func() agentregister.Herdr {
-				return agentregister.Herdr{Agents: []agentregister.LiveAgent{{Provider: "claude", Session: "live-old", Pane: "w1:p1"}}}
-			}
-			args := []string{"--format", "json"}
-			if dry {
-				args = append(args, "--dry-run")
-			}
-			out, err := executeWorkspaceClean(t, d, env, args...)
+			register()
+			store := agentregister.Open(registerDirectory(), time.Now)
+			messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+			msg, err := messages.AddMessage("T", "text", []string{"a-app"}, nil, "shared", "owner", agentmessage.SessionRef("claude:outside"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			var result workspaceCleanResult
-			if err := json.Unmarshal([]byte(out), &result); err != nil {
-				t.Fatal(err)
-			}
-			if len(result.Failures) != 0 {
-				t.Fatalf("failures: %s", out)
-			}
-			if dry {
-				if result.WouldDelete.Entries != 1 || !slices.Contains(result.WouldDelete.Paths, goneOld) {
-					t.Fatalf("dry run: %s", out)
-				}
-			} else if result.Deleted.Entries != 1 {
-				t.Fatalf("deleted: %s", out)
-			}
-			for _, path := range []string{oldActivity, goneRecent, liveOld} {
-				if _, err := os.Stat(path); err != nil {
-					t.Errorf("wanted to keep %s: %v", path, err)
+			switch command {
+			case "hello":
+				t.Setenv("CLAUDE_CODE_SESSION_ID", "new")
+				register()
+			case "clean":
+				d := taskwork.SystemDependencies()
+				d.Files = viewCWD{d.Files, root}
+				env := workspaceCleanTestEnv(t)
+				env.state = fixedStateDirectory(os.Getenv("XDG_STATE_HOME"))
+				env.herdr = func() agentregister.Herdr { return agentregister.Herdr{} }
+				if _, err := executeWorkspaceClean(t, d, env); err != nil {
+					t.Fatal(err)
 				}
 			}
-			for _, path := range []string{goneOld} {
-				_, err := os.Stat(path)
-				if dry && err != nil || !dry && !errors.Is(err, fs.ErrNotExist) {
-					t.Errorf("unexpected state of %s: %v", path, err)
-				}
+			if _, found, err := store.Find("claude:outside"); err != nil || !found {
+				t.Errorf("unobserved post: found=%t, %v", found, err)
+			}
+			if life, err := messages.Lifecycle(msg.ID); err != nil || life.State != assignment.StateAvailable {
+				t.Errorf("unobserved recipient's message: %+v, %v", life, err)
 			}
 		})
 	}
 }
 
-// Clean keeps every agent post when Herdr cannot be read.
-func TestWorkspaceCleanKeepsAgentPostsWithoutHerdr(t *testing.T) {
-	t.Parallel()
-	d, _ := viewFixture(t)
-	now := time.Date(2026, 12, 25, 4, 0, 0, 0, time.UTC)
-	d.WorkClock = workspaceListClock{now}
-	state := t.TempDir()
-	store := agentregister.OpenState(state, func() time.Time { return now })
-	if _, err := store.Put(agentregister.Record{Actor: "claude:gone", Name: "gone", Role: "delegate", Provider: "claude", Cwd: state, StartedBy: agentregister.StartedByAgent}); err != nil {
+func TestWorkspaceCleanReturnsDeadSessionsClaimToLivingNamesake(t *testing.T) {
+	root := createAssignmentWorkspace(t)
+	d := taskwork.SystemDependencies()
+	d.Files = viewCWD{d.Files, root}
+	env := workspaceCleanTestEnv(t)
+	env.herdr = func() agentregister.Herdr {
+		return agentregister.Herdr{Agents: []agentregister.LiveAgent{{Provider: "claude", Session: "new", Pane: "p-new"}}}
+	}
+	state, _ := env.state()
+	store := agentregister.OpenState(state, time.Now)
+	for _, session := range []string{"old", "new"} {
+		r := agentregister.Record{Actor: "claude:" + session, Name: "shared", RegisteredPane: "p-" + session, Role: agentregister.RoleDelegate, Project: "a", Provider: "claude", Cwd: root, StartedBy: agentregister.StartedByAgent}
+		if _, err := store.Put(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	msg, err := messages.AddMessage("T", "text", []string{"a-app"}, nil, "shared", "owner")
+	if err != nil {
 		t.Fatal(err)
 	}
-	matches, _ := filepath.Glob(filepath.Join(state, "ply", "agents", "*.json"))
+	if _, err := messages.Take(msg.ID, 0, "claude:old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeWorkspaceClean(t, d, env, "--dry-run"); err != nil {
+		t.Fatal(err)
+	}
+	if life, err := messages.Lifecycle(msg.ID); err != nil || life.State != assignment.StateTaken || life.Revision != 1 {
+		t.Fatalf("preview changed claim: %+v, %v", life, err)
+	}
+	if _, err := executeWorkspaceClean(t, d, env); err != nil {
+		t.Fatal(err)
+	}
+	life, err := messages.Lifecycle(msg.ID)
+	if err != nil || life.State != assignment.StateAvailable || life.Revision != 2 || life.Events[1].Kind != assignment.EventRevoked || life.Events[1].Actor != assignment.AgentCloseActor {
+		t.Fatalf("dead session's claim: %+v, %v", life, err)
+	}
+	if _, err := messages.Take(msg.ID, life.Revision, "claude:new"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWorkspaceCleanRemovesPostsOnFirstConfirmedAbsence(t *testing.T) {
+	t.Parallel()
+	d, _ := viewFixture(t)
+	now := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	state := t.TempDir()
+	store := agentregister.OpenState(state, func() time.Time { return now })
+	hello := func(session, project string) {
+		t.Helper()
+		r := agentregister.Record{Actor: "claude:" + session, Name: session, RegisteredPane: "pane-" + session, Role: "delegate", Provider: "claude", Project: project, Cwd: state, StartedBy: agentregister.StartedByAgent}
+		if _, err := store.Hello(r, nil, agentregister.HelloStart{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hello("returned", "a")
+	hello("expired", "a")
+	hello("no-project", "")
+	hello("live-again", "a")
 	old := now.Add(-60 * 24 * time.Hour)
-	if len(matches) != 1 || os.Chtimes(matches[0], old, old) != nil {
-		t.Fatal("post fixture")
+	posts, err := filepath.Glob(filepath.Join(state, "ply", "agents", "*.json"))
+	if err != nil || len(posts) != 4 {
+		t.Fatalf("post fixtures: %v, %v", posts, err)
+	}
+	for _, path := range posts {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notifications := filepath.Join(state, "ply", "agent-notifications", "old-activity")
+	if err := os.MkdirAll(notifications, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(notifications, old, old); err != nil {
+		t.Fatal(err)
 	}
 	env := workspaceCleanTestEnv(t)
 	env.state = func() (string, error) { return state, nil }
-	env.herdr = func() agentregister.Herdr { return agentregister.Herdr{Error: "herdr unavailable"} }
-	if _, err := executeWorkspaceClean(t, d, env, "--format", "json"); err != nil {
+	var herdr agentregister.Herdr
+	env.herdr = func() agentregister.Herdr { return herdr }
+	clean := func(dry bool, want int) {
+		t.Helper()
+		d.WorkClock = workspaceListClock{now}
+		args := []string{"--format", "json"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := executeWorkspaceClean(t, d, env, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result workspaceCleanResult
+		if err := json.Unmarshal([]byte(out), &result); err != nil {
+			t.Fatal(err)
+		}
+		count := result.Deleted.Entries
+		if dry {
+			count = result.WouldDelete.Entries
+			if len(result.WouldDelete.Paths) != want {
+				t.Fatalf("preview paths: %s", out)
+			}
+		}
+		if len(result.Failures) != 0 || count != want {
+			t.Fatalf("clean at %s, dry=%t, want %d: %s", now, dry, want, out)
+		}
+	}
+	check := func(session string, want bool) {
+		t.Helper()
+		_, found, err := store.Find("claude:" + session)
+		if err != nil || found != want {
+			t.Fatalf("%s found=%t, want %t: %v", session, found, want, err)
+		}
+	}
+	herdr.Error = "unavailable"
+	clean(false, 0)
+	herdr = agentregister.Herdr{Agents: []agentregister.LiveAgent{
+		{Provider: "claude", Session: "live-again", Pane: "w1:p1"},
+		{Name: "returned", Pane: "w1:p2"},
+	}}
+	clean(true, 2)
+	check("expired", true)
+	check("no-project", true)
+	clean(false, 2)
+	check("expired", false)
+	check("no-project", false)
+	check("returned", true)
+	check("live-again", true)
+	clean(false, 0)
+	hello("expired", "a")
+	check("expired", true)
+	herdr.Agents = append(herdr.Agents, agentregister.LiveAgent{Provider: "claude", Session: "expired", Pane: "w1:p3"})
+	clean(false, 0)
+	if _, err := os.Stat(notifications); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(matches[0]); err != nil {
-		t.Fatalf("post removed without Herdr: %v", err)
+}
+
+func TestWorkspaceCleanPreservesTheAgentInEachKnownConversationBeforeExpiry(t *testing.T) {
+	root := createWorkspaceWithQuestionRepos(t)
+	d := taskwork.SystemDependencies()
+	d.Files = viewCWD{d.Files, root}
+	now := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	env := workspaceCleanTestEnv(t)
+	env.herdr = func() agentregister.Herdr { return agentregister.Herdr{} }
+	state, _ := env.state()
+	store := agentregister.OpenState(state, func() time.Time { return now })
+	post := agentregister.Record{Actor: "claude:expired", RegisteredPane: "w1:p1", Name: "asker", Project: "b", Repo: "b-app", Model: "model-one", Provider: "claude", Role: agentregister.RolePlanner, Cwd: root, StartedBy: agentregister.StartedByAgent}
+	if _, err := store.Put(post); err != nil {
+		t.Fatal(err)
+	}
+	unknown := post
+	unknown.RegisteredPane = "w1:p2"
+	unknown.Actor, unknown.Role = "claude:no-conversation", agentregister.RoleDelegate
+	if _, err := store.Put(unknown); err != nil {
+		t.Fatal(err)
+	}
+	assignments := assignment.Open(filepath.Join(root, "b", "data", "assignments"))
+	message, err := assignments.AddMessage("T", "text", []string{"b-app"}, nil, unknown.Name, "owner", agentmessage.SessionRef(unknown.Actor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := agentregister.Merge([]agentregister.Record{post}, env.herdr(), nil, nil)[0].ConversationID
+	live := agentregister.Herdr{Agents: []agentregister.LiveAgent{{Provider: "claude", Session: "expired", Pane: "w1:p1"}}}
+	plannerID := agentregister.Merge([]agentregister.Record{post}, live, nil, nil)[0].ConversationID
+	if plannerID == id {
+		t.Fatal("live planner and actor need distinct conversations")
+	}
+	open := func(project, owner string) *inbox.Conversations {
+		t.Helper()
+		path, err := inboxV2Directory(workspace.SystemDependenciesAt(root), project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := inbox.OpenConversations(path, project, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	named, followed, messaged := open("a", "one"), open("a", "two"), open("b", "three")
+	original, err := named.NameSet(id, "Chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := followed.FollowAdd(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := messaged.PutMessage(inbox.MessagePutRequest{Kind: inbox.MessagePutRequestKindV2, ConversationID: plannerID, MessageID: "msg_00000000000000000000000000000001", Direction: inbox.DirectionOwner, SentAtUTC: now.Format(time.RFC3339), Text: "Hei", WriteKind: inbox.WriteKindLive}); err != nil {
+		t.Fatal(err)
+	}
+	clean := func(dry bool) workspaceCleanResult {
+		t.Helper()
+		d.WorkClock = workspaceListClock{now}
+		args := []string{"--format", "json"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := executeWorkspaceClean(t, d, env, args...)
+		var result workspaceCleanResult
+		if err != nil || json.Unmarshal([]byte(out), &result) != nil {
+			t.Fatalf("clean: %s, %v", out, err)
+		}
+		return result
+	}
+	clean(true)
+	if names, err := followed.NameList(); err != nil || len(names.Names) != 0 {
+		t.Fatalf("preview wrote metadata: %+v %v", names, err)
+	}
+	broken := filepath.Join(root, "b", "data", "inbox", "three", "v2", "names.json")
+	if err := os.WriteFile(broken, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if result := clean(false); len(result.Failures) == 0 {
+		t.Fatal("clean did not report unreadable conversation data")
+	}
+	if _, found, err := store.Find(post.Actor); !found || err != nil {
+		t.Fatalf("post lost before copy: found=%t, %v", found, err)
+	}
+	if life, err := assignments.Lifecycle(message.ID); err != nil || life.State != assignment.StateAvailable {
+		t.Fatalf("message before metadata copy: %+v %v", life, err)
+	}
+	if err := os.Remove(broken); err != nil {
+		t.Fatal(err)
+	}
+	if result := clean(false); len(result.Failures) != 0 {
+		t.Fatal(result.Failures)
+	}
+	if _, found, err := store.Find(post.Actor); found || err != nil {
+		t.Fatalf("expired post found=%t, %v", found, err)
+	}
+	if life, err := assignments.Lifecycle(message.ID); err != nil || life.State != assignment.StateDone {
+		t.Fatalf("message after retry: %+v %v", life, err)
+	}
+	clean(false)
+	for _, c := range []*inbox.Conversations{named, followed, messaged} {
+		names, err := c.NameList()
+		if err != nil || len(names.Names) != 1 {
+			t.Fatalf("names: %+v %v", names, err)
+		}
+		b, _ := json.Marshal(names.Names[0])
+		var fields map[string]string
+		if err := json.Unmarshal(b, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if fields["agent_name"] != post.Name || fields["agent_project"] != post.Project || fields["model"] != post.Model {
+			t.Fatalf("lost metadata: %s", b)
+		}
+		if c == named {
+			if fields["name"] != "Chat" || fields["named_at_utc"] != original.Name.NamedAtUTC {
+				t.Fatalf("display name changed: %s", b)
+			}
+		} else if _, named := fields["name"]; named || fields["named_at_utc"] != "" {
+			t.Fatalf("invented name: %s", b)
+		}
+		changes, err := c.Changes("", 20)
+		if err != nil || len(changes.Invalid) != 0 || len(changes.Changes) != 2 || changes.Changes[1].Name == nil || *changes.Changes[1].Name != names.Names[0] {
+			t.Fatalf("changes: %+v %v", changes, err)
+		}
+	}
+}
+
+func TestWorkspaceCleanUsesTheLastPlannerGroupForTheSharedConversation(t *testing.T) {
+	const day = 24 * time.Hour
+	for _, tc := range []struct {
+		name                                                  string
+		registerSecondLater, observeFirstLater, keepFirstLive bool
+		secondName, secondModel                               string
+		want                                                  inbox.AgentMetadata
+	}{
+		{name: "different absence times", registerSecondLater: true, observeFirstLater: true, secondName: "second", secondModel: "model-two", want: inbox.AgentMetadata{AgentName: "first", AgentProject: "b", Model: "model-one"}},
+		{name: "same absence, later registration", registerSecondLater: true, secondName: "second", secondModel: "model-two", want: inbox.AgentMetadata{AgentName: "second", AgentProject: "b", Model: "model-two"}},
+		{name: "tied except model", secondName: "first", secondModel: "model-two", want: inbox.AgentMetadata{AgentName: "first", AgentProject: "b"}},
+		{name: "tied except name", secondName: "second", secondModel: "model-one", want: inbox.AgentMetadata{AgentProject: "b", Model: "model-one"}},
+		{name: "tied with only project in common", secondName: "second", secondModel: "model-two", want: inbox.AgentMetadata{AgentProject: "b"}},
+		{name: "another planner still live", keepFirstLive: true, secondName: "second", secondModel: "model-two"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := createWorkspaceWithQuestionRepos(t)
+			d := taskwork.SystemDependencies()
+			d.Files = viewCWD{d.Files, root}
+			now := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+			env := workspaceCleanTestEnv(t)
+			state, _ := env.state()
+			store := agentregister.OpenState(state, func() time.Time { return now })
+			first := agentregister.Record{Actor: "claude:z-first", RegisteredPane: "w1:p1", Provider: "claude", Role: agentregister.RolePlanner, Name: "first", Project: "b", Repo: "b-app", Model: "model-one", Cwd: root, StartedBy: agentregister.StartedByAgent}
+			second := first
+			second.RegisteredPane = "w1:p2"
+			second.Actor, second.Name, second.Model = "claude:a-second", tc.secondName, tc.secondModel
+			if _, err := store.Put(first); err != nil {
+				t.Fatal(err)
+			}
+			if tc.registerSecondLater {
+				now = now.Add(time.Hour)
+			}
+			if _, err := store.Put(second); err != nil {
+				t.Fatal(err)
+			}
+			live := agentregister.Herdr{Agents: []agentregister.LiveAgent{{Provider: "claude", Session: "z-first", Pane: "w1:p1"}}}
+			id := agentregister.Merge([]agentregister.Record{first}, live, nil, nil)[0].ConversationID
+			inboxRoot, err := inboxV2Directory(workspace.SystemDependenciesAt(root), "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := inbox.OpenConversations(inboxRoot, "b", "reader")
+			if err != nil {
+				t.Fatal(err)
+			}
+			actorID := agentregister.ActorConversationID(second.Actor)
+			if _, err := c.FollowSet([]string{id, actorID}); err != nil {
+				t.Fatal(err)
+			}
+			herdr := agentregister.Herdr{}
+			if tc.observeFirstLater || tc.keepFirstLive {
+				herdr = live
+			}
+			env.herdr = func() agentregister.Herdr { return herdr }
+			clean := func() {
+				t.Helper()
+				d.WorkClock = workspaceListClock{now}
+				out, err := executeWorkspaceClean(t, d, env, "--format", "json")
+				var result workspaceCleanResult
+				if err != nil || json.Unmarshal([]byte(out), &result) != nil || len(result.Failures) > 0 {
+					t.Fatalf("clean: %s, %v", out, err)
+				}
+			}
+			clean()
+			if tc.observeFirstLater {
+				now = now.Add(day)
+				herdr = agentregister.Herdr{}
+				clean()
+			}
+
+			list, err := c.NameList()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]inbox.AgentMetadata{}
+			for _, n := range list.Names {
+				got[n.ConversationID] = n.AgentMetadata
+			}
+			want := map[string]inbox.AgentMetadata{actorID: {AgentName: second.Name, AgentProject: "b", Model: second.Model}}
+			if !tc.keepFirstLive {
+				want[id] = tc.want
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("metadata: got %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 
@@ -556,7 +829,7 @@ func TestWorkspaceCleanWritesAReceiptInALoopRun(t *testing.T) {
 	if err != nil || !strings.HasPrefix(out, "Removed 1 entries") || !strings.Contains(out, "\nArchived 0 Tasks with a removed worktree\n") || strings.Contains(out, "PlyLoopResult") {
 		t.Fatalf("clean in a loop run %q, %v", out, err)
 	}
-	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"},{"label":"Slettede oppdrag","value":0,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"},{"label":"Slettede kjøringer","value":0,"effect":"removed"},{"label":"Arkiverte Tasks","value":0,"effect":"changed"},{"label":"Epics flyttet til arkivet","value":0,"effect":"changed"}]}` + "\n"
+	want := `{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":1,"effect":"removed"},{"label":"Slettede oppdrag","value":0,"effect":"removed"},{"label":"Archived unanswered messages","value":0,"effect":"changed"},{"label":"Slettede kort","value":0,"effect":"removed"},{"label":"Slettede kjøringer","value":0,"effect":"removed"},{"label":"Arkiverte Tasks","value":0,"effect":"changed"},{"label":"Epics flyttet til arkivet","value":0,"effect":"changed"}]}` + "\n"
 	if got := readLoopResult(t, result); got != want {
 		t.Fatalf("receipt %q", got)
 	}
@@ -659,7 +932,7 @@ func TestWorkspaceCleanRemovesAssignmentsDoneForMoreThanFortyEightHours(t *testi
 					t.Errorf("%s ASSIGNMENT-%d stored %v, want %v", filepath.Base(filepath.Dir(filepath.Dir(check.directory))), check.number, got, check.want)
 				}
 			}
-			want := fmt.Sprintf(`{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":0,"effect":"removed"},{"label":"Slettede oppdrag","value":%d,"effect":"removed"},{"label":"Slettede ubesvarte meldinger","value":0,"effect":"removed"},{"label":"Slettede kort","value":0,"effect":"removed"},{"label":"Slettede kjøringer","value":0,"effect":"removed"},{"label":"Arkiverte Tasks","value":0,"effect":"changed"},{"label":"Epics flyttet til arkivet","value":0,"effect":"changed"}]}`, removedCount) + "\n"
+			want := fmt.Sprintf(`{"kind":"PlyLoopResult@1","schema_version":1,"backlog_items":[],"since":null,"counts":[{"label":"Slettet","value":0,"effect":"removed"},{"label":"Slettede oppdrag","value":%d,"effect":"removed"},{"label":"Archived unanswered messages","value":0,"effect":"changed"},{"label":"Slettede kort","value":0,"effect":"removed"},{"label":"Slettede kjøringer","value":0,"effect":"removed"},{"label":"Arkiverte Tasks","value":0,"effect":"changed"},{"label":"Epics flyttet til arkivet","value":0,"effect":"changed"}]}`, removedCount) + "\n"
 			if got := readLoopResult(t, receipt); got != want {
 				t.Fatalf("receipt %q, want %q", got, want)
 			}
@@ -690,128 +963,200 @@ func TestWorkspaceCleanReportsAnAssignmentStoreItCannotClean(t *testing.T) {
 	}
 }
 
-func TestWorkspaceCleanExpiresUntakenMessagesAfterObservedAbsence(t *testing.T) {
-	root := createAssignmentWorkspace(t)
-	d := taskwork.SystemDependencies()
-	d.Files = viewCWD{d.Files, root}
-	var definitions workspacedef.Definitions
-	if err := json.Unmarshal([]byte(assignmentDefinitions), &definitions); err != nil {
-		t.Fatal(err)
-	}
-	definitions.Projects[0].Agents = []workspacedef.Agent{folderAgent("defined", "a-app")}
-	data, err := json.Marshal(definitions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, workspacedef.File), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	directory := filepath.Join(root, "a", "data", "assignments")
-	origin := time.Date(2026, 12, 1, 1, 2, 3, 456789000, time.UTC)
-	now := origin.Add(-72 * time.Hour)
-	env := workspaceCleanTestEnv(t)
-	state, _ := env.state()
-	store := agentregister.OpenState(state, func() time.Time { return now })
-	post := func(actor, name, role string) {
-		t.Helper()
-		_, err := store.Put(agentregister.Record{Actor: "claude:" + actor, Name: name, Role: role, Project: "a", Provider: "claude", Cwd: state, StartedBy: agentregister.StartedByPly})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	names := []string{"delegate", "developer", "reviewer", "taken", "planner", "defined", "unknown", "owner", "ply:build", "loop:run", "active", "restarted", "returned", "unknown-session"}
-	for _, name := range []string{"delegate", "taken", "defined", "active", "restarted", "returned"} {
-		post(name, name, "delegate")
-	}
-	for _, role := range []string{"developer", "reviewer", "planner"} {
-		post(role, role, role)
-	}
-	post("second", "active", "developer")
-	herdr := agentregister.Herdr{Agents: []agentregister.LiveAgent{{Provider: "claude", Session: "second", Pane: "p1"}}}
-	env.herdr = func() agentregister.Herdr { return herdr }
-	messages := assignment.Open(directory)
-	ids := make(map[string]string)
-	synctest.Test(t, func(t *testing.T) {
-		time.Sleep(time.Until(now))
-		for _, name := range names {
-			to := name
-			var refs []string
-			if name == "unknown-session" {
-				to = "delegate"
-				refs = []string{agentmessage.SessionRef("claude:unknown")}
-			}
-			message, err := messages.AddMessage("T", "x", []string{"a-app"}, nil, to, "owner", refs...)
+func TestUnobservedAgentIsRetiredWhenItsDirectoryIsGone(t *testing.T) {
+	for _, operation := range []string{"worktree removal", "workspace clean"} {
+		t.Run(operation, func(t *testing.T) {
+			root := createAssignmentWorkspace(t)
+			work := taskwork.SystemDependencies()
+			work.Files = viewCWD{work.Files, root}
+			state := t.TempDir()
+			store := agentregister.OpenState(state, time.Now)
+			tree := filepath.Join(root, "removed")
+			post, err := store.Put(agentregister.Record{Actor: "claude:old", Name: "delegate", Project: "a", Provider: "claude", Role: agentregister.RoleDelegate, Cwd: filepath.Join(tree, "source"), StartedBy: agentregister.StartedByAgent})
 			if err != nil {
 				t.Fatal(err)
 			}
-			ids[name] = message.ID
-			if name == "taken" || name == "reviewer" {
-				l, err := messages.Take(message.ID, 0, "reader")
+			messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+			msg, err := messages.AddMessage("T", "text", []string{"a-app"}, nil, post.Name, "owner")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if operation == "worktree removal" {
+				projects, err := workspace.DefinedProjects(work.Dependencies, root)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if name == "reviewer" {
-					if _, err := messages.Release(message.ID, l.Holder.Claim); err != nil {
-						t.Fatal(err)
-					}
+				d := agentRegisterDependencies{state: fixedStateDirectory(state), now: time.Now, herdr: &fakeAgentHerdr{}}
+				if err := d.retireWorktreeAgents(projects.Projects, tree); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				env := workspaceCleanTestEnv(t)
+				env.state = fixedStateDirectory(state)
+				env.herdr = func() agentregister.Herdr { return agentregister.Herdr{} }
+				if _, err := executeWorkspaceClean(t, work, env); err != nil {
+					t.Fatal(err)
 				}
 			}
+			if _, found, err := store.Find(post.Actor); err != nil || found {
+				t.Errorf("post with missing directory: found=%t, %v", found, err)
+			}
+			if life, err := messages.Lifecycle(msg.ID); err != nil || life.Done == nil || life.Done.Actor != assignment.AgentCloseActor {
+				t.Errorf("message after retirement: %+v, %v", life, err)
+			}
+		})
+	}
+}
+
+func TestRemovingAWorktreeRetiresOnlyAbsentSessionsInsideIt(t *testing.T) {
+	root := createAssignmentWorkspace(t)
+	projects, err := workspace.DefinedProjects(workspace.SystemDependenciesAt(root), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	store := agentregister.OpenState(state, time.Now)
+	tree := filepath.Join(root, "removed")
+	for name, dir := range map[string]string{"nested": filepath.Join(tree, "source"), "live": tree, "sibling": tree + "-other"} {
+		r := agentregister.Record{Actor: "claude:" + name, Name: name, Role: agentregister.RoleDelegate, Project: "a", Provider: "claude", Cwd: dir, StartedBy: agentregister.StartedByPly}
+		if _, err := store.Put(r); err != nil {
+			t.Fatal(err)
 		}
-	})
-	clean := func(at time.Time, dry bool) string {
-		t.Helper()
-		now = at
-		posts, err := filepath.Glob(filepath.Join(state, "ply", "agents", "*.json"))
+		if _, err := store.SetResume(r.Actor, "w1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := agentRegisterDependencies{state: fixedStateDirectory(state), now: time.Now, herdr: &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "live", "p", "t", tree)}}}
+	if err := d.retireWorktreeAgents(projects.Projects, tree); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"nested": false, "live": true, "sibling": true} {
+		if _, found, err := store.Find("claude:" + name); err != nil || found != want {
+			t.Fatalf("worktree removal: %s found=%t, want %t: %v", name, found, want, err)
+		}
+	}
+	env := workspaceCleanTestEnv(t)
+	env.state = d.state
+	env.herdr = func() agentregister.Herdr { return d.readHerdr().register() }
+	work := taskwork.SystemDependencies()
+	work.Files = viewCWD{work.Files, root}
+	if _, err := executeWorkspaceClean(t, work, env); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := store.Find("claude:sibling"); found || err != nil {
+		t.Fatalf("missing directory on next clean: found=%t %v", found, err)
+	}
+}
+
+func TestWorkspaceCleanKeepsAnAbsentSessionDuringMessageDelivery(t *testing.T) {
+	root := createAssignmentWorkspace(t)
+	d := taskwork.SystemDependencies()
+	d.Files = viewCWD{d.Files, root}
+	env := workspaceCleanTestEnv(t)
+	env.herdr = func() agentregister.Herdr { return agentregister.Herdr{} }
+	state, _ := env.state()
+	store := agentregister.OpenState(state, time.Now)
+	post, err := store.Put(agentregister.Record{Actor: "claude:resuming", RegisteredPane: "p1", Name: "delegate", Role: agentregister.RoleDelegate, Project: "a", Provider: "claude", Cwd: root, StartedBy: agentregister.StartedByPly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := agentmessage.LockRecipient(filepath.Join(root, "a", "data", "assignments"), post.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = executeWorkspaceClean(t, d, env)
+	if releaseErr := lock.Release(); releaseErr != nil {
+		t.Fatal(releaseErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.Find(post.Actor); err != nil || !ok {
+		t.Fatalf("post during delivery: found=%t, %v", ok, err)
+	}
+	if _, err := executeWorkspaceClean(t, d, env); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.Find(post.Actor); err != nil || ok {
+		t.Fatalf("post after delivery: found=%t, %v", ok, err)
+	}
+}
+
+func TestWorkspaceCleanArchivesOpenMessagesWhenTheirRecipientDies(t *testing.T) {
+	root := createAssignmentWorkspace(t)
+	d := taskwork.SystemDependencies()
+	d.Files = viewCWD{d.Files, root}
+	env := workspaceCleanTestEnv(t)
+	state, _ := env.state()
+	store := agentregister.OpenState(state, time.Now)
+	live := agentregister.LiveAgent{Provider: "claude", Session: "live", Pane: "p1"}
+	env.herdr = func() agentregister.Herdr { return agentregister.Herdr{Agents: []agentregister.LiveAgent{live}} }
+	for _, r := range []struct{ session, name, role string }{
+		{"dead", "delegate", "delegate"}, {"live", "shared", "delegate"}, {"old", "shared", "delegate"}, {"planner", "planner", "planner"}, {"asleep", "asleep", "reviewer"},
+	} {
+		_, err := store.Put(agentregister.Record{Actor: "claude:" + r.session, RegisteredPane: "p-" + r.session, Name: r.name, Role: r.role, Project: "a", Provider: "claude", Cwd: state, StartedBy: agentregister.StartedByPly})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, path := range posts {
-			if err := os.Chtimes(path, origin, origin); err != nil {
+	}
+	if _, err := store.SetResume("claude:asleep", "w1"); err != nil {
+		t.Fatal(err)
+	}
+	messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	want := map[string]assignment.State{}
+	for _, tc := range []struct {
+		to, session, holder string
+		state               assignment.State
+	}{
+		{"delegate", "", "", assignment.StateDone}, {"delegate", "", "claude:dead", assignment.StateDone},
+		{"delegate", "", "claude:else", assignment.StateTaken}, {"delegate", "claude:unrelated", "", assignment.StateAvailable},
+		{"shared", "", "", assignment.StateAvailable}, {"shared", "claude:old", "", assignment.StateDone},
+		{"planner", "", "", assignment.StateAvailable}, {"asleep", "", "", assignment.StateAvailable},
+	} {
+		var refs []string
+		if tc.session != "" {
+			refs = []string{agentmessage.SessionRef(tc.session)}
+		}
+		msg, err := messages.AddMessage("T", "text", []string{"a-app"}, nil, tc.to, "owner", refs...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.holder != "" {
+			if _, err := messages.Take(msg.ID, 0, tc.holder); err != nil {
 				t.Fatal(err)
 			}
 		}
-		d.WorkClock = workspaceListClock{now}
-		args := []string{}
+		want[msg.ID] = tc.state
+	}
+	for _, dry := range []bool{true, false} {
+		args := []string{"--format", "json"}
+		counts := map[string]int{"archived": 3}
 		if dry {
 			args = append(args, "--dry-run")
+			counts = map[string]int{"archived": 0, "would_archive": 3}
 		}
 		out, err := executeWorkspaceClean(t, d, env, args...)
-		if err != nil {
-			t.Fatal(err)
+		var result struct {
+			Unanswered map[string]int `json:"unanswered_messages"`
 		}
-		return out
-	}
-	clean(origin.Add(-time.Hour*60), true)
-	clean(origin, false)
-	clean(origin.Add(47*time.Hour), false)
-	herdr.Agents = append(herdr.Agents, agentregister.LiveAgent{Provider: "claude", Session: "returned", Pane: "p2"})
-	clean(origin.Add(48*time.Hour), false)
-	herdr.Agents = herdr.Agents[:1]
-	post("restarted", "restarted", "delegate")
-	after := origin.Add(48*time.Hour + time.Nanosecond)
-	herdr.Error = "unavailable"
-	clean(after, false)
-	herdr.Error = ""
-	text := clean(after, true)
-	for _, name := range names {
-		if _, err := os.Stat(filepath.Join(directory, ids[name]+".json")); err != nil {
-			t.Errorf("before deletion, %s: %v", name, err)
+		if err != nil || json.Unmarshal([]byte(out), &result) != nil || !reflect.DeepEqual(result.Unanswered, counts) {
+			t.Fatalf("archive counts %v, want %v: %v", result.Unanswered, counts, err)
+		}
+		all, err := messages.ListAll(assignment.Filter{})
+		if err != nil || len(all.Items) != len(want) || len(all.Invalid) > 0 {
+			t.Fatalf("all messages: %+v %v", all, err)
+		}
+		for _, msg := range all.Items {
+			if dry && msg.State == assignment.StateDone {
+				t.Fatalf("preview archived %s", msg.ID)
+			}
+			if !dry && (msg.State != want[msg.ID] || (msg.State == assignment.StateDone && msg.Actor != "ply:agent-close")) {
+				t.Errorf("%s state=%s actor=%s, want %s", msg.ID, msg.State, msg.Actor, want[msg.ID])
+			}
 		}
 	}
-	receipt := loopResultFile(t)
-	out := clean(after, false)
-	if got := readLoopResult(t, receipt); !strings.Contains(got, `{"label":"Slettede ubesvarte meldinger","value":3,"effect":"removed"}`) {
-		t.Errorf("receipt %s", got)
-	}
-	for _, name := range names {
-		_, err := os.Stat(filepath.Join(directory, ids[name]+".json"))
-		expired := name == "delegate" || name == "developer" || name == "reviewer"
-		if (expired && !errors.Is(err, fs.ErrNotExist)) || (!expired && err != nil) {
-			t.Errorf("%s: stat error %v", name, err)
-		}
-	}
-	if !strings.Contains(text, "Would remove 3 unanswered messages") || !strings.Contains(out, "Removed 3 unanswered messages") {
-		t.Errorf("preview %s, apply %s", text, out)
+	if _, found, err := store.Find("claude:asleep"); err != nil || !found {
+		t.Fatalf("resumable reviewer found=%t: %v", found, err)
 	}
 }
 

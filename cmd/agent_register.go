@@ -177,7 +177,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 			"Flags --name, --role and --project must match the start. --repo can fill in a missing repository. A reviewer keeps that role if hello says --role delegate, with a role_kept warning.\n" +
 			"Use --model and --effort to report changes during the session.\n" +
 			"For an agent started by hand, --name and --role are required. The working directory is where hello runs. The name matches " + agentregister.NamePattern.String() + "; owner is reserved.\n" +
-			"In a workspace --project and --repo must be registered there; outside one any valid ID is accepted.\n" +
+			"In a workspace --project and --repo must be registered there. After registration, hello retires absent, non-resumable sessions with the same name and Project. Outside a workspace any valid ID is accepted.\n" +
 			"The post is one file per session in $XDG_STATE_HOME/ply/agents (by default below ~/.local/state). Use ply agent plan to change its plan.\n" +
 			"The answer is the post, what Herdr shows and the deviations of this agent (see ply agent list), without its status post.\n" +
 			"With role planner and a Project, hello also gives planning_companion_missing when the working directory is in a registered\n" +
@@ -386,7 +386,7 @@ func newAgentRegisterCommands(d agentRegisterDependencies) []*cobra.Command {
 	forget := prepare(&cobra.Command{
 		Use:   "forget --actor <provider:session>",
 		Short: "Remove the post of a session from the register",
-		Long:  "Ply never removes a post itself; a post of a session that is gone stays until it is forgotten. Forgetting a missing post is not an error; removed says whether a post was removed.",
+		Long:  "Forgetting a missing post is not an error; removed says whether a post was removed.",
 		Args:  validate("actor"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := d.store()
@@ -522,6 +522,14 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 			fmt.Fprintf(stderr, "Warning: %s does not show %s as its started agent: %v\n", startedFor.Assignment, stored.Name, err)
 		} else {
 			recordStartedAgent(at, startedFor.Assignment, stored, stored.Actor, stderr)
+		}
+	}
+	if found.physical != nil && herdr.Error == "" {
+		err := d.retireAgentPosts(found.projects, "", func(other agentregister.Record) bool {
+			return other.Actor != stored.Actor && other.Name == stored.Name && other.Project == stored.Project && agentCannotResume(other)
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "warning: could not retire previous sessions: %v\n", err)
 		}
 	}
 	display := d.syncAgentDisplay(r.Actor, stderr)

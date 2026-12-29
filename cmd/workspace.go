@@ -197,6 +197,6 @@ func runInitDiscover(cmd *cobra.Command, dependencies taskwork.Dependencies, pro
 }
 
 func init() {
-	dependencies := taskwork.SystemDependencies()
+	dependencies := systemWorktreeDependencies()
 	RootCmd.AddCommand(newWorkspaceCommand(dependencies))
 }

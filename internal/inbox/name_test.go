@@ -33,7 +33,7 @@ func TestNameListIsEmptyBeforeTheFirstName(t *testing.T) {
 func TestNameSetKeepsTheLastSetName(t *testing.T) {
 	c := newTestConversations(t, storeRoot(t), "owner-1")
 	first := mustName(t)(c.NameSet(conversationID(1), "plyapp"))
-	want := ConversationName{conversationID(1), "plyapp", "2026-11-11T15:00:00.000000000Z"}
+	want := ConversationName{conversationID(1), "plyapp", "2026-11-11T15:00:00.000000000Z", AgentMetadata{}}
 	if first.Kind != NameResultKindV2 || first.Effect != EffectChanged || first.Name != want {
 		t.Fatalf("first %+v", first)
 	}
@@ -42,8 +42,35 @@ func TestNameSetKeepsTheLastSetName(t *testing.T) {
 		t.Fatalf("same name %+v", same)
 	}
 	renamed := mustName(t)(c.NameSet(conversationID(1), "plyapp 2"))
-	if renamed.Effect != EffectChanged || renamed.Name != (ConversationName{conversationID(1), "plyapp 2", "2026-11-11T15:01:00.000000000Z"}) {
+	if renamed.Effect != EffectChanged || renamed.Name != (ConversationName{conversationID(1), "plyapp 2", "2026-11-11T15:01:00.000000000Z", AgentMetadata{}}) {
 		t.Fatalf("renamed %+v", renamed)
+	}
+}
+
+func TestNameListCanGrowBeyondTheSizeOfOneMessageFile(t *testing.T) {
+	c := newTestConversations(t, storeRoot(t), "owner-1")
+	mustName(t)(c.NameSet(conversationID(1), "first"))
+	var names []ConversationName
+	for i := 1; i <= 6000; i++ {
+		names = append(names, ConversationName{ConversationID: conversationID(i), AgentMetadata: AgentMetadata{AgentName: "planner", Model: strings.Repeat("m", 100)}})
+	}
+	encoded, err := encodeJSON(Names{NamesKindV2, SchemaVersionV2, c.project, c.owner, names})
+	if err != nil || len(encoded) <= maxFileBytes {
+		t.Fatalf("name file fixture: %d bytes, %v", len(encoded), err)
+	}
+	if err := os.WriteFile(c.namesPath(), encoded, fileMode); err != nil {
+		t.Fatal(err)
+	}
+	list, err := c.NameList()
+	if err != nil || len(list.Names) != len(names) {
+		t.Fatalf("listed %d names: %v", len(list.Names), err)
+	}
+	renamed := mustName(t)(c.NameSet(conversationID(1), "renamed"))
+	if renamed.Name.AgentMetadata != names[0].AgentMetadata {
+		t.Fatalf("renamed: %+v", renamed)
+	}
+	if _, err := c.readFile(c.namesPath()); err == nil {
+		t.Fatal("size limit for individual files was lost")
 	}
 }
 
@@ -77,7 +104,7 @@ func TestNameListSurvivesARestart(t *testing.T) {
 	mustName(t)(c.NameSet(conversationID(2), "two again"))
 	list, err := newTestConversations(t, root, "owner-1").NameList()
 	at := "2026-11-11T15:00:00.000000000Z"
-	want := []ConversationName{{conversationID(1), "one", at}, {conversationID(2), "two again", at}}
+	want := []ConversationName{{conversationID(1), "one", at, AgentMetadata{}}, {conversationID(2), "two again", at, AgentMetadata{}}}
 	if err != nil || !reflect.DeepEqual(list.Names, want) {
 		t.Fatalf("list after restart %+v %v", list, err)
 	}
@@ -101,8 +128,8 @@ func TestNameChangesAreLoggedOnlyWhenTheNameChanges(t *testing.T) {
 	changes := mustChanges(t, c, "", 100)
 	at := "2026-11-11T15:00:00.000000000Z"
 	if !reflect.DeepEqual(changeTypes(changes), []string{ChangeName, ChangeName}) || len(changes.Invalid) != 0 ||
-		*changes.Changes[0].Name != (ConversationName{conversationID(1), "plyapp", at}) ||
-		*changes.Changes[1].Name != (ConversationName{conversationID(1), "renamed", at}) {
+		*changes.Changes[0].Name != (ConversationName{conversationID(1), "plyapp", at, AgentMetadata{}}) ||
+		*changes.Changes[1].Name != (ConversationName{conversationID(1), "renamed", at, AgentMetadata{}}) {
 		t.Fatalf("changes %+v", changes)
 	}
 }

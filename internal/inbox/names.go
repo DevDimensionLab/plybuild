@@ -12,18 +12,15 @@ import (
 
 // The last set name of each conversation is one file per owner, names.json,
 // replaced whole under the lock as follow.json is. A name needs no follow.
-// Only a set that changes a name writes the file and the log.
 
-var (
-	namesKeys     = []string{"kind", "schema_version", "project_id", "owner", "names"}
-	nameEntryKeys = []string{"conversation_id", "name", "named_at_utc"}
-)
+var namesKeys = []string{"kind", "schema_version", "project_id", "owner", "names"}
 
 func (c *Conversations) namesPath() string { return filepath.Join(c.dir(), namesName) }
 
 // readNames reads names.json ordered by conversation; a missing file has no names.
 func (c *Conversations) readNames() ([]ConversationName, error) {
-	contents, err := c.readFile(c.namesPath())
+	c.ops.fileReads++
+	contents, err := readRegularFile(c.namesPath(), 0)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return []ConversationName{}, nil
@@ -69,27 +66,39 @@ func (c *Conversations) decodeNames(contents []byte) ([]ConversationName, error)
 }
 
 func nameEntry(object canonicaljson.Object) (ConversationName, error) {
-	values := map[string]canonicaljson.Value{}
-	for _, member := range object {
-		values[member.Name] = member.Value
-	}
-	if len(values) != len(nameEntryKeys) {
-		return ConversationName{}, errString("entry must have exactly conversation_id, name and named_at_utc")
-	}
-	f := fields{values: values}
 	var name ConversationName
-	if !f.str("conversation_id", &name.ConversationID) || !f.str("name", &name.Name) || !f.str("named_at_utc", &name.NamedAtUTC) {
-		return ConversationName{}, errString(f.problem)
+	for _, member := range object {
+		value, ok := member.Value.(string)
+		if !ok || value == "" {
+			return name, errString("invalid " + member.Name)
+		}
+		switch member.Name {
+		case "conversation_id":
+			name.ConversationID = value
+		case "name":
+			name.Name = value
+		case "named_at_utc":
+			name.NamedAtUTC = value
+		case "agent_name":
+			name.AgentName = value
+		case "agent_project":
+			name.AgentProject = value
+		case "model":
+			name.Model = value
+		default:
+			return name, errString("unexpected field " + member.Name)
+		}
 	}
-	if checkStoredName(name) != nil {
-		return ConversationName{}, errString("invalid conversation_id, name or named_at_utc")
+	if err := checkStoredName(name); err != nil {
+		return name, err
 	}
 	return name, nil
 }
 
 // checkStoredName checks a stored name, from names.json or a log line.
 func checkStoredName(name ConversationName) error {
-	if !conversationPattern.MatchString(name.ConversationID) || checkName(name.Name) != nil || !validCanonicalTime(name.NamedAtUTC) {
+	if !conversationPattern.MatchString(name.ConversationID) || (name.Name == "" && (name.NamedAtUTC != "" || name.AgentMetadata == (AgentMetadata{}))) ||
+		(name.Name != "" && (checkName(name.Name) != nil || !validCanonicalTime(name.NamedAtUTC))) {
 		return itemInvalid("invalid conversation_id, name or named_at_utc")
 	}
 	return nil
@@ -130,27 +139,39 @@ func (c *Conversations) NameSet(conversation, name string) (NameResult, error) {
 	if err != nil {
 		return NameResult{}, err
 	}
-	set := ConversationName{conversation, name, c.nowUTC()}
+	set := ConversationName{ConversationID: conversation, Name: name, NamedAtUTC: c.nowUTC()}
 	i := sort.Search(len(names), func(i int) bool { return names[i].ConversationID >= conversation })
 	switch {
 	case i < len(names) && names[i].ConversationID == conversation && names[i].Name == name:
 		return NameResult{NameResultKindV2, SchemaVersionV2, EffectUnchanged, names[i]}, nil
 	case i < len(names) && names[i].ConversationID == conversation:
+		set.AgentMetadata = names[i].AgentMetadata
 		names[i] = set
 	default:
 		names = append(names[:i], append([]ConversationName{set}, names[i:]...)...)
 	}
+	if err := c.writeNames(names, []ConversationName{set}); err != nil {
+		return NameResult{}, err
+	}
+	return NameResult{NameResultKindV2, SchemaVersionV2, EffectChanged, set}, nil
+}
+
+func (c *Conversations) writeNames(names, changed []ConversationName) error {
 	encoded, err := encodeJSON(Names{NamesKindV2, SchemaVersionV2, c.project, c.owner, names})
 	if err != nil {
-		return NameResult{}, ioError("encode names", err)
+		return ioError("encode names", err)
 	}
 	// The log line goes first: a write that stops after it leaves the old
 	// file, so a new try is changed and changes never misses a stored name.
-	if err := c.appendLog(logEntry{Type: ChangeName, Name: &set}); err != nil {
-		return NameResult{}, err
+	entries := make([]logEntry, len(changed))
+	for i := range changed {
+		entries[i] = logEntry{Type: ChangeName, Name: &changed[i]}
+	}
+	if err := c.appendLog(entries...); err != nil {
+		return err
 	}
 	if err := c.replace(c.namesPath(), encoded, fileMode); err != nil {
-		return NameResult{}, ioError("write names", err)
+		return ioError("write names", err)
 	}
-	return NameResult{NameResultKindV2, SchemaVersionV2, EffectChanged, set}, nil
+	return nil
 }

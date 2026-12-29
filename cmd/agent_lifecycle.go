@@ -80,8 +80,7 @@ func newAgentCloseCommand(d agentRegisterDependencies) *cobra.Command {
 			"The name comes from ply agent list. The name and session must identify one live Herdr pane.\n" +
 			"By default, the agent must be idle or done and the tab must contain only its pane. If the registered start directory is inside an active Epic or Task worktree, that worktree must be clean.\n" +
 			"--force overrides the state, worktree and other-pane checks. Ply confirms that the tab is gone before reporting success.\n" +
-			"The registration stays visible as gone in ply agent list. Use ply agent forget to remove it.\n" +
-			"--when-idle is the close of an agent that has reported done, or of a planner that has prepared a stop: ply agent-status set --state done starts it, as a process of its own, for an agent with role delegate or reviewer, and ply agent-status set --state restart_ready for an agent with role planner with a stop request of ply agent stop it can use (see below), given as --stop-message, with --actor as the session that reported the state. A planner without --stop-message, and another role with it, is left at once. It waits until Herdr shows the agent idle or done, for at most 30 minutes, then takes the lock a message delivery to the agent holds and reads the register, the agent's status post and the messages to it again. The tab is left when the agent is no longer registered with the role it had when the close started, when the name is registered by another session than --actor, when the post does not say done (restart_ready for a planner) or has expired (a message was delivered, or the agent works again), and when a message delivered to the agent is not yet taken (for a planner, one delivered since the stop request was made; an older one waits in Ply for the next start). For a planner it is also left unless the stop request was made for its session (the request carries the ref agent-stop-session:<actor>), is done by that session, is not answered with ply agent message reply (the agent says the stop is blocked) and has no logged close (a stop request is used once), and unless its input field is empty, so text the owner typed is not lost. Otherwise the tab is closed with the checks above. It cannot be combined with --force. A delegate or reviewer closed this way leaves the Herdr workspace of the tab on the agent's post, which ply agent list does not show: a new message to the agent starts its session again in a new tab there (see ply agent message send). A close without --when-idle, and the close of a planner, removes that workspace from the post, under the same lock as a delivery, and the agent is gone.\n" +
+			"--when-idle is the close of an agent that has reported done, or of a planner that has prepared a stop: ply agent-status set --state done starts it, as a process of its own, for an agent with role delegate or reviewer, and ply agent-status set --state restart_ready for an agent with role planner with a stop request of ply agent stop it can use (see below), given as --stop-message, with --actor as the session that reported the state. A planner without --stop-message, and another role with it, is left at once. It waits until Herdr shows the agent idle or done, for at most 30 minutes, then takes the lock a message delivery to the agent holds and reads the register, the agent's status post and the messages to it again. The tab is left when the agent is no longer registered with the role it had when the close started, when the name is registered by another session than --actor, when the post does not say done (restart_ready for a planner) or has expired (a message was delivered, or the agent works again), and when a message delivered to the agent is not yet taken (for a planner, one delivered since the stop request was made; an older one waits in Ply for the next start). For a planner it is also left unless the stop request was made for its session (the request carries the ref agent-stop-session:<actor>), is done by that session, is not answered with ply agent message reply (the agent says the stop is blocked) and has no logged close (a stop request is used once), and unless its input field is empty, so text the owner typed is not lost. Otherwise the tab is closed with the checks above. It cannot be combined with --force. A delegate or reviewer closed this way leaves the Herdr workspace of the tab on the agent's post, which ply agent list does not show: a new message to the agent starts its session again in a new tab there (see ply agent message send). A close without --when-idle and the close of a planner retire the absent session after preserving its conversation metadata. Open messages of a retired non-planner are archived when they belong to that session.\n" +
 			"A close with --when-idle is logged in the agent choice log (ply agent choose log --name <name>) as event agent_close with code closed, declined (the agent is left for one of the reasons above) or stopped (a check or the wait stopped it) and the reason, and with --stop-message that request as its message. When the agent is already gone, nothing is logged.\n" +
 			"A stopped close is also sent, with the delivery rules of ply agent message send, as a message from the agent to the agent that started it (started_by_agent in ply agent list), titled Ply lukket ikke <name>, with the reason and what the starter can do: fix the reason, or close the agent with ply agent close <name>. A declined close, and the close of an agent that no agent started, send nothing. The message does not change the outcome of the close; when it cannot be sent, ply agent close warns on stderr.",
 		Args: cobra.ExactArgs(1),
@@ -264,27 +263,17 @@ func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, stderr io.
 		}
 		return agentCloseStopped, "", closing, err
 	}
-	// The tab is gone and the delivery lock is still held: the post now says
-	// where a new message starts the session again, or for a planner that
-	// none does.
+	if role == agenttab.RolePlanner || current.Workspace == "" {
+		return agentCloseClosed, "", closing, d.retireClosedAgent(record.Actor)
+	}
 	store, err := d.store()
-	if role == agenttab.RolePlanner {
-		if err == nil {
-			err = store.ClearResume(record.Actor)
-		}
-		if err != nil {
-			return agentCloseClosed, "", closing, fmt.Errorf("the tab is closed, but a new message may start the session again: %w", err)
-		}
-		return agentCloseClosed, "", closing, nil
+	if err == nil {
+		_, err = store.SetResume(record.Actor, current.Workspace)
 	}
-	if current.Workspace != "" {
-		if err == nil {
-			_, err = store.SetResume(record.Actor, current.Workspace)
-		}
-		if err != nil {
-			return agentCloseClosed, "", closing, fmt.Errorf("the tab is closed, but a new message will not start the session again: %w", err)
-		}
+	if err != nil {
+		return agentCloseClosed, "", closing, fmt.Errorf("the tab is closed, but a new message will not start the session again: %w", err)
 	}
+
 	return agentCloseClosed, "", closing, nil
 }
 
@@ -360,12 +349,23 @@ func (d agentRegisterDependencies) closeByHand(ctx context.Context, stderr io.Wr
 	if err := d.closeAgentTab(ctx, stderr, record, agent, force, false); err != nil {
 		return fmt.Errorf("close %s: %w", name, err)
 	}
+	return d.retireClosedAgent(record.Actor)
+}
+
+func (d agentRegisterDependencies) retireClosedAgent(actor string) error {
 	store, err := d.store()
 	if err == nil {
-		err = store.ClearResume(record.Actor)
+		err = store.ClearResume(actor)
+	}
+	if err == nil {
+		var w agentWorkspace
+		w, err = d.readWorkspace()
+		if err == nil {
+			err = d.retireAgentPosts(w.projects, actor, func(r agentregister.Record) bool { return r.Actor == actor })
+		}
 	}
 	if err != nil {
-		return fmt.Errorf("close %s: the tab is closed, but a new message may start the session again: %w", name, err)
+		return fmt.Errorf("the tab is closed, but the agent post could not be retired: %w", err)
 	}
 	return nil
 }

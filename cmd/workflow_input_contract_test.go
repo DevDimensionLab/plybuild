@@ -449,8 +449,8 @@ print(len(items),'checked')
 // of the same definitions.
 func TestHI07ContractBundleIsLockedAndMatchesActualOutput(t *testing.T) {
 	locked := map[string]string{
-		"README.md":                           "63028fe0bd8443923ea6bbc72e2746c825c59b99b68732fc37ebdf0a67e6b433",
-		"workflow-human-input-v1.schema.json": "88dfa190c531342821cee0ce4145184f9b096a827566e3dde4c1545ec6da6c1a",
+		"README.md":                           "a16b25f50ad57ef02518eda7748ac8c3c32981e1b0b5a7197db5fb6f1e6a74fa",
+		"workflow-human-input-v1.schema.json": "d1643069e745950a25f7f63aa152dd865d3b0910a64da1debe943131cc983955",
 		"examples.json":                       "e522e37abe2992893582b65bb468c32ee73d0a7b8d6906dc086c0d036e67eccc",
 	}
 	for name, want := range locked {

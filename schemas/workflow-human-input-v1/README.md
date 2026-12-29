@@ -87,8 +87,11 @@ without writing a separate receipt.
   and resumed agents.
 - `question_sha256` binds the workspace, ID, key, `scope`
   (project/repo/Task/activity ID and title), `text`, `reason`, `answer_kind`,
-  `options` and each nonempty link array (`backlog_items`, `plans`). Source facts (`provider`, `session_id`, `origin_cwd`) and status
-  observations are outside it and never change it.
+  `options` and each nonempty link array (`backlog_items`, `plans`). Source facts and status
+  observations are outside the digest. When the question is first published, its
+  source records `agent_name` and `agent_project` from the registration for its
+  provider and session. Unknown values are omitted. `agent_project` identifies the
+  asker’s registered project even when the question is scoped to another project.
 - `ask` with the same key and the same content returns the original question,
   including its original source and `created_at_utc`. Other content under the
   same key is `human_input_publication_conflict`; a changed question needs a new

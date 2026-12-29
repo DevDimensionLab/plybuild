@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"io/fs"
+	"log"
 )
 
 // EpicRetireInput names one repository binding of an integrated Epic and the
@@ -127,13 +128,18 @@ func worktreeRemovable(d Dependencies, kind string, repo workspace.RepoRecord, l
 // accepted, after making the directories of its .build writable for Git,
 // then deletes the branch while it still points at the observed commit. It
 // returns what became of each: removed or deleted, or absent.
-func removeWorktreeAndBranch(d Dependencies, repo workspace.RepoRecord, locator string, worktreePresent bool, ref GitRefObservation) (string, string, error) {
+func removeWorktreeAndBranch(d Dependencies, projects []workspace.ProjectRecord, repo workspace.RepoRecord, locator string, worktreePresent bool, ref GitRefObservation) (string, string, error) {
 	if worktreePresent {
 		if err := makeBuildWritable(locator); err != nil {
 			return "", "", err
 		}
 		if outcome := d.WorkGit.RemoveWorktree(repo, locator); outcome.Err != nil {
 			return "", "", workspace.WorkError(workspace.ErrorWorkGitEffect, fmt.Sprintf("git worktree remove %s: exit %d; rerun to finish", locator, outcome.Exit), outcome.Err)
+		}
+	}
+	if d.RetireWorktreeAgents != nil {
+		if err := d.RetireWorktreeAgents(projects, locator); err != nil {
+			log.Printf("warning: could not retire agents in %s: %v", locator, err)
 		}
 	}
 	if ref.Exists {
@@ -199,7 +205,7 @@ func removeEpicLocked(d Dependencies, projects workspace.ProjectSnapshot, regist
 	if !apply {
 		return result, nil
 	}
-	if result.Worktree, result.Branch, err = removeWorktreeAndBranch(d, repo, w.Locator, worktreePresent, ref); err != nil {
+	if result.Worktree, result.Branch, err = removeWorktreeAndBranch(d, projects.Projects, repo, w.Locator, worktreePresent, ref); err != nil {
 		return epicRemoval{}, err
 	}
 	result.Applied = true

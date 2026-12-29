@@ -12,7 +12,6 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/loop"
-	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -173,7 +172,7 @@ func newLoopCommand(messages agentMessageDependencies, state stateDirectory, exe
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	parent.AddCommand(jobs)
-	work := taskwork.SystemDependencies()
+	work := systemWorktreeDependencies()
 	var worktrees loopWorktrees
 	open := func(id string) (loop.Store, error) {
 		project, root, err := workspace.ResolveDefinedProjectWithRoot(d, workspace.ProjectID(id))

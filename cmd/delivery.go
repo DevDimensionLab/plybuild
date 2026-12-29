@@ -345,5 +345,5 @@ func writeDelivery(out io.Writer, format string, rec delivery.Record) error {
 }
 
 func init() {
-	RootCmd.AddCommand(newDeliveryCommand(taskwork.SystemDependencies(), systemMachineQueue()))
+	RootCmd.AddCommand(newDeliveryCommand(systemWorktreeDependencies(), systemMachineQueue()))
 }

@@ -101,10 +101,12 @@ type Scope struct {
 }
 
 type Source struct {
-	Provider   string  `json:"provider"`
-	SessionID  *string `json:"session_id"`
-	OriginCWD  string  `json:"origin_cwd"`
-	Provenance string  `json:"provenance"`
+	AgentName    string  `json:"agent_name,omitempty"`
+	AgentProject string  `json:"agent_project,omitempty"`
+	Provider     string  `json:"provider"`
+	SessionID    *string `json:"session_id"`
+	OriginCWD    string  `json:"origin_cwd"`
+	Provenance   string  `json:"provenance"`
 }
 
 type Answer struct {

@@ -24,7 +24,6 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
-	"github.com/devdimensionlab/plybuild/internal/taskactor"
 )
 
 // Error classes of the recipient lookup and the delivery log.
@@ -193,9 +192,9 @@ const sessionRefPrefix = "to-session:"
 // never another one registered with the recipient's name.
 func SessionRef(actor string) string { return sessionRefPrefix + actor }
 
-// boundSession is the session a message is bound to by SessionRef, or "".
-func boundSession(message assignment.Assignment) string {
-	for _, ref := range message.Refs {
+// BoundSession is the session a message is bound to by SessionRef, or "".
+func BoundSession(refs []string) string {
+	for _, ref := range refs {
 		if actor, ok := strings.CutPrefix(ref, sessionRefPrefix); ok {
 			return actor
 		}
@@ -364,6 +363,24 @@ func LockRecipient(dir, name string) (*filelock.Lock, error) {
 	return lock, nil
 }
 
+func RecipientBusy(dir, name string) (bool, error) {
+	path := filepath.Join(dir, deliveryDir, name+".lock")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	lock, err := filelock.Acquire(path, filelock.Options{Nonblocking: true})
+	if errors.Is(err, filelock.ErrBusy) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := lock.Release(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
 // standing is the message as it stands without a new attempt: its state, its
 // last logged attempt and whether an automatic delivery tries it again, with
 // the attempts logged so far.
@@ -409,7 +426,7 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 	mark := message.From + ": message " + message.ID + ": "
 	line := mark + message.Title + ". Run: ply assignment show " + message.ID + " --project " + d.Project
 	// Bind reads the whole register; only the bound session is chosen after it.
-	d.session = boundSession(message)
+	d.session = BoundSession(message.Refs)
 	target, screen, reason := d.prepare(&attempt, message.To, mark)
 	var start func() (Resumed, error)
 	if reason == ReasonRecipientNotRunning {
@@ -496,27 +513,6 @@ func (d Delivery) takenByRecipient(store assignment.Store, message assignment.As
 		attempt.Outcome, attempt.Reason = OutcomeDelivered, ""
 	}
 	return lifecycle.State, nil
-}
-
-func ExpiredRecipient(message assignment.Assignment, project string, recipients map[string][]agentregister.Record, cutoff time.Time) bool {
-	if message.To == agentregister.OwnerName || PlySender(message.To) {
-		return false
-	}
-	session := boundSession(message)
-	found := false
-	for _, post := range recipients[message.To] {
-		if post.Project != project || (post.Role != agentregister.RoleDelegate && post.Role != taskactor.RoleDeveloper && post.Role != taskactor.RoleReviewer) {
-			return false
-		}
-		if session != "" && post.Actor != session {
-			continue
-		}
-		if !post.GoneBefore(cutoff) {
-			return false
-		}
-		found = true
-	}
-	return found
 }
 
 // absent is why a message to a recipient that does not run is not delivered:

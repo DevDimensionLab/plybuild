@@ -227,7 +227,9 @@ func TestAgentStopClosesThePlannerWhenItIsReady(t *testing.T) {
 	if len(log) != 1 || log[0].Code != "closed" || log[0].ReasonCode != "closed" || log[0].Message != id || log[0].Reason != "" {
 		t.Fatalf("close log %+v", log)
 	}
-	requireResumeMark(t, actor, "")
+	if _, found, err := store.Find(actor); err != nil || found {
+		t.Fatalf("planner post after close: found=%t, %v", found, err)
+	}
 
 	closed := stopJSON(t, herdr, root, registerNow)
 	if closed.Running || closed.Request == nil || closed.Request.Assignment != id || closed.Request.State != "done" || closed.Request.DoneAt == nil ||
@@ -257,7 +259,7 @@ func TestAgentStopReportsAClosedTabWithAWarning(t *testing.T) {
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetArgs(stopStart(root, actor, id)[0].args[2:])
-	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "the tab is closed, but a new message may start the session again") {
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "the tab is closed, but the agent post could not be retired") {
 		t.Fatalf("close error = %v", err)
 	}
 	log := closeLog(t, root)

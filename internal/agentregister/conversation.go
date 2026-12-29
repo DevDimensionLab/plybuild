@@ -25,8 +25,8 @@ func plannerConversationID(project, repo string) string {
 	return conversationID(RolePlanner, project, repo)
 }
 
-// actorConversationID is the conversation of every other agent with a session.
-func actorConversationID(actor string) string { return conversationID("actor", actor) }
+// ActorConversationID is the conversation of every other agent with a session.
+func ActorConversationID(actor string) string { return conversationID("actor", actor) }
 
 // plannerKey is the (project, repo) of a planner post, or "" when r is no
 // planner post or lacks project or repo.

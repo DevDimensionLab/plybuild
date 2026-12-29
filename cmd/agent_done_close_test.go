@@ -927,16 +927,16 @@ func TestMessageToAClosedDelegateStartsItsSessionAgain(t *testing.T) {
 // Only the close of a done agent leaves the mark: a delegate someone closed
 // with ply agent close is gone, as before.
 func TestMessageToADelegateClosedByHandStartsNothing(t *testing.T) {
-	herdr, root, actor := doneAgent(t, "claude", "delegate")
+	herdr, root, _ := doneAgent(t, "claude", "delegate")
 	herdr.agents[0].Status = "idle"
 	if out, err := runAgentRegister(t, &herdr.fakeAgentHerdr, root, "close", "delegate", "--project", "a"); err != nil || out != "delegate closed\n" {
 		t.Fatalf("close returned %q, %v", out, err)
 	}
-	requireResumeMark(t, actor, "")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "") // the owner sends
 	t.Setenv("HERDR_ENV", "1")
 	out, _, err := sendToDelegate(t, herdr, root)
-	if err == nil || out != "ASSIGNMENT-1\nnot_delivered recipient_gone\n" || len(herdr.launched) != 0 {
+	var unknown *assignment.Error
+	if !errors.As(err, &unknown) || unknown.Class != agentmessage.ClassRecipientUnknown || out != "" || len(herdr.launched) != 0 {
 		t.Fatalf("send %q, %v, starts %+v", out, err, herdr.launched)
 	}
 }
@@ -1035,12 +1035,15 @@ func TestManualCloseOfAReopenedDelegateRemovesTheMark(t *testing.T) {
 	if sent != "ASSIGNMENT-1\nnot_delivered delivery_in_progress retry\n" {
 		t.Fatalf("a message sent while the tab closed answered %q", sent)
 	}
-	requireResumeMark(t, actor, "")
+	if _, found, err := agentregister.Open(registerDirectory(), time.Now).Find(actor); err != nil || found {
+		t.Fatalf("closed post found=%t: %v", found, err)
+	}
 	herdr.beforeCloseTab = nil
 	out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "ASSIGNMENT-1", "--project", "a")
-	if err == nil || out != "ASSIGNMENT-1 not_delivered recipient_gone\n" || len(herdr.launched) != 0 {
+	if err != nil || !strings.HasPrefix(out, "ASSIGNMENT-1 not sent (done)") || len(herdr.launched) != 0 {
 		t.Fatalf("deliver %q, %v, starts %+v", out, err, herdr.launched)
 	}
+
 }
 
 // A session whose directory is gone cannot start again.

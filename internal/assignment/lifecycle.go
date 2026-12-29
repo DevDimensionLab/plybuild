@@ -362,22 +362,101 @@ func (s Store) recordTransition(l Lifecycle, r record, decide func(Lifecycle) (*
 	if err != nil || next == nil {
 		return l, false, err
 	}
-	next.Seq = l.Revision + 1
-	next.At = s.now().UTC().Format(timeLayout)
-	if n := len(l.Events); n > 0 && next.At < l.Events[n-1].At {
-		next.At = l.Events[n-1].At // a clock behind the record must not break its order
+	return s.appendEvents(l, r, *next)
+}
+
+func (s Store) appendEvents(l Lifecycle, r record, events ...Event) (Lifecycle, bool, error) {
+	if l.Revision+len(events) > maxEvents {
+		return l, false, conflict("lifecycle event limit reached")
 	}
-	after, err := replay(append(slices.Clone(l.Events), *next))
-	if err != nil {
-		return Lifecycle{}, false, &Error{Class: ClassIOError, Detail: "new lifecycle event does not replay"}
+	at := s.now().UTC().Format(timeLayout)
+	if l.Revision > 0 {
+		at = max(at, l.Events[l.Revision-1].At)
 	}
-	encodedEvent, err := json.Marshal(next)
+	for i := range events {
+		events[i].Seq = l.Revision + i + 1
+		events[i].At = at
+		raw, err := json.Marshal(events[i])
+		if err != nil {
+			return l, false, ioError("encode lifecycle "+r.ID, err)
+		}
+		r.Events = append(r.Events, raw)
+	}
+	after, err := replay(append(slices.Clone(l.Events), events...))
 	if err != nil {
-		return Lifecycle{}, false, ioError("encode lifecycle "+r.ID, err)
+		return l, false, ioError("new lifecycle event does not replay", err)
 	}
 	after.ReadAt, after.StartedAgent = l.ReadAt, l.StartedAgent
-	r.Events = append(r.Events, encodedEvent)
 	return after, true, s.writeLifecycle(r)
+}
+
+const AgentCloseActor = "ply:agent-close"
+
+func (s Store) RetireMessages(nextState func(ViewItem) State, apply bool) (count int, err error) {
+	if _, err := os.Lstat(s.dir); errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	lock, err := filelock.Acquire(filepath.Join(s.dir, lockName), s.lock)
+	if err != nil {
+		return 0, ioError("lock assignments", err)
+	}
+	defer func() {
+		if releaseErr := lock.Release(); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+	active, err := s.listView(activeAssignments, Filter{})
+	if err != nil {
+		return 0, err
+	}
+	if len(active.Invalid) > 0 {
+		return 0, invalid(active.Invalid[0].File + ": " + active.Invalid[0].Error)
+	}
+	for _, item := range active.Items {
+		if item.To == "" {
+			continue
+		}
+		target := item.State
+		if item.State == StateDone {
+			if item.Actor != AgentCloseActor {
+				continue
+			}
+		} else {
+			target = nextState(item)
+			if target == item.State {
+				continue
+			}
+		}
+		if apply && item.State != StateDone {
+			l, r, err := s.readLifecycle(item.ID)
+			if err != nil {
+				return count, err
+			}
+			var events []Event
+			if l.Holder != nil {
+				events = append(events, Event{Kind: EventRevoked, Actor: AgentCloseActor, Reason: "recipient closed"})
+			}
+			if target == StateDone {
+				claim, err := s.claim()
+				if err != nil {
+					return count, ioError("generate claim", err)
+				}
+				events = append(events, Event{Kind: EventTaken, Actor: AgentCloseActor, Claim: claim}, Event{Kind: EventDone, Actor: AgentCloseActor, Claim: claim})
+			}
+			if _, _, err := s.appendEvents(l, r, events...); err != nil {
+				return count, err
+			}
+		}
+		if target == StateDone {
+			if apply {
+				if err := s.archiveCompleted(item.ID); err != nil {
+					return count, err
+				}
+			}
+			count++
+		}
+	}
+	return count, nil
 }
 
 // MarkRead sets the read marker for a message to the specified recipient.
@@ -766,15 +845,23 @@ func (f Filter) shows(state State) bool {
 	return f.View == ViewAll || stateViews[state] == f.View
 }
 
+type listingScope int
+
+const (
+	openAssignments listingScope = iota
+	activeAssignments
+	allAssignments
+)
+
 func (s Store) ListOpen(filter Filter) (ViewResult, error) {
-	return s.listView(true, filter)
+	return s.listView(openAssignments, filter)
 }
 
 func (s Store) ListAll(filter Filter) (ViewResult, error) {
-	return s.listView(false, filter)
+	return s.listView(allAssignments, filter)
 }
 
-func (s Store) listView(withoutDone bool, filter Filter) (ViewResult, error) {
+func (s Store) listView(scope listingScope, filter Filter) (ViewResult, error) {
 	filter.View = cmp.Or(filter.View, ViewAll)
 	if !slices.Contains(Views, filter.View) {
 		return ViewResult{}, invalidArguments("view must be available, taken, archive or all")
@@ -784,11 +871,11 @@ func (s Store) listView(withoutDone bool, filter Filter) (ViewResult, error) {
 		return ViewResult{}, invalidArguments(refsRule)
 	}
 	result := ViewResult{View: filter.View, Items: []ViewItem{}, Invalid: []InvalidFile{}}
-	ids, err := s.storedIDs(!withoutDone, result.report)
+	ids, err := s.storedIDs(scope == allAssignments, result.report)
 	if err != nil {
 		return ViewResult{}, err
 	}
-	recordsReadable, err := s.inspectLifecycleDirectory(!withoutDone, result.report)
+	recordsReadable, err := s.inspectLifecycleDirectory(scope == allAssignments, result.report)
 	if err != nil {
 		return ViewResult{}, err
 	}
@@ -796,7 +883,7 @@ func (s Store) listView(withoutDone bool, filter Filter) (ViewResult, error) {
 		if !recordsReadable {
 			continue
 		}
-		if item, shown := s.viewItem(id, withoutDone, filter, result.report); shown {
+		if item, shown := s.viewItem(id, scope, filter, result.report); shown {
 			result.Items = append(result.Items, item)
 		}
 	}
@@ -881,22 +968,22 @@ func (s Store) inspectLifecycleDirectory(inspectEntries bool, report func(file, 
 	return true, nil
 }
 
-func (s Store) viewItem(id string, withoutDone bool, filter Filter, report func(file, problem string)) (ViewItem, bool) {
+func (s Store) viewItem(id string, scope listingScope, filter Filter, report func(file, problem string)) (ViewItem, bool) {
 	var (
 		a      Assignment
 		l      Lifecycle
 		r      record
 		stored bool
 	)
-	if withoutDone {
-		if l, r, stored = s.listedLifecycle(id, report); !stored || l.State == StateDone {
+	if scope != allAssignments {
+		if l, r, stored = s.listedLifecycle(id, report); !stored || (scope == openAssignments && l.State == StateDone) {
 			return ViewItem{}, false
 		}
-		if a, stored = s.listedAssignment(id, withoutDone, report); !stored {
+		if a, stored = s.listedAssignment(id, true, report); !stored {
 			return ViewItem{}, false
 		}
 	} else {
-		if a, stored = s.listedAssignment(id, withoutDone, report); !stored || !filter.keepsBeforeLifecycle(a.summary()) {
+		if a, stored = s.listedAssignment(id, false, report); !stored || !filter.keepsBeforeLifecycle(a.summary()) {
 			return ViewItem{}, false
 		}
 		if l, r, stored = s.listedLifecycle(id, report); !stored || s.removedAfterItWasRead(id, r) {

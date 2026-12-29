@@ -202,8 +202,15 @@ type FollowResult struct {
 // ConversationName is the name last set for a conversation and when it was set.
 type ConversationName struct {
 	ConversationID string `json:"conversation_id"`
-	Name           string `json:"name"`
-	NamedAtUTC     string `json:"named_at_utc"`
+	Name           string `json:"name,omitempty"`
+	NamedAtUTC     string `json:"named_at_utc,omitempty"`
+	AgentMetadata
+}
+
+type AgentMetadata struct {
+	AgentName    string `json:"agent_name,omitempty"`
+	AgentProject string `json:"agent_project,omitempty"`
+	Model        string `json:"model,omitempty"`
 }
 
 // Names is InboxNames@2, the content of names.json, ordered by conversation.
@@ -368,10 +375,10 @@ func (c *Conversations) markPath(conversation, message string) string {
 	return filepath.Join(c.conversationDir(conversation), readDirV2, message+fileSuffix)
 }
 
-// readFile is readStrict, counted.
+// readFile counts reads of individual store files.
 func (c *Conversations) readFile(path string) ([]byte, error) {
 	c.ops.fileReads++
-	return readStrict(path)
+	return readRegularFile(path, maxFileBytes)
 }
 
 // ensureDirectories creates each missing directory below the Inbox root in order.
@@ -427,9 +434,7 @@ func ensureDirectory(path string) error {
 	return nil
 }
 
-// readStrict reads a regular file of at most 1 MiB without following a final symlink.
-// A missing file returns an error matching fs.ErrNotExist.
-func readStrict(path string) ([]byte, error) {
+func readRegularFile(path string, maxBytes int64) ([]byte, error) {
 	file, err := openNoFollow(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fs.ErrNotExist
@@ -448,11 +453,15 @@ func readStrict(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, itemInvalid("not a regular file")
 	}
-	contents, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
+	var reader io.Reader = file
+	if maxBytes > 0 {
+		reader = io.LimitReader(file, maxBytes+1)
+	}
+	contents, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, ioError("read store file", err)
 	}
-	if len(contents) > maxFileBytes {
+	if maxBytes > 0 && int64(len(contents)) > maxBytes {
 		return nil, itemInvalid("file exceeds 1 MiB")
 	}
 	return contents, nil

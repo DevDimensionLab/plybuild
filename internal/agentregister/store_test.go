@@ -260,6 +260,43 @@ func TestHelloReplacesTheRegisteredPaneAndAnEmptyOneClearsIt(t *testing.T) {
 	}
 }
 
+func TestCleanAbsentKeepsAmbiguousSessionsInAnOccupiedPane(t *testing.T) {
+	s := testStore(t)
+	for _, session := range []string{"shown", "one", "two"} {
+		r := planner()
+		r.Actor = "claude:" + session
+		r.RegisteredPane = "w1:p1"
+		if _, err := s.Put(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	herdr := func() Herdr { return Herdr{Agents: []LiveAgent{{Provider: "claude", Session: "shown", Pane: "w1:p1"}}} }
+	removed, err := s.CleanAbsent(herdr, "", func(Record) bool { return true }, nil, true, func(Retirement) error { return nil })
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("ambiguous pane lost posts: %+v, %v", removed, err)
+	}
+}
+
+func TestHelloRestoresARemovedPlyStartedAgent(t *testing.T) {
+	s := testStore(t)
+	const id = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	r := planner().BindStart("s-1", "w1:p1")
+	start := HelloStart{StartedByPly: true, Record: strings.TrimPrefix(r.StartEnv(nil, id), StartRecordEnv+"=")}
+	if _, err := s.RegisterStart(r, false, id); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := s.CleanAbsent(func() Herdr { return Herdr{} }, "", func(Record) bool { return true }, nil, true, func(Retirement) error { return nil })
+	if err != nil || len(removed) != 1 {
+		t.Fatalf("removed: %+v, %v", removed, err)
+	}
+	if _, err := s.Hello(r, nil, start); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := s.Find(r.Actor); err != nil || !found || got.StartedBy != StartedByPly {
+		t.Fatalf("post after return: %+v, found=%t, error %v", got, found, err)
+	}
+}
+
 func TestRegisterStartOnResumeAndHelloKeepThePlan(t *testing.T) {
 	s := testStore(t)
 	r := planner()

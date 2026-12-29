@@ -840,7 +840,7 @@ func TestListLeavesOutAnAssignmentWhoseRecordIsRemovedWhileItIsOpened(t *testing
 			s, dir, clock := retentionStore(t, 2)
 			mustDone(t, s, "ASSIGNMENT-1", "a")
 			removing := s.afterFirstLstat(recordPath(dir, "ASSIGNMENT-1"), func() {
-				if removed, err := s.removeDoneBefore(clock.at.Add(time.Second), true); err != nil || removed != 1 {
+				if removed, err := s.RemoveDoneBefore(clock.at.Add(time.Second), true); err != nil || removed != 1 {
 					t.Fatalf("removed %d %v", removed, err)
 				}
 			})
@@ -913,7 +913,7 @@ func TestLifecycleOfAnAssignmentRemovedAfterItsFileWasReadIsNotFound(t *testing.
 	s, dir, clock := retentionStore(t, 1)
 	mustDone(t, s, "ASSIGNMENT-1", "a")
 	removing := s.beforeFirstLstat(recordPath(dir, "ASSIGNMENT-1"), func() {
-		if removed, err := s.removeDoneBefore(clock.at.Add(time.Second), true); err != nil || removed != 1 {
+		if removed, err := s.RemoveDoneBefore(clock.at.Add(time.Second), true); err != nil || removed != 1 {
 			t.Fatalf("removed %d %v", removed, err)
 		}
 	})
@@ -1427,6 +1427,41 @@ func mustList(t *testing.T, list func(Filter) (ViewResult, error), filter Filter
 }
 
 func deliveryLogPath(dir, id string) string { return filepath.Join(dir, ".delivery", id+".json") }
+
+func TestRetiringAMessageFinishesAnInterruptedArchiveMove(t *testing.T) {
+	s, dir := lifecycleStore(t, 0)
+	msg, err := s.AddMessage("T", "body", []string{"repo"}, nil, "delegate", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retire := func() (int, error) {
+		return s.RetireMessages(func(ViewItem) State { return StateDone }, true)
+	}
+	writeRaw(t, dir, archiveDir, "occupied")
+	if _, err := retire(); err == nil {
+		t.Fatal("retirement succeeded with a blocked archive")
+	}
+	before := mustLifecycle(t, s, msg.ID)
+	if before.Done == nil || before.Done.Actor != AgentCloseActor {
+		t.Fatalf("interrupted retirement: %+v", before)
+	}
+	if err := os.Rename(filepath.Join(dir, archiveDir), filepath.Join(dir, "aside")); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := retire(); count != 1 || err != nil {
+		t.Fatalf("finish archive move: %d, %v", count, err)
+	}
+	requireAbsent(t, s.path(msg.ID))
+	if _, err := s.Read(msg.ID); err != nil {
+		t.Fatal(err)
+	}
+	if after := mustLifecycle(t, s, msg.ID); !reflect.DeepEqual(before, after) {
+		t.Fatalf("archive retry changed lifecycle: %+v", after)
+	}
+	if count, err := retire(); count != 0 || err != nil {
+		t.Fatalf("repeat retirement: %d, %v", count, err)
+	}
+}
 
 func TestDoneRetryFinishesAnInterruptedArchiveMove(t *testing.T) {
 	s, dir := lifecycleStore(t, 1)

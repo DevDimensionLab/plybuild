@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:ply:workflow-human-input-v1",
   "title": "Ply workflow human input, mode cooperative_agent_v1, schema 1",
-  "description": "Closed public contract of ply workflow input. Every named field is required, except the optional backlog_items and plans of a question draft; nullable fields are explicit null; unknown fields are rejected. Text limits are Unicode codepoints (JSON Schema maxLength counts codepoints); a text answer is at most 4000 codepoints here and also at most 16000 UTF-8 bytes, which only native validates.",
+  "description": "Closed public contract of ply workflow input. Every named field is required, except the optional backlog_items and plans of a question draft and agent_name and agent_project of a question source; nullable fields are explicit null; unknown fields are rejected. Text limits are Unicode codepoints (JSON Schema maxLength counts codepoints); a text answer is at most 4000 codepoints here and also at most 16000 UTF-8 bytes, which only native validates.",
   "oneOf": [
     {
       "$ref": "#/$defs/question_draft"
@@ -196,6 +196,13 @@
         "session_id"
       ],
       "properties": {
+        "agent_name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "agent_project": {
+          "$ref": "#/$defs/project_id"
+        },
         "provider": {
           "$ref": "#/$defs/provider"
         },

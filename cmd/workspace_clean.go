@@ -10,10 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
@@ -28,7 +26,6 @@ import (
 
 const (
 	workspaceCleanAge   = 48 * time.Hour
-	machineStateAge     = 30 * 24 * time.Hour
 	workspaceDiskLimit  = 80
 	workspaceBuildLimit = 50_000_000_000
 )
@@ -102,7 +99,7 @@ type workspaceCleanResult struct {
 	Deleted     workspaceCleanCount     `json:"deleted"`
 	WouldDelete *workspaceCleanPreview  `json:"would_delete,omitempty"`
 	Assignments workspaceCleanDeletions `json:"assignments"`
-	Unanswered  workspaceCleanDeletions `json:"unanswered_messages"`
+	Unanswered  workspaceCleanArchives  `json:"unanswered_messages"`
 	Cards       workspaceCleanDeletions `json:"cards"`
 	LoopRuns    workspaceCleanDeletions `json:"loop_runs"`
 	Tasks       workspaceCleanArchives  `json:"archived_tasks"`
@@ -119,10 +116,10 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 		Use:   "clean",
 		Short: "Remove stale agent temporary files and report disk usage",
 		Long: "Remove entries under each agent's workspace .build/tmp directory when their newest file or directory modification is at least two days old. " +
-			"In the machine state, remove a post in $XDG_STATE_HOME/ply/agents when Herdr does not know its session and the post has not changed for 30 days; " +
+			"In the machine state, remove a post in $XDG_STATE_HOME/ply/agents when Herdr confirms its agent is absent, unless a message can resume it in its working directory; " +
 			"when Herdr cannot be read, every post is kept, and a linked directory or post is never followed or removed. " +
 			"In every Project, delete the Assignments that were marked done more than two days ago, each with its lifecycle and delivery log. " +
-			"Delete available messages to delegates, developers and reviewers when both the message and the observed absence of its recipient are more than two days old. Keep messages to defined agents. " +
+			"Archive open messages of removed agents as done. Keep messages for planners and other sessions. " +
 			"Delete cards more than 48 hours after their answer or withdrawal. Keep linked backlog waiting periods. " +
 			"Delete Loop runs that ended more than 48 hours ago, except each job's newest run, newest successful run and newest run with a worktree. " +
 			"Archive Tasks whose worktree was removed; this archiving is not counted as activity. " +
@@ -154,7 +151,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			if dryRun {
 				result.WouldDelete = &workspaceCleanPreview{Paths: []string{}}
 				result.Assignments.WouldDelete = new(int)
-				result.Unanswered.WouldDelete = new(int)
+				result.Unanswered.WouldArchive = new(int)
 				result.Cards.WouldDelete = new(int)
 				result.LoopRuns.WouldDelete = new(int)
 				result.Tasks.WouldArchive = new(int)
@@ -166,7 +163,8 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			result.cleanLoopRuns(projects.Projects, now.Add(-workspaceCleanAge))
 			result.archiveSettledTasks(d, root)
 			result.moveSettledEpics(d, root, projects.Projects)
-			result.cleanProjectData(env, root, projects.Projects, d.WorkClock.Now)
+			result.cleanAssignments(projects.Projects, now.Add(-workspaceCleanAge))
+			result.cleanAgentPosts(env, projects.Projects, d.WorkClock.Now)
 			result.measureBuilds(d, root, projects)
 			result.addAlerts(env, root)
 			if err := writeWorkspaceClean(c, result); err != nil {
@@ -175,7 +173,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			return writeLoopReceipt(
 				loop.Count{Label: "Slettet", Value: result.Deleted.Entries, Effect: loop.Removed},
 				loop.Count{Label: "Slettede oppdrag", Value: result.Assignments.Deleted, Effect: loop.Removed},
-				loop.Count{Label: "Slettede ubesvarte meldinger", Value: result.Unanswered.Deleted, Effect: loop.Removed},
+				loop.Count{Label: "Archived unanswered messages", Value: result.Unanswered.Archived, Effect: loop.Changed},
 				loop.Count{Label: "Slettede kort", Value: result.Cards.Deleted, Effect: loop.Removed},
 				loop.Count{Label: "Slettede kjøringer", Value: result.LoopRuns.Deleted, Effect: loop.Removed},
 				loop.Count{Label: "Arkiverte Tasks", Value: result.Tasks.Archived, Effect: loop.Changed},
@@ -422,144 +420,50 @@ func epicsOpenElsewhere(d taskwork.Dependencies, root string, project workspace.
 	}, nil
 }
 
-func (r *workspaceCleanResult) cleanAssignments(projects []workspace.ProjectRecord, doneBefore time.Time, recipients map[string][]agentregister.Record) {
+func (r *workspaceCleanResult) cleanAssignments(projects []workspace.ProjectRecord, doneBefore time.Time) {
 	for _, project := range projects {
 		directory, err := project.Data().Assignments()
 		if err != nil {
 			r.failure(string(project.ID), err)
 			continue
 		}
-		var expired func(assignment.Assignment) bool
-		if len(recipients) > 0 {
-			expired = func(message assignment.Assignment) bool {
-				return agentmessage.ExpiredRecipient(message, string(project.ID), recipients, doneBefore)
-			}
-		}
-		removed, err := assignment.Open(directory).RemoveExpired(doneBefore, expired, !r.DryRun)
+		removed, err := assignment.Open(directory).RemoveDoneBefore(doneBefore, !r.DryRun)
 		if err != nil {
 			r.failure(directory, err)
 		}
 		if r.DryRun {
-			*r.Assignments.WouldDelete += removed.Done
-			*r.Unanswered.WouldDelete += removed.Unanswered
+			*r.Assignments.WouldDelete += removed
 		} else {
-			r.Assignments.Deleted += removed.Done
-			r.Unanswered.Deleted += removed.Unanswered
+			r.Assignments.Deleted += removed
 		}
 	}
 }
 
-func (r *workspaceCleanResult) cleanProjectData(env workspaceCleanEnv, root string, projects []workspace.ProjectRecord, clock func() time.Time) {
-	now := clock()
-	cutoff := now.Add(-workspaceCleanAge)
-	cleaned := false
-	defer func() {
-		if !cleaned {
-			r.cleanAssignments(projects, cutoff, nil)
-		}
-	}()
+func (r *workspaceCleanResult) cleanAgentPosts(env workspaceCleanEnv, projects []workspace.ProjectRecord, clock func() time.Time) {
 	state, err := env.state()
 	if err != nil {
 		r.failure("$XDG_STATE_HOME", err)
 		return
 	}
 	path := filepath.Join(state, "ply", "agents")
-	for _, directory := range []string{filepath.Dir(path), path} {
-		info, err := os.Lstat(directory)
-		if err == nil && !info.IsDir() {
-			err = errors.New("not a directory")
-		}
-		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				r.failure(directory, err)
-			}
-			return
-		}
-	}
 	store := agentregister.OpenState(state, clock)
-	env.herdr = sync.OnceValue(env.herdr)
-	changed, err := store.WithObservedAbsence(env.herdr, !r.DryRun, func(records []agentregister.Record) {
-		recipients, err := messageRecipientPosts(root, records)
-		if err != nil {
-			r.failure(root, err)
-		}
-		r.cleanAssignments(projects, cutoff, recipients)
-		cleaned = true
-	})
+	removed, archived, err := retireAgentPosts(store, env.herdr, projects, agentCannotResume, "", !r.DryRun)
+	if r.DryRun {
+		*r.Unanswered.WouldArchive = archived
+	} else {
+		r.Unanswered.Archived = archived
+	}
 	if err != nil {
 		r.failure(path, err)
 	}
-	r.cleanAgentPosts(env, store, path, now.Add(-machineStateAge), changed)
-}
-
-func messageRecipientPosts(root string, records []agentregister.Record) (map[string][]agentregister.Record, error) {
-	if len(records) == 0 {
-		return nil, nil
-	}
-	defs, _, err := workspace.ReadDefinitions(root)
-	if err != nil {
-		return nil, err
-	}
-	if defs == nil {
-		return nil, workspace.MissingDefinitions(root)
-	}
-	byName := map[string][]agentregister.Record{}
-	for _, record := range records {
-		byName[record.Name] = append(byName[record.Name], record)
-	}
-	for _, project := range defs.Projects {
-		for _, agent := range project.Agents {
-			delete(byName, agent.Name)
-		}
-	}
-	return byName, nil
-}
-
-// cleanAgentPosts removes the posts Herdr reports gone that have not changed
-// since cutoff. Herdr is read only when such a post may exist.
-func (r *workspaceCleanResult) cleanAgentPosts(env workspaceCleanEnv, store agentregister.Store, path string, cutoff time.Time, updated map[string]bool) {
-	records, _, err := store.List()
-	if err != nil {
-		r.failure(path, err)
-		return
-	}
-	var old []agentregister.Record
-	for _, record := range records {
-		if updated[record.Actor] {
-			continue
-		}
-		if changed, err := store.Changed(record.Actor); err != nil {
-			r.failure(path, err)
-		} else if !changed.After(cutoff) {
-			old = append(old, record)
-		}
-	}
-	if len(old) == 0 {
-		return
-	}
-	herdr := env.herdr()
-	if herdr.Error != "" {
-		return // without Herdr no session is known to be gone
-	}
-	for _, agent := range agentregister.Merge(old, herdr, nil, nil) {
-		if !slices.Contains(agent.Deviations, agentregister.DeviationGone) {
-			continue
-		}
-		removed, err := store.ForgetUnchangedSince(agent.Actor, cutoff, !r.DryRun)
-		if err != nil {
-			r.failure(path, err)
-			continue
-		}
-		if removed.Path == "" {
-			continue
-		}
+	for _, post := range removed {
 		count := &r.Deleted
 		if r.DryRun {
 			count = &r.WouldDelete.workspaceCleanCount
-			r.WouldDelete.Paths = append(r.WouldDelete.Paths, removed.Path)
+			r.WouldDelete.Paths = append(r.WouldDelete.Paths, post.Path)
 		}
 		count.Entries++
-		count.Bytes += removed.Bytes
+		count.Bytes += post.Bytes
 	}
 }
 
@@ -804,10 +708,10 @@ func writeWorkspaceClean(c *cobra.Command, r workspaceCleanResult) error {
 	if r.DryRun {
 		lines = append(lines, fmt.Sprintf("Would remove %d entries (%d bytes)", r.WouldDelete.Entries, r.WouldDelete.Bytes))
 		lines = append(lines, r.WouldDelete.Paths...)
-		lines = append(lines, fmt.Sprintf("Would remove %d done assignments", *r.Assignments.WouldDelete), fmt.Sprintf("Would remove %d unanswered messages", *r.Unanswered.WouldDelete), fmt.Sprintf("Would remove %d cards", *r.Cards.WouldDelete), fmt.Sprintf("Would remove %d loop runs", *r.LoopRuns.WouldDelete), fmt.Sprintf("Would archive %d Tasks with a removed worktree", *r.Tasks.WouldArchive), fmt.Sprintf("Would move %d archived Epics to the archive", *r.Epics.WouldMove))
+		lines = append(lines, fmt.Sprintf("Would remove %d done assignments", *r.Assignments.WouldDelete), fmt.Sprintf("Would archive %d unanswered messages", *r.Unanswered.WouldArchive), fmt.Sprintf("Would remove %d cards", *r.Cards.WouldDelete), fmt.Sprintf("Would remove %d loop runs", *r.LoopRuns.WouldDelete), fmt.Sprintf("Would archive %d Tasks with a removed worktree", *r.Tasks.WouldArchive), fmt.Sprintf("Would move %d archived Epics to the archive", *r.Epics.WouldMove))
 	} else {
 		lines = append(lines, fmt.Sprintf("Removed %d entries (%d bytes)", r.Deleted.Entries, r.Deleted.Bytes))
-		lines = append(lines, fmt.Sprintf("Removed %d done assignments", r.Assignments.Deleted), fmt.Sprintf("Removed %d unanswered messages", r.Unanswered.Deleted), fmt.Sprintf("Removed %d cards", r.Cards.Deleted), fmt.Sprintf("Removed %d loop runs", r.LoopRuns.Deleted), fmt.Sprintf("Archived %d Tasks with a removed worktree", r.Tasks.Archived), fmt.Sprintf("Moved %d archived Epics to the archive", r.Epics.Moved))
+		lines = append(lines, fmt.Sprintf("Removed %d done assignments", r.Assignments.Deleted), fmt.Sprintf("Archived %d unanswered messages", r.Unanswered.Archived), fmt.Sprintf("Removed %d cards", r.Cards.Deleted), fmt.Sprintf("Removed %d loop runs", r.LoopRuns.Deleted), fmt.Sprintf("Archived %d Tasks with a removed worktree", r.Tasks.Archived), fmt.Sprintf("Moved %d archived Epics to the archive", r.Epics.Moved))
 	}
 	for _, issue := range r.Failures {
 		lines = append(lines, fmt.Sprintf("%s: %s", issue.Path, issue.Error))

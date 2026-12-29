@@ -1,10 +1,13 @@
 package taskwork
 
 import (
+	"bytes"
 	"errors"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -70,6 +73,14 @@ func TestRetireTaskWorktreeRemovesIntegratedWorktreeAndBranch(t *testing.T) {
 	t.Parallel()
 	x := newTaskRetireFixture(t)
 	x.integrate(t)
+	calls := 0
+	x.f.dependencies.RetireWorktreeAgents = func(projects []workspace.ProjectRecord, path string) error {
+		calls++
+		if _, err := os.Stat(path); path != x.worktree || !os.IsNotExist(err) || len(projects) == 0 {
+			t.Fatalf("cleanup path %s: %v, projects %v", path, err, projects)
+		}
+		return nil
+	}
 	check, err := RetireTaskWorktree(x.f.dependencies, TaskWorktreeRetireInput{TaskID: "retire-task"})
 	if err != nil || check.Applied || check.Worktree != "would_remove" || check.Branch != "would_delete" || check.State != WorkItemReady {
 		t.Fatalf("check %+v %v", check, err)
@@ -84,9 +95,34 @@ func TestRetireTaskWorktreeRemovesIntegratedWorktreeAndBranch(t *testing.T) {
 	if _, err = os.Stat(x.worktree); !os.IsNotExist(err) || x.branchExists(t) || x.state(t) != WorkItemRetired {
 		t.Fatal("worktree, branch or state not retired")
 	}
+	if calls != 1 {
+		t.Fatalf("agent cleanup called %d times", calls)
+	}
 	again, err := RetireTaskWorktree(x.f.dependencies, TaskWorktreeRetireInput{TaskID: "retire-task", Apply: true})
 	if err != nil || again.Worktree != "absent" || again.Branch != "absent" || again.State != WorkItemRetired {
 		t.Fatalf("repeat %+v %v", again, err)
+	}
+}
+
+func TestRetireTaskWorktreeWarnsAndFinishesWhenAgentCleanupFails(t *testing.T) {
+	x := newTaskRetireFixture(t)
+	x.integrate(t)
+	x.f.dependencies.RetireWorktreeAgents = func([]workspace.ProjectRecord, string) error {
+		return errors.New("invalid agent registration")
+	}
+	var warnings bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&warnings)
+	defer log.SetOutput(previous)
+	_, err := RetireTaskWorktree(x.f.dependencies, TaskWorktreeRetireInput{TaskID: "retire-task", Apply: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(x.worktree); !os.IsNotExist(err) || x.branchExists(t) || x.state(t) != WorkItemRetired {
+		t.Fatal("worktree, branch or state not retired")
+	}
+	if message := warnings.String(); !strings.Contains(message, "warning") || !strings.Contains(message, "invalid agent registration") || !strings.Contains(message, x.worktree) {
+		t.Fatalf("missing cleanup warning: %q", message)
 	}
 }
 

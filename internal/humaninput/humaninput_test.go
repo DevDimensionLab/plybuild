@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/projectdata"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -102,6 +103,42 @@ func TestHI01OrdinaryActivityPublishesListsAndShowsWithoutTask(t *testing.T) {
 	if other, err := List(f.d, f.root, ListQuery{ProjectID: "other"}); err != nil || len(other.Questions) != 0 || !other.Complete {
 		t.Fatalf("project scope leaked: %+v %v", other, err)
 	}
+}
+
+func TestQuestionKeepsTheAskersRegisteredNameAndProject(t *testing.T) {
+	f := newFixture(t)
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	store := agentregister.OpenState(state, time.Now)
+	draft := f.choice("review/agent")
+	post := agentregister.Record{Actor: draft.Provider + ":" + *draft.SessionID, Provider: draft.Provider, Name: "asker", Role: "delegate", Project: "other", Cwd: f.origin, StartedBy: agentregister.StartedByAgent}
+	if _, err := store.Put(post); err != nil {
+		t.Fatal(err)
+	}
+	q := f.ask(draft)
+	if _, err := store.Forget(post.Actor); err != nil {
+		t.Fatal(err)
+	}
+	check := func(q Question, want bool) {
+		t.Helper()
+		data, err := json.Marshal(q.Source)
+		var fields map[string]any
+		if err != nil || json.Unmarshal(data, &fields) != nil {
+			t.Fatal("invalid question source")
+		}
+		name, hasName := fields["agent_name"]
+		project, hasProject := fields["agent_project"]
+		if hasName != want || hasProject != want || want && (name != post.Name || project != post.Project) {
+			t.Fatalf("source: %s", data)
+		}
+	}
+	shown, err := Show(f.d, f.root, q.QuestionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(shown, true)
+	check(f.ask(draft), true)
+	check(f.ask(f.choice("review/unregistered")), false)
 }
 
 func TestHI01ExistingTaskScopeIsValidatedAgainstRegistry(t *testing.T) {
