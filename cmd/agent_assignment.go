@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -31,7 +32,7 @@ type delegateLaunch struct {
 	startID                       string
 	label                         string
 	workspaceRoot, herdrWorkspace string
-	executable, herdr             string
+	executable, herdr, socket     string
 	// before are the agent CLI arguments before the flags of every start,
 	// such as resume <session>.
 	before  []string
@@ -57,7 +58,7 @@ func (in delegateLaunch) start(ctx context.Context, stderr io.Writer, state stat
 	if r.Effort != "" {
 		effort = &r.Effort
 	}
-	env, bindTemp := agentBuildEnv(r.Cwd, in.workspaceRoot, "", r.Name, stderr)
+	env, bindTemp := agentWriteLocations(r.Cwd, in.workspaceRoot, "", r.Name, "", cmp.Or(in.socket, os.Getenv("HERDR_SOCKET_PATH")), stderr)
 	env = append(env, plyAgentEnv(r.Name)...)
 	env = append(env, r.AssignmentStartEnv(r.StartedByAgent, in.startID, in.startedFor))
 	ensureFolderTrust(ctx, stderr, state, config, r.Provider, r.Cwd, env)

@@ -104,7 +104,7 @@ func newAgentCloseCommand(d agentRegisterDependencies) *cobra.Command {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s closed\n", name)
 				return err
 			}
-			if err := d.closeByHand(cmd.Context(), project, name, force); err != nil {
+			if err := d.closeByHand(cmd.Context(), cmd.ErrOrStderr(), project, name, force); err != nil {
 				return err
 			}
 			_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s closed\n", name)
@@ -120,7 +120,7 @@ func newAgentCloseCommand(d agentRegisterDependencies) *cobra.Command {
 }
 
 func (d agentRegisterDependencies) closeWhenIdleAndLog(cmd *cobra.Command, project, name, actor, stop string) (string, error) {
-	code, reasonCode, closing, err := d.closeWhenIdle(cmd.Context(), project, name, actor, stop)
+	code, reasonCode, closing, err := d.closeWhenIdle(cmd.Context(), cmd.ErrOrStderr(), project, name, actor, stop)
 	if code != "" {
 		entry := agentchoice.Entry{
 			Event: agentchoice.EventAgentClose, By: agentChoiceBy(""), Target: name,
@@ -137,7 +137,7 @@ func (d agentRegisterDependencies) closeWhenIdleAndLog(cmd *cobra.Command, proje
 	return code, err
 }
 
-func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, project, name, actor, stop string) (string, string, agentregister.Record, error) {
+func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, stderr io.Writer, project, name, actor, stop string) (string, string, agentregister.Record, error) {
 	var closing agentregister.Record
 	role := ""
 	resolve := func() (agentregister.Record, agentwork.Observation, string, string, error) {
@@ -258,7 +258,7 @@ func (d agentRegisterDependencies) closeWhenIdle(ctx context.Context, project, n
 			return agentCloseDeclined, agentCloseStopBlocked, closing, errors.New(reason)
 		}
 	}
-	if err := d.closeAgentTab(ctx, record, current, false, role == agenttab.RolePlanner); err != nil {
+	if err := d.closeAgentTab(ctx, stderr, record, current, false, role == agenttab.RolePlanner); err != nil {
 		if errors.Is(err, errAgentIdentityChanged) {
 			return agentCloseStopped, agentCloseIdentityChanged, closing, err
 		}
@@ -339,7 +339,7 @@ func (d agentRegisterDependencies) tellStarter(stderr io.Writer, closing agentre
 // gone, and no message starts its session. The close holds the lock a
 // delivery to the agent takes, so no delivery sends into the closing tab or
 // starts the session while the mark is still there.
-func (d agentRegisterDependencies) closeByHand(ctx context.Context, project, name string, force bool) error {
+func (d agentRegisterDependencies) closeByHand(ctx context.Context, stderr io.Writer, project, name string, force bool) error {
 	found, err := resolveAssignmentProject(d.workspace, project)
 	if err != nil {
 		return err
@@ -357,7 +357,7 @@ func (d agentRegisterDependencies) closeByHand(ctx context.Context, project, nam
 	if err != nil {
 		return err
 	}
-	if err := d.closeAgentTab(ctx, record, agent, force, false); err != nil {
+	if err := d.closeAgentTab(ctx, stderr, record, agent, force, false); err != nil {
 		return fmt.Errorf("close %s: %w", name, err)
 	}
 	store, err := d.store()
@@ -372,7 +372,7 @@ func (d agentRegisterDependencies) closeByHand(ctx context.Context, project, nam
 
 // closeAgentTab closes the tab of agent after the checks of ply agent close;
 // with field the agent's input field must also be empty.
-func (d agentRegisterDependencies) closeAgentTab(ctx context.Context, record agentregister.Record, agent agentwork.Observation, force, field bool) error {
+func (d agentRegisterDependencies) closeAgentTab(ctx context.Context, stderr io.Writer, record agentregister.Record, agent agentwork.Observation, force, field bool) error {
 	if agent.Tab == "" {
 		return fmt.Errorf("Herdr did not report the agent's tab")
 	}
@@ -421,6 +421,7 @@ func (d agentRegisterDependencies) closeAgentTab(ctx context.Context, record age
 	if slices.ContainsFunc(tabs, isTarget) {
 		return fmt.Errorf("the agent's tab is still present after close")
 	}
+	d.removeClosedAgentTemp(stderr, current.Terminal)
 	return nil
 }
 

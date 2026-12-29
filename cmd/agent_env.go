@@ -60,22 +60,22 @@ func absoluteExecutable(getwd func() (string, error), name string) (string, erro
 // start. The order is fixed and no value depends on what exists on disk: the
 // environment is part of the start input a resume is compared with.
 func agentBuildEnv(cwd, workspaceRoot, key, agent string, stderr io.Writer) ([]string, func(terminal string)) {
-	return agentWriteLocations(cwd, workspaceRoot, key, agent, "", stderr)
+	return agentWriteLocations(cwd, workspaceRoot, key, agent, "", os.Getenv("HERDR_SOCKET_PATH"), stderr)
 }
 
 // agentBuildEnvHere is agentBuildEnv of an agent that replaces this process
 // in its Herdr pane: the agents that ran in the pane's terminal before are
 // done, and the terminal is bound before the agent starts.
 func agentBuildEnvHere(cwd, workspaceRoot, key, agent string, stderr io.Writer) []string {
-	env, _ := agentWriteLocations(cwd, workspaceRoot, key, agent, os.Getenv("HERDR_PANE_ID"), stderr)
+	env, _ := agentWriteLocations(cwd, workspaceRoot, key, agent, os.Getenv("HERDR_PANE_ID"), os.Getenv("HERDR_SOCKET_PATH"), stderr)
 	return env
 }
 
-func agentWriteLocations(cwd, workspaceRoot, key, agent, herePane string, stderr io.Writer) ([]string, func(string)) {
+func agentWriteLocations(cwd, workspaceRoot, key, agent, herePane, socket string, stderr io.Writer) ([]string, func(string)) {
 	var env []string
 	ceiling := ""
 	bind := func(string) {}
-	temp := &agentTemp{id: agentTempID(key), agent: agent, socket: os.Getenv("HERDR_SOCKET_PATH"), stderr: stderr}
+	temp := &agentTemp{id: agentTempID(key), agent: agent, socket: socket, stderr: stderr}
 	if workspaceRoot == "" {
 		temp.warn("the agent's temp files are not moved: the start has no workspace root")
 	} else if terminal, err := temp.prepare(workspaceRoot, herePane); err != nil {
@@ -258,7 +258,7 @@ func (t *agentTemp) removeDone(herePane string) (hereTerminal string) {
 	if t.socket == "" {
 		return ""
 	}
-	panes, err := agentwork.HerdrRuntime{Executable: "herdr"}.Panes()
+	panes, err := agentwork.HerdrRuntime{Executable: "herdr", Socket: t.socket}.Panes()
 	if err != nil {
 		t.warn("temp dirs of done agents are not removed from %s: Herdr did not list its panes (%v)", t.root, err)
 		return ""
@@ -271,10 +271,15 @@ func (t *agentTemp) removeDone(herePane string) (hereTerminal string) {
 			live[pane.Terminal] = true
 		}
 	}
+	t.removeMarked(func(marker agentTempMarker) bool { return !live[marker.Terminal] })
+	return hereTerminal
+}
+
+func (t *agentTemp) removeMarked(matches func(agentTempMarker) bool) {
 	entries, err := os.ReadDir(t.root)
 	if err != nil {
 		t.warn("temp dirs of done agents are not removed from %s: %v", t.root, err)
-		return hereTerminal
+		return
 	}
 	removed, began := 0, time.Time{}
 	for _, entry := range entries {
@@ -287,7 +292,7 @@ func (t *agentTemp) removeDone(herePane string) (hereTerminal string) {
 			t.warn("cannot read %s, so the temp dir %s is kept: %v", t.marker(id), id, err)
 			continue
 		}
-		if marker.HerdrSocket != t.socket || live[marker.Terminal] {
+		if marker.HerdrSocket != t.socket || !matches(marker) {
 			continue
 		}
 		if began.IsZero() {
@@ -298,7 +303,53 @@ func (t *agentTemp) removeDone(herePane string) (hereTerminal string) {
 		}
 	}
 	t.reportRemoved(removed, began)
-	return hereTerminal
+}
+
+func (d agentRegisterDependencies) removeClosedAgentTemp(stderr io.Writer, terminal string) {
+	if terminal == "" {
+		return
+	}
+	root, err := d.workspaceRoot()
+	if err != nil {
+		fmt.Fprintf(stderr, "Warning: could not locate the closed agent's temp directory: %v\n", err)
+		return
+	}
+	temp := agentTemp{root: agentTempRoot(root), socket: os.Getenv("HERDR_SOCKET_PATH"), stderr: stderr}
+	lock, err := filelock.AcquireExisting(filepath.Join(temp.root, ".lock"))
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		temp.warn("could not lock the agent temp directories: %v", err)
+		return
+	}
+	defer func() {
+		if err := lock.Release(); err != nil {
+			temp.warn("%v", err)
+		}
+	}()
+	if temp.socket == "" {
+		herdr, ok := d.herdr.(interface{ ServerSocket() (string, error) })
+		if !ok {
+			return
+		}
+		temp.socket, err = herdr.ServerSocket()
+		if err != nil {
+			temp.warn("could not resolve the Herdr socket for the closed agent's temp directory: %v", err)
+			return
+		}
+	}
+	panes, err := d.herdr.Panes()
+	if err != nil {
+		temp.warn("could not check whether the closed agent's terminal is still in use: %v", err)
+		return
+	}
+	for _, pane := range panes {
+		if pane.Terminal == terminal {
+			return
+		}
+	}
+	temp.removeMarked(func(marker agentTempMarker) bool { return marker.Terminal == terminal })
 }
 
 // removeDoneDir says on stderr that it removes the temp dir id of a done
@@ -360,8 +411,7 @@ func removeAgentTempDir(dir string) error {
 	return os.RemoveAll(dir)
 }
 
-// bind records the Herdr terminal the agent of the own dir runs in. Outside
-// Herdr, and without a terminal, the dir stays unmarked and is never removed.
+// bind records the Herdr terminal the agent of the own dir runs in.
 func (t *agentTemp) bind(terminal string) {
 	if terminal == "" || t.socket == "" {
 		return

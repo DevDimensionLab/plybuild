@@ -1059,23 +1059,112 @@ func TestMessageToAClosedDelegateWhoseDirectoryIsGoneStartsNothing(t *testing.T)
 	requireResumeMark(t, actor, "w1")
 }
 
-// A caller outside Herdr cannot open a tab: the message waits with the mark
-// in place, and a delivery from a Herdr pane starts the session.
-func TestMessageToAClosedDelegateFromOutsideHerdrWaitsForADeliveryInside(t *testing.T) {
-	herdr, root, actor := closedDelegate(t, "claude")
+func TestSystemMessageSendResumesOutsideHerdrAndCloseRemovesItsTempDir(t *testing.T) {
+	herdr, root, _ := closedDelegate(t, "claude")
+	ignoreBuildDir(t, root)
+	cwd := filepath.Join(root, "a", "app")
 	t.Setenv("HERDR_ENV", "")
-	out, _, err := sendToDelegate(t, herdr, root)
-	if err != nil || out != "ASSIGNMENT-1\nnot_delivered recipient_not_running retry\n" || len(herdr.launched) != 0 {
-		t.Fatalf("send %q, %v, starts %+v", out, err, herdr.launched)
+	t.Setenv("HERDR_SOCKET_PATH", "")
+	t.Setenv("PLY_TEST_RESUME_CWD", cwd)
+	fake := filepath.Join(t.TempDir(), "herdr")
+	t.Setenv("PLY_TEST_RESUME_COMMAND", filepath.Join(filepath.Dir(fake), "command"))
+	script := `#!/bin/sh
+set -eu
+case "$1 $2" in
+  'status server') printf '%s\n' '{"running":true,"socket":"/herdr/test.sock"}' ;;
+  'pane list') printf '%s\n' '{"result":{"panes":[]}}' ;;
+  'tab create')
+    test "$4" = w1
+    printf '%s\n' '{"result":{"root_pane":{"pane_id":"w1:p9","tab_id":"w1:t9","terminal_id":"term-w1:p9","workspace_id":"w1"}}}' ;;
+  'pane run') printf '%s\n' "$4" > "$PLY_TEST_RESUME_COMMAND" ;;
+  'pane current')
+    printf '%s' '{"result":{"pane":{"pane_id":"w1:p9","tab_id":"w1:t9","terminal_id":"term-w1:p9","workspace_id":"w1"'
+    if [ -f "$PLY_TEST_RESUME_COMMAND" ]; then
+      printf ',"agent":"claude","agent_status":"working","foreground_cwd":"%s","agent_session":{"agent":"claude","kind":"id","value":"s-1"}' "$PLY_TEST_RESUME_CWD"
+    fi
+    printf '%s\n' '}}}' ;;
+  'pane process-info')
+    printf '%s\n' '{"result":{"process_info":{"pane_id":"w1:p9","shell_pid":42,"foreground_process_group_id":42,"foreground_processes":[{"pid":42,"name":"sh"}]}}}' ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(fake)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	d := systemAgentMessageDependencies()
+	d.herdr = herdr
+	d.register.herdr = &herdr.fakeAgentHerdr
+	d.executable = func(name string) (string, error) {
+		if name == "herdr" {
+			return fake, nil
+		}
+		return os.Executable()
+	}
+	var out, stderr bytes.Buffer
+	send := newAgentMessageCommand(d)
+	send.SetOut(&out)
+	send.SetErr(&stderr)
+	send.SetIn(strings.NewReader("text"))
+	send.SetArgs([]string{"send", "delegate", "--title", "T"})
+	if err := send.Execute(); err != nil || out.String() != "ASSIGNMENT-1\ndelivered\n" {
+		t.Fatalf("send %q, stderr %q, error %v", out.String(), stderr.String(), err)
+	}
+	command, err := os.ReadFile(os.Getenv("PLY_TEST_RESUME_COMMAND"))
+	if err != nil || !strings.Contains(string(command), "'--resume' 's-1'") || !strings.Contains(string(command), closedDelegateLine) {
+		t.Fatalf("resume command %q, error %v", command, err)
+	}
+	temp := agentTempRoot(root)
+	markers, err := filepath.Glob(filepath.Join(temp, "*.json"))
+	if err != nil || len(markers) != 1 {
+		t.Fatalf("temp markers %v, error %v", markers, err)
+	}
+	marker, err := readAgentTempMarker(markers[0])
+	resumed := herdrAgent("claude", "s-1", "w1:p9", "w1:t9", cwd)
+	if err != nil || marker.Terminal != resumed.Terminal || marker.HerdrSocket != testHerdrSocket {
+		t.Fatalf("marker %+v, error %v", marker, err)
+	}
+	resumed.Status = "done"
+	herdr.agents = []agentwork.Observation{resumed}
+	herdr.tabs = []agentwork.Tab{{Workspace: "w1", ID: resumed.Tab}}
+	herdr.panes = []agentwork.Pane{{ID: resumed.Pane, Tab: resumed.Tab, Terminal: resumed.Terminal}}
+	herdr.beforeCloseTab = func() { herdr.panes = nil }
+	t.Setenv("HERDR_SOCKET_PATH", testHerdrSocket)
+	if out, err := runAgentRegister(t, &herdr.fakeAgentHerdr, root, "close", "delegate", "--project", "a"); err != nil || out != "delegate closed\n" {
+		t.Fatalf("close %q, error %v", out, err)
+	}
+	for _, path := range []string{markers[0], strings.TrimSuffix(markers[0], ".json")} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("temp path %s was not removed: %v", path, err)
+		}
+	}
+}
+
+func TestPendingMessageResumesAClosedDelegateOutsideHerdr(t *testing.T) {
+	herdr, root, actor := closedDelegate(t, "claude")
+	project, err := resolveAssignmentProject(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Data().Assignments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := agentmessage.LockRecipient(dir, "delegate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, sendErr := sendToDelegate(t, herdr, root)
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if sendErr != nil || out != "ASSIGNMENT-1\nnot_delivered delivery_in_progress retry\n" || len(herdr.launched) != 0 {
+		t.Fatalf("send %q, %v, starts %+v", out, sendErr, herdr.launched)
 	}
 	requireResumeMark(t, actor, "w1")
-	if out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "a"); err != nil || out != "a ASSIGNMENT-1 to:delegate not_delivered recipient_not_running retry\n" || len(herdr.launched) != 0 {
-		t.Fatalf("pending outside Herdr %q, %v, starts %+v", out, err, herdr.launched)
-	}
-	requireResumeMark(t, actor, "w1")
-	t.Setenv("HERDR_ENV", "1")
+	t.Setenv("HERDR_ENV", "") // ply loop removes the Herdr environment.
 	if out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "a"); err != nil || out != "a ASSIGNMENT-1 to:delegate delivered\n" || len(herdr.launched) != 1 {
-		t.Fatalf("pending inside Herdr %q, %v, starts %+v", out, err, herdr.launched)
+		t.Fatalf("pending outside Herdr %q, %v, starts %+v", out, err, herdr.launched)
 	}
 	requireResumeMark(t, actor, "")
 	if posts := messageStatusPosts(t, root, "a"); len(posts) != 1 || posts[0].State != "working" || posts[0].Ref != "ASSIGNMENT-1" {

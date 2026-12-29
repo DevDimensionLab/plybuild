@@ -1639,9 +1639,75 @@ func TestAgentMessageDeliverPendingDoesNotTryAnUnregisteredRecipientAgain(t *tes
 	if err != nil || !strings.Contains(out, `"reason": "recipient_not_registered"`) || !strings.Contains(out, `"retry": false`) {
 		t.Fatalf("list %q, %v", out, err)
 	}
-	out, err = runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending")
+	out, err = runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "b")
 	if err != nil || out != "" || len(herdr.sent) != 0 {
 		t.Fatalf("pending after the name registered %q, %v, sent %q", out, err, herdr.sent)
+	}
+}
+
+func TestAgentMessageDeliverPendingTellsTheSenderWhenDeliveryStops(t *testing.T) {
+	root, herdr := messageWorld(t)
+	herdr.screen = messageFieldTyped
+	if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil {
+		t.Fatal(err)
+	}
+	herdr.agents = nil
+	for range 2 {
+		if _, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "b"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	herdr.screen = messageFieldEmpty
+	sender := herdrAgent("claude", messageSenderID, "w1:p1", "w1:t1", filepath.Join(root, "a", "app"))
+	sender.Status = "idle"
+	herdr.agents = []agentwork.Observation{sender}
+	if _, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "a"); err != nil {
+		t.Fatal(err)
+	}
+	notices := messagesTo(t, "a-plan")
+	if len(notices) != 1 || !slices.Contains(notices[0].Refs, "b:ASSIGNMENT-1") ||
+		!strings.Contains(notices[0].Text, "recipient_gone") || len(herdr.sent) != 1 {
+		t.Fatalf("sender inbox %+v, submitted %q", notices, herdr.sent)
+	}
+}
+
+func TestAgentMessageDeliverPendingRoutesFailureWhenTheSenderIsAbsent(t *testing.T) {
+	for _, tc := range []struct {
+		name, project, to string
+		defined, owner    bool
+	}{
+		{name: "sender has a definition", project: "a", to: "a-plan", defined: true},
+		{name: "sender has no definition", project: "b", to: "owner"},
+		{name: "sender is owner", project: "b", to: "owner", owner: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, herdr := messageWorld(t)
+			if tc.defined {
+				defineMessageTestAgent(t, root, "a", "a-app", "a-plan")
+			}
+			if tc.owner {
+				t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			}
+			herdr.screen = messageFieldTyped
+			if _, err := runMessage(t, herdr, root, "tekst\n", "agent", "message", "send", "b-plan", "--title", "T"); err != nil {
+				t.Fatal(err)
+			}
+			store := agentregister.Open(registerDirectory(), func() time.Time { return registerNow })
+			if removed, err := store.Forget("claude:" + messageSenderID); err != nil || !removed {
+				t.Fatalf("forget sender: %v, %v", removed, err)
+			}
+			herdr.agents = nil
+			if out, err := runMessage(t, herdr, root, "", "agent", "message", "deliver", "--pending", "--project", "b"); err != nil || out != "b ASSIGNMENT-1 to:b-plan not_delivered recipient_gone\n" {
+				t.Fatalf("pending %q, error %v", out, err)
+			}
+			out, err := runMessage(t, herdr, root, "", "assignment", "list", "--project", tc.project, "--ref", "b:ASSIGNMENT-1", "--format", "json")
+			var list struct{ Items []assignment.Summary }
+			decodeAssignmentJSON(t, out, &list)
+			if err != nil || len(list.Items) != 1 || list.Items[0].To != tc.to {
+				t.Fatalf("notice list %q, error %v", out, err)
+			}
+		})
 	}
 }
 

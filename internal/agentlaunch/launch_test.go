@@ -286,6 +286,20 @@ func TestCallNeverLeaksHerdrErrorMessage(t *testing.T) {
 	}
 }
 
+func TestStartInWorkspaceReachesHerdrFromOutsideAPane(t *testing.T) {
+	t.Setenv("HERDR_ENV", "")
+	herdr := fakecmd.New(t, fakecmd.Reply{ExitCode: 1})
+	in := Request{Herdr: herdr.Path(), Agent: "claude", Executable: herdr.Path(), Cwd: t.TempDir(),
+		Workspace: "w1", InitialPrompt: "read the message", Timeout: 30 * time.Second}
+	if _, err := StartInWorkspace(context.Background(), in); err == nil {
+		t.Fatal("the Herdr error was lost")
+	}
+	calls := herdr.Calls()
+	if len(calls) != 1 || len(calls[0].Args) < 4 || strings.Join(calls[0].Args[:4], " ") != "tab create --workspace w1" {
+		t.Fatalf("Herdr calls: %+v", calls)
+	}
+}
+
 func TestCommandEstablishesCwdBeforeExecutable(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "target ' space")

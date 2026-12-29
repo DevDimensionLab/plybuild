@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"time"
 )
@@ -77,6 +78,21 @@ func (h HerdrRuntime) start(ctx context.Context, cleanup time.Duration, owned bo
 }
 func (h HerdrRuntime) call(args ...string) (json.RawMessage, error) {
 	return result(h.callBytes(args...))
+}
+
+func (h HerdrRuntime) ServerSocket() (string, error) {
+	data, err := h.callBytes("status", "server", "--json")
+	if err != nil {
+		return "", err
+	}
+	var status struct {
+		Running bool   `json:"running"`
+		Socket  string `json:"socket"`
+	}
+	if json.Unmarshal(data, &status) != nil || !status.Running || !filepath.IsAbs(status.Socket) {
+		return "", errors.New("Herdr did not report a running server with a socket")
+	}
+	return status.Socket, nil
 }
 
 // result is the result of a Herdr answer, or why there is none.

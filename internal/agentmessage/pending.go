@@ -128,10 +128,7 @@ func (d Delivery) DeliverPending(delivered func(Pending)) ([]Pending, error) {
 		looked := Pending{ID: item.ID, To: item.To, From: item.From, Outcome: cmp.Or(last.Outcome, OutcomeNone), Reason: last.Reason, Retry: true}
 		if !waits[item.To] {
 			result, err := d.deliver(item.ID, true)
-			if err != nil {
-				failed = cmp.Or(failed, err)
-				continue
-			}
+			failed = cmp.Or(failed, err)
 			if !result.Attempted {
 				// Taken, delivered or tried by someone else since the log was read.
 				continue

@@ -34,18 +34,13 @@ func resumeArguments(provider, session string) []string {
 
 // resume is agentmessage.Delivery.Resume for the messages of project: how a
 // delegate or reviewer Ply closed when it was done (closeWhenIdle) gets a
-// new message. Only a caller in Herdr can open a tab, and the session
-// continues only in the directory it ran in. Without launch nothing starts.
-func (d agentMessageDependencies) resume(stderr io.Writer, project workspace.ProjectRecord) func(agentregister.Record, string, string) (func() (agentmessage.Resumed, error), string) {
+// new message. Without launch nothing starts.
+func (d agentMessageDependencies) resume(stderr io.Writer, project workspace.ProjectRecord) func(agentregister.Record, string, string) (agentmessage.Resumed, error) {
 	if d.launch == nil {
 		return nil
 	}
-	return func(closed agentregister.Record, id, line string) (func() (agentmessage.Resumed, error), string) {
-		if os.Getenv("HERDR_ENV") != "1" {
-			return nil, agentmessage.ReasonRecipientNotRunning
-		}
-
-		return func() (agentmessage.Resumed, error) { return d.startClosed(stderr, project, closed, id, line) }, ""
+	return func(closed agentregister.Record, id, line string) (agentmessage.Resumed, error) {
+		return d.startClosed(stderr, project, closed, id, line)
 	}
 }
 
@@ -104,9 +99,17 @@ func (d agentMessageDependencies) startClosed(stderr io.Writer, project workspac
 	}
 	_, session, _ := strings.Cut(closed.Actor, ":")
 	startID := rand.Text()
+	socket := os.Getenv("HERDR_SOCKET_PATH")
+	if socket == "" && d.socket != nil {
+		resolved, err := d.socket()
+		if err != nil {
+			fmt.Fprintf(stderr, "Warning: could not resolve the Herdr socket for %s's temp files: %v\n", closed.Name, err)
+		}
+		socket = resolved
+	}
 	result, err := delegateLaunch{
 		record: closed, startID: startID, label: closed.Name, workspaceRoot: observed.Root, herdrWorkspace: herdrWorkspace,
-		executable: executable, herdr: herdr,
+		executable: executable, herdr: herdr, socket: socket,
 		before: resumeArguments(closed.Provider, session), prompt: line, timeout: agentResumeBudget, status: agentmessage.ResumeWorking,
 	}.start(context.Background(), stderr, d.register.state, d.trust, d.launch)
 	resumed := agentmessage.Resumed{Pane: result.Pane, State: result.AgentStatus}

@@ -84,6 +84,17 @@ func Start(ctx context.Context, in Request) (Result, error) {
 	if os.Getenv("HERDR_ENV") != "1" {
 		return Result{}, errors.New("launch requires a Herdr-managed caller")
 	}
+	return start(ctx, in)
+}
+
+func StartInWorkspace(ctx context.Context, in Request) (Result, error) {
+	if in.Workspace == "" {
+		return Result{}, errors.New("an existing Herdr workspace is required")
+	}
+	return start(ctx, in)
+}
+
+func start(ctx context.Context, in Request) (Result, error) {
 	if !filepath.IsAbs(in.Herdr) {
 		return Result{}, errors.New("Herdr executable must be absolute")
 	}

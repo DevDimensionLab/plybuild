@@ -177,6 +177,21 @@ func TestDeliverPendingKeepsTheOrderPerRecipient(t *testing.T) {
 	}
 }
 
+func TestDeliverPendingReportsTheAttemptAndWaitsWhenNoticeFails(t *testing.T) {
+	d, herdr, store := fixture(t, "idle")
+	second := addMessage(t, store, recipientName)
+	herdr.agents = nil
+	d.Defined = func(string) (bool, error) { return false, nil }
+	noticeErr := errors.New("notice could not be stored")
+	d.OnStopped = func(assignment.Assignment, Attempt) error { return noticeErr }
+	got, err := d.DeliverPending(nil)
+	if !errors.Is(err, noticeErr) || len(got) != 2 ||
+		!got[0].Attempted || got[0].Reason != ReasonRecipientGone || got[0].Retry ||
+		got[1].ID != second || got[1].Attempted || !got[1].Retry {
+		t.Fatalf("pending %+v, error %v", got, err)
+	}
+}
+
 // A run that ends like the last attempt adds no attempt: the log keeps when
 // it was last checked. Deliver by hand always logs.
 func TestDeliverPendingLogsARepeatedResultOnce(t *testing.T) {

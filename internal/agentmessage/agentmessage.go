@@ -135,17 +135,16 @@ type Delivery struct {
 	Defined func(name string) (bool, error)
 	// Resume is how a recipient Ply closed when it was done gets a new
 	// message: closed is its post, the newest one with the name, and carries
-	// ResumeWorkspace. Resume answers start, or the reason the session cannot
-	// start: ReasonRecipientNotRunning when a later attempt can start it,
-	// ReasonRecipientGone when none can. start uses the mark of the post, so
+	// ResumeWorkspace. Resume uses the mark of the post, so
 	// a session starts at most once, and starts the session in a new tab with
 	// line, the line of the message id, as its prompt. Its error is
 	// ErrNothingSent when the tab did not get the line; after any other error
 	// the session may have got it. Without Resume no session is started.
-	Resume func(closed agentregister.Record, id, line string) (start func() (Resumed, error), reason string)
-	Herdr  Herdr
-	Now    func() time.Time
-	Sleep  func(time.Duration)
+	Resume    func(closed agentregister.Record, id, line string) (Resumed, error)
+	OnStopped func(assignment.Assignment, Attempt) error
+	Herdr     Herdr
+	Now       func() time.Time
+	Sleep     func(time.Duration)
 }
 
 // ResumeWorking is the state Herdr shows a started session in once it works
@@ -451,6 +450,11 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 	// the unknown written before sending, so a reader that saw that one finds
 	// this one later.
 	attempt.At = d.at()
+	retry := result.State == assignment.StateAvailable && Retries(attempt)
+	var noticeErr error
+	if d.OnStopped != nil && result.State == assignment.StateAvailable && !retry && attempt.Outcome != OutcomeDelivered {
+		noticeErr = d.OnStopped(message, attempt)
+	}
 	if last := result.Attempt; automatic && attempt.Outcome == OutcomeNotDelivered && len(attempts) > 0 &&
 		last.Outcome == attempt.Outcome && last.Reason == attempt.Reason && last.Session == attempt.Session && last.Pane == attempt.Pane {
 		err = write(attempts, attempt.At)
@@ -460,7 +464,7 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Attempt: attempt, Attempted: true, State: result.State, Retry: result.State == assignment.StateAvailable && Retries(attempt)}, nil
+	return Result{Attempt: attempt, Attempted: true, State: result.State, Retry: retry}, noticeErr
 }
 
 // takenByRecipient decides an uncertain start of a closed recipient from the
@@ -542,11 +546,7 @@ func (d Delivery) absent(to, id, line string) (reason string, start func() (Resu
 	case !only || newest.ResumeWorkspace == "" || d.Resume == nil:
 		return ReasonRecipientGone, nil, nil
 	}
-	start, reason = d.Resume(newest, id, line)
-	if start != nil {
-		reason = ""
-	}
-	return reason, start, nil
+	return "", func() (Resumed, error) { return d.Resume(newest, id, line) }, nil
 }
 
 // resume starts the session of a closed recipient with the line as its

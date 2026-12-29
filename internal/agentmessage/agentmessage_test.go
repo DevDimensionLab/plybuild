@@ -817,7 +817,7 @@ type resumeCall struct {
 
 // closedFixture is fixture with the recipient closed by Ply when it was done:
 // Herdr shows no agent, its post carries the mark and it has no definition.
-// Resume records what it is asked and answers with start.
+// Resume records what it is asked and calls start.
 func closedFixture(t *testing.T, start func() (Resumed, error)) (Delivery, *fakeHerdr, *[]resumeCall) {
 	t.Helper()
 	d, herdr, _ := fixture(t, "idle")
@@ -825,9 +825,9 @@ func closedFixture(t *testing.T, start func() (Resumed, error)) (Delivery, *fake
 	d.Records[0].RegisteredAt, d.Records[0].ResumeWorkspace = "2026-12-07T19:00:00Z", "w1"
 	d.Defined = func(string) (bool, error) { return false, nil }
 	calls := &[]resumeCall{}
-	d.Resume = func(post agentregister.Record, id, line string) (func() (Resumed, error), string) {
+	d.Resume = func(post agentregister.Record, id, line string) (Resumed, error) {
 		*calls = append(*calls, resumeCall{post, id, line})
-		return start, ""
+		return start()
 	}
 	return d, herdr, calls
 }
@@ -910,26 +910,6 @@ func TestDeliverStartsNoSessionUnlessTheNewestPostIsClosed(t *testing.T) {
 			t.Fatalf("resume asked %+v, want the newest post", *calls)
 		}
 	})
-}
-
-// Resume answers with a reason when the session cannot start: one that passes
-// when a later attempt can start it, the lasting one when none can.
-func TestDeliverToAClosedRecipientThatCannotStartNow(t *testing.T) {
-	for _, tc := range []struct {
-		reason string
-		retry  bool
-	}{{ReasonRecipientNotRunning, true}, {ReasonRecipientGone, false}} {
-		t.Run(tc.reason, func(t *testing.T) {
-			d, _, _ := closedFixture(t, nil)
-			d.Resume = func(agentregister.Record, string, string) (func() (Resumed, error), string) { return nil, tc.reason }
-			got := deliver(t, d)
-			requireOutcome(t, got, OutcomeNotDelivered, tc.reason)
-			if got.Retry != tc.retry {
-				t.Fatalf("retry %v", got.Retry)
-			}
-			requireLog(t, d, Attempt{At: "2026-12-07T19:30:00Z", Outcome: OutcomeNotDelivered, Reason: tc.reason})
-		})
-	}
 }
 
 // A start that failed before the line was given to the tab sent nothing.
