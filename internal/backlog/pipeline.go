@@ -60,14 +60,15 @@ type PipelineCounts struct {
 }
 
 type PipelineItem struct {
-	ID      string        `json:"id"`
-	Title   string        `json:"title"`
-	Type    *Type         `json:"type"`
-	Agent   string        `json:"agent"`
-	Repos   []string      `json:"repos"`
-	Phase   PipelinePhase `json:"phase"`
-	Since   *string       `json:"since"`
-	WaitsOn *string       `json:"waits_on"`
+	ID        string        `json:"id"`
+	Title     string        `json:"title"`
+	Type      *Type         `json:"type"`
+	Agent     string        `json:"agent"`
+	Repos     []string      `json:"repos"`
+	ItemRepos []string      `json:"item_repos"`
+	Phase     PipelinePhase `json:"phase"`
+	Since     *string       `json:"since"`
+	WaitsOn   *string       `json:"waits_on"`
 }
 
 // PipelineWait names an item in waiting_on_item and its open dependency.
@@ -121,7 +122,11 @@ func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
 		if len(repos) == 0 {
 			repos = facts.EpicRepos[item.ID]
 		}
-		entry := pipelineEntry{item: PipelineItem{ID: item.ID, Title: item.Title, Agent: item.Agent, Repos: append([]string{}, repos...)}}
+		entry := pipelineEntry{item: PipelineItem{
+			ID: item.ID, Title: item.Title, Agent: item.Agent,
+			Repos:     append([]string{}, repos...),
+			ItemRepos: append([]string{}, item.Repos...),
+		}}
 		if item.Type != "" {
 			entry.item.Type = &item.Type
 		}
