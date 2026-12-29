@@ -131,7 +131,7 @@ func runMessageWithInput(t *testing.T, herdr *fakeMessageHerdr, cwd string, stdi
 	d := workspace.SystemDependenciesAt(cwd)
 	deps := messageDependencies(herdr, d)
 	agent.AddCommand(newAgentMessageCommand(deps))
-	command.AddCommand(agent, newAssignmentCommand(d, deps.now))
+	command.AddCommand(agent, newAssignmentCommand(deps.register))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout, stderr bytes.Buffer
 	command.SetOut(&stdout)

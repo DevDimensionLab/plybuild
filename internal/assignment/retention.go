@@ -13,7 +13,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 )
 
-func (s Store) RemoveDoneBefore(cutoff time.Time, apply bool) (int, error) {
+func (s Store) RemoveDoneBefore(cutoff time.Time, apply bool, keep func(StartedAgent) bool) (int, error) {
 	if _, err := os.Lstat(s.dir); errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
 	}
@@ -21,14 +21,14 @@ func (s Store) RemoveDoneBefore(cutoff time.Time, apply bool) (int, error) {
 	if err != nil {
 		return 0, &Error{Class: ClassIOError, Detail: "lock assignments"}
 	}
-	removed, err := s.removeDoneLocked(cutoff, apply)
+	removed, err := s.removeDoneLocked(cutoff, apply, keep)
 	if releaseErr := lock.Release(); releaseErr != nil && err == nil {
 		return removed, ioError("release assignments lock after removing", releaseErr)
 	}
 	return removed, err
 }
 
-func (s Store) removeDoneLocked(cutoff time.Time, apply bool) (int, error) {
+func (s Store) removeDoneLocked(cutoff time.Time, apply bool, keep func(StartedAgent) bool) (int, error) {
 	last, err := s.lastNumber()
 	if err != nil {
 		return 0, err
@@ -48,7 +48,7 @@ func (s Store) removeDoneLocked(cutoff time.Time, apply bool) (int, error) {
 		if err != nil {
 			continue
 		}
-		if doneBefore(l, cutoff) {
+		if doneBefore(l, cutoff) && (l.StartedAgent == nil || keep == nil || !keep(*l.StartedAgent)) {
 			expired = append(expired, id)
 		}
 	}

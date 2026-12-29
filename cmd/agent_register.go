@@ -541,7 +541,7 @@ func (d agentRegisterDependencies) hello(r agentregister.Record, supplied map[st
 	if found.physical != nil && herdr.Error == "" {
 		err := d.retireAgentPosts(found.projects, "", agentregister.RetirementRule{Match: func(other agentregister.Record) bool {
 			return other.Actor != stored.Actor && other.Name == stored.Name && other.Project == stored.Project && agentCannotResume(other)
-		}}, stderr)
+		}}, nil, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "warning: could not retire previous sessions: %v\n", err)
 		}

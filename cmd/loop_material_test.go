@@ -154,7 +154,7 @@ func addWakeMessage(t *testing.T, refs ...string) string {
 // gives its stderr.
 func takeAt(t *testing.T, root string, at time.Time, id string) string {
 	t.Helper()
-	command := newAssignmentCommand(workspace.SystemDependenciesAt(root), func() time.Time { return at })
+	command := newAssignmentCommand(assignmentTestRegister(root, func() time.Time { return at }))
 	command.SilenceUsage, command.SilenceErrors = true, true
 	command.SetOut(&bytes.Buffer{})
 	var stderr bytes.Buffer

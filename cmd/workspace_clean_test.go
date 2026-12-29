@@ -1393,3 +1393,166 @@ func TestWorkspaceCleanDecidesUnderTheQuestionStoreLock(t *testing.T) {
 		t.Fatalf("decided without the question store lock: %v %v", busy, err)
 	}
 }
+
+func TestWorkspaceCleanRetainsStartingAssignmentUntilItsDelegateCanBeRetired(t *testing.T) {
+	post, cwd, live, _ := startAssignment(t, nil, "", "child")
+	root := filepath.Dir(filepath.Dir(cwd))
+	for _, repo := range []string{"a/app", "a/lib", "b/app"} {
+		loopGit(t, filepath.Join(root, repo), "init")
+	}
+	messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	taken, err := messages.Take("ASSIGNMENT-1", 0, post.Actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := messages.Done("ASSIGNMENT-1", taken.Holder.Claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := time.Parse(time.RFC3339, done.Done.At)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := taskwork.SystemDependencies()
+	work.Files = viewCWD{work.Files, root}
+	work.WorkClock = workspaceListClock{at.Add(72 * time.Hour)}
+	env := workspaceCleanTestEnv(t)
+	env.state = systemAbsoluteStateDirectory
+	env.herdr = func() agentregister.Herdr { return (agentRegisterDependencies{herdr: live}).readHerdr().register() }
+	register := agentregister.Open(registerDirectory(), func() time.Time { return registerNow.Add(time.Hour) })
+	if _, err := register.SetResume(post.Actor, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	clean := func(dry bool, wantPost, wantAssignment bool) {
+		t.Helper()
+		args := []string{"--format", "json"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		out, err := executeWorkspaceClean(t, work, env, args...)
+		var result workspaceCleanResult
+		if err != nil || json.Unmarshal([]byte(out), &result) != nil || len(result.Failures) != 0 {
+			t.Fatalf("clean: %s, %v", out, err)
+		}
+		if _, found, err := register.Find(post.Actor); err != nil || found != wantPost {
+			t.Fatalf("post found=%t, want %t: %v", found, wantPost, err)
+		}
+		if messages.Stored("ASSIGNMENT-1") != wantAssignment {
+			t.Fatalf("starting assignment: want stored=%t after %s", wantAssignment, out)
+		}
+		if dry && result.WouldDelete.Entries != 1 {
+			t.Fatalf("preview: %s", out)
+		}
+	}
+	clean(false, true, true)
+	successor := post
+	successor.Actor = "codex:successor"
+	if _, err := register.Put(successor); err != nil {
+		t.Fatal(err)
+	}
+	clean(false, true, true)
+	live.agents = nil
+	// The other post has no assignment and can resume in its working directory.
+	if _, err := register.SetResume(successor.Actor, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := messages.AddMessage("Follow-up", "Body", []string{"a-app"}, nil, post.Name, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean(false, true, true)
+	logDir := filepath.Join(root, "a", "data", "assignments", assignment.DeliveryDirectory)
+	if err := os.MkdirAll(logDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(logDir, pending.ID+".json")
+	retry := fmt.Sprintf(`{"attempts":[{"at":%q,"outcome":"not_delivered","reason":"delivery_in_progress"}]}`, done.Done.At)
+	if err := os.WriteFile(logFile, []byte(retry), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clean(false, true, true)
+	lifecycle, err := messages.Lifecycle(pending.ID)
+	if err != nil || lifecycle.State != assignment.StateAvailable {
+		t.Fatalf("message after clean: %s, %v", lifecycle.State, err)
+	}
+	log := fmt.Sprintf(`{"attempts":[{"at":%q,"session":%q,"outcome":"delivered"}]}`, done.Done.At, post.Actor)
+	if err := os.WriteFile(logFile, []byte(log), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clean(false, true, true)
+	taken, err = messages.Take(pending.ID, 0, post.Actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := messages.Done(pending.ID, taken.Holder.Claim); err != nil {
+		t.Fatal(err)
+	}
+	clean(true, true, true)
+	clean(false, false, true)
+	clean(false, false, false)
+}
+
+type onCleanWarning func()
+
+func (f onCleanWarning) Write(p []byte) (int, error) {
+	f()
+	return len(p), nil
+}
+
+func TestWorkspaceCleanKeepsMessageAddedAfterRetirementDecision(t *testing.T) {
+	post, cwd, live, _ := startAssignment(t, nil, "", "child")
+	root := filepath.Dir(filepath.Dir(cwd))
+	messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	taken, err := messages.Take("ASSIGNMENT-1", 0, post.Actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := messages.Done("ASSIGNMENT-1", taken.Holder.Claim); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agentregister.Open(registerDirectory(), time.Now).SetResume(post.Actor, "w1"); err != nil {
+		t.Fatal(err)
+	}
+	live.agents = nil
+	env := workspaceCleanTestEnv(t)
+	env.state = systemAbsoluteStateDirectory
+	env.herdr = func() agentregister.Herdr { return (agentRegisterDependencies{herdr: live}).readHerdr().register() }
+	d := workspace.SystemDependenciesAt(root)
+	project, err := resolveAssignmentProject(d, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := inboxV2Directory(d, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(dir, "owner", "v2")
+	if err := os.MkdirAll(broken, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(broken, "names.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	addAfterDecision := onCleanWarning(func() {
+		if id != "" {
+			return
+		}
+		msg, err := messages.AddMessage("Follow-up", "Body", []string{"a-app"}, nil, post.Name, "owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = msg.ID
+	})
+	var result workspaceCleanResult
+	result.cleanAgentPosts(env, []workspace.ProjectRecord{project}, time.Now, addAfterDecision)
+	if len(result.Failures) != 0 || id == "" {
+		t.Fatalf("retirement: %+v, pending message %q", result.Failures, id)
+	}
+	if _, found, err := agentregister.Open(registerDirectory(), time.Now).Find(post.Actor); err != nil || found {
+		t.Fatalf("retired post: found=%t, %v", found, err)
+	}
+	if life, err := messages.Lifecycle(id); err != nil || life.State != assignment.StateAvailable {
+		t.Fatalf("message saved after the decision: %+v, %v", life, err)
+	}
+}

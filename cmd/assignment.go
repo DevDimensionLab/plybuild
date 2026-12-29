@@ -25,7 +25,8 @@ import (
 // the store, not the CLI, rejects oversized text.
 const assignmentStdinLimit = 64*1024 + 1
 
-func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra.Command {
+func newAssignmentCommand(register agentRegisterDependencies) *cobra.Command {
+	d, now := register.workspace, register.now
 	command := &cobra.Command{
 		Use:   "assignment",
 		Short: "Add, show, list, take, release, finish and mark the Assignments of a Project",
@@ -34,7 +35,7 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 			"Without --project the single Project whose wrapper contains the current directory is used.\n" +
 			"--workspace selects a workspace by its physical root instead of the current directory, for an agent working outside it.\n" +
 			"An agent takes an Assignment before working on it and marks it done when finished; done moves its file to data/assignments/archive/ and puts it in the archive view of list. The original file is never changed: the lifecycle is kept in data/assignments/.lifecycle/.\n" +
-			"A done Assignment is kept for 48 hours; after that ply workspace clean deletes it, and its number is never given again: add numbers from data/assignments/.counter.\n" +
+			"A done Assignment is kept for 48 hours and while its started agent has a register post; after that ply workspace clean deletes it, and its number is never given again: add numbers from data/assignments/.counter.\n" +
 			"An Assignment added with --approval is an order that rests on the owner's answer to a question; show includes the recorded answer.\n" +
 			"An agent session starts on one with the ply-assignment skill: /ply-assignment ASSIGNMENT-<n>.\n" +
 			"A message between agents (ply agent message send) is an Assignment with to and from; show and list show them.\n" +
@@ -331,7 +332,7 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 	doneCommand := addFlags(&cobra.Command{
 		Use:   "done <ASSIGNMENT-n> [--claim <claim>]",
 		Short: "Mark a taken Assignment done; it moves to the archive view",
-		Long: "The holder marks the work done. In the same atomic write the Assignment leaves the available and taken views and appears in list --view archive. Done is final; a follow-up is a new Assignment.\n" +
+		Long: "The holder marks the work done. In the same atomic write the Assignment leaves the available and taken views and appears in list --view archive. A closed delegate is retired when its starting Assignment is done and no open message to its name remains. Done is final; a follow-up is a new Assignment.\n" +
 			"Without --claim the session itself must hold the Assignment: it was taken --as <provider>:<session-id>, the session in CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. With --claim the claim printed by take decides, whoever runs the command.\n" +
 			"Repeating it changes nothing. On an uncertain result (result unknown, run show) run show before anything else.",
 		Args: validate(1),
@@ -348,10 +349,18 @@ func newAssignmentCommand(d workspace.Dependencies, now func() time.Time) *cobra
 				holder = provider + ":" + session
 			}
 			return transition(cmd, args[0], func(store assignment.Store) (assignment.Lifecycle, error) {
+				var lifecycle assignment.Lifecycle
+				var err error
 				if holder != "" {
-					return store.DoneByHolder(args[0], holder)
+					lifecycle, err = store.DoneByHolder(args[0], holder)
+				} else {
+					lifecycle, err = store.Done(args[0], claim)
 				}
-				return store.Done(args[0], claim)
+				if err == nil {
+					register.workspace = rooted
+					register.retireAfterDone(store, resolved.ID, args[0], cmd.ErrOrStderr())
+				}
+				return lifecycle, err
 			})
 		},
 	})
@@ -745,5 +754,5 @@ func writeAssignmentJSON(out io.Writer, value any) error {
 }
 
 func init() {
-	RootCmd.AddCommand(newAssignmentCommand(workspace.SystemDependencies(), time.Now))
+	RootCmd.AddCommand(newAssignmentCommand(systemAgentRegisterDependencies()))
 }

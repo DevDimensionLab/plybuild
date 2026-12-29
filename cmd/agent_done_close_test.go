@@ -801,6 +801,21 @@ func TestCloseThatLosesTheAgentWhileItWaitsLogsNothing(t *testing.T) {
 // the post until the tab is closed, so no message is sent into a closing tab.
 func TestDoneAgentIsClosedUnderTheRecipientsDeliveryLock(t *testing.T) {
 	herdr, root, actor := doneAgent(t, "claude", "delegate")
+	assignments := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	work, err := assignments.Add("Work", "Text", []string{"a-app"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := assignments.SetStartedAgent(work.ID, assignment.StartedAgent{Name: "delegate", Project: "a", Actor: actor}); err != nil {
+		t.Fatal(err)
+	}
+	taken, err := assignments.Take(work.ID, 0, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := assignments.Done(work.ID, taken.Holder.Claim); err != nil {
+		t.Fatal(err)
+	}
 	starts := setAgentState(t, herdr, root, actor, "done")
 	if len(starts) != 1 {
 		t.Fatalf("started %+v", starts)
@@ -818,8 +833,13 @@ func TestDoneAgentIsClosedUnderTheRecipientsDeliveryLock(t *testing.T) {
 	if out, err := runDetached(t, herdr, starts[0]); err != nil || out != "delegate closed\n" {
 		t.Fatalf("close returned %q, %v", out, err)
 	}
-	if sent != "ASSIGNMENT-1\nnot_delivered delivery_in_progress retry\n" || len(herdr.sent) != 0 {
+	if sent != "ASSIGNMENT-2\nnot_delivered delivery_in_progress retry\n" || len(herdr.sent) != 0 {
 		t.Fatalf("a message sent while the tab closed answered %q and submitted %q", sent, herdr.sent)
+	}
+	requireResumeMark(t, actor, "w1")
+	lifecycle, err := assignments.Lifecycle("ASSIGNMENT-2")
+	if err != nil || lifecycle.State != assignment.StateAvailable {
+		t.Fatalf("message after close: %s, %v", lifecycle.State, err)
 	}
 }
 
@@ -1347,5 +1367,109 @@ func TestAgentCloseWarnsWhenMetadataCannotBeSaved(t *testing.T) {
 				requireResumeMark(t, actor, "w1")
 			}
 		})
+	}
+}
+
+func TestCloseWhenIdleRetiresDelegateWithFinishedAssignment(t *testing.T) {
+	post, cwd, live, _ := startAssignment(t, nil, "", "child")
+	root := filepath.Dir(filepath.Dir(cwd))
+	dir, err := inboxV2Directory(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "owner"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := inbox.OpenConversations(dir, "a", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	taken, err := store.Take("ASSIGNMENT-1", 0, post.Actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Done("ASSIGNMENT-1", taken.Holder.Claim); err != nil {
+		t.Fatal(err)
+	}
+	herdr := &fakeMessageHerdr{}
+	herdr.agents = live.agents
+	herdr.tabs = []agentwork.Tab{{Workspace: "w1", ID: "w1:t2"}}
+	herdr.panes = []agentwork.Pane{{ID: "w1:p2", Tab: "w1:t2"}}
+	starts := setAgentState(t, herdr, root, post.Actor, "done")
+	idleWhenWaitedFor(herdr, nil)
+	if len(starts) != 1 {
+		t.Fatalf("close commands: %v", starts)
+	}
+	if out, err := runDetached(t, herdr, starts[0]); err != nil || out != "my-delegate closed\n" {
+		t.Fatalf("close: %q, %v", out, err)
+	}
+	if _, found, err := agentregister.Open(registerDirectory(), time.Now).Find(post.Actor); err != nil || found {
+		t.Fatalf("delegate post after its tab closed: found=%t, %v", found, err)
+	}
+
+	names, err := chat.NameList()
+	want := inbox.AgentMetadata{AgentName: post.Name, AgentProject: post.Project, Model: post.Model}
+	if err != nil || len(names.Names) != 1 || names.Names[0].ConversationID != agentregister.ActorConversationID(post.Actor) || names.Names[0].AgentMetadata != want {
+		t.Fatalf("conversation after retirement: %+v, %v, want %+v", names, err, want)
+	}
+}
+
+func TestManualCloseRetiresAbsentDelegateWithOpenMessage(t *testing.T) {
+	herdr, root, actor := closedDelegate(t, "claude")
+	dir, err := inboxV2Directory(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "owner"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := inbox.OpenConversations(dir, "a", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	pending, err := messages.AddMessage("Follow-up", "Body", []string{"a-app"}, nil, "delegate", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := len(herdr.closedTabs)
+	out, err := runAgentRegister(t, &herdr.fakeAgentHerdr, root, "close", "delegate", "--project", "a")
+	if err != nil || out != "delegate closed\n" || len(herdr.closedTabs) != closed {
+		t.Fatalf("manual close: %q, %v, closed tabs %v", out, err, herdr.closedTabs)
+	}
+	if _, found, err := agentregister.Open(registerDirectory(), time.Now).Find(actor); err != nil || found {
+		t.Fatalf("post after manual close: found=%t, %v", found, err)
+	}
+	if life, err := messages.Lifecycle(pending.ID); err != nil || life.State != assignment.StateDone {
+		t.Fatalf("message after manual close: %+v, %v", life, err)
+	}
+	names, err := chat.NameList()
+	want := inbox.AgentMetadata{AgentName: "delegate", AgentProject: "a", Model: "model-1"}
+	if err != nil || len(names.Names) != 1 || names.Names[0].ConversationID != agentregister.ActorConversationID(actor) || names.Names[0].AgentMetadata != want {
+		t.Fatalf("saved conversation: %+v, %v, want %+v", names, err, want)
+	}
+}
+
+func TestManualCloseKeepsAbsentPostNeededByLiveSuccessor(t *testing.T) {
+	herdr, root, actor := doneAgent(t, "claude", "delegate")
+	store := agentregister.Open(registerDirectory(), func() time.Time { return registerNow.Add(time.Minute) })
+	old, found, err := store.Find(actor)
+	if err != nil || !found {
+		t.Fatalf("delegate post: found=%t, %v", found, err)
+	}
+	next := old
+	next.Actor, next.Name, next.RegisteredPane = "claude:next", "successor", herdr.agents[0].Pane
+	if _, err := store.Put(next); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runAgentRegister(t, &herdr.fakeAgentHerdr, root, "close", old.Name, "--project", old.Project, "--force")
+	if err == nil || !strings.Contains(err.Error(), "could not confirm") || out != "" || len(herdr.closedTabs) != 0 {
+		t.Fatalf("close while the successor needs the post: %q, %v, closed %v", out, err, herdr.closedTabs)
+	}
+	for _, actor := range []string{old.Actor, next.Actor} {
+		if _, found, err := store.Find(actor); err != nil || !found {
+			t.Fatalf("post for %s: found=%t, %v", actor, found, err)
+		}
 	}
 }

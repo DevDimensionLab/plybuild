@@ -840,7 +840,7 @@ func TestListLeavesOutAnAssignmentWhoseRecordIsRemovedWhileItIsOpened(t *testing
 			s, dir, clock := retentionStore(t, 2)
 			mustDone(t, s, "ASSIGNMENT-1", "a")
 			removing := s.afterFirstLstat(recordPath(dir, "ASSIGNMENT-1"), func() {
-				if removed, err := s.RemoveDoneBefore(clock.at.Add(time.Second), true); err != nil || removed != 1 {
+				if removed, err := s.RemoveDoneBefore(clock.at.Add(time.Second), true, nil); err != nil || removed != 1 {
 					t.Fatalf("removed %d %v", removed, err)
 				}
 			})
@@ -913,7 +913,7 @@ func TestLifecycleOfAnAssignmentRemovedAfterItsFileWasReadIsNotFound(t *testing.
 	s, dir, clock := retentionStore(t, 1)
 	mustDone(t, s, "ASSIGNMENT-1", "a")
 	removing := s.beforeFirstLstat(recordPath(dir, "ASSIGNMENT-1"), func() {
-		if removed, err := s.RemoveDoneBefore(clock.at.Add(time.Second), true); err != nil || removed != 1 {
+		if removed, err := s.RemoveDoneBefore(clock.at.Add(time.Second), true, nil); err != nil || removed != 1 {
 			t.Fatalf("removed %d %v", removed, err)
 		}
 	})

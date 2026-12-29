@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
-	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 func TestAssignmentMarkOwnerMessage(t *testing.T) {
@@ -480,7 +480,7 @@ func TestHelperAssignmentCLI(t *testing.T) {
 	if args == "" {
 		t.Skip("helper process only")
 	}
-	command := newAssignmentCommand(workspace.SystemDependenciesAt(os.Getenv("PLY_ASSIGNMENT_CLI_DIR")), time.Now)
+	command := newAssignmentCommand(assignmentTestRegister(os.Getenv("PLY_ASSIGNMENT_CLI_DIR"), time.Now))
 	command.SilenceUsage, command.SilenceErrors = true, true
 	var argv []string
 	if err := json.Unmarshal([]byte(args), &argv); err != nil {
@@ -618,5 +618,97 @@ func TestAssignmentTakeInfersOnlyAnUnambiguousSession(t *testing.T) {
 	out := mustRun(t, cwd, "take", "ASSIGNMENT-1", "--revision", "0", "--format", "json")
 	if !strings.Contains(out, `"actor": "codex:thread-1"`) {
 		t.Fatal(out)
+	}
+}
+
+func TestAssignmentDoneRetiresTheClosedDelegateAfterItsLastDeliveredMessage(t *testing.T) {
+	for _, last := range []string{"assignment", "message", "reply"} {
+		t.Run(last, func(t *testing.T) {
+			herdr, root, actor := doneAgent(t, "claude", "delegate")
+			messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+			started, err := messages.Add("Work", "Body", []string{"a-app"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := messages.SetStartedAgent(started.ID, assignment.StartedAgent{Actor: actor, Name: "delegate", Project: "a"}); err != nil {
+				t.Fatal(err)
+			}
+			take := func(id string) assignment.Lifecycle {
+				t.Helper()
+				l, err := messages.Lifecycle(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				taken, err := messages.Take(id, l.Revision, actor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return taken
+			}
+			take(started.ID)
+			var waiting []string
+			if last != "assignment" {
+				t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+				for _, id := range []string{"ASSIGNMENT-2", "ASSIGNMENT-3"} {
+					herdr.sent = nil
+					herdr.afterSend = []string{messageFieldEmpty + "\r\nowner: message " + id + ": T. Run: ply assignment show " + id + " --project a"}
+					out, stderr, err := sendToDelegate(t, herdr, root)
+					if err != nil || out != id+"\ndelivered\n" || stderr != "" {
+						t.Fatalf("send: %q %q %v", out, stderr, err)
+					}
+					take(id)
+					waiting = append(waiting, id)
+				}
+				t.Setenv("CLAUDE_CODE_SESSION_ID", "s-1")
+			}
+			done := func(id string) {
+				t.Helper()
+				out, stderr, err := runMessageWithStderr(t, herdr, root, "", "assignment", "done", id, "--project", "a")
+				if err != nil || stderr != "" || !strings.Contains(out, id+" done") {
+					t.Fatalf("done: %q %q %v", out, stderr, err)
+				}
+			}
+			if last == "reply" {
+				done(started.ID)
+			}
+			close := setAgentState(t, herdr, root, actor, "done")
+			idleWhenWaitedFor(herdr, nil)
+			if len(close) != 1 {
+				t.Fatalf("close commands: %v", close)
+			}
+			if out, err := runDetached(t, herdr, close[0]); err != nil || out != "delegate closed\n" {
+				t.Fatalf("close: %q %v", out, err)
+			}
+			requireResumeMark(t, actor, "w1")
+			if len(waiting) > 0 {
+				l, err := messages.Lifecycle(waiting[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := messages.Release(waiting[1], l.Holder.Claim); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if last != "reply" {
+				done(started.ID)
+			}
+			if len(waiting) > 0 {
+				requireResumeMark(t, actor, "w1")
+				done(waiting[0])
+				requireResumeMark(t, actor, "w1")
+				take(waiting[1])
+				if last == "reply" {
+					out, stderr, err := runMessageWithStderr(t, herdr, root, "Answer", "agent", "message", "reply", waiting[1], "--project", "a")
+					if err != nil || stderr != "" || !strings.Contains(out, "stored_for_owner") {
+						t.Fatalf("reply: %q %q %v", out, stderr, err)
+					}
+				} else {
+					done(waiting[1])
+				}
+			}
+			if _, found, err := agentregister.Open(registerDirectory(), time.Now).Find(actor); err != nil || found {
+				t.Fatalf("finished delegate: found=%t, %v", found, err)
+			}
+		})
 	}
 }

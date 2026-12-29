@@ -13,11 +13,33 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
-func Posts(store agentregister.Store, read func() agentregister.Herdr, projects []workspace.ProjectRecord, rule agentregister.RetirementRule, lockedActor string, apply bool, warnings io.Writer) ([]agentregister.Removed, int, error) {
+func Posts(store agentregister.Store, read func() agentregister.Herdr, projects []workspace.ProjectRecord, rule agentregister.RetirementRule, requiresFinished func(agentregister.Record) bool, lockedActor string, apply bool, warnings io.Writer) ([]agentregister.Removed, int, error) {
 	archived := 0
 	byProject := map[string]workspace.ProjectRecord{}
 	for _, project := range projects {
 		byProject[string(project.ID)] = project
+	}
+	views := map[string]projectAssignments{}
+	if requiresFinished != nil {
+		rule.Eligible = func(r agentregister.Record) (bool, error) {
+			if !requiresFinished(r) {
+				return true, nil
+			}
+			project, exists := byProject[r.Project]
+			if !exists {
+				return false, nil
+			}
+			view, loaded := views[r.Project]
+			if !loaded {
+				var err error
+				view, err = readProjectAssignments(project)
+				if err != nil {
+					return false, err
+				}
+				views[r.Project] = view
+			}
+			return view.startingAssignment(r) == assignment.StateDone && !view.hasOpenMessage(r.Name), nil
+		}
 	}
 	busy := func(r agentregister.Record) (bool, error) {
 		if r.Actor == lockedActor || r.Project == "" {
@@ -38,7 +60,7 @@ func Posts(store agentregister.Store, read func() agentregister.Herdr, projects 
 			WarnMetadata(warnings, PreserveMetadata(projects, group.Conversations, false, nil))
 		}
 		for _, project := range projects {
-			count, err := retireAgentMessages(project, group, apply)
+			count, err := retireAgentMessages(project, group, views[string(project.ID)], apply)
 			archived += count
 			if err != nil {
 				return err
@@ -63,7 +85,7 @@ func EndLoop(store agentregister.Store, read func() agentregister.Herdr, project
 		h := read()
 		observation = h.Error
 		return h
-	}, projects, agentregister.RetirementRule{Match: match, Ended: match, AllowIncompleteRegister: true}, "", apply, warnings)
+	}, projects, agentregister.RetirementRule{Match: match, Ended: match, AllowIncompleteRegister: true}, nil, "", apply, warnings)
 	if err == nil && len(removed) < len(matched) {
 		if observation != "" {
 			err = fmt.Errorf("Herdr: %s", observation)
@@ -74,7 +96,7 @@ func EndLoop(store agentregister.Store, read func() agentregister.Herdr, project
 	return removed, archived, err
 }
 
-func retireAgentMessages(project workspace.ProjectRecord, group agentregister.Retirement, apply bool) (int, error) {
+func retireAgentMessages(project workspace.ProjectRecord, group agentregister.Retirement, snapshot projectAssignments, apply bool) (int, error) {
 	remaining := make(map[string]map[string]bool)
 	for _, r := range group.Remaining {
 		if r.Project == string(project.ID) {
@@ -106,6 +128,9 @@ func retireAgentMessages(project workspace.ProjectRecord, group agentregister.Re
 		return 0, err
 	}
 	return assignment.Open(dir).RetireMessages(func(message assignment.ViewItem) assignment.State {
+		if _, seen := snapshot[message.ID]; snapshot != nil && !seen {
+			return message.State
+		}
 		successors := remaining[message.To]
 		bound := agentmessage.BoundSession(message.Refs)
 		if message.Actor != "" {

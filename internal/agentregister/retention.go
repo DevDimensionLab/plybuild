@@ -25,6 +25,7 @@ type Retirement struct {
 
 type RetirementRule struct {
 	Match                   func(Record) bool
+	Eligible                func(Record) (bool, error)
 	Ended                   func(Record) bool
 	AllowIncompleteRegister bool
 }
@@ -113,6 +114,13 @@ func retiringPosts(records []Record, rule RetirementRule, busy func(Record) (boo
 				return Retirement{}, err
 			}
 			retire = !inUse
+		}
+		if retire && rule.Eligible != nil {
+			var err error
+			retire, err = rule.Eligible(r)
+			if err != nil {
+				return Retirement{}, err
+			}
 		}
 		if !retire {
 			group.Remaining = append(group.Remaining, r)

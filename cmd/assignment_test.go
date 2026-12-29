@@ -63,7 +63,7 @@ func runAssignment(t *testing.T, cwd, stdin string, args ...string) (string, err
 
 func runAssignmentAt(t *testing.T, at time.Time, cwd, stdin string, args ...string) (string, error) {
 	t.Helper()
-	command := newAssignmentCommand(workspace.SystemDependenciesAt(cwd), func() time.Time { return at })
+	command := newAssignmentCommand(assignmentTestRegister(cwd, func() time.Time { return at }))
 	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
 	var stdout bytes.Buffer
 	command.SetOut(&stdout)
@@ -1257,4 +1257,8 @@ func TestAssignmentListOfSeveralProjectsRefusesInvalidArgumentsBeforeReading(t *
 			t.Fatalf("%q: %q %v", args, out, err)
 		}
 	}
+}
+
+func assignmentTestRegister(cwd string, now func() time.Time) agentRegisterDependencies {
+	return agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependenciesAt(cwd), now: now, herdr: &fakeAgentHerdr{}}
 }

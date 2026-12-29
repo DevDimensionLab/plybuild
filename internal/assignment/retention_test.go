@@ -67,7 +67,7 @@ func TestRemoveDoneBeforeRemovesOnlyAssignmentsDoneBeforeTheCutoff(t *testing.T)
 	writeRaw(t, filepath.Join(dir, ".delivery"), "a.lock", "")
 	before := snapshotTree(t, dir)
 
-	would, err := s.RemoveDoneBefore(cutoff, false)
+	would, err := s.RemoveDoneBefore(cutoff, false, nil)
 	if err != nil || would != 1 {
 		t.Fatalf("preview %d %v, want 1", would, err)
 	}
@@ -75,7 +75,7 @@ func TestRemoveDoneBeforeRemovesOnlyAssignmentsDoneBeforeTheCutoff(t *testing.T)
 		t.Fatalf("preview changed %v", changed)
 	}
 
-	removed, err := s.RemoveDoneBefore(cutoff, true)
+	removed, err := s.RemoveDoneBefore(cutoff, true, nil)
 	if err != nil || removed != 1 {
 		t.Fatalf("removed %d %v, want 1", removed, err)
 	}
@@ -86,7 +86,7 @@ func TestRemoveDoneBeforeRemovesOnlyAssignmentsDoneBeforeTheCutoff(t *testing.T)
 	}
 	requireView(t, s, ViewAll, "ASSIGNMENT-2", "ASSIGNMENT-3", "ASSIGNMENT-4", "ASSIGNMENT-5", "ASSIGNMENT-6")
 
-	later, err := s.RemoveDoneBefore(cutoff.Add(time.Second), true)
+	later, err := s.RemoveDoneBefore(cutoff.Add(time.Second), true, nil)
 	if err != nil || later != 2 {
 		t.Fatalf("removed later %d %v, want 2", later, err)
 	}
@@ -114,7 +114,7 @@ func TestRemoveDoneBeforeRemovesAssignmentsThenRecordsThenDeliveryLogs(t *testin
 		return nil
 	}
 	clock.at = retentionStart.Add(time.Hour)
-	if removed, err := s.RemoveDoneBefore(clock.at, true); err != nil || removed != 2 {
+	if removed, err := s.RemoveDoneBefore(clock.at, true, nil); err != nil || removed != 2 {
 		t.Fatalf("removed %d %v", removed, err)
 	}
 	want := []string{
@@ -140,7 +140,7 @@ func TestRemoveDoneBeforeKeepsRecordAndLogOfAnAssignmentItCouldNotRemove(t *test
 		return os.Remove(path)
 	}
 	clock.at = retentionStart.Add(time.Hour)
-	removed, err := s.RemoveDoneBefore(clock.at, true)
+	removed, err := s.RemoveDoneBefore(clock.at, true, nil)
 	if e := requireClass(t, err, ClassIOError); removed != 1 || e.Detail != "remove ASSIGNMENT-1: permission denied" {
 		t.Fatalf("removed %d, detail %q", removed, e.Detail)
 	}
@@ -161,7 +161,7 @@ func TestRemoveDoneBeforeKeepsRecordsUntilTheRemovedAssignmentsAreSynced(t *test
 	writeDeliveryLog(t, dir, "ASSIGNMENT-1")
 	s.syncDir = func(string) error { return errors.New("injected") }
 	clock.at = retentionStart.Add(time.Hour)
-	removed, err := s.RemoveDoneBefore(clock.at, true)
+	removed, err := s.RemoveDoneBefore(clock.at, true, nil)
 	if e := requireClass(t, err, ClassIOError); removed != 1 || e.Detail != "sync assignments directory: unexpected error" {
 		t.Fatalf("removed %d, detail %q", removed, e.Detail)
 	}
@@ -186,7 +186,7 @@ func TestRemoveDoneBeforeRemovesRecordsAndLogsLeftWithoutTheirAssignment(t *test
 	writeRaw(t, filepath.Join(dir, ".delivery"), "b.lock", "")
 	writeRaw(t, filepath.Join(dir, ".lifecycle"), "notes.txt", "")
 	before := snapshotTree(t, dir)
-	if removed, err := s.RemoveDoneBefore(retentionStart, true); err != nil || removed != 0 {
+	if removed, err := s.RemoveDoneBefore(retentionStart, true, nil); err != nil || removed != 0 {
 		t.Fatalf("removed %d %v", removed, err)
 	}
 	want := []string{".delivery/ASSIGNMENT-8.json", ".lifecycle/ASSIGNMENT-7.json"}
@@ -201,7 +201,7 @@ func TestRemoveDoneBeforeKeepsAnAssignmentWhoseRecordCannotBeRead(t *testing.T) 
 	writeRaw(t, filepath.Join(dir, ".lifecycle"), "ASSIGNMENT-1.json", "{broken")
 	before := snapshotTree(t, dir)
 	clock.at = retentionStart.Add(time.Hour)
-	if removed, err := s.RemoveDoneBefore(clock.at, true); err != nil || removed != 0 {
+	if removed, err := s.RemoveDoneBefore(clock.at, true, nil); err != nil || removed != 0 {
 		t.Fatalf("removed %d %v", removed, err)
 	}
 	if changed := diffTrees(before, snapshotTree(t, dir)); len(changed) != 0 {
@@ -216,7 +216,7 @@ func TestRemoveDoneBeforeNeedsTheCounter(t *testing.T) {
 	before := snapshotTree(t, dir)
 	clock.at = retentionStart.Add(time.Hour)
 	for _, apply := range []bool{false, true} {
-		removed, err := s.RemoveDoneBefore(clock.at, apply)
+		removed, err := s.RemoveDoneBefore(clock.at, apply, nil)
 		if e := requireClass(t, err, ClassInvalid); removed != 0 || !strings.HasPrefix(e.Detail, "the id counter .counter is missing") {
 			t.Fatalf("apply %v: removed %d, detail %q", apply, removed, e.Detail)
 		}
@@ -228,7 +228,7 @@ func TestRemoveDoneBeforeNeedsTheCounter(t *testing.T) {
 
 func TestRemoveDoneBeforeWithoutAStoreCreatesNothing(t *testing.T) {
 	s, dir := testStore(t)
-	if removed, err := s.RemoveDoneBefore(retentionStart, true); err != nil || removed != 0 {
+	if removed, err := s.RemoveDoneBefore(retentionStart, true, nil); err != nil || removed != 0 {
 		t.Fatalf("removed %d %v", removed, err)
 	}
 	requireAbsent(t, dir)
@@ -243,7 +243,7 @@ func TestRemoveDoneBeforeHoldsTheAssignmentsLock(t *testing.T) {
 		return nil
 	}}
 	clock.at = retentionStart.Add(time.Hour)
-	if removed, err := s.RemoveDoneBefore(clock.at, true); err != nil || removed != 1 {
+	if removed, err := s.RemoveDoneBefore(clock.at, true, nil); err != nil || removed != 1 {
 		t.Fatalf("removed %d %v", removed, err)
 	}
 	if !slices.Contains(held, "lock, assignment stored: true") || !slices.Contains(held, "unlock, assignment stored: false") {
@@ -256,7 +256,7 @@ func TestRemoveDoneBeforeHoldsTheAssignmentsLock(t *testing.T) {
 		}
 		return nil
 	}}
-	_, err := s.RemoveDoneBefore(clock.at, true)
+	_, err := s.RemoveDoneBefore(clock.at, true, nil)
 	if e := requireClass(t, err, ClassIOError); e.Detail != "lock assignments" {
 		t.Fatalf("detail %q", e.Detail)
 	}
@@ -274,7 +274,7 @@ func TestRemoveDoneBeforeRefusesACounterBehindAnAssignment(t *testing.T) {
 	before := snapshotTree(t, dir)
 	clock.at = retentionStart.Add(time.Hour)
 	for _, apply := range []bool{false, true} {
-		removed, err := s.RemoveDoneBefore(clock.at, apply)
+		removed, err := s.RemoveDoneBefore(clock.at, apply, nil)
 		if e := requireClass(t, err, ClassInvalid); removed != 0 || e.Detail != "the id counter .counter is behind ASSIGNMENT-2" {
 			t.Fatalf("apply %v: removed %d, detail %q", apply, removed, e.Detail)
 		}

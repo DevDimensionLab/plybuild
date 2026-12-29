@@ -565,6 +565,7 @@ func (d agentMessageDependencies) replyMessage(stderr io.Writer, records []agent
 	if err != nil {
 		return sent, err
 	}
+	originalProject := resolved.ID
 	var reply assignment.Assignment
 	if to == nil {
 		reply, err = store.Reply(id, sender.actor, sender.name, text, title)
@@ -575,6 +576,7 @@ func (d agentMessageDependencies) replyMessage(stderr io.Writer, records []agent
 	if err != nil {
 		return sentMessage{Project: resolved.ID, Assignment: reply}, err
 	}
+	d.register.retireAfterDone(store, originalProject, id, stderr)
 	return d.deliverStoredMessage(stderr, resolved, reply)
 }
 

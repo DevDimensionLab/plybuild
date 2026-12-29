@@ -118,9 +118,9 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 		Use:   "clean",
 		Short: "Remove stale agent temporary files and report disk usage",
 		Long: "Remove entries under each agent's workspace .build/tmp directory when their newest file or directory modification is at least two days old. " +
-			"In the machine state, remove a post in $XDG_STATE_HOME/ply/agents when Herdr confirms its agent is absent, unless a message can resume it in its working directory; " +
+			"In the machine state, remove a post in $XDG_STATE_HOME/ply/agents when Herdr confirms its agent is absent, if it cannot be resumed, or if its starting Assignment is done and no open message to its name remains; " +
 			"when Herdr cannot be read, every post is kept, and a linked directory or post is never followed or removed. " +
-			"In every Project, delete the Assignments that were marked done more than two days ago, each with its lifecycle and delivery log. " +
+			"In every Project, delete the Assignments that were marked done more than two days ago, each with its lifecycle and delivery log, unless its started agent still has a post. " +
 			"Archive open messages of removed agents as done. Keep messages for planners and other sessions. " +
 			"Delete cards more than 48 hours after their answer or withdrawal. Keep linked backlog waiting periods. " +
 			"Delete Loop runs that ended more than 48 hours ago, except each job's newest run, newest successful run and newest run with a worktree. " +
@@ -165,7 +165,7 @@ func newWorkspaceCleanCommand(d taskwork.Dependencies, env workspaceCleanEnv) *c
 			result.cleanLoopRuns(env, projects.Projects, now.Add(-workspaceCleanAge), c.ErrOrStderr())
 			result.archiveSettledTasks(d, root)
 			result.moveSettledEpics(d, root, projects.Projects)
-			result.cleanAssignments(projects.Projects, now.Add(-workspaceCleanAge))
+			result.cleanAssignments(env, projects.Projects, now.Add(-workspaceCleanAge))
 			result.cleanAgentPosts(env, projects.Projects, d.WorkClock.Now, c.ErrOrStderr())
 			result.measureBuilds(d, root, projects)
 			result.addAlerts(env, root)
@@ -442,14 +442,36 @@ func epicsOpenElsewhere(d taskwork.Dependencies, root string, project workspace.
 	}, nil
 }
 
-func (r *workspaceCleanResult) cleanAssignments(projects []workspace.ProjectRecord, doneBefore time.Time) {
+func (r *workspaceCleanResult) cleanAssignments(env workspaceCleanEnv, projects []workspace.ProjectRecord, doneBefore time.Time) {
+	visited := false
+	state, err := env.state()
+	if err == nil {
+		err = agentregister.OpenState(state, time.Now).WithRecords(func(records []agentregister.Record) error {
+			present := make(map[string]string, len(records))
+			for _, post := range records {
+				present[post.Actor] = post.Project
+			}
+			visited = true
+			r.cleanDoneAssignments(projects, doneBefore, func(a assignment.StartedAgent) bool { return present[a.Actor] == a.Project })
+			return nil
+		})
+	}
+	if err != nil {
+		r.failure("$XDG_STATE_HOME/ply/agents", err)
+		if !visited {
+			r.cleanDoneAssignments(projects, doneBefore, func(assignment.StartedAgent) bool { return true })
+		}
+	}
+}
+
+func (r *workspaceCleanResult) cleanDoneAssignments(projects []workspace.ProjectRecord, doneBefore time.Time, keep func(assignment.StartedAgent) bool) {
 	for _, project := range projects {
 		directory, err := project.Data().Assignments()
 		if err != nil {
 			r.failure(string(project.ID), err)
 			continue
 		}
-		removed, err := assignment.Open(directory).RemoveDoneBefore(doneBefore, !r.DryRun)
+		removed, err := assignment.Open(directory).RemoveDoneBefore(doneBefore, !r.DryRun, keep)
 		if err != nil {
 			r.failure(directory, err)
 		}
@@ -469,7 +491,9 @@ func (r *workspaceCleanResult) cleanAgentPosts(env workspaceCleanEnv, projects [
 	}
 	path := filepath.Join(state, "ply", "agents")
 	store := agentregister.OpenState(state, clock)
-	removed, archived, err := agentretire.Posts(store, env.herdr, projects, agentregister.RetirementRule{Match: agentCannotResume}, "", !r.DryRun, warnings)
+	rule := agentregister.RetirementRule{Match: func(agentregister.Record) bool { return true }}
+	requiresFinished := func(r agentregister.Record) bool { return !agentCannotResume(r) }
+	removed, archived, err := agentretire.Posts(store, env.herdr, projects, rule, requiresFinished, "", !r.DryRun, warnings)
 	if err != nil {
 		r.failure(path, err)
 	}
