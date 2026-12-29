@@ -14,6 +14,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
+	"github.com/devdimensionlab/plybuild/internal/agenttab"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
@@ -204,6 +205,15 @@ func newAgentDefinitionCommands(d workspace.Dependencies) []*cobra.Command {
 				}
 				for i, a := range p.Agents {
 					if a.Name == args[0] {
+						if a.Role == agenttab.RolePlanner {
+							store, err := openPlannerStore(root, *p)
+							if err != nil {
+								return false, err
+							}
+							if err := store.RemovePlanner(a.Name); err != nil {
+								return false, err
+							}
+						}
 						p.Agents = slices.Delete(p.Agents, i, i+1)
 						fresh.RemoveProfileMember(a.Name)
 						return true, nil

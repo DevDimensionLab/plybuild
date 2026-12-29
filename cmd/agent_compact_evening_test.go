@@ -345,17 +345,21 @@ func TestEveningUsesPreparationHistory(t *testing.T) {
 
 func TestEveningWaitsForNewPreparation(t *testing.T) {
 	for _, tc := range []struct {
-		name, outcome, reason string
-		ready, stored         bool
-		alreadyCompacted      bool
+		name, outcome, reason  string
+		ready, stored, turnOff bool
+		alreadyCompacted       bool
 	}{
 		{name: "done in this run", outcome: "compacted", ready: true},
+		{name: "turned off during preparation", outcome: "skipped", reason: "compact_off", ready: true, turnOff: true},
 		{name: "self-compacted in this run", outcome: "skipped", reason: "already_compacted", ready: true, alreadyCompacted: true},
 		{name: "stored preparation done in this run", outcome: "compacted", ready: true, stored: true},
 		{name: "pending at the deadline", outcome: "skipped", reason: "preparation_pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, herdr := compactWorld(t)
+			root, herdr := compactWorld(t)
+			if tc.turnOff {
+				defineWakePlanner(t, root)
+			}
 			herdr.agents[0].Status = "idle"
 			preparationPrompts := 1
 			if tc.stored {
@@ -383,6 +387,9 @@ func TestEveningWaitsForNewPreparation(t *testing.T) {
 						if _, err := store.Done(preparedID, taken.Holder.Claim); err != nil {
 							t.Fatal(err)
 						}
+						if tc.turnOff {
+							writePlannerOverrides(t, root, "b", `{"b-plan":["compact"]}`)
+						}
 						herdr.screen = messageFieldEmpty
 						if tc.alreadyCompacted {
 							zero := 0
@@ -398,7 +405,7 @@ func TestEveningWaitsForNewPreparation(t *testing.T) {
 				}
 				out, err := runEveningWithClock(t, herdr, time.Now, sleep, "--format", "json")
 				requireEveningResult(t, out, err, tc.outcome, tc.reason)
-				if tc.alreadyCompacted {
+				if tc.alreadyCompacted || tc.turnOff {
 					if len(herdr.sent) != preparationPrompts {
 						t.Fatalf("prompts %q, want only the preparation", herdr.sent)
 					}
@@ -656,4 +663,20 @@ func TestEveningDoesNotCompactAgentThatStartedWorkDuringPreparation(t *testing.T
 			t.Fatalf("prompts %q, want only the preparation", herdr.sent)
 		}
 	})
+}
+
+func TestEveningHonorsPlannerChoices(t *testing.T) {
+	for _, tc := range []struct{ choice, outcome, reason string }{
+		{"wake", "skipped", "wake_off"}, {"compact", "skipped", "compact_off"}, {"backlog", "would_send", ""},
+	} {
+		t.Run(tc.choice, func(t *testing.T) {
+			root, h := compactWorld(t)
+			defineWakePlanner(t, root)
+			writePlannerOverrides(t, root, "b", `{"b-plan":["`+tc.choice+`"]}`)
+			percent := 40
+			recordTestClaudeContext(t, messageRecipientID, &percent, registerNow)
+			out, err := runEvening(t, h, func() time.Time { return registerNow }, "--dry-run", "--format", "json")
+			requireEveningResult(t, out, err, tc.outcome, tc.reason)
+		})
+	}
 }

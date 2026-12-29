@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -360,6 +361,10 @@ func (s Store) RenameOwner(owner, newOwner string) (changed int, err error) {
 	if err != nil {
 		return 0, err
 	}
+	fields, off, err := s.readPlanners()
+	if err != nil {
+		return 0, err
+	}
 	var owned []Job
 	for _, job := range jobs {
 		if job.Owner != owner {
@@ -373,6 +378,18 @@ func (s Store) RenameOwner(owner, newOwner string) (changed int, err error) {
 	for _, job := range owned {
 		job.Owner, job.UpdatedAt = newOwner, time.Now().UTC()
 		if err := s.writeJob(job); err != nil {
+			return changed, err
+		}
+		changed++
+	}
+	if options, found := off[owner]; found && owner != newOwner {
+		for _, option := range options {
+			if !slices.Contains(off[newOwner], option) {
+				off[newOwner] = append(off[newOwner], option)
+			}
+		}
+		delete(off, owner)
+		if err := s.writePlanners(fields, off); err != nil {
 			return changed, err
 		}
 		changed++

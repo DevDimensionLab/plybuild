@@ -479,3 +479,32 @@ func TestTheOldNameOfARenamedAgentIsUnknownToStartMessageBacklogAndLearning(t *t
 		t.Errorf("learning list: %v", err)
 	}
 }
+
+func TestPlannerChoicesFollowRenameAndRemoval(t *testing.T) {
+	f := newAgentRenameFixture(t)
+	writePlannerOverrides(t, f.root, "a", `{"a-app":["wake","future_option"],"a-plan":["backlog"]}`)
+	if out, err := f.rename(t, "a-app", "a-utvikling", "--project", "a"); err != nil {
+		t.Fatalf("rename: %v, %s", err, out)
+	}
+	path := filepath.Join(f.root, "a", "data", "loop", "planners.json")
+	check := func(want map[string][]string) {
+		t.Helper()
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Off    map[string][]string
+			Future map[string]bool
+		}
+		decodeAssignmentJSON(t, string(body), &got)
+		if !reflect.DeepEqual(got.Off, want) || !got.Future["keep"] {
+			t.Fatalf("choices = %s, want %+v and future field", body, want)
+		}
+	}
+	check(map[string][]string{"a-utvikling": {"wake", "future_option"}, "a-plan": {"backlog"}})
+	if out, err := runAgentDefinition(t, "definition", "remove", "a-utvikling", "--project", "a"); err != nil {
+		t.Fatalf("remove: %v, %s", err, out)
+	}
+	check(map[string][]string{"a-plan": {"backlog"}})
+}

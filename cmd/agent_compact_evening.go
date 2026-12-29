@@ -182,6 +182,10 @@ func (d agentMessageDependencies) compactEvening(stdout, stderr io.Writer, rule 
 	report := eveningReport{Agents: []eveningAgentResult{}, Counts: map[string]int{
 		"sent": 0, "stored": 0, "compacted": 0, "skipped": 0, "would_send": 0, "would_compact": 0, "error": 0,
 	}}
+	choices, err := readPlannerChoices(d.register.workspace)
+	if err != nil {
+		return err
+	}
 	history := make(map[string]eveningHistory)
 	seen := make(map[string]bool)
 	var failures []error
@@ -195,14 +199,21 @@ func (d agentMessageDependencies) compactEvening(stdout, stderr io.Writer, rule 
 			row.Outcome, row.Reason = "skipped", "several_live_sessions"
 			row.Project, row.ContextUsedPercent = "", nil
 		} else {
-			project, found := history[agent.Project]
-			if !found {
-				project = d.readEveningHistory(agent.Project, by.name, started.In(oslo))
-				history[agent.Project] = project
-			}
-			err := project.err
-			if err == nil {
-				err = d.processEveningAgent(stderr, records, by, started, rule, dryRun, project, agent, &row)
+			planner, err := choices.planner(agent.Project, agent.Name)
+			switch reason := planner.CompactionSkip(); {
+			case err != nil:
+			case reason != "":
+				row.Outcome, row.Reason = "skipped", reason
+			default:
+				project, found := history[agent.Project]
+				if !found {
+					project = d.readEveningHistory(agent.Project, by.name, started.In(oslo))
+					history[agent.Project] = project
+				}
+				err = project.err
+				if err == nil {
+					err = d.processEveningAgent(stderr, records, by, started, rule, dryRun, project, agent, &row)
+				}
 			}
 			if err != nil {
 				row.Outcome, row.Reason = "error", err.Error()
@@ -225,9 +236,27 @@ func (d agentMessageDependencies) waitEveningPreparations(store agentregister.St
 	var failures []error
 	for {
 		pending := false
+		var choices plannerChoices
 		for i := range rows {
 			row := &rows[i]
 			if row.Outcome != "sent" && row.Outcome != "stored" {
+				continue
+			}
+			if choices.projects == nil {
+				var err error
+				choices, err = readPlannerChoices(d.register.workspace)
+				if err != nil {
+					return append(failures, err)
+				}
+			}
+			planner, err := choices.planner(row.Project, row.Name)
+			if err != nil {
+				row.Outcome, row.Reason = "error", err.Error()
+				failures = append(failures, fmt.Errorf("%s: %w", row.Name, err))
+				continue
+			}
+			if reason := planner.CompactionSkip(); reason != "" {
+				row.Outcome, row.Reason = "skipped", reason
 				continue
 			}
 			project := history[row.Project]

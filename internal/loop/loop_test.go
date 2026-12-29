@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -672,5 +673,45 @@ func TestAgentRetirementFailureKeepsTheJobOutcome(t *testing.T) {
 		} else if err == nil || run.Error == nil || run.Error.Code != "agent_failed" || !strings.Contains(run.Error.Description, "cannot preserve metadata") {
 			t.Fatalf("failure with cleanup failure: %+v %v", run, err)
 		}
+	}
+}
+
+func TestPlannerEditsPreserveConcurrentAndUnknownChoices(t *testing.T) {
+	store, _ := loopFixture(t)
+	fields := map[string]json.RawMessage{
+		"kind": json.RawMessage(`"PlyLoopPlanners@1"`), "schema_version": json.RawMessage("1"),
+		"future": json.RawMessage(`{"keep":true}`),
+	}
+	if err := store.writePlanners(fields, PlannerOverrides{"planner": {"future_option"}, "other": {PlannerWake}}); err != nil {
+		t.Fatal(err)
+	}
+	var edits sync.WaitGroup
+	for _, option := range []PlannerOption{PlannerWake, PlannerBacklog, PlannerCompact} {
+		edits.Go(func() {
+			if _, err := store.SetPlanner("planner", option, false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	edits.Wait()
+	_, off, err := store.readPlanners()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := off.Planner("test", "planner"); row.Wake || row.Backlog || row.Compact {
+		t.Fatalf("concurrent edits lost choices: %+v", row)
+	}
+	for _, option := range []PlannerOption{PlannerWake, PlannerBacklog, PlannerCompact} {
+		if _, err := store.SetPlanner("planner", option, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fields, off, err = store.readPlanners()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := PlannerOverrides{"planner": {"future_option"}, "other": {PlannerWake}}
+	if !reflect.DeepEqual(off, want) || string(fields["future"]) != `{"keep":true}` {
+		t.Fatalf("choices after turning everything on = %+v, fields %s", off, fields)
 	}
 }

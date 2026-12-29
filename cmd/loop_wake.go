@@ -37,6 +37,19 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 		if len(invalid) != 0 {
 			return result, fmt.Errorf("read agent register: %s", invalid[0].Error)
 		}
+		choices, err := readPlannerChoices(d.register.workspace)
+		if err != nil {
+			return result, err
+		}
+		project := choices.wakeOwnerProject(records, job.Owner)
+		preflight, err := choices.planner(project, job.Owner)
+		if err != nil {
+			return result, err
+		}
+		if !preflight.Wake {
+			result.Skip = loop.WakeOff
+			return result, nil
+		}
 		observed, err := d.register.herdr.List()
 		if err != nil {
 			return result, err
@@ -50,12 +63,23 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 			}
 			return result, nil
 		}
+		planner := preflight
+		if owner.Project != project && skip != "owner_ambiguous" {
+			planner, err = choices.planner(owner.Project, owner.Name)
+			if err != nil {
+				return result, err
+			}
+			if !planner.Wake {
+				result.Skip = loop.WakeOff
+				return result, nil
+			}
+		}
 		mail, err := d.readLoopMail(owner.Project, job, "")
 		if err != nil {
 			return result, err
 		}
 		result.Messages = &mail.observed
-		if skip == "" {
+		if skip == "" && planner.Compact {
 			err := d.wakeCompact(stderr, store, records, h, owner, job, runID, &result)
 			if err != nil || result.Outcome != "" || result.Skip != "" {
 				return result, err
@@ -85,6 +109,8 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 					body.WriteString("Bruk --apply etter at du har kontrollert forhåndsvisningen.\n")
 				}
 				text = strings.TrimSpace(body.String())
+			} else if !planner.Backlog {
+				skip = loop.BacklogOff
 			} else if skip, items, err = d.wakeBacklog(owner.Record); err != nil {
 				return result, err
 			}
@@ -161,9 +187,11 @@ func (d agentMessageDependencies) wakeCompact(stderr io.Writer, store agentregis
 		}
 	}
 	switch {
+	case row.Reason == loop.WakeOff:
+		result.Skip = row.Reason
 	case row.Outcome == "compacted":
 		result.Outcome = loop.Compacted
-	case result.Delivery != nil && (row.Reason == "preparation_pending" || row.Reason == "already_attempted"):
+	case result.Delivery != nil && (row.Reason == "preparation_pending" || row.Reason == "already_attempted" || row.Reason == loop.CompactOff):
 		result.Outcome = loop.CompactPrepared
 	case row.Reason == "preparation_pending":
 		result.Skip = loop.CompactPreparationPending
@@ -194,6 +222,14 @@ func (d agentMessageDependencies) sendFailure(stderr io.Writer, job loop.Job, ru
 	}
 	project, _, err := agentmessage.Recipient(records, job.Owner)
 	if err != nil {
+		return nil, err
+	}
+	choices, err := readPlannerChoices(d.register.workspace)
+	if err != nil {
+		return nil, err
+	}
+	planner, err := choices.planner(project, job.Owner)
+	if err != nil || !planner.Wake {
 		return nil, err
 	}
 	title := "Loop-jobb " + job.ID + " feilet: "

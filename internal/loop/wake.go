@@ -72,9 +72,26 @@ const MachineBusyOverride = "machine_busy_override"
 // MachineBusyLimit is how long a busy machine holds a wake back.
 const MachineBusyLimit = time.Hour
 
+const (
+	WakeOff    = "wake_off"
+	BacklogOff = "backlog_off"
+	CompactOff = "compact_off"
+)
+
 // streakSkip reports whether a run continues a wake job's skip streak.
 func streakSkip(status Status, failure *Error) bool {
-	return status == Skipped && (failure == nil || failure.Code != "pending_review" && failure.Code != NoBacklogItem && failure.Code != BacklogWaitingOnOwner && failure.Code != BacklogInWork && failure.Code != BacklogNotActionable && failure.Code != MachineBusy)
+	if status != Skipped {
+		return false
+	}
+	if failure == nil {
+		return true
+	}
+	switch failure.Code {
+	case "pending_review", NoBacklogItem, BacklogWaitingOnOwner, BacklogInWork, BacklogNotActionable, MachineBusy, WakeOff, BacklogOff:
+		return false
+	default:
+		return true
+	}
 }
 
 // Wake checks the owner and attempts at most one delivery. busySince is the
@@ -224,6 +241,10 @@ func wakeOutcome(result WakeResult, err error) (Status, *Error) {
 	switch {
 	case err != nil:
 		return Failed, fail("wake_failed", err.Error())
+	case result.Skip == WakeOff:
+		return Skipped, fail(result.Skip, "waking is off for the job owner")
+	case result.Skip == BacklogOff:
+		return Skipped, fail(result.Skip, "backlog messages are off for the job owner")
 	case result.Skip == NoBacklogItem:
 		return Skipped, fail(result.Skip, "job owner has no open backlog item")
 	case result.Skip == BacklogWaitingOnOwner:

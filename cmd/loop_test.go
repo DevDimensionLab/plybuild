@@ -25,6 +25,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
 
 func executeLoop(t *testing.T, stdin string, args ...string) (string, error) {
@@ -1136,8 +1137,10 @@ func TestWakeJobUpdateFromShowKeepsObservedStateInHistory(t *testing.T) {
 	}
 }
 
-func TestFailedModelRunNotifiesOwnerOnce(t *testing.T) {
+func TestFailedModelRunNotifiesOwnerOnceWhenWakeIsOn(t *testing.T) {
 	root, h := messageWorld(t)
+	defineWakePlanner(t, root)
+	writePlannerOverrides(t, root, "b", `{"b-plan":["wake","backlog","compact"]}`)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	reg := agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: h, now: time.Now}
 	msg := agentMessageDependencies{register: reg, herdr: h, now: time.Now, sleep: time.Sleep}
@@ -1157,13 +1160,20 @@ func TestFailedModelRunNotifiesOwnerOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	mail := assignment.Open(filepath.Join(root, "b", "data", "assignments"))
-	for attempt := range 2 {
+	for attempt := range 3 {
+		if attempt == 1 {
+			writePlannerOverrides(t, root, "b", `{"b-plan":["backlog","compact"]}`)
+		}
 		out, err := executeLoopWith(t, msg, "", "run", "check", "--trigger", "manual", "--project", "a")
 		var run loop.Run
-		if err == nil || json.Unmarshal([]byte(out), &run) != nil || run.Status != "failed" || run.Error == nil || run.Error.Code != "agent_failed" {
+		if err == nil || json.Unmarshal([]byte(out), &run) != nil || run.Status != "failed" || run.Error == nil || run.Error.Code != "agent_failed" || run.Error.Description != "agent did not exit successfully" || run.ExitCode == nil || *run.ExitCode != 7 {
 			t.Fatalf("run: %s, %v", out, err)
 		}
-		if attempt == 0 {
+		history, err := executeLoopWith(t, msg, "", "runs", "--job", "check", "--project", "a")
+		if err != nil || !strings.Contains(history, strings.TrimSpace(out)) {
+			t.Fatalf("failure missing from history: %s, %v", history, err)
+		}
+		if attempt == 1 {
 			if run.Delivery == nil || run.Delivery.Outcome != "delivered" {
 				t.Fatalf("delivery: %s", out)
 			}
@@ -1171,9 +1181,12 @@ func TestFailedModelRunNotifiesOwnerOnce(t *testing.T) {
 			if err != nil || a.Title != "Loop-jobb check feilet: agent_failed" || a.To != "b-plan" || a.From != "loop:check" || !slices.Equal(a.Refs, []string{"loop:a/check", "loop-run:" + run.ID}) || !strings.Contains(a.Text, run.Error.Code) || !strings.Contains(a.Text, run.Error.Description) || !strings.Contains(a.Text, run.ID) {
 				t.Fatalf("message: %+v, %v", a, err)
 			}
+		} else if run.Delivery != nil {
+			t.Fatalf("unexpected delivery on attempt %d: %s", attempt, out)
 		}
+		want := min(attempt, 1)
 		list, err := mail.ListAll(assignment.Filter{})
-		if err != nil || len(list.Items) != 1 || len(h.sent) != 1 {
+		if err != nil || len(list.Items) != want || len(h.sent) != want {
 			t.Fatalf("attempt %d: %+v, sent %v, %v", attempt, list, h.sent, err)
 		}
 	}
@@ -1245,7 +1258,12 @@ func TestLoopWakeCompaction(t *testing.T) {
 	for _, tc := range []struct {
 		name, context, history, outcome, skip string
 		backlog, finish, still                bool
+		choice, turnOff                       string
 	}{
+		{name: "backlog off still prepares", context: "40", choice: "backlog", outcome: "compact_prepared"},
+		{name: "compact off skips finished preparation", context: "40", choice: "compact", history: "done", backlog: true},
+		{name: "wake off while awaiting preparation", context: "40", turnOff: "wake", finish: true, skip: "wake_off"},
+		{name: "compact off while awaiting preparation", context: "40", turnOff: "compact", finish: true, outcome: "compact_prepared"},
 		{name: "prepared by wake", context: "40", backlog: true, outcome: "compact_prepared"},
 		{name: "compact in the same round", context: "40", finish: true, outcome: "compacted"},
 		{name: "low threshold after stillness", context: "20", still: true, outcome: "compact_prepared"},
@@ -1259,6 +1277,12 @@ func TestLoopWakeCompaction(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root, h := compactWorld(t)
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			if tc.choice != "" || tc.turnOff != "" {
+				defineWakePlanner(t, root)
+			}
+			if tc.choice != "" {
+				writePlannerOverrides(t, root, "b", `{"b-plan":["`+tc.choice+`"]}`)
+			}
 			if tc.backlog {
 				addBacklogItem(t, "b-plan", backlog.StatusOpen)
 			}
@@ -1304,6 +1328,9 @@ func TestLoopWakeCompaction(t *testing.T) {
 							t.Fatalf("first poll: preparations %+v, prompts %q, error %v", list.Items, h.sent, err)
 						}
 						finishWakePreparation(t, store, list.Items[0].ID)
+						if tc.turnOff != "" {
+							writePlannerOverrides(t, root, "b", `{"b-plan":["`+tc.turnOff+`"]}`)
+						}
 						preparationDone = true
 						h.states = append([]string{"done", "done"}, h.states...)
 					}
@@ -1344,7 +1371,11 @@ func TestLoopWakeCompaction(t *testing.T) {
 				}
 				decodeAssignmentJSON(t, out, &run)
 				if tc.skip != "" {
-					if err == nil || run.Status != loop.Skipped || run.Error == nil || run.Error.Code != tc.skip || len(h.sent) != 0 {
+					wantPrompts := 0
+					if tc.turnOff != "" {
+						wantPrompts = 1
+					}
+					if err == nil || run.Status != loop.Skipped || run.Error == nil || run.Error.Code != tc.skip || len(h.sent) != wantPrompts {
 						t.Fatalf("run = %s, %v, prompts %q", out, err, h.sent)
 					}
 					return
@@ -1367,7 +1398,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 						t.Fatalf("compaction log %+v, prompts %q", log, h.sent)
 					}
 				case "compact_prepared":
-					if elapsed := clock().Sub(start); elapsed != 4*time.Minute || len(h.sent) != 1 {
+					if elapsed := clock().Sub(start); (tc.turnOff == "" && elapsed != 4*time.Minute) || len(h.sent) != 1 {
 						t.Fatalf("elapsed %s, prompts %q", elapsed, h.sent)
 					}
 				}
@@ -1389,7 +1420,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 				if !slices.Equal(titles, want) {
 					t.Fatalf("message titles %q, want %q", titles, want)
 				}
-				if tc.outcome == "compact_prepared" {
+				if tc.outcome == "compact_prepared" && tc.turnOff == "" {
 					next, err := runs.Run(t.Context(), "wake", "schedule")
 					if err == nil || next.Status != loop.Skipped || next.Error == nil || next.Error.Code != "compact_preparation_pending" || len(h.sent) != 1 {
 						t.Fatalf("next run = %+v, %v, prompts %q", next, err, h.sent)
@@ -1470,6 +1501,14 @@ func TestLoopWakeForPendingEpic(t *testing.T) {
 		return run
 	}
 	runWake("b", loop.NoBacklogItem)
+	editFolderAgentDefinitions(t, f.root, func(d *workspacedef.Definitions) {
+		d.Projects[0].Agents = []workspacedef.Agent{plannerDefinition("b-plan", "a-app", true)}
+	})
+	writePlannerOverrides(t, f.root, "a", `{"b-plan":["wake"]}`)
+	if run := runWake("a", "wake_off"); run.Delivery != nil || len(h.sent) != 0 {
+		t.Fatalf("wake disabled: %+v, prompts %q", run, h.sent)
+	}
+	writePlannerOverrides(t, f.root, "a", `{"b-plan":["backlog"]}`)
 	wake := runWake("a", "")
 	if wake.Delivery == nil || wake.Delivery.Outcome != agentmessage.OutcomeDelivered || wake.Result != nil {
 		t.Fatalf("delivery: %+v, result %+v", wake.Delivery, wake.Result)
@@ -1563,5 +1602,142 @@ printf '%s\n' '{"result":"{\"kind\":\"PlyLoopResult@1\",\"schema_version\":1,\"b
 	store := agentregister.Open(dir, time.Now)
 	if _, found, err := store.Find("claude:job-session"); err != nil || found {
 		t.Fatalf("headless session after run: found=%t, %v", found, err)
+	}
+}
+
+func plannerDefinition(name, repo string, enabled bool) workspacedef.Agent {
+	return workspacedef.Agent{Name: name, Repo: repo, Role: "planner", Work: "expert", Enabled: enabled, Read: []string{}}
+}
+
+func defineWakePlanner(t *testing.T, root string) {
+	t.Helper()
+	editFolderAgentDefinitions(t, root, func(d *workspacedef.Definitions) {
+		d.Projects[1].Agents = []workspacedef.Agent{plannerDefinition("b-plan", "b-app", true)}
+	})
+}
+
+func writePlannerOverrides(t *testing.T, root, project, off string) {
+	t.Helper()
+	dir := filepath.Join(root, project, "data", "loop")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"kind":"PlyLoopPlanners@1","schema_version":1,"off":` + off + `,"future":{"keep":true}}`
+	if err := os.WriteFile(filepath.Join(dir, "planners.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoopPlannerChoices(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	editFolderAgentDefinitions(t, root, func(d *workspacedef.Definitions) {
+		d.Projects[0].Agents = []workspacedef.Agent{plannerDefinition("later", "a-lib", false), plannerDefinition("shared", "a-app", true)}
+		d.Projects[1].Agents = []workspacedef.Agent{plannerDefinition("shared", "b-app", false)}
+	})
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := executeLoop(t, "", append([]string{"planner"}, args...)...)
+		if err != nil {
+			t.Fatalf("%v: %v, %s", args, err, out)
+		}
+		return out
+	}
+	type row struct {
+		Project, Name          string
+		Wake, Backlog, Compact bool
+	}
+	want := []row{{"a", "later", true, true, true}, {"a", "shared", true, true, true}, {"b", "shared", true, true, true}}
+	checkList := func(want []row, args ...string) {
+		t.Helper()
+		var list struct {
+			Kind          string
+			SchemaVersion int `json:"schema_version"`
+			Planners      []row
+		}
+		decodeAssignmentJSON(t, run(append([]string{"list"}, args...)...), &list)
+		if list.Kind != "PlyLoopPlannerList@1" || list.SchemaVersion != 1 || !slices.Equal(list.Planners, want) {
+			t.Fatalf("list = %+v, want %v", list, want)
+		}
+	}
+	checkList(want)
+	checkList(want, "--project", "b", "--project", "a")
+	if _, err := executeLoop(t, "", "planner", "set", "shared", "wake", "off"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("ambiguous set: %v", err)
+	}
+	for _, args := range [][]string{{"shared", "wake", "off", "--project", "b"}, {"later", "compact", "off"}, {"shared", "backlog", "off", "--project", "b"}} {
+		run(append([]string{"set"}, args...)...)
+	}
+	want[0].Compact, want[2].Wake, want[2].Backlog = false, false, false
+	checkList(want)
+	checkList(want[2:], "--project", "b")
+	var got row
+	decodeAssignmentJSON(t, run("set", "shared", "wake", "on", "--project", "b"), &got)
+	want[2].Wake = true
+	if got != want[2] {
+		t.Fatalf("set = %+v, want %+v", got, want[2])
+	}
+	project, err := resolveAssignmentProject(workspace.SystemDependencies(), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := loop.Open("b", project.Data())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsurePlannerWake("shared"); err != nil {
+		t.Fatal(err)
+	}
+	checkList(want)
+}
+
+func TestWakePlannerChoicesUseTheOwnersProject(t *testing.T) {
+	for _, choice := range []string{"wake", "backlog", "compact"} {
+		t.Run(choice, func(t *testing.T) {
+			root, h := compactWorld(t)
+			defineWakePlanner(t, root)
+			writePlannerOverrides(t, root, "b", `{"b-plan":["`+choice+`"]}`)
+			addBacklogItem(t, "b-plan", backlog.StatusOpen)
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			percent := 40
+			if choice == "backlog" {
+				percent = 10
+			}
+			recordTestClaudeContext(t, messageRecipientID, &percent, registerNow)
+			d := agentMessageDependencies{
+				register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: workspace.SystemDependencies(), herdr: h, now: func() time.Time { return registerNow }},
+				herdr:    h, now: func() time.Time { return registerNow }, machine: idleMachine,
+				sleep: func(time.Duration) { t.Fatal("unexpected wait for preparation") },
+			}
+			if choice == "wake" {
+				d.register.herdr = &fakeAgentHerdr{listErr: errors.New("Herdr should not be queried")}
+			}
+			if _, err := executeLoopWith(t, d, wakeJobInput, "job", "add", "--project", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if choice == "backlog" {
+				project, err := resolveAssignmentProject(workspace.SystemDependencies(), "a")
+				if err != nil {
+					t.Fatal(err)
+				}
+				store, err := loop.Open("a", project.Data())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.RequestWake("b-plan"); err != nil {
+					t.Fatal(err)
+				}
+				assertWakeRequested(t, "a", true)
+			}
+			out, err := executeLoopWith(t, d, "", "run", "wake", "--trigger", "schedule", "--project", "a")
+			var run loop.Run
+			decodeAssignmentJSON(t, out, &run)
+			if choice == "compact" {
+				if err != nil || run.Result == nil || len(run.Result.BacklogItems) != 1 || len(h.sent) != 1 {
+					t.Fatalf("want one backlog delivery, got %s, %v, %q", out, err, h.sent)
+				}
+			} else if run.Error == nil || run.Error.Code != choice+"_off" || run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Delivery != nil || len(h.sent) != 0 {
+				t.Fatalf("want %s_off without delivery or skip streak, got %s, %v, %q", choice, out, err, h.sent)
+			}
+		})
 	}
 }

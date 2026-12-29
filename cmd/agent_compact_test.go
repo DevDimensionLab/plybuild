@@ -118,6 +118,8 @@ func compactLogJSON(t *testing.T, herdr *fakeCompactHerdr, cwd string, args ...s
 
 func TestAgentCompactRunCompactsAndLogsWhoAsked(t *testing.T) {
 	root, herdr := compactWorld(t)
+	defineWakePlanner(t, root)
+	writePlannerOverrides(t, root, "b", `{"b-plan":["wake","compact"]}`)
 	out, err := runCompact(t, herdr, root+"/a/app", "compact", "run", "b-plan")
 	if err != nil || out != "b-plan compacted context 10% -> 0%\n" {
 		t.Fatalf("run %q, %v", out, err)

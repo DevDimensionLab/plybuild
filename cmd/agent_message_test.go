@@ -1208,6 +1208,8 @@ type pendingAnswer struct {
 // messages still wait.
 func TestAgentMessageDeliverPendingTriesTheWaitingMessagesOfEveryProject(t *testing.T) {
 	root, herdr := messageWorld(t)
+	defineWakePlanner(t, root)
+	writePlannerOverrides(t, root, "b", `{"b-plan":["wake"]}`)
 	defineMessageTestAgent(t, root, "a", "a-app", "a-reviewer")
 	registerPost(t, agentregister.Record{Actor: "codex:stopped", Name: "a-reviewer", Project: "a", Repo: "a-app"})
 	herdr.screen = messageFieldTyped

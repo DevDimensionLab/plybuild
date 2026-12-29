@@ -341,7 +341,14 @@ func (r agentRename) stores() []agentRenameStore {
 					return nil, err
 				}
 				jobs, err := store.Jobs()
+				if err != nil {
+					return nil, err
+				}
+				off, err := store.PlannerOverrides()
 				still := 0
+				if _, found := off[r.name]; found {
+					still++
+				}
 				for _, job := range jobs {
 					if job.Owner == r.name {
 						still++

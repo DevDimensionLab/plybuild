@@ -29,8 +29,9 @@ PLY_LOOP_RUN_ID. It uses no model or shell. Exit 0 gives status ok, with the
 command's receipt as result when it writes one (see below). A nonzero exit gives
 command_failed with the last stderr line. max_duration bounds the process group.
 
-A failed model or ply run sends its owner a message unless an earlier failure
-message for this job and owner is unfinished. delivery records the attempt.
+A failed model or ply run sends its owner a message unless waking is off for
+the plan agent or an earlier failure message for this job and owner is unfinished.
+delivery records the attempt.
 
 A wake job checks whether to compact its owner or send a message about available work.
 It starts no agent.
@@ -175,7 +176,7 @@ func newLoopCommand(messages agentMessageDependencies, state stateDirectory, exe
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	parent.AddCommand(jobs)
+	parent.AddCommand(jobs, newLoopPlannerCommand(d))
 	work := systemWorktreeDependencies()
 	var worktrees loopWorktrees
 	open := func(id string) (loop.Store, error) {
