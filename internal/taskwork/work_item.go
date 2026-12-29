@@ -159,9 +159,10 @@ type TaskWorktreeMutationResult struct {
 }
 
 type EpicListResult struct {
-	Creations []EpicCreateOperation
-	Workspace string
-	Epics     []EpicRecord
+	Creations       []EpicCreateOperation
+	Workspace       string
+	Epics           []EpicRecord
+	ProjectOutcomes []workspace.ProjectOutcome
 }
 type TaskListResult struct {
 	Lifecycles    WorkItemLifecycles

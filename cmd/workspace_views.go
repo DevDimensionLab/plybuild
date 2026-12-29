@@ -223,24 +223,38 @@ func validateViewSince(value string) error {
 func newWorkspaceWorktreesCommand(d taskwork.Dependencies) *cobra.Command {
 	parent := &cobra.Command{Use: "worktree", Short: "Inspect local worktrees and their registered owners", Long: "Inspect worktrees in registered repositories. This inventory never fetches, prunes, repairs or removes worktrees."}
 	var inspect bool
-	c := &cobra.Command{Use: "list", Short: "Observe worktrees in registered local repositories", Long: "Read the local Git worktree inventory, registered ownership and commit times. A worktree a Task owns has owner_task with task_id, project_id, repo_id, parent_epic_id, lifecycle and title as task list reports them, also for an archived Task; other worktrees have owner_task null. clean, ahead, behind and merged_into_base stay null with freshness unknown unless --inspect reads each work tree (git status) and compares it with its base; that costs about a second per checkout of a large repository, so limit it with --repo. Missing or inaccessible facts remain unknown; no fetch, locks or cleanup are performed.", Example: "  ply workspace worktree list --format json\n  ply workspace worktree list --project ply --repo ply --inspect", Args: func(c *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "list", Short: "Observe worktrees in registered local repositories", Long: "Read the local Git worktree inventory, registered ownership and commit times. A worktree a Task owns has owner_task with task_id, project_id, repo_id, parent_epic_id, lifecycle and title as task list reports them, also for an archived Task; other worktrees have owner_task null. clean, ahead, behind and merged_into_base stay null with freshness unknown unless --inspect reads each work tree (git status) and compares it with its base; that costs about a second per checkout of a large repository, so limit it with --repo. Missing or inaccessible facts remain unknown; no fetch, locks or cleanup are performed. Multi-Project JSON reports a project_outcomes entry for each Project.", Example: "  ply workspace worktree list --format json\n  ply workspace worktree list --project ply --repo ply --inspect", Args: func(c *cobra.Command, args []string) error {
 		if err := viewNoArgs(c, args); err != nil {
 			return err
 		}
 		return viewTaskFilters(c).Validate()
 	}}
 	c.RunE = func(c *cobra.Command, args []string) error {
-		s, err := workspaceview.LoadSnapshot(d)
+		project := viewString(c, "project")
+		var s *workspaceview.Snapshot
+		var err error
+		if project == "" {
+			s, err = workspaceview.LoadProjectListSnapshot(d, false)
+		} else {
+			s, err = workspaceview.LoadSnapshot(d)
+		}
 		if err != nil {
 			return err
 		}
-		r, err := workspaceview.ListWorktrees(d, s, workspaceview.WorktreeOptions{ProjectID: viewString(c, "project"), RepoID: viewString(c, "repo"), Inspect: inspect})
+		r, err := workspaceview.ListWorktrees(d, s, workspaceview.WorktreeOptions{ProjectID: project, RepoID: viewString(c, "repo"), Inspect: inspect})
 		if err != nil {
 			return err
 		}
 		rows := []string{}
 		for _, wt := range r.Worktrees {
 			rows = append(rows, wt.Locator)
+		}
+		if viewFormat(c) == "text" {
+			for _, outcome := range r.ProjectOutcomes {
+				if outcome.Outcome == "error" {
+					fmt.Fprintf(c.ErrOrStderr(), "Project %s: %s\n", outcome.Project, outcome.Error)
+				}
+			}
 		}
 		return writeView(c, r, "Local worktrees in Ply workspace "+s.Workspace.Root+":", rows)
 	}
@@ -338,7 +352,7 @@ func addWorkspaceEpicReadCommands(epic *cobra.Command, d taskwork.Dependencies) 
 		}
 		addViewFormat(c)
 		c.Flags().String("project", "", "filter by Project ID")
-		c.Long += " JSON includes current registered bases, worktrees, lifecycle and Task progress counts, including empty Epics. No live Git checks are performed."
+		c.Long += " JSON includes current registered bases, worktrees, lifecycle and Task progress counts, including empty Epics. Multi-Project JSON reports a project_outcomes entry for each Project. No live Git checks are performed."
 		c.Example += "\n  ply workspace epic list --format json\n  ply workspace epic list --project ply"
 		originalRun := c.RunE
 		c.Args = func(c *cobra.Command, args []string) error {

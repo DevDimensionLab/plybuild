@@ -811,7 +811,7 @@ func TestAgentStatusListOfSeveralProjectsIsTheirSingleListsInTheGivenOrder(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if keys := planKeys(t, out); !reflect.DeepEqual(keys, []string{"kind", "schema_version", "projects", "observed_at", "items", "invalid"}) {
+	if keys := planKeys(t, out); !reflect.DeepEqual(keys, []string{"kind", "schema_version", "projects", "project_outcomes", "observed_at", "items", "invalid"}) {
 		t.Fatalf("keys %v", keys)
 	}
 	order, items := multiProjectRows(t, out, "items")
@@ -854,10 +854,14 @@ func TestAgentStatusListOfSeveralProjectsReportsAnUnreadableProjectUnderInvalid(
 	if err := os.WriteFile(filepath.Join(root, "b", "data", "agent-status"), []byte("not a directory"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := runAgentStatus(t, root, "set", "--project", "a", "--actor", "codex:fixture", "--pane", "w1:p1", "--state", "working", "--for", "1h"); err != nil {
+		t.Fatal(err)
+	}
 	out, err := runAgentStatus(t, root, "list", "--project", "a", "--project", "b", "--format", "json")
 	if err != nil {
 		t.Fatalf("list %v", err)
 	}
+	assertProjectOutcomes(t, out, "items", err)
 	_, invalid := multiProjectRows(t, out, "invalid")
 	if len(invalid["b"]) != 1 || invalid["b"][0]["file"] != "" || !strings.HasPrefix(invalid["b"][0]["error"].(string), "agent_status_io_error: ") {
 		t.Fatalf("list %s", out)

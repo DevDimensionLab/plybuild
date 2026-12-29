@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -173,16 +174,11 @@ func newAgentDefinitionCommands(d workspace.Dependencies) []*cobra.Command {
 	define.Flags().StringVar(&project, "project", "", "Project ID")
 	definition := &cobra.Command{Use: "definition", Short: "Read or remove agent definitions"}
 	definition.PersistentFlags().StringVar(&project, "project", "", "Project ID")
-	for _, operation := range []string{"show", "list", "remove"} {
+	definition.AddCommand(newAgentDefinitionListCommand(d))
+	for _, operation := range []string{"show", "remove"} {
 		op := operation
-		args := cobra.ExactArgs(1)
-		use := op + " <name>"
-		if op == "list" {
-			args = cobra.NoArgs
-			use = op
-		}
 		format := "json"
-		command := &cobra.Command{Use: use, Short: strings.ToUpper(op[:1]) + op[1:] + " agent definitions", Args: args, RunE: func(c *cobra.Command, args []string) error {
+		command := &cobra.Command{Use: op + " <name>", Short: strings.ToUpper(op[:1]) + op[1:] + " agent definitions", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
 			if format != "json" {
 				return fmt.Errorf("--format %s is not supported; agent definitions have only json", format)
 			}
@@ -190,28 +186,9 @@ func newAgentDefinitionCommands(d workspace.Dependencies) []*cobra.Command {
 			if err != nil {
 				return err
 			}
-			if op == "list" && project == "" {
-				agents := []workspacedef.Agent{}
-				for _, p := range defs.Projects {
-					agents = append(agents, p.Agents...)
-				}
-				return writeAssignmentJSON(c.OutOrStdout(), agents)
-			}
-			var p *workspacedef.Project
-			if op == "list" {
-				p, err = selectAgentProject(defs, project)
-			} else {
-				p, err = selectNamedAgentProject(defs, project, args[0])
-			}
+			p, err := selectNamedAgentProject(defs, project, args[0])
 			if err != nil {
 				return err
-			}
-			if op == "list" {
-				agents := p.Agents
-				if agents == nil {
-					agents = []workspacedef.Agent{}
-				}
-				return writeAssignmentJSON(c.OutOrStdout(), agents)
 			}
 			a, err := findAgentDefinition(p, args[0])
 			if err != nil {
@@ -242,6 +219,83 @@ func newAgentDefinitionCommands(d workspace.Dependencies) []*cobra.Command {
 		definition.AddCommand(command)
 	}
 	return []*cobra.Command{define, definition}
+}
+
+func newAgentDefinitionListCommand(d workspace.Dependencies) *cobra.Command {
+	var projects []string
+	var format string
+	command := &cobra.Command{
+		Use: "list", Short: "List agent definitions", Args: cobra.NoArgs,
+		Long: "Repeat --project to list several Projects in the given order. JSON then has projects, project_outcomes and items, with project_id on each item.",
+		RunE: func(c *cobra.Command, _ []string) error {
+			if format != "json" {
+				return fmt.Errorf("--format %s is not supported; agent definitions have only json", format)
+			}
+			if problem := repeatedFlagProblem("project", projects); problem != "" {
+				return errors.New(problem)
+			}
+			_, defs, err := agentDefinitions(d)
+			if err != nil {
+				return err
+			}
+			if len(projects) == 0 {
+				agents := []workspacedef.Agent{}
+				for _, p := range defs.Projects {
+					agents = append(agents, p.Agents...)
+				}
+				return writeAssignmentJSON(c.OutOrStdout(), agents)
+			}
+			type item struct {
+				ProjectID string `json:"project_id"`
+				workspacedef.Agent
+			}
+			selected := make([]*workspacedef.Project, 0, len(projects))
+			for _, id := range projects {
+				p, err := selectAgentProject(defs, id)
+				if err != nil {
+					return fmt.Errorf("project %s is not registered", id)
+				}
+				selected = append(selected, p)
+			}
+			if len(selected) == 1 {
+				return writeAssignmentJSON(c.OutOrStdout(), append([]workspacedef.Agent{}, selected[0].Agents...))
+			}
+			items := []item{}
+			outcomes := make([]workspace.ProjectOutcome, 0, len(selected))
+			for _, p := range selected {
+				err := validateProjectAgentDefinitions(p)
+				outcomes = append(outcomes, workspace.NewProjectOutcome(workspace.ProjectID(p.ID), "agent_definition_invalid", err))
+				if err != nil {
+					continue
+				}
+				for _, agent := range p.Agents {
+					items = append(items, item{p.ID, agent})
+				}
+			}
+			return writeAssignmentJSON(c.OutOrStdout(), struct {
+				Projects        []string                   `json:"projects"`
+				ProjectOutcomes []workspace.ProjectOutcome `json:"project_outcomes"`
+				Items           []item                     `json:"items"`
+			}{projects, outcomes, items})
+		},
+	}
+	command.Flags().StringArrayVar(&projects, "project", nil, "Project ID (repeatable)")
+	command.Flags().StringVar(&format, "format", "json", "output format (only json)")
+	return command
+}
+
+func validateProjectAgentDefinitions(p *workspacedef.Project) error {
+	names := map[string]bool{}
+	for _, agent := range p.Agents {
+		if names[agent.Name] {
+			return fmt.Errorf("duplicate agent definition %s", agent.Name)
+		}
+		if err := validateAgentDefinition(agent, *p); err != nil {
+			return fmt.Errorf("agent %s: %w", agent.Name, err)
+		}
+		names[agent.Name] = true
+	}
+	return nil
 }
 
 func selectNamedAgentProject(defs *workspacedef.Definitions, project, name string) (*workspacedef.Project, error) {

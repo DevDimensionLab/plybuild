@@ -4466,7 +4466,7 @@
           },
           {
             "annotations": {},
-            "default": "",
+            "default": "[]",
             "deprecated": "",
             "hidden": false,
             "name": "project",
@@ -4474,8 +4474,8 @@
             "scope": "local",
             "shorthand": "",
             "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "registered project ID (required)"
+            "type": "stringArray",
+            "usage": "registered Project ID (required, repeatable)"
           },
           {
             "annotations": {},
@@ -4510,7 +4510,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read-only discovery in immutable question-ID order. Every state is included by default: waiting_for_answer, answered, agent_received, agent_reported_continued and withdrawn. Filter by --state and/or --changed-since (inclusive). --limit is 1-20 (default 20). Pass next_cursor as --cursor with the same filters until complete is true. complete means the page scan finished successfully, not a transactional snapshot; a new poll starts from the beginning. A failed scan returns an error and no page, never a partial list.",
+        "long": "Read-only discovery in immutable question-ID order. Every state is included by default: waiting_for_answer, answered, agent_received, agent_reported_continued and withdrawn. Filter by --state and/or --changed-since (inclusive). --limit is 1-20 (default 20). Pass next_cursor as --cursor with the same filters until complete is true. complete means the page scan finished successfully, not a transactional snapshot; a new poll starts from the beginning. A failed scan for one Project returns no page for that Project.\nRepeat --project to read a page per Project. The combined JSON has projects and project_outcomes in flag order, the unchanged questions in that same order with scope.project_id on each row, and next_cursors keyed by Project for pages with more results. To continue, call list with one --project at a time, the same filters, and that Project's value from next_cursors as --cursor.",
         "path": "ply workflow input list",
         "runnable": true,
         "short": "List a project's questions in every state, one page at a time",
@@ -6854,7 +6854,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "List Epics registered in the containing Ply workspace; --all also lists the archived Epics that ply workspace clean moved to the archive. JSON includes current registered bases, worktrees, lifecycle and Task progress counts, including empty Epics. No live Git checks are performed.",
+        "long": "List Epics registered in the containing Ply workspace; --all also lists the archived Epics that ply workspace clean moved to the archive. JSON includes current registered bases, worktrees, lifecycle and Task progress counts, including empty Epics. Multi-Project JSON reports a project_outcomes entry for each Project. No live Git checks are performed.",
         "path": "ply workspace epic list",
         "runnable": true,
         "short": "List registered Epics",
@@ -13591,7 +13591,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read the local Git worktree inventory, registered ownership and commit times. A worktree a Task owns has owner_task with task_id, project_id, repo_id, parent_epic_id, lifecycle and title as task list reports them, also for an archived Task; other worktrees have owner_task null. clean, ahead, behind and merged_into_base stay null with freshness unknown unless --inspect reads each work tree (git status) and compares it with its base; that costs about a second per checkout of a large repository, so limit it with --repo. Missing or inaccessible facts remain unknown; no fetch, locks or cleanup are performed.",
+        "long": "Read the local Git worktree inventory, registered ownership and commit times. A worktree a Task owns has owner_task with task_id, project_id, repo_id, parent_epic_id, lifecycle and title as task list reports them, also for an archived Task; other worktrees have owner_task null. clean, ahead, behind and merged_into_base stay null with freshness unknown unless --inspect reads each work tree (git status) and compares it with its base; that costs about a second per checkout of a large repository, so limit it with --repo. Missing or inaccessible facts remain unknown; no fetch, locks or cleanup are performed. Multi-Project JSON reports a project_outcomes entry for each Project.",
         "path": "ply workspace worktree list",
         "runnable": true,
         "short": "Observe worktrees in registered local repositories",
@@ -18354,7 +18354,7 @@
           },
           {
             "annotations": {},
-            "default": "",
+            "default": "[]",
             "deprecated": "",
             "hidden": false,
             "name": "project",
@@ -18362,8 +18362,8 @@
             "scope": "local",
             "shorthand": "",
             "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+            "type": "stringArray",
+            "usage": "Project ID, repeatable (default: the Project whose wrapper contains the current directory)"
           },
           {
             "annotations": {},
@@ -18385,7 +18385,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Filters select runs before the newest of each path is taken; --all lists every kept run.\nRuns whose publication.json cannot be read are listed under invalid. Review runs show linked deliveries and backlog items when present. JSON includes linked commits as commits: [{repo, oid, committed_at}]. Use ply delivery list for delivery status and installation time.",
+        "long": "Filters select runs before the newest of each path is taken; --all lists every kept run.\nRuns whose publication.json cannot be read are listed under invalid. Review runs show linked deliveries and backlog items when present. JSON includes linked commits as commits: [{repo, oid, committed_at}]. Use ply delivery list for delivery status and installation time.\nRepeat --project to list several Projects in the given order. JSON has projects instead of project a project_outcomes result for each Project, and project_id on every item and invalid entry. Text lines start with the Project ID.",
         "path": "ply publication list",
         "runnable": true,
         "short": "List the newest run of every path, newest first",
@@ -22928,6 +22928,19 @@
             "shorthand_deprecated": "",
             "type": "bool",
             "usage": "help for list"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "Project ID (repeatable)"
           }
         ],
         "has_args_validator": true,
@@ -22936,7 +22949,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "",
+        "long": "Repeat --project to list several Projects in the given order. JSON then has projects, project_outcomes and items, with project_id on each item.",
         "path": "ply agent definition list",
         "runnable": true,
         "short": "List agent definitions",
@@ -24165,7 +24178,7 @@
           },
           {
             "annotations": {},
-            "default": "",
+            "default": "[]",
             "deprecated": "",
             "hidden": false,
             "name": "project",
@@ -24173,8 +24186,8 @@
             "scope": "local",
             "shorthand": "",
             "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "Project ID (default: the Project whose wrapper contains the current directory)"
+            "type": "stringArray",
+            "usage": "Project ID, repeatable (default: the Project whose wrapper contains the current directory)"
           },
           {
             "annotations": {},
@@ -24209,7 +24222,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Unreadable plans, invalid entries in the question directory and unreadable cards that wait for an answer are listed under invalid, also with --status and --ref. --ref matches refs on the plan or any step exactly; repeated values match when any one is present.\nText lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a linked card waits for an answer. Each JSON item lists these card IDs in waiting_questions.",
+        "long": "Unreadable plans, invalid entries in the question directory and unreadable cards that wait for an answer are listed under invalid, also with --status and --ref. --ref matches refs on the plan or any step exactly; repeated values match when any one is present.\nText lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a linked card waits for an answer. Each JSON item lists these card IDs in waiting_questions.\nRepeat --project to list several Projects in the given order. JSON has projects instead of project a project_outcomes result for each Project, and project_id on every item and invalid entry. Text lines start with the Project ID.",
         "path": "ply plan list",
         "runnable": true,
         "short": "List the latest revision of every plan, most recently updated first",
@@ -24279,7 +24292,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Files that cannot be read are listed under invalid. Text lines are <actor> <state> <pane> [<ref>] until <expires_at>, with (expired) when it has passed.\nWith --project repeated, the posts of every Project are listed in the order given, with one observed_at: JSON has projects instead of project, and every item and invalid entry has project_id. A Project whose posts cannot be read has one invalid entry with an empty file. Text lines start with the Project ID.",
+        "long": "Files that cannot be read are listed under invalid. Text lines are <actor> <state> <pane> [<ref>] until <expires_at>, with (expired) when it has passed.\nWith --project repeated, the posts of every Project are listed in the order given, with one observed_at: JSON has projects instead of project, project_outcomes lists each Project result, and every item and invalid entry has project_id. A Project whose posts cannot be read has one invalid entry with an empty file. Text lines start with the Project ID.",
         "path": "ply agent-status list",
         "runnable": true,
         "short": "List every post of the Project by actor, with expiry computed now",
@@ -26539,154 +26552,6 @@
             "default": "",
             "deprecated": "",
             "hidden": false,
-            "name": "from",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "only messages from this sender and Assignments it started an agent for"
-          },
-          {
-            "annotations": {
-              "cobra_annotation_flag_set_by_cobra": [
-                "true"
-              ]
-            },
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "help",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "h",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "help for list"
-          },
-          {
-            "annotations": {},
-            "default": "[]",
-            "deprecated": "",
-            "hidden": false,
-            "name": "project",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "stringArray",
-            "usage": "Project ID, repeatable (default: the Project whose wrapper contains the current directory)"
-          },
-          {
-            "annotations": {},
-            "default": "[]",
-            "deprecated": "",
-            "hidden": false,
-            "name": "ref",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "stringArray",
-            "usage": "only Assignments that carry this ref or have it as ID (repeatable: all must be present)"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "since",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "only Assignments updated after this RFC3339 timestamp"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
-            "name": "to",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "only messages to this recipient"
-          },
-          {
-            "annotations": {},
-            "default": "false",
-            "deprecated": "",
-            "hidden": false,
-            "name": "undelivered",
-            "no_opt_default": "true",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "bool",
-            "usage": "only available messages that have not reached their recipient's terminal"
-          },
-          {
-            "annotations": {},
-            "default": "available",
-            "deprecated": "",
-            "hidden": false,
-            "name": "view",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "available, taken, archive or all"
-          }
-        ],
-        "has_args_validator": true,
-        "has_persistent_post_run": false,
-        "has_persistent_pre_run": false,
-        "has_post_run": false,
-        "has_pre_run": false,
-        "hidden": false,
-        "long": "List the Assignments of one view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view.\ninvalid lists the files the list read and could not use. A list reads only what it needs: the available and taken views read only open Assignments, and --to and --ref leave out an Assignment before its lifecycle is read. A lifecycle or delivery file whose Assignment is gone is ignored.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, an Assignment with refs has refs:<ref>,<ref> right before the title, and an Assignment Ply started an agent for has started_agent:<name> after refs, right before the title.\nJSON items have read_at (RFC3339 or null) and, when Ply started an agent for the Assignment, started_agent as show gives it, also in the archive. Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp. updated_at is the latest of the lifecycle change, the read mark and, for a message, its last logged delivery attempt (delivery.at); a run that only moves last_checked_at does not change it.\nJSON items have delivery, null unless the item is a message: outcome and reason of the last delivery attempt, at, last_checked_at (the last time Ply tried with the same result), attempts and retry, true when Ply tries again by itself. outcome is delivered, not_delivered, unknown, stored_for_owner, stored_for_ply, none (no attempt logged) or log_unreadable. Readers must accept outcomes and reasons they do not know.\n--from <name> keeps the messages from name and the Assignments whose started_agent has by name, the agent that started an agent for them with ply agent assignment.\n--undelivered keeps the available messages that have not reached their recipient's terminal: outcome is not delivered or stored_for_owner. Their text lines have delivery:<outcome>[:<reason>] before to:. With --from <name> it is what a sender still waits to get delivered; --view taken --from <name> is what was taken and is not done.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.\nWith --project repeated, the Assignments of every Project are listed in the order given, each as its own list would show it, and the filters apply to all: JSON has projects instead of project, and every item and invalid entry has project_id. A Project whose Assignments cannot be read has one invalid entry with an empty file. Text lines start with the Project ID.",
-        "path": "ply assignment list",
-        "runnable": true,
-        "short": "List Assignments by number, and files that cannot be read",
-        "suggest_for": null,
-        "traverse_children": false,
-        "use": "list [--view available|taken|archive|all] [--ref <ref>]... [--to <name>] [--from <name>] [--since <RFC3339>] [--undelivered]"
-      },
-      "kind": "command_added",
-      "path": "ply assignment list"
-    },
-    {
-      "after": {
-        "aliases": null,
-        "annotations": {},
-        "deprecated": "",
-        "disable_flag_parsing": false,
-        "disable_flags_in_use_line": false,
-        "example": "",
-        "flags": [
-          {
-            "annotations": {},
-            "default": "text",
-            "deprecated": "",
-            "hidden": false,
-            "name": "format",
-            "no_opt_default": "",
-            "scope": "local",
-            "shorthand": "",
-            "shorthand_deprecated": "",
-            "type": "string",
-            "usage": "output format (text or json)"
-          },
-          {
-            "annotations": {},
-            "default": "",
-            "deprecated": "",
-            "hidden": false,
             "name": "group",
             "no_opt_default": "",
             "scope": "local",
@@ -26755,6 +26620,154 @@
       },
       "kind": "command_added",
       "path": "ply backlog archive"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "from",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "only messages from these senders and Assignments they started an agent for (repeatable)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "Project ID, repeatable (default: the Project whose wrapper contains the current directory)"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "ref",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "only Assignments that carry this ref or have it as ID (repeatable: all must be present)"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "since",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only Assignments updated after this RFC3339 timestamp"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "to",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "only messages to these recipients (repeatable)"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "undelivered",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "only available messages that have not reached their recipient's terminal"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "view",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "available (default), taken, archive or all (repeatable)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "List Assignments by view: available (default) are not taken and not done, taken are being worked on, archive are done, all is every view.\nRepeat --view, --from or --to to match any value within that filter. A list with multiple views has views instead of view in JSON. Each Assignment appears once.\ninvalid lists the files the list read and could not use. A list reads only what it needs: the available and taken views read only open Assignments, and --to and --ref leave out an Assignment before its lifecycle is read. A lifecycle or delivery file whose Assignment is gone is ignored.\nText lines are <id> <created_at> <repos> <title>; other views than available add <state> <taken_at|done_at|-> before the title. A message has to:<name> from:<name> right before the title, an Assignment with refs has refs:<ref>,<ref> right before the title, and an Assignment Ply started an agent for has started_agent:<name> after refs, right before the title.\nJSON items have read_at (RFC3339 or null) and, when Ply started an agent for the Assignment, started_agent as show gives it, also in the archive. Text lists show read_at for messages to owner. --since keeps items whose updated_at is after the timestamp. updated_at is the latest of the lifecycle change, the read mark and, for a message, its last logged delivery attempt (delivery.at); a run that only moves last_checked_at does not change it.\nJSON items have delivery, null unless the item is a message: outcome and reason of the last delivery attempt, at, last_checked_at (the last time Ply tried with the same result), attempts and retry, true when Ply tries again by itself. outcome is delivered, not_delivered, unknown, stored_for_owner, stored_for_ply, none (no attempt logged) or log_unreadable. Readers must accept outcomes and reasons they do not know.\n--from <name> keeps the messages from name and the Assignments whose started_agent has by name, the agent that started an agent for them with ply agent assignment.\n--undelivered keeps the available messages that have not reached their recipient's terminal: outcome is not delivered or stored_for_owner. Their text lines have delivery:<outcome>[:<reason>] before to:. With --from <name> it is what a sender still waits to get delivered; --view taken --from <name> is what was taken and is not done.\nWith --ref only Assignments that carry that ref are listed, compared exactly; repeated, all must be present. An Assignment whose own ID is the ref also matches, so --ref ASSIGNMENT-7 lists ASSIGNMENT-7 and everything that refers to it. A ref is one line of at most 200 characters without control characters.\nWith --project repeated, the Assignments of every Project are listed in the order given, each as its own list would show it, and the filters apply to all: JSON has projects instead of project, project_outcomes lists each Project result, and every item and invalid entry has project_id. A Project whose Assignments cannot be read has one invalid entry with an empty file. Text lines start with the Project ID.",
+        "path": "ply assignment list",
+        "runnable": true,
+        "short": "List Assignments by number, and files that cannot be read",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list [--view available|taken|archive|all]... [--ref <ref>]... [--to <name>]... [--from <name>]... [--since <RFC3339>] [--undelivered]"
+      },
+      "kind": "command_added",
+      "path": "ply assignment list"
     },
     {
       "after": {

@@ -143,6 +143,9 @@
         "scope": {
           "$ref": "#/$defs/epic_scope"
         },
+        "project_outcomes": {
+          "$ref": "#/$defs/project_outcomes"
+        },
         "epics": {
           "type": "array",
           "items": {
@@ -411,6 +414,9 @@
         "as_of": {
           "type": "string",
           "format": "date-time"
+        },
+        "project_outcomes": {
+          "$ref": "#/$defs/project_outcomes"
         },
         "worktrees": {
           "type": "array",
@@ -796,6 +802,19 @@
     }
   ],
   "$defs": {
+    "project_outcomes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["project", "outcome", "error_code", "error"],
+        "properties": {
+          "project": {"type": "string"},
+          "outcome": {"type": "string"},
+          "error_code": {"type": "string"},
+          "error": {"type": "string"}
+        }
+      }
+    },
     "workspace": {
       "type": "object",
       "required": [

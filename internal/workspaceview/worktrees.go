@@ -1,7 +1,10 @@
 package workspaceview
 
 import (
+	"errors"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -59,14 +62,15 @@ type WorktreeRepository struct {
 	Reasons   []string `json:"reasons"`
 }
 type WorktreeListResult struct {
-	Kind          string               `json:"kind"`
-	SchemaVersion int                  `json:"schema_version"`
-	Workspace     WorkspaceRef         `json:"workspace"`
-	AsOf          string               `json:"as_of"`
-	Worktrees     []WorktreeItem       `json:"worktrees"`
-	Repositories  []WorktreeRepository `json:"repositories"`
-	Freshness     string               `json:"freshness"`
-	Reasons       []string             `json:"reasons"`
+	Kind            string                     `json:"kind"`
+	SchemaVersion   int                        `json:"schema_version"`
+	Workspace       WorkspaceRef               `json:"workspace"`
+	AsOf            string                     `json:"as_of"`
+	Worktrees       []WorktreeItem             `json:"worktrees"`
+	Repositories    []WorktreeRepository       `json:"repositories"`
+	Freshness       string                     `json:"freshness"`
+	Reasons         []string                   `json:"reasons"`
+	ProjectOutcomes []workspace.ProjectOutcome `json:"project_outcomes,omitempty"`
 }
 type inventoryOwner struct {
 	kind, id, ref, common string
@@ -95,9 +99,24 @@ func ListWorktrees(d taskwork.Dependencies, s *Snapshot, o WorktreeOptions) (Wor
 		repo    workspace.RepoID
 	}
 	var members []member
+	outcomeIndex := map[workspace.ProjectID]int{}
 	for _, project := range s.Projects.Projects {
 		if o.ProjectID != "" && string(project.ID) != o.ProjectID {
 			continue
+		}
+		if o.RepoID != "" && !slices.Contains(project.RepoIDs, workspace.RepoID(o.RepoID)) {
+			continue
+		}
+		i := slices.IndexFunc(s.ProjectOutcomes, func(outcome workspace.ProjectOutcome) bool {
+			return outcome.Project == project.ID
+		})
+		if i >= 0 {
+			outcomeIndex[project.ID] = len(out.ProjectOutcomes)
+			out.ProjectOutcomes = append(out.ProjectOutcomes, s.ProjectOutcomes[i])
+			if s.ProjectOutcomes[i].Outcome == "error" {
+				out.Freshness = "unknown"
+				continue
+			}
 		}
 		for _, id := range project.RepoIDs {
 			if o.RepoID != "" && string(id) != o.RepoID {
@@ -139,6 +158,12 @@ func ListWorktrees(d taskwork.Dependencies, s *Snapshot, o WorktreeOptions) (Wor
 		out.Worktrees = append(out.Worktrees, inventory.worktrees...)
 		if inventory.repository.Freshness != "fresh" {
 			out.Freshness = "unknown"
+			project := workspace.ProjectID(inventory.repository.ProjectID)
+			index, found := outcomeIndex[project]
+			if found && len(inventory.worktrees) == 0 && len(inventory.repository.Reasons) != 0 && out.ProjectOutcomes[index].Outcome == "ok" {
+				reason := strings.Join(inventory.repository.Reasons, "; ")
+				out.ProjectOutcomes[index] = workspace.NewProjectOutcome(project, "worktree_inventory_unavailable", errors.New(reason))
+			}
 		}
 	}
 	sort.Slice(out.Worktrees, func(i, j int) bool {
@@ -164,6 +189,9 @@ func ListWorktrees(d taskwork.Dependencies, s *Snapshot, o WorktreeOptions) (Wor
 		for i := range out.Worktrees {
 			out.Worktrees[i].OwnerFreshness = "unknown"
 		}
+	}
+	if len(out.ProjectOutcomes) < 2 {
+		out.ProjectOutcomes = nil
 	}
 	out.Reasons = append(out.Reasons, s.Reasons...)
 	return out, nil

@@ -286,22 +286,27 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 	input.AddCommand(newWorkflowInputAskCommand(d, display))
 
 	var listFlags inputFlags
-	var project, state, changedSince, cursor string
+	var projects []string
+	var state, changedSince, cursor string
 	var limit int
 	list := &cobra.Command{
-		Use:     "list",
-		Short:   "List a project's questions in every state, one page at a time",
-		Long:    "Read-only discovery in immutable question-ID order. Every state is included by default: waiting_for_answer, answered, agent_received, agent_reported_continued and withdrawn. Filter by --state and/or --changed-since (inclusive). --limit is 1-20 (default 20). Pass next_cursor as --cursor with the same filters until complete is true. complete means the page scan finished successfully, not a transactional snapshot; a new poll starts from the beginning. A failed scan returns an error and no page, never a partial list.",
+		Use:   "list",
+		Short: "List a project's questions in every state, one page at a time",
+		Long: "Read-only discovery in immutable question-ID order. Every state is included by default: waiting_for_answer, answered, agent_received, agent_reported_continued and withdrawn. Filter by --state and/or --changed-since (inclusive). --limit is 1-20 (default 20). Pass next_cursor as --cursor with the same filters until complete is true. complete means the page scan finished successfully, not a transactional snapshot; a new poll starts from the beginning. A failed scan for one Project returns no page for that Project.\n" +
+			"Repeat --project to read a page per Project. The combined JSON has projects and project_outcomes in flag order, the unchanged questions in that same order with scope.project_id on each row, and next_cursors keyed by Project for pages with more results. To continue, call list with one --project at a time, the same filters, and that Project's value from next_cursors as --cursor.",
 		Example: "  ply workflow input list --workspace /physical/workspace --project ply --format json\n  ply workflow input list --workspace /physical/workspace --project ply --state waiting_for_answer --limit 20 --cursor NEXT_CURSOR",
 		Args:    exactArgs(0, "list takes no positional arguments"),
 		RunE: func(c *cobra.Command, _ []string) error {
 			if e := listFlags.check(true); e != nil {
 				return e
 			}
-			if project == "" {
+			if len(projects) == 0 {
 				return inputInvalid("--project is required")
 			}
-			q := humaninput.ListQuery{ProjectID: project, Limit: limit}
+			if problem := repeatedFlagProblem("project", projects); problem != "" {
+				return inputInvalid(problem)
+			}
+			q := humaninput.ListQuery{ProjectID: projects[0], Limit: limit}
 			if c.Flags().Changed("limit") && limit == 0 {
 				return inputInvalid("--limit must be between 1 and 20")
 			}
@@ -314,12 +319,33 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 			if cursor != "" {
 				q.Cursor = &cursor
 			}
-			out, e := humaninput.List(d, listFlags.workspace, q)
-			return writeInputOrArgs(c, listFlags.workspace, out, e)
+			if len(projects) == 1 {
+				out, err := humaninput.List(d, listFlags.workspace, q)
+				return writeInputOrArgs(c, listFlags.workspace, out, err)
+			}
+			pages, outcomes, err := humaninput.ListProjects(d, listFlags.workspace, q, projects)
+			if err != nil {
+				return writeInputOrArgs(c, listFlags.workspace, nil, err)
+			}
+			out := workflowInputCombinedList{
+				Kind: "ply.workflow.human-input-multi-project-list", SchemaVersion: humaninput.SchemaVersion,
+				Mode: humaninput.Mode, Workspace: listFlags.workspace, Projects: projects, ProjectOutcomes: outcomes,
+				State: q.State, ChangedSince: q.ChangedSince, Limit: limit, Cursor: q.Cursor,
+				Questions: []humaninput.Question{}, NextCursors: map[string]string{}, ObservedAtUTC: time.Now().UTC().Format(time.RFC3339Nano),
+			}
+			for _, page := range pages {
+				out.Questions = append(out.Questions, page.Questions...)
+				if page.NextCursor != nil {
+					out.NextCursors[page.ProjectID] = *page.NextCursor
+				}
+				out.ObservedAtUTC = page.ObservedAtUTC
+			}
+			out.Complete = len(pages) == len(projects) && len(out.NextCursors) == 0
+			return writeInputOrArgs(c, listFlags.workspace, out, nil)
 		},
 	}
 	configureInput(list, &listFlags, true)
-	list.Flags().StringVar(&project, "project", "", "registered project ID (required)")
+	list.Flags().StringArrayVar(&projects, "project", nil, "registered Project ID (required, repeatable)")
 	list.Flags().StringVar(&state, "state", "", "optional state filter")
 	list.Flags().StringVar(&changedSince, "changed-since", "", "include questions changed at or after this RFC 3339 timestamp")
 	list.Flags().IntVar(&limit, "limit", humaninput.DefaultListLimit, "rows per page, 1-20")
@@ -562,6 +588,23 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 	withdraw.Flags().StringVar(&reason, "reason", "", "why the question is no longer needed, at most 1000 codepoints")
 	input.AddCommand(withdraw)
 	return input
+}
+
+type workflowInputCombinedList struct {
+	Kind            string                     `json:"kind"`
+	SchemaVersion   int                        `json:"schema_version"`
+	Mode            string                     `json:"mode"`
+	Workspace       string                     `json:"workspace"`
+	Projects        []string                   `json:"projects"`
+	ProjectOutcomes []workspace.ProjectOutcome `json:"project_outcomes"`
+	State           *string                    `json:"state"`
+	ChangedSince    *string                    `json:"changed_since"`
+	Limit           int                        `json:"limit"`
+	Cursor          *string                    `json:"cursor"`
+	Questions       []humaninput.Question      `json:"questions"`
+	NextCursors     map[string]string          `json:"next_cursors"`
+	Complete        bool                       `json:"complete"`
+	ObservedAtUTC   string                     `json:"observed_at_utc"`
 }
 
 func isArgumentError(e error) bool {

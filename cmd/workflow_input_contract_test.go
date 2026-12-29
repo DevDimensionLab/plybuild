@@ -1390,3 +1390,78 @@ func TestWorkflowInputPlanLinksFollowUnansweredQuestions(t *testing.T) {
 		}
 	})
 }
+
+func TestWorkflowInputListRefusesUnknownAndRepeatedProjects(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	d := humaninput.Dependencies{Workspace: taskwork.SystemDependencies()}
+	for _, id := range []string{"b", "unknown"} {
+		out, err := hiRun(t, d, "list", "--workspace", root, "--project", id, "--project", "b")
+		if err == nil || len(out) != 0 || !strings.Contains(err.Error(), id) {
+			t.Fatalf("project %q: output %s, error %v", id, out, err)
+		}
+	}
+}
+
+func TestWorkflowInputListOfSeveralProjectsKeepsRowsAndPageCursors(t *testing.T) {
+	root := createWorkspaceWithQuestionRepos(t)
+	d := humaninput.SystemDependencies()
+	for _, id := range []string{"a", "b"} {
+		repo := id + "-app"
+		for _, activity := range []string{"first", "second"} {
+			_, err := humaninput.AskDraft(d, root, humaninput.QuestionDraft{
+				Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, ProjectID: id, RepoID: &repo,
+				OriginCWD: filepath.Join(root, id, "app"), PublicationKey: activity, ActivityID: activity,
+				ActivityTitle: "Review", Provider: "codex", Text: "Which draft?", Reason: "There are two drafts.",
+				AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	args := []string{"list", "--workspace", root, "--limit", "1"}
+	raw, err := hiRun(t, d, append(args, "--project", "b", "--project", "a")...)
+	var batch struct {
+		Projects    []string              `json:"projects"`
+		Questions   []humaninput.Question `json:"questions"`
+		NextCursors map[string]string     `json:"next_cursors"`
+		Complete    bool                  `json:"complete"`
+	}
+	if err != nil || json.Unmarshal(raw, &batch) != nil || len(batch.Questions) != 2 ||
+		!slices.Equal(batch.Projects, []string{"b", "a"}) || batch.Complete {
+		t.Fatalf("combined list: %s, %v", raw, err)
+	}
+	for i, id := range batch.Projects {
+		raw, err := hiRun(t, d, append(args, "--project", id)...)
+		var single humaninput.ListResult
+		if err != nil || json.Unmarshal(raw, &single) != nil || len(single.Questions) != 1 ||
+			single.NextCursor == nil || batch.NextCursors[id] != *single.NextCursor ||
+			!reflect.DeepEqual(batch.Questions[i], single.Questions[0]) {
+			t.Fatalf("combined row %d differs from %s: %s, %v", i, id, raw, err)
+		}
+		raw, err = hiRun(t, d, append(args, "--project", id, "--cursor", batch.NextCursors[id])...)
+		var next humaninput.ListResult
+		if err != nil || json.Unmarshal(raw, &next) != nil || len(next.Questions) != 1 || !next.Complete ||
+			next.Questions[0].QuestionID == single.Questions[0].QuestionID {
+			t.Fatalf("next page of %s: %s, %v", id, raw, err)
+		}
+	}
+}
+
+func TestWorkflowInputCombinedListIsolatesAnUnreadableProject(t *testing.T) {
+	root := createWorkspaceWithQuestionRepos(t)
+	d := humaninput.SystemDependencies()
+	repo := "a-app"
+	_, err := humaninput.AskDraft(d, root, humaninput.QuestionDraft{
+		Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, ProjectID: "a", RepoID: &repo,
+		OriginCWD: filepath.Join(root, "a", "app"), PublicationKey: "review", ActivityID: "review",
+		ActivityTitle: "Review", Provider: "codex", Text: "Which draft?", Reason: "There are two drafts.",
+		AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockProjectRegister(t, root, filepath.Join("work", "human-input", "v1", "questions"))
+	out, err := hiRun(t, d, "list", "--workspace", root, "--project", "a", "--project", "b")
+	assertProjectOutcomes(t, string(out), "questions", err)
+}

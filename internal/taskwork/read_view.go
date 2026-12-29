@@ -41,29 +41,15 @@ func ReadHistoryViewBasis(d Dependencies) (ReadViewBasisSnapshot, error) {
 }
 
 func readViewBasis(d Dependencies, snapshot func(Dependencies, string) ([]ProjectRegistry, error)) (ReadViewBasisSnapshot, error) {
-	var out ReadViewBasisSnapshot
-	root, err := containingRegistrationWorkspace(d)
+	out, err := beginReadViewBasis(d)
 	if err != nil {
 		return out, err
 	}
-	ws, err := workspace.ObserveWorkspaceRoot(d.Files, root)
-	if err != nil {
-		return out, err
-	}
-	if d.WorkItems == nil || d.Projects == nil {
-		return out, workspace.WorkError(workspace.ErrorWorkIO, "work-item and project readers are required", nil)
-	}
-	out.Workspace, out.Sources = ws, map[string]string{}
-	definitionsPath := filepath.Join(ws.Root, workspace.DefinitionsFile)
-	out.Sources[definitionsPath], err = readViewSource(d, definitionsPath)
-	if err != nil {
-		return out, err
-	}
+	ws := out.Workspace
 	works, err := workspace.DefinedWork(ws.Root)
 	if err != nil {
 		return out, err
 	}
-	out.registries, out.evidence = map[string]fs.FileInfo{}, map[string]bool{}
 	for _, work := range works {
 		info, err := d.Files.Lstat(work.Registry())
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -85,7 +71,124 @@ func readViewBasis(d Dependencies, snapshot func(Dependencies, string) ([]Projec
 		return out, err
 	}
 	out.Projects = workspace.ProjectSnapshot{Projects: projects, Repos: repos}
-	out.Sources[workspace.MarkerPath(ws.Root)] = ws.MarkerSHA256
+	recordReadViewSources(d, &out, lifecycles)
+	return out, nil
+}
+
+func beginReadViewBasis(d Dependencies) (ReadViewBasisSnapshot, error) {
+	var out ReadViewBasisSnapshot
+	root, err := containingRegistrationWorkspace(d)
+	if err != nil {
+		return out, err
+	}
+	ws, err := workspace.ObserveWorkspaceRoot(d.Files, root)
+	if err != nil {
+		return out, err
+	}
+	if d.WorkItems == nil || d.Projects == nil {
+		return out, workspace.WorkError(workspace.ErrorWorkIO, "work-item and project readers are required", nil)
+	}
+	out.Workspace, out.Sources = ws, map[string]string{}
+	definitionsPath := filepath.Join(ws.Root, workspace.DefinitionsFile)
+	out.Sources[definitionsPath], err = readViewSource(d, definitionsPath)
+	if err != nil {
+		return out, err
+	}
+	out.registries, out.evidence = map[string]fs.FileInfo{}, map[string]bool{}
+	return out, nil
+}
+
+// ReadProjectListBasis snapshots the readable Projects and reports failures of
+// their individual registries. A malformed workspace definition still fails the read.
+func ReadProjectListBasis(d Dependencies, history bool) (ReadViewBasisSnapshot, WorkItemLifecycles, []workspace.ProjectOutcome, error) {
+	out, err := beginReadViewBasis(d)
+	if err != nil {
+		return out, nil, nil, err
+	}
+	root := out.Workspace.Root
+	out.Projects, err = workspace.DefinedProjects(d.Dependencies, root)
+	if err != nil {
+		return out, nil, nil, err
+	}
+	var lifecycles WorkItemLifecycles
+	outcomes := make([]workspace.ProjectOutcome, 0, len(out.Projects.Projects))
+	for _, project := range out.Projects.Projects {
+		owner, lifecycle, info, err := readProjectListRegistry(d, root, project, history)
+		outcomes = append(outcomes, workspace.NewProjectOutcome(project.ID, "", err))
+		if err != nil {
+			if len(out.Projects.Projects) == 1 {
+				return out, nil, nil, err
+			}
+			continue
+		}
+		out.registries[owner.Work.Registry()] = info
+		out.Registries = append(out.Registries, owner)
+		lifecycles = append(lifecycles, lifecycle)
+	}
+	out.Registry = MergeRegistries(out.Registries)
+	identities, err := repohistory.CommonDirs(registryBindings(out.Registry, lifecycles))
+	if err != nil {
+		return out, nil, nil, workspace.WorkInvalidArguments("conflicting historical repository identity")
+	}
+	for i := range out.Projects.Repos {
+		repo := &out.Projects.Repos[i]
+		repo.GitCommonDir = identities[string(repo.ID)]
+	}
+	recordReadViewSources(d, &out, lifecycles)
+	if len(outcomes) < 2 {
+		outcomes = nil
+	}
+	return out, lifecycles, outcomes, nil
+}
+
+func readProjectListRegistry(d Dependencies, root string, project workspace.ProjectRecord, history bool) (ProjectRegistry, WorkItemLifecycleSnapshot, fs.FileInfo, error) {
+	work, err := project.Work(root)
+	if err != nil {
+		return ProjectRegistry{}, WorkItemLifecycleSnapshot{}, nil, err
+	}
+	info, err := d.Files.Lstat(work.Registry())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return ProjectRegistry{}, WorkItemLifecycleSnapshot{}, nil, err
+	}
+	registry, err := d.WorkItems.SnapshotRegistrations(work)
+	if err != nil {
+		return ProjectRegistry{}, WorkItemLifecycleSnapshot{}, nil, err
+	}
+	if history {
+		registry, err = registryWithArchive(d, work, registry)
+		if err != nil {
+			return ProjectRegistry{}, WorkItemLifecycleSnapshot{}, nil, err
+		}
+	}
+	lifecycle, err := ReadProjectLifecycle(work)
+	if err != nil {
+		return ProjectRegistry{}, WorkItemLifecycleSnapshot{}, nil, err
+	}
+	if err := ValidateReadViewLifecycle(registry, WorkItemLifecycles{lifecycle}, history); err != nil {
+		return ProjectRegistry{}, WorkItemLifecycleSnapshot{}, nil, err
+	}
+	return ProjectRegistry{Work: work, Registry: registry}, lifecycle, info, nil
+}
+
+func ValidateReadViewLifecycle(registry WorkItemRegistry, lifecycle WorkItemLifecycles, history bool) error {
+	known := map[string]bool{}
+	for _, task := range registry.Tasks {
+		known["task/"+string(task.ID)] = true
+	}
+	for _, epic := range registry.Epics {
+		known["epic/"+string(epic.ID)] = true
+	}
+	for _, event := range lifecycle.Events() {
+		archived := !history && lifecycle.State(event.SubjectKind, event.SubjectID) == LifecycleArchived
+		if !known[event.SubjectKind+"/"+event.SubjectID] && !archived {
+			return workspace.WorkError(workspace.ErrorWorkStoreConflict, "lifecycle history refers to an unregistered subject", nil)
+		}
+	}
+	return nil
+}
+
+func recordReadViewSources(d Dependencies, out *ReadViewBasisSnapshot, lifecycles WorkItemLifecycles) {
+	out.Sources[workspace.MarkerPath(out.Workspace.Root)] = out.Workspace.MarkerSHA256
 	out.Titles = make(map[TaskID]TaskListTitle, len(out.Registry.Tasks))
 	for _, owner := range out.Registries {
 		if owner.Registry.RawSHA256 == "" {
@@ -107,7 +210,6 @@ func readViewBasis(d Dependencies, snapshot func(Dependencies, string) ([]Projec
 			}
 		}
 	}
-	return out, nil
 }
 
 // CheckReadViewBasis detects register drift without decoding the registers a

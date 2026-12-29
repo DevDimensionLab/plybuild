@@ -549,3 +549,25 @@ func TestPlanReadbacksReportBrokenQuestionsAndKeepValidLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanListOfSeveralProjectsMatchesSingleLists(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	for _, id := range []string{"a", "b"} {
+		if _, err := runPlan(t, root, planV1Snapshot, "add", "--project", id, "--actor", "test", "--reason", "fixture"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkCombinedProjectRows(t, func(args ...string) (string, error) {
+		return runPlan(t, root, "", append([]string{"list", "--format", "json"}, args...)...)
+	}, "items")
+}
+
+func TestPlanCombinedListIsolatesAnUnreadableProject(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	addTestPlan(t, root)
+	blockProjectRegister(t, root, "plans")
+	out, err := runPlan(t, root, "", "list", "--format", "json", "--project", "a", "--project", "b")
+	assertProjectOutcomes(t, out, "items", err)
+}

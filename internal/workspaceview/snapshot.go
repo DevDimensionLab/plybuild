@@ -19,17 +19,18 @@ type WorkspaceRef struct {
 }
 
 type Snapshot struct {
-	Workspace     workspace.WorkspaceObservation
-	Projects      workspace.ProjectSnapshot
-	Registry      taskwork.WorkItemRegistry
-	Titles        map[taskwork.TaskID]taskwork.TaskListTitle
-	Lifecycle     taskwork.WorkItemLifecycles
-	Freshness     string
-	Reasons       []string
-	ObservedAtUTC string
-	basis         taskwork.ReadViewBasisSnapshot
-	process       *processHistory
-	liveProcess   map[taskwork.TaskID]ProcessFacts
+	Workspace       workspace.WorkspaceObservation
+	Projects        workspace.ProjectSnapshot
+	Registry        taskwork.WorkItemRegistry
+	Titles          map[taskwork.TaskID]taskwork.TaskListTitle
+	Lifecycle       taskwork.WorkItemLifecycles
+	Freshness       string
+	Reasons         []string
+	ObservedAtUTC   string
+	ProjectOutcomes []workspace.ProjectOutcome
+	basis           taskwork.ReadViewBasisSnapshot
+	process         *processHistory
+	liveProcess     map[taskwork.TaskID]ProcessFacts
 }
 
 // ProcessFacts is a batch adapter's contribution to the registered progress
@@ -69,28 +70,28 @@ func loadSnapshot(d taskwork.Dependencies, read func(taskwork.Dependencies) (tas
 	if err != nil {
 		return nil, err
 	}
-	// The lifecycle reader intentionally does not reread the work-item registry.
-	// Validate its subject references against this request's existing snapshot.
-	known := map[string]bool{}
-	for _, task := range basis.Registry.Tasks {
-		known["task/"+string(task.ID)] = true
+	if err := taskwork.ValidateReadViewLifecycle(basis.Registry, lifecycle, history); err != nil {
+		return nil, err
 	}
-	for _, epic := range basis.Registry.Epics {
-		known["epic/"+string(epic.ID)] = true
+	return snapshotFromBasis(d, basis, lifecycle, nil), nil
+}
+
+func LoadProjectListSnapshot(d taskwork.Dependencies, history bool) (*Snapshot, error) {
+	basis, lifecycle, outcomes, err := taskwork.ReadProjectListBasis(d, history)
+	if err != nil {
+		return nil, err
 	}
-	for _, event := range lifecycle.Events() {
-		archived := !history && lifecycle.State(event.SubjectKind, event.SubjectID) == taskwork.LifecycleArchived
-		if !known[event.SubjectKind+"/"+event.SubjectID] && !archived {
-			return nil, &workspace.WorkItemError{Class: workspace.ErrorWorkStoreConflict, Detail: "lifecycle history refers to an unregistered subject"}
-		}
-	}
+	return snapshotFromBasis(d, basis, lifecycle, outcomes), nil
+}
+
+func snapshotFromBasis(d taskwork.Dependencies, basis taskwork.ReadViewBasisSnapshot, lifecycle taskwork.WorkItemLifecycles, outcomes []workspace.ProjectOutcome) *Snapshot {
 	now := time.Now()
 	if d.WorkClock != nil {
 		now = d.WorkClock.Now()
 	}
-	s := &Snapshot{Workspace: basis.Workspace, Projects: basis.Projects, Registry: basis.Registry, Titles: basis.Titles, Lifecycle: lifecycle, Freshness: "fresh", Reasons: []string{}, ObservedAtUTC: now.UTC().Format(time.RFC3339Nano), basis: basis}
+	s := &Snapshot{Workspace: basis.Workspace, Projects: basis.Projects, Registry: basis.Registry, Titles: basis.Titles, Lifecycle: lifecycle, Freshness: "fresh", Reasons: []string{}, ObservedAtUTC: now.UTC().Format(time.RFC3339Nano), basis: basis, ProjectOutcomes: outcomes}
 	s.RefreshFreshness(d)
-	return s, nil
+	return s
 }
 
 // RefreshFreshness checks captured register bytes after optional batch reads.

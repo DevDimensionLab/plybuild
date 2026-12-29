@@ -1566,3 +1566,28 @@ func TestPublicationShowHintsAtRepoForExactRun(t *testing.T) {
 		t.Fatalf("unexpected repo hint for JSON output: %v", err)
 	}
 }
+
+func TestPublicationListOfSeveralProjectsMatchesSingleLists(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	dir := producerDir(t, root, "map", map[string]string{"index.html": "<html>kart</html>"})
+	for _, id := range []string{"a", "b"} {
+		if _, err := runPublication(t, root, "publish", "--project", id, "--category", "code-map", "--dir", dir,
+			"--entry", "index.html", "--title", "Kart "+id, "--actor", "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkCombinedProjectRows(t, func(args ...string) (string, error) {
+		return runPublication(t, root, append([]string{"list", "--format", "json"}, args...)...)
+	}, "items")
+}
+
+func TestPublicationCombinedListIsolatesAnUnreadableProject(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	dir := producerDir(t, root, "map", map[string]string{"index.html": "<html>kart</html>"})
+	publishJSON(t, root, "--category", "code-map", "--dir", dir, "--entry", "index.html", "--title", "Kart", "--actor", "test")
+	blockProjectRegister(t, root, "publications")
+	out, err := runPublication(t, root, "list", "--format", "json", "--project", "a", "--project", "b")
+	assertProjectOutcomes(t, out, "items", err)
+}

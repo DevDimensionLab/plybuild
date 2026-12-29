@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -150,4 +152,59 @@ func TestAgentDefinitionListForProjectWithoutDefinitionsIsEmptyList(t *testing.T
 	if err != nil || strings.TrimSpace(out) != "[]" {
 		t.Fatalf("list: %q %v", out, err)
 	}
+}
+
+func TestAgentDefinitionListOfSeveralProjectsMatchesSingleLists(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	file := filepath.Join(root, "agent.json")
+	for _, id := range []string{"a", "b"} {
+		raw := `{"name":"planner-` + id + `","role":"planner","repo":"` + id + `-app","work":"expert","enabled":true,"prompt":"Continue"}`
+		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runAgentDefinition(t, "define", "--project", id, "--file", file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(args ...string) (string, error) {
+		return runAgentDefinition(t, append([]string{"definition", "list"}, args...)...)
+	}
+	out, err := list("--project", "b", "--project", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	combined := singleProjectRows(t, out, "items")
+	if len(combined) != 2 {
+		t.Fatalf("list %q: %v", out, err)
+	}
+	for i, id := range []string{"b", "a"} {
+		single, err := list("--project", id)
+		var rows []map[string]any
+		if err != nil || json.Unmarshal([]byte(single), &rows) != nil || len(rows) != 1 {
+			t.Fatalf("list %q: %v", single, err)
+		}
+		if combined[i]["project_id"] != id {
+			t.Fatalf("list %q: missing project_id %q in row %d", out, id, i)
+		}
+		delete(combined[i], "project_id")
+		if !reflect.DeepEqual(combined[i], rows[0]) {
+			t.Fatalf("row %v, want %v", combined[i], rows[0])
+		}
+	}
+	for _, id := range []string{"b", "unknown"} {
+		if out, err := list("--project", id, "--project", "b"); err == nil || out != "" || !strings.Contains(err.Error(), id) {
+			t.Fatalf("project %q: output %q, error %v", id, out, err)
+		}
+	}
+}
+
+func TestAgentDefinitionCombinedListIsolatesAnInvalidProject(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	defs := strings.Replace(assignmentDefinitions, `"id": "a",`, `"id": "a", "agents":[{"name":"ok","role":"planner","repo":"a-app","work":"standard"}],`, 1)
+	defs = strings.Replace(defs, `"id": "b",`, `"id": "b", "agents":[{"name":"broken","role":"planner","repo":"unknown","work":"standard"}],`, 1)
+	if err := os.WriteFile(filepath.Join(root, workspace.DefinitionsFile), []byte(defs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runAgentDefinition(t, "definition", "list", "--project", "a", "--project", "b")
+	assertProjectOutcomes(t, out, "items", err)
 }

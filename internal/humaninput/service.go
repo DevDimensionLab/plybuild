@@ -545,40 +545,98 @@ func parseChangedSince(value string) (time.Time, error) {
 // List returns one page of a project's questions in immutable ID order. A
 // failed scan returns no page; it never implies a missing question is gone.
 func List(d Dependencies, root string, in ListQuery) (ListResult, error) {
-	out := ListResult{Kind: ListKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, ProjectID: in.ProjectID, State: in.State, ChangedSince: in.ChangedSince, Limit: in.Limit, Cursor: in.Cursor, Questions: []Question{}}
-	if out.Limit == 0 {
-		out.Limit = DefaultListLimit
+	out, since, err := prepareList(root, in)
+	if err != nil {
+		return out, err
 	}
-	switch {
-	case !projectPattern.MatchString(in.ProjectID):
-		return out, fail(CodeInvalidArguments, "--project must be a project ID")
-	case out.Limit < 1 || out.Limit > MaxListLimit:
-		return out, fail(CodeInvalidArguments, "--limit must be between 1 and 20")
-	case in.State != nil && !states[*in.State]:
-		return out, fail(CodeInvalidArguments, "--state must be waiting_for_answer, answered, agent_received, agent_reported_continued or withdrawn")
-	case in.Cursor != nil && !questionIDPattern.MatchString(*in.Cursor):
-		return out, fail(CodeInvalidArguments, "--cursor must be a next_cursor value returned by list")
+	if err := observe(d, root); err != nil {
+		return out, err
 	}
-	var since time.Time
-	if in.ChangedSince != nil {
-		var err error
-		since, err = parseChangedSince(*in.ChangedSince)
-		if err != nil {
-			return out, err
-		}
-	}
-	if e := observe(d, root); e != nil {
-		return out, e
-	}
-	st, found, e := projectStore(root, in.ProjectID)
-	if e != nil {
-		return out, e
+	st, found, err := projectStore(root, in.ProjectID)
+	if err != nil {
+		return out, err
 	}
 	if !found {
 		out.Complete = true
 		out.ObservedAtUTC = d.now()
 		return out, nil
 	}
+	return listProjectPage(d, st, in, out, since)
+}
+
+// ListProjects returns the page of each requested Project in request order.
+func ListProjects(d Dependencies, root string, in ListQuery, projects []string) ([]ListResult, []workspace.ProjectOutcome, error) {
+	results := make([]ListResult, len(projects))
+	var since time.Time
+	for i, project := range projects {
+		in.ProjectID = project
+		page, cutoff, err := prepareList(root, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		results[i], since = page, cutoff
+	}
+	if err := observe(d, root); err != nil {
+		return nil, nil, err
+	}
+	snapshot, err := workspace.DefinedProjects(d.Workspace.Dependencies, root)
+	if err != nil {
+		return nil, nil, invalidState("the Projects of the workspace cannot be read")
+	}
+	records := make(map[string]workspace.ProjectRecord, len(snapshot.Projects))
+	for _, record := range snapshot.Projects {
+		records[string(record.ID)] = record
+	}
+	for _, project := range projects {
+		if _, ok := records[project]; !ok {
+			return nil, nil, unknownListProject(project)
+		}
+	}
+	pages := make([]ListResult, 0, len(results))
+	outcomes := make([]workspace.ProjectOutcome, 0, len(results))
+	for i, project := range projects {
+		in.ProjectID = project
+		record := records[project]
+		work, err := record.Work(root)
+		var page ListResult
+		if err == nil {
+			page, err = listProjectPage(d, store{work}, in, results[i], since)
+		}
+		outcomes = append(outcomes, workspace.NewProjectOutcome(record.ID, errorCode(err), err))
+		if err == nil {
+			pages = append(pages, page)
+		}
+	}
+	return pages, outcomes, nil
+}
+
+func unknownListProject(id string) error {
+	return fail(CodeInvalidArguments, "project "+id+" is not registered")
+}
+
+func prepareList(root string, in ListQuery) (ListResult, time.Time, error) {
+	out := ListResult{Kind: ListKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, ProjectID: in.ProjectID, State: in.State, ChangedSince: in.ChangedSince, Limit: in.Limit, Cursor: in.Cursor, Questions: []Question{}}
+	if out.Limit == 0 {
+		out.Limit = DefaultListLimit
+	}
+	switch {
+	case !projectPattern.MatchString(in.ProjectID):
+		return out, time.Time{}, fail(CodeInvalidArguments, "--project must be a project ID")
+	case out.Limit < 1 || out.Limit > MaxListLimit:
+		return out, time.Time{}, fail(CodeInvalidArguments, "--limit must be between 1 and 20")
+	case in.State != nil && !states[*in.State]:
+		return out, time.Time{}, fail(CodeInvalidArguments, "--state must be waiting_for_answer, answered, agent_received, agent_reported_continued or withdrawn")
+	case in.Cursor != nil && !questionIDPattern.MatchString(*in.Cursor):
+		return out, time.Time{}, fail(CodeInvalidArguments, "--cursor must be a next_cursor value returned by list")
+	}
+	if in.ChangedSince != nil {
+		since, err := parseChangedSince(*in.ChangedSince)
+		return out, since, err
+	}
+	return out, time.Time{}, nil
+}
+
+func listProjectPage(d Dependencies, st store, in ListQuery, out ListResult, since time.Time) (ListResult, error) {
 	inv, e := openQuestionInventory(st)
 	if e != nil {
 		return out, e

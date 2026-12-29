@@ -1165,7 +1165,7 @@ func TestAssignmentListOfSeveralProjectsIsTheirSingleListsInTheGivenOrder(t *tes
 		if err != nil {
 			t.Fatalf("list %v", err)
 		}
-		if keys := planKeys(t, out); !reflect.DeepEqual(keys, []string{"projects", "view", "items", "invalid"}) {
+		if keys := planKeys(t, out); !reflect.DeepEqual(keys, []string{"projects", "project_outcomes", "view", "items", "invalid"}) {
 			t.Fatalf("keys %v", keys)
 		}
 		order, items := multiProjectRows(t, out, "items")
@@ -1220,6 +1220,7 @@ func TestAssignmentListOfSeveralProjectsReportsAnUnreadableProjectUnderInvalid(t
 		t.Fatalf("list %v", err)
 	}
 	_, items := multiProjectRows(t, out, "items")
+	assertProjectOutcomes(t, out, "items", err)
 	_, invalid := multiProjectRows(t, out, "invalid")
 	if len(items["a"]) != 1 || len(items["b"]) != 0 || len(invalid["b"]) != 1 || invalid["b"][0]["file"] != "" ||
 		!strings.HasPrefix(invalid["b"][0]["error"].(string), "assignment_io_error: ") {
@@ -1256,6 +1257,97 @@ func TestAssignmentListOfSeveralProjectsRefusesInvalidArgumentsBeforeReading(t *
 		if !errors.As(err, &e) || e.Class != assignment.ClassInvalidArguments || out != "" {
 			t.Fatalf("%q: %q %v", args, out, err)
 		}
+	}
+}
+
+func checkCombinedProjectRows(t *testing.T, list func(...string) (string, error), key string) {
+	t.Helper()
+	out, err := list("--project", "b", "--project", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, rows := multiProjectRows(t, out, key)
+	if !reflect.DeepEqual(order, []string{"b", "a"}) {
+		t.Fatalf("project order %v in %s", order, out)
+	}
+	for _, id := range order {
+		single, err := list("--project", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := singleProjectRows(t, single, key); !reflect.DeepEqual(rows[id], want) {
+			t.Fatalf("%s rows = %v, want %v", id, rows[id], want)
+		}
+	}
+	for _, id := range []string{"b", "unknown"} {
+		if out, err := list("--project", id, "--project", "b"); err == nil || out != "" || !strings.Contains(err.Error(), id) {
+			t.Fatalf("project %q: output %q, error %v", id, out, err)
+		}
+	}
+}
+
+func TestAssignmentListWithSeveralViewsSendersAndRecipients(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	writeStoredAssignments(t, filepath.Join(root, "a", "data", "assignments"),
+		storedAssignmentFixture{number: 1, content: `"title":"Available","text":"x","created_at":"2026-12-20T09:00:00Z","from":"worker","to":"owner"`},
+		storedAssignmentFixture{number: 2, content: `"title":"Taken","text":"x","created_at":"2026-12-20T09:00:00Z","from":"owner","to":"planner"`,
+			lifecycle: `"events":[{"seq":1,"at":"2026-12-20T10:00:00Z","kind":"taken","actor":"codex:p1","claim":"c_00000000000000000000000000000001"}]`},
+		storedAssignmentFixture{number: 3, content: `"title":"Other recipient","text":"x","created_at":"2026-12-20T09:00:00Z","from":"worker","to":"other"`},
+		storedAssignmentFixture{number: 4, content: `"title":"Other sender","text":"x","created_at":"2026-12-20T09:00:00Z","from":"other","to":"owner"`},
+	)
+	out, err := runAssignment(t, root, "", "list", "--project", "a", "--format", "json",
+		"--view", "taken", "--view", "available", "--from", "worker", "--from", "owner", "--to", "owner", "--to", "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Views []string           `json:"views"`
+		Items []listedAssignment `json:"items"`
+	}
+	decodeAssignmentJSON(t, out, &result)
+	if !reflect.DeepEqual(result.Views, []string{"taken", "available"}) || len(result.Items) != 2 ||
+		result.Items[0].ID != "ASSIGNMENT-1" || result.Items[1].ID != "ASSIGNMENT-2" {
+		t.Fatalf("list %s", out)
+	}
+	for _, flags := range [][]string{
+		{"--view", "taken", "--view", "taken"}, {"--view", "unknown", "--view", "taken"},
+		{"--from", "owner", "--from", "owner"}, {"--to", "owner", "--to", "owner"},
+		{"--project", "a"},
+	} {
+		if out, err := runAssignment(t, root, "", append([]string{"list", "--project", "a"}, flags...)...); err == nil || out != "" {
+			t.Fatalf("%v: %q %v", flags, out, err)
+		}
+	}
+}
+
+func blockProjectRegister(t *testing.T, root, relative string) {
+	t.Helper()
+	path := filepath.Join(root, "b", "data", relative)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("broken register"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertProjectOutcomes(t *testing.T, output, rowsKey string, err error) {
+	t.Helper()
+	var reply struct {
+		Outcomes []struct {
+			Project, Outcome, Error string
+			ErrorCode               string `json:"error_code"`
+		} `json:"project_outcomes"`
+	}
+	if err != nil || json.Unmarshal([]byte(output), &reply) != nil ||
+		len(reply.Outcomes) != 2 || reply.Outcomes[0].Project != "a" || reply.Outcomes[0].Outcome != "ok" ||
+		reply.Outcomes[1].Project != "b" || reply.Outcomes[1].Outcome != "error" ||
+		reply.Outcomes[1].ErrorCode == "" || reply.Outcomes[1].Error == "" {
+		t.Fatalf("combined response %s, error %v", output, err)
+	}
+	if len(singleProjectRows(t, output, rowsKey)) == 0 {
+		t.Fatalf("missing rows from the healthy Project: %s", output)
 	}
 }
 

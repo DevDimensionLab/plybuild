@@ -253,9 +253,12 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		Use:   "list",
 		Short: "List every post of the Project by actor, with expiry computed now",
 		Long: "Files that cannot be read are listed under invalid. Text lines are <actor> <state> <pane> [<ref>] until <expires_at>, with (expired) when it has passed.\n" +
-			"With --project repeated, the posts of every Project are listed in the order given, with one observed_at: JSON has projects instead of project, and every item and invalid entry has project_id. A Project whose posts cannot be read has one invalid entry with an empty file. Text lines start with the Project ID.",
+			"With --project repeated, the posts of every Project are listed in the order given, with one observed_at: JSON has projects instead of project, project_outcomes lists each Project result, and every item and invalid entry has project_id. A Project whose posts cannot be read has one invalid entry with an empty file. Text lines start with the Project ID.",
 		Args: validate(),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if problem := repeatedFlagProblem("project", projects); problem != "" {
+				return agentStatusInvalidArguments(problem)
+			}
 			if len(projects) > 1 {
 				return listAgentStatusOfProjects(cmd.OutOrStdout(), d, projects, format)
 			}
@@ -301,22 +304,24 @@ type projectStatusInvalid struct {
 }
 
 func listAgentStatusOfProjects(stdout io.Writer, d agentRegisterDependencies, projects []string, format string) error {
-	records := make([]workspace.ProjectRecord, 0, len(projects))
-	for _, project := range projects {
-		record, err := resolveAgentStatusProject(d.workspace, project)
-		if err != nil {
-			return err
-		}
-		records = append(records, record)
+	records, _, err := workspace.ResolveDefinedProjectsWithRoot(d.workspace, projects)
+	if err != nil {
+		return err
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	ids := []workspace.ProjectID{}
 	items := []projectStatusItem{}
 	invalid := []projectStatusInvalid{}
 	var out strings.Builder
+	outcomes := make([]workspace.ProjectOutcome, 0, len(records))
 	for _, record := range records {
 		ids = append(ids, record.ID)
 		result, err := listAgentStatusAt(record, now)
+		var code string
+		if typed, ok := errors.AsType[*agentstatus.Error](err); ok {
+			code = typed.Class
+		}
+		outcomes = append(outcomes, workspace.NewProjectOutcome(record.ID, code, err))
 		if err != nil {
 			result = agentstatus.ListResult{Invalid: []agentstatus.InvalidFile{{Error: err.Error()}}}
 		}
@@ -330,15 +335,16 @@ func listAgentStatusOfProjects(stdout io.Writer, d agentRegisterDependencies, pr
 	}
 	if format == "json" {
 		return writeAssignmentJSON(stdout, struct {
-			Kind          string                 `json:"kind"`
-			SchemaVersion int                    `json:"schema_version"`
-			Projects      []workspace.ProjectID  `json:"projects"`
-			ObservedAt    string                 `json:"observed_at"`
-			Items         []projectStatusItem    `json:"items"`
-			Invalid       []projectStatusInvalid `json:"invalid"`
-		}{agentStatusListKind, agentStatusSchemaVersion, ids, now.Format(time.RFC3339), items, invalid})
+			Kind            string                     `json:"kind"`
+			SchemaVersion   int                        `json:"schema_version"`
+			Projects        []workspace.ProjectID      `json:"projects"`
+			ProjectOutcomes []workspace.ProjectOutcome `json:"project_outcomes"`
+			ObservedAt      string                     `json:"observed_at"`
+			Items           []projectStatusItem        `json:"items"`
+			Invalid         []projectStatusInvalid     `json:"invalid"`
+		}{agentStatusListKind, agentStatusSchemaVersion, ids, outcomes, now.Format(time.RFC3339), items, invalid})
 	}
-	_, err := io.WriteString(stdout, out.String())
+	_, err = io.WriteString(stdout, out.String())
 	return err
 }
 

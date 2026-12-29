@@ -61,7 +61,9 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	var details bool
 	command.PersistentFlags().StringVar(&root, "workspace", "", "physical workspace root (default: the workspace containing the current directory)")
 	addFlags := func(c *cobra.Command) *cobra.Command {
-		c.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
+		if c.Flags().Lookup("project") == nil {
+			c.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
+		}
 		c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 		command.AddCommand(c)
 		return c
@@ -88,13 +90,20 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	var resolved workspace.ProjectRecord
 	var rooted workspace.Dependencies
 	var workspaceRoot string
+	rootedAt := func() (workspace.Dependencies, error) {
+		if root == "" {
+			return d, nil
+		}
+		selected, err := workspace.AtRoot(d, root)
+		if err != nil {
+			return workspace.Dependencies{}, planInvalidArguments("workspace must be its physical root")
+		}
+		return selected, nil
+	}
 	open := func() (plan.Store, error) {
 		var err error
-		rooted = d
-		if root != "" {
-			if rooted, err = workspace.AtRoot(d, root); err != nil {
-				return plan.Store{}, planInvalidArguments("workspace must be its physical root")
-			}
+		if rooted, err = rootedAt(); err != nil {
+			return plan.Store{}, err
 		}
 		if resolved, workspaceRoot, err = resolvePlanProject(rooted, project); err != nil {
 			return plan.Store{}, err
@@ -105,16 +114,10 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 		}
 		return plan.Open(directory), nil
 	}
-	waitingQuestions := func() (map[string][]string, []plan.InvalidFile) {
-		dir, err := resolved.Data().Work()
-		if err != nil {
-			return nil, []plan.InvalidFile{{File: "questions", Error: "cannot resolve question inventory"}}
-		}
-		return humaninput.WaitingPlanQuestions(workspace.ProjectWork{Workspace: workspaceRoot, Project: resolved.ID, Dir: dir})
-	}
+
 	// readback writes v; shared is the shared experience that only show gives.
 	readback := func(cmd *cobra.Command, v plan.View, shared []knowledge.Item) error {
-		waiting, invalid := waitingQuestions()
+		waiting, invalid := waitingPlanQuestions(resolved, workspaceRoot)
 		if ids := waiting[v.ID]; len(ids) > 0 {
 			v.WaitingQuestions, v.NeedsHuman = ids, true
 			for _, step := range v.Plan.Steps {
@@ -266,27 +269,33 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 	showCommand.Flags().IntVar(&revision, "revision", 0, "require the latest plan to have this revision")
 	showCommand.Flags().BoolVar(&details, "details", false, "add scope, details, results, decisions, learning and refs to the text view")
 
-	listCommand := addFlags(&cobra.Command{
+	var projects []string
+	listCommand := &cobra.Command{
 		Use:   "list [--status <status>] [--ref <text>]...",
 		Short: "List the latest revision of every plan, most recently updated first",
 		Long: "Unreadable plans, invalid entries in the question directory and unreadable cards that wait for an answer are listed under invalid, also with --status and --ref. --ref matches refs on the plan or any step exactly; repeated values match when any one is present.\n" +
-			"Text lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a linked card waits for an answer. Each JSON item lists these card IDs in waiting_questions.",
+			"Text lines are <id> <status>/<selection> revision <n> <updated_at> <title>, with the next action below and a mark when a linked card waits for an answer. Each JSON item lists these card IDs in waiting_questions.\n" +
+			"Repeat --project to list several Projects in the given order. JSON has projects instead of project a project_outcomes result for each Project, and project_id on every item and invalid entry. Text lines start with the Project ID.",
 		Args: validate(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if problem := repeatedFlagProblem("project", projects); problem != "" {
+				return planInvalidArguments(problem)
+			}
+			if len(projects) > 1 {
+				rooted, err := rootedAt()
+				if err != nil {
+					return err
+				}
+				return listPlansOfProjects(cmd.OutOrStdout(), rooted, projects, status, refs, format)
+			}
+			project = strings.Join(projects, "")
 			s, err := open()
 			if err != nil {
 				return err
 			}
-			result, err := s.List(status, refs)
+			result, invalid, err := listProjectPlans(s, resolved, workspaceRoot, status, refs)
 			if err != nil {
 				return err
-			}
-			waiting, invalid := waitingQuestions()
-			for i := range result.Items {
-				item := &result.Items[i]
-				if ids := waiting[item.ID]; len(ids) > 0 {
-					item.WaitingQuestions, item.NeedsHuman = ids, true
-				}
 			}
 			if format == "json" {
 				result.Invalid = append(result.Invalid, invalid...)
@@ -303,7 +312,9 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 			_, err = io.WriteString(cmd.OutOrStdout(), out.String())
 			return err
 		},
-	})
+	}
+	listCommand.Flags().StringArrayVar(&projects, "project", nil, "Project ID, repeatable (default: the Project whose wrapper contains the current directory)")
+	addFlags(listCommand)
 	listCommand.Flags().StringVar(&status, "status", "", "only plans with this status: "+strings.Join(plan.Statuses, ", "))
 	listCommand.Flags().StringArrayVar(&refs, "ref", nil, "only plans with this exact ref on the plan or a step (repeatable; any match)")
 
@@ -380,6 +391,91 @@ func newPlanCommand(d workspace.Dependencies) *cobra.Command {
 
 // resolvePlanProject maps Project lookup failures to fixed details without
 // paths, as resolveAssignmentProject does.
+func waitingPlanQuestions(project workspace.ProjectRecord, root string) (map[string][]string, []plan.InvalidFile) {
+	dir, err := project.Data().Work()
+	if err != nil {
+		return nil, []plan.InvalidFile{{File: "questions", Error: "cannot resolve question inventory"}}
+	}
+	return humaninput.WaitingPlanQuestions(workspace.ProjectWork{Workspace: root, Project: project.ID, Dir: dir})
+}
+
+func listProjectPlans(s plan.Store, project workspace.ProjectRecord, root, status string, refs []string) (plan.ListResult, []plan.InvalidFile, error) {
+	result, err := s.List(status, refs)
+	if err != nil {
+		return result, nil, err
+	}
+	waiting, invalid := waitingPlanQuestions(project, root)
+	for i := range result.Items {
+		item := &result.Items[i]
+		if ids := waiting[item.ID]; len(ids) > 0 {
+			item.WaitingQuestions, item.NeedsHuman = ids, true
+		}
+	}
+	return result, invalid, nil
+}
+
+func listPlansOfProjects(out io.Writer, d workspace.Dependencies, projects []string, status string, refs []string, format string) error {
+	records, root, err := workspace.ResolveDefinedProjectsWithRoot(d, projects)
+	if err != nil {
+		return err
+	}
+	type item struct {
+		ProjectID workspace.ProjectID `json:"project_id"`
+		plan.ListItem
+	}
+	type invalid struct {
+		ProjectID workspace.ProjectID `json:"project_id"`
+		plan.InvalidFile
+	}
+	items, invalidEntries := []item{}, []invalid{}
+	var output strings.Builder
+	outcomes := make([]workspace.ProjectOutcome, 0, len(records))
+	for _, record := range records {
+		directory, err := record.Data().Plans()
+		var result plan.ListResult
+		var questionErrors []plan.InvalidFile
+		if err == nil {
+			result, questionErrors, err = listProjectPlans(plan.Open(directory), record, root, status, refs)
+		}
+		var code string
+		if typed, ok := errors.AsType[*plan.Error](err); ok {
+			code = typed.Class
+		}
+		outcomes = append(outcomes, workspace.NewProjectOutcome(record.ID, code, err))
+		if err != nil {
+			var invalidArguments *plan.Error
+			if errors.As(err, &invalidArguments) && invalidArguments.Class == plan.ClassInvalidArguments {
+				return err
+			}
+			result = plan.ListResult{Invalid: []plan.InvalidFile{{Error: err.Error()}}}
+		}
+		for _, v := range result.Items {
+			items = append(items, item{record.ID, v})
+		}
+		if format == "text" {
+			var listing strings.Builder
+			listing.WriteString(planListText(result))
+			writeInvalidQuestions(&listing, questionErrors)
+			writeProjectListText(&output, record.ID, listing.String())
+		}
+		for _, entry := range append(result.Invalid, questionErrors...) {
+			invalidEntries = append(invalidEntries, invalid{record.ID, entry})
+		}
+	}
+	if format == "json" {
+		return writeAssignmentJSON(out, struct {
+			Kind            string                     `json:"kind"`
+			SchemaVersion   int                        `json:"schema_version"`
+			Projects        []string                   `json:"projects"`
+			ProjectOutcomes []workspace.ProjectOutcome `json:"project_outcomes"`
+			Items           []item                     `json:"items"`
+			Invalid         []invalid                  `json:"invalid"`
+		}{planListKind, planSchemaVersion, projects, outcomes, items, invalidEntries})
+	}
+	_, err = io.WriteString(out, output.String())
+	return err
+}
+
 func resolvePlanProject(d workspace.Dependencies, value string) (workspace.ProjectRecord, string, error) {
 	project, root, err := workspace.ResolveDefinedProjectWithRoot(d, workspace.ProjectID(value))
 	if err == nil {

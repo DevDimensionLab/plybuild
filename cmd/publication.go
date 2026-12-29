@@ -92,7 +92,9 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 	var commitLinks []string
 	var questionFlags questionDraftFlags
 	addFlags := func(c *cobra.Command) *cobra.Command {
-		c.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
+		if c.Flags().Lookup("project") == nil {
+			c.Flags().StringVar(&project, "project", "", "Project ID (default: the Project whose wrapper contains the current directory)")
+		}
 		c.Flags().StringVar(&format, "format", "text", "output format (text or json)")
 		c.Args = func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
@@ -240,21 +242,27 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 	publishCommand.Flags().StringArrayVar(&commitLinks, "commit", nil, "link a target branch commit <repo>@<oid> to the review (repeatable)")
 	questionFlags.bind(publishCommand)
 
-	listCommand := addFlags(&cobra.Command{
+	var projects []string
+	listCommand := &cobra.Command{
 		Use:   "list",
 		Short: "List the newest run of every path, newest first",
 		Long: "Filters select runs before the newest of each path is taken; --all lists every kept run.\n" +
-			"Runs whose publication.json cannot be read are listed under invalid. Review runs show linked deliveries and backlog items when present. JSON includes linked commits as commits: [{repo, oid, committed_at}]. Use ply delivery list for delivery status and installation time.",
+			"Runs whose publication.json cannot be read are listed under invalid. Review runs show linked deliveries and backlog items when present. JSON includes linked commits as commits: [{repo, oid, committed_at}]. Use ply delivery list for delivery status and installation time.\n" +
+			"Repeat --project to list several Projects in the given order. JSON has projects instead of project a project_outcomes result for each Project, and project_id on every item and invalid entry. Text lines start with the Project ID.",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if problem := repeatedFlagProblem("project", projects); problem != "" {
+				return publicationInvalidArguments(problem)
+			}
+			if len(projects) > 1 {
+				return listPublicationsOfProjects(cmd.OutOrStdout(), d, projects, filter, format)
+			}
+			project = strings.Join(projects, "")
 			s, err := open()
 			if err != nil {
 				return err
 			}
-			result, err := s.List(filter)
+			result, err := listProjectPublications(s, resolved, filter)
 			if err != nil {
-				return err
-			}
-			if err := addApprovedDeliveries(resolved, result.Items); err != nil {
 				return err
 			}
 			if format == "json" {
@@ -268,7 +276,9 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			_, err = io.WriteString(cmd.OutOrStdout(), publicationListText(result))
 			return err
 		},
-	})
+	}
+	listCommand.Flags().StringArrayVar(&projects, "project", nil, "Project ID, repeatable (default: the Project whose wrapper contains the current directory)")
+	addFlags(listCommand)
 	listCommand.Flags().StringVar(&filter.Repo, "repo", "", "only runs of this repo ID")
 	listCommand.Flags().StringVar(&filter.Module, "module", "", "only runs of this module of --repo, not its descendants")
 	listCommand.Flags().BoolVar(&filter.Modules, "modules", false, "also runs of every module of the selected repos")
@@ -387,6 +397,78 @@ func publicationShowCommand(v publication.View) string {
 
 // resolvePublicationProject maps Project lookup failures to fixed details
 // without paths, as resolvePlanProject does.
+func listProjectPublications(s publication.Store, project workspace.ProjectRecord, filter publication.Filter) (publication.ListResult, error) {
+	result, err := s.List(filter)
+	if err != nil {
+		return result, err
+	}
+	return result, addApprovedDeliveries(project, result.Items)
+}
+
+func listPublicationsOfProjects(out io.Writer, d workspace.Dependencies, projects []string, filter publication.Filter, format string) error {
+	records, root, err := workspace.ResolveDefinedProjectsWithRoot(d, projects)
+	if err != nil {
+		return err
+	}
+	type item struct {
+		ProjectID workspace.ProjectID `json:"project_id"`
+		publication.View
+	}
+	type invalid struct {
+		ProjectID workspace.ProjectID `json:"project_id"`
+		publication.InvalidRun
+	}
+	items, invalidEntries := []item{}, []invalid{}
+	var output strings.Builder
+	outcomes := make([]workspace.ProjectOutcome, 0, len(records))
+	for _, record := range records {
+		s, err := openProjectPublications(record, root, time.Now)
+		var result publication.ListResult
+		if err == nil {
+			result, err = listProjectPublications(s, record, filter)
+		}
+		var code string
+		if typed, ok := errors.AsType[*publication.Error](err); ok {
+			code = typed.Class
+		}
+		outcomes = append(outcomes, workspace.NewProjectOutcome(record.ID, code, err))
+		if err != nil {
+			var invalidArguments *publication.Error
+			if errors.As(err, &invalidArguments) && invalidArguments.Class == publication.ClassInvalidArguments {
+				return err
+			}
+			result = publication.ListResult{Invalid: []publication.InvalidRun{{Error: err.Error()}}}
+		}
+		for _, v := range result.Items {
+			items = append(items, item{record.ID, v})
+		}
+		for _, entry := range result.Invalid {
+			invalidEntries = append(invalidEntries, invalid{record.ID, entry})
+		}
+		if format == "text" {
+			writeProjectListText(&output, record.ID, publicationListText(result))
+		}
+	}
+	if format == "json" {
+		return writeAssignmentJSON(out, struct {
+			Kind            string                     `json:"kind"`
+			SchemaVersion   int                        `json:"schema_version"`
+			Projects        []string                   `json:"projects"`
+			ProjectOutcomes []workspace.ProjectOutcome `json:"project_outcomes"`
+			Items           []item                     `json:"items"`
+			Invalid         []invalid                  `json:"invalid"`
+		}{publication.ListKind, publication.SchemaVersion, projects, outcomes, items, invalidEntries})
+	}
+	_, err = io.WriteString(out, output.String())
+	return err
+}
+
+func writeProjectListText(out *strings.Builder, project workspace.ProjectID, listing string) {
+	for line := range strings.SplitSeq(strings.TrimSuffix(listing, "\n"), "\n") {
+		fmt.Fprintf(out, "%s %s\n", project, line)
+	}
+}
+
 func resolvePublicationProject(d workspace.Dependencies, value string) (workspace.ProjectRecord, string, error) {
 	project, root, err := workspace.ResolveDefinedProjectWithRoot(d, workspace.ProjectID(value))
 	if err != nil {

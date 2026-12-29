@@ -824,24 +824,36 @@ func replay(events []Event) (Lifecycle, error) {
 }
 
 type Filter struct {
-	View     View
-	To, From string
-	Refs     []string
+	View                View
+	To, From            string
+	Recipients, Senders []string
+	SelectedViews       []View
+	Refs                []string
 }
 
 // keeps tells whether the filter keeps the Assignment s with started, its
 // started agent or nil. From matches the sender of a message or the agent
 // that started the started agent.
 func (f Filter) keeps(s Summary, started *StartedAgent) bool {
-	return f.keepsBeforeLifecycle(s) && (f.From == "" || s.From == f.From || started != nil && started.By == f.From)
+	if !f.keepsBeforeLifecycle(s) {
+		return false
+	}
+	if len(f.Senders) != 0 {
+		return slices.Contains(f.Senders, s.From) || started != nil && slices.Contains(f.Senders, started.By)
+	}
+	return f.From == "" || s.From == f.From || started != nil && started.By == f.From
 }
 
 // keepsBeforeLifecycle is keeps for what the Assignment file alone settles.
 func (f Filter) keepsBeforeLifecycle(s Summary) bool {
-	return (f.To == "" || s.To == f.To) && s.hasRefs(f.Refs)
+	return (f.To == "" || s.To == f.To) &&
+		(len(f.Recipients) == 0 || slices.Contains(f.Recipients, s.To)) && s.hasRefs(f.Refs)
 }
 
 func (f Filter) shows(state State) bool {
+	if len(f.SelectedViews) != 0 {
+		return slices.Contains(f.SelectedViews, ViewAll) || slices.Contains(f.SelectedViews, stateViews[state])
+	}
 	return f.View == ViewAll || stateViews[state] == f.View
 }
 

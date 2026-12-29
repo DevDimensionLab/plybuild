@@ -53,26 +53,32 @@ type EpicRow struct {
 }
 
 type EpicList struct {
-	Creations     []taskwork.EpicCreateOperation `json:"creations"`
-	Kind          string                         `json:"kind"`
-	SchemaVersion int                            `json:"schema_version"`
-	Workspace     WorkspaceRef                   `json:"workspace"`
-	Scope         EpicFilters                    `json:"scope"`
-	Epics         []EpicRow                      `json:"epics"`
-	Freshness     string                         `json:"freshness"`
-	SourceBasis   string                         `json:"source_basis"`
-	Reasons       []string                       `json:"reasons"`
+	Creations       []taskwork.EpicCreateOperation `json:"creations"`
+	Kind            string                         `json:"kind"`
+	SchemaVersion   int                            `json:"schema_version"`
+	Workspace       WorkspaceRef                   `json:"workspace"`
+	Scope           EpicFilters                    `json:"scope"`
+	Epics           []EpicRow                      `json:"epics"`
+	Freshness       string                         `json:"freshness"`
+	SourceBasis     string                         `json:"source_basis"`
+	Reasons         []string                       `json:"reasons"`
+	ProjectOutcomes []workspace.ProjectOutcome     `json:"project_outcomes,omitempty"`
 }
 
 func ReadEpics(d taskwork.Dependencies, filters EpicFilters) (EpicList, error) {
 	if err := (taskwork.TaskListFilters{ProjectID: filters.ProjectID}).Validate(); err != nil {
 		return EpicList{}, err
 	}
-	load := LoadSnapshot
-	if filters.All {
-		load = LoadHistorySnapshot
+	var s *Snapshot
+	var err error
+	switch {
+	case filters.ProjectID == nil:
+		s, err = LoadProjectListSnapshot(d, filters.All)
+	case filters.All:
+		s, err = LoadHistorySnapshot(d)
+	default:
+		s, err = LoadSnapshot(d)
 	}
-	s, err := load(d)
 	if err != nil {
 		return EpicList{}, err
 	}
@@ -93,7 +99,7 @@ func BuildEpics(s *Snapshot, filters EpicFilters, process map[taskwork.TaskID]Pr
 }
 
 func epicsFromTasks(s *Snapshot, filters EpicFilters, tasks TaskList) EpicList {
-	out := EpicList{[]taskwork.EpicCreateOperation{}, EpicListKind, 2, tasks.Workspace, filters, []EpicRow{}, tasks.Freshness, "registered", tasks.Reasons}
+	out := EpicList{[]taskwork.EpicCreateOperation{}, EpicListKind, 2, tasks.Workspace, filters, []EpicRow{}, tasks.Freshness, "registered", tasks.Reasons, s.ProjectOutcomes}
 	for _, op := range s.Registry.EpicCreateOperations {
 		if filters.ProjectID == nil || op.Request.ProjectID == *filters.ProjectID {
 			out.Creations = append(out.Creations, op)

@@ -337,3 +337,29 @@ func TestWorkspaceOverviewTextShowsStaleWorkOnlyWhenThereIsSome(t *testing.T) {
 		t.Fatalf("rows without plans = %q", got)
 	}
 }
+
+func TestWorkspaceEpicAndWorktreeListsIsolateAnUnreadableProject(t *testing.T) {
+	root := createAssignmentWorkspace(t)
+	d := taskwork.SystemDependencies()
+	d.Files = viewCWD{d.Files, root}
+	repo := filepath.Join(root, "a", "app")
+	epic := filepath.Join(root, "a", "epic")
+	otherRepo := filepath.Join(root, "a", "lib")
+	loopGit(t, otherRepo, "init", "-b", "main")
+	loopGit(t, otherRepo, "commit", "--allow-empty", "-m", "fixture")
+	loopGit(t, repo, "init", "-b", "main")
+	loopGit(t, repo, "commit", "--allow-empty", "-m", "fixture")
+	oid := strings.TrimSpace(loopGit(t, repo, "rev-parse", "HEAD"))
+	loopGit(t, repo, "worktree", "add", "-b", "epic", epic)
+	if out, err := runWorkspaceView(t, d, "epic", "adopt", "epic", "--title", "Epic", "--project", "a", "--repo", "a-app",
+		"--worktree", epic, "--ref", "refs/heads/epic", "--expected-oid", oid); err != nil {
+		t.Fatalf("adopt: %s %v", out, err)
+	}
+	blockProjectRegister(t, root, filepath.Join("work", workspace.WorkItemsFile))
+	for _, tc := range []struct{ command, rows string }{{"epic", "epics"}, {"worktree", "worktrees"}} {
+		t.Run(tc.command, func(t *testing.T) {
+			out, err := runWorkspaceView(t, d, tc.command, "list", "--format", "json")
+			assertProjectOutcomes(t, out, tc.rows, err)
+		})
+	}
+}

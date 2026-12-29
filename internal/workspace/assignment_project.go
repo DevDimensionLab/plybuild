@@ -22,35 +22,52 @@ func ResolveDefinedProject(d Dependencies, id ProjectID) (ProjectRecord, error) 
 
 // ResolveDefinedProjectWithRoot also returns the workspace root used to look up id.
 func ResolveDefinedProjectWithRoot(d Dependencies, id ProjectID) (ProjectRecord, string, error) {
-	if id != "" {
-		if err := ValidateIdentifier("project", string(id)); err != nil {
-			return ProjectRecord{}, "", err
+	records, root, err := ResolveDefinedProjectsWithRoot(d, []string{string(id)})
+	if err != nil {
+		return ProjectRecord{}, "", err
+	}
+	return records[0], root, nil
+}
+
+// ResolveDefinedProjectsWithRoot resolves the requested Projects in flag order
+// from one metadata snapshot. No IDs selects the Project of the current directory.
+func ResolveDefinedProjectsWithRoot(d Dependencies, ids []string) ([]ProjectRecord, string, error) {
+	for _, id := range ids {
+		if id != "" || len(ids) > 1 {
+			if err := ValidateIdentifier("project", id); err != nil {
+				return nil, "", err
+			}
 		}
 	}
 	root, err := projectWorkspaceRoot(d)
 	if err != nil {
-		return ProjectRecord{}, "", err
+		return nil, "", err
 	}
 	snapshot, err := metadataProjects(d, root)
 	if err != nil {
-		return ProjectRecord{}, "", err
+		return nil, "", err
 	}
-	if id != "" {
-		for _, project := range snapshot.Projects {
-			if project.ID == id {
-				return project, root, nil
-			}
+	if len(ids) == 0 || len(ids) == 1 && ids[0] == "" {
+		candidates, err := projectsContainingWorkingDirectory(d.Files, snapshot.Projects)
+		if err != nil {
+			return nil, "", err
 		}
-		return ProjectRecord{}, "", projectError(ErrorProjectNotFound, fmt.Sprintf("project %s is not registered", id), nil)
+		if len(candidates) != 1 {
+			return nil, "", ProjectInvalidArguments(fmt.Sprintf("project is required: %d projects contain the current directory", len(candidates)))
+		}
+		return candidates, root, nil
 	}
-	candidates, err := projectsContainingWorkingDirectory(d.Files, snapshot.Projects)
-	if err != nil {
-		return ProjectRecord{}, "", err
+	records := make([]ProjectRecord, 0, len(ids))
+	for _, id := range ids {
+		i := slices.IndexFunc(snapshot.Projects, func(project ProjectRecord) bool {
+			return string(project.ID) == id
+		})
+		if i < 0 {
+			return nil, "", projectError(ErrorProjectNotFound, fmt.Sprintf("project %s is not registered", id), nil)
+		}
+		records = append(records, snapshot.Projects[i])
 	}
-	if len(candidates) != 1 {
-		return ProjectRecord{}, "", ProjectInvalidArguments(fmt.Sprintf("project is required: %d projects contain the current directory", len(candidates)))
-	}
-	return candidates[0], root, nil
+	return records, root, nil
 }
 
 // DefinedProjectPaths returns every Project of the workspace that contains the

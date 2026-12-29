@@ -49,14 +49,22 @@ func SnapshotWorkspaceHistory(d Dependencies, root string) ([]ProjectRegistry, e
 		return nil, err
 	}
 	for i, r := range registries {
-		joined, err := withArchive(d, r.Work, r.Registry)
+		joined, err := registryWithArchive(d, r.Work, r.Registry)
 		if err != nil {
 			return nil, err
 		}
-		joined.RawSHA256, joined.integrationEvidenceRefs = r.Registry.RawSHA256, r.Registry.integrationEvidenceRefs
 		registries[i].Registry = joined
 	}
 	return registries, nil
+}
+
+func registryWithArchive(d Dependencies, work workspace.ProjectWork, registry WorkItemRegistry) (WorkItemRegistry, error) {
+	joined, err := withArchive(d, work, registry)
+	if err != nil {
+		return WorkItemRegistry{}, err
+	}
+	joined.RawSHA256, joined.integrationEvidenceRefs = registry.RawSHA256, registry.integrationEvidenceRefs
+	return joined, nil
 }
 
 // MergeRegistries joins Project registries into one read-only view for

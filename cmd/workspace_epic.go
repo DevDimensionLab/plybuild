@@ -21,7 +21,16 @@ func newWorkspaceEpicCommand(dependencies taskwork.Dependencies) *cobra.Command 
 		return taskwork.AdoptEpic(dependencies, input)
 	}, show: func(id taskwork.EpicID) (taskwork.EpicReadbackResult, error) {
 		return taskwork.ShowEpic(dependencies, id)
-	}, list: func(all bool) (taskwork.EpicListResult, error) { return taskwork.ListEpics(dependencies, all) }})
+	}, list: func(all bool) (taskwork.EpicListResult, error) {
+		basis, _, outcomes, err := taskwork.ReadProjectListBasis(dependencies, all)
+		if err != nil {
+			return taskwork.EpicListResult{}, err
+		}
+		return taskwork.EpicListResult{
+			Workspace: basis.Workspace.Root, Epics: basis.Registry.Epics,
+			Creations: basis.Registry.EpicCreateOperations, ProjectOutcomes: outcomes,
+		}, nil
+	}})
 	command.AddCommand(newWorkspaceEpicCreateCommand(dependencies))
 	command.AddCommand(newWorkspaceEpicBacklogItemsCommand(dependencies))
 	command.AddCommand(newWorkspaceEpicIntegrateCommand(dependencies))
@@ -107,6 +116,11 @@ func newWorkspaceEpicCommandWithServices(services workspaceEpicServices) *cobra.
 		result, err := services.list(all)
 		if err != nil {
 			return err
+		}
+		for _, outcome := range result.ProjectOutcomes {
+			if outcome.Outcome == "error" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Project %s: %s\n", outcome.Project, outcome.Error)
+			}
 		}
 		for _, op := range result.Creations {
 			if op.State != "completed" {
