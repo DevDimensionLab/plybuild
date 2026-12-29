@@ -114,7 +114,7 @@ func (s Store) ReserveShare(project string, p Path, run, actor string) (Share, b
 			result.URL, result.SharedRun = previous.URL, previous.SharedRun
 		}
 		started = true
-		return writeShare(directory, result)
+		return s.writeShare(directory, result)
 	})
 	return result, started && err == nil, err
 }
@@ -204,7 +204,7 @@ func (s Store) updateShare(p Path, run string, change func(*Share), allowed func
 		}
 		change(&share)
 		result = share
-		return writeShare(directory, share)
+		return s.writeShare(directory, share)
 	})
 	return result, err
 }
@@ -244,7 +244,7 @@ func oneLine(detail string) *string {
 	return &line
 }
 
-func writeShare(directory string, share Share) error {
+func (s Store) writeShare(directory string, share Share) error {
 	temp := filepath.Join(directory, "."+shareName+tempSuffix)
 	if err := writeJSON(temp, shareName, share); err != nil {
 		_ = os.Remove(temp)
@@ -254,7 +254,7 @@ func writeShare(directory string, share Share) error {
 		_ = os.Remove(temp)
 		return ioError("write "+shareName, err)
 	}
-	return nil
+	return s.markChange()
 }
 
 // readShare returns the share of directory and whether one exists.

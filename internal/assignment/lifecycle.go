@@ -560,7 +560,7 @@ func (s Store) writeLifecycle(r record) error {
 	if err := s.ensureLifecycleDir(); err != nil {
 		return err
 	}
-	if err := s.replace(s.recordPath(id), contents, 0o644); err != nil {
+	if err := s.replaceData(s.recordPath(id), contents); err != nil {
 		var replaceError *atomicfile.Error
 		if errors.As(err, &replaceError) && (replaceError.Replaced || replaceError.Op == "replace") {
 			uncertain := ioError("write lifecycle "+id, err).(*Error)

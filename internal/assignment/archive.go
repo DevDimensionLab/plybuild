@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/devdimensionlab/plybuild/internal/storechange"
 )
 
 const archiveDir = "archive"
@@ -36,6 +38,9 @@ func (s Store) archiveCompleted(id string) error {
 	if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
 		if err := os.Rename(source, dest); err != nil {
 			return ioError("archive "+id, err)
+		}
+		if err := storechange.Mark(s.dir); err != nil {
+			return ioError("mark archived "+id, err)
 		}
 	} else if err != nil {
 		return ioError("inspect archived "+id, err)

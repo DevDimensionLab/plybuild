@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/storechange"
 )
 
 func (s Store) RemoveDoneBefore(cutoff time.Time, apply bool, keep func(StartedAgent) bool) (int, error) {
@@ -66,7 +67,7 @@ func (s Store) removeDoneLocked(cutoff time.Time, apply bool, keep func(StartedA
 		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) && dir != "" {
 			path = filepath.Join(dir, id+fileSuffix)
 		}
-		if err := s.remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := s.removeData(path); err != nil {
 			failure = cmp.Or(failure, ioError("remove "+id, err))
 			continue
 		}
@@ -123,9 +124,20 @@ func (s Store) removeFilesWithoutAssignment(directory string, stored map[string]
 		if !filePattern.MatchString(name) || stored[strings.TrimSuffix(name, fileSuffix)] {
 			continue
 		}
-		if err := s.remove(filepath.Join(path, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := s.removeData(filepath.Join(path, name)); err != nil {
 			failure = cmp.Or(failure, ioError("remove "+directory+"/"+name, err))
 		}
 	}
 	return failure
+}
+
+func (s Store) removeData(path string) error {
+	err := s.remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return storechange.Mark(s.dir)
 }

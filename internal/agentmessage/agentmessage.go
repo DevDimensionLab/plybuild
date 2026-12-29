@@ -24,6 +24,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/storechange"
 )
 
 // Error classes of the recipient lookup and the delivery log.
@@ -416,7 +417,7 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 	}
 	write := func(all []Attempt, lastCheckedAt string) error {
 		contents, err := json.MarshalIndent(logFile{&all, lastCheckedAt}, "", "  ")
-		if err != nil || atomicfile.Replace(logPath(d.Dir, message.ID), append(contents, '\n'), 0o644) != nil {
+		if err != nil || storechange.AfterReplace(d.Dir, atomicfile.Replace(logPath(d.Dir, message.ID), append(contents, '\n'), 0o644)) != nil {
 			return ioError("write the delivery log of " + message.ID)
 		}
 		return nil

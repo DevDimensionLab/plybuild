@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/storechange"
 )
 
 // ProjectSegment is the directory of runs for the whole Project.
@@ -467,14 +468,27 @@ func (s Store) store(r Request, relative string, files []sourceFile, withCommit 
 	if p.Files, err = copyRun(temp, files); err == nil {
 		err = writeMetadata(filepath.Join(temp, metadataName), p)
 	}
+	committed := false
 	if err == nil {
-		err = withCommit(func() error { return os.Rename(temp, filepath.Join(directory, run)) })
+		err = withCommit(func() error {
+			if err := os.Rename(temp, filepath.Join(directory, run)); err != nil {
+				return err
+			}
+			committed = true
+			return nil
+		})
 	}
 	if err != nil {
+		if committed {
+			return View{}, storechange.After(s.root, err)
+		}
 		_ = os.RemoveAll(temp)
 		return View{}, err
 	}
 	v := newView(p, filepath.Join(directory, run))
+	if err := s.markChange(); err != nil {
+		return v, err
+	}
 	if r.Category == ReviewCategory && s.reviewStored != nil {
 		s.reviewStored(v)
 	}
@@ -601,7 +615,7 @@ func (s Store) withdraw(project, repo, module, category, agent, actor, relative 
 		_ = os.Remove(temp)
 		return Withdrawal{}, ioError("write "+withdrawName, err)
 	}
-	return w, nil
+	return w, s.markChange()
 }
 
 // readWithdrawal returns the withdrawal of directory and whether one exists.
@@ -679,7 +693,7 @@ func (s Store) prune(directory, category, onlyRun string) error {
 			continue
 		}
 		path := filepath.Join(directory, p.Run)
-		remove := func() error { return os.RemoveAll(path) }
+		remove := func() error { return storechange.After(s.root, os.RemoveAll(path)) }
 		var removeErr error
 		if category == ReviewCategory && s.removeReview != nil {
 			removeErr = s.removeReview(newView(p, path), remove)
@@ -944,4 +958,11 @@ func subdirectories(directory string) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+func (s Store) markChange() error {
+	if err := storechange.Mark(s.root); err != nil {
+		return ioError("write change marker", err)
+	}
+	return nil
 }

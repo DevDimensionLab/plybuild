@@ -246,7 +246,12 @@ func TestAssignmentLifecycleJourneyInText(t *testing.T) {
 		t.Fatalf("done %q", out)
 	}
 	base := filepath.Join("a", "data", "assignments")
-	wantChanged := []string{filepath.Join(base, ".lifecycle", "ASSIGNMENT-2.json"), filepath.Join(base, "ASSIGNMENT-2.json"), filepath.Join(base, "archive", "ASSIGNMENT-2.json")}
+	wantChanged := []string{
+		filepath.Join(base, ".change"),
+		filepath.Join(base, ".lifecycle", "ASSIGNMENT-2.json"),
+		filepath.Join(base, "ASSIGNMENT-2.json"),
+		filepath.Join(base, "archive", "ASSIGNMENT-2.json"),
+	}
 	if changed := changedFiles(before, treeState(t, root)); !reflect.DeepEqual(changed, wantChanged) {
 		t.Fatalf("done changed %v", changed)
 	}

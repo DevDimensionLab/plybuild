@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/privatestore"
+	"github.com/devdimensionlab/plybuild/internal/storechange"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
@@ -485,8 +486,8 @@ func (inv questionInventory) waitingIDs() ([]string, error) {
 }
 
 // publish writes one immutable fact under the held store lock.
-func publish(path string, v any) error {
-	return privatestore.PrivateWriteOnce(path, canonical(v))
+func (s store) publish(path string, v any) error {
+	return storechange.After(s.dir(), privatestore.PrivateWriteOnce(path, canonical(v)))
 }
 
 // WithStoreLock runs fn under the store lock of work's questions; no question

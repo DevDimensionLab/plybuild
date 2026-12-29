@@ -312,7 +312,7 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 				return e
 			}
 			record.CreatedAtUTC = d.now()
-			if e = publish(questionPath(st, record.QuestionID), record); e != nil {
+			if e = st.publish(questionPath(st, record.QuestionID), record); e != nil {
 				return e
 			}
 			created = true
@@ -951,7 +951,7 @@ func Apply(d Dependencies, root string, r AnswerRequest) (AnswerStatus, error) {
 		if e = d.fault("before_answer_publish"); e != nil {
 			return e
 		}
-		if e = publish(answerPath(st, id), answerRecord{Request: r, RequestSHA256: sha, RecordedAtUTC: d.now()}); e != nil {
+		if e = st.publish(answerPath(st, id), answerRecord{Request: r, RequestSHA256: sha, RecordedAtUTC: d.now()}); e != nil {
 			return e
 		}
 		published = true
@@ -1045,7 +1045,7 @@ func transition(d Dependencies, root, id string, decide func(store, Question) (a
 		if e != nil || fact == nil {
 			return e
 		}
-		if e = publish(path, fact); e != nil {
+		if e = st.publish(path, fact); e != nil {
 			return e
 		}
 		published = true

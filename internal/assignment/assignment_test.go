@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/storechange"
 )
 
 var fixedNow = time.Date(2026, 11, 12, 9, 14, 3, 0, time.FixedZone("CET", 3600))
@@ -941,5 +942,46 @@ func TestAddMessageUnlessOpenLooksAndAddsUnderOneLock(t *testing.T) {
 	}
 	if list, err := s.ListAll(Filter{}); err != nil || len(list.Items) != 1 {
 		t.Fatalf("stored %+v %v", list, err)
+	}
+}
+
+func TestNewAssignmentBecomesVisibleBeforeItsChangeMarker(t *testing.T) {
+	store, dir := testStore(t)
+	mustAdd(t, store, "First")
+	marker := func() string {
+		t.Helper()
+		value, err := storechange.Read(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	list := func() []ViewItem {
+		t.Helper()
+		result, err := store.ListAll(Filter{})
+		if err != nil || len(result.Invalid) != 0 {
+			t.Fatalf("list: %+v, %v", result, err)
+		}
+		return result.Items
+	}
+	previous := marker()
+	replace := store.replace
+	store.replace = func(path string, contents []byte, mode fs.FileMode) error {
+		if filepath.Base(path) != counterName {
+			if seen := marker(); seen != previous {
+				t.Errorf("marker changed before the new row was written: %q to %q", previous, seen)
+			}
+			if rows := list(); len(rows) != 1 || rows[0].ID != "ASSIGNMENT-1" {
+				t.Fatalf("list before row write: %+v", rows)
+			}
+		}
+		return replace(path, contents, mode)
+	}
+	added := mustAdd(t, store, "Second")
+	if marker() == previous {
+		t.Error("the visible new row did not change the marker")
+	}
+	if rows := list(); len(rows) != 2 || (rows[0].ID != added.ID && rows[1].ID != added.ID) {
+		t.Fatalf("list after the new marker: %+v", rows)
 	}
 }

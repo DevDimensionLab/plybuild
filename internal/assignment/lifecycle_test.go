@@ -20,6 +20,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/storechange"
 )
 
 const (
@@ -174,6 +175,7 @@ func TestTakeDoneJourneyArchivesWithoutOtherEffects(t *testing.T) {
 	}
 	changed := diffTrees(before, snapshotTree(t, filepath.Dir(dir)))
 	if !reflect.DeepEqual(changed, []string{
+		filepath.Join("assignments", ".change"),
 		filepath.Join("assignments", ".lifecycle", "ASSIGNMENT-2.json"),
 		filepath.Join("assignments", "ASSIGNMENT-2.json"),
 		filepath.Join("assignments", archiveDir, "ASSIGNMENT-2.json"),
@@ -491,6 +493,10 @@ func TestReplaceFailureOutcomes(t *testing.T) {
 	t.Run("directory sync after rename is unknown and visible", func(t *testing.T) {
 		s, dir := lifecycleStore(t, 1)
 		mustTake(t, s, "ASSIGNMENT-1", 0, "a")
+		before, err := storechange.Read(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
 		failing := s
 		failing.replace = func(path string, contents []byte, mode fs.FileMode) error {
 			if err := atomicfile.Replace(path, contents, mode); err != nil {
@@ -498,13 +504,16 @@ func TestReplaceFailureOutcomes(t *testing.T) {
 			}
 			return &atomicfile.Error{Op: "sync directory", Path: dir, Replaced: true, Err: &fs.PathError{Op: "sync", Path: dir, Err: fs.ErrInvalid}}
 		}
-		_, err := failing.Done("ASSIGNMENT-1", claim1)
+		_, err = failing.Done("ASSIGNMENT-1", claim1)
 		if e := requireClass(t, err, ClassIOError); !strings.HasSuffix(e.Detail, "; result unknown, run show") {
 			t.Fatalf("detail %q", e.Detail)
 		}
 		requireNoPath(t, s, err, claim1)
 		if l := mustLifecycle(t, s, "ASSIGNMENT-1"); l.State != StateDone || l.Revision != 2 {
 			t.Fatalf("show after uncertain done %+v", l)
+		}
+		if after, err := storechange.Read(dir); err != nil || after == before {
+			t.Fatalf("marker after the written transition: %q, %v", after, err)
 		}
 	})
 	t.Run("lock failure", func(t *testing.T) {
@@ -1050,7 +1059,12 @@ func TestLifecycleIsolation(t *testing.T) {
 		t.Fatalf("go list: %v", err)
 	}
 	const module = "github.com/devdimensionlab/plybuild/"
-	allowed := map[string]bool{module + "internal/assignment": true, module + "internal/atomicfile": true, module + "internal/filelock": true}
+	allowed := map[string]bool{
+		module + "internal/assignment":  true,
+		module + "internal/atomicfile":  true,
+		module + "internal/filelock":    true,
+		module + "internal/storechange": true,
+	}
 	for _, dep := range strings.Fields(string(out)) {
 		if strings.HasPrefix(dep, module) && !allowed[dep] {
 			t.Errorf("internal/assignment depends on %s", dep)

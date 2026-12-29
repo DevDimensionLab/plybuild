@@ -9,6 +9,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/privatestore"
+	"github.com/devdimensionlab/plybuild/internal/storechange"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
@@ -54,7 +55,7 @@ func RemoveExpired(work workspace.ProjectWork, cutoff time.Time, apply bool, kee
 			if period.End.IsZero() || !period.End.Before(cutoff) {
 				continue
 			}
-			if err := expireQuestion(inv.root, q, period, keepWait, apply); err != nil {
+			if err := s.expireQuestion(inv.root, q, period, keepWait, apply); err != nil {
 				failures = append(failures, err)
 				continue
 			}
@@ -71,7 +72,7 @@ func RemoveExpired(work workspace.ProjectWork, cutoff time.Time, apply bool, kee
 	return count, err
 }
 
-func expireQuestion(root *os.Root, q Question, p backlog.Period, keepWait func(string, backlog.Period) error, apply bool) error {
+func (s store) expireQuestion(root *os.Root, q Question, p backlog.Period, keepWait func(string, backlog.Period) error, apply bool) error {
 	for _, id := range q.BacklogItems {
 		if err := keepWait(id, p); err != nil {
 			return err
@@ -80,7 +81,7 @@ func expireQuestion(root *os.Root, q Question, p backlog.Period, keepWait func(s
 	if !apply {
 		return nil
 	}
-	return root.Remove(q.QuestionID + ".json")
+	return s.removeFact(root, q.QuestionID+".json")
 }
 
 func removeOrphanFacts(s store, present map[string]bool) error {
@@ -95,7 +96,7 @@ func removeOrphanFacts(s store, present map[string]bool) error {
 		if root == nil {
 			continue
 		}
-		err = removeAbsent(root, entries, present)
+		err = s.removeAbsent(root, entries, present)
 		_ = root.Close()
 		if err != nil {
 			return err
@@ -104,14 +105,14 @@ func removeOrphanFacts(s store, present map[string]bool) error {
 	return nil
 }
 
-func removeAbsent(root *os.Root, entries []os.DirEntry, present map[string]bool) error {
+func (s store) removeAbsent(root *os.Root, entries []os.DirEntry, present map[string]bool) error {
 	removed := false
 	for _, entry := range entries {
 		id := strings.TrimSuffix(entry.Name(), ".json")
 		if !isQuestionFile(entry) || present[id] {
 			continue
 		}
-		if err := root.Remove(entry.Name()); err != nil {
+		if err := s.removeFact(root, entry.Name()); err != nil {
 			return err
 		}
 		removed = true
@@ -120,4 +121,11 @@ func removeAbsent(root *os.Root, entries []os.DirEntry, present map[string]bool)
 		return workspace.PlatformSyncDirectory(root.Name())
 	}
 	return nil
+}
+
+func (s store) removeFact(root *os.Root, name string) error {
+	if err := root.Remove(name); err != nil {
+		return err
+	}
+	return storechange.Mark(s.dir())
 }

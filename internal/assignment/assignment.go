@@ -28,6 +28,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/storechange"
 )
 
 // Error classes shared with the CLI contract.
@@ -645,8 +646,12 @@ func (s Store) store(a Assignment) error {
 	if err := encoder.Encode(storedAssignment{a, a.replyRevision}); err != nil {
 		return ioError("encode "+a.ID, err)
 	}
-	if err := s.replace(s.path(a.ID), buffer.Bytes(), 0o644); err != nil {
+	if err := s.replaceData(s.path(a.ID), buffer.Bytes()); err != nil {
 		return ioError("write "+a.ID, err)
 	}
 	return nil
+}
+
+func (s Store) replaceData(path string, contents []byte) error {
+	return storechange.AfterReplace(s.dir, s.replace(path, contents, 0o644))
 }
