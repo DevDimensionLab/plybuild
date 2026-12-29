@@ -106,6 +106,29 @@ grep -F 'scripts/check-cli-compat.sh --write-allowlist' "$temp_root/failure.stde
 grep -F 'review the allowlist diff before committing' "$temp_root/failure.stderr" >/dev/null ||
 	fail 'CLI drift did not require reviewing the allowlist diff'
 
+run_checker --write-allowlist
+changed_again='{"path":"ply","use":"ply","flags":[{"scope":"persistent","name":"debug","default":"true","usage":"changed again"}]}'
+write_tree "$temp_root/current.json" "[$changed_again,$command_b]"
+expect_failure 'CLI deltas do not match allowlist' run_checker
+grep -F -- '- ply#persistent:debug usage: "debug" -> "changed"' "$temp_root/failure.stderr" >/dev/null ||
+	fail 'CLI drift did not show the stale field'
+grep -F -- '+ ply#persistent:debug usage: "debug" -> "changed again"' "$temp_root/failure.stderr" >/dev/null ||
+	fail 'CLI drift did not show the new field'
+if grep -F 'default' "$temp_root/failure.stderr" >/dev/null; then
+	fail 'CLI drift included an unchanged allowlisted field'
+fi
+write_allowlist '[]'
+
+extra='{"path":"ply extra","use":"extra","short":"before"}'
+write_tree "$temp_root/current.json" "[$command_a,$command_b,$extra]"
+run_checker --write-allowlist
+extra_changed='{"path":"ply extra","use":"extra","short":"after"}'
+write_tree "$temp_root/current.json" "[$command_a,$command_b,$extra_changed]"
+expect_failure 'CLI deltas do not match allowlist' run_checker
+grep -F -- '~ ply extra short: "before" -> "after"' "$temp_root/failure.stderr" >/dev/null ||
+	fail 'CLI drift did not show the changed field of an allowlisted added command'
+write_allowlist '[]'
+
 cp "$temp_root/stored-base.json" "$temp_root/current.json"
 printf '\n' >>"$temp_root/generated-base.json"
 expect_failure 'stored v1.0.1 CLI baseline is stale' run_checker

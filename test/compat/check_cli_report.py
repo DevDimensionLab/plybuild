@@ -102,6 +102,48 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+def describe_delta(delta):
+    if "field" not in delta:
+        return f"{delta['path']} ({delta['kind']})"
+    return (
+        f"{delta['path']} {delta['field']}: "
+        f"{canonical(delta.get('before'))} -> {canonical(delta.get('after'))}"
+    )
+
+
+def delta_difference(allowed, actual):
+    expected = {canonical(delta): delta for delta in allowed}
+    observed = {canonical(delta): delta for delta in actual}
+
+    def identity(delta):
+        return delta.get("path"), delta.get("kind"), delta.get("field")
+
+    stale = expected.keys() - observed.keys()
+    added = observed.keys() - expected.keys()
+    updated = {identity(observed[key]): key for key in added}
+    lines = []
+    for key in sorted(stale):
+        delta = expected[key]
+        if not isinstance(delta, dict) or "path" not in delta or "kind" not in delta:
+            lines.append(f"- {key}")
+            continue
+        replacement = updated.get(identity(delta))
+        if "field" in delta or replacement is None:
+            lines.append("- " + describe_delta(delta))
+            continue
+        added.remove(replacement)
+        current = observed[replacement]
+        side = "after" if "after" in current else "before"
+        for field in changes(delta.get(side, {}), current[side], delta["kind"], delta["path"]):
+            if field["field"] == "flags":
+                lines.append(f"~ {delta['path']} flags")
+            else:
+                lines.append("~ " + describe_delta(field))
+    for key in sorted(added):
+        lines.append("+ " + describe_delta(observed[key]))
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", required=True)
@@ -144,7 +186,7 @@ def main():
         fail(
             "CLI deltas do not match allowlist\n"
             + ALLOWLIST_UPDATE_HINT
-            + "\nexpected {!r}, got {!r}".format(allowed, deltas)
+            + "\n" + delta_difference(allowed, deltas)
         )
 
     report = {"base_ref": args.base_ref, "deltas": deltas, "schema_version": 1}

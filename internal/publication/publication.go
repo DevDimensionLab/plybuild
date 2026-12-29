@@ -746,6 +746,29 @@ func (s Store) Show(repo, module, category, agent, run string) (View, error) {
 	return v, nil
 }
 
+func (s Store) FindRepoRuns(category, agent, run string) []View {
+	if !runPattern.MatchString(run) {
+		return nil
+	}
+	directories, err := s.paths(Filter{Category: category, Agent: agent, Modules: true}, &ListResult{})
+	if err != nil {
+		return nil
+	}
+	var matches []View
+	for _, d := range directories {
+		target := filepath.Join(d.directory, run)
+		p, err := readMetadata(target, d.module)
+		if err != nil || p.Repo == "" {
+			continue
+		}
+		relative, err := location(p.Repo, p.Module, p.Category, p.Agent)
+		if err == nil && filepath.Join(s.root, relative) == d.directory {
+			matches = append(matches, newView(p, target))
+		}
+	}
+	return matches
+}
+
 // List returns the runs matching f, newest first; without f.All only the
 // newest matching run of each path.
 func (s Store) List(f Filter) (ListResult, error) {

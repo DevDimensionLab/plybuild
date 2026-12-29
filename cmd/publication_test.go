@@ -1386,3 +1386,54 @@ func TestPublicationListSurvivesAWithdrawalThatCannotBeRead(t *testing.T) {
 		t.Fatalf("list with a withdrawal directory %+v", list)
 	}
 }
+
+func TestPublicationPublishPrintsExactShowCommand(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	dir := producerDir(t, root, "readback", map[string]string{"index.html": "result"})
+	out, err := runPublication(t, root, "publish", "--project", "a", "--repo", "a-app", "--module", "team's app",
+		"--agent", "builder", "--category", "workflow", "--dir", dir, "--entry", "index.html", "--title", "Result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := listJSON(t, root, "--project", "a", "--modules").Items
+	if len(items) != 1 {
+		t.Fatalf("published items: %+v", items)
+	}
+	want := "ply publication show --project='a' --repo='a-app' --module='team'\"'\"'s app' --category='workflow' --agent='builder' --run='" + items[0].Run + "'"
+	if !strings.Contains(out, want+"\n") {
+		t.Fatalf("publish output %q does not contain %q", out, want)
+	}
+	_, err = runPublication(t, root, "show", "--project", "a", "--category", "workflow", "--run", items[0].Run)
+	requirePublicationClass(t, err, publication.ClassNotFound)
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("module run hint does not contain %q: %v", want, err)
+	}
+}
+
+func TestPublicationShowHintsAtRepoForExactRun(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	dir := producerDir(t, root, "hint", map[string]string{"index.html": "result"})
+	v := publishJSON(t, root, "--repo", "a-app", "--category", "workflow", "--dir", dir,
+		"--entry", "index.html", "--title", "Result")
+
+	_, err := runPublication(t, root, "show", "--project", "a", "--category", "workflow", "--run", v.Run)
+	requirePublicationClass(t, err, publication.ClassNotFound)
+	if !strings.Contains(err.Error(), "found under repo a-app") ||
+		!strings.Contains(err.Error(), "--repo='a-app'") {
+		t.Fatalf("missing repo hint: %v", err)
+	}
+
+	_, err = runPublication(t, root, "show", "--project", "a", "--category", "workflow")
+	requirePublicationClass(t, err, publication.ClassNotFound)
+	if strings.Contains(err.Error(), "found under repo") {
+		t.Fatalf("unexpected repo hint without exact run: %v", err)
+	}
+
+	_, err = runPublication(t, root, "show", "--project", "a", "--category", "workflow", "--run", v.Run, "--format", "json")
+	requirePublicationClass(t, err, publication.ClassNotFound)
+	if strings.Contains(err.Error(), "found under repo") {
+		t.Fatalf("unexpected repo hint for JSON output: %v", err)
+	}
+}

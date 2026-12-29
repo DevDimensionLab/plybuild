@@ -294,6 +294,14 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			}
 			v, err := s.Show(showRepo, showModule, showCategory, showAgent, run)
 			if err != nil {
+				if missing, ok := errors.AsType[*publication.Error](err); ok &&
+					missing.Class == publication.ClassNotFound && format == "text" && showRepo == "" && run != "" {
+					var hints strings.Builder
+					for _, match := range s.FindRepoRuns(showCategory, showAgent, run) {
+						fmt.Fprintf(&hints, "\nfound under repo %s: %s", match.Repo, publicationShowCommand(match))
+					}
+					return &publication.Error{Class: missing.Class, Detail: missing.Detail + hints.String()}
+				}
 				return err
 			}
 			views := []publication.View{v}
@@ -357,12 +365,29 @@ func writePublicationPublish(out io.Writer, format string, v publication.View, q
 			QuestionID string `json:"question_id,omitempty"`
 		}{v, questionID})
 	}
-	body := publicationText(v)
+	body := publicationText(v) + "read: " + publicationShowCommand(v) + "\n"
 	if questionID != "" {
 		body += "question_id " + questionID + "\n"
 	}
 	_, err := io.WriteString(out, body)
 	return err
+}
+
+func publicationShowCommand(v publication.View) string {
+	var command strings.Builder
+	command.WriteString("ply publication show")
+	add := func(flag, value string) {
+		if value != "" {
+			fmt.Fprintf(&command, " --%s='%s'", flag, strings.ReplaceAll(value, "'", "'\"'\"'"))
+		}
+	}
+	add("project", v.Project)
+	add("repo", v.Repo)
+	add("module", v.Publication.Module)
+	add("category", v.Category)
+	add("agent", v.Agent)
+	add("run", v.Run)
+	return command.String()
 }
 
 // resolvePublicationProject maps Project lookup failures to fixed details
