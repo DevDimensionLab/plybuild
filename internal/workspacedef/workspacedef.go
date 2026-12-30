@@ -248,7 +248,7 @@ func Categories() []string { return slices.Clone(categories) }
 func ValidCategory(category string) bool { return slices.Contains(categories, category) }
 
 // relationTypes is the fixed list of what one node can be to another.
-var relationTypes = []string{"backend", "contract_for", "client_for", "infra_for", "copy_of", "runs", "reads", "shows", "tests_with", "installs"}
+var relationTypes = []string{"backend", "contract_for", "client_for", "infra_for", "copy_of", "runs", "reads", "shows", "tests_with", "installs", "uses_library"}
 
 // RelationTypes is the fixed list of relation types, in the order help shows them.
 func RelationTypes() []string { return slices.Clone(relationTypes) }

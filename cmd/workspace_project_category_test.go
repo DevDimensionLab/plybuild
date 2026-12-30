@@ -155,27 +155,27 @@ func TestWorkspaceProjectPartAndRelationCommands(t *testing.T) {
 
 	before, _ := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile))
 	for want, args := range map[string][]string{
-		"part spec is not a directory of repository api":                                                                                         {"part", "set", "trip", "--repo", "api", "--path", "spec", "--category", "contract"},
-		`part path "../web" must be a directory below the repository`:                                                                            {"part", "set", "trip", "--repo", "api", "--path", "../web", "--category", "contract"},
-		`category "analysis" must be one of ui, service,`:                                                                                        {"part", "set", "trip", "--repo", "api", "--path", "openapi", "--category", "analysis"},
-		"nothing to set: give --category, --purpose or --under-construction":                                                                     {"part", "set", "trip", "--repo", "api", "--path", "openapi"},
-		`part path "" must be a directory below the repository`:                                                                                  {"part", "remove", "trip", "--repo", "api"},
-		`relation type "docs_of" must be one of backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs`: {"relation", "add", "trip", "--type", "docs_of", "--from", "web", "--to", "api"},
-		`strength "weak" must be one of strong, loose`:                                                                                           {"relation", "add", "trip", "--type", "backend", "--from", "web", "--to", "api", "--strength", "weak"},
-		"label must be one line of at most 40 characters":                                                                                        {"relation", "add", "trip", "--type", "backend", "--from", "web", "--to", "api", "--label", strings.Repeat("x", 41)},
-		"an area is required: one of system, support":                                                                                            {"group", "set", "trip", "--group", "x", "--member", "web"},
-		`area "core" must be one of system, support`:                                                                                             {"group", "set", "trip", "--group", "x", "--area", "core", "--member", "web"},
-		`kind "lib" must be one of app`:                                                                                                          {"group", "set", "trip", "--group", "x", "--area", "system", "--kind", "lib", "--member", "web"},
-		"a group needs at least one member":                                                                                                      {"group", "set", "trip", "--group", "x", "--area", "system"},
-		`group ID "" must match`:                                                                                                                 {"group", "set", "trip", "--area", "system", "--member", "web"},
-		"cli:x is no repository or registered part of Project trip":                                                                              {"group", "set", "trip", "--group", "x", "--area", "system", "--member", "cli:x"},
-		`repository ID "Web" must match`:                                                                                                         {"group", "set", "trip", "--group", "x", "--area", "system", "--member", "Web"},
-		`group ID "X" must match`:                                                                                                                {"group", "remove", "trip", "--group", "X"},
-		"a relation type is required: one of backend,":                                                                                           {"relation", "add", "trip", "--from", "web", "--to", "api"},
-		"cli is no repository or registered part of Project trip":                                                                                {"relation", "add", "trip", "--type", "backend", "--from", "cli", "--to", "api"},
-		"api:spec is no repository or registered part of Project trip":                                                                           {"relation", "add", "trip", "--type", "copy_of", "--from", "web:contract", "--to", "api:spec"},
-		"a relation ends in --to <node> or --to-external <id>":                                                                                   {"relation", "add", "trip", "--type", "backend", "--from", "web"},
-		`repository ID "API" must match`:                                                                                                         {"relation", "remove", "trip", "--type", "backend", "--from", "web", "--to", "API:openapi"},
+		"part spec is not a directory of repository api":                         {"part", "set", "trip", "--repo", "api", "--path", "spec", "--category", "contract"},
+		`part path "../web" must be a directory below the repository`:            {"part", "set", "trip", "--repo", "api", "--path", "../web", "--category", "contract"},
+		`category "analysis" must be one of ui, service,`:                        {"part", "set", "trip", "--repo", "api", "--path", "openapi", "--category", "analysis"},
+		"nothing to set: give --category, --purpose or --under-construction":     {"part", "set", "trip", "--repo", "api", "--path", "openapi"},
+		`part path "" must be a directory below the repository`:                  {"part", "remove", "trip", "--repo", "api"},
+		`relation type "docs_of" must be one of ` + workspace.RelationTypeList(): {"relation", "add", "trip", "--type", "docs_of", "--from", "web", "--to", "api"},
+		`strength "weak" must be one of strong, loose`:                           {"relation", "add", "trip", "--type", "backend", "--from", "web", "--to", "api", "--strength", "weak"},
+		"label must be one line of at most 40 characters":                        {"relation", "add", "trip", "--type", "backend", "--from", "web", "--to", "api", "--label", strings.Repeat("x", 41)},
+		"an area is required: one of system, support":                            {"group", "set", "trip", "--group", "x", "--member", "web"},
+		`area "core" must be one of system, support`:                             {"group", "set", "trip", "--group", "x", "--area", "core", "--member", "web"},
+		`kind "lib" must be one of app`:                                          {"group", "set", "trip", "--group", "x", "--area", "system", "--kind", "lib", "--member", "web"},
+		"a group needs at least one member":                                      {"group", "set", "trip", "--group", "x", "--area", "system"},
+		`group ID "" must match`:                                                 {"group", "set", "trip", "--area", "system", "--member", "web"},
+		"cli:x is no repository or registered part of Project trip":              {"group", "set", "trip", "--group", "x", "--area", "system", "--member", "cli:x"},
+		`repository ID "Web" must match`:                                         {"group", "set", "trip", "--group", "x", "--area", "system", "--member", "Web"},
+		`group ID "X" must match`:                                                {"group", "remove", "trip", "--group", "X"},
+		"a relation type is required: one of backend,":                           {"relation", "add", "trip", "--from", "web", "--to", "api"},
+		"cli is no repository or registered part of Project trip":                {"relation", "add", "trip", "--type", "backend", "--from", "cli", "--to", "api"},
+		"api:spec is no repository or registered part of Project trip":           {"relation", "add", "trip", "--type", "copy_of", "--from", "web:contract", "--to", "api:spec"},
+		"a relation ends in --to <node> or --to-external <id>":                   {"relation", "add", "trip", "--type", "backend", "--from", "web"},
+		`repository ID "API" must match`:                                         {"relation", "remove", "trip", "--type", "backend", "--from", "web", "--to", "API:openapi"},
 	} {
 		out, err := runWorkspaceView(t, d, append([]string{"project"}, args...)...)
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), string(workspace.ErrorProjectInvalidArguments)+":") || out != "" {
@@ -243,6 +243,12 @@ type graphNode struct {
 // documentation repository with the deployment as a part, and a contract that
 // is a repository of its own.
 var graphProjects = map[string][]graphNode{
+	"library-demo": {
+		{"shared", "other", nil},
+		{"shared:app", "ui", []string{"uses_library shared:text"}},
+		{"shared:text", "library", nil},
+		{"desktop", "ui", []string{"uses_library shared:text"}},
+	},
 	"trainloop": {
 		{"trainloop-core", "service", nil},
 		{"trainloop-core:openapi", "contract", []string{"contract_for trainloop-core"}},
@@ -270,7 +276,7 @@ var graphProjects = map[string][]graphNode{
 // The whole table is registered with the commands in one workspace and read
 // back from project show: every repository with its category and parts, every
 // relation, and repo_count as the number of repositories.
-func TestWorkspaceProjectHoldsTheTrainloopAndTripGraph(t *testing.T) {
+func TestWorkspaceProjectShowsTheRegisteredGraph(t *testing.T) {
 	t.Parallel()
 	d, root := viewFixture(t)
 	run := func(args ...string) string {

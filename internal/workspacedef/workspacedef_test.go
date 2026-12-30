@@ -1105,7 +1105,7 @@ func graph() Definitions {
 }
 
 func TestRelationTypesAreTheFixedList(t *testing.T) {
-	want := []string{"backend", "contract_for", "client_for", "infra_for", "copy_of", "runs", "reads", "shows", "tests_with", "installs"}
+	want := []string{"backend", "contract_for", "client_for", "infra_for", "copy_of", "runs", "reads", "shows", "tests_with", "installs", "uses_library"}
 	if got := RelationTypes(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("relation types %v", got)
 	}

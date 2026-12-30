@@ -9293,7 +9293,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Manage the relations of a Project in ply-workspace.json. A relation joins two nodes with one of the types backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs, and the type says how --from and --to relate. backend: --to is the backend of --from. contract_for: --from is the contract for --to. client_for: --from is a client for --to. infra_for: --from is infrastructure for --to. copy_of: --from is a copy of --to. runs: --from runs --to. reads: --from reads --to. shows: --from shows --to. tests_with: --from tests with --to. installs: --from installs --to. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>. Use --to-project <id> with --to for a repository or part in another Project. A relation can instead end in an external, a node outside the Project registered with 'ply workspace project external set', given with --to-external <id>. Type, from and to identify a relation; its strength (strong, loose) and label are optional, and project show gives a relation without strength the default of its type: strong for backend, loose for the others.",
+        "long": "Manage the relations of a Project in ply-workspace.json. A relation joins two nodes with one of the types backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs, uses_library, and the type says how --from and --to relate. backend: --to is the backend of --from. contract_for: --from is the contract for --to. client_for: --from is a client for --to. infra_for: --from is infrastructure for --to. copy_of: --from is a copy of --to. runs: --from runs --to. reads: --from reads --to. shows: --from shows --to. tests_with: --from tests with --to. installs: --from installs --to. uses_library: --from uses --to as a library. A node is a repository of the Project, written <repo-id>, or a registered part of one, written <repo-id>:<path>. Use --to-project <id> with --to for a repository or part in another Project. A relation can instead end in an external, a node outside the Project registered with 'ply workspace project external set', given with --to-external <id>. Type, from and to identify a relation; its strength (strong, loose) and label are optional, and project show gives a relation without strength the default of its type: strong for backend, loose for the others.",
         "path": "ply workspace project relation",
         "runnable": false,
         "short": "Register how the repositories and parts of a Project relate",
@@ -9440,7 +9440,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "relation type: backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs"
+            "usage": "relation type: backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs, uses_library"
           }
         ],
         "has_args_validator": true,
@@ -9570,7 +9570,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "relation type: backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs"
+            "usage": "relation type: backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs, uses_library"
           }
         ],
         "has_args_validator": true,

@@ -264,7 +264,7 @@ func TestProjectRelationAddAndRemove(t *testing.T) {
 		relation ProjectRelation
 		want     string
 	}{
-		"unknown type":        {ProjectRelation{Type: "docs_of", From: node("web", ""), To: node("api", "")}, `relation type "docs_of" must be one of backend, contract_for, client_for, infra_for, copy_of, runs, reads, shows, tests_with, installs`},
+		"unknown type":        {ProjectRelation{Type: "docs_of", From: node("web", ""), To: node("api", "")}, `relation type "docs_of" must be one of ` + RelationTypeList()},
 		"no type":             {ProjectRelation{Type: "", From: node("web", ""), To: node("api", "")}, "a relation type is required: one of backend,"},
 		"unknown repository":  {ProjectRelation{Type: "backend", From: node("cli", ""), To: node("api", "")}, "cli is no repository or registered part of Project trip"},
 		"unknown part":        {ProjectRelation{Type: "copy_of", From: node("web", "contract"), To: node("api", "spec")}, "api:spec is no repository or registered part of Project trip"},
