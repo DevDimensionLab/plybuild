@@ -42,33 +42,87 @@ func prepareReview(r Request, files []sourceFile) error {
 	if err != nil {
 		return ioError("read "+reviewManifest, err)
 	}
-	if err := validateReview(r, files, raw); err != nil || r.ReviewChanges == nil {
+	if err := validateReview(r, files, raw); err != nil {
 		return err
 	}
 	var manifest map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		return invalid(reviewManifest + " must contain a valid JSON object")
 	}
+	if _, found := manifest[slideLinesField]; found {
+		return invalid(reviewManifest + " slide_lines is written by Ply; leave it out")
+	}
+	source := reviewSlideFile(r.Entry, func(name string) bool { return containsFile(files, name) })
+	text, err := os.ReadFile(filepath.Join(r.Dir, filepath.FromSlash(source)))
+	if err != nil {
+		return ioError(fmt.Sprintf("read %q", source), err)
+	}
+	slides := splitSlides(text)
+	links, linked := manifest[optionSlidesField]
+	if !linked && r.FirstSlideOption != "" && len(slides) > 0 {
+		if links, err = json.Marshal(map[string][]int{r.FirstSlideOption: {1}}); err != nil {
+			return ioError("encode "+reviewManifest, err)
+		}
+		manifest[optionSlidesField], linked = links, true
+	}
+	if r.ReviewChanges != nil {
+		if err := addReviewChanges(manifest, r.ReviewChanges); err != nil {
+			return err
+		}
+	} else if !linked {
+		return nil
+	}
+	updated, err := encodeReview(manifest, linked, slides)
+	if err != nil {
+		return err
+	}
+	if linked && source == reviewManifest {
+		// The reader shows the manifest as Ply stores it.
+		slides = splitSlides(updated)
+		if updated, err = encodeReview(manifest, linked, slides); err != nil {
+			return err
+		}
+	}
+	if linked {
+		if err := checkOptionSlides(links, source, len(slides), r.QuestionOptions, r.QuestionOptions != nil); err != nil {
+			return err
+		}
+	}
+	for i := range files {
+		if files[i].name == reviewManifest {
+			files[i].contents = updated
+			break
+		}
+	}
+	return nil
+}
+
+func encodeReview(manifest map[string]json.RawMessage, linked bool, slides []slideLines) ([]byte, error) {
+	if linked {
+		lines, err := json.Marshal(slides)
+		if err != nil {
+			return nil, ioError("encode "+reviewManifest, err)
+		}
+		manifest[slideLinesField] = lines
+	}
+	updated, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, ioError("encode "+reviewManifest, err)
+	}
+	return append(updated, '\n'), nil
+}
+
+func addReviewChanges(manifest map[string]json.RawMessage, rows []ReviewChange) error {
 	for field := range manifest {
 		if strings.EqualFold(field, "changes") {
 			return invalid(reviewManifest + " changes cannot be combined with --epic")
 		}
 	}
-	changes, err := json.Marshal(r.ReviewChanges)
+	changes, err := json.Marshal(rows)
 	if err != nil {
 		return ioError("encode review changes", err)
 	}
 	manifest["changes"] = changes
-	updated, err := json.Marshal(manifest)
-	if err != nil {
-		return ioError("encode "+reviewManifest, err)
-	}
-	for i := range files {
-		if files[i].name == reviewManifest {
-			files[i].contents = append(updated, '\n')
-			break
-		}
-	}
 	return nil
 }
 
@@ -254,7 +308,7 @@ func (s Store) PruneReview(project, key string) error {
 	})
 }
 
-func (s Store) WithReview(project, key string, fn func() error) error {
+func (s Store) WithReview(project, key string, fn func(View) error) error {
 	return s.locked(func() error {
 		review, err := s.reviewByKey(project, key, true)
 		if err != nil {
@@ -263,7 +317,7 @@ func (s Store) WithReview(project, key string, fn func() error) error {
 		if review == nil {
 			return &Error{Class: ClassNotFound, Detail: "review package " + key + " does not exist in project " + project}
 		}
-		return fn()
+		return fn(*review)
 	})
 }
 

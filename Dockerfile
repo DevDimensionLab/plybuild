@@ -30,5 +30,6 @@ RUN apk --update add git less openssh maven graphviz && \
 
 COPY --from=build /build/.build/bin/ply /bin/ply
 COPY --from=build /build/ktlint /bin/ktlint
+COPY NOTICE /usr/share/doc/ply/NOTICE
 
 ENTRYPOINT ["/bin/ply"]

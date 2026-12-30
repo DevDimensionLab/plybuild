@@ -293,9 +293,11 @@ type ErrorResult struct {
 }
 
 type Dependencies struct {
-	Workspace       taskwork.Dependencies
-	Now             func() time.Time
-	WithPublication func(workspace.ProjectRecord, string, func() error) error
+	Workspace taskwork.Dependencies
+	Now       func() time.Time
+	// WithPublication runs a question write for the publication key with the
+	// IDs of the question's stored choices.
+	WithPublication func(workspace.ProjectRecord, string, []string, func() error) error
 	// AnswerRecorded observes a newly published answer after releasing the question lock.
 	AnswerRecorded func(Question)
 	// WaitingChanged observes a question that newly started or stopped

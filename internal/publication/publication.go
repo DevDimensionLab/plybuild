@@ -146,6 +146,8 @@ type Request struct {
 	ReviewChanges                                                                  []ReviewChange
 	Deliveries, BacklogItems                                                       []string
 	Commits                                                                        []Commit
+	QuestionOptions                                                                []string
+	FirstSlideOption                                                               string
 }
 
 // Filter selects runs for List; empty fields match everything. Without

@@ -14,14 +14,24 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
-func withQuestionReview(project workspace.ProjectRecord, key string, fn func() error) error {
+func withQuestionReview(project workspace.ProjectRecord, key string, options []string, fn func() error) error {
 	directory, err := project.Data().Publications()
 	if err != nil {
 		return err
 	}
-	err = publication.Open(directory).WithReview(string(project.ID), key, fn)
-	if e, ok := errors.AsType[*publication.Error](err); ok && e.Class == publication.ClassNotFound {
-		return &humaninput.Error{Code: humaninput.CodeNotFound, Detail: e.Detail}
+	err = publication.Open(directory).WithReview(string(project.ID), key, func(review publication.View) error {
+		if err := review.CheckOptionSlides(options); err != nil {
+			return err
+		}
+		return fn()
+	})
+	if e, ok := errors.AsType[*publication.Error](err); ok {
+		switch e.Class {
+		case publication.ClassNotFound:
+			return &humaninput.Error{Code: humaninput.CodeNotFound, Detail: e.Detail}
+		case publication.ClassInvalidArguments:
+			return &humaninput.Error{Code: humaninput.CodeInvalidArguments, Detail: e.Detail}
+		}
 	}
 	return err
 }
@@ -127,6 +137,20 @@ func (q publicationQuestion) ask(d humaninput.Dependencies, run string) (string,
 		return "", fmt.Errorf("%w\nrun %s was stored; complete its question with:\n%s", err, run, q.recoveryCommand())
 	}
 	return result.QuestionID, nil
+}
+
+// firstSlideOption is the choice that opens the first slide when the review
+// does not link choices to slides itself: Godta of a Godta/Avvis question.
+func (q publicationQuestion) firstSlideOption() string {
+	ids := make([]string, len(q.draft.Options))
+	for i, option := range q.draft.Options {
+		ids[i] = option.ID
+	}
+	slices.Sort(ids)
+	if slices.Equal(ids, []string{"avvis", delivery.ApprovalOptionID}) {
+		return delivery.ApprovalOptionID
+	}
+	return ""
 }
 
 func (q publicationQuestion) recoveryCommand() string {

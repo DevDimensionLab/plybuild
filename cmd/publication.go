@@ -135,6 +135,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 		Long: "Copy every regular file under --dir as a new run of the repo (--repo) or the whole Project (no --repo), the category and optionally the agent.\n" +
 			"--entry names the file to open; --plan links the run to a plan of the Project, which must exist; --source is a short producer ID such as a commit.\n" +
 			"--category review requires review.json with format_version 2 and a non-empty title. Optional images must list .png or .svg files at the root of --dir and include every inline image in a Markdown entry. Optional video and poster must name files at the root of --dir. A video must be a readable mp4 of at least 6 seconds; optional video_steps (a positive integer, requires video) raises that to 6 seconds per step. Optional image_density maps a listed .png file name to 1, 2 or 3 (pixels per displayed point; unlisted images have 1).\n" +
+			"Optional option_slides in review.json maps a choice ID to a non-empty ordered list of slide numbers counted from 1, such as {\"a\":[3,2]}; the first is opened when the choice is pressed. A slide belongs to at most one choice, and choices and slides may stay unlinked. Slides are the parts of slides.md, or of --entry without it, between lines that are exactly --- outside code blocks at the top level of the CommonMark document, leaving out blank parts. Ply stores the slides as slide_lines next to option_slides: the first and last line with content of each slide, counted from 1, in the stored file; review.json must omit slide_lines. Every number must name a slide, and with a question every ID must be one of its choices, Annet included. A question with only Godta and Avvis, also as explicit --option godta and avvis, stores {\"godta\":[1]} when review.json omits option_slides and the package has a slide.\n" +
 			"With --category review, --epic fills changes in the stored review.json from every repository bound to that Epic. The source review.json must omit changes.\n" +
 			"With --category review, --text, --reason, --activity-id and --activity-title ask a question scoped to the publication's Project and repository with the key review/<run>. Repeat --option, --label and --consequence for 2–5 custom choices, or omit them for Godta and Avvis. Ply adds Annet as the last choice. Repeat --backlog-item for up to 32 distinct backlog items in the Project. The run lists the items, and a question makes them wait on the answer. With --plan the question also waits on that plan, so ply plan show lists it until it is answered. The question requires CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID and adds question_id to the result.\n" +
 			"With --category review, repeat --delivery <epic>.<repo> to link existing deliveries in the Project. With --delivery and no question flags, --backlog-item links an active or archived Project backlog item to the run without asking a question.\n" +
@@ -186,6 +187,8 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 				if err != nil {
 					return err
 				}
+				request.QuestionOptions = humaninput.StoredOptionIDs(question.draft)
+				request.FirstSlideOption = question.firstSlideOption()
 			}
 			if useEpic {
 				request.ReviewChanges, err = publicationEpicChanges(deps.Workspace, request.Project, epic)

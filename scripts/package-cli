@@ -42,6 +42,7 @@ def main():
         pin = digest(package / "manifest.json")
         (stage / "manifest.sha256").write_text(pin + "\n")
         shutil.copyfile(repo / "INSTALL.md", package / "INSTALL.md")
+        shutil.copyfile(repo / "NOTICE", package / "NOTICE")
         archive = stage / (package.name + ".tar.gz")
         with tarfile.open(archive, "w:gz") as tar:
             tar.add(package, arcname=package.name)

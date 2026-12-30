@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory(prefix="fixture-", dir=sys.argv[2]) as td:
     shutil.copyfile(source / "go.mod", repo / "go.mod")
     selected = next(line.split()[1] for line in (source / "go.mod").read_text().splitlines() if line.startswith("toolchain "))
     (repo / "INSTALL.md").write_text("Fixture installation guide.\n")
+    (repo / "NOTICE").write_text("Fixture notice.\n")
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
     git("init", "-b", "main")
@@ -82,11 +83,12 @@ if os.environ.get('PACKAGE_TEST_DRIFT') == '1':
     assert manifest["installer_sha256"] == digest(package / "ply-install")
     assert receipt["manifest_sha256"] == digest(package / "manifest.json")
     assert (package / "INSTALL.md").read_text() == "Fixture installation guide.\n"
+    assert (package / "NOTICE").read_text() == "Fixture notice.\n"
     before = (package / "manifest.json").read_bytes()
     build(root / "release", False)
     assert (package / "manifest.json").read_bytes() == before
     build(root / "drift-output", False, {"PACKAGE_TEST_DRIFT": "1"})
     assert not (root / "drift-output").exists()
     assert not list(root.glob(".ply-package-*"))
-print("test-package-cli: PASS (explicit Go selection, publisher identity, immutable output, source drift and cleanup)")
+print("test-package-cli: PASS (explicit Go selection, publisher identity, notice, immutable output, source drift and cleanup)")
 PY

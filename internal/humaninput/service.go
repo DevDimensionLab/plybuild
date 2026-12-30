@@ -256,6 +256,16 @@ func storedOptions(draft QuestionDraft) []Option {
 	return append(slices.Clip(draft.Options), OtherOption)
 }
 
+// StoredOptionIDs are the IDs of the choices a question from draft gets.
+func StoredOptionIDs(draft QuestionDraft) []string {
+	options := storedOptions(draft)
+	ids := make([]string, len(options))
+	for i, option := range options {
+		ids[i] = option.ID
+	}
+	return ids
+}
+
 func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs registrations) (Question, error) {
 	scope, project, e := regs.draftScope(draft)
 	if e != nil {
@@ -323,7 +333,7 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 	if d.WithPublication == nil {
 		e = writeQuestion()
 	} else {
-		e = d.WithPublication(*project, draft.PublicationKey, writeQuestion)
+		e = d.WithPublication(*project, draft.PublicationKey, StoredOptionIDs(draft), writeQuestion)
 	}
 	if e != nil && errorCode(e) == "" {
 		return out, fail(CodeOutcomeUnknown, "publication did not complete: "+e.Error()+"; ask again with the same publication key")

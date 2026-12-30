@@ -108,7 +108,7 @@ func TestReviewIsProtectedByThePublicationLockWhileLinkingAQuestion(t *testing.T
 		t.Fatalf("published %q, linked %q: %v", run.Run, linkedRun, err)
 	}
 	called := false
-	err = store.WithReview("a", ReviewKey(run.Run), func() error {
+	err = store.WithReview("a", ReviewKey(run.Run), func(View) error {
 		checkLock()
 		called = true
 		return nil
