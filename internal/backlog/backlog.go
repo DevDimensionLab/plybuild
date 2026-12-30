@@ -1,6 +1,6 @@
 // Package backlog stores a backlog as one JSON file per item in a directory
 // chosen by the caller. Item text and notes are kept byte for byte; notes only
-// grow, and so do the assessment log and the status changes. Add, AddFile, AddNote, Assess, SetStatus, SetTags, SetNoteTags, Attach, Archive and RenameAgent hold an exclusive lock on <directory>/.lock; reads take none.
+// grow, and so do the assessment log and the status changes. Add, AddFile, AddNote, Assess, SetStatus, SetTags, SetNoteTags, Attach, Archive, RenameAgent, the queue edits and Queue hold an exclusive lock on <directory>/.lock; other reads take none.
 // Attach writes only <directory>/attachments/<id>.json and new copies, never the item file.
 // Errors are *Error with a fixed Class and a detail that never contains
 // absolute paths or the submitted text.
@@ -95,6 +95,8 @@ type Item struct {
 	WaitsOn       *Wait          `json:"waits_on,omitempty"`
 	OwnerWaits    []Period       `json:"owner_waits,omitempty"`
 	InWork        []Period       `json:"in_work,omitempty"`
+	// QueueRank orders the item in the owner's queue; an item without one is outside it.
+	QueueRank string `json:"queue_rank,omitempty"`
 }
 
 // NoteTime is when a note was written and by whom, without its text.
@@ -426,6 +428,7 @@ func (s Store) setStatus(id string, status Status, note, previousNote, author st
 		item.appendNote(Note{At: at, Text: note, Author: author})
 	}
 	item.Status = status
+	item.QueueRank = ""
 	item.StatusChanges = append(item.StatusChanges, StatusChange{At: at, Value: status})
 	return item, s.write(item)
 }
@@ -486,6 +489,8 @@ func (s Store) read(id string) (Item, error) {
 		return Item{}, itemInvalid("invalid waits_on")
 	case ValidateAgent(item.Agent) != nil:
 		return Item{}, itemInvalid("invalid agent")
+	case !validQueueRank(item.QueueRank):
+		return Item{}, itemInvalid("invalid queue_rank")
 	}
 	for _, note := range item.Notes {
 		switch {

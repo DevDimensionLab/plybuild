@@ -19,6 +19,7 @@ const (
 	ErrorWorkReconciliation                    WorkItemErrorClass = "workspace_work_reconciliation_required"
 	ErrorWorkStoreConflict                     WorkItemErrorClass = "workspace_work_store_conflict"
 	ErrorWorkIO                                WorkItemErrorClass = "workspace_work_io_error"
+	ErrorWorkBacklogQueueConflict              WorkItemErrorClass = "workspace_work_backlog_queue_conflict"
 	ErrorApprovalMissing                       WorkItemErrorClass = "approval_missing"
 	ErrorApprovalNotGodta                      WorkItemErrorClass = "approval_not_godta"
 	ErrorApprovalPackageMissing                WorkItemErrorClass = "approval_package_missing"

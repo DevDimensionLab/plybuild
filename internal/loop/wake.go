@@ -38,20 +38,20 @@ const (
 	deliveryFailed  = "delivery_failed"
 )
 
-// NoBacklogItem skips a wake whose owner has no open backlog item. Like
+// NoBacklogItem skips a wake whose owner has no item in the owner's queue. Like
 // pending_review it waits on nothing the wake can fix, so it ends a skip streak.
 const NoBacklogItem = "no_backlog_item"
 
-// BacklogWaitingOnOwner skips a wake whose owner's open backlog items all wait
-// on an unanswered question. It ends a skip streak like NoBacklogItem.
+// BacklogWaitingOnOwner skips a wake whose owner's items in the queue all wait
+// on the owner's answer or on another item. It ends a skip streak like NoBacklogItem.
 const BacklogWaitingOnOwner = "backlog_waiting_on_owner"
 
-// BacklogInWork skips a wake whose owner has no available open backlog item
-// and has an item in an active Epic. It ends a skip streak like NoBacklogItem.
+// BacklogInWork skips a wake whose owner has no item to start in the queue
+// and has a queued item in an active Epic. It ends a skip streak like NoBacklogItem.
 const BacklogInWork = "backlog_in_work"
 
-// BacklogNotActionable skips a wake whose owner has no open item in phase new
-// or ready. It ends a skip streak like NoBacklogItem.
+// BacklogNotActionable is the skip of runs before the owner's queue, when a
+// wake took only items in phase new or ready. It ends a skip streak like NoBacklogItem.
 const BacklogNotActionable = "backlog_not_actionable"
 
 const (
@@ -103,8 +103,8 @@ type WakeResult struct {
 	Outcome  string
 	Detail   string
 	Delivery *Delivery
-	// BacklogItems are the owner's open items in phase new or ready that the
-	// backlog message is about, or nil for any other message.
+	// BacklogItems is the owner's next item in the queue that the backlog
+	// message is about, or nil for any other message.
 	BacklogItems []string
 	Messages     *WakeMessages
 	// MachineBusyOverride: the machine was busy, but busySince is at least
@@ -246,13 +246,11 @@ func wakeOutcome(result WakeResult, err error) (Status, *Error) {
 	case result.Skip == BacklogOff:
 		return Skipped, fail(result.Skip, "backlog messages are off for the job owner")
 	case result.Skip == NoBacklogItem:
-		return Skipped, fail(result.Skip, "job owner has no open backlog item")
+		return Skipped, fail(result.Skip, "job owner has no backlog item in the queue")
 	case result.Skip == BacklogWaitingOnOwner:
-		return Skipped, fail(result.Skip, "every open backlog item of the job owner waits on an unanswered question")
+		return Skipped, fail(result.Skip, "every backlog item of the job owner in the queue waits on the owner or on another item")
 	case result.Skip == BacklogInWork:
-		return Skipped, fail(result.Skip, "job owner has open backlog items in active Epics and none is available to work on")
-	case result.Skip == BacklogNotActionable:
-		return Skipped, fail(result.Skip, "job owner has no open backlog item in phase new or ready")
+		return Skipped, fail(result.Skip, "job owner has queued backlog items in active Epics and none to start")
 	case result.Skip == MachineBusy:
 		return Skipped, fail(result.Skip, "the machine is busy")
 	case result.Skip == CompactPreparationPending:

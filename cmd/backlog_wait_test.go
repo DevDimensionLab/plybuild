@@ -80,7 +80,7 @@ func TestBacklogWaitTracksAnOpenItem(t *testing.T) {
 
 func TestWakeBacklogSkipsItemsWaitingOnAnotherItem(t *testing.T) {
 	root, _ := messageWorld(t)
-	item := addBacklogItem(t, "b-plan", backlog.StatusOpen)
+	item := addQueuedBacklogItem(t, "b-plan")
 	target := addBacklogItem(t, "other", backlog.StatusOpen)
 	t.Chdir(root)
 	d := agentMessageDependencies{register: agentRegisterDependencies{workspace: workspace.SystemDependenciesAt(root)}}
@@ -178,7 +178,7 @@ func TestBacklogWaitOnAnItemInAnotherProject(t *testing.T) {
 
 func TestWakeBacklogSkipsItemsWaitingOnAnItemInAnotherProject(t *testing.T) {
 	root, _ := messageWorld(t)
-	item := addBacklogItem(t, "b-plan", backlog.StatusOpen)
+	item := addQueuedBacklogItem(t, "b-plan")
 	project, err := resolveAssignmentProject(workspace.SystemDependencies(), "a")
 	if err != nil {
 		t.Fatal(err)

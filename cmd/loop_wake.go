@@ -20,7 +20,7 @@ import (
 
 const (
 	wakeMessageTitle = "Backlogrunde: ta din neste backlogsak"
-	wakeMessageText  = "Ta din neste backlogsak etter ply-backlog-review, Woken with a backlog item"
+	wakeMessageText  = "Ta backlogsak %s fra køen etter ply-backlog-review, Woken with a backlog item"
 )
 
 func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
@@ -88,7 +88,7 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 		if skip == "" && mail.pending {
 			skip = "message_pending"
 		}
-		title, text := wakeMessageTitle, wakeMessageText
+		title, text := wakeMessageTitle, ""
 		var items []string
 		if skip == "" {
 			pending, err := d.pendingLoopEpics(job)
@@ -123,8 +123,11 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 			return result, nil
 		}
 
+		if len(items) != 0 {
+			text = fmt.Sprintf(wakeMessageText, items[0])
+		}
 		result.BacklogItems = items
-		result.Delivery, err = d.sendLoopMessage(stderr, records, job, runID, title, text)
+		result.Delivery, err = d.sendLoopMessage(stderr, records, job, runID, title, text, items...)
 		return result, err
 	}
 }
@@ -243,8 +246,8 @@ func (d agentMessageDependencies) sendFailure(stderr io.Writer, job loop.Job, ru
 
 func loopJobRef(job loop.Job) string { return "loop:" + job.Project + "/" + job.ID }
 
-func (d agentMessageDependencies) sendLoopMessage(stderr io.Writer, records []agentregister.Record, job loop.Job, runID, title, body string) (*loop.Delivery, error) {
-	sent, err := d.sendMessage(stderr, records, job.Owner, "loop:"+job.ID, title, strings.NewReader(body), nil, []string{loopJobRef(job), "loop-run:" + runID}, nil)
+func (d agentMessageDependencies) sendLoopMessage(stderr io.Writer, records []agentregister.Record, job loop.Job, runID, title, body string, refs ...string) (*loop.Delivery, error) {
+	sent, err := d.sendMessage(stderr, records, job.Owner, "loop:"+job.ID, title, strings.NewReader(body), nil, append([]string{loopJobRef(job), "loop-run:" + runID}, refs...), nil)
 	if sent.Assignment.ID == "" {
 		return nil, err
 	}
@@ -290,8 +293,7 @@ func wakeOwner(agents []agentregister.Agent, name string) (agentregister.Agent, 
 	return owner, ""
 }
 
-// wakeBacklog skips a wake when the owner has no open item in phase new or ready
-// in its Project. Otherwise it gives those items in backlog list order.
+// wakeBacklog gives the owner's next item in the queue of its Project, or the skip for having none.
 func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (string, []string, error) {
 	project, err := resolveAssignmentProject(d.register.workspace, owner.Project)
 	if err != nil {
@@ -304,18 +306,6 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 	others := backlogStores(func(id workspace.ProjectID) (workspace.ProjectResult, error) {
 		return workspace.ShowProject(d.register.workspace, id)
 	})
-	list, err := backlog.Open(dir).WithProjects(others).List()
-	if err != nil {
-		return "", nil, err
-	}
-	if len(list.Invalid) != 0 {
-		return "", nil, fmt.Errorf("read backlog in %s: %s: %s", project.ID, list.Invalid[0].File, list.Invalid[0].Error)
-	}
-	if !slices.ContainsFunc(list.Items, func(item backlog.Summary) bool {
-		return item.Status == backlog.StatusOpen && item.Agent == owner.Name
-	}) {
-		return loop.NoBacklogItem, nil, nil
-	}
 	ws, err := workspace.ObserveContaining(d.register.workspace)
 	if err != nil {
 		return "", nil, fmt.Errorf("workspace: %s", agentWorkspaceError(err))
@@ -325,39 +315,31 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 		return "", nil, err
 	}
 	projectWork := workspace.ProjectWork{Workspace: ws.Root, Project: project.ID, Dir: work}
-	waiting, err := humaninput.WaitingBacklogItems(projectWork)
-	if err != nil {
-		return "", nil, fmt.Errorf("read questions in %s: %w", project.ID, err)
-	}
-	inWork, err := taskwork.ActiveEpicBacklogItems(projectWork)
-	if err != nil {
-		return "", nil, fmt.Errorf("read active Epics in %s: %w", project.ID, err)
-	}
-	list.SetPhases(waiting, inWork)
-	var items []string
-	allWaiting, anyInWork := true, false
-	for _, item := range list.Items {
-		if item.Status != backlog.StatusOpen || item.Agent != owner.Name {
-			continue
+	queue, err := backlog.Open(dir).WithProjects(others).Queue(func() (waiting, inWork map[string]bool, err error) {
+		if waiting, err = humaninput.WaitingBacklogItems(projectWork); err != nil {
+			return nil, nil, fmt.Errorf("read questions in %s: %w", project.ID, err)
 		}
-		switch item.Phase {
-		case backlog.PhaseNew, backlog.Phase(backlog.OutcomeReady):
-			items = append(items, item.ID)
-			continue
+		if inWork, err = taskwork.ActiveEpicBacklogItems(projectWork); err != nil {
+			return nil, nil, fmt.Errorf("read active Epics in %s: %w", project.ID, err)
 		}
-		allWaiting = allWaiting && (item.Phase == backlog.PhaseWaitingOnOwner || item.Phase == backlog.PhaseWaitingOnItem)
-		anyInWork = anyInWork || inWork[item.ID]
+		return waiting, inWork, nil
+	})
+	if err != nil {
+		return "", nil, err
 	}
-	if len(items) != 0 {
-		return "", items, nil
+	if file, uncertain := queue.Uncertain(owner.Name); uncertain {
+		return "", nil, fmt.Errorf("read backlog in %s: %s: %s", project.ID, file.File, file.Error)
 	}
-	if allWaiting {
+	if next, found := queue.Next(owner.Name); found {
+		return "", []string{next}, nil
+	}
+	switch {
+	case queue.InWork(owner.Name):
+		return loop.BacklogInWork, nil, nil
+	case queue.Has(owner.Name):
 		return loop.BacklogWaitingOnOwner, nil, nil
 	}
-	if anyInWork {
-		return loop.BacklogInWork, nil, nil
-	}
-	return loop.BacklogNotActionable, nil, nil
+	return loop.NoBacklogItem, nil, nil
 }
 
 // wakeMachine gives machine_busy while the machine is busy, the same

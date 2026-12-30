@@ -6,8 +6,9 @@ import "errors"
 
 // Origin is who wrote a record. Every field is optional and left out when
 // it is unknown. Project is the Project of the agent's post, which the
-// Assignments belong to.
+// Assignments belong to. Owner says the owner wrote it and stands alone.
 type Origin struct {
+	Owner       bool     `json:"owner,omitempty"`
 	Agent       string   `json:"agent,omitempty"`
 	Actor       string   `json:"actor,omitempty"`
 	Project     string   `json:"project,omitempty"`
@@ -18,7 +19,7 @@ type Origin struct {
 
 // Known is the origin to store with a record, nil when nothing is known.
 func (o Origin) Known() *Origin {
-	if o.Agent == "" && o.Actor == "" && o.Project == "" && o.LoopJob == "" && o.LoopRun == "" && len(o.Assignments) == 0 {
+	if !o.Owner && o.Agent == "" && o.Actor == "" && o.Project == "" && o.LoopJob == "" && o.LoopRun == "" && len(o.Assignments) == 0 {
 		return nil
 	}
 	return &o

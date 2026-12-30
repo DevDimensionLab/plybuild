@@ -98,6 +98,10 @@ func epicCreateReservation(r WorkItemRegistry, common, ref, path string, id Epic
 	return nil
 }
 func CreateEpic(d Dependencies, in EpicCreateInput) (EpicCreateResult, error) {
+	return createEpic(d, in, nil)
+}
+
+func createEpic(d Dependencies, in EpicCreateInput, intake *EpicQueueIntake) (EpicCreateResult, error) {
 	out := EpicCreateResult{Kind: "WorkspaceEpicCreate@1", Effects: EpicCreateEffects{Worktree: "not_attempted"}}
 	if len(in.BacklogItems) == 0 {
 		in.BacklogItems = nil
@@ -140,7 +144,7 @@ func CreateEpic(d Dependencies, in EpicCreateInput) (EpicCreateResult, error) {
 		}
 		return withNewWorkID(d, work, "Epic "+string(in.EpicID), func(r WorkItemRegistry) bool { return hasEpic(r, in.EpicID) }, func() error {
 			return d.WorkItems.WithLock(work, func(s WorkItemStoreSession) error {
-				return createEpicLocked(d, s, projects, root, target, exists, in, &out)
+				return createEpicLocked(d, s, projects, root, target, exists, in, intake, &out)
 			})
 		})
 	})
@@ -270,6 +274,9 @@ func validateEpicCreates(r WorkItemRegistry) error {
 func validateEpicCreateTransition(old, next WorkItemRegistry) error {
 	for _, a := range old.EpicCreateOperations {
 		b, _ := findEpicCreate(next, a.Request.EpicID)
+		if b == nil && takenOver(a, next) {
+			continue
+		}
 		if b == nil || a.IntentDigest != b.IntentDigest || epicCreateDigest(*b) != a.IntentDigest || len(b.Observations) < len(a.Observations) || !reflect.DeepEqual(a.Observations, b.Observations[:len(a.Observations)]) || len(b.Attempts) < len(a.Attempts) || !reflect.DeepEqual(a.Attempts, b.Attempts[:len(a.Attempts)]) {
 			return fmt.Errorf("Epic creation intent and observations are immutable")
 		}
@@ -280,7 +287,7 @@ func validateEpicCreateTransition(old, next WorkItemRegistry) error {
 	return nil
 }
 
-func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace.ProjectSnapshot, root, target string, exists bool, in EpicCreateInput, out *EpicCreateResult) error {
+func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace.ProjectSnapshot, root, target string, exists bool, in EpicCreateInput, intake *EpicQueueIntake, out *EpicCreateResult) error {
 	r, e := s.Snapshot()
 	if e != nil {
 		return e
@@ -309,9 +316,19 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 	// A new intent checks the items before it is stored; a retry that would
 	// run Git checks them again below.
 	replay := op != nil
+	var superseded []EpicID
 	if !replay {
 		if e = checkEpicBacklogItems(project, in.BacklogItems); e != nil {
 			return e
+		}
+		if intake != nil {
+			work, e := workspace.DefinedProjectWork(root, in.ProjectID)
+			if e != nil {
+				return e
+			}
+			if _, superseded, e = intake.taken(d, projects, project, work, r, in); e != nil {
+				return e
+			}
 		}
 	}
 	observedRepo, e := d.WorkGit.ObserveRepo(repo)
@@ -366,7 +383,7 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 		if !parent.Exists || parent.OID != in.ExpectedParentOID {
 			return workspace.WorkError(workspace.ErrorWorkParentStale, fmt.Sprintf("explicit parent %s must point at the expected OID; inspect git show-ref", in.ParentRef), nil)
 		}
-		if e = epicCreateReservation(reserved, repo.GitCommonDir, in.ParentRef, "", in.EpicID); e != nil {
+		if e = epicCreateReservation(withoutCreations(reserved, superseded), repo.GitCommonDir, in.ParentRef, "", in.EpicID); e != nil {
 			return e
 		}
 		for _, ep := range reserved.Epics {
@@ -416,10 +433,26 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 		created.Observations = append(created.Observations, obs)
 		r.EpicCreateOperations = append(r.EpicCreateOperations, created)
 		sort.Slice(r.EpicCreateOperations, func(i, j int) bool { return r.EpicCreateOperations[i].ID < r.EpicCreateOperations[j].ID })
+		release, superseded, e := intake.hold(d, projects, project, root, r, in)
+		if e != nil {
+			return e
+		}
+		defer release()
+		r = withoutCreations(r, superseded)
 		if e = s.Publish(r); e != nil {
 			return e
 		}
 		op, index = findEpicCreate(r, in.EpicID)
+	} else if intake != nil {
+		if class, _ := observeEpicCreate(d, repo, *op); class == "no_effect" {
+			release, superseded, e := intake.hold(d, projects, project, root, r, in)
+			if e != nil {
+				return e
+			}
+			defer release()
+			r = withoutCreations(r, superseded)
+			op, index = findEpicCreate(r, in.EpicID)
+		}
 	}
 	class, obs := observeEpicCreate(d, repo, *op)
 	out.Effects.Worktree = epicCreateWorktreeEffects[class]

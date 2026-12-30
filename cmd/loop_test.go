@@ -479,7 +479,7 @@ const wakeJobInput = `{"id":"wake","type":"wake","owner":"b-plan","enabled":true
 func wakeWorld(t *testing.T) (string, *fakeMessageHerdr) {
 	t.Helper()
 	root, h := messageWorld(t)
-	addBacklogItem(t, "b-plan", backlog.StatusOpen)
+	addQueuedBacklogItem(t, "b-plan")
 	return root, h
 }
 
@@ -502,6 +502,23 @@ func addBacklogItem(t *testing.T, agent string, status backlog.Status) string {
 		t.Fatal(err)
 	}
 	return item.ID
+}
+
+func addQueuedBacklogItem(t *testing.T, agent string) string {
+	t.Helper()
+	id := addBacklogItem(t, agent, backlog.StatusOpen)
+	project, err := resolveAssignmentProject(workspace.SystemDependencies(), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backlog.Open(dir).QueueAdd(id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func TestWakeJobRejectsMessageFieldsOnAddAndUpdate(t *testing.T) {
@@ -639,7 +656,8 @@ func TestLoopWakeRun(t *testing.T) {
 		{"items wait on owner", "skipped", "backlog_waiting_on_owner"},
 		{"item in active epic", "skipped", "backlog_in_work"},
 		{"items wait on owner and are in active epic", "skipped", "backlog_in_work"},
-		{"only assessed items requiring follow-up", "skipped", "backlog_not_actionable"},
+		{"item outside the queue", "skipped", "no_backlog_item"},
+		{"assessed items", "ok", ""},
 		{"new item", "ok", ""},
 		{"ready item", "ok", ""},
 		{"new note by another agent", "ok", ""},
@@ -650,18 +668,20 @@ func TestLoopWakeRun(t *testing.T) {
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			root, h := messageWorld(t)
-			// want is the owner's open items in phase new or ready, in any order.
+			// want[0] is the owner's next item in the queue.
 			var want []string
 			switch tc.scenario {
 			case "item for another agent":
-				addBacklogItem(t, "a-plan", backlog.StatusOpen)
+				addQueuedBacklogItem(t, "a-plan")
 			case "done item":
 				addBacklogItem(t, "b-plan", backlog.StatusDone)
 			case "no backlog item", "pending message without item":
+			case "item outside the queue":
+				addBacklogItem(t, "b-plan", backlog.StatusOpen)
 			case "items wait on owner":
-				askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen), addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				askAgentQuestion(t, root, "b", "claude", "asker", addQueuedBacklogItem(t, "b-plan"), addQueuedBacklogItem(t, "b-plan"))
 			case "item in active epic", "items wait on owner and are in active epic":
-				item := addBacklogItem(t, "b-plan", backlog.StatusOpen)
+				item := addQueuedBacklogItem(t, "b-plan")
 				for _, member := range []string{"a/app", "a/lib", "b/app"} {
 					loopGit(t, filepath.Join(root, member), "init", "-q", "-b", "main")
 				}
@@ -672,12 +692,12 @@ func TestLoopWakeRun(t *testing.T) {
 					"--parent-ref", "refs/heads/main", "--expected-parent-oid", base, "--branch", "work",
 					"--path", filepath.Join(root, "b", "work"), "--backlog-item", item)
 				if tc.scenario == "items wait on owner and are in active epic" {
-					askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
+					askAgentQuestion(t, root, "b", "claude", "asker", addQueuedBacklogItem(t, "b-plan"))
 				}
 			case "one item waits":
-				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
-				askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
-			case "only assessed items requiring follow-up", "ready item", "new note by another agent":
+				want = append(want, addQueuedBacklogItem(t, "b-plan"))
+				askAgentQuestion(t, root, "b", "claude", "asker", addQueuedBacklogItem(t, "b-plan"))
+			case "assessed items", "ready item", "new note by another agent":
 				synctest.Test(t, func(t *testing.T) {
 					store := backlog.Open(filepath.Join(root, "b", "data", "backlog"))
 					outcomes := []backlog.Outcome{backlog.OutcomeOwnerChoice, backlog.OutcomeUnknownCause, backlog.OutcomeOtherOwner}
@@ -688,10 +708,8 @@ func TestLoopWakeRun(t *testing.T) {
 						outcomes = []backlog.Outcome{backlog.OutcomeOwnerChoice}
 					}
 					for _, outcome := range outcomes {
-						id := addBacklogItem(t, "b-plan", backlog.StatusOpen)
-						if tc.scenario != "only assessed items requiring follow-up" {
-							want = append(want, id)
-						}
+						id := addQueuedBacklogItem(t, "b-plan")
+						want = append(want, id)
 						if _, err := store.Assess(id, backlog.Assessment{Outcome: outcome, Why: "Assessment", Agent: "b-plan"}); err != nil {
 							t.Fatal(err)
 						}
@@ -705,7 +723,7 @@ func TestLoopWakeRun(t *testing.T) {
 					}
 				})
 			case "answered question":
-				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				want = append(want, addQueuedBacklogItem(t, "b-plan"))
 				q := askAgentQuestion(t, root, "b", "claude", "asker", want[0])
 				p, err := humaninput.PreviewAnswer(humaninput.SystemDependencies(), root, q.QuestionID, "request-wake-1", humaninput.AnswerValue{AnswerKind: humaninput.AnswerText, Text: ptrTo("CSV")})
 				if err != nil {
@@ -715,19 +733,19 @@ func TestLoopWakeRun(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "withdrawn question":
-				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				want = append(want, addQueuedBacklogItem(t, "b-plan"))
 				q := askAgentQuestion(t, root, "b", "claude", "asker", want[0])
 				if _, err := humaninput.Withdraw(humaninput.SystemDependencies(), root, q.QuestionID, "Not needed."); err != nil {
 					t.Fatal(err)
 				}
 			case "several items":
-				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
-				addBacklogItem(t, "a-plan", backlog.StatusOpen)
+				want = append(want, addQueuedBacklogItem(t, "b-plan"))
+				addQueuedBacklogItem(t, "a-plan")
 				addBacklogItem(t, "b-plan", backlog.StatusDone)
-				askAgentQuestion(t, root, "b", "claude", "asker", addBacklogItem(t, "b-plan", backlog.StatusOpen))
-				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				askAgentQuestion(t, root, "b", "claude", "asker", addQueuedBacklogItem(t, "b-plan"))
+				want = append(want, addQueuedBacklogItem(t, "b-plan"))
 			default:
-				want = append(want, addBacklogItem(t, "b-plan", backlog.StatusOpen))
+				want = append(want, addQueuedBacklogItem(t, "b-plan"))
 			}
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			actor := "claude:" + messageRecipientID
@@ -785,16 +803,13 @@ func TestLoopWakeRun(t *testing.T) {
 					t.Fatalf("skipped run sent a message: %s, %+v", out, list.Items)
 				}
 				// A wake with nothing to take is not part of a skip streak.
-				if tc.code == "no_backlog_item" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil || run.Error.Description != "job owner has no open backlog item") {
+				if tc.code == "no_backlog_item" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil || run.Error.Description != "job owner has no backlog item in the queue") {
 					t.Fatalf("wake = %s", out)
 				}
-				if tc.code == "backlog_waiting_on_owner" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil || run.Error.Description != "every open backlog item of the job owner waits on an unanswered question") {
+				if tc.code == "backlog_waiting_on_owner" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil || run.Error.Description != "every backlog item of the job owner in the queue waits on the owner or on another item") {
 					t.Fatalf("wake = %s", out)
 				}
 				if tc.code == "backlog_in_work" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil) {
-					t.Fatalf("wake = %s", out)
-				}
-				if tc.code == "backlog_not_actionable" && (run.Wake == nil || run.Wake.ConsecutiveSkips != 0 || run.Wake.FirstSkippedAt != nil || run.Error.Description != "job owner has no open backlog item in phase new or ready") {
 					t.Fatalf("wake = %s", out)
 				}
 				return
@@ -807,7 +822,7 @@ func TestLoopWakeRun(t *testing.T) {
 				t.Fatalf("delivery = %s, assignments %+v", out, list.Items)
 			}
 			a, err := store.Read(run.Delivery.AssignmentID)
-			if err != nil || a.From != "loop:wake" || a.To != "b-plan" || a.Title != "Backlogrunde: ta din neste backlogsak" || a.Text != "Ta din neste backlogsak etter ply-backlog-review, Woken with a backlog item" || !slices.Equal(a.Refs, []string{"loop:a/wake", "loop-run:" + run.ID}) {
+			if err != nil || a.From != "loop:wake" || a.To != "b-plan" || a.Title != "Backlogrunde: ta din neste backlogsak" || a.Text != "Ta backlogsak "+want[0]+" fra køen etter ply-backlog-review, Woken with a backlog item" || !slices.Equal(a.Refs, []string{"loop:a/wake", "loop-run:" + run.ID, want[0]}) {
 				t.Fatalf("message = %+v, %v", a, err)
 			}
 			attempts, err := agentmessage.Log(dir, a.ID)
@@ -817,19 +832,8 @@ func TestLoopWakeRun(t *testing.T) {
 			if tc.status == "ok" && (len(h.sent) != 1 || run.Delivery.Outcome != "delivered") || tc.status == "failed" && (len(h.sent) != 0 || run.Delivery.Outcome != "not_delivered") {
 				t.Fatalf("sent %v, %s", h.sent, out)
 			}
-			// The attempted wake records the items in backlog list order.
-			items, err := backlog.Open(filepath.Join(root, "b", "data", "backlog")).List()
-			if err != nil {
-				t.Fatal(err)
-			}
-			var ordered []string
-			for _, item := range items.Items {
-				if slices.Contains(want, item.ID) {
-					ordered = append(ordered, item.ID)
-				}
-			}
-			if len(ordered) != len(want) || run.Result == nil || run.Result.Kind != loop.ResultKind || run.Result.SchemaVersion != 1 || run.Result.Since != nil || run.Result.Counts != nil || !slices.Equal(run.Result.BacklogItems, ordered) {
-				t.Fatalf("result = %s, want backlog_items %q", out, ordered)
+			if run.Result == nil || run.Result.Kind != loop.ResultKind || run.Result.SchemaVersion != 1 || run.Result.Since != nil || run.Result.Counts != nil || !slices.Equal(run.Result.BacklogItems, want[:1]) {
+				t.Fatalf("result = %s, want backlog_items %q", out, want[:1])
 			}
 		})
 	}
@@ -1284,7 +1288,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 				writePlannerOverrides(t, root, "b", `{"b-plan":["`+tc.choice+`"]}`)
 			}
 			if tc.backlog {
-				addBacklogItem(t, "b-plan", backlog.StatusOpen)
+				addQueuedBacklogItem(t, "b-plan")
 			}
 			store := eveningStore(t)
 			synctest.Test(t, func(t *testing.T) {
@@ -1696,7 +1700,7 @@ func TestWakePlannerChoicesUseTheOwnersProject(t *testing.T) {
 			root, h := compactWorld(t)
 			defineWakePlanner(t, root)
 			writePlannerOverrides(t, root, "b", `{"b-plan":["`+choice+`"]}`)
-			addBacklogItem(t, "b-plan", backlog.StatusOpen)
+			addQueuedBacklogItem(t, "b-plan")
 			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 			percent := 40
 			if choice == "backlog" {

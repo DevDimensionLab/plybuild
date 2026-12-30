@@ -48,15 +48,18 @@ At each scheduled or manual run, Ply checks these conditions in order:
      if compaction succeeded. These runs send no backlog message.
   4. No unfinished work message from this job remains in the owner's Project.
   5. A loop Epic for the same owner in the wake job's Project awaits review,
-     or the owner's Project backlog has an open item in phase new or ready
-     assigned to the owner. For each pending Epic, the message includes its
-     repo, target ref, target commit and Epic commit when recorded, and asks
-     the owner to check the preview before using --apply.
-     With no pending Epic and no open item for the owner, the reason is
-     no_backlog_item. If every assigned open item waits on an unanswered
-     question or an open backlog item, the reason is backlog_waiting_on_owner.
-     Otherwise, if at least one item is named by an active Epic, the reason is backlog_in_work.
-     In all other cases the reason is backlog_not_actionable.
+     or the owner has a next item in the owner's queue of its Project: the
+     first of its items there that waits neither on an unanswered question nor
+     on an open backlog item (ply backlog queue list). The backlog message
+     names that item in its text and as a ref. For each pending Epic, the
+     message includes its repo, target ref, target commit and Epic commit when
+     recorded, and asks the owner to check the preview before using --apply.
+     With no pending Epic and no next item, the reason is backlog_in_work when
+     an active Epic names a queued item of the owner, otherwise
+     backlog_waiting_on_owner when the owner has items in the queue, which then
+     all wait, and otherwise no_backlog_item. An unreadable backlog item file
+     that may hold a queued item of the owner fails the run with wake_failed
+     and the file's name.
   6. The machine is not busy: load_percent 1m at most 100 and memory_pressure
      not warn or critical, as ply machine status reads them (otherwise
      machine_busy). When the job's runs have been only machine_busy for at
@@ -66,15 +69,15 @@ The first unmet condition gives a skipped run with the reason in error.code.
 After a delivery attempt, delivery records the outcome, reason and Assignment ID.
 For a work message, only delivered is ok.
 A backlog message's run also records result, a PlyLoopResult@1 with since null
-whose backlog_items are the owner's open items in phase new or ready at the
-time of the decision, in backlog list order. Every other wake run has result null.
+whose backlog_items is the owner's next item in the queue at the time of the
+decision. Every other wake run has result null.
 
 The schedule says when a job is due. A due job runs the next time the clock calls run.
 
 The wake object on the run and in job show/list reports consecutive_skips,
 first_skipped_at and flag_reasons. A run skipped with no_backlog_item,
-backlog_waiting_on_owner, backlog_in_work, backlog_not_actionable or machine_busy
-ends the skip streak.
+backlog_waiting_on_owner, backlog_in_work or machine_busy ends the skip streak,
+and so does backlog_not_actionable on runs from before the owner's queue.
 The flag reasons are message_not_taken (delivered
 at least one hour ago and never taken), delivery_failed (the most recent
 delivery was not_delivered or unknown) and, on the run only,
