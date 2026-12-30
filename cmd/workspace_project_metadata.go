@@ -23,8 +23,8 @@ func addWorkspaceProjectMetadataCommands(command *cobra.Command, d taskwork.Depe
 }
 
 func newWorkspaceProjectMetadataCommandsWithServices(services workspaceProjectMetadataServices) []*cobra.Command {
-	companion := &cobra.Command{Use: "companion", Short: "Register planning, documentation, and other companion directories", Long: "Manage explicit companion directories of a Project in ply-workspace.json without creating directories or registering repositories. Registration validates a physical directory and survives later directory removal. A planning companion names the repositories of the Project it plans for with --repo; a new one without --repo plans for the whole Project, and it can lie anywhere.", Example: "  ply workspace project companion add ply --role planning --path ./ply/planning --repo ply"}
-	companion.AddCommand(newProjectMetadataMutationCommand(workspace.ProjectCompanionAdd, services), newProjectMetadataMutationCommand(workspace.ProjectCompanionRemove, services))
+	companion := &cobra.Command{Use: "companion", Short: "Register planning, documentation, and other companion directories", Long: "Manage explicit companion directories of a Project in ply-workspace.json without creating directories or registering repositories. Registration validates a physical directory and survives later directory removal. A planning companion names repositories and registered parts with --repo; a new one without --repo plans for the whole Project, and it can lie anywhere.", Example: "  ply workspace project companion add ply --role planning --path ./ply/planning --repo ply"}
+	companion.AddCommand(newProjectMetadataMutationCommand(workspace.ProjectCompanionAdd, services), newProjectMetadataMutationCommand(workspace.ProjectCompanionSet, services), newProjectMetadataMutationCommand(workspace.ProjectCompanionRemove, services))
 	wrapper := &cobra.Command{Use: "repo-wrapper", Short: "Register a repository's enclosing directory", Long: "Manage the wrapper of a repository in ply-workspace.json. A registered wrapper must contain the repository locator. It does not change project or Git identity and remains registered if the directory later disappears.", Example: "  ply workspace project repo-wrapper set ply --repo ply --wrapper ./ply"}
 	wrapper.AddCommand(newProjectMetadataMutationCommand(workspace.ProjectRepoWrapperSet, services), newProjectMetadataMutationCommand(workspace.ProjectRepoWrapperClear, services))
 	return []*cobra.Command{companion, wrapper}
@@ -32,10 +32,12 @@ func newWorkspaceProjectMetadataCommandsWithServices(services workspaceProjectMe
 
 func newProjectMetadataMutationCommand(operation string, services workspaceProjectMetadataServices) *cobra.Command {
 	var name, short, example string
-	companion := operation == workspace.ProjectCompanionAdd || operation == workspace.ProjectCompanionRemove
+	companion := operation == workspace.ProjectCompanionAdd || operation == workspace.ProjectCompanionRemove || operation == workspace.ProjectCompanionSet
 	switch operation {
 	case workspace.ProjectCompanionAdd:
 		name, short, example = "add", "Register an explicit companion directory", "  ply workspace project companion add ply --role planning --path ./ply/planning --repo ply"
+	case workspace.ProjectCompanionSet:
+		name, short, example = "set", "Replace the targets of an existing planning companion", "  ply workspace project companion set demo --role planning --path ./plans --repo apps:forms"
 	case workspace.ProjectCompanionRemove:
 		name, short, example = "remove", "Remove a companion registration without deleting its directory", "  ply workspace project companion remove ply --role planning --path ./ply/planning"
 	case workspace.ProjectRepoWrapperSet:
@@ -44,17 +46,16 @@ func newProjectMetadataMutationCommand(operation string, services workspaceProje
 		name, short, example = "clear", "Clear a repository wrapper registration without deleting files", "  ply workspace project repo-wrapper clear ply --repo ply"
 	}
 	var role, repo, path, format string
-	var repos []string
+	var targets []string
 	input := func(args []string) workspace.ProjectMetadataInput {
-		in := workspace.ProjectMetadataInput{Operation: operation, ProjectID: workspace.ProjectID(args[0]), RepoID: workspace.RepoID(repo), Role: workspace.CompanionRole(role), Locator: path}
-		for _, id := range repos {
-			in.Repos = append(in.Repos, workspace.RepoID(id))
-		}
-		return in
+		return workspace.ProjectMetadataInput{Operation: operation, ProjectID: workspace.ProjectID(args[0]), RepoID: workspace.RepoID(repo), Role: workspace.CompanionRole(role), Locator: path, Targets: targets}
 	}
 	detail := ""
 	if operation == workspace.ProjectCompanionAdd {
-		detail = " With --role planning, --repo names the repositories of the Project the companion plans for; a new companion without --repo plans for the whole Project. Adding a registered companion again adds the repositories of the command and takes none away; to take one away, remove the companion and add it again."
+		detail = " With --role planning, --repo adds a repository or a registered part (repo:path). A new companion without --repo covers the whole Project. Use companion set to replace its targets."
+	}
+	if operation == workspace.ProjectCompanionSet {
+		detail = " Without --repo the companion plans for the whole Project."
 	}
 	command := &cobra.Command{Use: name + " <project-id>", Short: short, Long: short + " in ply-workspace.json." + detail + " An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.", Example: example, Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) != 1 {
@@ -90,8 +91,8 @@ func newProjectMetadataMutationCommand(operation string, services workspaceProje
 		command.Flags().StringVar(&path, "path", "", "companion directory path")
 		_ = command.MarkFlagRequired("role")
 		_ = command.MarkFlagRequired("path")
-		if operation == workspace.ProjectCompanionAdd {
-			command.Flags().StringArrayVar(&repos, "repo", nil, "repository of the project a planning companion plans for (repeatable; a new companion without it plans for the whole project)")
+		if operation == workspace.ProjectCompanionAdd || operation == workspace.ProjectCompanionSet {
+			command.Flags().StringArrayVar(&targets, "repo", nil, "planning target: repo or repo:part-path (repeatable)")
 		}
 	} else {
 		command.Flags().StringVar(&repo, "repo", "", "registered repository ID belonging to the project")

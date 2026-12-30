@@ -1,7 +1,9 @@
 package workspace
 
 import (
+	"cmp"
 	"encoding/json"
+	"slices"
 	"sort"
 
 	"github.com/devdimensionlab/plybuild/internal/githubrepo"
@@ -21,13 +23,47 @@ type projectReadScope struct {
 	ProjectID *ProjectID `json:"project_id"`
 }
 type projectReadRecord struct {
-	ID         ProjectID          `json:"project_id"`
-	Name       string             `json:"name"`
-	Wrapper    string             `json:"wrapper"`
-	RepoCount  int                `json:"repo_count"`
-	Companions []ProjectCompanion `json:"companions"`
-	Owner      *string            `json:"owner"`
+	ID         ProjectID             `json:"project_id"`
+	Name       string                `json:"name"`
+	Wrapper    string                `json:"wrapper"`
+	RepoCount  int                   `json:"repo_count"`
+	Companions []companionReadRecord `json:"companions"`
+	Owner      *string               `json:"owner"`
 }
+type planningTargetReadRecord struct {
+	Repo RepoID  `json:"repo"`
+	Path *string `json:"path"`
+}
+
+type companionReadScope struct {
+	Role    CompanionRole              `json:"role"`
+	RepoID  *RepoID                    `json:"repo_id"`
+	Repos   []RepoID                   `json:"repos"`
+	Targets []planningTargetReadRecord `json:"targets"`
+}
+
+type companionReadRecord struct {
+	companionReadScope
+	Locator string `json:"locator"`
+}
+
+func companionsRead(input []ProjectCompanion) []companionReadRecord {
+	out := make([]companionReadRecord, 0, len(input))
+	for _, c := range input {
+		scope := companionReadScope{Role: c.Role, RepoID: c.RepoID, Repos: []RepoID{}, Targets: []planningTargetReadRecord{}}
+		for _, n := range c.Targets {
+			scope.Targets = append(scope.Targets, planningTargetReadRecord{n.Repo, optional(n.Path)})
+			scope.Repos = append(scope.Repos, n.Repo)
+		}
+		scope.Repos = slices.Compact(scope.Repos)
+		out = append(out, companionReadRecord{scope, c.Locator})
+	}
+	slices.SortFunc(out, func(a, b companionReadRecord) int {
+		return cmp.Or(cmp.Compare(a.Role, b.Role), cmp.Compare(a.Locator, b.Locator))
+	})
+	return out
+}
+
 type repositoryReadRecord struct {
 	ID           RepoID           `json:"repo_id"`
 	Status       string           `json:"status"`
@@ -170,7 +206,7 @@ func groupMembersRead(members []ProjectGroupMember) []groupMemberReadRecord {
 const repositoryPresent = "present"
 
 func projectRead(p ProjectRecord) projectReadRecord {
-	return projectReadRecord{p.ID, p.Name, p.Wrapper, len(p.RepoIDs), sortedCompanions(p.Companions), optional(p.Owner)}
+	return projectReadRecord{p.ID, p.Name, p.Wrapper, len(p.RepoIDs), companionsRead(p.Companions), optional(p.Owner)}
 }
 
 func MarshalProjectList(result ProjectListResult) ([]byte, error) {

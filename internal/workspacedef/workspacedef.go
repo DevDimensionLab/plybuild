@@ -303,6 +303,8 @@ func (r Repo) Equal(other Repo) bool {
 		})
 }
 
+const PlanningRole = "planning"
+
 // Companion is a directory with a role in a Project: planning, docs or other.
 // It may also be one of the Project's repositories; a planning repository is
 // both a repository and a companion with role planning.
@@ -310,8 +312,7 @@ type Companion struct {
 	extensions
 	Role string `json:"role"`
 	Path string `json:"path"`
-	// Repos is the repositories of the Project a planning companion plans
-	// for; absent or empty means the whole Project.
+	// Repos names repo or repo:path targets. An empty list covers the whole Project.
 	Repos []string `json:"repos,omitempty"`
 }
 
@@ -322,6 +323,49 @@ func (c Companion) Is(role, path string) bool { return c.Role == role && c.Path 
 // repository, or names none and so covers the whole Project.
 func (c Companion) Covers(repo string) bool {
 	return len(c.Repos) == 0 || slices.Contains(c.Repos, repo)
+}
+
+func PlanningTarget(value string) Node {
+	repo, path, _ := strings.Cut(value, ":")
+	return Node{Repo: repo, Path: path}
+}
+
+func (c Companion) PartTargets(repo string) []string {
+	var parts []string
+	for _, name := range c.Repos {
+		target := PlanningTarget(name)
+		if target.Repo == repo && target.Path != "" {
+			parts = append(parts, name)
+		}
+	}
+	return parts
+}
+
+func (c *Companion) AddTargets(targets []string) bool {
+	if len(c.Repos) == 0 || len(targets) == 0 {
+		return false
+	}
+	return c.SetTargets(append(slices.Clone(c.Repos), targets...))
+}
+
+func (c *Companion) SetTargets(targets []string) bool {
+	selected := make(map[string]bool, len(targets))
+	for _, name := range targets {
+		selected[name] = true
+	}
+	var names []string
+	for name := range selected {
+		node := PlanningTarget(name)
+		if node.Path == "" || !selected[node.Repo] {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	if slices.Equal(names, slices.Sorted(slices.Values(c.Repos))) {
+		return false
+	}
+	c.Repos = names
+	return true
 }
 
 // Knowledge points to a Project's curated knowledge: the directory Path,
@@ -560,6 +604,7 @@ func RemovePart(d *Definitions, project, repo, path string) (bool, []Relation, [
 	var members []GroupMember
 	p.Relations, removed = withoutRelations(p.Relations, repo, path)
 	p.Groups, members = withoutMembers(p.Groups, repo, path)
+	p.Companions = rewriteCompanionTargets(p.Companions, repo, path, "")
 	return true, removed, members, nil
 }
 
@@ -624,8 +669,8 @@ func withoutRelations(relations []Relation, repo, path string) (kept, removed []
 	return kept, removed
 }
 
-// requireNode checks the registration of a repository or part in p.
-func (p *Project) requireNode(n Node) error {
+// RequireNode checks the registration of a repository or part in p.
+func (p *Project) RequireNode(n Node) error {
 	for _, r := range p.Repos {
 		if r.ID == n.Repo && (n.Path == "" || slices.ContainsFunc(r.Parts, func(part Part) bool { return part.Path == n.Path })) {
 			return nil
@@ -653,7 +698,7 @@ func (p *Project) relationEnds(d *Definitions, relation Relation) error {
 	if relation.From.External != "" {
 		return &Error{Kind: KindUsage, Detail: fmt.Sprintf("a relation starts in a repository or part, not in %s", relation.From)}
 	}
-	if err := p.requireNode(relation.From); err != nil {
+	if err := p.RequireNode(relation.From); err != nil {
 		return err
 	}
 	if to := relation.To.External; to != "" {
@@ -666,7 +711,7 @@ func (p *Project) relationEnds(d *Definitions, relation Relation) error {
 	if err != nil {
 		return err
 	}
-	return target.requireNode(relation.To)
+	return target.RequireNode(relation.To)
 }
 
 // AddRelation gives project relation as a whole: a relation with its type and
@@ -737,7 +782,7 @@ func SetGroup(d *Definitions, project string, group Group) (bool, error) {
 		if n.External != "" {
 			return false, &Error{Kind: KindUsage, Detail: fmt.Sprintf("%s cannot be a group member", n)}
 		}
-		if err := p.requireNode(n); err != nil {
+		if err := p.RequireNode(n); err != nil {
 			return false, err
 		}
 		if slices.ContainsFunc(group.Members[:i], n.Equal) {
@@ -836,8 +881,7 @@ func RemoveExternal(d *Definitions, project, id string) (bool, error) {
 
 // RemoveRepo removes the member {id, path} from project's repos, with its
 // parts, the relations that touch it or one of them and their group
-// membership; its companions stay,
-// and the companions that name it name it no more. An absent id is no change;
+// membership and planning targets. An absent id is no change;
 // the same id with another path is a conflict.
 func RemoveRepo(d *Definitions, project, id, path string) (bool, error) {
 	for i := range d.Projects {
@@ -853,7 +897,7 @@ func RemoveRepo(d *Definitions, project, id, path string) (bool, error) {
 				p.Repos = append(append([]Repo{}, p.Repos[:j]...), p.Repos[j+1:]...)
 				p.Relations, _ = withoutRelations(p.Relations, id, "")
 				p.Groups, _ = withoutMembers(p.Groups, id, "")
-				p.Companions = companionsRenaming(p.Companions, id, "")
+				p.Companions = rewriteCompanionTargets(p.Companions, id, "", "")
 				return true, nil
 			}
 		}
@@ -933,7 +977,7 @@ func MoveRepo(d *Definitions, project, id, newID, path, remote string) (bool, er
 				}
 			}
 		}
-		p.Companions = companionsRenaming(p.Companions, id, newID)
+		p.Companions = rewriteCompanionTargets(p.Companions, id, "", newID)
 		return true, nil
 	}
 	return false, &Error{Kind: KindNotFound, Detail: fmt.Sprintf("Project %s is not defined", project)}
@@ -1036,25 +1080,28 @@ func SetOwner(d *Definitions, project, owner string) (bool, error) {
 	return changed, nil
 }
 
-// companionsRenaming is companions where repository id is named newID, or
-// left out when newID is empty. Companions that name id are copied; the slice
-// is the one given when none does.
-func companionsRenaming(companions []Companion, id, newID string) []Companion {
-	if !slices.ContainsFunc(companions, func(c Companion) bool { return slices.Contains(c.Repos, id) }) {
-		return companions
-	}
-	out := slices.Clone(companions)
-	for i, c := range out {
-		var repos []string
-		for _, repo := range c.Repos {
+func rewriteCompanionTargets(companions []Companion, repo, path, newRepo string) []Companion {
+	var out []Companion
+	for _, c := range companions {
+		var kept []string
+		removedPart := false
+		for _, name := range c.Repos {
+			node := PlanningTarget(name)
 			switch {
-			case repo != id:
-				repos = append(repos, repo)
-			case newID != "":
-				repos = append(repos, newID)
+			case node.Repo != repo || (path != "" && node.Path != path):
+				kept = append(kept, name)
+			case newRepo != "":
+				node.Repo = newRepo
+				kept = append(kept, node.String())
+			case node.Path != "":
+				removedPart = true
 			}
 		}
-		out[i].Repos = repos
+		if c.Role == PlanningRole && removedPart && len(kept) == 0 {
+			continue
+		}
+		c.Repos = kept
+		out = append(out, c)
 	}
 	return out
 }

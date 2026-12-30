@@ -476,3 +476,27 @@ func TestAddDefinitionRepoKeepsGoToolchain(t *testing.T) {
 		t.Fatalf("after add: %+v", ply)
 	}
 }
+
+func TestPlannedByAddsWholeRepoToPartPlan(t *testing.T) {
+	f := newDefinitionFixture(t)
+	if _, err := f.add(t, f.root, "ply", "ply-code-map", "ply-code-map"); err != nil {
+		t.Fatal(err)
+	}
+	d := f.metadataDependencies()
+	if err := os.Mkdir(filepath.Join(f.root, "ply-code-map", "forms"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetProjectPart(d, "ply", "ply-code-map", "forms", categoryOnly("ui")); err != nil {
+		t.Fatal(err)
+	}
+	f.update(t, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply/main", Targets: []string{"ply-code-map:forms"}})
+	for _, changed := range []bool{true, false} {
+		got, err := AddDefinitionRepo(d, "ply", "ply-code-map", "ply-code-map", "", "", "ply")
+		if err != nil || got.Changed != changed {
+			t.Fatalf("changed = %v, want %v, err %v", got.Changed, changed, err)
+		}
+	}
+	if got := f.definitions(t).Projects[0].Companions[0].Repos; !reflect.DeepEqual(got, []string{"ply-code-map"}) {
+		t.Fatalf("targets %v", got)
+	}
+}

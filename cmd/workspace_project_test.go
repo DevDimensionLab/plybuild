@@ -542,7 +542,7 @@ func TestWorkspaceProjectShowListsCompanionsWithTheirRepositories(t *testing.T) 
 		return workspace.ProjectResult{Workspace: "/workspace",
 			Project: workspace.ProjectRecord{ID: "trip", Name: "Trip", Wrapper: "/trip", RepoIDs: []workspace.RepoID{"api"},
 				Companions: []workspace.ProjectCompanion{
-					{Role: workspace.CompanionPlanning, Locator: "/trip/plan", Repos: []workspace.RepoID{"api", "web"}},
+					{Role: workspace.CompanionPlanning, Locator: "/trip/plan", Targets: []workspace.ProjectNode{{Repo: "api"}, {Repo: "web"}}},
 					{Role: workspace.CompanionPlanning, Locator: "/plans/all"},
 					{Role: workspace.CompanionDocs, Locator: "/trip/docs"},
 				},

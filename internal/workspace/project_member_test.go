@@ -406,7 +406,7 @@ func TestProjectMemberRemoveAndMoveFollowCompanionRepos(t *testing.T) {
 	d, root := categoryFixture(t)
 	d.RepoUses = historyUses{}
 	plan := physicalPath(t, t.TempDir())
-	if _, err := UpdateProjectMetadata(d, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "trip", Role: CompanionPlanning, Locator: plan, Repos: []RepoID{"api", "web"}}); err != nil {
+	if _, err := UpdateProjectMetadata(d, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "trip", Role: CompanionPlanning, Locator: plan, Targets: []string{"api", "web"}}); err != nil {
 		t.Fatal(err)
 	}
 	moved := filepath.Join(root, "service")
@@ -414,14 +414,14 @@ func TestProjectMemberRemoveAndMoveFollowCompanionRepos(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := MoveProjectMember(d, "trip", "api", RepoInput{RepoID: "service", Path: moved})
-	if want := []ProjectCompanion{{Role: CompanionPlanning, Locator: plan, Repos: []RepoID{"service", "web"}}}; err != nil || !reflect.DeepEqual(result.Project.Companions, want) {
+	if want := []ProjectCompanion{{Role: CompanionPlanning, Locator: plan, Targets: []ProjectNode{{Repo: "service"}, {Repo: "web"}}}}; err != nil || !reflect.DeepEqual(result.Project.Companions, want) {
 		t.Fatalf("move = %#v, %v", result.Project.Companions, err)
 	}
 	if _, err := RemoveProjectMember(d, "trip", "web"); err != nil {
 		t.Fatal(err)
 	}
 	shown, err := ShowProject(d, "trip")
-	if want := []ProjectCompanion{{Role: CompanionPlanning, Locator: plan, Repos: []RepoID{"service"}}}; err != nil || !reflect.DeepEqual(shown.Project.Companions, want) {
+	if want := []ProjectCompanion{{Role: CompanionPlanning, Locator: plan, Targets: []ProjectNode{{Repo: "service"}}}}; err != nil || !reflect.DeepEqual(shown.Project.Companions, want) {
 		t.Fatalf("remove = %#v, %v", shown.Project.Companions, err)
 	}
 }

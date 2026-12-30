@@ -332,6 +332,84 @@ func TestRunEstablishesUnderExplicitWorkspaceOnly(t *testing.T) {
 	}
 }
 
+func TestRepoCreateRerunKeepsExplicitPartTargets(t *testing.T) {
+	f := newFixture(t)
+	req := f.request()
+	result, err := repoestablish.Run(t.Context(), req, f.deps(hooks{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := fixedDependencies(f.root)
+	targets := []string{"ply"}
+	category := "ui"
+	for _, part := range []string{"forms", "views"} {
+		if err := os.Mkdir(filepath.Join(result.Resolved.RepoDir, part), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := workspace.SetProjectPart(d, "ply", "code-map", part, workspacedef.NodeProperties{Category: &category}); err != nil {
+			t.Fatal(err)
+		}
+		targets = append(targets, "code-map:"+part)
+		if _, err := workspace.UpdateProjectMetadata(d, workspace.ProjectMetadataInput{
+			Operation: workspace.ProjectCompanionSet, ProjectID: "ply", Role: workspace.CompanionPlanning,
+			Locator: repoestablish.PlanRepo(result.Resolved).RepoDir, Targets: targets,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		before := f.definitions()
+		run, err := repoestablish.Run(t.Context(), req, f.deps(hooks{}))
+		if err != nil || f.definitions() != before {
+			t.Fatalf("rerun for %v: steps %+v, error %v, definitions %s", targets, run.Steps, err, f.definitions())
+		}
+		for _, step := range run.Steps {
+			if step.Changed {
+				t.Fatalf("rerun for %v changed %s", targets, step.Step)
+			}
+		}
+	}
+}
+
+func TestRepoCreateKeepsStandalonePartPlanWhenCreatingWholeRepoPlan(t *testing.T) {
+	f := newFixture(t)
+	d := fixedDependencies(f.root)
+	in := workspace.ProjectMetadataInput{
+		Operation: workspace.ProjectCompanionAdd, ProjectID: "ply", Role: workspace.CompanionPlanning,
+		Locator: filepath.Join(f.projects, "ply", "main"),
+	}
+	if _, err := workspace.UpdateProjectMetadata(d, in); err != nil {
+		t.Fatal(err)
+	}
+	run, err := repoestablish.Run(t.Context(), f.request(), f.deps(hooks{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	category := "ui"
+	if err := os.Mkdir(filepath.Join(run.Resolved.RepoDir, "forms"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.SetProjectPart(d, "ply", "code-map", "forms", workspacedef.NodeProperties{Category: &category}); err != nil {
+		t.Fatal(err)
+	}
+	in.Operation, in.Targets = workspace.ProjectCompanionSet, []string{"code-map:forms"}
+	if _, err := workspace.UpdateProjectMetadata(d, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repoestablish.Run(t.Context(), f.request(), f.deps(hooks{})); err != nil {
+		t.Fatal(err)
+	}
+	defs, _, err := workspacedef.Read(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []workspacedef.Companion{
+		{Role: "planning", Path: "projects/ply/main", Repos: []string{"code-map:forms"}},
+		{Role: "planning", Path: "projects/code-map/code-map-plan", Repos: []string{"code-map"}},
+	}
+	if got := defs.Projects[0].Companions; !reflect.DeepEqual(got, want) {
+		t.Fatalf("companions after repo create: %+v", got)
+	}
+}
+
 // A planning companion that plans for the whole Project, wherever it lies,
 // plans for the new repository too: repo create makes no planning repository,
 // needs no planning template and names the companion. One that plans for
@@ -379,7 +457,7 @@ func TestRunMakesNoPlanningRepositoryWhenACompanionPlansForTheWholeProject(t *te
 	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workspace.UpdateProjectMetadata(fixedDependencies(other.root), workspace.ProjectMetadataInput{Operation: workspace.ProjectCompanionAdd, ProjectID: "ply", Role: workspace.CompanionPlanning, Locator: elsewhere, Repos: []workspace.RepoID{"ply"}}); err != nil {
+	if _, err := workspace.UpdateProjectMetadata(fixedDependencies(other.root), workspace.ProjectMetadataInput{Operation: workspace.ProjectCompanionAdd, ProjectID: "ply", Role: workspace.CompanionPlanning, Locator: elsewhere, Targets: []string{"ply"}}); err != nil {
 		t.Fatal(err)
 	}
 	result, err = repoestablish.Run(context.Background(), other.request(), other.deps(hooks{}))
@@ -389,7 +467,7 @@ func TestRunMakesNoPlanningRepositoryWhenACompanionPlansForTheWholeProject(t *te
 }
 
 func TestRunRegistersRepositoryWithSelectedPlanningCompanion(t *testing.T) {
-	for _, repos := range [][]workspace.RepoID{{"ply"}, nil} {
+	for _, repos := range [][]string{{"ply"}, nil} {
 		name := "selected repositories"
 		if repos == nil {
 			name = "whole Project"
@@ -399,7 +477,7 @@ func TestRunRegistersRepositoryWithSelectedPlanningCompanion(t *testing.T) {
 			planner := filepath.Join(f.projects, "ply", "main")
 			if _, err := workspace.UpdateProjectMetadata(fixedDependencies(f.root), workspace.ProjectMetadataInput{
 				Operation: workspace.ProjectCompanionAdd, ProjectID: "ply", Role: workspace.CompanionPlanning,
-				Locator: planner, Repos: repos,
+				Locator: planner, Targets: repos,
 			}); err != nil {
 				t.Fatal(err)
 			}

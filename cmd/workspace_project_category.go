@@ -55,7 +55,7 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 			return workspace.ValidateNodeProperties(partProperties())
 		})
 	partProperties = nodePropertyFlags(partSet, "part")
-	partRemove := newProjectChangeCommand("remove", "Remove a part of a repository and the relations that touch it", " The output lists the removed relations, in JSON as removed_relations.", "  ply workspace project part remove trainloop --repo trainloop-core --path openapi", true,
+	partRemove := newProjectChangeCommand("remove", "Remove a part of a repository and the relations that touch it", " This removes planning targets for the part. A planning companion that loses its last target is unregistered. Its repository and files stay. The output lists the removed relations, in JSON as removed_relations.", "  ply workspace project part remove trainloop --repo trainloop-core --path openapi", true,
 		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
 			return workspace.RemoveProjectPart(d, project, workspace.RepoID(partRepo), partPath)
 		},

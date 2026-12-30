@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -80,12 +81,10 @@ func AddDefinitionRepo(d Dependencies, project, repo, path, remote, category, pl
 		}
 		changed, err := workspacedef.AddRepo(defs, project, repo, stored, remote, category)
 		added = changed
-		if err != nil || companion == nil || companion.Covers(repo) {
+		if err != nil || companion == nil {
 			return changed, err
 		}
-		companion.Repos = append(companion.Repos, repo)
-		slices.Sort(companion.Repos)
-		return true, nil
+		return companion.AddTargets([]string{repo}) || changed, nil
 	}
 	check := func(defs workspacedef.Definitions) error {
 		if err := validateDefinitions(defs); err != nil {
@@ -361,10 +360,12 @@ func definitionCompanions(root string, p workspacedef.Project) []ProjectCompanio
 	var companions []ProjectCompanion
 	for _, c := range p.Companions {
 		companion := ProjectCompanion{Role: CompanionRole(c.Role), Locator: ResolveDefinitionPath(root, c.Path)}
-		for _, repo := range c.Repos {
-			companion.Repos = append(companion.Repos, RepoID(repo))
+		for _, name := range c.Repos {
+			companion.Targets = append(companion.Targets, projectNode(workspacedef.PlanningTarget(name)))
 		}
-		slices.Sort(companion.Repos)
+		slices.SortFunc(companion.Targets, func(a, b ProjectNode) int {
+			return cmp.Or(cmp.Compare(a.Repo, b.Repo), cmp.Compare(a.Path, b.Path))
+		})
 		for _, r := range p.Repos {
 			if ResolveDefinitionPath(root, r.Path) == companion.Locator {
 				id := RepoID(r.ID)

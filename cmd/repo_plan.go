@@ -32,8 +32,9 @@ func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies, home
 			"Project already registered for the repository, or for the whole Project, is the planning repository, whatever\n" +
 			"its name and wherever it lies, and is left unchanged when it is the root of a Git work tree; otherwise the\n" +
 			"command fails without a change. Several of them is an error. <repo-id>-plan in the current directory is only\n" +
-			"the name and place of a new one: when that directory is registered as planning companion for other\n" +
-			"repositories, the command fails and names the command that makes it plan for this repository too.",
+			"the name and place of a new one. If that directory is registered for parts of this repository, the command\n" +
+			"reports those targets. If it is registered only for other repositories, the command fails and names the\n" +
+			"command that makes it plan for this repository too.",
 		Example: "  cd ply_projects/ply_structurizr && ply repo plan",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -59,7 +60,11 @@ func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies, home
 			case 0:
 				// A companion registered for other repositories is not this
 				// repository's planning repository because of where it lies.
-				if target := wrapperplan.Dir(cwd, repo); slices.Contains(planning, target) {
+				target := wrapperplan.Dir(cwd, repo)
+				if existing, found := planning[target]; found {
+					if parts := existing.PartTargets(repo); len(parts) > 0 {
+						return fmt.Errorf("%w: %s is registered as planning companion of Project %s for %s", repoestablish.ErrInvalid, target, project, strings.Join(parts, ", "))
+					}
 					return fmt.Errorf("%w: %s is registered as planning companion of Project %s for other repositories, not for %s; to make it plan for %s too, run: %s --repo %s",
 						repoestablish.ErrInvalid, target, project, repo, repo, workspace.PlanningCompanionFix(workspace.ProjectID(project), target), repo)
 				}
@@ -97,7 +102,7 @@ func newRepoPlanCommand(runner process.Runner, deps workspace.Dependencies, home
 // the physical directory cwd, the ID of its Project, the sorted planning
 // companions of that Project that plan for the repository, wherever they lie,
 // and every planning companion of the Project.
-func repoAtWrapper(root, cwd string) (string, string, []string, []string, error) {
+func repoAtWrapper(root, cwd string) (string, string, []string, map[string]workspacedef.Companion, error) {
 	defs, _, err := workspacedef.Read(root)
 	if err != nil {
 		return "", "", nil, nil, err
@@ -133,15 +138,17 @@ func repoAtWrapper(root, cwd string) (string, string, []string, []string, error)
 	}
 	// The planning repository is known from the repositories it is registered
 	// to plan for, never from where it lies.
-	var registered, planning []string
+	var registered []string
+	planning := make(map[string]workspacedef.Companion)
 	for _, p := range defs.Projects {
 		for _, c := range p.Companions {
 			if p.ID != projects[ids[0]] || c.Role != string(workspace.CompanionPlanning) {
 				continue
 			}
-			planning = append(planning, workspace.ResolveDefinitionPath(root, c.Path))
+			path := workspace.ResolveDefinitionPath(root, c.Path)
+			planning[path] = c
 			if c.Covers(ids[0]) {
-				registered = append(registered, workspace.ResolveDefinitionPath(root, c.Path))
+				registered = append(registered, path)
 			}
 		}
 	}

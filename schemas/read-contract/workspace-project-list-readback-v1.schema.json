@@ -111,6 +111,37 @@
               },
               "locator": {
                 "type": "string"
+              },
+              "repos": {
+                "type": "array",
+                "description": "Distinct repository IDs touched by planning targets. An empty array on a planning companion covers the whole Project.",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "targets": {
+                "type": "array",
+                "description": "Exact targets of a planning companion. An empty array covers the whole Project.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "repo",
+                    "path"
+                  ],
+                  "properties": {
+                    "repo": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Registered part path relative to the repository, or null for the whole repository."
+                    }
+                  },
+                  "additionalProperties": true
+                }
               }
             },
             "additionalProperties": true

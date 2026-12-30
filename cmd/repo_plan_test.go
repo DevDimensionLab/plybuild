@@ -239,6 +239,44 @@ func TestRepoPlanRefusesTheDefaultPathRegisteredForOtherRepositories(t *testing.
 	}
 }
 
+func TestRepoPlanNamesExistingPartTargetsAtDefaultPath(t *testing.T) {
+	t.Parallel()
+	root, home := planWorkspace(t)
+	wrapper := filepath.Join(root, "a", "struct_diagram")
+	if _, _, err := runRepoPlanAt(wrapper, home); err != nil {
+		t.Fatal(err)
+	}
+	d := workspace.SystemDependenciesAt(root)
+	category := "ui"
+	for _, part := range []string{"forms", "views"} {
+		if err := os.Mkdir(filepath.Join(wrapper, "main", part), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := workspace.SetProjectPart(d, "a", "struct-diagram", part, workspacedef.NodeProperties{Category: &category}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := workspace.UpdateProjectMetadata(d, workspace.ProjectMetadataInput{
+		Operation: workspace.ProjectCompanionSet, ProjectID: "a", Role: workspace.CompanionPlanning,
+		Locator: filepath.Join(wrapper, "struct-diagram-plan"), Targets: []string{"struct-diagram:forms", "struct-diagram:views", "one"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, workspacedef.File)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := runRepoPlanAt(wrapper, home)
+	if err == nil || !strings.Contains(stderr, "struct-diagram:forms") || !strings.Contains(stderr, "struct-diagram:views") || strings.Contains(stderr, "companion add") {
+		t.Fatalf("stderr %q, error %v", stderr, err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("repo plan changed definitions: %v", err)
+	}
+}
+
 // ply repo create registers the planning repository in the repository's
 // wrapper; it does not count as a second repository of that wrapper.
 func TestRepoPlanIgnoresTheRegisteredPlanningRepositoryOfTheWrapper(t *testing.T) {

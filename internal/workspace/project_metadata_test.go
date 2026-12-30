@@ -243,17 +243,17 @@ func TestProjectMetadataRejectsBeforeWriting(t *testing.T) {
 			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectNotFound) }},
 		"invalid role": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: "backup", Locator: "ply"},
 			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectInvalidArguments) }},
-		"repositories of a companion that plans nothing": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionDocs, Locator: "ply", Repos: []RepoID{"ply"}},
+		"repositories of a companion that plans nothing": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionDocs, Locator: "ply", Targets: []string{"ply"}},
 			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectInvalidArguments) }},
-		"repositories of a removal": {in: ProjectMetadataInput{Operation: ProjectCompanionRemove, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply", Repos: []RepoID{"ply"}},
+		"repositories of a removal": {in: ProjectMetadataInput{Operation: ProjectCompanionRemove, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply", Targets: []string{"ply"}},
 			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectInvalidArguments) }},
-		"planning for a repository of another Project": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply", Repos: []RepoID{"ply", "app"}},
+		"planning for a repository of another Project": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply", Targets: []string{"ply", "app"}},
 			check: func(t *testing.T, err error) {
 				if assertProjectErrorClass(t, err, ErrorProjectInvalidArguments); !strings.Contains(err.Error(), "repository app is not a member of Project ply") {
 					t.Fatal(err)
 				}
 			}},
-		"planning for a malformed repository": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply", Repos: []RepoID{"Ply"}},
+		"planning for a malformed repository": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: "ply", Targets: []string{"Ply"}},
 			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectInvalidArguments) }},
 		"missing companion directory": {in: ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionDocs, Locator: "gone"},
 			check: func(t *testing.T, err error) { assertProjectErrorClass(t, err, ErrorProjectPath) }},
@@ -359,7 +359,7 @@ func TestProjectMetadataInProjectShowAndListJSON(t *testing.T) {
 	}
 	wrapper := filepath.Join(f.root, "ply")
 	f.update(t, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: wrapper})
-	f.update(t, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: filepath.Join(f.root, "ply-code-map"), Repos: []RepoID{"ply"}})
+	f.update(t, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: filepath.Join(f.root, "ply-code-map"), Targets: []string{"ply"}})
 	f.update(t, ProjectMetadataInput{Operation: ProjectRepoWrapperSet, ProjectID: "ply", RepoID: "ply", Locator: wrapper})
 	show, err := ShowProject(f.metadataDependencies(), "ply")
 	if err != nil {
@@ -379,8 +379,8 @@ func TestProjectMetadataInProjectShowAndListJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []map[string]any{
-		{"role": "planning", "locator": wrapper, "repos": []any{}, "repo_id": nil},
-		{"role": "planning", "locator": filepath.Join(f.root, "ply-code-map"), "repos": []any{"ply"}, "repo_id": "ply-code-map"},
+		{"role": "planning", "locator": wrapper, "repos": []any{}, "targets": []any{}, "repo_id": nil},
+		{"role": "planning", "locator": filepath.Join(f.root, "ply-code-map"), "repos": []any{"ply"}, "targets": []any{map[string]any{"repo": "ply", "path": nil}}, "repo_id": "ply-code-map"},
 	}
 	if !reflect.DeepEqual(decoded.Project.Companions, want) {
 		t.Fatalf("companions in %s", raw)
@@ -512,9 +512,9 @@ func TestPlanningCompanionReposAreAddedAndNeverLost(t *testing.T) {
 		}
 		return defs.Projects[0].Companions
 	}
-	add := func(repos ...RepoID) ProjectMetadataMutation {
+	add := func(repos ...string) ProjectMetadataMutation {
 		t.Helper()
-		return f.update(t, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: standalone, Repos: repos})
+		return f.update(t, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "ply", Role: CompanionPlanning, Locator: standalone, Targets: repos})
 	}
 	remove := func() {
 		t.Helper()
@@ -531,11 +531,11 @@ func TestPlanningCompanionReposAreAddedAndNeverLost(t *testing.T) {
 	if out = add("ply"); !out.Changed || !reflect.DeepEqual(companions(), both) {
 		t.Fatalf("another repository: %+v", companions())
 	}
-	if want := []ProjectCompanion{{Role: CompanionPlanning, Locator: standalone, Repos: []RepoID{"ply", "ply-code-map"}}}; !reflect.DeepEqual(out.Project.Companions, want) {
+	if want := []ProjectCompanion{{Role: CompanionPlanning, Locator: standalone, Targets: []ProjectNode{{Repo: "ply"}, {Repo: "ply-code-map"}}}}; !reflect.DeepEqual(out.Project.Companions, want) {
 		t.Fatalf("readback %+v", out.Project.Companions)
 	}
 	before := f.state(t)
-	for name, repos := range map[string][]RepoID{"a repository it has": {"ply"}, "both": {"ply-code-map", "ply"}, "none": nil} {
+	for name, repos := range map[string][]string{"a repository it has": {"ply"}, "both": {"ply-code-map", "ply"}, "none": nil} {
 		if out = add(repos...); out.Changed || !reflect.DeepEqual(companions(), both) {
 			t.Fatalf("%s: %+v", name, companions())
 		}

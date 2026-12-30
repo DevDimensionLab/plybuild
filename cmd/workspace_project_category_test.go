@@ -424,8 +424,8 @@ func TestWorkspaceProjectCompanionAddStoresTheRepositoriesItPlansFor(t *testing.
 	}
 	out := run("show", "--format", "json", "--", "trip")
 	want := []map[string]any{
-		{"role": "planning", "locator": filepath.Join(root, "api"), "repos": []any{}, "repo_id": "api"},
-		{"role": "planning", "locator": plans, "repos": []any{"api", "web"}, "repo_id": nil},
+		{"role": "planning", "locator": filepath.Join(root, "api"), "repos": []any{}, "targets": []any{}, "repo_id": "api"},
+		{"role": "planning", "locator": plans, "repos": []any{"api", "web"}, "targets": []any{map[string]any{"repo": "api", "path": nil}, map[string]any{"repo": "web", "path": nil}}, "repo_id": nil},
 	}
 	if err := json.Unmarshal([]byte(out), &shown); err != nil || !reflect.DeepEqual(shown.Project.Companions, want) {
 		t.Fatalf("project show = %s, %v", out, err)
@@ -435,9 +435,9 @@ func TestWorkspaceProjectCompanionAddStoresTheRepositoriesItPlansFor(t *testing.
 	}
 	before, _ := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile))
 	for want, args := range map[string][]string{
-		"repository cli is not a member of Project trip": {"companion", "add", "trip", "--role", "planning", "--path", "plans", "--repo", "cli"},
-		"only companion add --role planning takes it":    {"companion", "add", "trip", "--role", "docs", "--path", "plans", "--repo", "api"},
-		"unknown flag: --repo":                           {"companion", "remove", "trip", "--role", "planning", "--path", "plans", "--repo", "api"},
+		"repository cli is not a member of Project trip":     {"companion", "add", "trip", "--role", "planning", "--path", "plans", "--repo", "cli"},
+		"only companion add or set --role planning takes it": {"companion", "add", "trip", "--role", "docs", "--path", "plans", "--repo", "api"},
+		"unknown flag: --repo":                               {"companion", "remove", "trip", "--role", "planning", "--path", "plans", "--repo", "api"},
 	} {
 		out, err := runWorkspaceView(t, d, append([]string{"project"}, args...)...)
 		if err == nil || !strings.Contains(err.Error(), want) || out != "" {
@@ -640,4 +640,78 @@ func TestWorkspaceProjectRelationToAnotherProject(t *testing.T) {
 	}
 	run(strings.Fields(fix)[2:]...)
 	run("repo", "check", "--project", "project")
+}
+
+func TestPlanningCompanionReplacesRegisteredTargets(t *testing.T) {
+	t.Parallel()
+	d, root, _ := categoryCommandFixture(t)
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runWorkspaceView(t, d, append([]string{"project"}, args...)...)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out
+	}
+	if err := os.Mkdir(filepath.Join(root, "api", "forms"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	run("part", "set", "trip", "--repo", "api", "--path", "forms", "--category", "ui")
+	companion := func(op string, flags ...string) string {
+		t.Helper()
+		return run(append([]string{"companion", op, "trip", "--role", "planning", "--path", "web"}, flags...)...)
+	}
+	companion("add")
+	companion("set", "--repo", "api:forms")
+	var shown struct {
+		Project struct {
+			Companions []struct {
+				Repos   []string
+				Targets []map[string]any
+			}
+		}
+	}
+	check := func(targets []map[string]any) {
+		t.Helper()
+		raw := run("show", "trip", "--format", "json")
+		if err := json.Unmarshal([]byte(raw), &shown); err != nil || len(shown.Project.Companions) != 1 {
+			t.Fatalf("show: %s, %v", raw, err)
+		}
+		c := shown.Project.Companions[0]
+		if !reflect.DeepEqual(c.Repos, []string{"api"}) || !reflect.DeepEqual(c.Targets, targets) {
+			t.Fatalf("companion: %+v", c)
+		}
+	}
+	part := []map[string]any{{"repo": "api", "path": "forms"}}
+	check(part)
+	if got := companion("add", "--repo", "api:forms"); !strings.HasPrefix(got, "Kept") {
+		t.Fatal(got)
+	}
+	before, err := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--path", "web", "--role", "planning", "--repo", "web", "--repo", "api:missing"},
+		{"--path", "api", "--role", "planning", "--repo", "web"},
+		{"--path", "web", "--role", "docs"},
+	} {
+		if _, err := runWorkspaceView(t, d, append([]string{"project", "companion", "set", "trip"}, args...)...); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	after, err := os.ReadFile(filepath.Join(root, workspace.DefinitionsFile))
+	if err != nil || string(after) != string(before) {
+		t.Fatal("failed set changed definitions", err)
+	}
+	check(part)
+	companion("add", "--repo", "api")
+	check([]map[string]any{{"repo": "api", "path": nil}})
+	if got := companion("add", "--repo", "api:forms"); !strings.HasPrefix(got, "Kept") {
+		t.Fatal(got)
+	}
+	companion("set")
+	if got := companion("add", "--repo", "api:forms"); !strings.HasPrefix(got, "Kept") {
+		t.Fatal(got)
+	}
 }

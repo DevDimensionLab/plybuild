@@ -257,11 +257,12 @@ func TestPipelineRecordingMapUsesLiveProjectOrderAndKeepsCrossProjectEnd(t *test
 		{
 			ID: "one", Name: "One", Wrapper: "one",
 			Repos: []workspacedef.Repo{
-				{ID: "a", Path: "working/a", Wrapper: "working", Category: "app"},
+				{ID: "a", Path: "working/a", Wrapper: "working", Category: "app", Parts: []workspacedef.Part{{Path: "forms", Category: "ui"}}},
 				{ID: "q", Path: "first/q", Wrapper: "first"},
 				{ID: "d", Path: "working/d", Wrapper: "working"},
 				{ID: "b", Path: "unwrapped"},
 			},
+			Companions: []workspacedef.Companion{{Role: "planning", Path: "first/q", Repos: []string{"a:forms"}}},
 			Relations: []workspacedef.Relation{
 				{Type: "uses", From: workspacedef.Node{Repo: "q"}, To: workspacedef.Node{Repo: "a"}},
 				{Type: "uses", From: workspacedef.Node{Repo: "a"}, To: workspacedef.Node{Repo: "remote", Project: "two"}, Label: "reads", Strength: "strong"},
@@ -297,6 +298,10 @@ func TestPipelineRecordingMapUsesLiveProjectOrderAndKeepsCrossProjectEnd(t *test
 	}
 	raw := doc.Maps[doc.Frames[0].Map]
 	var got struct {
+		Companions []struct {
+			Repos   []string
+			Targets []struct{ Repo, Path string }
+		}
 		Repositories []struct {
 			ID        string `json:"repo_id"`
 			Unwrapped bool
@@ -309,6 +314,9 @@ func TestPipelineRecordingMapUsesLiveProjectOrderAndKeepsCrossProjectEnd(t *test
 	}
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
+	}
+	if len(got.Companions) != 1 || !slices.Equal(got.Companions[0].Repos, []string{"a"}) || len(got.Companions[0].Targets) != 1 || got.Companions[0].Targets[0] != (struct{ Repo, Path string }{"a", "forms"}) {
+		t.Fatalf("recorded companions: %+v", got.Companions)
 	}
 	var ids []string
 	for _, r := range got.Repositories {

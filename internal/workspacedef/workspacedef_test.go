@@ -1885,3 +1885,86 @@ func TestProfileIDsAndClone(t *testing.T) {
 		t.Fatalf("clone modified original %+v", d.Profiles)
 	}
 }
+
+func TestCompanionPartTargetsFollowRegistrationChanges(t *testing.T) {
+	d := Definitions{Projects: []Project{{
+		ID: "demo",
+		Repos: []Repo{
+			{ID: "apps", Path: "apps", Parts: []Part{{Path: "a"}, {Path: "b"}}},
+			{ID: "tools", Path: "tools"},
+		},
+		Companions: []Companion{{Role: "planning", Path: "plan", Repos: []string{"apps:a", "apps:b", "tools"}}},
+	}}}
+	c := func() Companion { return d.Projects[0].Companions[0] }
+	if c().Covers("apps") {
+		t.Fatal("a part plan covered the entire repository")
+	}
+	if _, err := MoveRepo(&d, "demo", "apps", "shared", "apps", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := c().Repos; !reflect.DeepEqual(got, []string{"shared:a", "shared:b", "tools"}) {
+		t.Fatalf("move: %v", got)
+	}
+	if _, _, _, err := RemovePart(&d, "demo", "shared", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := c().Repos; !reflect.DeepEqual(got, []string{"shared:b", "tools"}) {
+		t.Fatalf("remove part: %v", got)
+	}
+	if _, err := RemoveRepo(&d, "demo", "shared", "apps"); err != nil {
+		t.Fatal(err)
+	}
+	if got := c().Repos; !reflect.DeepEqual(got, []string{"tools"}) {
+		t.Fatalf("remove repo: %v", got)
+	}
+}
+
+func TestRemovingLastPartTargetUnregistersOnlyItsPlanningCompanion(t *testing.T) {
+	d := Definitions{Projects: []Project{{
+		ID: "demo",
+		Repos: []Repo{
+			{ID: "apps", Path: "apps", Parts: []Part{{Path: "a"}, {Path: "b"}}},
+			{ID: "plan", Path: "plan"},
+		},
+		Companions: []Companion{
+			{Role: "planning", Path: "plan", Repos: []string{"apps:a"}},
+			{Role: "docs", Path: "plan"},
+			{Role: "planning", Path: "both", Repos: []string{"apps:a", "apps:b"}},
+			{Role: "planning", Path: "whole-repo", Repos: []string{"apps"}},
+			{Role: "planning", Path: "whole-project"},
+		},
+	}}}
+	if _, _, _, err := RemovePart(&d, "demo", "apps", "a"); err != nil {
+		t.Fatal(err)
+	}
+	want := []Companion{
+		{Role: "docs", Path: "plan"},
+		{Role: "planning", Path: "both", Repos: []string{"apps:b"}},
+		{Role: "planning", Path: "whole-repo", Repos: []string{"apps"}},
+		{Role: "planning", Path: "whole-project"},
+	}
+	if got := d.Projects[0].Companions; !reflect.DeepEqual(got, want) {
+		t.Errorf("after removing one part: %+v", got)
+	}
+	if _, err := RemoveRepo(&d, "demo", "apps", "apps"); err != nil {
+		t.Fatal(err)
+	}
+	want = []Companion{
+		{Role: "docs", Path: "plan"},
+		{Role: "planning", Path: "whole-repo"},
+		{Role: "planning", Path: "whole-project"},
+	}
+	if got := d.Projects[0].Companions; !reflect.DeepEqual(got, want) {
+		t.Errorf("after removing the host repository: %+v", got)
+	}
+	if got := d.Projects[0].Repos; !reflect.DeepEqual(got, []Repo{{ID: "plan", Path: "plan"}}) {
+		t.Fatalf("registered planning repository: %+v", got)
+	}
+}
+
+func TestAddingCoveredPlanningTargetsKeepsStoredOrder(t *testing.T) {
+	c := Companion{Repos: []string{"web:forms", "api"}}
+	if c.AddTargets([]string{"api:spec", "web:forms"}) || !reflect.DeepEqual(c.Repos, []string{"web:forms", "api"}) {
+		t.Fatalf("covered targets rewrote %v", c.Repos)
+	}
+}

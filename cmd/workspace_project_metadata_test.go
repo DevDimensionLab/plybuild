@@ -18,10 +18,10 @@ func TestWorkspaceProjectMetadataCommandsHaveExplicitEffectsAndJSON(t *testing.T
 		role      workspace.CompanionRole
 		repo      workspace.RepoID
 		locator   string
-		repos     []workspace.RepoID
+		repos     []string
 	}{
 		{[]string{"companion", "add", "ply", "--role", "planning", "--path", "/work/planning", "--format", "json"}, workspace.ProjectCompanionAdd, workspace.CompanionPlanning, "", "/work/planning", nil},
-		{[]string{"companion", "add", "ply", "--role", "planning", "--path", "/work/planning", "--repo", "ply", "--repo", "ply-code-map"}, workspace.ProjectCompanionAdd, workspace.CompanionPlanning, "", "/work/planning", []workspace.RepoID{"ply", "ply-code-map"}},
+		{[]string{"companion", "add", "ply", "--role", "planning", "--path", "/work/planning", "--repo", "ply", "--repo", "ply-code-map"}, workspace.ProjectCompanionAdd, workspace.CompanionPlanning, "", "/work/planning", []string{"ply", "ply-code-map"}},
 		{[]string{"companion", "remove", "ply", "--role", "docs", "--path", "/work/docs", "--format", "json"}, workspace.ProjectCompanionRemove, workspace.CompanionDocs, "", "/work/docs", nil},
 		{[]string{"repo-wrapper", "set", "ply", "--repo", "ply", "--wrapper", "/work/ply", "--format", "json"}, workspace.ProjectRepoWrapperSet, "", "ply", "/work/ply", nil},
 		{[]string{"repo-wrapper", "clear", "ply", "--repo", "ply", "--format", "json"}, workspace.ProjectRepoWrapperClear, "", "ply", "", nil},
@@ -29,7 +29,7 @@ func TestWorkspaceProjectMetadataCommandsHaveExplicitEffectsAndJSON(t *testing.T
 		calls := 0
 		services := workspaceProjectMetadataServices{update: func(input workspace.ProjectMetadataInput) (workspace.ProjectMetadataMutation, error) {
 			calls++
-			if want := (workspace.ProjectMetadataInput{Operation: test.operation, ProjectID: "ply", Role: test.role, RepoID: test.repo, Locator: test.locator, Repos: test.repos}); !reflect.DeepEqual(input, want) {
+			if want := (workspace.ProjectMetadataInput{Operation: test.operation, ProjectID: "ply", Role: test.role, RepoID: test.repo, Locator: test.locator, Targets: test.repos}); !reflect.DeepEqual(input, want) {
 				t.Fatalf("input = %#v", input)
 			}
 			return workspace.ProjectMetadataMutation{ProjectResult: workspace.ProjectResult{Workspace: "/work", Project: workspace.ProjectRecord{ID: "ply", Name: "Ply", Wrapper: "/work/ply", RepoIDs: []workspace.RepoID{"ply"}}}, Changed: true}, nil

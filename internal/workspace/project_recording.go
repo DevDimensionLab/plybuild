@@ -16,11 +16,6 @@ func MarshalPipelineMap(result ProjectResult) (json.RawMessage, error) {
 		Parts             []partReadRecord `json:"parts"`
 		UnderConstruction bool             `json:"under_construction"`
 	}
-	type companion struct {
-		Role   CompanionRole `json:"role"`
-		RepoID *RepoID       `json:"repo_id"`
-		Repos  []RepoID      `json:"repos"`
-	}
 	// The live drawing flattens wrappers ordered by name and path, then
 	// appends the unwrapped repositories. Within each, Project show orders by ID.
 	ordered := slices.Clone(result.Repos)
@@ -44,15 +39,15 @@ func MarshalPipelineMap(result ProjectResult) (json.RawMessage, error) {
 		repos = append(repos, repository{repo.ID, repo.Wrapper == "", optional(repo.Category), partsRead(repo.Parts), repo.UnderConstruction})
 	}
 	p := result.Project
-	companions := make([]companion, 0, len(p.Companions))
-	for _, c := range sortedCompanions(p.Companions) {
-		companions = append(companions, companion{c.Role, c.RepoID, c.Repos})
+	companions := make([]companionReadScope, 0, len(p.Companions))
+	for _, c := range companionsRead(p.Companions) {
+		companions = append(companions, c.companionReadScope)
 	}
 	return json.Marshal(struct {
 		ProjectID    ProjectID            `json:"project_id"`
 		Name         string               `json:"name"`
 		Repositories []repository         `json:"repositories"`
-		Companions   []companion          `json:"companions"`
+		Companions   []companionReadScope `json:"companions"`
 		Relations    []relationReadRecord `json:"relations"`
 		Groups       []groupReadRecord    `json:"groups"`
 		Externals    []externalReadRecord `json:"externals"`

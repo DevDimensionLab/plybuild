@@ -61,7 +61,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Create the local planning repository <repo-id>-plan in the current directory, as the plan step of ply repo create\ndoes, without the GitHub repository, remote and workspace definition that ply repo create gives it.\nThe current directory must be the wrapper of exactly one repository in ply-workspace.json, not counting a\nrepository registered as planning companion of its Project; its ID names the planning repository.\nThe planning repository is made from the template ~/.agents/ply/templates/plan-repo ({{repo}},\n{{project}} and {{date}} filled in, {{project}} with the ID of the repository's Project), committed once on main\nand has no remote. An existing planning repository is left unchanged; a conflict is never overwritten.\nThe planning repository is registered as planning companion of the Project for the repository (ply workspace\nproject companion add <project> --role planning --path <dir> --repo <repo-id>). A planning companion of the\nProject already registered for the repository, or for the whole Project, is the planning repository, whatever\nits name and wherever it lies, and is left unchanged when it is the root of a Git work tree; otherwise the\ncommand fails without a change. Several of them is an error. <repo-id>-plan in the current directory is only\nthe name and place of a new one: when that directory is registered as planning companion for other\nrepositories, the command fails and names the command that makes it plan for this repository too.",
+        "long": "Create the local planning repository <repo-id>-plan in the current directory, as the plan step of ply repo create\ndoes, without the GitHub repository, remote and workspace definition that ply repo create gives it.\nThe current directory must be the wrapper of exactly one repository in ply-workspace.json, not counting a\nrepository registered as planning companion of its Project; its ID names the planning repository.\nThe planning repository is made from the template ~/.agents/ply/templates/plan-repo ({{repo}},\n{{project}} and {{date}} filled in, {{project}} with the ID of the repository's Project), committed once on main\nand has no remote. An existing planning repository is left unchanged; a conflict is never overwritten.\nThe planning repository is registered as planning companion of the Project for the repository (ply workspace\nproject companion add <project> --role planning --path <dir> --repo <repo-id>). A planning companion of the\nProject already registered for the repository, or for the whole Project, is the planning repository, whatever\nits name and wherever it lies, and is left unchanged when it is the root of a Git work tree; otherwise the\ncommand fails without a change. Several of them is an error. <repo-id>-plan in the current directory is only\nthe name and place of a new one. If that directory is registered for parts of this repository, the command\nreports those targets. If it is registered only for other repositories, the command fails and names the\ncommand that makes it plan for this repository too.",
         "path": "ply repo plan",
         "runnable": true,
         "short": "Create the planning repository of the repository whose wrapper is the current directory",
@@ -7954,7 +7954,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Manage explicit companion directories of a Project in ply-workspace.json without creating directories or registering repositories. Registration validates a physical directory and survives later directory removal. A planning companion names the repositories of the Project it plans for with --repo; a new one without --repo plans for the whole Project, and it can lie anywhere.",
+        "long": "Manage explicit companion directories of a Project in ply-workspace.json without creating directories or registering repositories. Registration validates a physical directory and survives later directory removal. A planning companion names repositories and registered parts with --repo; a new one without --repo plans for the whole Project, and it can lie anywhere.",
         "path": "ply workspace project companion",
         "runnable": false,
         "short": "Register planning, documentation, and other companion directories",
@@ -8032,7 +8032,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "stringArray",
-            "usage": "repository of the project a planning companion plans for (repeatable; a new companion without it plans for the whole project)"
+            "usage": "planning target: repo or repo:part-path (repeatable)"
           },
           {
             "annotations": {
@@ -8058,7 +8058,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Register an explicit companion directory in ply-workspace.json. With --role planning, --repo names the repositories of the Project the companion plans for; a new companion without --repo plans for the whole Project. Adding a registered companion again adds the repositories of the command and takes none away; to take one away, remove the companion and add it again. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "long": "Register an explicit companion directory in ply-workspace.json. With --role planning, --repo adds a repository or a registered part (repo:path). A new companion without --repo covers the whole Project. Use companion set to replace its targets. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
         "path": "ply workspace project companion add",
         "runnable": true,
         "short": "Register an explicit companion directory",
@@ -8159,6 +8159,110 @@
       },
       "kind": "command_added",
       "path": "ply workspace project companion remove"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "  ply workspace project companion set demo --role planning --path ./plans --repo apps:forms",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for set"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_bash_completion_one_required_flag": [
+                "true"
+              ]
+            },
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "path",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "companion directory path"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "repo",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "planning target: repo or repo:part-path (repeatable)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_bash_completion_one_required_flag": [
+                "true"
+              ]
+            },
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "role",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "companion role (planning, docs, or other)"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Replace the targets of an existing planning companion in ply-workspace.json. Without --repo the companion plans for the whole Project. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "path": "ply workspace project companion set",
+        "runnable": true,
+        "short": "Replace the targets of an existing planning companion",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "set <project-id>"
+      },
+      "kind": "command_added",
+      "path": "ply workspace project companion set"
     },
     {
       "after": {
@@ -8730,7 +8834,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Give one registered repository member a new ID, path or both after its directory has moved. The origin remote is read again at the new path and the wrapper is kept; it must contain the new path. The member keeps its category and parts, and the relations that name it follow the new ID. The move is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This moves no files and changes no Git.",
+        "long": "Give one registered repository member a new ID, path or both after its directory has moved. The origin remote is read again at the new path and the wrapper is kept; it must contain the new path. The member keeps its category and parts, and its relations and planning targets follow the new ID. The move is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This moves no files and changes no Git.",
         "path": "ply workspace project move-member",
         "runnable": true,
         "short": "Give a repository member a new ID and path",
@@ -8992,7 +9096,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Remove a part of a repository and the relations that touch it in ply-workspace.json. The output lists the removed relations, in JSON as removed_relations. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
+        "long": "Remove a part of a repository and the relations that touch it in ply-workspace.json. This removes planning targets for the part. A planning companion that loses its last target is unregistered. Its repository and files stay. The output lists the removed relations, in JSON as removed_relations. An unchanged registration writes nothing. JSON output is the Project as 'ply workspace project show' gives it, with changed. No directories or Git state are changed.",
         "path": "ply workspace project part remove",
         "runnable": true,
         "short": "Remove a part of a repository and the relations that touch it",
@@ -9684,7 +9788,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Remove one registered repository member from the project definition, with its parts, local relations and group memberships. The output lists the removed relations and group members. Incoming relations from other Projects remain registered. Run ply workspace repo check --project <source-project> to see their missing targets and removal commands. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
+        "long": "Remove one registered repository member from the project definition, with its parts, local relations, group memberships and planning targets. A planning companion that loses its last target through removal of a part is unregistered. A companion whose only target was the whole repository then covers the whole project. The output lists the removed relations and group members. Incoming relations from other Projects remain registered. Run ply workspace repo check --project <source-project> to see their missing targets and removal commands. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
         "path": "ply workspace project remove-member",
         "runnable": true,
         "short": "Remove a repository member from a project",

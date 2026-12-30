@@ -248,7 +248,7 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	moveCommand := &cobra.Command{
 		Use:     "move-member <project-id>",
 		Short:   "Give a repository member a new ID and path",
-		Long:    "Give one registered repository member a new ID, path or both after its directory has moved. The origin remote is read again at the new path and the wrapper is kept; it must contain the new path. The member keeps its category and parts, and the relations that name it follow the new ID. The move is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This moves no files and changes no Git.",
+		Long:    "Give one registered repository member a new ID, path or both after its directory has moved. The origin remote is read again at the new path and the wrapper is kept; it must contain the new path. The member keeps its category and parts, and its relations and planning targets follow the new ID. The move is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This moves no files and changes no Git.",
 		Example: "  ply workspace project move-member ply --repo pflyt-cli --to ply-planner=ply_projects/ply/ply-planner",
 		Args: func(cmd *cobra.Command, args []string) error {
 			_, _, _, err := parseMove(args)
@@ -293,7 +293,7 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	removeCommand := &cobra.Command{
 		Use:     "remove-member <project-id>",
 		Short:   "Remove a repository member from a project",
-		Long:    "Remove one registered repository member from the project definition, with its parts, local relations and group memberships. The output lists the removed relations and group members. Incoming relations from other Projects remain registered. Run ply workspace repo check --project <source-project> to see their missing targets and removal commands. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
+		Long:    "Remove one registered repository member from the project definition, with its parts, local relations, group memberships and planning targets. A planning companion that loses its last target through removal of a part is unregistered. A companion whose only target was the whole repository then covers the whole project. The output lists the removed relations and group members. Incoming relations from other Projects remain registered. Run ply workspace repo check --project <source-project> to see their missing targets and removal commands. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
 		Example: "  ply workspace project remove-member ply --repo ply-observer",
 		Args: func(cmd *cobra.Command, args []string) error {
 			_, _, err := parseRemove(args)
@@ -382,10 +382,10 @@ func renderProject(command *cobra.Command, result workspace.ProjectResult, add b
 	}
 	for _, companion := range companions {
 		repos := ""
-		if len(companion.Repos) > 0 {
-			ids := make([]string, len(companion.Repos))
-			for i, id := range companion.Repos {
-				ids[i] = string(id)
+		if len(companion.Targets) > 0 {
+			ids := make([]string, len(companion.Targets))
+			for i, target := range companion.Targets {
+				ids[i] = target.String()
 			}
 			repos = " (repos: " + strings.Join(ids, ", ") + ")"
 		}

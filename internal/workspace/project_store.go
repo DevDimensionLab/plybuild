@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -285,6 +286,9 @@ func cloneProjects(input []ProjectRecord) []ProjectRecord {
 		result[index] = project
 		result[index].RepoIDs = append([]RepoID(nil), project.RepoIDs...)
 		result[index].Companions = append([]ProjectCompanion(nil), project.Companions...)
+		for i, c := range result[index].Companions {
+			result[index].Companions[i].Targets = slices.Clone(c.Targets)
+		}
 		result[index].Relations = append([]ProjectRelation(nil), project.Relations...)
 		result[index].Groups = append([]ProjectGroup(nil), project.Groups...)
 		result[index].Externals = append([]ProjectExternal(nil), project.Externals...)
