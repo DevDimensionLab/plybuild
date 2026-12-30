@@ -68,6 +68,10 @@ func (a Area) Intelligence() (string, error) { return a.resolve("intelligence") 
 // Loop is the directory of the Project's scheduled jobs and runs.
 func (a Area) Loop() (string, error) { return a.resolve("loop") }
 
+// PlannerUsage is the directory of what the Pipeline recording measured of
+// the tokens of the Project's plan agents.
+func (a Area) PlannerUsage() (string, error) { return a.resolve("planner-usage") }
+
 // Plans is the directory of the Project's plans.
 func (a Area) Plans() (string, error) { return a.resolve("plans") }
 

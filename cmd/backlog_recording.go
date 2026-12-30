@@ -191,6 +191,7 @@ func recordPipelineRound(ctx context.Context, root string, store pipelineRecordi
 		return workspace.ShowProject(dependencies, id)
 	}
 	var failures []error
+	usage := newPlannerUsageRound(readers.sessions, defs.Projects, show)
 	for _, project := range defs.Projects {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
@@ -198,6 +199,9 @@ func recordPipelineRound(ctx context.Context, root string, store pipelineRecordi
 		at := now()
 		if err := recordProjectPipeline(ctx, show, project.ID, store, readers, at, now); err != nil {
 			failures = append(failures, fmt.Errorf("record Pipeline for %s at %s: %w", project.ID, at.UTC().Format(time.RFC3339Nano), err))
+		}
+		if err := usage.record(project, at); err != nil {
+			failures = append(failures, fmt.Errorf("record planner usage for %s at %s: %w", project.ID, at.UTC().Format(time.RFC3339Nano), err))
 		}
 	}
 	return errors.Join(failures...)

@@ -164,6 +164,21 @@ func Append(dir string, e Entry) error {
 // Each entry with an outcome gets the latest one as Outcome, and a start
 // without a level gets the level of the choice it names.
 func Read(dir, name string) ([]Entry, []InvalidLog, error) {
+	return read(dir, name, time.Time{})
+}
+
+// ReadFrom is Read for every name, of the UTC days from the day of from on.
+func ReadFrom(dir string, from time.Time) ([]Entry, []InvalidLog, error) {
+	return read(dir, "", from)
+}
+
+// Day is the UTC day of a log file, and whether its name is one.
+func Day(file string) (time.Time, bool) {
+	day, err := time.Parse(time.DateOnly, strings.TrimSuffix(file, suffix))
+	return day, err == nil && strings.HasSuffix(file, suffix)
+}
+
+func read(dir, name string, from time.Time) ([]Entry, []InvalidLog, error) {
 	entries, invalid := []Entry{}, []InvalidLog{}
 	files, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -174,6 +189,9 @@ func Read(dir, name string) ([]Entry, []InvalidLog, error) {
 	}
 	for _, file := range files {
 		if !strings.HasSuffix(file.Name(), suffix) {
+			continue
+		}
+		if day, dated := Day(file.Name()); dated && day.Before(from.UTC().Truncate(24*time.Hour)) {
 			continue
 		}
 		if !file.Type().IsRegular() {

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func percent(v float64) *float64 { return &v }
@@ -221,5 +222,34 @@ func TestSummaryCountsTheLatestOutcomePerLevelAndModel(t *testing.T) {
 	}
 	if s.Models["m1"] != (FitCount{OK: 1, Low: 1}) || len(s.Models) != 1 {
 		t.Fatalf("models %+v", s.Models)
+	}
+}
+
+func TestReadFromLeavesOutTheFilesOfEarlierDaysAndNamesTheDayOfAnInvalidOne(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "agent-choice")
+	for _, at := range []string{"2026-12-09T23:59:59Z", "2026-12-10T00:00:01Z", "2026-12-11T08:00:00Z"} {
+		if err := Append(dir, Entry{At: at, Event: EventAgentStart, By: "owner", Target: "plybuild-plan"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "2026-12-09.jsonl"), []byte("{broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "2026-12-11.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(f, "{broken\n")
+	f.Close()
+	from := time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
+	got, invalid, err := ReadFrom(dir, from)
+	if err != nil || len(got) != 2 || got[0].At != "2026-12-10T00:00:01Z" || got[1].At != "2026-12-11T08:00:00Z" || len(invalid) != 1 {
+		t.Fatalf("read %+v %+v %v", got, invalid, err)
+	}
+	if day, dated := Day(invalid[0].File); !dated || !day.Equal(time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("day of %s: %s %t", invalid[0].File, day, dated)
+	}
+	if _, dated := Day("notes.txt"); dated {
+		t.Fatal("a file that is no log has a day")
 	}
 }
