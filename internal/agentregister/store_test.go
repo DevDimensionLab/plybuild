@@ -801,3 +801,78 @@ func TestAbsentPaneDoesNotEndAnotherHeadlessRunWithAMissingDirectory(t *testing.
 		t.Fatalf("clean of another headless run: %+v, %v", removed, err)
 	}
 }
+
+func TestStartBindingsSinceGivesTheBindingsWrittenFromATimeAndTheOnesAskedFor(t *testing.T) {
+	s := testStore(t)
+	if got, err := s.StartBindingsSince(time.Time{}, nil); err != nil || len(got) != 0 {
+		t.Fatalf("a register without bindings: %+v, %v", got, err)
+	}
+	const early, asked, late, hidden = "AAAAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBBBB", "CCCCCCCCCCCCCCCCCCCCCCCCCC", "DDDDDDDDDDDDDDDDDDDDDDDDDD"
+	file := func(id string) string { return filepath.Join(s.dir, "start-bindings", id) }
+	for i, id := range []string{early, asked, late, hidden} {
+		session := strings.ToLower(id[:1])
+		if _, err := s.RegisterStart(planner().BindStart(session, ""), false, id); err != nil {
+			t.Fatal(err)
+		}
+		at := storeNow.Add(time.Duration(i) * time.Hour)
+		if err := os.Chtimes(file(id), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(file("not-a-start-id"), []byte("claude:x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file(hidden), 0); err != nil {
+		t.Fatal(err)
+	}
+	read := func() []StartBinding {
+		t.Helper()
+		got, err := s.StartBindingsSince(storeNow.Add(2*time.Hour), []string{asked})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	want := []StartBinding{
+		{Start: asked, Actor: "claude:b", At: storeNow.Add(time.Hour)},
+		{Start: late, Actor: "claude:c", At: storeNow.Add(2 * time.Hour)},
+		{Start: hidden, At: storeNow.Add(3 * time.Hour), Unread: true},
+	}
+	equal := func(got []StartBinding) bool {
+		for i := range got {
+			got[i].At = got[i].At.UTC()
+		}
+		return reflect.DeepEqual(got, want)
+	}
+	if got := read(); !equal(got) {
+		t.Fatalf("with a binding that cannot be read: %+v", got)
+	}
+	if err := os.Chmod(file(hidden), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want[2] = StartBinding{Start: hidden, Actor: "claude:d", At: storeNow.Add(3 * time.Hour)}
+	if got := read(); !equal(got) {
+		t.Fatalf("readable again with the same time: %+v", got)
+	}
+	if err := os.WriteFile(file(late), []byte("no actor"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); len(got) != 3 || !got[1].Unread || got[1].Start != late {
+		t.Fatalf("a binding that holds no actor: %+v", got)
+	}
+}
+
+func TestStartBindingsSinceFailsWhenTheBindingsCannotBeListed(t *testing.T) {
+	s := testStore(t)
+	if _, err := s.RegisterStart(planner(), false, "AAAAAAAAAAAAAAAAAAAAAAAAAA"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(s.dir, "start-bindings")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.StartBindingsSince(time.Time{}, nil)
+	if chmodErr := os.Chmod(dir, 0o700); err == nil || chmodErr != nil {
+		t.Fatalf("bindings that cannot be listed: %v, %v", err, chmodErr)
+	}
+}

@@ -15,8 +15,9 @@ import (
 
 // ActiveEpic is an active Epic and the backlog items it names.
 type ActiveEpic struct {
-	ID           EpicID
-	BacklogItems []string
+	ID                EpicID
+	BacklogItems      []string
+	BacklogItemsSince time.Time
 	// Worktree is set when the folder is in the Epic itself.
 	Worktree  EpicWorktreeBinding
 	RepoID    workspace.RepoID
@@ -107,7 +108,11 @@ func newEpicFolders(registry WorkItemRegistry, project workspace.ProjectID, acti
 		if epic.ProjectID != project || !active(epic.ID) {
 			continue
 		}
-		epics[epic.ID] = ActiveEpic{ID: epic.ID, BacklogItems: epic.BacklogItems}
+		named := ActiveEpic{ID: epic.ID, BacklogItems: epic.BacklogItems}
+		if n := len(epic.BacklogItemChanges); n > 0 {
+			named.BacklogItemsSince, _ = time.Parse(time.RFC3339Nano, epic.BacklogItemChanges[n-1].At) // validated by the registry reader
+		}
+		epics[epic.ID] = named
 		for _, binding := range epic.RepoBindings {
 			match := epics[epic.ID]
 			match.Worktree, match.RepoID = binding.Worktree, binding.RepoID
@@ -132,6 +137,14 @@ func (f *EpicFolders) add(locator string, epic ActiveEpic) {
 	if filepath.IsAbs(locator) {
 		f.folders = append(f.folders, epicFolder{path: filepath.Clean(locator), epic: epic})
 	}
+}
+
+func (f EpicFolders) WorkingCopies() map[string]ActiveEpic {
+	copies := make(map[string]ActiveEpic, len(f.folders))
+	for _, folder := range f.folders {
+		copies[folder.path] = folder.epic
+	}
+	return copies
 }
 
 func (f EpicFolders) BacklogRepos() map[string][]string {

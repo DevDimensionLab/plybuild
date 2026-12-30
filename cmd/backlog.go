@@ -47,6 +47,7 @@ type pipelineReaders struct {
 	now               func() time.Time
 	agents            func(workspace.ProjectRecord) (pipelineAgents, error)
 	jobs              func() (machine.Queue, error)
+	sessions          workmeasure.Sessions
 }
 
 type pipelineAgents struct {
@@ -88,6 +89,7 @@ func systemPipelineReaders() pipelineReaders {
 			}
 			return machine.ReadQueue(dir, time.Now())
 		},
+		sessions: workmeasure.SystemSessions(os.Getenv),
 	}
 }
 
@@ -143,6 +145,8 @@ type backlogPaths struct {
 	// projects opens the active backlog of another Project in the same workspace.
 	projects     func(string) (backlog.Store, error)
 	measurements func() (string, error)
+	assignments  workmeasure.Assignments
+	bindings     workmeasure.Bindings
 	// origin is who writes now, stored as created_by by add; nil stores none.
 	origin func() *origin.Origin
 	// material records an item written on the ply loop run it belongs to.
@@ -1066,11 +1070,15 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			if err != nil {
 				return unreadable
 			}
+			tokens, err := workmeasure.Open(dir).ReadTokens()
+			if err != nil {
+				return unreadable
+			}
 			measured, err := workmeasure.Open(dir).Read()
 			if err != nil {
 				return unreadable
 			}
-			return writeBacklogJSON(cmd.OutOrStdout(), workmeasure.NewReport(project, history, measured, now))
+			return writeBacklogJSON(cmd.OutOrStdout(), workmeasure.NewReport(project, history, measured, tokens, now))
 		},
 	}
 	measurementsCommand.Flags().StringVar(&project, "project", "", "project ID")
@@ -1286,6 +1294,7 @@ type backlogPipelineRead struct {
 	workers  []pipelineWorker
 	sources  []agentListSource
 	invalid  []backlog.InvalidFile
+	folders  taskwork.EpicFolders
 }
 
 func readBacklogPipeline(ctx context.Context, paths backlogPaths, project string, limit int, allProd bool) (backlogPipelineRead, error) {
@@ -1293,7 +1302,7 @@ func readBacklogPipeline(ctx context.Context, paths backlogPaths, project string
 	if err != nil {
 		return backlogPipelineRead{}, err
 	}
-	facts, workers, planners, sources, err := pipelineFacts(ctx, paths, project, backlog.PipelineWorkFrom(active.Items))
+	facts, workers, planners, sources, folders, err := pipelineFacts(ctx, paths, project, backlog.PipelineWorkFrom(active.Items))
 	if err != nil {
 		return backlogPipelineRead{}, err
 	}
@@ -1323,7 +1332,7 @@ func readBacklogPipeline(ctx context.Context, paths backlogPaths, project string
 	}
 	sources = append(sources, agentSource("plans", planFailure))
 	pipeline.Counts.Planning = len(planning)
-	return backlogPipelineRead{pipeline, planning, workers, sources, invalid}, nil
+	return backlogPipelineRead{pipeline, planning, workers, sources, invalid, folders}, nil
 }
 
 // pipelineFacts reads what ply backlog pipeline needs besides the items, and
@@ -1331,7 +1340,7 @@ func readBacklogPipeline(ctx context.Context, paths backlogPaths, project string
 // that cannot be read gives no facts. Epic periods that end before from are
 // left out. The agent definitions are in the workspace definitions the
 // Project was resolved from, so a failure to read them fails the call.
-func pipelineFacts(ctx context.Context, paths backlogPaths, project string, from time.Time) (backlog.PipelineFacts, []pipelineWorker, []agentregister.Agent, []agentListSource, error) {
+func pipelineFacts(ctx context.Context, paths backlogPaths, project string, from time.Time) (backlog.PipelineFacts, []pipelineWorker, []agentregister.Agent, []agentListSource, taskwork.EpicFolders, error) {
 	var facts backlog.PipelineFacts
 	workers := []pipelineWorker{}
 	var planners []agentregister.Agent
@@ -1388,7 +1397,7 @@ func pipelineFacts(ctx context.Context, paths backlogPaths, project string, from
 		p, err = selectAgentProject(defs, project)
 	}
 	if err != nil {
-		return facts, nil, nil, nil, &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the agent definitions of project " + project}
+		return facts, nil, nil, nil, folders, &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the agent definitions of project " + project}
 	}
 	facts.Design = map[string]bool{}
 	for _, agent := range p.Agents {
@@ -1396,7 +1405,7 @@ func pipelineFacts(ctx context.Context, paths backlogPaths, project string, from
 			facts.Design[agent.Name] = true
 		}
 	}
-	return facts, workers, planners, sources, nil
+	return facts, workers, planners, sources, folders, nil
 }
 
 func pipelinePlanning(planners []agentregister.Agent, workers []pipelineWorker, items []backlog.PipelineItem, readPlan func(agentregister.Plan) (plan.View, error)) ([]pipelinePlanner, bool) {
@@ -1674,6 +1683,8 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 			}
 			paths.jobs = readers.jobs
 			paths.measurements = result.Project.Data().BacklogMeasurements
+			paths.assignments = startedAssignments{log: result.Project.Data().AgentChoice, assignments: result.Project.Data().Assignments}
+			paths.bindings = startBindings{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now}.store}
 			paths.archive, err = result.Project.Data().BacklogArchive()
 			return paths, err
 		}

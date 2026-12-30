@@ -203,8 +203,10 @@ func newAgentAssignmentCommand(workspaceDeps workspace.Dependencies, state state
 				timeout:    timeout,
 			}.start(cmd.Context(), cmd.ErrOrStderr(), state, config, start)
 			registered := false
-			if startErr == nil {
+			if startErr == nil || result.CommandSubmitted() {
 				logAgentChoice(workspaceDeps, project, now(), cmd.ErrOrStderr(), agentchoice.Entry{Event: agentchoice.EventAssignmentStart, By: agentChoiceBy(""), Target: args[0], Provider: provider, Model: model, Effort: effort, Choice: choice})
+			}
+			if startErr == nil {
 				if result.Session == "" {
 					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s has no session ID from Herdr; the delegate is not registered until it runs ply agent hello.\n", name)
 				} else {

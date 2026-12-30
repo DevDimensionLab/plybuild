@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 )
@@ -125,4 +127,37 @@ func (r Record) BindStart(session, pane string) Record {
 	r.StartedBy = StartedByPly
 	r.ResumeWorkspace, r.HerdrSessionAtRegister = "", ""
 	return r
+}
+
+type StartBinding struct {
+	Start  string
+	Actor  string
+	At     time.Time
+	Unread bool
+}
+
+func (s Store) StartBindingsSince(after time.Time, also []string) ([]StartBinding, error) {
+	entries, err := os.ReadDir(filepath.Join(s.dir, "start-bindings"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, ioError("read start bindings", err)
+	}
+	var bindings []StartBinding
+	for _, entry := range entries {
+		if !startIDPattern.MatchString(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, ioError("read start binding", err)
+		}
+		if info.ModTime().Before(after) && !slices.Contains(also, entry.Name()) {
+			continue
+		}
+		actor, err := s.startBinding(entry.Name())
+		bindings = append(bindings, StartBinding{Start: entry.Name(), Actor: actor, At: info.ModTime(), Unread: err != nil || actor == ""})
+	}
+	return bindings, nil
 }

@@ -965,3 +965,44 @@ func TestAssignmentListFromIncludesTheAssignmentsTheAgentStartedAnAgentFor(t *te
 		t.Fatalf("from someone-else: %s %v", out, err)
 	}
 }
+
+func TestAgentAssignmentLogsAStartThatWasSentAlsoWhenTheAgentWasNotObserved(t *testing.T) {
+	for state, logged := range map[string]int{"tab_created": 0, "command_submitted": 1, "submission_unknown": 1} {
+		t.Run(state, func(t *testing.T) {
+			root := createAssignmentWorkspace(t)
+			registerSession(t, "", "starter")
+			addAgentPlan(t, root, "a")
+			if _, err := runAssignment(t, root, "x", "add", "--project", "a", "--title", "T", "--repo", "a-app", "--ref", "PLAN-1"); err != nil {
+				t.Fatal(err)
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(root), systemAbsoluteStateDirectory, systemFolderTrustConfig, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+				return agentlaunch.Result{State: state, Agent: "codex", Pane: "w1:p2"}, errors.New("the agent was not observed")
+			}, func() time.Time { return registerNow }, func(string) agentHerdr { return &fakeAgentHerdr{} })
+			command.SetOut(&bytes.Buffer{})
+			command.SetErr(&bytes.Buffer{})
+			command.SilenceUsage, command.SilenceErrors = true, true
+			command.SetArgs([]string{"ASSIGNMENT-1", "--project", "a", "--cwd", filepath.Join(root, "a/app"), "--herdr-workspace", "w1", "--provider", "codex", "--codex-bin", exe, "--herdr-bin", exe})
+			if err := command.Execute(); err == nil {
+				t.Fatal("the failed start gave no error")
+			}
+			_, dir, err := agentChoiceDir(workspace.SystemDependenciesAt(filepath.Join(root, "a", "app")), "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries, _, err := agentchoice.Read(dir, "")
+			starts := 0
+			for _, entry := range entries {
+				if entry.Event == agentchoice.EventAssignmentStart && entry.Target == "ASSIGNMENT-1" {
+					starts++
+				}
+			}
+			if err != nil || starts != logged {
+				t.Fatalf("%d assignment starts in the log, want %d (%v)", starts, logged, err)
+			}
+		})
+	}
+}

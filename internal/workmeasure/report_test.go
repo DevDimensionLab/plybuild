@@ -12,7 +12,7 @@ import (
 func reportItem(t *testing.T, phases []backlog.PhaseChange, m ItemMeasurement, now int) ReportItem {
 	t.Helper()
 	history := backlog.HistoryResult{From: backlog.HistoryFrom, Items: []backlog.HistoryItem{{ID: itemX, Agent: "plan", Archived: true, Phases: phases}}, Invalid: []backlog.InvalidFile{}}
-	report := NewReport("example", history, map[string]ItemMeasurement{itemX: m, itemY: {Runs: observed(0, 3, backlog.PipelineTest, nil)}}, at(now))
+	report := NewReport("example", history, map[string]ItemMeasurement{itemX: m, itemY: {Runs: observed(0, 3, backlog.PipelineTest, nil)}}, TokenReading{}, at(now))
 	if report.Kind != "PlyBacklogMeasurements@1" || report.SchemaVersion != 1 || report.Project != "example" || report.ObservedAt != at(now).UTC().Format("2006-01-02T15:04:05Z") ||
 		report.From != backlog.HistoryFrom || report.SampleSeconds != 30 || report.MaxGapSeconds != 90 || report.Invalid == nil || len(report.Items) != 1 {
 		t.Fatalf("report: %+v", report)

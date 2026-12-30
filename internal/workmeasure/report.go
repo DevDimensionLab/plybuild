@@ -1,6 +1,7 @@
 package workmeasure
 
 import (
+	"slices"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/backlog"
@@ -8,7 +9,11 @@ import (
 
 const ReportKind = "PlyBacklogMeasurements@1"
 
-const TokensUnknown = "unknown"
+const (
+	TokensMeasured = "measured"
+	TokensPartial  = "partial"
+	TokensUnknown  = "unknown"
+)
 
 type Report struct {
 	Kind          string                `json:"kind"`
@@ -37,7 +42,7 @@ type Tokens struct {
 	Total  *int64 `json:"total"`
 }
 
-func NewReport(project string, history backlog.HistoryResult, measurements map[string]ItemMeasurement, now time.Time) Report {
+func NewReport(project string, history backlog.HistoryResult, measurements map[string]ItemMeasurement, tokens TokenReading, now time.Time) Report {
 	now = now.UTC().Truncate(time.Second)
 	report := Report{
 		Kind: ReportKind, SchemaVersion: 1, Project: project, ObservedAt: now.Format(time.RFC3339), From: history.From,
@@ -53,7 +58,7 @@ func NewReport(project string, history backlog.HistoryResult, measurements map[s
 		}
 		report.Items = append(report.Items, ReportItem{
 			ID: item.ID, Agent: item.Agent, Archived: item.Archived, FirstInWorkAt: firstTransitionToInWork(item.Phases), PhaseSeconds: seconds, Work: work,
-			Tokens: newTokens(item.Phases),
+			Tokens: newTokens(item.Phases, tokens.Items[item.ID], tokens),
 		})
 	}
 	return report
@@ -91,9 +96,70 @@ func phaseSeconds(phases []backlog.PhaseChange, now time.Time) map[backlog.Phase
 	return seconds
 }
 
-func newTokens(phases []backlog.PhaseChange) *Tokens {
-	if _, inWork := firstInWork(phases); !inWork {
+func newTokens(phases []backlog.PhaseChange, item ItemTokens, reading TokenReading) *Tokens {
+	if _, inWork := firstInWork(phases); !inWork && len(item.Sessions) == 0 {
 		return nil
 	}
-	return &Tokens{Status: TokensUnknown}
+	var total int64
+	read := false
+	complete := len(item.Sessions) > 0 && !item.NamedBefore && !inWorkBefore(phases, reading.Since) &&
+		!slices.ContainsFunc(reading.MissingStarts, func(start time.Time) bool { return workOpenAt(phases, start) }) &&
+		(reading.UnlistedSince.IsZero() || !inWorkSince(phases, reading.UnlistedSince))
+	unassigned := false
+	for _, session := range item.Sessions {
+		unassigned = unassigned || session.UsageError == UsageNoAssignment
+		if len(session.Items) != 1 || session.Tokens == nil || session.UsageError != "" {
+			complete = false
+			continue
+		}
+		total += *session.Tokens
+		read = true
+		complete = complete && session.AtRest
+	}
+	switch {
+	case !read || unassigned:
+		return &Tokens{Status: TokensUnknown}
+	case !complete:
+		return &Tokens{Status: TokensPartial}
+	}
+	return &Tokens{Status: TokensMeasured, Total: &total}
+}
+
+func workOpenAt(phases []backlog.PhaseChange, at time.Time) bool {
+	worked, done := false, false
+	for _, change := range phases {
+		changed, err := time.Parse(time.RFC3339Nano, change.At)
+		if err != nil {
+			if change.Phase == backlog.PhaseInWork {
+				return true
+			}
+			continue
+		}
+		if changed.After(at) {
+			break
+		}
+		worked = worked || change.Phase == backlog.PhaseInWork
+		done = change.Phase == backlog.PhaseDone
+	}
+	return worked && !done
+}
+
+func inWorkSince(phases []backlog.PhaseChange, since time.Time) bool {
+	return workOpenAt(phases, since) || slices.ContainsFunc(phases, func(change backlog.PhaseChange) bool {
+		at, err := time.Parse(time.RFC3339Nano, change.At)
+		return change.Phase == backlog.PhaseInWork && (err != nil || !at.Before(since))
+	})
+}
+
+func inWorkBefore(phases []backlog.PhaseChange, measuredSince time.Time) bool {
+	for i, change := range phases {
+		if change.Phase != backlog.PhaseInWork {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, change.At)
+		if i == 0 || err != nil || at.Before(measuredSince) {
+			return true
+		}
+	}
+	return false
 }
