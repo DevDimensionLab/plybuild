@@ -52,6 +52,10 @@ func (a Area) Backlog() (string, error) { return a.resolve("backlog") }
 // BacklogArchive is the directory of the Project's backlog archive.
 func (a Area) BacklogArchive() (string, error) { return a.resolve("backlog-archive") }
 
+// BacklogMeasurements is the directory of what the Pipeline recording
+// observed of the work on the Project's backlog items.
+func (a Area) BacklogMeasurements() (string, error) { return a.resolve("backlog-measurements") }
+
 // Deliveries is the directory of the Project's delivery records.
 func (a Area) Deliveries() (string, error) { return a.resolve("deliveries") }
 

@@ -28,6 +28,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/projectdata"
 	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
+	"github.com/devdimensionlab/plybuild/internal/workmeasure"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
@@ -140,7 +141,8 @@ type backlogPaths struct {
 	// jobs reads the heavy jobs that run or wait on this machine.
 	jobs func() (machine.Queue, error)
 	// projects opens the active backlog of another Project in the same workspace.
-	projects func(string) (backlog.Store, error)
+	projects     func(string) (backlog.Store, error)
+	measurements func() (string, error)
 	// origin is who writes now, stored as created_by by add; nil stores none.
 	origin func() *origin.Origin
 	// material records an item written on the ply loop run it belongs to.
@@ -984,6 +986,25 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			}{backlog.ExportKind, 1, views, groups, invalid})
 		},
 	})
+	readHistory := func(now time.Time) (backlog.HistoryResult, error) {
+		store, archive, err := openArchive()
+		if err != nil {
+			return backlog.HistoryResult{}, err
+		}
+		work, err := paths.work()
+		if err != nil {
+			return backlog.HistoryResult{}, err
+		}
+		waiting, err := humaninput.BacklogQuestionPeriods(work)
+		if err != nil {
+			return backlog.HistoryResult{}, &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the questions of project " + project}
+		}
+		inWork, err := taskwork.EpicBacklogPeriods(work)
+		if err != nil {
+			return backlog.HistoryResult{}, &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the Epics of project " + project}
+		}
+		return store.History(archive, waiting, inWork, now)
+	}
 	historyCommand := addFlags(&cobra.Command{
 		Use:     "history",
 		Short:   "Show phase changes for active and archived backlog items",
@@ -991,23 +1012,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 		Example: "  ply backlog history --project ply --format json",
 		Args:    validate(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			store, archive, err := openArchive()
-			if err != nil {
-				return err
-			}
-			work, err := paths.work()
-			if err != nil {
-				return err
-			}
-			waiting, err := humaninput.BacklogQuestionPeriods(work)
-			if err != nil {
-				return &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the questions of project " + project}
-			}
-			inWork, err := taskwork.EpicBacklogPeriods(work)
-			if err != nil {
-				return &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the Epics of project " + project}
-			}
-			history, err := store.History(archive, waiting, inWork, time.Now())
+			history, err := readHistory(time.Now())
 			if err != nil {
 				return err
 			}
@@ -1032,6 +1037,44 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			return nil
 		},
 	})
+	var measurementsFormat string
+	measurementsCommand := &cobra.Command{
+		Use:     "measurements",
+		Short:   "Read time in design, development, review and test for every backlog item of a Project",
+		Long:    measurementsLong,
+		Example: "  ply backlog measurements --project ply --format json",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) != 0 {
+				return backlogInvalidArguments(fmt.Sprintf("expected 0 positional arguments, got %d", len(args)))
+			}
+			if project == "" {
+				return backlogInvalidArguments("--project is required")
+			}
+			if measurementsFormat != "json" {
+				return backlogInvalidArguments("--format must be json")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			now := time.Now()
+			history, err := readHistory(now)
+			if err != nil {
+				return err
+			}
+			unreadable := &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the measurements of project " + project}
+			dir, err := paths.measurements()
+			if err != nil {
+				return unreadable
+			}
+			measured, err := workmeasure.Open(dir).Read()
+			if err != nil {
+				return unreadable
+			}
+			return writeBacklogJSON(cmd.OutOrStdout(), workmeasure.NewReport(project, history, measured, now))
+		},
+	}
+	measurementsCommand.Flags().StringVar(&project, "project", "", "project ID")
+	measurementsCommand.Flags().StringVar(&measurementsFormat, "format", "json", "output format (json)")
 	pipelineCommand := addFlags(&cobra.Command{
 		Use:     "pipeline",
 		Short:   "Show where the project's items stand in the pipeline",
@@ -1233,7 +1276,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 		queueEdit("remove <item-id>", "Take an item out of the owner's queue", validate(1), backlog.Store.QueueRemove),
 		queueMoveCommand,
 	)
-	backlogCommand.AddCommand(listCommand, searchCommand, exportCommand, historyCommand, pipelineCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, waitCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand, queueCommand)
+	backlogCommand.AddCommand(listCommand, searchCommand, exportCommand, historyCommand, measurementsCommand, pipelineCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, waitCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand, queueCommand)
 	return backlogCommand
 }
 
@@ -1630,6 +1673,7 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 				return plan.Open(dir).Show(ref.ID, 0)
 			}
 			paths.jobs = readers.jobs
+			paths.measurements = result.Project.Data().BacklogMeasurements
 			paths.archive, err = result.Project.Data().BacklogArchive()
 			return paths, err
 		}

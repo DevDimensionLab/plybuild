@@ -23,18 +23,19 @@ func TestEveryCategoryIsADirectoryUnderWrapperData(t *testing.T) {
 	wrapper := physical(t)
 	area := For("sample", wrapper)
 	for category, resolve := range map[string]func() (string, error){
-		"agent-choice":    area.AgentChoice,
-		"agent-status":    area.AgentStatus,
-		"assignments":     area.Assignments,
-		"backlog":         area.Backlog,
-		"backlog-archive": area.BacklogArchive,
-		"deliveries":      area.Deliveries,
-		"inbox":           area.Inbox,
-		"intelligence":    area.Intelligence,
-		"loop":            area.Loop,
-		"plans":           area.Plans,
-		"publications":    area.Publications,
-		"work":            area.Work,
+		"agent-choice":         area.AgentChoice,
+		"agent-status":         area.AgentStatus,
+		"assignments":          area.Assignments,
+		"backlog":              area.Backlog,
+		"backlog-archive":      area.BacklogArchive,
+		"backlog-measurements": area.BacklogMeasurements,
+		"deliveries":           area.Deliveries,
+		"inbox":                area.Inbox,
+		"intelligence":         area.Intelligence,
+		"loop":                 area.Loop,
+		"plans":                area.Plans,
+		"publications":         area.Publications,
+		"work":                 area.Work,
 	} {
 		path, err := resolve()
 		if err != nil || path != filepath.Join(wrapper, "data", category) {

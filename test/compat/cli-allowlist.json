@@ -844,6 +844,76 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply backlog measurements --project ply --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "json",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for measurements"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read every active and archived backlog item of the Project in one JSON document (kind PlyBacklogMeasurements@1). Each item has id, agent, archived, first_in_work_at, phase_seconds, work and tokens. The command reads only Ply's own data: the backlog, the Epics, the questions and the measurements that ply backlog pipeline record keeps in <project wrapper>/data/backlog-measurements. Measurements exist only on the machine that recorded them.\nfirst_in_work_at is the time of the item's first change to phase in_work in ply backlog history. It is null when the item was never in work, when that change has no known time, and when the item's history starts in in_work; no other time stands in for it.\nphase_seconds gives, for each phase ply backlog history has for the item, the seconds from each change to that phase until the next change, the last one until observed_at; time before from is not counted. It is null, and work with it, when a phase of the item has no known start.\nwork divides the time the item's history has in phase in_work, up to observed_at, into design_seconds, development_seconds, review_seconds, test_seconds and undivided_seconds; the five sum to in_work_seconds, which equals phase_seconds.in_work. Time in every other phase, also waiting_on_owner while an Epic names the item, is never divided. The recording observes the pipeline phase of each item about every sample_seconds (30). An observed phase covers the time until the next observation, and back to the start and on to the end of the in_work period, when that is at most max_gap_seconds (90) away and no failed round and no failed measurement of the item is kept in between. in_work time farther from any observation, or next to such a failure, is undivided, as is all in_work time from before measurements were kept. A round whose failure could not be kept either, because the measurements could not be written at all, counts like a round that did not run. work is null when the item was never in work.\ntokens has status and total. Tokens are not measured yet: tokens is {\"status\":\"unknown\",\"total\":null} for every item that was in work and null for an item that never was.",
+        "path": "ply backlog measurements",
+        "runnable": true,
+        "short": "Read time in design, development, review and test for every backlog item of a Project",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "measurements"
+      },
+      "kind": "command_added",
+      "path": "ply backlog measurements"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply backlog pipeline --project ply\n  ply backlog pipeline --project ply --limit 5 --format json",
         "flags": [
           {
@@ -953,7 +1023,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Record Pipeline for every registered Project at the start of a run and again about 30 seconds later. An overlapping run exits successfully. A Project read failure leaves a gap and returns an error after the other Projects have been recorded. Recordings stay under $XDG_STATE_HOME/ply/pipeline-recording (default ~/.local/state/ply/pipeline-recording) and older local dates are removed at the next recording.",
+        "long": "Record Pipeline for every registered Project at the start of a run and again about 30 seconds later. An overlapping run exits successfully. A Project read failure leaves a gap and returns an error after the other Projects have been recorded. Recordings stay under $XDG_STATE_HOME/ply/pipeline-recording (default ~/.local/state/ply/pipeline-recording) and older local dates are removed at the next recording. Each recording also keeps, in <project wrapper>/data/backlog-measurements, the pipeline phase of every item in design, development, review and test, which ply backlog measurements reads. A round that fails is kept there as unobserved time, and a measurement that cannot be written fails the round after its Pipeline frame is stored.",
         "path": "ply backlog pipeline record",
         "runnable": true,
         "short": "Record Pipeline twice for every Project in the workspace",

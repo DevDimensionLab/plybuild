@@ -13,6 +13,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
+	"github.com/devdimensionlab/plybuild/internal/workmeasure"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 	"github.com/spf13/cobra"
@@ -89,7 +90,7 @@ func addBacklogRecordingCommands(root *cobra.Command, resolveWorkspace func() (w
 	pipeline.AddCommand(&cobra.Command{
 		Use:     "record",
 		Short:   "Record Pipeline twice for every Project in the workspace",
-		Long:    "Record Pipeline for every registered Project at the start of a run and again about 30 seconds later. An overlapping run exits successfully. A Project read failure leaves a gap and returns an error after the other Projects have been recorded. Recordings stay under $XDG_STATE_HOME/ply/pipeline-recording (default ~/.local/state/ply/pipeline-recording) and older local dates are removed at the next recording.",
+		Long:    "Record Pipeline for every registered Project at the start of a run and again about 30 seconds later. An overlapping run exits successfully. A Project read failure leaves a gap and returns an error after the other Projects have been recorded. Recordings stay under $XDG_STATE_HOME/ply/pipeline-recording (default ~/.local/state/ply/pipeline-recording) and older local dates are removed at the next recording. Each recording also keeps, in <project wrapper>/data/backlog-measurements, the pipeline phase of every item in design, development, review and test, which ply backlog measurements reads. A round that fails is kept there as unobserved time, and a measurement that cannot be written fails the round after its Pipeline frame is stored.",
 		Example: "  ply backlog pipeline record",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -234,15 +235,29 @@ func recordProjectPipeline(ctx context.Context, show func(workspace.ProjectID) (
 	if err != nil {
 		return err
 	}
+	measure := func(record func(workmeasure.Store) error) error {
+		dir, err := paths.measurements()
+		if err != nil {
+			return err
+		}
+		return record(workmeasure.Open(dir))
+	}
 	read, err := readBacklogPipeline(ctx, paths, project, pipelineRecordingItemLimit, true)
-	if err != nil {
-		return err
+	var state json.RawMessage
+	if err == nil {
+		state, err = pipelineStateAt(project, read, agents)
 	}
-	state, err := pipelineStateAt(project, read, agents)
 	if err != nil {
-		return err
+		return errors.Join(err, measure(func(store workmeasure.Store) error { return store.RecordFailedRound(at) }))
 	}
-	return store.append(project, at, now, drawing, state)
+	observation := workmeasure.Observation{At: at}
+	for _, item := range read.pipeline.Items {
+		switch item.Phase {
+		case backlog.PipelineDesign, backlog.PipelineDevelopment, backlog.PipelineReview, backlog.PipelineTest:
+			observation.Items = append(observation.Items, workmeasure.ItemObservation{ID: item.ID, Phase: item.Phase})
+		}
+	}
+	return errors.Join(store.append(project, at, now, drawing, state), measure(func(store workmeasure.Store) error { return store.Record(observation) }))
 }
 
 func pipelineStateAt(project string, read backlogPipelineRead, agents pipelineAgents) (json.RawMessage, error) {
