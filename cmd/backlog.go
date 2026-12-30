@@ -929,6 +929,24 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 	})
 	waitCommand.Flags().StringVar(&target, "on", "", "open item to wait on: <item-id> in the same project or <project>:<item-id> in another project of the workspace")
 	waitCommand.Flags().BoolVar(&clearWait, "clear", false, "clear the dependency")
+	moveToOpenCommand := addFlags(&cobra.Command{
+		Use:   "move-to-open <item-id>",
+		Short: "Mark an open backlog item as moved out of the owner's new items",
+		Long:  "Mark an open backlog item as moved out of the owner's new items, as moved_to_open_at (RFC3339 UTC) in show and list. The item stays open, and its phase and queue place do not change. An item already marked keeps its first time. A done item is refused. No command removes the mark.",
+		Args:  validate(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			store, err := openForWrite(cmd)
+			if err != nil {
+				return err
+			}
+			item, err := store.MoveToOpen(args[0])
+			if err != nil {
+				return err
+			}
+			changedItem(cmd, item.ID)
+			return renderItem(cmd, store, item)
+		},
+	})
 	var group string
 	var newGroup bool
 	openArchive := func() (backlog.Store, backlog.Archive, error) {
@@ -1284,7 +1302,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 		queueEdit("remove <item-id>", "Take an item out of the owner's queue", validate(1), backlog.Store.QueueRemove),
 		queueMoveCommand,
 	)
-	backlogCommand.AddCommand(listCommand, searchCommand, exportCommand, historyCommand, measurementsCommand, pipelineCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, waitCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand, queueCommand)
+	backlogCommand.AddCommand(listCommand, searchCommand, exportCommand, historyCommand, measurementsCommand, pipelineCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, waitCommand, moveToOpenCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand, queueCommand)
 	return backlogCommand
 }
 
@@ -1965,6 +1983,9 @@ func writeBacklogItemText(out io.Writer, store backlog.Store, item backlog.Item,
 	}
 	if item.WaitsOn != nil {
 		fmt.Fprintf(&b, "waits on: %s\n", item.WaitsOn)
+	}
+	if item.MovedToOpenAt != "" {
+		fmt.Fprintf(&b, "moved to open: %s\n", item.MovedToOpenAt)
 	}
 	if item.File != nil {
 		path, state, err := store.FileState(item)

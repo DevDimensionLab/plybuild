@@ -95,6 +95,7 @@ type Item struct {
 	WaitsOn       *Wait          `json:"waits_on,omitempty"`
 	OwnerWaits    []Period       `json:"owner_waits,omitempty"`
 	InWork        []Period       `json:"in_work,omitempty"`
+	MovedToOpenAt string         `json:"moved_to_open_at,omitempty"`
 	// QueueRank orders the item in the owner's queue; an item without one is outside it.
 	QueueRank string `json:"queue_rank,omitempty"`
 }
@@ -131,6 +132,7 @@ type Summary struct {
 	AutomationWhy string         `json:"automation_why,omitempty"`
 	Assessments   []Assessment   `json:"assessments,omitempty"`
 	WaitsOn       *Wait          `json:"waits_on,omitempty"`
+	MovedToOpenAt string         `json:"moved_to_open_at,omitempty"`
 }
 
 // InvalidFile is a *.json file in the backlog directory that cannot be read as an item.
@@ -219,7 +221,7 @@ func (s Store) ListMatching(words []string, waiting, inWork map[string]bool) (Li
 			updated = item.Notes[len(item.Notes)-1].At
 		}
 		summary := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, StatusChanges: item.StatusChanges, NoteTimes: noteTimes(item.Notes),
-			Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Assessments: item.Assessments, WaitsOn: item.WaitsOn, ownerWaits: item.OwnerWaits, inWork: item.InWork}
+			Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Assessments: item.Assessments, WaitsOn: item.WaitsOn, MovedToOpenAt: item.MovedToOpenAt, ownerWaits: item.OwnerWaits, inWork: item.InWork}
 		if latest, ok := item.LatestAssessment(); ok {
 			summary.Automation, summary.AutomationWhy = latest.Automation(), latest.Why
 		}

@@ -1705,3 +1705,81 @@ func TestBacklogAddStoresTopicsOnCreation(t *testing.T) {
 		})
 	}
 }
+
+func TestBacklogMoveToOpenMarksAnOpenItemOnceAndKeepsTheMark(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	flags := []string{"--project", "ply", "--format", "json"}
+	command := func(args ...string) string {
+		t.Helper()
+		return f.success(t, "", append(args, flags...)...)
+	}
+	add := func(title string) string {
+		t.Helper()
+		return decodeBacklogItem(t, f.success(t, "details", append([]string{"add", "--no-repo", "--agent", backlogTestAgent, "--title", title}, flags...)...)).ID
+	}
+	id, other, closed := add("Moved"), add("Untouched"), add("Closed")
+	before := decodeBacklogItemOutput(t, command("show", id)).Phase
+
+	moved := decodeBacklogItem(t, command("move-to-open", id))
+	at, err := time.Parse(time.RFC3339, moved.MovedToOpenAt)
+	if err != nil || at.Location() != time.UTC || !strings.HasSuffix(moved.MovedToOpenAt, "Z") {
+		t.Fatalf("moved_to_open_at = %q, %v", moved.MovedToOpenAt, err)
+	}
+	if got := decodeBacklogItemOutput(t, command("show", id)).Phase; got != before {
+		t.Fatalf("phase after move-to-open = %s, want %s", got, before)
+	}
+
+	path := filepath.Join(f.roots["ply"], "data", "backlog", id+".json")
+	stored, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := "2026-01-02T03:04:05Z"
+	if err := os.WriteFile(path, []byte(strings.Replace(string(stored), `"moved_to_open_at": "`+moved.MovedToOpenAt+`"`, `"moved_to_open_at": "`+first+`"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if again := decodeBacklogItem(t, command("move-to-open", id)); again.MovedToOpenAt != first {
+		t.Fatalf("repeated move-to-open = %q, want the first time %q", again.MovedToOpenAt, first)
+	}
+
+	target := add("Target")
+	for _, change := range [][]string{
+		{"queue", "add", id}, {"queue", "remove", id},
+		{"priority", id, "7"}, {"type", id, "feil"}, {"tags", id, "--topic", "backlog"}, {"agent", id, "other"},
+		{"wait", id, "--on", target}, {"wait", id, "--clear"},
+		{"assess", id, "--outcome", "ready", "--why", "Small", "--agent", backlogTestAgent},
+		{"status", id, "--value", "done"}, {"status", id, "--value", "open"},
+	} {
+		if got := decodeBacklogItem(t, command(change...)).MovedToOpenAt; got != first {
+			t.Fatalf("%v: moved_to_open_at = %q, want %q", change, got, first)
+		}
+	}
+	if got := decodeBacklogItem(t, f.success(t, "Note\n", append([]string{"note", id}, flags...)...)).MovedToOpenAt; got != first {
+		t.Fatalf("note: moved_to_open_at = %q", got)
+	}
+
+	if got := decodeBacklogItemOutput(t, command("show", id)).MovedToOpenAt; got != first {
+		t.Fatalf("show moved_to_open_at = %q", got)
+	}
+	for _, item := range decodeBacklogList(t, command("list")).Items {
+		if want := map[string]string{id: first}[item.ID]; item.MovedToOpenAt != want {
+			t.Errorf("list %s moved_to_open_at = %q, want %q", item.ID, item.MovedToOpenAt, want)
+		}
+	}
+	if raw := command("show", other); strings.Contains(raw, "moved_to_open_at") {
+		t.Fatalf("unmarked item = %s", raw)
+	}
+	if out := f.success(t, "", "show", id, "--project", "ply"); !strings.Contains(out, "moved to open: "+first+"\n") {
+		t.Fatalf("show text = %q", out)
+	}
+
+	command("status", closed, "--value", "done")
+	closedBefore := snapshotTree(t, f.roots)
+	_, err = f.run("", append([]string{"move-to-open", closed}, flags...)...)
+	if failure, ok := errors.AsType[*backlog.Error](err); !ok || failure.Class != backlog.ClassInvalidArguments || !strings.Contains(failure.Error(), "done") {
+		t.Fatalf("move-to-open on a done item error = %v", err)
+	}
+	if !reflect.DeepEqual(snapshotTree(t, f.roots), closedBefore) {
+		t.Fatal("move-to-open on a done item wrote to the backlog")
+	}
+}
