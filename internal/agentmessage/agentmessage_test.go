@@ -241,6 +241,7 @@ func TestDeliverToAWorkingCodexQueuesOnlyAfterTheMessageAppearsInTheField(t *tes
 		"field contains other text":                   {strings.Replace(codexTyped, messageLine, "other text", 1), nil, nil, OutcomeNotDelivered, ReasonInputHasText, 0},
 		"line still in the field after Tab":           {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{codexTyped}, OutcomeUnknown, ReasonInputStillHasMessage, 2},
 		"queue shows the line but the field has text": {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{queued + codexTyped}, OutcomeUnknown, ReasonInputStillHasMessage, 2},
+		"queued below a heading above the lines read": {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{"    ASSIGNMENT-0 --project ply\r\n  ↳ other text\r\n  ↳ \x1b[2;3m" + messageLine + "\x1b[0m\r\n    ⇧← edit last queued message\r\n" + codexEmpty}, OutcomeDelivered, "", 2},
 		"line outside the queue after Tab":            {codexEmpty, []string{codexEmpty, codexEmpty, codexTyped}, []string{"• Queued follow-up inputs\r\n  ↳ other text\r\n    ⇧← edit last queued message\r\n  ↳ " + messageLine + "\r\n" + codexEmpty}, OutcomeUnknown, ReasonNotInQueue, 2},
 	} {
 		t.Run(name, func(t *testing.T) {

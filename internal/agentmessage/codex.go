@@ -86,8 +86,28 @@ func codexQueueContains(screen, line string) bool {
 			if matchesCodexLine(strings.TrimPrefix(row, "  ↳ "), rows[i+1:], line) {
 				return true
 			}
-		case !strings.HasPrefix(row, "    "), strings.TrimSpace(row) == "⇧← edit last queued message":
+		case !strings.HasPrefix(row, "    "), strings.TrimSpace(row) == codexQueueEnd:
 			inQueue = false
+		}
+	}
+	return codexQueueTailContains(rows, line)
+}
+
+const codexQueueEnd = "⇧← edit last queued message"
+
+// A long queue starts above the rows read; its last rows end at codexQueueEnd.
+func codexQueueTailContains(rows []string, line string) bool {
+	end := len(rows) - 1
+	for end >= 0 && strings.TrimSpace(rows[end]) != codexQueueEnd {
+		end--
+	}
+	for i := end - 1; i >= 0; i-- {
+		text, item := strings.CutPrefix(rows[i], "  ↳ ")
+		switch {
+		case item && matchesCodexLine(text, rows[i+1:end], line):
+			return true
+		case !item && !strings.HasPrefix(rows[i], "    "):
+			return false
 		}
 	}
 	return false
