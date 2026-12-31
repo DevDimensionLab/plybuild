@@ -73,13 +73,7 @@ func newMeasureWorld(t *testing.T) *measureWorld {
 	}
 	w.readers.agents = func(workspace.ProjectRecord) (pipelineAgents, error) {
 		live, err := w.live(w.clock)
-		agents := pipelineAgents{working: live, workers: live}
-		for _, agent := range live {
-			if agent.Role == "reviewer" {
-				agents.reviewers = append(agents.reviewers, agent)
-			}
-		}
-		return agents, err
+		return pipelineAgents{all: live, workers: live}, err
 	}
 	return w
 }

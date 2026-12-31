@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,9 +17,12 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
+	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
+	"github.com/devdimensionlab/plybuild/internal/engagement"
 	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/plan"
+	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
@@ -80,7 +84,7 @@ func (w pipelineWorld) createdAt(t *testing.T, id string) string {
 
 func (w *pipelineWorld) withDeveloper(cwd, registeredAt string) {
 	w.readers.agents = func(workspace.ProjectRecord) (pipelineAgents, error) {
-		return pipelineAgents{working: []agentregister.Agent{{Record: agentregister.Record{
+		return pipelineAgents{all: []agentregister.Agent{{Record: agentregister.Record{
 			Role: "developer", Cwd: cwd, RegisteredAt: registeredAt,
 		}}}}, nil
 	}
@@ -135,7 +139,7 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 			{"id":%q,"title":"Closed %s","type":"feil","agent":"plan","repos":["web","code"],"item_repos":["web","code"],"phase":"prod","since":%q,"waits_on":null}],
 		"waits":[],
 		"workers":[],
-		"sources":[{"source":"epics","status":"ok"},{"source":"deliveries","status":"ok"},{"source":"agents","status":"ok"},{"source":"machine-queue","status":"ok"},{"source":"plans","status":"ok"}],
+		"sources":[{"source":"epics","status":"ok"},{"source":"deliveries","status":"ok"},{"source":"agents","status":"ok"},{"source":"assignments","status":"ok"},{"source":"machine-queue","status":"ok"},{"source":"plans","status":"ok"}],
 		"invalid":[]}`, w.second, w.createdAt(t, w.second), w.first, pipelineAt(6), pushed, pushed, pipelineAt(8), installed, installed, pipelineAt(7))
 	if err := json.Unmarshal([]byte(wantJSON), &want); err != nil {
 		t.Fatal(err)
@@ -429,7 +433,7 @@ func TestBacklogPipelineAnswersWhenTheDeliveriesCannotBeRead(t *testing.T) {
 		t.Fatalf("pipeline with readable deliveries = %s", before)
 	}
 	got := decode(out)
-	if got.Counts["queue"] != 1 || got.Counts["development"] != 1 || got.Counts["prod"] != 0 || len(got.Sources) != 5 ||
+	if got.Counts["queue"] != 1 || got.Counts["development"] != 1 || got.Counts["prod"] != 0 || len(got.Sources) != 6 ||
 		got.Sources[0] != (source{"epics", "ok", ""}) || got.Sources[1].Source != "deliveries" || got.Sources[1].Status != "unavailable" || got.Sources[1].Error == "" {
 		t.Fatalf("pipeline = %s", out)
 	}
@@ -522,7 +526,7 @@ func TestBacklogPipelineReviewAndTestComeFromReviewersAndJobsInTheEpicsWorkingCo
 		t.Run(c.name, func(t *testing.T) {
 			w.readers = pipelineReaders{
 				agents: func(workspace.ProjectRecord) (pipelineAgents, error) {
-					return pipelineAgents{working: c.reviewers, reviewers: c.reviewers}, c.reviewersErr
+					return pipelineAgents{all: c.reviewers}, c.reviewersErr
 				},
 				jobs: func() (machine.Queue, error) { return c.jobs, c.jobsErr },
 			}
@@ -537,7 +541,7 @@ func TestBacklogPipelineReviewAndTestComeFromReviewersAndJobsInTheEpicsWorkingCo
 	}
 	w.readers.agents = func(workspace.ProjectRecord) (pipelineAgents, error) {
 		reviewers := []agentregister.Agent{reviewer(epic, "", pipelineAt(7))}
-		return pipelineAgents{working: reviewers, reviewers: reviewers}, nil
+		return pipelineAgents{all: reviewers}, nil
 	}
 	writeWorkspaceFile(t, epic, "untracked.txt", "work in progress\n")
 	if phases, _ := w.pipelinePhases(t); phases[w.first] != "review "+pipelineAt(7) {
@@ -550,7 +554,7 @@ func TestBacklogPipelineReviewAndTestComeFromReviewersAndJobsInTheEpicsWorkingCo
 
 }
 
-func TestBacklogPipelineWorkersListTheItemsOfEachLiveDelegatesEpic(t *testing.T) {
+func TestBacklogPipelineWorkersListTheEpicAndTheWorkOfEachLiveDelegate(t *testing.T) {
 	w := newPipelineWorld(t)
 	for _, epic := range []struct {
 		id    string
@@ -580,6 +584,7 @@ func TestBacklogPipelineWorkersListTheItemsOfEachLiveDelegatesEpic(t *testing.T)
 		{"own-start", "delegate", "example", work, "", nil, true, true},
 		{"review", "reviewer", "example", other, "", &starter, true, true},
 		{"worker", "developer", "example", w.repo, filepath.Join(work, "cmd"), &starter, true, true},
+		{"finished", "delegate", "example", work, "", &starter, true, true},
 	} {
 		if _, err := store.Put(agentregister.Record{
 			Actor: "claude:" + fixture.name, Name: fixture.name, Role: fixture.role, Project: fixture.project,
@@ -595,6 +600,25 @@ func TestBacklogPipelineWorkersListTheItemsOfEachLiveDelegatesEpic(t *testing.T)
 			live = append(live, herdrAgent("claude", fixture.name, fmt.Sprintf("w1:p%d", i), tab, fixture.foreground))
 		}
 	}
+	project, err := workspace.ShowProject(w.d.Dependencies, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statuses, err := openAgentStatus(project.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := statuses.Set("claude:finished", "w1:p8", agentstatus.StateDone, "ASSIGNMENT-1", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	const closed = "20261220-00000001"
+	w.closed(closed)
+	w.workspace(t, "epic", "backlog-items", "work", "--set", w.first, "--set", closed)
+	assignments, _ := w.assignments(t)
+	third := w.addItem(t, "third")
+	taken(t, assignments, func() (assignment.Assignment, error) {
+		return assignments.Add("Work", "Work", []string{"code"}, nil, third)
+	}, "worker")
 	herdr := &fakeAgentHerdr{agents: live}
 	d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now, herdr: herdr}
 	w.readers.agents = func(project workspace.ProjectRecord) (pipelineAgents, error) {
@@ -615,9 +639,10 @@ func TestBacklogPipelineWorkersListTheItemsOfEachLiveDelegatesEpic(t *testing.T)
 	}{
 		{"available", "ok", nil, []worker{
 			{"empty", "claude:empty", "delegate", starter, new("empty"), []string{}},
+			{"finished", "claude:finished", "delegate", starter, new("work"), []string{}},
 			{"outside", "claude:outside", "delegate", starter, new(""), []string{}},
-			{"review", "claude:review", "reviewer", starter, new("other"), []string{w.first, w.second}},
-			{"worker", "claude:worker", "developer", starter, new("work"), []string{w.first}},
+			{"review", "claude:review", "reviewer", starter, new("other"), slices.Sorted(slices.Values([]string{w.first, w.second}))},
+			{"worker", "claude:worker", "developer", starter, new("work"), slices.Sorted(slices.Values([]string{w.first, third}))},
 		}},
 		{"unavailable", "unavailable", errors.New("Herdr unavailable"), []worker{}},
 	} {
@@ -645,7 +670,7 @@ func TestBacklogPipelineWorkersListTheItemsOfEachLiveDelegatesEpic(t *testing.T)
 	}
 }
 
-func TestBacklogPipelineListsWorkingPlannersWithoutWorkersOrItemsInWork(t *testing.T) {
+func TestBacklogPipelineListsWorkingPlannersWithoutWorkOfTheirOwn(t *testing.T) {
 	w := newPipelineWorld(t)
 	project, err := workspace.ShowProject(w.d.Dependencies, "example")
 	if err != nil {
@@ -760,13 +785,14 @@ func TestBacklogPipelineListsWorkingPlannersWithoutWorkersOrItemsInWork(t *testi
 		{"b-one-active-step", oneActiveStep, new("Kontroller"), since["b-one-active-step"]},
 		{"c-two-active-steps", twoActiveSteps, new("Plan with two active steps"), since["c-two-active-steps"]},
 		{"d-no-plan", nil, nil, since["d-no-plan"]},
+		{"has-worker", nil, nil, since["has-worker"]},
 	}
 	if !reflect.DeepEqual(got.Planning, want) || got.Counts["planning"] != len(want) {
 		t.Fatalf("pipeline planning = %s; want %d entries for %v", out, len(want), since)
 	}
 	out, _ = w.backlog(t, "pipeline", "--project", "example")
 	if !strings.HasPrefix(out, "example:"+noActiveStep.ID+"  planning  "+since["a-no-active-step"]) ||
-		!strings.Contains(out, "planning 4, queue 1, design 0, development 1") {
+		!strings.Contains(out, "planning 5, queue 1, design 0, development 1") {
 		t.Errorf("pipeline text = %s", out)
 	}
 
@@ -916,17 +942,12 @@ func TestLiveReviewersAreReviewerPostsHerdrKnowsThatHaveNotReportedDone(t *testi
 	}
 	d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now, herdr: &fakeAgentHerdr{agents: live}}
 	reading, err := readPipelineAgents(d, project.Project)
-	var names []string
-	for _, r := range reading.reviewers {
-		names = append(names, r.Name)
-	}
-	slices.Sort(names)
-	if err != nil || !reflect.DeepEqual(names, []string{"live", "working"}) {
+	if names := engagedNames(reading, "reviewer"); err != nil || !reflect.DeepEqual(names, []string{"live", "working"}) {
 		t.Fatalf("live reviewers %v, %v", names, err)
 	}
 	d.herdr = &fakeAgentHerdr{listErr: errors.New("herdr is not running")}
 	if reading, err := readPipelineAgents(d, project.Project); err == nil {
-		t.Fatalf("without Herdr: %+v", reading.reviewers)
+		t.Fatalf("without Herdr: %+v", reading.all)
 	}
 	// A post or status that cannot be read may be a reviewer that reported
 	// done, so no reviewer is known.
@@ -941,7 +962,7 @@ func TestLiveReviewersAreReviewerPostsHerdrKnowsThatHaveNotReportedDone(t *testi
 			t.Fatal(err)
 		}
 		if reading, err := readPipelineAgents(d, project.Project); err == nil {
-			t.Fatalf("with %s: %+v", broken, reading.reviewers)
+			t.Fatalf("with %s: %+v", broken, reading.all)
 		}
 		if err := os.Remove(broken); err != nil {
 			t.Fatal(err)
@@ -999,12 +1020,7 @@ func TestBacklogPipelineWorkingAgentsMustBeLiveAndNotDoneRegardlessOfRole(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, agent := range reading.working {
-		names = append(names, agent.Name)
-	}
-	slices.Sort(names)
-	if want := []string{"delegate", "developer", "planner", "reviewer"}; !slices.Equal(names, want) {
+	if names, want := engagedNames(reading, ""), []string{"delegate", "developer", "planner", "reviewer"}; !slices.Equal(names, want) {
 		t.Errorf("working agents = %v, want %v", names, want)
 	}
 	phases, sources := w.pipelinePhases(t)
@@ -1038,7 +1054,225 @@ func TestLiveReviewersAreBoundToHerdrWithTheWholeRegister(t *testing.T) {
 	}
 	d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now,
 		herdr: &fakeAgentHerdr{agents: []agentwork.Observation{herdrAgent("claude", "old", "w1:p1", "w1:t1", cwd)}}}
-	if reading, err := readPipelineAgents(d, project.Project); err != nil || len(reading.reviewers) != 0 {
-		t.Fatalf("live reviewers %+v, %v; want the old reviewer gone", reading.reviewers, err)
+	if reading, err := readPipelineAgents(d, project.Project); err != nil || len(engagedNames(reading, "reviewer")) != 0 {
+		t.Fatalf("live reviewers %v, %v; want the old reviewer gone", engagedNames(reading, "reviewer"), err)
+	}
+}
+
+type everyFolder struct{}
+
+func (everyFolder) Epic(string) (taskwork.ActiveEpic, bool) {
+	return taskwork.ActiveEpic{BacklogItems: []string{"item"}}, true
+}
+
+// engagedNames are the sorted names of the agents in reading with role, or
+// any role when it is empty, that would work on an item wherever they stand.
+func engagedNames(reading pipelineAgents, role string) []string {
+	names := []string{}
+	for _, e := range engagement.List(engagement.Facts{Agents: reading.all, Folders: everyFolder{}, Items: map[string]bool{"item": true}}) {
+		if role == "" || e.Role == role {
+			names = append(names, e.Agent)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+type pipelineAgentFixture struct {
+	name, role, cwd, state string
+	starter                *string
+	gone                   bool
+	// session is the agent's session, its name when empty.
+	session string
+}
+
+// liveAgents registers the agents in Project example, shows those that are
+// not gone in Herdr, and gives the pipeline the agents as ply reads them.
+func (w *pipelineWorld) liveAgents(t *testing.T, fixtures ...pipelineAgentFixture) {
+	t.Helper()
+	project, err := workspace.ShowProject(w.d.Dependencies, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	statuses, err := openAgentStatus(project.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := agentregister.Open(registerSession(t, "", ""), func() time.Time { return historyTime(6) })
+	herdr := &fakeAgentHerdr{}
+	for i, fixture := range fixtures {
+		session := cmp.Or(fixture.session, fixture.name)
+		actor, pane := "claude:"+session, fmt.Sprintf("w1:p%d", i)
+		if _, err := store.Put(agentregister.Record{Actor: actor, Name: fixture.name, Role: fixture.role, Project: "example",
+			Provider: "claude", Cwd: fixture.cwd, StartedBy: agentregister.StartedByPly, StartedByAgent: fixture.starter}); err != nil {
+			t.Fatal(err)
+		}
+		if !fixture.gone {
+			herdr.agents = append(herdr.agents, herdrAgent("claude", session, pane, fmt.Sprintf("w1:t%d", i), fixture.cwd))
+		}
+		if fixture.state != "" {
+			if _, err := statuses.Set(actor, pane, fixture.state, "ASSIGNMENT-1", time.Hour); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	d := agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now, herdr: herdr}
+	w.readers.agents = func(project workspace.ProjectRecord) (pipelineAgents, error) {
+		return readPipelineAgents(d, project)
+	}
+}
+
+func (w pipelineWorld) assignments(t *testing.T) (assignment.Store, string) {
+	t.Helper()
+	project, err := workspace.ShowProject(w.d.Dependencies, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Project.Data().Assignments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return assignment.Open(dir), dir
+}
+
+// taken stores a for refs, has holder take it and gives the time it was
+// taken as since gives it.
+func taken(t *testing.T, store assignment.Store, a func() (assignment.Assignment, error), holder string) string {
+	t.Helper()
+	added, err := a()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := store.Take(added.ID, 0, "claude:"+holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := time.Parse(time.RFC3339Nano, l.Holder.TakenAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at.UTC().Format(time.RFC3339)
+}
+
+func TestBacklogPipelineTakenAssignmentNamingAnItemIsWorkWhileItsHolderLives(t *testing.T) {
+	w := newPipelineWorld(t)
+	if out, err := w.createEpic("empty"); err != nil {
+		t.Fatalf("epic create: %v\n%s", err, out)
+	}
+	planRepo, empty := w.repo, filepath.Join(w.root, "empty")
+	w.liveAgents(t,
+		pipelineAgentFixture{name: "planner", role: "planner", cwd: planRepo},
+		pipelineAgentFixture{name: "delegate", role: "delegate", cwd: empty},
+		pipelineAgentFixture{name: "gone", role: "delegate", cwd: planRepo, gone: true},
+		pipelineAgentFixture{name: "done", role: "delegate", cwd: planRepo, state: agentstatus.StateDone},
+		pipelineAgentFixture{name: "messaged", role: "planner", cwd: planRepo},
+		pipelineAgentFixture{name: "foreign", role: "planner", cwd: planRepo},
+	)
+	store, _ := w.assignments(t)
+	work := func(refs ...string) func() (assignment.Assignment, error) {
+		return func() (assignment.Assignment, error) {
+			return store.Add("Work", "Work", []string{"code"}, nil, refs...)
+		}
+	}
+	inPlanRepo, inEmptyEpic, ofGone, ofDone, message, foreign := w.second, w.addItem(t, "empty"), w.addItem(t, "gone"), w.addItem(t, "done"), w.addItem(t, "message"), w.addItem(t, "foreign")
+	want := map[string]string{
+		inPlanRepo:  "development " + taken(t, store, work("20991231-00000000", inPlanRepo), "planner"),
+		inEmptyEpic: "development " + taken(t, store, work("example:"+inEmptyEpic), "delegate"),
+		ofGone:      "queue " + w.createdAt(t, ofGone),
+		ofDone:      "queue " + w.createdAt(t, ofDone),
+		message:     "queue " + w.createdAt(t, message),
+		foreign:     "queue " + w.createdAt(t, foreign),
+	}
+	taken(t, store, work(ofGone), "gone")
+	taken(t, store, work(ofDone), "done")
+	taken(t, store, func() (assignment.Assignment, error) {
+		return store.AddMessage("Work", "Work", []string{"code"}, nil, "messaged", "owner", message)
+	}, "messaged")
+	taken(t, store, work("elsewhere:"+foreign), "foreign")
+
+	phases, sources := w.pipelinePhases(t)
+	for id, phase := range want {
+		if phases[id] != phase {
+			t.Errorf("%s: phase %q, want %q", id, phases[id], phase)
+		}
+	}
+	if sources["assignments"] != "ok" {
+		t.Errorf("sources = %v; want assignments ok", sources)
+	}
+}
+
+func TestBacklogPipelineUnreadableAssignmentsGiveNoWork(t *testing.T) {
+	w := newPipelineWorld(t)
+	w.liveAgents(t, pipelineAgentFixture{name: "planner", role: "planner", cwd: w.repo})
+	store, dir := w.assignments(t)
+	taken(t, store, func() (assignment.Assignment, error) {
+		return store.Add("Work", "Work", []string{"code"}, nil, w.second)
+	}, "planner")
+	if err := os.WriteFile(filepath.Join(dir, "ASSIGNMENT-99.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	phases, sources := w.pipelinePhases(t)
+	if phases[w.second] != "queue "+w.createdAt(t, w.second) || sources["assignments"] != "unavailable" {
+		t.Errorf("phases %v, sources %v; want second in queue and assignments unavailable", phases, sources)
+	}
+}
+
+func TestBacklogPipelinePlannerHoldingAnAssignmentForAnItemStandsAtTheItem(t *testing.T) {
+	w := newPipelineWorld(t)
+	w.liveAgents(t,
+		pipelineAgentFixture{name: "holder", role: "planner", cwd: w.repo, state: agentstatus.StateWorking},
+		pipelineAgentFixture{name: "idle", role: "planner", cwd: w.repo, state: agentstatus.StateWorking},
+		pipelineAgentFixture{name: "closer", role: "planner", cwd: w.repo, state: agentstatus.StateWorking},
+	)
+	store, _ := w.assignments(t)
+	since := taken(t, store, func() (assignment.Assignment, error) {
+		return store.Add("Work", "Work", []string{"code"}, nil, w.second)
+	}, "holder")
+	const closed = "20261220-00000001"
+	w.closed(closed)
+	taken(t, store, func() (assignment.Assignment, error) {
+		return store.Add("Work", "Work", []string{"code"}, nil, closed)
+	}, "closer")
+	out, _ := w.backlog(t, "pipeline", "--project", "example", "--format", "json")
+	var got struct {
+		Planning []struct{ Agent string } `json:"planning"`
+		Items    []struct {
+			ID, Phase string
+			Since     *string
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(got.Items, func(item struct {
+		ID, Phase string
+		Since     *string
+	}) bool {
+		return item.ID == w.second
+	})
+	if len(got.Planning) != 2 || got.Planning[0].Agent != "closer" || got.Planning[1].Agent != "idle" || i < 0 || got.Items[i].Phase != "development" || *got.Items[i].Since != since {
+		t.Errorf("pipeline = %s; want closer and idle in planning and second in development since %s", out, since)
+	}
+}
+
+func TestBacklogPipelinePlanningFollowsTheSessionNotTheName(t *testing.T) {
+	w := newPipelineWorld(t)
+	w.liveAgents(t,
+		pipelineAgentFixture{name: "twin", session: "twin-working", role: "planner", cwd: w.repo, state: agentstatus.StateWorking},
+		pipelineAgentFixture{name: "twin", session: "twin-planning", role: "planner", cwd: w.repo, state: agentstatus.StateWorking},
+	)
+	store, _ := w.assignments(t)
+	taken(t, store, func() (assignment.Assignment, error) {
+		return store.Add("Work", "Work", []string{"code"}, nil, w.second)
+	}, "twin-working")
+	out, _ := w.backlog(t, "pipeline", "--project", "example", "--format", "json")
+	var got struct {
+		Planning []struct{ Agent string } `json:"planning"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Planning) != 1 || got.Planning[0].Agent != "twin" {
+		t.Errorf("planning in %s; want twin from the session without work", out)
 	}
 }
