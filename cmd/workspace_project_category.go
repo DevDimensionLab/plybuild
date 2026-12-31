@@ -208,7 +208,23 @@ func newWorkspaceProjectCategoryCommands(d workspace.Dependencies) []*cobra.Comm
 		},
 		func() error { return nil })
 	owner.AddCommand(ownerSet, ownerRemove)
-	return []*cobra.Command{category, part, relation, group, external, owner}
+
+	knowledge := &cobra.Command{Use: "knowledge", Short: "Register where the curated knowledge of a Project lies", Long: "Manage the knowledge source of a Project in ply-workspace.json: a directory inside one of its repositories, which 'ply intelligence knowledge' searches and gives as source. Only that command checks that the directory exists.", Example: "  ply workspace project knowledge set ply --repo ply-intelligence-plane --path knowledge"}
+	var knowledgeRepo, knowledgePath string
+	knowledgeSet := newProjectChangeCommand("set", "Point a Project to the directory of its curated knowledge", " The repository must be a member of the Project, and the path relative inside it.", "  ply workspace project knowledge set ply --repo ply-intelligence-plane --path knowledge", false,
+		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
+			return mutation(workspace.SetProjectKnowledge(d, project, knowledgeRepo, knowledgePath))
+		},
+		func() error { return nil })
+	knowledgeSet.Flags().StringVar(&knowledgeRepo, "repo", "", "ID of a repository of the Project")
+	knowledgeSet.Flags().StringVar(&knowledgePath, "path", "", "directory relative to the repository")
+	knowledgeRemove := newProjectChangeCommand("remove", "Remove the knowledge source of a Project", " The directory stays.", "  ply workspace project knowledge remove ply", false,
+		func(project workspace.ProjectID) (workspace.ProjectPartRemoval, error) {
+			return mutation(workspace.RemoveProjectKnowledge(d, project))
+		},
+		func() error { return nil })
+	knowledge.AddCommand(knowledgeSet, knowledgeRemove)
+	return []*cobra.Command{category, part, relation, group, external, owner, knowledge}
 }
 
 // nodePropertyFlags adds --category, --purpose and --under-construction to

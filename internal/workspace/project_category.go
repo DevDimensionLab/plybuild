@@ -234,6 +234,30 @@ func RemoveProjectOwner(d Dependencies, id ProjectID) (ProjectMetadataMutation, 
 	})
 }
 
+// SetProjectKnowledge points Project id to its curated knowledge, the
+// directory path inside its member repo.
+func SetProjectKnowledge(d Dependencies, id ProjectID, repo, path string) (ProjectMetadataMutation, error) {
+	switch {
+	case repo == "":
+		return ProjectMetadataMutation{}, ProjectInvalidArguments("a knowledge repository is required: --repo <id>")
+	case path == "":
+		return ProjectMetadataMutation{}, ProjectInvalidArguments("a knowledge path is required: --path <path>")
+	case !filepath.IsLocal(filepath.FromSlash(path)):
+		return ProjectMetadataMutation{}, ProjectInvalidArguments(fmt.Sprintf("knowledge path %s must be a relative path inside repository %s", path, repo))
+	}
+	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
+		return workspacedef.SetKnowledge(defs, string(id), &workspacedef.Knowledge{Repo: repo, Path: path})
+	})
+}
+
+// RemoveProjectKnowledge removes the knowledge source of Project id; none is
+// no change.
+func RemoveProjectKnowledge(d Dependencies, id ProjectID) (ProjectMetadataMutation, error) {
+	return changeProject(d, id, func(_ string, defs *workspacedef.Definitions) (bool, error) {
+		return workspacedef.SetKnowledge(defs, string(id), nil)
+	})
+}
+
 // SetOwnerFix is the command that makes one of agents, the agents defined in
 // project, its owner.
 func SetOwnerFix(project ProjectID, agents []string) string {

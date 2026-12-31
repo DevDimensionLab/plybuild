@@ -1080,6 +1080,25 @@ func SetOwner(d *Definitions, project, owner string) (bool, error) {
 	return changed, nil
 }
 
+// SetKnowledge points project to its curated knowledge k, whose repository
+// must be a member of project; nil removes it. The same pointer is no change.
+func SetKnowledge(d *Definitions, project string, k *Knowledge) (bool, error) {
+	p, err := definedProject(d, project)
+	if err != nil {
+		return false, err
+	}
+	if k != nil {
+		if _, err := member(d, project, k.Repo); err != nil {
+			return false, err
+		}
+	}
+	if (p.Knowledge == nil) == (k == nil) && (k == nil || (p.Knowledge.Repo == k.Repo && p.Knowledge.Path == k.Path)) {
+		return false, nil
+	}
+	p.Knowledge = k
+	return true, nil
+}
+
 func rewriteCompanionTargets(companions []Companion, repo, path, newRepo string) []Companion {
 	var out []Companion
 	for _, c := range companions {
