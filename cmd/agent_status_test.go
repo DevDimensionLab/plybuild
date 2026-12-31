@@ -882,3 +882,77 @@ func TestAgentStatusListOfSeveralProjectsRefusesInvalidArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentStatusSetDoneRequestsTheWakeJobOfTheAgent(t *testing.T) {
+	root, herdr := displayFixture(t, "planner")
+	if out, err := executeLoop(t, `{"id":"wake","type":"wake","owner":"agent-s-1","enabled":true,"schedule":"0 * * * *"}`, "job", "add", "--project", "a"); err != nil {
+		t.Fatalf("add wake: %s, %v", out, err)
+	}
+	for _, state := range []string{"working", "waiting_background", "needs_answer"} {
+		if _, err := runAgentStatusIn(t, herdr, root, "set", "--project", "a", "--actor", "claude:s-1", "--state", state, "--for", "1h"); err != nil {
+			t.Fatal(err)
+		}
+		assertWakeRequested(t, "a", false)
+	}
+	if _, err := runAgentStatusIn(t, herdr, root, "set", "--project", "a", "--actor", "claude:s-1", "--state", "done", "--for", "1h"); err != nil {
+		t.Fatal(err)
+	}
+	assertWakeRequested(t, "a", true)
+}
+
+func TestAgentStatusSetDoneWarnsWhenTheWakeRequestFailsAndKeepsThePost(t *testing.T) {
+	root, herdr := displayFixture(t, "planner")
+	project, err := resolveAssignmentProject(workspace.SystemDependenciesAt(root), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Data().Loop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "jobs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "jobs", "wake.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := runAgentStatusWithStderr(t, herdr, root, "set", "--project", "a", "--actor", "claude:s-1", "--state", "done", "--for", "1h")
+	if err != nil || !strings.Contains(stderr, "warning: could not request wake in project a") {
+		t.Fatalf("stderr %q, %v", stderr, err)
+	}
+	out, err := runAgentStatusIn(t, herdr, root, "list", "--project", "a")
+	if err != nil || !strings.Contains(out, "done") {
+		t.Fatalf("list %q, %v", out, err)
+	}
+}
+
+func TestAgentStatusSetDoneWarnsWhenThePostOfTheActorIsUnreadable(t *testing.T) {
+	root, herdr := displayFixture(t, "planner")
+	entries, err := os.ReadDir(registerDirectory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := 0
+	for _, entry := range entries {
+		path := filepath.Join(registerDirectory(), entry.Name())
+		data, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(data), `"claude:s-1"`) {
+			continue
+		}
+		if err := os.WriteFile(path, []byte("{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		broken++
+	}
+	if broken != 1 {
+		t.Fatalf("broke %d posts", broken)
+	}
+	_, stderr, err := runAgentStatusWithStderr(t, herdr, root, "set", "--project", "a", "--actor", "claude:s-1", "--pane", "w1:p1", "--state", "done", "--for", "1h")
+	if err != nil || !strings.Contains(stderr, "warning: could not request wake in project a") {
+		t.Fatalf("stderr %q, %v", stderr, err)
+	}
+	out, err := runAgentStatusIn(t, herdr, root, "list", "--project", "a")
+	if err != nil || !strings.Contains(out, "done") {
+		t.Fatalf("list %q, %v", out, err)
+	}
+}

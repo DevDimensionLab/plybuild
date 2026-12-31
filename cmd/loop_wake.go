@@ -81,8 +81,30 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 		result.Messages = &mail.observed
 		if skip == "" && planner.Compact {
 			err := d.wakeCompact(stderr, store, records, h, owner, job, runID, &result)
-			if err != nil || result.Outcome != "" || result.Skip != "" {
+			if err != nil || result.Outcome == loop.CompactPrepared || result.Skip != "" {
 				return result, err
+			}
+			if result.Outcome == loop.Compacted {
+				if choices, err = readPlannerChoices(d.register.workspace); err != nil {
+					return result, err
+				}
+				if preflight, err = choices.planner(project, job.Owner); err != nil {
+					return result, err
+				}
+				planner = preflight
+				if owner.Project != project {
+					if planner, err = choices.planner(owner.Project, owner.Name); err != nil {
+						return result, err
+					}
+				}
+				if !preflight.Wake || !planner.Wake {
+					result.Skip = loop.WakeOff
+					return result, nil
+				}
+				if mail, err = d.readLoopMail(owner.Project, job, ""); err != nil {
+					return result, err
+				}
+				result.Messages = &mail.observed
 			}
 		}
 		if skip == "" && mail.pending {

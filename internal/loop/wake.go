@@ -259,7 +259,7 @@ func wakeOutcome(result WakeResult, err error) (Status, *Error) {
 		return Skipped, fail(result.Skip, result.Detail)
 	case result.Skip != "":
 		return Skipped, fail(result.Skip, "job owner is unavailable")
-	case result.Outcome == CompactPrepared || result.Outcome == Compacted:
+	case result.Outcome == CompactPrepared:
 		return OK, nil
 	case result.Delivery == nil:
 		return Failed, fail("wake_failed", "missing delivery outcome")

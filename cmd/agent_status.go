@@ -14,6 +14,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agenttab"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
@@ -93,7 +94,8 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 		Long: "States: " + strings.Join(agentstatus.States, ", ") + ". --ref is an ID such as ASSIGNMENT-61, PLAN-36/arch or a backlog ID, never free text. --for is a Go duration such as 30m or 2h.\n" +
 			"Ply sets reported_at and expires_at. Set again to renew; clear when you continue, finish or restart.\n" +
 			"For needs_answer, set warns on stderr if no question waits for the actor in the Project or if questions could not be checked.\n" +
-			"done from an agent registered in the Project with role delegate or reviewer also starts ply agent close <name> --when-idle --actor <actor> as a process of its own, which closes the agent's tab when its turn has ended, unless a message delivered to it is not yet taken (see ply agent close). restart_ready from an agent with role planner starts the same close, with --stop-message, only when the last request of ply agent stop made for its session is taken or done by it, not answered and without a logged close; an ordinary restart_ready closes nothing. Other roles and states are never closed by a post.",
+			"done from an agent registered in the Project with role delegate or reviewer also starts ply agent close <name> --when-idle --actor <actor> as a process of its own, which closes the agent's tab when its turn has ended, unless a message delivered to it is not yet taken (see ply agent close). restart_ready from an agent with role planner starts the same close, with --stop-message, only when the last request of ply agent stop made for its session is taken or done by it, not answered and without a logged close; an ordinary restart_ready closes nothing. Other roles and states are never closed by a post.\n" +
+			"After writing done for an actor registered in the Project with an agent name, Ply requests that agent’s wake job in this Project when one exists. A request failure prints a warning on stderr and leaves the post written.",
 		Args: validate("state", "for"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := sessionFlag(cmd, "actor", &actor, agentStatusInvalidArguments); err != nil {
@@ -138,6 +140,9 @@ func newAgentStatusCommand(d agentRegisterDependencies) *cobra.Command {
 				}
 			}
 			display := d.syncAgentDisplay(actor, cmd.ErrOrStderr())
+			if item.State == agentstatus.StateDone {
+				d.requestWakeWhenDone(cmd.ErrOrStderr(), resolved, actor)
+			}
 			if item.State == agentstatus.StateDone || item.State == agentStatusRestartReady {
 				d.closeWhenDone(cmd.ErrOrStderr(), resolved, actor, item.State)
 			}
@@ -426,6 +431,21 @@ func resolveAgentStatusProject(d workspace.Dependencies, value string) (workspac
 // tab. A planner is closed only after a stop request (see closeWhenDone);
 // every other role is never closed by Ply itself.
 var agentCloseWhenDoneRoles = []string{"delegate", "reviewer"}
+
+func (d agentRegisterDependencies) requestWakeWhenDone(stderr io.Writer, project workspace.ProjectRecord, actor string) {
+	store, err := d.store()
+	var post agentregister.Record
+	if err == nil {
+		post, _, err = store.Find(actor)
+	}
+	if err == nil && post.Name != "" && post.Project == string(project.ID) {
+		var jobs loop.Store
+		if jobs, err = loop.Open(string(project.ID), project.Data()); err == nil {
+			err = jobs.RequestWake(post.Name)
+		}
+	}
+	warnWakeRequest(stderr, string(project.ID), err)
+}
 
 // closeWhenDone starts ply agent close --when-idle, detached and from the
 // workspace root, for an actor registered in project with one of

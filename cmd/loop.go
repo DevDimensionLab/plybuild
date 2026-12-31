@@ -48,8 +48,9 @@ At each scheduled or manual run, Ply checks these conditions in order:
      Ply sends a new preparation and compacts the owner at any context use;
      only a preparation made after that item was set done counts.
      Context is read as in ply agent list. A new preparation is checked for up to four minutes in the same run.
-     The run outcome is compact_prepared if it is still pending, or compacted
-     if compaction succeeded. These runs send no backlog message.
+     The run outcome is compact_prepared if it is still pending; such a run
+     sends no backlog message. When compaction succeeded, the run outcome is
+     compacted and the run continues with step 4.
   4. No unfinished work message from this job remains in the owner's Project.
   5. A loop Epic for the same owner in the wake job's Project awaits review,
      or the owner has a next item in the owner's queue of its Project: the
