@@ -162,7 +162,7 @@ func (s Store) HoldQueue(facts QueueFacts) (Queue, func(), error) {
 	elsewhere := s.OpenElsewhere(waits)
 	hasNext := map[string]bool{}
 	for _, item := range queued(items) {
-		if inWork[item.ID] {
+		if inWork[item.ID] && !waiting[item.ID] {
 			queue.inWork[item.Agent] = true
 			continue
 		}

@@ -663,6 +663,7 @@ func TestLoopWakeRun(t *testing.T) {
 		{"ready item", "ok", ""},
 		{"new note by another agent", "ok", ""},
 		{"one item waits", "ok", ""},
+		{"item in active epic waits on owner", "ok", ""},
 		{"answered question", "ok", ""},
 		{"withdrawn question", "ok", ""},
 		{"several items", "ok", ""},
@@ -692,6 +693,11 @@ func TestLoopWakeRun(t *testing.T) {
 			case "one item waits":
 				want = append(want, addQueuedBacklogItem(t, "b-plan"))
 				askAgentQuestion(t, root, "b", "claude", "asker", addQueuedBacklogItem(t, "b-plan"))
+			case "item in active epic waits on owner":
+				inWork := addQueuedBacklogItem(t, "b-plan")
+				startLoopEpic(t, root, inWork)
+				askAgentQuestion(t, root, "b", "claude", "asker", inWork)
+				want = append(want, addQueuedBacklogItem(t, "b-plan"))
 			case "assessed items", "ready item", "new note by another agent":
 				synctest.Test(t, func(t *testing.T) {
 					store := backlog.Open(filepath.Join(root, "b", "data", "backlog"))

@@ -118,6 +118,20 @@ func TestQueueSkipsWaitingItemsAndHidesItemsInWorkWithoutMovingThem(t *testing.T
 	}
 }
 
+func TestQueueLetsAnItemInWorkThatWaitsOnTheOwnerStandAsideForTheNext(t *testing.T) {
+	f := newQueueFixture(t)
+	f.add(t, f.s1, f.s2, f.s3)
+	waiting, inWork := map[string]bool{f.s1: true}, map[string]bool{f.s1: true}
+	queue, err := f.store.Queue(func() (map[string]bool, map[string]bool, error) { return waiting, inWork, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []QueueEntry{{ID: f.s1, Agent: "a"}, {ID: f.s2, Agent: "a", Next: true}, {ID: f.s3, Agent: "b", Next: true}}
+	if !slices.Equal(queue.Items, want) || queue.InWork("a") {
+		t.Fatalf("queue = %+v, in work %v; want %+v and a not in work", queue.Items, queue.InWork("a"), want)
+	}
+}
+
 func TestQueueKeepsThePlaceWhenTheAgentChanges(t *testing.T) {
 	f := newQueueFixture(t)
 	f.add(t, f.s1, f.s2, f.s3)

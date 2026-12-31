@@ -46,7 +46,8 @@ const NoBacklogItem = "no_backlog_item"
 // on the owner's answer or on another item. It ends a skip streak like NoBacklogItem.
 const BacklogWaitingOnOwner = "backlog_waiting_on_owner"
 
-// BacklogInWork skips a wake whose owner has a queued item in an active Epic,
+// BacklogInWork skips a wake whose owner has a queued item in an active Epic
+// that waits on no question to the owner,
 // also when the queue has a next item. It ends a skip streak like NoBacklogItem.
 const BacklogInWork = "backlog_in_work"
 
