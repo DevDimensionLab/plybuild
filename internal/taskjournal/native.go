@@ -86,6 +86,9 @@ func (s Service) native(b taskwork.TaskJournalBasis) (Snapshot, error) {
 	state := nativeEvent("task_state", string(t.ID), "Task state: "+t.Title, t, registry, nil)
 	state.SourceIDs = append(state.SourceIDs, marker)
 	out.Events = append(out.Events, state)
+	if b.Departure != "" {
+		out.reason("repository_left_project", b.Departure, registry)
+	}
 	if t.Worktree != nil && s.readBatch == nil {
 		g, e := taskwork.ObserveTaskJournalWorktree(s.Workspace, t.Worktree.Locator)
 		if e == nil && g.Clean && g.InventoryMatch && g.Locator == t.Worktree.Locator && g.Ref == t.Worktree.Ref && g.GitCommonDir == t.GitCommonDir {

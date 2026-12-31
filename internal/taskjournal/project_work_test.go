@@ -135,3 +135,64 @@ func TestJournalsLiveInTheirProjectsWork(t *testing.T) {
 		t.Fatal("old .ply journal was changed")
 	}
 }
+
+// An archived Task's journal stays readable after its repository moves to
+// another Project and directory, and says so; the journal takes no new
+// contributions, and an active Task's journal stays unreadable.
+func TestArchivedTaskJournalIsReadAfterItsRepositoryLeftTheProject(t *testing.T) {
+	f := fixture(t)
+	addOtherProject(t, f)
+	f.append(t, f.input)
+	d := f.s.Workspace
+	extra := filepath.Join(f.root, "extra")
+	if e := os.Mkdir(extra, 0o700); e != nil {
+		t.Fatal(e)
+	}
+	if b, e := exec.Command("git", "init", "-q", extra).CombinedOutput(); e != nil {
+		t.Fatalf("git init: %v: %s", e, b)
+	}
+	if _, e := workspace.AddProjectMember(d.Dependencies, "project", workspace.RepoInput{RepoID: "extra", Path: extra, Category: "other"}); e != nil {
+		t.Fatal(e)
+	}
+	archive := func(kind, id string) {
+		t.Helper()
+		if _, e := taskwork.SetWorkItemLifecycle(d, taskwork.WorkItemLifecycleInput{SubjectKind: kind, SubjectID: id, State: taskwork.LifecycleArchived, ActorClaim: "owner"}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	archive("epic", "epic")
+	if _, e := workspace.RemoveProjectMember(d.Dependencies, "project", "repo"); e != nil {
+		t.Fatal(e)
+	}
+	moved := filepath.Join(f.root, "moved", "repo")
+	if e := os.MkdirAll(filepath.Dir(moved), 0o700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Rename(filepath.Join(f.root, "repo"), moved); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := workspace.AddProjectMember(d.Dependencies, "other", workspace.RepoInput{RepoID: "repo", Path: moved, Category: "other"}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := f.s.Show("task", Options{}); e == nil || !strings.Contains(e.Error(), string(workspace.ErrorWorkProjectConflict)) {
+		t.Fatalf("show of an active Task after the move = %v", e)
+	}
+	archive("task", "task")
+
+	s := f.show(t)
+	if s.Task.ProjectID != "project" || s.Task.RepoID != "repo" || len(s.Events) < 2 {
+		t.Fatalf("show = %+v", s)
+	}
+	departed := false
+	for _, r := range s.Coverage.Reasons {
+		departed = departed || r.Code == "repository_left_project" && strings.Contains(r.Detail, "no longer a member of Project project")
+	}
+	if !departed {
+		t.Fatalf("coverage reasons = %+v", s.Coverage.Reasons)
+	}
+	next := f.input
+	next.PublicationKey = "test:2"
+	if _, e := f.s.Append("task", f.file(t, next), "event"); e == nil || !strings.Contains(e.Error(), string(workspace.ErrorWorkProjectConflict)) {
+		t.Fatalf("append after the move = %v", e)
+	}
+}

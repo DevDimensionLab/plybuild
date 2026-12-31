@@ -353,7 +353,7 @@ func Select(s *Snapshot, o Options) error {
 	return nil
 }
 func (s Service) Show(task string, o Options) (Snapshot, error) {
-	b, e := taskwork.ReadTaskJournalBasis(s.Workspace, taskwork.TaskID(task))
+	b, e := taskwork.ReadTaskJournalHistory(s.Workspace, taskwork.TaskID(task))
 	if e != nil {
 		return Snapshot{}, e
 	}
