@@ -223,9 +223,9 @@ func TestDeliveryAcceptClosesItemAfterLastActiveEpic(t *testing.T) {
 	}
 
 	first := "Delivered part of this item in Epic epic at commit " + accept("epic", "--keep-worktree") + "."
-	check(backlog.StatusOpen, backlog.PipelineDevelopment, first)
+	check(backlog.StatusOpen, backlog.PipelineQueue, first)
 	accept("epic", "--keep-worktree")
-	check(backlog.StatusOpen, backlog.PipelineDevelopment, first)
+	check(backlog.StatusOpen, backlog.PipelineQueue, first)
 
 	loopGit(t, followup, "merge", "--ff-only", "main")
 	if err := os.WriteFile(filepath.Join(followup, "followup.txt"), []byte("follow-up\n"), 0o600); err != nil {

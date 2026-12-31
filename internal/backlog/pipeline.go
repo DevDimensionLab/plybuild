@@ -43,6 +43,10 @@ type PipelineFacts struct {
 	// reviewer agent stands in, with the earliest time one of them
 	// registered; a zero time is unknown.
 	Review map[string]time.Time
+	// Working holds the items an active Epic names whose working copy a live
+	// agent that is not done stands in, with the earliest time one of them
+	// registered; a zero time is unknown.
+	Working map[string]time.Time
 	// Test holds the items an active Epic names whose working copy a heavy
 	// job runs in with a clean working tree and commits beyond the target ref, with the earliest
 	// time one of the jobs started; a zero time is unknown.
@@ -99,13 +103,13 @@ type pipelineEntry struct {
 //     outside the pipeline;
 //  2. an item an active Epic names now is test when facts.Test names it;
 //  3. such an item is review when facts.Review names it;
-//  4. such an item is design when its agent is in facts.Design, and
-//     otherwise development;
+//  4. such an item is design when facts.Working names it and its agent is
+//     in facts.Design, and development when facts.Working names it;
 //  5. every other item is queue.
 //
 // Since is when the item came to the phase: the delivery for prod, the
-// earliest job for test, the earliest reviewer for review, the start
-// of the continuous time an Epic has named it for design and development,
+// earliest job for test, the earliest reviewer for review, the earliest
+// live agent for design and development,
 // and for queue the latest of creation, reopening and the end of the latest
 // Epic period. It is nil when that time is unknown.
 //
@@ -134,24 +138,24 @@ func NewPipelineWithLimits(items []Summary, facts PipelineFacts, queueLimit, pro
 		if item.Type != "" {
 			entry.item.Type = &item.Type
 		}
-		switch delivered, ok := facts.Delivered[item.ID]; {
-		case item.Status == StatusDone && !ok:
+		named := namedNow(facts.Work[item.ID])
+		delivered, isDelivered := facts.Delivered[item.ID]
+		test, testing := facts.Test[item.ID]
+		review, reviewing := facts.Review[item.ID]
+		working, worked := facts.Working[item.ID]
+		switch {
+		case item.Status == StatusDone && !isDelivered:
 			continue
 		case item.Status == StatusDone:
 			entry.item.Phase, entry.since = PipelineProd, delivered
-		case namedNow(facts.Work[item.ID]):
-			test, testing := facts.Test[item.ID]
-			review, reviewing := facts.Review[item.ID]
-			switch {
-			case testing:
-				entry.item.Phase, entry.since = PipelineTest, test
-			case reviewing:
-				entry.item.Phase, entry.since = PipelineReview, review
-			case item.Agent != "" && facts.Design[item.Agent]:
-				entry.item.Phase, entry.since = PipelineDesign, workStart(facts.Work[item.ID])
-			default:
-				entry.item.Phase, entry.since = PipelineDevelopment, workStart(facts.Work[item.ID])
-			}
+		case named && testing:
+			entry.item.Phase, entry.since = PipelineTest, test
+		case named && reviewing:
+			entry.item.Phase, entry.since = PipelineReview, review
+		case named && worked && item.Agent != "" && facts.Design[item.Agent]:
+			entry.item.Phase, entry.since = PipelineDesign, working
+		case named && worked:
+			entry.item.Phase, entry.since = PipelineDevelopment, working
 		default:
 			entry.item.Phase = PipelineQueue
 			entry.created, _ = time.Parse(time.RFC3339Nano, item.CreatedAt)
@@ -214,30 +218,6 @@ func compareKnownFirst(a, b time.Time, latest bool) int {
 
 func namedNow(periods []Period) bool {
 	return slices.ContainsFunc(periods, func(p Period) bool { return p.End.IsZero() })
-}
-
-// workStart is the start of the continuous time the open period belongs to.
-// Periods of one Epic adjoin at each change of its items, and periods of two
-// Epics may overlap. A period without a recorded start makes it unknown.
-func workStart(periods []Period) time.Time {
-	if slices.ContainsFunc(periods, func(p Period) bool { return p.Start.IsZero() }) {
-		return time.Time{}
-	}
-	sorted := slices.SortedFunc(slices.Values(periods), func(a, b Period) int { return a.Start.Compare(b.Start) })
-	var start, end time.Time
-	open := false
-	for i, p := range sorted {
-		if i == 0 || !open && p.Start.After(end) {
-			start, end, open = p.Start, p.End, p.End.IsZero()
-			continue
-		}
-		if p.End.IsZero() {
-			open = true
-		} else if p.End.After(end) {
-			end = p.End
-		}
-	}
-	return start
 }
 
 func queuedSince(created time.Time, changes []StatusChange, work []Period) time.Time {

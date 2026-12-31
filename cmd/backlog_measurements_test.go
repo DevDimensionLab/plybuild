@@ -73,7 +73,7 @@ func newMeasureWorld(t *testing.T) *measureWorld {
 	}
 	w.readers.agents = func(workspace.ProjectRecord) (pipelineAgents, error) {
 		live, err := w.live(w.clock)
-		agents := pipelineAgents{workers: live}
+		agents := pipelineAgents{working: live, workers: live}
 		for _, agent := range live {
 			if agent.Role == "reviewer" {
 				agents.reviewers = append(agents.reviewers, agent)
@@ -230,7 +230,7 @@ func TestBacklogMeasurementsDivideInWorkAcrossMidnightAndKeepItAfterArchiving(t 
 		if other.Work == nil || other.Work.Development != 300 || other.Work.Undivided != 0 || !reflect.DeepEqual(other.FirstInWorkAt, at(1500)) || other.tokens() != "unknown" {
 			t.Fatalf("%s, second: work %+v, first in work %v, tokens %s", name, other.Work, other.FirstInWorkAt, other.tokens())
 		}
-		if item := items[alone]; item.Work == nil || item.Work.InWork != 300 || item.Work.Undivided != 0 || item.tokens() != "unknown" {
+		if item := items[alone]; item.Work == nil || item.Work.InWork != 300 || item.Work.Undivided != 300 || item.tokens() != "unknown" {
 			t.Fatalf("%s, an Epic without sessions: work %+v, tokens %s", name, item.Work, item.tokens())
 		}
 		if item := items[never]; item.Work != nil || item.FirstInWorkAt != nil || item.tokens() != "null" || len(item.PhaseSeconds) != 1 {
