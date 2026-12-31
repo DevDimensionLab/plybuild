@@ -19,6 +19,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 	"github.com/devdimensionlab/plybuild/internal/agentstart"
+	"github.com/devdimensionlab/plybuild/internal/agenttab"
 	"github.com/devdimensionlab/plybuild/internal/agentwork"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/taskactor"
@@ -65,6 +66,8 @@ type agentStartPlan struct {
 	root                string
 	receipt             string
 	earlierStartUnknown bool
+	// directions are the lines of the project's active directions in a planner's prompt.
+	directions string
 	// before is the receipt a resume continues; a new start has none.
 	before *agentstart.Receipt
 	// begun is when the command started and seconds what each step took,
@@ -124,6 +127,11 @@ func (d agentStartDependencies) plan(name, project string) (agentStartPlan, erro
 	}
 	if !info.IsDir() {
 		return plan, fmt.Errorf("agent working directory is not a directory")
+	}
+	if a.Role == agenttab.RolePlanner {
+		if plan.directions, err = activeDirectionLines(d.register.workspace, p.ID); err != nil {
+			return plan, err
+		}
 	}
 	if a.Handoff != nil {
 		plan.State, err = readAgentHandoff(plan.Cwd, *a.Handoff)

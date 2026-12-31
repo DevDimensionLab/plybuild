@@ -128,9 +128,11 @@ func snapshotTree(t *testing.T, roots map[string]string) map[string]string {
 }
 
 // shownItemJSON is item JSON as a command printed or stored it, the way show
-// prints it: with the computed phase after the stored fields.
+// prints it: with the computed phase after the stored fields, and then the
+// item's directions, here none.
 func shownItemJSON(item, phase string) string {
-	return strings.TrimSuffix(item, "\n}\n") + ",\n  \"phase\": \"" + phase + "\"\n}\n"
+	stored := strings.TrimSuffix(strings.TrimSuffix(item, "\n}\n"), ",\n  \"directions\": []")
+	return stored + ",\n  \"phase\": \"" + phase + "\",\n  \"directions\": []\n}\n"
 }
 
 func decodeBacklogItem(t *testing.T, raw string) backlog.Item {
@@ -138,6 +140,9 @@ func decodeBacklogItem(t *testing.T, raw string) backlog.Item {
 	var item backlog.Item
 	if err := json.Unmarshal([]byte(raw), &item); err != nil {
 		t.Fatalf("invalid item JSON %q: %v", raw, err)
+	}
+	if item.Directions == nil {
+		item.Directions = []string{}
 	}
 	return item
 }
@@ -209,7 +214,7 @@ func TestBacklogAddShowNoteListUseSelectedProjectRoot(t *testing.T) {
 	}
 	list := decodeBacklogList(t, f.success(t, "", "list", "--project", "ply", "--format", "json"))
 	want := []backlog.Summary{{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, UpdatedAt: noted.Notes[1].At, NoteCount: 2, Status: backlog.StatusOpen, Phase: backlog.PhaseNew,
-		NoteTimes: []backlog.NoteTime{{At: noted.Notes[0].At}, {At: noted.Notes[1].At}}, Agent: backlogTestAgent}}
+		NoteTimes: []backlog.NoteTime{{At: noted.Notes[0].At}, {At: noted.Notes[1].At}}, Agent: backlogTestAgent, Directions: []string{}}}
 	if list.Project != "ply" || !reflect.DeepEqual(list.Items, want) || len(list.Invalid) != 0 {
 		t.Fatalf("list = %#v", list)
 	}
@@ -613,7 +618,7 @@ func TestBacklogCommandsUseConfiguredDataPath(t *testing.T) {
 			}
 			list := decodeBacklogList(t, f.success(t, "", "list", "--project", "ply", "--format", "json"))
 			want := []backlog.Summary{{ID: existingID, Title: "Eksisterende", CreatedAt: "2026-11-01T10:00:00Z", UpdatedAt: "2026-11-02T10:00:00Z", NoteCount: 1, Status: backlog.StatusOpen, Phase: backlog.PhaseNew,
-				NoteTimes: []backlog.NoteTime{{At: "2026-11-02T10:00:00Z"}}}}
+				NoteTimes: []backlog.NoteTime{{At: "2026-11-02T10:00:00Z"}}, Directions: []string{}}}
 			if !reflect.DeepEqual(list.Items, want) || len(list.Invalid) != 0 {
 				t.Fatalf("list = %#v", list)
 			}
@@ -1217,6 +1222,9 @@ func decodeBacklogItemOutput(t *testing.T, raw string) backlogItemOutput {
 	var item backlogItemOutput
 	if err := json.Unmarshal([]byte(raw), &item); err != nil {
 		t.Fatalf("invalid item JSON %q: %v", raw, err)
+	}
+	if item.Directions == nil {
+		item.Directions = []string{}
 	}
 	return item
 }

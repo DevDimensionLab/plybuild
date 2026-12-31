@@ -154,7 +154,7 @@ func TestNotesAppendInOrderAndKeepExistingFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantSummary := Summary{ID: item.ID, Title: schedulerTitle, CreatedAt: "2026-11-04T21:30:00Z", UpdatedAt: "2026-11-04T23:30:00Z", NoteCount: 2, Status: StatusOpen, Phase: PhaseNew,
-		NoteTimes: []NoteTime{{At: "2026-11-04T22:30:00Z"}, {At: "2026-11-04T23:30:00Z"}}, Agent: fixtureAgent}
+		NoteTimes: []NoteTime{{At: "2026-11-04T22:30:00Z"}, {At: "2026-11-04T23:30:00Z"}}, Agent: fixtureAgent, Directions: []string{}}
 	if len(result.Items) != 1 || !reflect.DeepEqual(result.Items[0], wantSummary) {
 		t.Fatalf("list = %+v", result)
 	}
@@ -551,7 +551,7 @@ func TestSetStatusAllowsEveryTransitionAndRecordsEachChange(t *testing.T) {
 		}
 		result, err := store.List()
 		want := Summary{ID: item.ID, Title: schedulerTitle, CreatedAt: "2026-11-04T21:30:00Z", UpdatedAt: "2026-11-04T22:30:00Z", NoteCount: 1, Status: status, StatusChanges: wantChanges,
-			Phase: []Phase{PhaseDone, PhaseNew}[i], NoteTimes: []NoteTime{{At: "2026-11-04T22:30:00Z"}}, Agent: fixtureAgent}
+			Phase: []Phase{PhaseDone, PhaseNew}[i], NoteTimes: []NoteTime{{At: "2026-11-04T22:30:00Z"}}, Agent: fixtureAgent, Directions: []string{}}
 		if err != nil || len(result.Items) != 1 || !reflect.DeepEqual(result.Items[0], want) {
 			t.Fatalf("list = %+v, %v", result, err)
 		}

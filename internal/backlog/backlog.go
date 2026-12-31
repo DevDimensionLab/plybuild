@@ -1,6 +1,6 @@
 // Package backlog stores a backlog as one JSON file per item in a directory
 // chosen by the caller. Item text and notes are kept byte for byte; notes only
-// grow, and so do the assessment log and the status changes. Add, AddFile, AddNote, Assess, SetStatus, SetTags, SetNoteTags, Attach, Archive, RenameAgent, the queue edits and Queue hold an exclusive lock on <directory>/.lock; other reads take none.
+// grow, and so do the assessment log and the status changes. Add, AddFile, AddNote, Assess, SetStatus, SetTags, SetNoteTags, Attach, Archive, RenameAgent, the queue edits, Queue and every write of Directions hold an exclusive lock on <directory>/.lock; other reads take none.
 // Attach writes only <directory>/attachments/<id>.json and new copies, never the item file.
 // Errors are *Error with a fixed Class and a detail that never contains
 // absolute paths or the submitted text.
@@ -97,7 +97,8 @@ type Item struct {
 	InWork        []Period       `json:"in_work,omitempty"`
 	MovedToOpenAt string         `json:"moved_to_open_at,omitempty"`
 	// QueueRank orders the item in the owner's queue; an item without one is outside it.
-	QueueRank string `json:"queue_rank,omitempty"`
+	QueueRank  string   `json:"queue_rank,omitempty"`
+	Directions []string `json:"directions,omitempty"`
 }
 
 // NoteTime is when a note was written and by whom, without its text.
@@ -133,6 +134,7 @@ type Summary struct {
 	Assessments   []Assessment   `json:"assessments,omitempty"`
 	WaitsOn       *Wait          `json:"waits_on,omitempty"`
 	MovedToOpenAt string         `json:"moved_to_open_at,omitempty"`
+	Directions    []string       `json:"directions"`
 }
 
 // InvalidFile is a *.json file in the backlog directory that cannot be read as an item.
@@ -221,7 +223,7 @@ func (s Store) ListMatching(words []string, waiting, inWork map[string]bool) (Li
 			updated = item.Notes[len(item.Notes)-1].At
 		}
 		summary := Summary{ID: item.ID, Title: item.Title, CreatedAt: item.CreatedAt, CreatedBy: item.CreatedBy, UpdatedAt: updated, NoteCount: len(item.Notes), Status: item.Status, StatusChanges: item.StatusChanges, NoteTimes: noteTimes(item.Notes),
-			Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Assessments: item.Assessments, WaitsOn: item.WaitsOn, MovedToOpenAt: item.MovedToOpenAt, ownerWaits: item.OwnerWaits, inWork: item.InWork}
+			Repos: item.Repos, Topics: item.Topics, Agent: item.Agent, Priority: item.Priority, Type: item.Type, Assessments: item.Assessments, WaitsOn: item.WaitsOn, MovedToOpenAt: item.MovedToOpenAt, Directions: item.Directions, ownerWaits: item.OwnerWaits, inWork: item.InWork}
 		if latest, ok := item.LatestAssessment(); ok {
 			summary.Automation, summary.AutomationWhy = latest.Automation(), latest.Why
 		}
@@ -341,7 +343,7 @@ func (s Store) AddWithAgentAndPriority(title, text, agent string, priority Prior
 		if taken {
 			continue
 		}
-		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), CreatedBy: s.creator, Status: StatusOpen, Notes: []Note{}, Repos: repos, Topics: topics, Agent: agent, Priority: priority, Type: itemType}
+		item := Item{ID: id, Title: title, Text: text, CreatedAt: now.Format(timestampStyle), CreatedBy: s.creator, Status: StatusOpen, Notes: []Note{}, Repos: repos, Topics: topics, Agent: agent, Priority: priority, Type: itemType, Directions: []string{}}
 		return item, s.write(item)
 	}
 	return Item{}, errNoUniqueID
@@ -351,12 +353,17 @@ var errNoUniqueID = &Error{Class: ClassIOError, Detail: "could not allocate a un
 
 // candidateID draws one id and reports whether an item file already has it.
 func (s Store) candidateID(now time.Time) (string, bool, error) {
+	return s.candidateIDAt(now, s.path)
+}
+
+// candidateIDAt draws one id and reports whether the file at path(id) exists.
+func (s Store) candidateIDAt(now time.Time, path func(string) string) (string, bool, error) {
 	random := make([]byte, randomIDBytes)
 	if _, err := io.ReadFull(s.random, random); err != nil {
 		return "", false, ioError("generate item id", err)
 	}
 	id := now.Format("20060102") + "-" + hex.EncodeToString(random)
-	if _, err := os.Lstat(s.path(id)); err == nil {
+	if _, err := os.Lstat(path(id)); err == nil {
 		return id, true, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", false, ioError("check item "+id, err)
@@ -493,6 +500,8 @@ func (s Store) read(id string) (Item, error) {
 		return Item{}, itemInvalid("invalid agent")
 	case !validQueueRank(item.QueueRank):
 		return Item{}, itemInvalid("invalid queue_rank")
+	case slices.ContainsFunc(item.Directions, func(id string) bool { return !itemID.MatchString(id) }):
+		return Item{}, itemInvalid("invalid directions")
 	}
 	for _, note := range item.Notes {
 		switch {
@@ -511,6 +520,9 @@ func (s Store) read(id string) (Item, error) {
 	}
 	if item.Notes == nil {
 		item.Notes = []Note{}
+	}
+	if item.Directions == nil {
+		item.Directions = []string{}
 	}
 	return item, nil
 }

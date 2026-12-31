@@ -79,6 +79,50 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  echo 'Agents finish work without the owner' | ply backlog direction add --project ply --name 'Fewer manual steps' --example 'Deliver without asking'\n  ply backlog direction list --project ply --active --format json\n  ply backlog direction show --project ply 20261231-0a1b2c3d\n  echo 'New description' | ply backlog direction edit --project ply 20261231-0a1b2c3d --name 'New name'\n  ply backlog direction deactivate --project ply 20261231-0a1b2c3d",
+        "flags": [
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for direction"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read and edit the directions of a project: the development goals the owner sets, which backlog items name with ply backlog directions and the plan agents prioritize by. Each direction lives as one JSON file in <project wrapper>/data/backlog-directions/<id>.json, with an ID of the same form as a backlog item's, and every write holds the backlog lock.\nA direction has id, name (one line), description (text from stdin), examples (short one-line texts, an empty list when none), active, and log: one entry {at, by, active} for each activation and deactivation, the first when the direction was added. by is who wrote the change, with the fields of created_by on an item (see ply backlog --help), and is left out when Ply cannot find them. A direction is never deleted.\nadd creates an active direction and logs its activation; the description is read from stdin. edit replaces the name with --name, the examples with --example (repeatable) or --clear-examples, and the description with the text on stdin when stdin is not a terminal and holds text. activate and deactivate log the change; a direction already in that state is refused. list gives every direction, the earliest added first, or with --active only the active ones, as JSON with kind BacklogDirections@1, project, items and invalid (unreadable direction files, as in ply backlog list). show, add, edit, activate and deactivate print the direction as stored.\nThe startup prompt of a plan agent and the backlog round message name each active direction with its name and the first line of its description.",
+        "path": "ply backlog direction",
+        "runnable": true,
+        "short": "Read and edit the project's directions: the development goals the plan agents prioritize by",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "direction"
+      },
+      "kind": "command_added",
+      "path": "ply backlog direction"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply agent compact run plybuild-plan\n  ply agent compact log --project ply --format json",
         "flags": [
           {
@@ -883,7 +927,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. add --topic sets topics at creation. add stores who created the item as created_by, with the fields Ply can find and the rest left out: agent (the session's name in the agent register), actor (<provider>:<session>), project (the Project of that post), loop_job and loop_run (a running ply loop run from PLY_LOOP_RUN_ID) and assignments (the Assignments the session holds in project; without project there are none); add --created-by-owner stores owner: true alone instead, whatever session or loop run the process is in, and an item added without the flag outside a session has no created_by; later writes and archive keep it. Each write records the item as material on the ply loop run it belongs to (see ply loop runs --help). search finds items containing every search word in the title or text. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive deletes the item's image attachments (.jpg, .jpeg, .png, .gif, .webp, .heic) after the archived entry is written and refuses an item with any other attachment; the file of add --file is the item's text and is archived with it. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (ready, owner_choice, unknown_cause, other_owner, close) and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; waiting_on_item when the item set by ply backlog wait is open, also an item in another project (an item there that cannot be read is not open); new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nqueue reads and edits the owner's queue of the project, the order the plan agents take items in (see ply backlog queue --help).\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent\u2019s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
+        "long": "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. add --topic sets topics at creation. add stores who created the item as created_by, with the fields Ply can find and the rest left out: agent (the session's name in the agent register), actor (<provider>:<session>), project (the Project of that post), loop_job and loop_run (a running ply loop run from PLY_LOOP_RUN_ID) and assignments (the Assignments the session holds in project; without project there are none); add --created-by-owner stores owner: true alone instead, whatever session or loop run the process is in, and an item added without the flag outside a session has no created_by; later writes and archive keep it. Each write records the item as material on the ply loop run it belongs to (see ply loop runs --help). search finds items containing every search word in the title or text. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive deletes the item's image attachments (.jpg, .jpeg, .png, .gif, .webp, .heic) after the archived entry is written and refuses an item with any other attachment; the file of add --file is the item's text and is archived with it. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (ready, owner_choice, unknown_cause, other_owner, close) and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; waiting_on_item when the item set by ply backlog wait is open, also an item in another project (an item there that cannot be read is not open); new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nqueue reads and edits the owner's queue of the project, the order the plan agents take items in (see ply backlog queue --help).\ndirection reads and edits the project's directions, the development goals the plan agents prioritize by, and directions replaces the directions an item serves; list --direction filters by one (see ply backlog direction --help).\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent\u2019s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
         "path": "ply backlog",
         "runnable": true,
         "short": "Read, append to and set status in a project backlog",
@@ -18640,6 +18684,19 @@
           },
           {
             "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "direction",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "only items that name this direction"
+          },
+          {
+            "annotations": {},
             "default": "text",
             "deprecated": "",
             "hidden": false,
@@ -18769,7 +18826,7 @@
         "long": "",
         "path": "ply backlog list",
         "runnable": true,
-        "short": "List backlog items, optionally filtering by status, repo, topic, agent, priority, type, phase or automation",
+        "short": "List backlog items, optionally filtering by status, repo, topic, agent, priority, type, phase, automation or direction",
         "suggest_for": null,
         "traverse_children": false,
         "use": "list"
@@ -22255,6 +22312,185 @@
         "flags": [
           {
             "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "example",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "short one-line example (repeatable)"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for add"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "name",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "one-line name of the direction"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog direction add",
+        "runnable": true,
+        "short": "Add an active direction with its description from stdin",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "add --name <name> [--example <text>]..."
+      },
+      "kind": "command_added",
+      "path": "ply backlog direction add"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "active",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "only active directions"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for list"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog direction list",
+        "runnable": true,
+        "short": "List the project's directions, the earliest added first",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "list [--active]"
+      },
+      "kind": "command_added",
+      "path": "ply backlog direction list"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
             "default": "false",
             "deprecated": "",
             "hidden": false,
@@ -22487,6 +22723,89 @@
       },
       "kind": "command_added",
       "path": "ply backlog wait"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "clear",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "remove all directions"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for directions"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Replace the item's directions: the list of direction IDs that show, list, search and export give as directions, an empty list when none. Only existing directions can be named, each once (see ply backlog direction --help), and an inactive one only when the item already has it: a direction deactivated later stays on the item until a replacement leaves it out. list --direction <direction-id> gives the items that name it.",
+        "path": "ply backlog directions",
+        "runnable": true,
+        "short": "Replace the directions a backlog item serves; --clear removes them",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "directions <item-id> (<direction-id>... | --clear)"
+      },
+      "kind": "command_added",
+      "path": "ply backlog directions"
     },
     {
       "after": {
@@ -22858,6 +23177,115 @@
       },
       "kind": "command_added",
       "path": "ply backlog type"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "clear-examples",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "remove all examples"
+          },
+          {
+            "annotations": {},
+            "default": "[]",
+            "deprecated": "",
+            "hidden": false,
+            "name": "example",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "stringArray",
+            "usage": "replace the examples with these (repeatable)"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for edit"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "name",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "new one-line name"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog direction edit",
+        "runnable": true,
+        "short": "Replace the name, the examples or, with text on stdin, the description of a direction",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "edit <direction-id> [--name <name>] [--example <text>]... [--clear-examples]"
+      },
+      "kind": "command_added",
+      "path": "ply backlog direction edit"
     },
     {
       "after": {
@@ -23902,6 +24330,76 @@
             "shorthand": "h",
             "shorthand_deprecated": "",
             "type": "bool",
+            "usage": "help for activate"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog direction activate",
+        "runnable": true,
+        "short": "Activate an inactive direction and log the change",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "activate <direction-id>"
+      },
+      "kind": "command_added",
+      "path": "ply backlog direction activate"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
             "usage": "help for add"
           },
           {
@@ -24341,6 +24839,76 @@
       },
       "kind": "command_added",
       "path": "ply workspace commit"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for deactivate"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog direction deactivate",
+        "runnable": true,
+        "short": "Deactivate an active direction and log the change",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "deactivate <direction-id>"
+      },
+      "kind": "command_added",
+      "path": "ply backlog direction deactivate"
     },
     {
       "after": {
@@ -26786,6 +27354,76 @@
       },
       "kind": "command_added",
       "path": "ply assignment show"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for show"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "",
+        "path": "ply backlog direction show",
+        "runnable": true,
+        "short": "Show one direction",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "show <direction-id>"
+      },
+      "kind": "command_added",
+      "path": "ply backlog direction show"
     },
     {
       "after": {

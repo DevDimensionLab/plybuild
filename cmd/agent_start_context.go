@@ -48,6 +48,9 @@ func (p agentStartPlan) startupPrompt(needsHello bool) string {
 	}
 	if p.definition.Role == agenttab.RolePlanner {
 		prompt.WriteString("\nFollow the ply-backlog-review skill at start or with no selected work.")
+		if p.directions != "" {
+			prompt.WriteString("\nPrioritize by the project's active directions:" + p.directions)
+		}
 	}
 	fmt.Fprintf(&prompt, "\n%s", p.definition.Prompt)
 	return prompt.String()

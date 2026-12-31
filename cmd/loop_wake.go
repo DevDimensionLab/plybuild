@@ -124,7 +124,9 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 		}
 
 		if len(items) != 0 {
-			text = fmt.Sprintf(wakeMessageText, items[0])
+			if text, err = backlogRoundText(d.register.workspace, owner.Project, items[0]); err != nil {
+				return result, err
+			}
 		}
 		result.BacklogItems = items
 		result.Delivery, err = d.sendLoopMessage(stderr, records, job, runID, title, text, items...)

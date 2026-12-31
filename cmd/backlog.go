@@ -131,11 +131,11 @@ func newBacklogCommandReading(dependencies workspace.Dependencies, readers pipel
 // project that waits for an answer, inWork those named by an active Epic of
 // the project.
 type backlogPaths struct {
-	directory, archive, wrapper, workspace string
-	members                                []workspace.RepoID
-	repos                                  []workspace.RepoRecord
-	work                                   func() (workspace.ProjectWork, error)
-	waitingOnOwner, inWork                 func() (map[string]bool, error)
+	directory, archive, directions, wrapper, workspace string
+	members                                            []workspace.RepoID
+	repos                                              []workspace.RepoRecord
+	work                                               func() (workspace.ProjectWork, error)
+	waitingOnOwner, inWork                             func() (map[string]bool, error)
 	// deliveries reads the project's delivery records.
 	deliveries func() ([]delivery.Record, error)
 	agents     func() (pipelineAgents, error)
@@ -159,7 +159,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 	backlogCommand := &cobra.Command{
 		Use:     "backlog",
 		Short:   "Read, append to and set status in a project backlog",
-		Long:    "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. add --topic sets topics at creation. add stores who created the item as created_by, with the fields Ply can find and the rest left out: agent (the session's name in the agent register), actor (<provider>:<session>), project (the Project of that post), loop_job and loop_run (a running ply loop run from PLY_LOOP_RUN_ID) and assignments (the Assignments the session holds in project; without project there are none); add --created-by-owner stores owner: true alone instead, whatever session or loop run the process is in, and an item added without the flag outside a session has no created_by; later writes and archive keep it. Each write records the item as material on the ply loop run it belongs to (see ply loop runs --help). search finds items containing every search word in the title or text. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive deletes the item's image attachments (.jpg, .jpeg, .png, .gif, .webp, .heic) after the archived entry is written and refuses an item with any other attachment; the file of add --file is the item's text and is archived with it. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (" + backlog.OutcomeValues + ") and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; waiting_on_item when the item set by ply backlog wait is open, also an item in another project (an item there that cannot be read is not open); new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nqueue reads and edits the owner's queue of the project, the order the plan agents take items in (see ply backlog queue --help).\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent’s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
+		Long:    "Read, append to and set the status (open or done) of items in the backlog of a project registered in the containing Ply workspace.\nItems live as one JSON file each in <project wrapper>/data/backlog/. Item and note text is read from stdin. add requires --agent with a name from ply agent definition list --project <project>, and either --repo with a repo ID of the project (repeatable) or --no-repo for an item that concerns no repo. add --topic sets topics at creation. add stores who created the item as created_by, with the fields Ply can find and the rest left out: agent (the session's name in the agent register), actor (<provider>:<session>), project (the Project of that post), loop_job and loop_run (a running ply loop run from PLY_LOOP_RUN_ID) and assignments (the Assignments the session holds in project; without project there are none); add --created-by-owner stores owner: true alone instead, whatever session or loop run the process is in, and an item added without the flag outside a session has no created_by; later writes and archive keep it. Each write records the item as material on the ply loop run it belongs to (see ply loop runs --help). search finds items containing every search word in the title or text. agent changes that name on an existing item. note --author records who wrote it, and tags replaces the item's repo and topic lists. status records each change with its time in the item's status_changes. archive moves a done item into a named group in <project wrapper>/data/backlog-archive/ and keeps its status changes and assessments; groups and group read them. add --file instead stores a copy of that file and leaves the text empty. attach adds copies of one or more files to an existing item in argument order without changing it; it stops at the first failure, keeps the files attached before it and reports how many. attachments lists them and show includes them. archive deletes the item's image attachments (.jpg, .jpeg, .png, .gif, .webp, .heic) after the archived entry is written and refuses an item with any other attachment; the file of add --file is the item's text and is archived with it. type sets or clears the item type; add --type sets it on creation and list --type filters by exact type. assess appends an assessment with its outcome (" + backlog.OutcomeValues + ") and reason to the item's assessment log, which only grows. automation is derived from the latest assessment, yes for ready and no for every other outcome, and list --automation filters by it.\nexport reads all active items and archive groups for one project. JSON includes active items as in show, archive groups as in group, and invalid files as in list and groups.\nlist, show and export compute the item's phase; it is never stored, and list --phase filters by it. The first rule that holds decides: done when the status is done; waiting_on_owner when a question of the project that waits for an answer names the item (ply human-input ask with backlog_items); in_work when an active Epic of the project names the item (ply workspace epic create --backlog-item or epic backlog-items), so it falls back when the Epic is integrated or discarded; when the Epics cannot be read, a warning on stderr says so and no item is in_work; waiting_on_item when the item set by ply backlog wait is open, also an item in another project (an item there that cannot be read is not open); new when the item has no assessment, someone other than the author of the latest assessment wrote a note after it, or the latest assessment is other_owner by another agent than the item's, as after ply backlog agent moved it; otherwise the outcome of the latest assessment. The author of an assessment is its agent; a note by a loop job (author loop:<job>) never counts, and a note by anyone else, also without an author, counts when its time is later than the assessment's.\nqueue reads and edits the owner's queue of the project, the order the plan agents take items in (see ply backlog queue --help).\ndirection reads and edits the project's directions, the development goals the plan agents prioritize by, and directions replaces the directions an item serves; list --direction filters by one (see ply backlog direction --help).\nAfter writing an open item with an agent and releasing the backlog lock, Ply requests that agent’s wake job in this project when one exists. A request failure prints a warning on stderr and leaves the item written.\n--workspace selects a workspace by its physical root instead of the current directory.",
 		Example: "  ply backlog list --project ply\n  ply backlog export --project ply --format json\n  echo 'Text' | ply backlog add --project ply --agent plybuild-plan --repo ply --title 'Title' --type feil\n  ply backlog type --project ply 20261104-47530e79 funksjon\n  ply backlog list --project ply --type funksjon\n  ply backlog assess --project ply 20261104-47530e79 --outcome ready --why 'Small fix in one function' --agent plybuild-plan --next 'Add a regression test'\n  ply backlog list --project ply --phase ready\n  ply backlog list --project ply --automation yes\n  ply backlog --workspace ~/ws add --project ply --agent plybuild-plan --no-repo --title 'Spec' --file 'my spec.md'\n  ply backlog attach --project ply 20261104-47530e79 trace.png 'my log.txt'\n  ply backlog attachments --project ply --format json 20261104-47530e79\n  echo 'Note' | ply backlog note --project ply 20261104-47530e79\n  ply backlog status --project ply --value done 20261104-47530e79\n  ply backlog tags --project ply --repo ply --topic 'Web app' 20261104-47530e79\n  ply backlog list --project ply --repo ply --topic 'web app'\n  ply backlog archive --project ply --group backlog-kjerne --new-group 20261104-47530e79\n  ply backlog groups --project ply\n  ply backlog group --project ply backlog-kjerne",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			return nil
@@ -181,7 +181,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 
 	var project, format, title, value, filter, searchStatus, file, author, repoFilter, topicFilter string
 	var agent, agentFilter, priority, priorityFilter, itemType, typeFilter string
-	var automationFilter, phaseFilter, outcome, removedValue, why, job, checked, next string
+	var automationFilter, phaseFilter, outcome, removedValue, why, job, checked, next, directionFilter string
 	var repos, topics []string
 	var clearTags, clearPriority, clearType, noRepo, createdByOwner bool
 	var noteNumber, limit int
@@ -334,7 +334,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 
 	listCommand := addFlags(&cobra.Command{
 		Use:   "list",
-		Short: "List backlog items, optionally filtering by status, repo, topic, agent, priority, type, phase or automation",
+		Short: "List backlog items, optionally filtering by status, repo, topic, agent, priority, type, phase, automation or direction",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
 				return err
@@ -347,6 +347,9 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			}
 			if cmd.Flags().Changed("phase") && !backlog.ValidPhase(backlog.Phase(phaseFilter)) {
 				return backlogInvalidArguments("--phase must be one of " + backlog.PhaseValues)
+			}
+			if cmd.Flags().Changed("direction") && !backlog.ValidID(directionFilter) {
+				return backlogInvalidArguments("--direction must be a direction id")
 			}
 			return backlog.Priority(priorityFilter).ValidateStored()
 		},
@@ -387,6 +390,9 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			if cmd.Flags().Changed("phase") {
 				result.Items = slices.DeleteFunc(result.Items, func(item backlog.Summary) bool { return item.Phase != backlog.Phase(phaseFilter) })
 			}
+			if cmd.Flags().Changed("direction") {
+				result.Items = slices.DeleteFunc(result.Items, func(item backlog.Summary) bool { return !slices.Contains(item.Directions, directionFilter) })
+			}
 			return renderList(cmd, filter, result)
 		},
 	})
@@ -397,6 +403,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 	listCommand.Flags().StringVar(&priorityFilter, "priority", "", "only items with this exact priority (1 to 10)")
 	listCommand.Flags().StringVar(&typeFilter, "type", "", `only items with this exact type (use --type "" for items without a type)`)
 	listCommand.Flags().StringVar(&phaseFilter, "phase", "", "only items in this phase ("+backlog.PhaseValues+")")
+	listCommand.Flags().StringVar(&directionFilter, "direction", "", "only items that name this direction")
 	listCommand.Flags().StringVar(&automationFilter, "automation", "", `only items whose latest assessment gives this automation value: yes for the outcome ready, no for every other outcome (use --automation "" for items without an assessment)`)
 	searchCommand := addFlags(&cobra.Command{
 		Use:   "search <word>...",
@@ -1302,7 +1309,19 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 		queueEdit("remove <item-id>", "Take an item out of the owner's queue", validate(1), backlog.Store.QueueRemove),
 		queueMoveCommand,
 	)
-	backlogCommand.AddCommand(listCommand, searchCommand, exportCommand, historyCommand, measurementsCommand, pipelineCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, waitCommand, moveToOpenCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand, queueCommand)
+	directionCommand, directionsCommand := newBacklogDirectionCommands(backlogDirectionContext{
+		addFlags: addFlags, validate: validate, readText: readText, project: &project, format: &format,
+		open: func() (backlog.Store, error) {
+			store, err := open()
+			if err != nil || paths.origin == nil {
+				return store, err
+			}
+			return store.WithCreator(paths.origin()), nil
+		},
+		openForWrite: openForWrite, directory: func() string { return paths.directions },
+		changedItem: changedItem, renderItem: renderItem,
+	})
+	backlogCommand.AddCommand(listCommand, searchCommand, exportCommand, historyCommand, measurementsCommand, pipelineCommand, showCommand, addCommand, attachCommand, attachmentsCommand, noteCommand, statusCommand, waitCommand, moveToOpenCommand, tagsCommand, agentCommand, priorityCommand, typeCommand, assessCommand, automationCommand, archiveCommand, groupsCommand, groupCommand, queueCommand, directionCommand, directionsCommand)
 	return backlogCommand
 }
 
@@ -1703,7 +1722,10 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 			paths.measurements = result.Project.Data().BacklogMeasurements
 			paths.assignments = startedAssignments{log: result.Project.Data().AgentChoice, assignments: result.Project.Data().Assignments}
 			paths.bindings = startBindings{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now}.store}
-			paths.archive, err = result.Project.Data().BacklogArchive()
+			if paths.archive, err = result.Project.Data().BacklogArchive(); err != nil {
+				return backlogPaths{}, err
+			}
+			paths.directions, err = result.Project.Data().BacklogDirections()
 			return paths, err
 		}
 		return backlogPaths{}, backlogProjectError(value, err)
@@ -1890,6 +1912,7 @@ type backlogAttachedItemView struct {
 	backlogItemView
 	File        *backlogFileView        `json:"file,omitempty"`
 	Attachments []backlogAttachmentView `json:"attachments,omitempty"`
+	Directions  []string                `json:"directions"`
 }
 
 func newBacklogAttachedItemView(store backlog.Store, item backlog.Item, phase backlog.Phase, attachments []backlog.Attachment) (backlogAttachedItemView, error) {
@@ -1897,7 +1920,10 @@ func newBacklogAttachedItemView(store backlog.Store, item backlog.Item, phase ba
 	if err != nil {
 		return backlogAttachedItemView{}, err
 	}
-	view := backlogAttachedItemView{backlogItemView: newBacklogItemView(item, phase), Attachments: views}
+	view := backlogAttachedItemView{backlogItemView: newBacklogItemView(item, phase), Attachments: views, Directions: item.Directions}
+	if view.Directions == nil {
+		view.Directions = []string{}
+	}
 	if item.File != nil {
 		path, state, err := store.FileState(item)
 		if err != nil {
@@ -1986,6 +2012,9 @@ func writeBacklogItemText(out io.Writer, store backlog.Store, item backlog.Item,
 	}
 	if item.MovedToOpenAt != "" {
 		fmt.Fprintf(&b, "moved to open: %s\n", item.MovedToOpenAt)
+	}
+	if len(item.Directions) > 0 {
+		fmt.Fprintf(&b, "directions: %s\n", strings.Join(item.Directions, ", "))
 	}
 	if item.File != nil {
 		path, state, err := store.FileState(item)
