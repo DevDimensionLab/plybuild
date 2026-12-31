@@ -11,7 +11,7 @@ import (
 
 var ErrRepositoryWrite = errors.New("refusing to write inside repository")
 
-// WouldLeakIntoWorkingTree reports whether path resolves inside the caller's repository.
+// WouldLeakIntoWorkingTree reports whether path resolves inside the module under test.
 func WouldLeakIntoWorkingTree(path string) bool {
 	resolvedPath, err := resolveCandidatePath(path)
 	if err != nil {
@@ -128,29 +128,17 @@ func resolveCandidatePath(path string) (string, error) {
 func findRepositoryRoot(start string) (string, error) {
 	dir, err := filepath.Abs(start)
 	if err != nil {
-		return "", fmt.Errorf("make repository search path absolute: %w", err)
+		return "", fmt.Errorf("make module search path absolute: %w", err)
 	}
-	moduleRoot := ""
 	for {
-		if _, statErr := os.Stat(filepath.Join(dir, ".git")); statErr == nil {
+		if _, statErr := os.Stat(filepath.Join(dir, "go.mod")); statErr == nil {
 			return dir, nil
 		} else if !os.IsNotExist(statErr) {
-			return "", fmt.Errorf("inspect repository marker .git: %w", statErr)
+			return "", fmt.Errorf("inspect module marker go.mod: %w", statErr)
 		}
-		if moduleRoot == "" {
-			if _, statErr := os.Stat(filepath.Join(dir, "go.mod")); statErr == nil {
-				moduleRoot = dir
-			} else if !os.IsNotExist(statErr) {
-				return "", fmt.Errorf("inspect repository marker go.mod: %w", statErr)
-			}
-		}
-
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			if moduleRoot != "" {
-				return moduleRoot, nil
-			}
-			return "", fmt.Errorf("could not find repository root above %s", start)
+			return "", fmt.Errorf("could not find the module root above %s", start)
 		}
 		dir = parent
 	}

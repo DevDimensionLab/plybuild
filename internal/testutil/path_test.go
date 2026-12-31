@@ -96,3 +96,24 @@ func assertPathAbsent(t *testing.T, path string) {
 func wouldLeakIntoRepository(path string) bool {
 	return WouldLeakIntoWorkingTree(path)
 }
+
+func TestTheGuardProtectsTheModuleUnderTestAlsoInACopyInsideAnotherRepository(t *testing.T) {
+	outer := t.TempDir()
+	if err := os.Mkdir(filepath.Join(outer, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(outer, "copy")
+	if err := os.MkdirAll(filepath.Join(copied, "internal", "testutil"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(copied, "go.mod"), []byte("module example.test/copy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(copied, "internal", "testutil"))
+	if inside := filepath.Join(copied, "result.txt"); !wouldLeakIntoRepository(inside) {
+		t.Fatalf("guard accepted a path in the copied module %s", inside)
+	}
+	if beside := filepath.Join(outer, "tmp", "result.txt"); wouldLeakIntoRepository(beside) {
+		t.Fatalf("guard rejected a path outside the copied module %s", beside)
+	}
+}
