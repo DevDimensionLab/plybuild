@@ -899,6 +899,54 @@ func TestLoopWakeKeepsSkippingWorkingOwnerAfterAnHour(t *testing.T) {
 	})
 }
 
+func TestLoopWakeRequestsItselfAgainWhileDoneOwnerEndsItsTurn(t *testing.T) {
+	for _, state := range []string{"done", "working"} {
+		t.Run(state, func(t *testing.T) {
+			root, h := wakeWorld(t)
+			h.agents[0].Status = "working"
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			ws := workspace.SystemDependencies()
+			messages := agentMessageDependencies{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, workspace: ws, herdr: h, now: time.Now}, herdr: h, now: time.Now, sleep: time.Sleep, machine: idleMachine}
+			synctest.Test(t, func(t *testing.T) {
+				if _, err := executeLoopWith(t, messages, wakeJobInput, "job", "add", "--project", "a"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := runAgentStatus(t, root, "set", "--project", "b", "--actor", "claude:"+messageRecipientID, "--pane", "w1:p2", "--state", state, "--for", "4h"); err != nil {
+					t.Fatal(err)
+				}
+				step := func(trigger string, skips int, requested bool) {
+					t.Helper()
+					out, err := executeLoopWith(t, messages, "", "run", "wake", "--trigger", trigger, "--project", "a")
+					var run loop.Run
+					if err == nil || json.Unmarshal([]byte(out), &run) != nil || run.Status != loop.Skipped || run.Error == nil || run.Error.Code != "owner_not_idle" || len(h.sent) != 0 {
+						t.Fatalf("run = %s, %v, sent %d", out, err, len(h.sent))
+					}
+					if run.Wake == nil || run.Wake.ConsecutiveSkips != skips {
+						t.Fatalf("wake = %+v, want %d consecutive skips", run.Wake, skips)
+					}
+					out, err = executeLoopWith(t, messages, "", "job", "show", "wake", "--project", "a")
+					var job loop.Job
+					if err != nil || json.Unmarshal([]byte(out), &job) != nil || (job.RequestedRunAt != nil) != requested {
+						t.Fatalf("job = %s, %v, want requested %t", out, err, requested)
+					}
+				}
+				if state == "working" {
+					step("schedule", 1, false)
+					return
+				}
+				step("manual", 1, true)
+				time.Sleep(time.Minute)
+				step("manual", 1, true)
+				time.Sleep(14 * time.Minute)
+				step("manual", 1, true)
+				time.Sleep(time.Minute + time.Second)
+				step("manual", 1, false)
+				step("schedule", 2, false)
+			})
+		})
+	}
+}
+
 func TestLoopWakeDeliveryFlags(t *testing.T) {
 	for _, scenario := range []string{"delivered", "not delivered", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {

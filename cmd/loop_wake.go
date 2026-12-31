@@ -10,6 +10,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/humaninput"
@@ -140,6 +141,11 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 		if skip == "" {
 			skip, result.MachineBusyOverride = d.wakeMachine(stderr, busySince)
 		}
+		if skip == loop.OwnerNotIdle {
+			if result.Renew, err = d.renewWake(owner.Record); err != nil {
+				return result, err
+			}
+		}
 		if skip != "" {
 			result.Skip = skip
 			return result, nil
@@ -154,6 +160,22 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 		result.Delivery, err = d.sendLoopMessage(stderr, records, job, runID, title, text, items...)
 		return result, err
 	}
+}
+
+func (d agentMessageDependencies) renewWake(owner agentregister.Record) (bool, error) {
+	statuses, err := d.register.readEveningStatuses([]agentregister.Record{owner})
+	if err != nil {
+		return false, err
+	}
+	status, found := statuses[owner.Actor]
+	if !found || status.Expired || status.State != agentstatus.StateDone {
+		return false, nil
+	}
+	reported, err := time.Parse(time.RFC3339, status.ReportedAt)
+	if err != nil {
+		return false, fmt.Errorf("invalid status timestamp: %w", err)
+	}
+	return d.now().Sub(reported) <= loop.WakeRenewLimit, nil
 }
 
 func (d agentMessageDependencies) pendingLoopEpics(job loop.Job) ([]loop.PendingEpic, error) {
@@ -315,7 +337,7 @@ func wakeOwner(agents []agentregister.Agent, name string) (agentregister.Agent, 
 	case live > 1:
 		return owner, "owner_ambiguous"
 	case owner.Observed.State != "idle" && owner.Observed.State != "done":
-		return owner, "owner_not_idle"
+		return owner, loop.OwnerNotIdle
 	}
 	return owner, ""
 }

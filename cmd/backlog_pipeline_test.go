@@ -20,6 +20,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/engagement"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
@@ -1201,6 +1202,51 @@ func TestBacklogPipelineTakenAssignmentNamingAnItemIsWorkWhileItsHolderLives(t *
 	}
 }
 
+func TestBacklogPipelineMessageFromTheHoldersOwnWakeJobIsWorkOnItsItem(t *testing.T) {
+	w := newPipelineWorld(t)
+	w.liveAgents(t,
+		pipelineAgentFixture{name: "planner", role: "planner", cwd: w.repo},
+		pipelineAgentFixture{name: "other", role: "planner", cwd: w.repo},
+	)
+	project, err := workspace.ShowProject(w.d.Dependencies, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := loop.Open("example", project.Project.Data())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range []loop.Job{
+		{ID: "wake", Type: loop.WakeJob, Owner: "planner", Enabled: true, Schedule: "0 * * * *"},
+		{ID: "foreign", Type: loop.WakeJob, Owner: "planner", Enabled: true, Schedule: "0 * * * *"},
+	} {
+		if _, err := jobs.Add(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, _ := w.assignments(t)
+	round := func(to, job, item string) func() (assignment.Assignment, error) {
+		return func() (assignment.Assignment, error) {
+			return store.AddMessage("Backlogrunde", "Ta saken", []string{"code"}, nil, to, "loop:"+job, "loop:example/"+job, "loop-run:r", item)
+		}
+	}
+	own, foreign := w.second, w.addItem(t, "foreign")
+	want := map[string]string{
+		own:     "development " + taken(t, store, round("planner", "wake", own), "planner"),
+		foreign: "queue " + w.createdAt(t, foreign),
+	}
+	taken(t, store, round("other", "foreign", foreign), "other")
+	phases, sources := w.pipelinePhases(t)
+	for id, phase := range want {
+		if phases[id] != phase {
+			t.Errorf("%s: phase %q, want %q", id, phases[id], phase)
+		}
+	}
+	if sources["assignments"] != "ok" {
+		t.Errorf("sources = %v; want assignments ok", sources)
+	}
+}
+
 func TestBacklogPipelineUnreadableAssignmentsGiveNoWork(t *testing.T) {
 	w := newPipelineWorld(t)
 	w.liveAgents(t, pipelineAgentFixture{name: "planner", role: "planner", cwd: w.repo})
@@ -1274,5 +1320,48 @@ func TestBacklogPipelinePlanningFollowsTheSessionNotTheName(t *testing.T) {
 	}
 	if len(got.Planning) != 1 || got.Planning[0].Agent != "twin" {
 		t.Errorf("planning in %s; want twin from the session without work", out)
+	}
+}
+
+func TestBacklogPipelineKeepsOtherWorkWhenAnotherJobsRunsCannotBeRead(t *testing.T) {
+	w := newPipelineWorld(t)
+	w.liveAgents(t, pipelineAgentFixture{name: "planner", role: "planner", cwd: w.repo})
+	project, err := workspace.ShowProject(w.d.Dependencies, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := loop.Open("example", project.Project.Data())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, job := range []loop.Job{
+		{ID: "wake", Type: loop.WakeJob, Owner: "planner", Enabled: true, Schedule: "0 * * * *"},
+		{ID: "other", Type: loop.WakeJob, Owner: "someone", Enabled: true, Schedule: "0 * * * *"},
+	} {
+		if _, err := jobs.Add(job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := project.Project.Data().Loop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "runs", "other"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "runs", "other", "broken.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, _ := w.assignments(t)
+	work, removed := w.second, w.addItem(t, "removed job")
+	since := taken(t, store, func() (assignment.Assignment, error) {
+		return store.Add("Work", "Work", []string{"code"}, nil, work)
+	}, "planner")
+	taken(t, store, func() (assignment.Assignment, error) {
+		return store.AddMessage("Backlogrunde", "Ta saken", []string{"code"}, nil, "planner", "loop:gone", "loop:example/gone", "loop-run:r", removed)
+	}, "planner")
+	phases, sources := w.pipelinePhases(t)
+	if phases[work] != "development "+since || phases[removed] != "queue "+w.createdAt(t, removed) || sources["assignments"] != "ok" {
+		t.Errorf("phases %v, sources %v; want the work in development, the removed job's item in queue and assignments ok", phases, sources)
 	}
 }

@@ -208,3 +208,56 @@ func TestRemoveEndedBeforeKeepsWhatTheNextRunReads(t *testing.T) {
 		t.Fatalf("second clean removed %d, %v", removed, err)
 	}
 }
+
+func TestARenewedWakeIsRecordedOnlyWhenItsRequestIsWritten(t *testing.T) {
+	store, _ := loopFixture(t)
+	job, err := store.Add(Job{Type: WakeJob, Owner: "plan", ID: "wake", Schedule: "0 * * * *", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store = store.WithWake(func(Job, string, *time.Time) (WakeResult, error) {
+		return WakeResult{Skip: OwnerNotIdle, Renew: true}, nil
+	}).WithWakeRequestWarning(func(Job, error) {})
+	jobs := filepath.Dir(store.jobPath(job.ID))
+	if err := os.Chmod(jobs, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	run, err := store.Run(t.Context(), job.ID, "manual")
+	if chmodErr := os.Chmod(jobs, 0o700); chmodErr != nil {
+		t.Fatal(chmodErr)
+	}
+	if run.Status != Skipped || run.Outcome == WakeRenewed {
+		t.Fatalf("a run whose request could not be written: %+v, %v", run, err)
+	}
+	run, _ = store.Run(t.Context(), job.ID, "manual")
+	shown, err := store.Show(job.ID)
+	if err != nil || run.Outcome != WakeRenewed || shown.RequestedRunAt == nil {
+		t.Fatalf("renewed run %+v, job %+v, %v", run, shown, err)
+	}
+}
+
+func TestOnlyTheRunARenewedWakeRequestedIsLeftOutOfTheStreak(t *testing.T) {
+	for _, c := range []struct {
+		trigger string
+		skips   int
+	}{{"manual", 1}, {"schedule", 2}} {
+		t.Run(c.trigger, func(t *testing.T) {
+			store, _ := loopFixture(t)
+			job, err := store.Add(Job{Type: WakeJob, Owner: "plan", ID: "wake", Schedule: "0 * * * *", Enabled: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			renew := true
+			store = store.WithWake(func(Job, string, *time.Time) (WakeResult, error) {
+				return WakeResult{Skip: OwnerNotIdle, Renew: renew}, nil
+			})
+			if run, _ := store.Run(t.Context(), job.ID, "manual"); run.Outcome != WakeRenewed || run.Wake.ConsecutiveSkips != 1 {
+				t.Fatalf("renewed run %+v", run)
+			}
+			renew = false
+			if run, _ := store.Run(t.Context(), job.ID, c.trigger); run.Wake.ConsecutiveSkips != c.skips {
+				t.Fatalf("skips after a renewed run: %+v, want %d", run.Wake, c.skips)
+			}
+		})
+	}
+}

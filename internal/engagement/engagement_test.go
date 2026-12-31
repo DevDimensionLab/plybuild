@@ -100,3 +100,29 @@ func TestEngagementStartWithoutAReadableTimeIsZero(t *testing.T) {
 		t.Errorf("engagements %+v, want two with a zero start", got)
 	}
 }
+
+func TestAMessageFromTheHoldersOwnWakeJobIsWorkOnItsItems(t *testing.T) {
+	planner := agent("ply-plan", "planner", "/plan", "", 1)
+	wake := func(from string, refs ...string) assignment.ViewItem {
+		message := held("ply-plan", 5, refs...)
+		message.To, message.From = "ply-plan", from
+		return message
+	}
+	facts := Facts{
+		Project: "ply",
+		Agents:  []agentregister.Agent{planner},
+		Assignments: []assignment.ViewItem{
+			wake("loop:wake", "loop:ply/wake", "loop-run:r1", "own"),
+			wake("loop:other", "loop:ply/other", "loop-run:r2", "others"),
+			wake("loop:wake", "loop:ply/missing", "loop-run:r3", "missing"),
+			wake("loop:wake", "loop:ply/ply", "loop-run:r4", "model"),
+		},
+		WakeJobs: map[string]string{"loop:ply/wake": "ply-plan", "loop:ply/other": "other-plan"},
+		Folders:  folders{},
+		Items:    map[string]bool{"own": true, "others": true, "missing": true, "model": true},
+	}
+	want := []Engagement{{Agent: "ply-plan", Actor: "claude:ply-plan", Role: "planner", Item: "own", Start: at(5), Source: SourceAssignment}}
+	if got := List(facts); !reflect.DeepEqual(got, want) {
+		t.Errorf("engagements %+v, want %+v", got, want)
+	}
+}

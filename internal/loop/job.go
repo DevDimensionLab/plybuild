@@ -322,3 +322,8 @@ func cronNumber(text string, minimum, maximum int) (int, bool) {
 	n, err := strconv.Atoi(text)
 	return n, err == nil && n >= minimum && n <= maximum
 }
+
+func IsJobNotFound(err error) bool {
+	var failure *Error
+	return errors.As(err, &failure) && failure.Code == jobNotFound
+}

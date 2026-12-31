@@ -37,7 +37,10 @@ A wake job checks whether to compact its owner or send a message about available
 It starts no agent.
 At each scheduled or manual run, Ply checks these conditions in order:
   1. Exactly one live session is registered with the owner's name.
-  2. Herdr reports that session as idle or done.
+  2. Herdr reports that session as idle or done (otherwise owner_not_idle).
+     While the owner's unexpired Ply status post is done and was reported at
+     most 15 minutes ago, an owner_not_idle run has outcome wake_renewed and
+     requests the job again.
   3. Ply checks today's compaction preparation in Europe/Oslo. An unfinished
      preparation gives compact_preparation_pending. When it is done and
      compaction is still due, Ply tries to compact the owner. If no preparation
@@ -84,6 +87,7 @@ The wake object on the run and in job show/list reports consecutive_skips,
 first_skipped_at and flag_reasons. A run skipped with no_backlog_item,
 backlog_waiting_on_owner, backlog_in_work or machine_busy ends the skip streak,
 and so does backlog_not_actionable on runs from before the owner's queue.
+A skipped run right after a wake_renewed run does not count in the streak.
 The flag reasons are message_not_taken (delivered
 at least one hour ago and never taken), delivery_failed (the most recent
 delivery was not_delivered or unknown) and, on the run only,

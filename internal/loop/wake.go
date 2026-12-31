@@ -72,6 +72,12 @@ const MachineBusyOverride = "machine_busy_override"
 // MachineBusyLimit is how long a busy machine holds a wake back.
 const MachineBusyLimit = time.Hour
 
+const OwnerNotIdle = "owner_not_idle"
+
+const WakeRenewed = "wake_renewed"
+
+const WakeRenewLimit = 15 * time.Minute
+
 const (
 	WakeOff    = "wake_off"
 	BacklogOff = "backlog_off"
@@ -110,6 +116,7 @@ type WakeResult struct {
 	// MachineBusyOverride: the machine was busy, but busySince is at least
 	// MachineBusyLimit ago, so the wake was sent.
 	MachineBusyOverride bool
+	Renew               bool
 }
 
 // WakeMessages is observed in the recipient's Project at run time.
@@ -143,7 +150,7 @@ func wakeState(job Job, history []Run) *WakeState {
 		if run.StartedAt.Before(job.CreatedAt) {
 			break
 		}
-		if run.Status == Running {
+		if run.Status == Running || renewedSkip(*run, history[i+1:]) {
 			continue
 		}
 		streak = streak && streakSkip(run.Status, run.Error)
@@ -189,6 +196,18 @@ func machineBusySince(job Job, history []Run) *time.Time {
 	return since
 }
 
+func renewedSkip(run Run, older []Run) bool {
+	if run.Status != Skipped || run.Trigger != "manual" {
+		return false
+	}
+	for _, previous := range older {
+		if previous.Status != Running {
+			return previous.Outcome == WakeRenewed
+		}
+	}
+	return false
+}
+
 func failedOutcome(outcome string) bool { return outcome == "not_delivered" || outcome == "unknown" }
 
 func (s *WakeState) updateFlags(unclaimed, failed bool) {
@@ -219,6 +238,15 @@ func (s Store) runWake(run *Run, job Job, history []Run) Status {
 	run.Outcome = result.Outcome
 	status, failure := wakeOutcome(result, err)
 	run.Error = failure
+	if result.Renew && status == Skipped && failure.Code == OwnerNotIdle {
+		if _, err := s.RequestRun(job.ID); err != nil {
+			if s.wakeWarning != nil {
+				s.wakeWarning(job, err)
+			}
+		} else {
+			run.Outcome = WakeRenewed
+		}
+	}
 
 	unclaimed, failed := slices.Contains(state.FlagReasons, messageNotTaken), slices.Contains(state.FlagReasons, deliveryFailed)
 	if m := result.Messages; m != nil {
@@ -230,7 +258,11 @@ func (s Store) runWake(run *Run, job Job, history []Run) Status {
 	if run.Delivery != nil {
 		failed = failedOutcome(run.Delivery.Outcome)
 	}
-	state.record(streakSkip(status, run.Error), run.StartedAt, unclaimed, failed)
+	if renewedSkip(Run{Status: status, Trigger: run.Trigger}, history) {
+		state.updateFlags(unclaimed, failed)
+	} else {
+		state.record(streakSkip(status, run.Error), run.StartedAt, unclaimed, failed)
+	}
 	if result.MachineBusyOverride {
 		state.FlagReasons = append(state.FlagReasons, MachineBusyOverride)
 	}

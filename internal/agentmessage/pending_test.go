@@ -526,3 +526,18 @@ func TestStatusOfAMessageRemovedWithItsLogIsNotFound(t *testing.T) {
 		t.Fatalf("status of a removed message: %v", err)
 	}
 }
+
+func TestDeliverPendingDoesNotHoldANewMessageBehindOneBoundToAnotherSession(t *testing.T) {
+	d, herdr, store := fixture(t, "idle")
+	writeLog(t, d, "ASSIGNMENT-1", Attempt{At: "2026-12-31T18:00:00Z", Outcome: OutcomeDelivered})
+	bound, err := store.AddMessage("Bundet", "text\n", []string{"ply-planner"}, nil, recipientName, "ply:input-answer", SessionRef("claude:s0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Records = append(d.Records, post("claude", "s0", recipientName))
+	unbound := addMessage(t, store, recipientName)
+	got := deliverPending(t, d)
+	if len(got) != 2 || got[0].ID != bound.ID || got[0].Outcome != OutcomeNotDelivered || got[1].ID != unbound || got[1].Outcome != OutcomeDelivered || len(herdr.sent) != 1 {
+		t.Fatalf("pending %+v, sent %q", got, herdr.sent)
+	}
+}

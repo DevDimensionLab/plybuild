@@ -93,8 +93,8 @@ type Pending struct {
 
 // DeliverPending makes one automatic attempt (see DeliverWaiting) for every
 // available message of the directory that Retries, oldest first. When a
-// message to a recipient is not delivered, the later ones to it wait for the
-// next run. delivered, when set, is called for each message as soon as it is
+// message to a recipient is not delivered, the later ones to it with the same
+// bound session, or none, wait for the next run. delivered, when set, is called for each message as soon as it is
 // delivered, before the next one is tried. A message that cannot be read or
 // tried fails the run after the others were tried.
 func (d Delivery) DeliverPending(delivered func(Pending)) ([]Pending, error) {
@@ -126,7 +126,8 @@ func (d Delivery) DeliverPending(delivered func(Pending)) ([]Pending, error) {
 			continue
 		}
 		looked := Pending{ID: item.ID, To: item.To, From: item.From, Outcome: cmp.Or(last.Outcome, OutcomeNone), Reason: last.Reason, Retry: true}
-		if !waits[item.To] {
+		waitKey := item.To + "\x00" + BoundSession(item.Refs)
+		if !waits[waitKey] {
 			result, err := d.deliver(item.ID, true)
 			failed = cmp.Or(failed, err)
 			if !result.Attempted {
@@ -135,7 +136,7 @@ func (d Delivery) DeliverPending(delivered func(Pending)) ([]Pending, error) {
 			}
 			looked.Attempted, looked.Outcome, looked.Reason, looked.Retry = true, result.Outcome, result.Reason, result.Retry
 			looked.Session, looked.Pane = result.Session, result.Pane
-			waits[item.To] = result.Outcome != OutcomeDelivered
+			waits[waitKey] = result.Outcome != OutcomeDelivered
 			if result.Outcome == OutcomeDelivered && delivered != nil {
 				delivered(looked)
 			}
