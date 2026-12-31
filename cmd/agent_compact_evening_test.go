@@ -532,16 +532,16 @@ func eveningRow(t *testing.T, out string, err error, name string) eveningAgentRe
 	return eveningAgentResult{}
 }
 
-func TestEveningSkipsAgentWithWorkInProgress(t *testing.T) {
+func TestEveningPreparesAgentAlsoWithWorkInProgress(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, outcome, reason      string
 		statusFor, after                   time.Duration
 		delegate, liveDelegate, missingTab bool
 	}{
-		{name: "waiting for background work", status: "waiting_background", statusFor: time.Hour, outcome: "skipped", reason: "work_in_progress"},
+		{name: "waiting for background work", status: "waiting_background", statusFor: time.Hour, outcome: "skipped", reason: "preparation_pending"},
 		{name: "background work expired", status: "waiting_background", statusFor: time.Minute, after: time.Minute, outcome: "skipped", reason: "preparation_pending"},
 		{name: "done", status: "done", statusFor: time.Hour, outcome: "skipped", reason: "preparation_pending"},
-		{name: "live delegate", delegate: true, liveDelegate: true, outcome: "skipped", reason: "work_in_progress"},
+		{name: "live delegate", delegate: true, liveDelegate: true, outcome: "skipped", reason: "preparation_pending"},
 		{name: "delegate pane without tab", delegate: true, liveDelegate: true, missingTab: true, outcome: "skipped", reason: "preparation_pending"},
 		{name: "delegate without session", delegate: true, outcome: "skipped", reason: "preparation_pending"},
 	} {
@@ -580,13 +580,13 @@ func TestEveningSkipsAgentWithWorkInProgress(t *testing.T) {
 	}
 }
 
-func TestEveningDoesNotCompactPreparedAgentWithWorkInProgress(t *testing.T) {
+func TestEveningCompactsPreparedAgentAlsoWithWorkInProgress(t *testing.T) {
 	for _, tc := range []struct {
 		name, outcome, reason string
 		waiting, liveDelegate bool
 	}{
-		{name: "waiting for background work", waiting: true, outcome: "skipped", reason: "work_in_progress"},
-		{name: "live delegate", liveDelegate: true, outcome: "skipped", reason: "work_in_progress"},
+		{name: "waiting for background work", waiting: true, outcome: "compacted"},
+		{name: "live delegate", liveDelegate: true, outcome: "compacted"},
 		{name: "no work in progress", outcome: "compacted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -627,42 +627,6 @@ func TestEveningDoesNotCompactPreparedAgentWithWorkInProgress(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestEveningDoesNotCompactAgentThatStartedWorkDuringPreparation(t *testing.T) {
-	_, herdr := compactWorld(t)
-	herdr.agents[0].Status = "idle"
-	eveningLoop(t)
-	store := eveningStore(t)
-	synctest.Test(t, func(t *testing.T) {
-		percent := 40
-		recordTestClaudeContext(t, messageRecipientID, &percent, time.Now())
-		prepared := false
-		sleep := func(delay time.Duration) {
-			if !prepared {
-				items, err := store.ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{preparationRef}})
-				if err != nil || len(items.Items) != 1 {
-					t.Fatalf("preparation at first wait: messages %+v, error %v", items, err)
-				}
-				taken, err := store.Take(items.Items[0].ID, 0, "test")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := store.Done(items.Items[0].ID, taken.Holder.Claim); err != nil {
-					t.Fatal(err)
-				}
-				setRecipientStatus(t, "waiting_background", 4*time.Hour)
-				herdr.states = append([]string{"done", "done"}, herdr.states...)
-				prepared = true
-			}
-			time.Sleep(delay)
-		}
-		out, err := runEveningWithClock(t, herdr, time.Now, sleep, "--format", "json")
-		requireEveningResult(t, out, err, "skipped", "work_in_progress")
-		if len(herdr.sent) != 1 || herdr.sent[0] == "/compact" {
-			t.Fatalf("prompts %q, want only the preparation", herdr.sent)
-		}
-	})
 }
 
 func TestEveningHonorsPlannerChoices(t *testing.T) {

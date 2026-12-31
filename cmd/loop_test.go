@@ -1319,6 +1319,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 		name, context, history, outcome, skip string
 		delivered                             string
 		backlog, finish, still, pending, late bool
+		delegate                              bool
 		choice, turnOff                       string
 	}{
 		{name: "backlog off still prepares", context: "40", choice: "backlog", outcome: "compact_prepared"},
@@ -1327,6 +1328,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 		{name: "compact off while awaiting preparation", context: "40", turnOff: "compact", finish: true, outcome: "compact_prepared"},
 		{name: "prepared by wake", context: "40", backlog: true, outcome: "compact_prepared"},
 		{name: "compact in the same round", context: "40", backlog: true, finish: true, outcome: "compacted"},
+		{name: "compact in the same round with a live delegate", context: "40", delegate: true, backlog: true, finish: true, outcome: "compacted"},
 		{name: "low threshold after stillness", context: "20", still: true, outcome: "compact_prepared"},
 		{name: "low threshold without stillness", context: "20", backlog: true},
 		{name: "prior preparation pending", context: "10", history: "pending", backlog: true, skip: "compact_preparation_pending"},
@@ -1354,6 +1356,9 @@ func TestLoopWakeCompaction(t *testing.T) {
 			}
 			if tc.backlog {
 				addQueuedBacklogItem(t, "b-plan")
+			}
+			if tc.delegate {
+				startDelegate(t, h, root, true)
 			}
 			var deliver func()
 			if tc.delivered != "" {

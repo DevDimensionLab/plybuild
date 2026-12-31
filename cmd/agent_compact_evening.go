@@ -23,7 +23,9 @@ const (
 	eveningSender = "loop:compact-evening"
 	eveningRef    = agentmessage.CompactionPreparationRef
 	eveningTitle  = "Forbered komprimering: skriv det du har lært"
-	eveningText   = "Skriv det du har lært etter skillen ply-agent-self-learning, og si fra at du er klar for " +
+	eveningText   = "Skriv det du har lært etter skillen ply-agent-self-learning. Skriv i planen din det du følger med på: " +
+		"delegater og hvor hver står, egne bakgrunnsjobber med repo og hva du skal gjøre med resultatet, meldinger du har " +
+		"tatt og ikke svart på, og svar du venter på fra andre. Si så fra at du er klar for " +
 		"komprimering ved å markere denne meldingen done (ply assignment done). Ply komprimerer deg " +
 		"etterpå når du er ledig.\n"
 	// Leave up to ten minutes for a compaction in the fourteen-minute job.
@@ -34,7 +36,6 @@ const (
 	eveningIdleFor       = 30 * time.Minute
 	compactionInProgress = "compaction_in_progress"
 	alreadyCompacted     = "already_compacted"
-	workInProgress       = "work_in_progress"
 )
 
 type eveningAgentResult struct {
@@ -402,12 +403,6 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 			row.Reason = "no_repo"
 			return nil
 		}
-		if busy, err := d.hasWorkInProgress(row.Name, row.actor); err != nil || busy {
-			if busy {
-				row.Reason = workInProgress
-			}
-			return err
-		}
 		if history.deliveredAt.IsZero() && *observed.ContextUsedPercent < rule.threshold {
 			minutes := int(still.Minutes())
 			row.StillMinutes = &minutes
@@ -534,12 +529,6 @@ func (d agentMessageDependencies) compactPreparedEveningAgent(history eveningHis
 		row.Reason = "start_deadline_passed"
 		return nil
 	}
-	if busy, err := d.hasWorkInProgress(row.Name, row.actor); err != nil || busy {
-		if busy {
-			row.Reason = workInProgress
-		}
-		return err
-	}
 	if dryRun {
 		row.Outcome = "would_compact"
 		return nil
@@ -554,32 +543,6 @@ func (d agentMessageDependencies) compactPreparedEveningAgent(history eveningHis
 		row.Reason = attempt.Outcome + " " + attempt.Reason
 	}
 	return nil
-}
-
-func (d agentMessageDependencies) hasWorkInProgress(name, actor string) (bool, error) {
-	store, err := d.register.store()
-	if err != nil {
-		return false, err
-	}
-	records, invalid, err := store.List()
-	if err != nil {
-		return false, err
-	}
-	if len(invalid) > 0 {
-		return false, fmt.Errorf("read agent register: %s: %s", invalid[0].File, invalid[0].Error)
-	}
-	statuses, err := d.register.readEveningStatuses(records)
-	if err != nil {
-		return false, err
-	}
-	if agentHasWorkInProgress(name, statuses[actor], nil, nil) {
-		return true, nil
-	}
-	observed, err := d.register.herdr.List()
-	if err != nil {
-		return false, err
-	}
-	return agentHasWorkInProgress(name, statuses[actor], records, observed), nil
 }
 
 func agentRecordIndex(records []agentregister.Record, actor string) int {
