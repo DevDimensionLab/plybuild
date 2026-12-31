@@ -140,6 +140,38 @@ func TestEpicCreateRecoveryAndReservation(t *testing.T) {
 		})
 	}
 }
+func TestAnUnfinishedEpicCreateLeavesItsParentToOtherCreates(t *testing.T) {
+	t.Parallel()
+	f, in := epicCreateFixture(t)
+	g := &epicCreateFaultGit{WorkItemGit: f.dependencies.WorkGit, mode: "none"}
+	f.dependencies.WorkGit = g
+	if got, err := CreateEpic(f.dependencies, in); err == nil || got.Operation.State != "pending" {
+		t.Fatalf("fault should remain pending: %+v %v", got, err)
+	}
+	g.mode = "exact"
+	other := in
+	other.EpicID, other.Branch, other.Path = "other-epic", "other-epic", filepath.Join(f.wrapper, "other-epic")
+	if got, err := CreateEpic(f.dependencies, other); err != nil || got.Outcome != "created" {
+		t.Fatalf("create from the parent of an unfinished create: %+v %v", got, err)
+	}
+	if got, err := CreateEpic(f.dependencies, in); err != nil || got.Outcome != "created" {
+		t.Fatalf("the unfinished create resumed: %+v %v", got, err)
+	}
+}
+
+func TestEpicCreateRefusesTheBranchOfAnUnfinishedCreateAsParent(t *testing.T) {
+	t.Parallel()
+	f, in := epicCreateFixture(t)
+	f.dependencies.WorkGit = &epicCreateFaultGit{WorkItemGit: f.dependencies.WorkGit, mode: "branch"}
+	if got, err := CreateEpic(f.dependencies, in); err == nil || got.Operation.State != "pending" {
+		t.Fatalf("fault should remain pending: %+v %v", got, err)
+	}
+	child := in
+	child.EpicID, child.Branch, child.Path, child.ParentRef = "child-epic", "child-epic", filepath.Join(f.wrapper, "child-epic"), "refs/heads/"+in.Branch
+	_, err := CreateEpic(f.dependencies, child)
+	requireWorkClass(t, err, workspace.ErrorWorkIdentityConflict)
+}
+
 func TestEpicCreateRejectsUnsafeParentTargetAndFilter(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"nested", "symlink", "owned", "filter"} {

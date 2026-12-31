@@ -386,8 +386,8 @@ func TestATakeoverKeepsAnUnfinishedCreationForAnotherItem(t *testing.T) {
 		t.Fatalf("fault should remain pending: %+v %v", got, err)
 	}
 	f.git.mode = "exact"
-	if _, err := f.start(f.in); !hasWorkErrorClass(err, workspace.ErrorWorkIdentityConflict) {
-		t.Fatalf("start from the parent an unfinished creation holds: %v", err)
+	if got, err := f.start(f.in); err != nil || got.Outcome != "created" {
+		t.Fatalf("start from the parent of an unfinished creation: %+v %v", got, err)
 	}
 	if unfinished := f.unfinishedCreations(t); !slices.Equal(unfinished, []EpicID{"unrelated"}) {
 		t.Fatalf("unfinished creations = %v", unfinished)

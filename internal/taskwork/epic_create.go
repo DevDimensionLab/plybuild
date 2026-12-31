@@ -86,13 +86,17 @@ func findEpicCreate(r WorkItemRegistry, id EpicID) (*EpicCreateOperation, int) {
 	return nil, -1
 }
 
-// epicCreateReservation checks ref, and path when it is not empty: a parent
-// is reserved by ref only.
-func epicCreateReservation(r WorkItemRegistry, common, ref, path string, id EpicID) error {
+// epicCreateReservation checks branch, parent and path when they are not
+// empty. Unfinished creates share a parent; a parent is taken only as the
+// branch an unfinished create makes.
+func epicCreateReservation(r WorkItemRegistry, common, branch, parent, path string, id EpicID) error {
 	for _, op := range r.EpicCreateOperations {
+		opBranch := "refs/heads/" + op.Request.Branch
+		branchTaken := branch != "" && (op.Request.ParentRef == branch || opBranch == branch)
+		parentTaken := parent != "" && opBranch == parent
 		pathTaken := path != "" && (workspace.PathOverlap(op.Request.Path, path) || op.ParentLocator == path)
-		if op.Request.EpicID == id || op.GitCommonDir == common && (op.Request.ParentRef == ref || "refs/heads/"+op.Request.Branch == ref || pathTaken) && op.State != "completed" {
-			return workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("Epic create %s reserves this identity, parent, branch or path; inspect `ply workspace epic show %s --format json` and retry its exact request", op.ID, op.Request.EpicID), nil)
+		if op.Request.EpicID == id || op.GitCommonDir == common && (branchTaken || parentTaken || pathTaken) && op.State != "completed" {
+			return workspace.WorkError(workspace.ErrorWorkIdentityConflict, fmt.Sprintf("Epic create %s reserves this identity, branch or path; inspect `ply workspace epic show %s --format json` and retry its exact request", op.ID, op.Request.EpicID), nil)
 		}
 	}
 	return nil
@@ -373,7 +377,7 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 		if e != nil {
 			return e
 		}
-		if e = epicCreateReservation(reserved, repo.GitCommonDir, "refs/heads/"+in.Branch, target, in.EpicID); e != nil {
+		if e = epicCreateReservation(reserved, repo.GitCommonDir, "refs/heads/"+in.Branch, "", target, in.EpicID); e != nil {
 			return e
 		}
 		parent, e := d.WorkGit.ObserveRef(repo, in.ParentRef)
@@ -383,7 +387,7 @@ func createEpicLocked(d Dependencies, s WorkItemStoreSession, projects workspace
 		if !parent.Exists || parent.OID != in.ExpectedParentOID {
 			return workspace.WorkError(workspace.ErrorWorkParentStale, fmt.Sprintf("explicit parent %s must point at the expected OID; inspect git show-ref", in.ParentRef), nil)
 		}
-		if e = epicCreateReservation(withoutCreations(reserved, superseded), repo.GitCommonDir, in.ParentRef, "", in.EpicID); e != nil {
+		if e = epicCreateReservation(withoutCreations(reserved, superseded), repo.GitCommonDir, "", in.ParentRef, "", in.EpicID); e != nil {
 			return e
 		}
 		for _, ep := range reserved.Epics {

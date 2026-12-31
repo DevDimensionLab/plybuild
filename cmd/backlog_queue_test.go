@@ -445,15 +445,14 @@ func TestATakeoverOfOneItemKeepsADirectStartForSeveralItems(t *testing.T) {
 		t.Fatalf("epic show old before the takeover attempt:\n%s", shown)
 	}
 
-	result, err := w.start("new", w.s1, "plan-b")
-	if failure, ok := errors.AsType[*workspace.WorkItemError](err); !ok || failure.Class != workspace.ErrorWorkIdentityConflict || result.Outcome == "created" {
+	if result, err := w.start("new", w.s1, "plan-b"); err != nil || result.Outcome != "created" {
 		t.Fatalf("queue start of one of the two items = %s, %v", result.Outcome, err)
 	}
 	if after := w.workspace(t, "epic", "show", "old", "--format", "json"); after != shown {
-		t.Fatalf("epic show old after the takeover attempt:\n%s\nbefore:\n%s", after, shown)
+		t.Fatalf("epic show old after the queue start:\n%s\nbefore:\n%s", after, shown)
 	}
-	if got := w.inWork(t); len(got) != 0 {
-		t.Fatalf("in work after the refused takeover = %v", got)
+	if got := w.inWork(t); !slices.Equal(got, []string{w.s1}) {
+		t.Fatalf("in work after the queue start = %v", got)
 	}
 
 	if result, err := w.start("old", w.s1, "", "--backlog-item", w.s2); err != nil || result.Outcome != "created" {

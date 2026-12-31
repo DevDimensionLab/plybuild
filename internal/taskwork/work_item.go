@@ -526,7 +526,7 @@ func adoptEpicAtRoot(dependencies Dependencies, input EpicAdoptInput, root strin
 				if err != nil {
 					return err
 				}
-				if err := epicCreateReservation(reserved, repository.GitCommonDir, input.Ref, locator, input.EpicID); err != nil {
+				if err := epicCreateReservation(reserved, repository.GitCommonDir, input.Ref, "", locator, input.EpicID); err != nil {
 					return err
 				}
 				if existing, _ := findEpic(registry, input.EpicID); existing != nil {
@@ -1122,7 +1122,7 @@ func createTaskWorktreeLocked(dependencies Dependencies, root string, projects w
 		if err := nativeReceiptReservation(reserved, repository.GitCommonDir, sourceRef, target); err != nil {
 			return err
 		}
-		if err := epicCreateReservation(reserved, repository.GitCommonDir, sourceRef, target, ""); err != nil {
+		if err := epicCreateReservation(reserved, repository.GitCommonDir, sourceRef, "", target, ""); err != nil {
 			return err
 		}
 		if targetExists {
