@@ -8081,11 +8081,7 @@
         "example": "  ply workspace project add-member plyapp --repo plyapp-pwa=../plyapp-pwa/main --category ui",
         "flags": [
           {
-            "annotations": {
-              "cobra_annotation_bash_completion_one_required_flag": [
-                "true"
-              ]
-            },
+            "annotations": {},
             "default": "",
             "deprecated": "",
             "hidden": false,
@@ -8095,7 +8091,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "category of the repository member: ui, service, batch, library, contract, cli, infra, docs, other"
+            "usage": "category of the repository member: ui, service, batch, library, contract, cli, infra, docs, other; optional for a planning companion"
           },
           {
             "annotations": {
@@ -8138,7 +8134,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Add one repository member as metadata, with its category: ui, service, batch, library, contract, cli, infra, docs, other. Dirty worktrees and repositories outside the wrapper are accepted. Identical Git identity retries preserve the stored locator. This requires no Epic and changes no Task, Run, history, Git refs or source.",
+        "long": "Add one repository member as metadata, with its category: ui, service, batch, library, contract, cli, infra, docs, other. A planning companion of the project (workspace project companion add --role planning) may be added without --category; any other member needs one. Dirty worktrees and repositories outside the wrapper are accepted. Identical Git identity retries preserve the stored locator. This requires no Epic and changes no Task, Run, history, Git refs or source.",
         "path": "ply workspace project add-member",
         "runnable": true,
         "short": "Add one explicit repository member to an existing project",

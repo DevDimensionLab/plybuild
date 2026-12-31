@@ -3,6 +3,7 @@ package workspace
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
@@ -25,8 +26,9 @@ func ParseProjectMemberInput(projectID, repository string) (ProjectID, RepoInput
 }
 
 // AddProjectMember adds a repository member, with the URL of its origin and
-// its category, to a Project defined in ply-workspace.json; repository source
-// is untouched.
+// its category, to a Project defined in ply-workspace.json; a planning
+// companion of the Project may have no category. Repository source is
+// untouched.
 // Created reports whether the definitions changed.
 func AddProjectMember(dependencies Dependencies, id ProjectID, repository RepoInput) (ProjectResult, error) {
 	if err := validateProjectMemberInput(id, repository); err != nil {
@@ -58,6 +60,9 @@ func AddProjectMember(dependencies Dependencies, id ProjectID, repository RepoIn
 		return ProjectResult{}, err
 	}
 	added, err := updateDefinitions(root, func(defs *workspacedef.Definitions) (bool, error) {
+		if repository.Category == "" && !definedPlanningCompanion(root, defs, id, locator) {
+			return false, missingCategory(repository.RepoID)
+		}
 		return workspacedef.AddRepo(defs, string(id), string(repository.RepoID), definitionPath(root, locator), remote, repository.Category)
 	}, repository.RepoID)
 	if err != nil {
@@ -249,4 +254,15 @@ func validateProjectMemberInput(id ProjectID, repository RepoInput) error {
 		return ProjectInvalidArguments(fmt.Sprintf("repository %s path is empty", repository.RepoID))
 	}
 	return nil
+}
+
+func definedPlanningCompanion(root string, defs *workspacedef.Definitions, id ProjectID, locator string) bool {
+	for _, p := range defs.Projects {
+		if p.ID == string(id) {
+			return slices.ContainsFunc(p.Companions, func(c workspacedef.Companion) bool {
+				return c.Role == string(CompanionPlanning) && ResolveDefinitionPath(root, c.Path) == locator
+			})
+		}
+	}
+	return false
 }

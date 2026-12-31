@@ -198,12 +198,15 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 			return "", workspace.RepoInput{}, err
 		}
 		repo.Category = memberCategory
+		if memberCategory == "" {
+			return id, repo, nil
+		}
 		return id, repo, workspace.ValidateCategory(memberCategory)
 	}
 	memberCommand := &cobra.Command{
 		Use:     "add-member <project-id>",
 		Short:   "Add one explicit repository member to an existing project",
-		Long:    "Add one repository member as metadata, with its category: " + workspace.CategoryList() + ". Dirty worktrees and repositories outside the wrapper are accepted. Identical Git identity retries preserve the stored locator. This requires no Epic and changes no Task, Run, history, Git refs or source.",
+		Long:    "Add one repository member as metadata, with its category: " + workspace.CategoryList() + ". A planning companion of the project (workspace project companion add --role planning) may be added without --category; any other member needs one. Dirty worktrees and repositories outside the wrapper are accepted. Identical Git identity retries preserve the stored locator. This requires no Epic and changes no Task, Run, history, Git refs or source.",
 		Example: "  ply workspace project add-member plyapp --repo plyapp-pwa=../plyapp-pwa/main --category ui",
 		Args: func(cmd *cobra.Command, args []string) error {
 			_, _, err := parseMember(args)
@@ -229,9 +232,8 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 		},
 	}
 	memberCommand.Flags().StringArrayVarP(&memberValues, "repo", "r", nil, "repository member as <repo-id>=<path>")
-	memberCommand.Flags().StringVar(&memberCategory, "category", "", "category of the repository member: "+workspace.CategoryList())
+	memberCommand.Flags().StringVar(&memberCategory, "category", "", "category of the repository member: "+workspace.CategoryList()+"; optional for a planning companion")
 	_ = memberCommand.MarkFlagRequired("repo")
-	_ = memberCommand.MarkFlagRequired("category")
 	setProjectFlagErrors(memberCommand)
 	var moveFrom, moveTo string
 	parseMove := func(args []string) (workspace.ProjectID, workspace.RepoID, workspace.RepoInput, error) {

@@ -38,7 +38,7 @@ func TestProjectMemberAddPreservesIdentityAndDirtyRepository(t *testing.T) {
 	if err := os.Symlink(extra, alias); err != nil {
 		t.Fatal(err)
 	}
-	result, err := AddProjectMember(deps, "shared", RepoInput{RepoID: "extra", Path: alias})
+	result, err := AddProjectMember(deps, "shared", RepoInput{RepoID: "extra", Path: alias, Category: "service"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestProjectMemberAddPreservesIdentityAndDirtyRepository(t *testing.T) {
 	}
 	path := filepath.Join(root, DefinitionsFile)
 	before, _ := os.ReadFile(path)
-	retry, err := AddProjectMember(deps, "shared", RepoInput{RepoID: "extra", Path: extra})
+	retry, err := AddProjectMember(deps, "shared", RepoInput{RepoID: "extra", Path: extra, Category: "service"})
 	if err != nil || retry.Created {
 		t.Fatalf("retry = %#v, %v", retry, err)
 	}
@@ -64,12 +64,12 @@ func TestProjectMemberAddPreservesIdentityAndDirtyRepository(t *testing.T) {
 		repo  RepoInput
 		check func(error)
 	}{
-		{"shared", RepoInput{RepoID: "alias", Path: alias}, func(err error) { assertProjectErrorClass(t, err, ErrorProjectConflict) }},
-		{"shared", RepoInput{RepoID: "extra", Path: first}, func(err error) { assertWorkErrorClass(t, err, ErrorWorkIdentityConflict) }},
-		{"missing", RepoInput{RepoID: "extra", Path: extra}, func(err error) { assertProjectErrorClass(t, err, ErrorProjectInvalidArguments) }},
+		{"shared", RepoInput{RepoID: "alias", Path: alias, Category: "service"}, func(err error) { assertProjectErrorClass(t, err, ErrorProjectConflict) }},
+		{"shared", RepoInput{RepoID: "extra", Path: first, Category: "service"}, func(err error) { assertWorkErrorClass(t, err, ErrorWorkIdentityConflict) }},
+		{"missing", RepoInput{RepoID: "extra", Path: extra, Category: "service"}, func(err error) { assertProjectErrorClass(t, err, ErrorProjectInvalidArguments) }},
 		// A repository belongs to exactly one Project.
-		{"other", RepoInput{RepoID: "extra", Path: extra}, func(err error) { assertProjectErrorClass(t, err, ErrorProjectDuplicateRepo) }},
-		{"shared", RepoInput{RepoID: "missing", Path: filepath.Join(root, "absent")}, func(err error) { assertProjectErrorClass(t, err, ErrorProjectPath) }},
+		{"other", RepoInput{RepoID: "extra", Path: extra, Category: "service"}, func(err error) { assertProjectErrorClass(t, err, ErrorProjectDuplicateRepo) }},
+		{"shared", RepoInput{RepoID: "missing", Path: filepath.Join(root, "absent"), Category: "service"}, func(err error) { assertProjectErrorClass(t, err, ErrorProjectPath) }},
 	} {
 		_, err := AddProjectMember(deps, test.id, test.repo)
 		test.check(err)
@@ -97,7 +97,7 @@ func TestProjectMemberConcurrentAppendAndIdentityConflict(t *testing.T) {
 		wg.Add(1)
 		go func(id RepoID) {
 			defer wg.Done()
-			_, err := AddProjectMember(deps, "shared", RepoInput{RepoID: id, Path: string(id)})
+			_, err := AddProjectMember(deps, "shared", RepoInput{RepoID: id, Path: string(id), Category: "service"})
 			errs <- err
 		}(id)
 	}
@@ -118,7 +118,7 @@ func TestProjectMemberConcurrentAppendAndIdentityConflict(t *testing.T) {
 		wg.Add(1)
 		go func(id RepoID) {
 			defer wg.Done()
-			_, err := AddProjectMember(deps, "shared", RepoInput{RepoID: id, Path: "c"})
+			_, err := AddProjectMember(deps, "shared", RepoInput{RepoID: id, Path: "c", Category: "service"})
 			errs <- err
 		}(id)
 	}
@@ -286,7 +286,7 @@ func TestProjectMemberRemoveLeavesDirectories(t *testing.T) {
 		t.Fatalf("directory changed: %v", err)
 	}
 	// Missing directories, of the member or of the others, do not stop a removal.
-	if _, err := AddProjectMember(deps, "shared", RepoInput{RepoID: "kept", Path: kept}); err != nil {
+	if _, err := AddProjectMember(deps, "shared", RepoInput{RepoID: "kept", Path: kept, Category: "service"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{gone, kept} {
@@ -301,7 +301,7 @@ func TestProjectMemberRemoveLeavesDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	discoverRepo(t, kept, "")
-	if _, err := AddProjectMember(deps, "shared", RepoInput{RepoID: "kept", Path: kept}); err != nil {
+	if _, err := AddProjectMember(deps, "shared", RepoInput{RepoID: "kept", Path: kept, Category: "service"}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, DefinitionsFile)
@@ -423,5 +423,33 @@ func TestProjectMemberRemoveAndMoveFollowCompanionRepos(t *testing.T) {
 	shown, err := ShowProject(d, "trip")
 	if want := []ProjectCompanion{{Role: CompanionPlanning, Locator: plan, Targets: []ProjectNode{{Repo: "service"}}}}; err != nil || !reflect.DeepEqual(shown.Project.Companions, want) {
 		t.Fatalf("remove = %#v, %v", shown.Project.Companions, err)
+	}
+}
+
+func TestProjectMemberWithoutACategoryMustBeAPlanningCompanion(t *testing.T) {
+	t.Parallel()
+	d, root := discoverFixture(t)
+	discoverRepo(t, filepath.Join(root, "api"), "")
+	discoverRepo(t, filepath.Join(root, "plan"), "git@example.invalid:plan.git")
+	if _, err := Init(d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddProject(d, ProjectAddInput{ProjectID: "trip", Name: "Trip", Wrapper: ".", Repos: []RepoInput{{RepoID: "api", Path: "api", Category: "service"}}}); err != nil {
+		t.Fatal(err)
+	}
+	plan := RepoInput{RepoID: "trip-plan", Path: "plan"}
+	if _, err := AddProjectMember(d, "trip", plan); err == nil || !strings.Contains(err.Error(), "repository trip-plan has no category; add --category") {
+		t.Fatalf("a member without a category that is no planning companion: %v", err)
+	}
+	if _, err := UpdateProjectMetadata(d, ProjectMetadataInput{Operation: ProjectCompanionAdd, ProjectID: "trip", Role: CompanionPlanning, Locator: filepath.Join(root, "plan")}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := AddProjectMember(d, "trip", plan)
+	if err != nil || !result.Created {
+		t.Fatalf("a planning companion without a category: %#v, %v", result, err)
+	}
+	defs, _, err := workspacedef.Read(root)
+	if err != nil || defs.Projects[0].Repos[1].Category != "" {
+		t.Fatalf("definitions %#v, %v", defs, err)
 	}
 }

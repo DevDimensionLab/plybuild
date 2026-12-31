@@ -204,10 +204,14 @@ func ParseProjectAddInput(projectID, name, wrapper string, repositories, categor
 	}
 	for _, repository := range input.Repos {
 		if repository.Category == "" {
-			return ProjectAddInput{}, ProjectInvalidArguments(fmt.Sprintf("repository %s has no category; add --category %s=<category> (%s)", repository.RepoID, repository.RepoID, CategoryList()))
+			return ProjectAddInput{}, missingCategory(repository.RepoID)
 		}
 	}
 	return input, nil
+}
+
+func missingCategory(repo RepoID) error {
+	return ProjectInvalidArguments(fmt.Sprintf("repository %s has no category; add --category %s=<category> (%s)", repo, repo, CategoryList()))
 }
 
 func validateProjectAddInput(input ProjectAddInput) error {

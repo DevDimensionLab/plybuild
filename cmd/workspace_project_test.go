@@ -281,18 +281,25 @@ func TestWorkspaceProjectMemberDispatchAndValidation(t *testing.T) {
 			t.Fatalf("accepted %v", args)
 		}
 	}
-	// A member is registered with its category, one of the fixed list.
-	for want, args := range map[string][]string{
-		"a category is required: one of ui, service, batch, library, contract, cli, infra, docs, other":     {"add-member", "shared", "--repo", "extra=path"},
-		`category "analysis" must be one of ui, service, batch, library, contract, cli, infra, docs, other`: {"add-member", "shared", "--repo", "extra=path", "--category", "analysis"},
-		"a category is required: one of ui,": {"add-member", "shared", "--repo", "extra=path", "--category", ""},
-	} {
-		if _, _, err := executeProjectCommand(t, services, args...); err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("%v: %v", args, err)
-		}
+	if _, _, err := executeProjectCommand(t, services, "add-member", "shared", "--repo", "extra=path", "--category", "analysis"); err == nil || !strings.Contains(err.Error(), `category "analysis" must be one of ui, service, batch, library, contract, cli, infra, docs, other`) {
+		t.Fatalf("unknown category: %v", err)
 	}
 	if calls != 2 {
 		t.Fatalf("calls = %d", calls)
+	}
+	// A member without a category is left to the Project to accept: only a planning companion may be one.
+	var forwarded []workspace.RepoInput
+	services.addMember = func(id workspace.ProjectID, repo workspace.RepoInput) (workspace.ProjectResult, error) {
+		forwarded = append(forwarded, repo)
+		return workspace.ProjectResult{Project: workspace.ProjectRecord{ID: id}}, nil
+	}
+	for _, args := range [][]string{{"add-member", "shared", "--repo", "plan=path"}, {"add-member", "shared", "--repo", "plan=path", "--category", ""}} {
+		if _, _, err := executeProjectCommand(t, services, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if want := []workspace.RepoInput{{RepoID: "plan", Path: "path"}, {RepoID: "plan", Path: "path"}}; !reflect.DeepEqual(forwarded, want) {
+		t.Fatalf("forwarded %#v", forwarded)
 	}
 }
 

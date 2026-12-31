@@ -535,7 +535,7 @@ func TestAddProjectWithoutRepositoriesThenAddsTheFirstMember(t *testing.T) {
 	if err != nil || shown.Project.ID != "trip" || len(shown.Repos) != 0 {
 		t.Fatalf("show = %#v, %v", shown, err)
 	}
-	added, err := AddProjectMember(d, "trip", RepoInput{RepoID: "api", Path: "api/main"})
+	added, err := AddProjectMember(d, "trip", RepoInput{RepoID: "api", Path: "api/main", Category: "service"})
 	if err != nil || !reflect.DeepEqual(added.Project.RepoIDs, []RepoID{"api"}) {
 		t.Fatalf("first member = %#v, %v", added, err)
 	}
