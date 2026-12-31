@@ -12,6 +12,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/machine"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
@@ -291,6 +292,7 @@ func init() {
 			return filepath.Join(home, filepath.FromSlash(machine.LabelsFile)), err
 		}))
 	queue := systemMachineQueue()
-	group.AddCommand(newMachineRunCommand(queue), newMachineQueueCommand(queue))
+	group.AddCommand(newMachineRunCommand(queue), newMachineQueueCommand(queue),
+		newMachineCallsCommand(readMachineCalls(workspace.SystemDependencies(), systemAbsoluteStateDirectory), time.Now))
 	RootCmd.AddCommand(group)
 }

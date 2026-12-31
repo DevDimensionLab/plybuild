@@ -85,6 +85,24 @@ func TestRunningFindsARunningRunByItsIDWhileItsLockIsHeld(t *testing.T) {
 	}
 }
 
+func TestFindGivesARunByItsIDWhateverItsStatus(t *testing.T) {
+	store, job := loopFixture(t)
+	done := "zyxwvutsrqponmlkjihgfedcba"
+	run := Run{Kind: RunKind, SchemaVersion: 1, ID: done, Project: "test", Job: job.ID, Status: OK, StartedAt: time.Now().UTC()}
+	if err := writeJSON(filepath.Join(store.root, "runs", job.ID, done+".json"), run); err != nil {
+		t.Fatal(err)
+	}
+	found, ok, err := store.Find(done)
+	if err != nil || !ok || found.Job != job.ID || found.Status != OK {
+		t.Fatalf("find = %+v, %t, %v", found, ok, err)
+	}
+	for _, id := range []string{"abcdefghijklmnopqrstuvwxyz", "", "../" + done} {
+		if run, ok, err := store.Find(id); err != nil || ok {
+			t.Fatalf("%q = %+v, %t, %v", id, run, ok, err)
+		}
+	}
+}
+
 func TestInterruptedWakeEndsSkipStreak(t *testing.T) {
 	store, job := loopFixture(t)
 	at := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)

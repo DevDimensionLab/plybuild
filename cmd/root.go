@@ -20,6 +20,8 @@ import (
 	"flag"
 	"fmt"
 	"github.com/devdimensionlab/plybuild/internal/buildinfo"
+	"github.com/devdimensionlab/plybuild/internal/calls"
+	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/pkg/config"
 	"github.com/devdimensionlab/plybuild/pkg/context"
@@ -35,8 +37,11 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
 var version = buildinfo.Version
@@ -67,8 +72,17 @@ var RootCmd = &cobra.Command{
 // boundary. Cobra's legacy diagnostic text is preserved without letting Cobra
 // select the process exit behavior.
 func ExecuteE() error {
+	started := time.Now()
 	takeLoopResult()
+	out := &countingWriter{w: RootCmd.OutOrStdout()}
+	RootCmd.SetOut(out)
+	executed, err := executeRoot()
+	RootCmd.SetOut(out.w)
+	recordCall(started, executed, err, out.n)
+	return err
+}
 
+func executeRoot() (*cobra.Command, error) {
 	silenceErrors := RootCmd.SilenceErrors
 	silenceUsage := RootCmd.SilenceUsage
 	RootCmd.SilenceErrors = true
@@ -78,16 +92,16 @@ func ExecuteE() error {
 	RootCmd.SilenceUsage = silenceUsage
 
 	if errors.Is(err, errCommandComplete) {
-		return nil
+		return executed, nil
 	}
 	if err != nil {
 		if diagnostic := taskwork.RegistryError(err); diagnostic != nil && executed != nil {
 			format, _ := executed.Flags().GetString("format")
 			if format == "json" {
 				if writeErr := json.NewEncoder(executed.ErrOrStderr()).Encode(diagnostic); writeErr != nil {
-					return writeErr
+					return executed, writeErr
 				}
-				return err
+				return executed, err
 			}
 		}
 		RootCmd.PrintErrln("Error:", err.Error())
@@ -95,7 +109,43 @@ func ExecuteE() error {
 			RootCmd.PrintErrf("Run '%v --help' for usage.\n", executed.CommandPath())
 		}
 	}
-	return err
+	return executed, err
+}
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func recordCall(started time.Time, executed *cobra.Command, err error, stdoutBytes int64) {
+	command := ""
+	if executed != nil {
+		command = strings.TrimPrefix(strings.TrimPrefix(executed.CommandPath(), RootCmd.Name()), " ")
+	}
+	actor := ""
+	if provider, session, sessionErr := optionalAgentSession(); sessionErr == nil && session != "" {
+		actor = provider + ":" + session
+	}
+	line := calls.Line{At: started, Command: command, Caller: calls.Caller(os.Getenv(calls.CallerEnv), os.Getenv(loop.RunIDEnv), actor),
+		DurationMS: time.Since(started).Milliseconds(), Exit: ExitCode(err), Error: calls.ErrorCode(err), StdoutBytes: stdoutBytes}
+	dir, writeErr := callsDirectory()
+	if writeErr == nil {
+		writeErr = calls.Append(dir, line)
+	}
+	if writeErr != nil {
+		fmt.Fprintln(RootCmd.ErrOrStderr(), "warning: the call was not logged:", writeErr)
+	}
+}
+
+func callsDirectory() (string, error) {
+	state, err := systemAbsoluteStateDirectory()
+	return filepath.Join(state, filepath.FromSlash(calls.Dir)), err
 }
 
 // Execute preserves the original public API while leaving process termination

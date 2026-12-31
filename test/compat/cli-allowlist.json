@@ -22014,6 +22014,89 @@
         "flags": [
           {
             "annotations": {},
+            "default": "30m",
+            "deprecated": "",
+            "hidden": false,
+            "name": "bucket",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "length of each period, whole minutes such as 30m"
+          },
+          {
+            "annotations": {},
+            "default": "text",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (text or json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for calls"
+          },
+          {
+            "annotations": {},
+            "default": "24h",
+            "deprecated": "",
+            "hidden": false,
+            "name": "since",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "how far back to read, a duration such as 24h"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Count the runs of ply on this machine per period and caller, and per command and caller with mean and 95th percentile duration and the bytes written to stdout.\nEvery run of ply appends one JSON line when the command is done: at (start, RFC 3339 UTC), command (the command path without ply, such as backlog queue list), caller, duration_ms, exit, error (Ply's error code, or null) and stdout_bytes (what the command wrote through its output; legacy commands that print directly to the terminal count less). Arguments, flag values and content are never logged.\nThe lines are in $XDG_STATE_HOME/ply/calls/YYYY-MM-DD.jsonl (by default below ~/.local/state), one file per UTC day. When the day's file is created, files older than 7 days are deleted. A run whose line cannot be written prints a warning on stderr and keeps its result and exit code.\ncaller is the first rule that holds: env:<value> from PLY_CALLER when it is a short token [a-z0-9-]{1,40}; loop-run:<id> from PLY_LOOP_RUN_ID; <provider>:<session> from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID; otherwise owner. No file is read to find it.\nThe read shows the caller by name: env:<value> as <value>, loop-run:<id> as loop:<job> from the ply loop run records of the workspace's Projects (loop when the run is not found), a session as its name in the agent register (the session when it has none), and owner as owner.\n--format json prints PlyMachineCalls@1: from, to, bucket_minutes, buckets (start, caller, calls; one row per period and caller with calls), commands (command, caller, calls, mean_ms, p95_ms, stdout_bytes) and unreadable (file, and line when one line could not be read).",
+        "path": "ply machine calls",
+        "runnable": true,
+        "short": "Show how many calls went to ply over time and from whom",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "calls"
+      },
+      "kind": "command_added",
+      "path": "ply machine calls"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
+        "example": "",
+        "flags": [
+          {
+            "annotations": {},
             "default": "[]",
             "deprecated": "",
             "hidden": false,

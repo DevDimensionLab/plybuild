@@ -192,6 +192,25 @@ var runIDPattern = regexp.MustCompile(`^[a-z2-7]{26}$`)
 // running record whose lock is free was left by a runner that died. The
 // agent of a run gets the ID in PLY_LOOP_RUN_ID.
 func (s Store) Running(runID string) (Run, bool, error) {
+	run, found, err := s.Find(runID)
+	if err != nil || !found || run.Status != Running {
+		return Run{}, false, err
+	}
+	lock, err := s.lock(run.Job, true)
+	if errors.Is(err, filelock.ErrBusy) {
+		return run, true, nil
+	}
+	if err != nil {
+		return Run{}, false, err
+	}
+	if failure := lock.Release(); failure != nil {
+		return Run{}, false, failure
+	}
+	return Run{}, false, nil
+}
+
+// Find returns the run with this ID in any job of the Project, whatever its status.
+func (s Store) Find(runID string) (Run, bool, error) {
 	if !runIDPattern.MatchString(runID) {
 		return Run{}, false, nil
 	}
@@ -210,20 +229,9 @@ func (s Store) Running(runID string) (Run, bool, error) {
 		} else if err != nil {
 			return Run{}, false, err
 		}
-		if run.Project != s.project || run.Job != dir.Name() || run.ID != runID || run.Kind != RunKind || run.Status != Running {
-			continue
-		}
-		lock, err := s.lock(run.Job, true)
-		if errors.Is(err, filelock.ErrBusy) {
+		if run.Project == s.project && run.Job == dir.Name() && run.ID == runID && run.Kind == RunKind {
 			return run, true, nil
 		}
-		if err != nil {
-			return Run{}, false, err
-		}
-		if failure := lock.Release(); failure != nil {
-			return Run{}, false, failure
-		}
-		return Run{}, false, nil
 	}
 	return Run{}, false, nil
 }

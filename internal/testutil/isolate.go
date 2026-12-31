@@ -79,7 +79,7 @@ func Isolate(m *testing.M) int {
 // sessionVariables are the variables besides PLY_AGENT_* that describe the
 // agent session, loop run or Herdr pane a suite is started from.
 var sessionVariables = []string{
-	"PLY_ACTOR", "PLY_LOOP_RUN_ID", "PLY_LOOP_RESULT", "PLY_SLACK_WEBHOOK_URL",
+	"PLY_ACTOR", "PLY_CALLER", "PLY_LOOP_RUN_ID", "PLY_LOOP_RESULT", "PLY_SLACK_WEBHOOK_URL",
 	"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
 	"HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_WORKSPACE_ID",
 }
