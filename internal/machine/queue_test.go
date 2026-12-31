@@ -1170,3 +1170,33 @@ func TestRunCommandThatStopsOnASignalEndsOnlyWhenItsWholeGroupIsStopped(t *testi
 		return errors.Is(err, syscall.ESRCH), fmt.Sprint(err)
 	})
 }
+
+func TestTheQueueBelongsToTheAccountWhateverHomeAndStateSay(t *testing.T) {
+	env := map[string]string{"HOME": "/elsewhere", "XDG_STATE_HOME": "/elsewhere/state"}
+	getenv := func(name string) string { return env[name] }
+	account := func() (string, error) { return "/Users/someone", nil }
+	if got, err := DefaultQueueDir(getenv, account); err != nil || got != "/Users/someone/.local/state/ply/machine-queue" {
+		t.Fatalf("with HOME and XDG_STATE_HOME of a test: %q, %v", got, err)
+	}
+	env[QueueDirEnv] = "/sandbox/queue"
+	if got, err := DefaultQueueDir(getenv, account); err != nil || got != "/sandbox/queue" {
+		t.Fatalf("with %s: %q, %v", QueueDirEnv, got, err)
+	}
+	env[QueueDirEnv] = "relative/queue"
+	if got, err := DefaultQueueDir(getenv, account); err == nil {
+		t.Fatalf("with a relative %s: %q", QueueDirEnv, got)
+	}
+}
+
+func TestAccountHomeIsNotTheHomeOfTheEnvironment(t *testing.T) {
+	home, err := AccountHome()
+	if err != nil || !filepath.IsAbs(home) || home == os.Getenv("HOME") {
+		t.Fatalf("account home %q, %v; HOME of the isolated test is %q", home, err, os.Getenv("HOME"))
+	}
+}
+
+func TestAnIsolatedTestHasAQueueOfItsOwn(t *testing.T) {
+	if dir := os.Getenv(QueueDirEnv); !strings.HasPrefix(dir, os.Getenv("TMPDIR")+string(filepath.Separator)) {
+		t.Fatalf("%s = %q, not inside the test's directory %s", QueueDirEnv, dir, os.Getenv("TMPDIR"))
+	}
+}

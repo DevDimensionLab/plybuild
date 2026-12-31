@@ -66,6 +66,12 @@ func Isolate(m *testing.M) int {
 				return 1
 			}
 		}
+		if !within(os.Getenv("PLY_MACHINE_QUEUE_DIR"), root) {
+			if err := os.Setenv("PLY_MACHINE_QUEUE_DIR", filepath.Join(root, "machine-queue")); err != nil {
+				fmt.Fprintf(os.Stderr, "testutil.Isolate: %v\n", err)
+				return 1
+			}
+		}
 		if !within(os.Getenv("PLY_WORKSPACE_CEILING"), root) {
 			if err := os.Setenv("PLY_WORKSPACE_CEILING", root); err != nil {
 				fmt.Fprintf(os.Stderr, "testutil.Isolate: %v\n", err)

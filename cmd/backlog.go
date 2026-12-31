@@ -85,7 +85,7 @@ func systemPipelineReaders() pipelineReaders {
 			return readPipelineAgents(systemAgentRegisterDependencies(), project)
 		},
 		jobs: func() (machine.Queue, error) {
-			dir, err := machine.DefaultQueueDir(os.Getenv, os.UserHomeDir)
+			dir, err := machine.DefaultQueueDir(os.Getenv, machine.AccountHome)
 			if err != nil {
 				return machine.Queue{}, err
 			}

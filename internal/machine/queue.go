@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -112,9 +113,36 @@ type QueuePlace struct {
 	job       jobFile
 }
 
-// DefaultQueueDir is $XDG_STATE_HOME/ply/machine-queue, by default below ~/.local/state.
-func DefaultQueueDir(getenv func(string) string, home func() (string, error)) (string, error) {
-	return stateDir(getenv, home, QueueDir)
+// QueueDirEnv moves the queue, so an isolated test has a queue of its own.
+const QueueDirEnv = "PLY_MACHINE_QUEUE_DIR"
+
+// DefaultQueueDir is the queue below the user account's home directory,
+// whatever HOME and XDG_STATE_HOME say, or QueueDirEnv when set.
+func DefaultQueueDir(getenv func(string) string, accountHome func() (string, error)) (string, error) {
+	if dir := getenv(QueueDirEnv); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return "", fmt.Errorf("%s must be an absolute path, not %q", QueueDirEnv, dir)
+		}
+		return dir, nil
+	}
+	home, err := accountHome()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "state", filepath.FromSlash(QueueDir)), nil
+}
+
+// AccountHome is the home directory of the user account that runs Ply, read
+// from the account and not from HOME.
+func AccountHome() (string, error) {
+	account, err := user.Current()
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(account.HomeDir) {
+		return "", fmt.Errorf("the home directory of user %s is not an absolute path: %q", account.Username, account.HomeDir)
+	}
+	return account.HomeDir, nil
 }
 
 // ValidJobKind accepts a short identifier of lower-case letters, digits and hyphens.

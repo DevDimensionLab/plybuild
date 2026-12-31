@@ -16,7 +16,7 @@ func TestIsolateKeepsHomeTemporaryAndWorkspaceInsideOneDirectory(t *testing.T) {
 	if ceiling == "" || !filepath.IsAbs(ceiling) {
 		t.Fatalf("PLY_WORKSPACE_CEILING = %q", ceiling)
 	}
-	for _, name := range []string{"HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"} {
+	for _, name := range []string{"HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "PLY_MACHINE_QUEUE_DIR"} {
 		if dir := os.Getenv(name); !strings.HasPrefix(dir, ceiling+string(filepath.Separator)) {
 			t.Fatalf("%s = %q, not inside %s", name, dir, ceiling)
 		}
