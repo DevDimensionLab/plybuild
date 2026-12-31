@@ -1905,10 +1905,14 @@ type backlogItemView struct {
 	Phase         backlog.Phase      `json:"phase,omitempty"`
 	Automation    backlog.Automation `json:"automation,omitempty"`
 	AutomationWhy string             `json:"automation_why,omitempty"`
+	Directions    []string           `json:"directions"`
 }
 
 func newBacklogItemView(item backlog.Item, phase backlog.Phase) backlogItemView {
-	view := backlogItemView{Item: item, Phase: phase}
+	view := backlogItemView{Item: item, Phase: phase, Directions: item.Directions}
+	if view.Directions == nil {
+		view.Directions = []string{}
+	}
 	if latest, ok := item.LatestAssessment(); ok {
 		view.Automation, view.AutomationWhy = latest.Automation(), latest.Why
 	}
@@ -1919,7 +1923,6 @@ type backlogAttachedItemView struct {
 	backlogItemView
 	File        *backlogFileView        `json:"file,omitempty"`
 	Attachments []backlogAttachmentView `json:"attachments,omitempty"`
-	Directions  []string                `json:"directions"`
 }
 
 func newBacklogAttachedItemView(store backlog.Store, item backlog.Item, phase backlog.Phase, attachments []backlog.Attachment) (backlogAttachedItemView, error) {
@@ -1927,10 +1930,7 @@ func newBacklogAttachedItemView(store backlog.Store, item backlog.Item, phase ba
 	if err != nil {
 		return backlogAttachedItemView{}, err
 	}
-	view := backlogAttachedItemView{backlogItemView: newBacklogItemView(item, phase), Attachments: views, Directions: item.Directions}
-	if view.Directions == nil {
-		view.Directions = []string{}
-	}
+	view := backlogAttachedItemView{backlogItemView: newBacklogItemView(item, phase), Attachments: views}
 	if item.File != nil {
 		path, state, err := store.FileState(item)
 		if err != nil {

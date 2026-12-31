@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/devdimensionlab/plybuild/internal/origin"
 )
@@ -69,7 +71,7 @@ func (d Directions) Add(name, description string, examples []string) (Direction,
 	if err != nil {
 		return Direction{}, err
 	}
-	if err := checkText(description); err != nil {
+	if description, err = checkDirectionDescription(description); err != nil {
 		return Direction{}, err
 	}
 	if examples, err = checkDirectionExamples(examples); err != nil {
@@ -95,7 +97,7 @@ func (d Directions) Add(name, description string, examples []string) (Direction,
 			continue
 		}
 		direction := Direction{ID: id, Name: name, Description: description, Examples: examples, Active: true,
-			Log: []DirectionChange{{At: now.Format(timestampStyle), By: d.store.creator, Active: true}}}
+			Log: []DirectionChange{{At: now.Format(directionTimeStyle), By: d.store.creator, Active: true}}}
 		return direction, d.write(direction)
 	}
 	return Direction{}, errNoUniqueID
@@ -114,8 +116,9 @@ func (d Directions) Edit(id string, edit DirectionEdit) (Direction, error) {
 			return Direction{}, err
 		}
 	}
+	var description string
 	if edit.Description != nil {
-		if err := checkText(*edit.Description); err != nil {
+		if description, err = checkDirectionDescription(*edit.Description); err != nil {
 			return Direction{}, err
 		}
 	}
@@ -129,7 +132,7 @@ func (d Directions) Edit(id string, edit DirectionEdit) (Direction, error) {
 			direction.Name = name
 		}
 		if edit.Description != nil {
-			direction.Description = *edit.Description
+			direction.Description = description
 		}
 		if edit.Examples != nil {
 			direction.Examples = examples
@@ -146,7 +149,7 @@ func (d Directions) SetActive(id string, active bool) (Direction, error) {
 			return invalidArguments("direction " + id + " is already " + DirectionState(active))
 		}
 		direction.Active = active
-		direction.Log = append(direction.Log, DirectionChange{At: d.store.now().UTC().Format(timestampStyle), By: d.store.creator, Active: active})
+		direction.Log = append(direction.Log, DirectionChange{At: d.store.now().UTC().Format(directionTimeStyle), By: d.store.creator, Active: active})
 		return nil
 	})
 }
@@ -197,8 +200,8 @@ func (d Directions) List() (DirectionList, error) {
 	}
 	sort.Slice(list.Items, func(i, j int) bool {
 		a, b := list.Items[i], list.Items[j]
-		if a.Log[0].At != b.Log[0].At {
-			return a.Log[0].At < b.Log[0].At
+		if at := directionTime(a).Compare(directionTime(b)); at != 0 {
+			return at < 0
 		}
 		return a.ID < b.ID
 	})
@@ -325,7 +328,7 @@ func (d Directions) read(id string) (Direction, error) {
 		return Direction{}, itemInvalid("id does not match file name")
 	case nameErr != nil:
 		return Direction{}, itemInvalid("invalid name")
-	case checkText(direction.Description) != nil:
+	case !validDirectionDescription(direction.Description):
 		return Direction{}, itemInvalid("invalid description")
 	case examplesErr != nil:
 		return Direction{}, itemInvalid("invalid examples")
@@ -371,4 +374,25 @@ func checkDirectionExamples(examples []string) ([]string, error) {
 
 func directionNotFound(id string) error {
 	return &Error{Class: ClassItemNotFound, Detail: "direction " + id}
+}
+
+const directionTimeStyle = time.RFC3339Nano
+
+func directionTime(direction Direction) time.Time {
+	at, _ := time.Parse(time.RFC3339Nano, direction.Log[0].At)
+	return at
+}
+
+func checkDirectionDescription(text string) (string, error) {
+	if !validDirectionDescription(text) {
+		return "", invalidArguments("description must be UTF-8 of at most 64 KiB")
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", nil
+	}
+	return text, nil
+}
+
+func validDirectionDescription(text string) bool {
+	return utf8.ValidString(text) && len(text) <= maxTextBytes
 }

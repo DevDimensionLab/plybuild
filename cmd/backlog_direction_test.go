@@ -184,8 +184,6 @@ func TestBacklogDirectionCommandsRefuseInvalidArguments(t *testing.T) {
 		_, err := f.run("Text", args...)
 		requireBacklogClass(t, err, backlog.ClassInvalidArguments)
 	}
-	_, err := f.run("", "direction", "add", "--project", "ply", "--name", "Name")
-	requireBacklogClass(t, err, backlog.ClassInvalidArguments)
 	if _, err := os.Stat(filepath.Join(f.roots["ply"], "data", "backlog-directions")); !os.IsNotExist(err) {
 		t.Fatalf("directions directory = %v", err)
 	}
@@ -295,8 +293,8 @@ func TestPlannerStartAndBacklogRoundNameTheActiveDirections(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Directions added in the same second have no order among them.
-	lines := []string{"\n- Fewer manual steps: Agents finish work alone.", "\n- Speed: Faster start"}
+	add("", "Without description")
+	lines := "\n- Fewer manual steps: Agents finish work alone.\n- Speed: Faster start\n- Without description"
 	prompt, err := runPlanAgent(t, d, "planner", "--project", "a", "--print-prompt")
 	if err != nil {
 		t.Fatal(err)
@@ -304,14 +302,38 @@ func TestPlannerStartAndBacklogRoundNameTheActiveDirections(t *testing.T) {
 	const header = "Follow the ply-backlog-review skill at start or with no selected work.\nPrioritize by the project's active directions:"
 	text, err = backlogRoundText(workspace.SystemDependenciesAt(root), "a", "20261104-47530e79")
 	const round = "Ta backlogsak 20261104-47530e79 fra køen etter ply-backlog-review, Woken with a backlog item\nPrioriter etter prosjektets aktive utviklingsmål:"
-	for _, order := range [][]string{lines, {lines[1], lines[0]}} {
-		joined := strings.Join(order, "")
-		if strings.Contains(prompt, header+joined+"\nRepository-specific instructions.") {
-			if err != nil || text != round+joined {
-				t.Fatalf("round = %q, %v; want %q", text, err, round+joined)
-			}
-			return
+	if !strings.Contains(prompt, header+lines+"\nRepository-specific instructions.") {
+		t.Fatalf("prompt = %s; want %q with %q", prompt, header, lines)
+	}
+	if err != nil || text != round+lines {
+		t.Fatalf("round = %q, %v; want %q", text, err, round+lines)
+	}
+}
+
+func TestBacklogDirectionWithoutADescriptionIsAddedAndADescriptionCanBeCleared(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	added := decodeBacklogDirection(t, f.success(t, "", "direction", "add", "--project", "ply", "--name", "Name", "--format", "json"))
+	if added.Description != "" || added.Name != "Name" {
+		t.Fatalf("add without description = %+v", added)
+	}
+	described := decodeBacklogDirection(t, f.success(t, "Text\n", "direction", "add", "--project", "ply", "--name", "Described", "--format", "json"))
+	cleared := decodeBacklogDirection(t, f.success(t, "", "direction", "edit", described.ID, "--project", "ply", "--clear-description", "--format", "json"))
+	if cleared.Description != "" || cleared.Name != "Described" {
+		t.Fatalf("clear description = %+v", cleared)
+	}
+	_, err := f.run("Text\n", "direction", "edit", described.ID, "--project", "ply", "--clear-description")
+	requireBacklogClass(t, err, backlog.ClassInvalidArguments)
+}
+
+func TestBacklogWritesOnAnItemWithoutDirectionsEchoAnEmptyList(t *testing.T) {
+	f := newBacklogFixture(t, "ply")
+	flags := []string{"--project", "ply", "--format", "json"}
+	item := decodeBacklogItem(t, f.success(t, "details", append([]string{"add", "--no-repo", "--agent", backlogTestAgent, "--title", "Item"}, flags...)...)).ID
+	direction := decodeBacklogDirection(t, f.success(t, "Text", append([]string{"direction", "add", "--name", "A"}, flags...)...)).ID
+	f.success(t, "", append([]string{"directions", item, direction}, flags...)...)
+	for _, args := range [][]string{{"directions", item, "--clear"}, {"priority", item, "5"}} {
+		if raw := f.success(t, "", append(args, flags...)...); !strings.Contains(raw, `"directions": []`) {
+			t.Fatalf("%v echo without directions: %s", args, raw)
 		}
 	}
-	t.Fatalf("prompt = %s; want %q with %q", prompt, header, lines)
 }

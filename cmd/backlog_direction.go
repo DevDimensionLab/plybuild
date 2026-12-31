@@ -41,11 +41,11 @@ func newBacklogDirectionCommands(c backlogDirectionContext) (*cobra.Command, *co
 	}
 	var name string
 	var examples []string
-	var clearExamples, activeOnly, clearDirections bool
+	var clearExamples, clearDescription, activeOnly, clearDirections bool
 	directionCommand := &cobra.Command{
 		Use:     "direction",
 		Short:   "Read and edit the project's directions: the development goals the plan agents prioritize by",
-		Long:    "Read and edit the directions of a project: the development goals the owner sets, which backlog items name with ply backlog directions and the plan agents prioritize by. Each direction lives as one JSON file in <project wrapper>/data/backlog-directions/<id>.json, with an ID of the same form as a backlog item's, and every write holds the backlog lock.\nA direction has id, name (one line), description (text from stdin), examples (short one-line texts, an empty list when none), active, and log: one entry {at, by, active} for each activation and deactivation, the first when the direction was added. by is who wrote the change, with the fields of created_by on an item (see ply backlog --help), and is left out when Ply cannot find them. A direction is never deleted.\nadd creates an active direction and logs its activation; the description is read from stdin. edit replaces the name with --name, the examples with --example (repeatable) or --clear-examples, and the description with the text on stdin when stdin is not a terminal and holds text. activate and deactivate log the change; a direction already in that state is refused. list gives every direction, the earliest added first, or with --active only the active ones, as JSON with kind " + backlog.DirectionsKind + ", project, items and invalid (unreadable direction files, as in ply backlog list). show, add, edit, activate and deactivate print the direction as stored.\nThe startup prompt of a plan agent and the backlog round message name each active direction with its name and the first line of its description.",
+		Long:    "Read and edit the directions of a project: the development goals the owner sets, which backlog items name with ply backlog directions and the plan agents prioritize by. Each direction lives as one JSON file in <project wrapper>/data/backlog-directions/<id>.json, with an ID of the same form as a backlog item's, and every write holds the backlog lock.\nA direction has id, name (one line), description (text from stdin; empty when stdin is a terminal, empty or blank), examples (short one-line texts, an empty list when none), active, and log: one entry {at, by, active} for each activation and deactivation, the first when the direction was added. by is who wrote the change, with the fields of created_by on an item (see ply backlog --help), and is left out when Ply cannot find them. A direction is never deleted.\nadd creates an active direction and logs its activation; the description is read from stdin. edit replaces the name with --name, the examples with --example (repeatable) or --clear-examples, and the description with the text on stdin when stdin is not a terminal and holds text, or removes it with --clear-description. activate and deactivate log the change; a direction already in that state is refused. list gives every direction, the earliest added first by the time of its first log entry (RFC 3339 with fractional seconds), or with --active only the active ones, as JSON with kind " + backlog.DirectionsKind + ", project, items and invalid (unreadable direction files, as in ply backlog list). show, add, edit, activate and deactivate print the direction as stored.\nThe startup prompt of a plan agent and the backlog round message name each active direction with its name and the first line of its description, or its name alone without a description.",
 		Example: "  echo 'Agents finish work without the owner' | ply backlog direction add --project ply --name 'Fewer manual steps' --example 'Deliver without asking'\n  ply backlog direction list --project ply --active --format json\n  ply backlog direction show --project ply 20261231-0a1b2c3d\n  echo 'New description' | ply backlog direction edit --project ply 20261231-0a1b2c3d --name 'New name'\n  ply backlog direction deactivate --project ply 20261231-0a1b2c3d",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
@@ -64,9 +64,11 @@ func newBacklogDirectionCommands(c backlogDirectionContext) (*cobra.Command, *co
 			if err != nil {
 				return err
 			}
-			text, err := c.readText(cmd)
-			if err != nil {
-				return err
+			text := ""
+			if !stdinIsTerminal(cmd.InOrStdin()) {
+				if text, err = c.readText(cmd); err != nil {
+					return err
+				}
 			}
 			direction, err := directions.Add(name, text, examples)
 			if err != nil {
@@ -78,7 +80,7 @@ func newBacklogDirectionCommands(c backlogDirectionContext) (*cobra.Command, *co
 	addCommand.Flags().StringVar(&name, "name", "", "one-line name of the direction")
 	addCommand.Flags().StringArrayVar(&examples, "example", nil, "short one-line example (repeatable)")
 	editCommand := c.addFlags(&cobra.Command{
-		Use:   "edit <direction-id> [--name <name>] [--example <text>]... [--clear-examples]",
+		Use:   "edit <direction-id> [--name <name>] [--example <text>]... [--clear-examples] [--clear-description]",
 		Short: "Replace the name, the examples or, with text on stdin, the description of a direction",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := c.validate(1)(cmd, args); err != nil {
@@ -108,8 +110,15 @@ func newBacklogDirectionCommands(c backlogDirectionContext) (*cobra.Command, *co
 					return err
 				}
 				if strings.TrimSpace(text) != "" {
+					if clearDescription {
+						return backlogInvalidArguments("give a description on stdin or --clear-description, not both")
+					}
 					edit.Description = &text
 				}
+			}
+			if clearDescription {
+				empty := ""
+				edit.Description = &empty
 			}
 			direction, err := directions.Edit(args[0], edit)
 			if err != nil {
@@ -121,6 +130,7 @@ func newBacklogDirectionCommands(c backlogDirectionContext) (*cobra.Command, *co
 	editCommand.Flags().StringVar(&name, "name", "", "new one-line name")
 	editCommand.Flags().StringArrayVar(&examples, "example", nil, "replace the examples with these (repeatable)")
 	editCommand.Flags().BoolVar(&clearExamples, "clear-examples", false, "remove all examples")
+	editCommand.Flags().BoolVar(&clearDescription, "clear-description", false, "remove the description")
 	activeCommand := func(use, short string, active bool) *cobra.Command {
 		return c.addFlags(&cobra.Command{
 			Use:   use,
@@ -289,7 +299,11 @@ func activeDirectionLines(d workspace.Dependencies, project string) (string, err
 	for _, direction := range list.Items {
 		if direction.Active {
 			first, _, _ := strings.Cut(strings.TrimSpace(direction.Description), "\n")
-			fmt.Fprintf(&lines, "\n- %s: %s", direction.Name, strings.TrimSpace(first))
+			if first = strings.TrimSpace(first); first == "" {
+				fmt.Fprintf(&lines, "\n- %s", direction.Name)
+			} else {
+				fmt.Fprintf(&lines, "\n- %s: %s", direction.Name, first)
+			}
 		}
 	}
 	return lines.String(), nil

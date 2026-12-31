@@ -65,7 +65,7 @@ func TestBacklogFileImportAcceptance(t *testing.T) {
 		t.Fatalf("item %s", raw)
 	}
 	stored, err := os.ReadFile(filepath.Join(backlogDir, item.ID+".json"))
-	if err != nil || string(stored) != raw {
+	if err != nil || writtenItemJSON(string(stored)) != raw {
 		t.Fatalf("item file %q differs from output: %v", stored, err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(downloads, "min spec.md")); !bytes.Equal(got, original) {

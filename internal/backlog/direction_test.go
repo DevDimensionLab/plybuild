@@ -1,10 +1,12 @@
 package backlog
 
 import (
+	"crypto/rand"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -83,7 +85,7 @@ func TestDirectionAddRefusesInvalidFieldsAndWritesNothing(t *testing.T) {
 		name, description string
 		examples          []string
 	}{
-		{"", "Text", nil}, {"Two\nlines", "Text", nil}, {"Name", " \n", nil},
+		{"", "Text", nil}, {"Two\nlines", "Text", nil}, {"Name", "\xff", nil},
 		{"Name", "Text", []string{""}}, {"Name", "Text", []string{"Two\nlines"}},
 	} {
 		_, err := directions.Add(tc.name, tc.description, tc.examples)
@@ -264,4 +266,48 @@ func TestAnItemStoredWithoutDirectionsReadsWithAnEmptyListAndInvalidOnesAreRefus
 	}
 	_, err := store.Read("20261104-00000002")
 	requireClass(t, err, ClassItemInvalid)
+}
+
+func TestADirectionWithoutADescriptionIsAcceptedOnAddAndEdit(t *testing.T) {
+	store := testStore(t)
+	store.random = rand.Reader
+	directions := testDirections(t, store)
+	for _, description := range []string{"", " \n"} {
+		added, err := directions.Add("Name "+strconv.Quote(description), description, nil)
+		if err != nil || added.Description != "" {
+			t.Fatalf("add with description %q = %+v, %v", description, added, err)
+		}
+		if read, err := directions.Read(added.ID); err != nil || read.Description != "" {
+			t.Fatalf("show = %+v, %v", read, err)
+		}
+	}
+	described, err := directions.Add("Described", "Text", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := ""
+	if edited, err := directions.Edit(described.ID, DirectionEdit{Description: &empty}); err != nil || edited.Description != "" || edited.Name != "Described" {
+		t.Fatalf("edit to no description = %+v, %v", edited, err)
+	}
+}
+
+func TestDirectionListKeepsTheOrderOfDirectionsAddedInTheSameSecond(t *testing.T) {
+	store := testStore(t, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x01)
+	directions := testDirections(t, store)
+	var added []Direction
+	for i, name := range []string{"First", "Second", "Third"} {
+		store.now = func() time.Time { return fixedTime.Add(time.Duration(i) * time.Millisecond) }
+		direction, err := store.Directions(directions.dir).Add(name, "Text", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		added = append(added, direction)
+	}
+	if !(added[0].ID > added[1].ID && added[1].ID > added[2].ID) {
+		t.Fatalf("IDs %s %s %s should sort against the order they were added", added[0].ID, added[1].ID, added[2].ID)
+	}
+	list, err := directions.List()
+	if err != nil || !reflect.DeepEqual(list.Items, added) {
+		t.Fatalf("list = %+v, %v; want %+v", list.Items, err, added)
+	}
 }

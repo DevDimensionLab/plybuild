@@ -130,6 +130,10 @@ func snapshotTree(t *testing.T, roots map[string]string) map[string]string {
 // shownItemJSON is item JSON as a command printed or stored it, the way show
 // prints it: with the computed phase after the stored fields, and then the
 // item's directions, here none.
+func writtenItemJSON(item string) string {
+	return strings.TrimSuffix(item, "\n}\n") + ",\n  \"directions\": []\n}\n"
+}
+
 func shownItemJSON(item, phase string) string {
 	stored := strings.TrimSuffix(strings.TrimSuffix(item, "\n}\n"), ",\n  \"directions\": []")
 	return stored + ",\n  \"phase\": \"" + phase + "\",\n  \"directions\": []\n}\n"
@@ -189,7 +193,7 @@ func TestBacklogAddShowNoteListUseSelectedProjectRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if added != string(file) {
+	if added != writtenItemJSON(string(file)) {
 		t.Fatalf("add stdout differs from item file:\n%s\n%s", added, file)
 	}
 	if shown := f.success(t, "", "show", "--project", "ply", item.ID, "--format", "json"); shown != shownItemJSON(string(file), "new") {
@@ -209,7 +213,7 @@ func TestBacklogAddShowNoteListUseSelectedProjectRoot(t *testing.T) {
 		noted.Text != item.Text || noted.CreatedAt != item.CreatedAt || noted.Title != item.Title {
 		t.Fatalf("noted item = %#v", noted)
 	}
-	if file, _ := os.ReadFile(filepath.Join(f.roots["ply"], "data", "backlog", item.ID+".json")); second != string(file) {
+	if file, _ := os.ReadFile(filepath.Join(f.roots["ply"], "data", "backlog", item.ID+".json")); second != writtenItemJSON(string(file)) {
 		t.Fatalf("note stdout differs from item file:\n%s\n%s", second, file)
 	}
 	list := decodeBacklogList(t, f.success(t, "", "list", "--project", "ply", "--format", "json"))
@@ -319,7 +323,7 @@ func TestBacklogStatusSetsEveryValueAndRepeatsWithoutWriting(t *testing.T) {
 		}
 		after, _ := os.ReadFile(path)
 		afterInfo, _ := os.Stat(path)
-		if step.write && out != string(after) {
+		if step.write && out != writtenItemJSON(string(after)) {
 			t.Fatalf("status %s file = %s, want %s", step.value, after, out)
 		}
 		if !step.write && (string(after) != string(file) || !afterInfo.ModTime().Equal(info.ModTime())) {
@@ -1041,7 +1045,7 @@ func TestBacklogShowJSONGivesFilePathAndState(t *testing.T) {
 	directory := filepath.Join(f.roots["ply"], "data", "backlog")
 	added := f.success(t, "", "add", "--no-repo", "--agent", backlogTestAgent, "--project", "ply", "--title", "Spec", "--file", source, "--format", "json")
 	item := decodeBacklogItem(t, added)
-	if stored, err := os.ReadFile(filepath.Join(directory, item.ID+".json")); err != nil || string(stored) != added {
+	if stored, err := os.ReadFile(filepath.Join(directory, item.ID+".json")); err != nil || writtenItemJSON(string(stored)) != added {
 		t.Fatalf("add json = %s, stored %s: %v", added, stored, err)
 	}
 	copied := filepath.Join(directory, "files", item.ID, "spec.md")
