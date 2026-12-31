@@ -203,6 +203,10 @@ func BoundSession(refs []string) string {
 	return ""
 }
 
+// CompactionPreparationRef marks a loop job's request to prepare for
+// compaction; marking it done is the agent's answer that it is prepared.
+const CompactionPreparationRef = "ply:PLAN-358/evening-compaction"
+
 // plySenders are the prefixes of the senders of Ply's own messages: a ply
 // loop job (loop:<job>) and a Ply command (ply:<command>). No agent name has
 // a colon.

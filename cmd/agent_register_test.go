@@ -363,6 +363,40 @@ func TestAgentCloseReleasesPlannerMessageBeforeSuccessorRegisters(t *testing.T) 
 	}
 }
 
+func TestAgentCloseArchivesLoopMessagesToThePlanner(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	registerSession(t, "old", "")
+	cwd := filepath.Join(root, "a", "app")
+	herdr := &fakeAgentHerdr{
+		agents: []agentwork.Observation{herdrAgent("claude", "old", "w1:p1", "w1:t1", cwd)},
+		tabs:   []agentwork.Tab{{Workspace: "w1", ID: "w1:t1"}},
+	}
+	agentHelloJSON(t, herdr, cwd, "--name", "plan", "--role", "planner", "--project", "a", "--repo", "a-app")
+	messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	add := func(from string, refs ...string) assignment.Assignment {
+		msg, err := messages.AddMessage("T", "text", []string{"a-app"}, nil, "plan", from, append([]string{"loop:a/backlog-round-plan"}, refs...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	taken, untaken, owner := add("loop:backlog-round-plan"), add("loop:backlog-round-plan"), add("owner")
+	preparation := add("loop:backlog-round-plan", eveningRef)
+	for _, msg := range []assignment.Assignment{taken, owner, preparation} {
+		if _, err := messages.Take(msg.ID, 0, "claude:old"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runAgentRegister(t, herdr, cwd, "close", "plan", "--project", "a", "--force"); err != nil {
+		t.Fatal(err)
+	}
+	for msg, want := range map[string]assignment.State{taken.ID: assignment.StateDone, untaken.ID: assignment.StateDone, owner.ID: assignment.StateAvailable, preparation.ID: assignment.StateAvailable} {
+		if life, err := messages.Lifecycle(msg); err != nil || life.State != want {
+			t.Fatalf("%s after close: %+v, %v, want %s", msg, life, err, want)
+		}
+	}
+}
+
 func TestAgentCloseRequiresTheTabToBeGone(t *testing.T) {
 	herdr, cwd := registerAgentWithTab(t)
 	loopGit(t, cwd, "init")

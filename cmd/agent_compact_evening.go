@@ -21,7 +21,7 @@ import (
 
 const (
 	eveningSender = "loop:compact-evening"
-	eveningRef    = "ply:PLAN-358/evening-compaction"
+	eveningRef    = agentmessage.CompactionPreparationRef
 	eveningTitle  = "Forbered komprimering: skriv det du har lært"
 	eveningText   = "Skriv det du har lært etter skillen ply-agent-self-learning, og si fra at du er klar for " +
 		"komprimering ved å markere denne meldingen done (ply assignment done). Ply komprimerer deg " +

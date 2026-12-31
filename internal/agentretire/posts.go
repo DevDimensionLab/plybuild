@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
@@ -133,10 +134,14 @@ func retireAgentMessages(project workspace.ProjectRecord, group agentregister.Re
 		}
 		successors := remaining[message.To]
 		bound := agentmessage.BoundSession(message.Refs)
+		fromLoop := strings.HasPrefix(message.From, "loop:") && !slices.Contains(message.Refs, agentmessage.CompactionPreparationRef)
 		if message.Actor != "" {
 			holder := dead[message.Actor]
 			if holder.Name != message.To {
 				return message.State
+			}
+			if holder.Role == agentregister.RolePlanner && fromLoop {
+				return assignment.StateDone
 			}
 			if holder.Role == agentregister.RolePlanner && len(successors) == 0 {
 				return assignment.StateAvailable
@@ -145,6 +150,9 @@ func retireAgentMessages(project workspace.ProjectRecord, group agentregister.Re
 		unknownSuccessor := group.IncompleteRegister && dead[bound].Actor == ""
 		if message.Actor != "" && (unknownSuccessor || successors[bound] || (bound == "" && len(successors) > 0)) {
 			return assignment.StateAvailable
+		}
+		if fromLoop && message.Actor == "" && !group.IncompleteRegister && plannerNames[message.To] && len(successors) == 0 {
+			return assignment.StateDone
 		}
 		if bound != "" {
 			if r := dead[bound]; r.Name == message.To && r.Role != agentregister.RolePlanner {
