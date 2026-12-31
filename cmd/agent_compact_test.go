@@ -210,6 +210,23 @@ func TestAgentCompactRunFromALoopRunIsRequestedByTheJob(t *testing.T) {
 	}
 }
 
+func TestAgentCompactRunWithoutAnAgentSessionIsRequestedByTheOwner(t *testing.T) {
+	root, herdr := compactWorld(t)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	if out, err := runCompact(t, herdr, root, "compact", "run", "b-plan"); err != nil || out != "b-plan compacted context 10% -> 0%\n" {
+		t.Fatalf("run %q, %v", out, err)
+	}
+	log := compactLogJSON(t, herdr, root, "--project", "b")
+	if len(log.Attempts) != 1 || log.Attempts[0].RequestedBy != "owner" || log.Attempts[0].LoopRunID != "" {
+		t.Fatalf("log %+v", log)
+	}
+	out, err := runCompact(t, herdr, root, "compact", "log", "--project", "b")
+	if err != nil || out != "2026-12-06T18:00:00Z b-plan compacted context 10% -> 0% by owner\n" {
+		t.Fatalf("log text %q, %v", out, err)
+	}
+}
+
 func TestAgentCompactRunRefusesAnUnknownRequester(t *testing.T) {
 	for name, set := range map[string]func(t *testing.T){
 		"loop run not running": func(t *testing.T) {

@@ -79,7 +79,7 @@ func newAgentCompactCommand(d agentMessageDependencies) *cobra.Command {
 		Use:   "run <name>",
 		Short: "Type /compact once into the terminal of the agent with that name",
 		Long: "<name> is the name the agent is registered with (ply agent list); its posts must share one Project of this workspace, which holds the log.\n" +
-			"requested_by is the name this session is registered with (ply agent hello), or loop:<job> in a run of a ply loop job, with loop_run_id: Ply finds the job from PLY_LOOP_RUN_ID in its run records and refuses an ID that is not a running run whose job holds its run lock.\n" +
+			"requested_by is owner when no agent session is present, the name this session is registered with (ply agent hello) inside an agent session, or loop:<job> in a run of a ply loop job, with loop_run_id: Ply finds the job from PLY_LOOP_RUN_ID in its run records and refuses an ID that is not a running run whose job holds its run lock.\n" +
 			"Ply sends /compact when exactly one live session has the name, Herdr shows it idle or done and its input field is empty or holds only a suggestion, and reads the pane once more right before typing. It reads the context use before (from the relay observation for Claude or the pane for Codex), waits up to 10 minutes, every 2 seconds, until Herdr no longer shows the agent working, and reads it again. A Claude reading after /compact must come from a new relay observation. The after reading counts only when Herdr shows the same session and terminal idle or done right before and after it.\n" +
 			"Output is <name> <outcome> [<reason>], followed by context <before> -> <after> when either is known (- for unknown). Outcomes:\n" +
 			"  compacted       Herdr saw the agent working on /compact and the context after is lower than before\n" +
@@ -105,7 +105,7 @@ func newAgentCompactCommand(d agentMessageDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			by, err := d.requester(records)
+			by, err := d.messageSender(records)
 			if err != nil {
 				return err
 			}
