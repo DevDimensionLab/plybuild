@@ -37,6 +37,7 @@ const (
 	ClassInvalidArguments = "backlog_invalid_arguments"
 	ClassItemNotFound     = "backlog_item_not_found"
 	ClassItemInvalid      = "backlog_item_invalid"
+	ClassItemUnknownField = "backlog_item_unknown_field"
 	ClassIOError          = "backlog_io_error"
 )
 
@@ -528,6 +529,9 @@ func (s Store) read(id string) (Item, error) {
 }
 
 func (s Store) write(item Item) error {
+	if err := s.refuseUnknownFields(item.ID); err != nil {
+		return err
+	}
 	contents, err := encode(item)
 	if err != nil {
 		return err
@@ -537,6 +541,23 @@ func (s Store) write(item Item) error {
 	}
 	if s.written != nil {
 		s.written(item)
+	}
+	return nil
+}
+
+func (s Store) refuseUnknownFields(id string) error {
+	contents, err := os.ReadFile(s.path(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return ioError("read item "+id, err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(contents))
+	decoder.DisallowUnknownFields()
+	var stored Item
+	if err := decoder.Decode(&stored); err != nil && strings.HasPrefix(err.Error(), "json: unknown field ") {
+		return &Error{Class: ClassItemUnknownField, Detail: fmt.Sprintf("item %s has %s, which this ply does not know, so writing the item would drop it: install the current ply when a newer one wrote it, or remove the field when it is left from an older form", id, strings.TrimPrefix(err.Error(), "json: "))}
 	}
 	return nil
 }

@@ -439,6 +439,9 @@ func (s Store) Archive(id string, archive Archive, group string, newGroup bool) 
 	if err != nil {
 		return ArchivedItem{}, err
 	}
+	if err := s.refuseUnknownFields(id); err != nil {
+		return ArchivedItem{}, err
+	}
 	if item.Status != StatusDone {
 		return ArchivedItem{}, &Error{Class: ClassItemNotDone, Detail: "item " + id + " is not done"}
 	}
