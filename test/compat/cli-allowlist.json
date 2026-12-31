@@ -19105,7 +19105,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "item type (feil-drift, feil, ustabil-test, funksjon, ide, prosess, samlesak, uklar)"
+            "usage": "item type (feil-drift, feil, layout, ustabil-test, funksjon, ide, prosess, samlesak, uklar)"
           }
         ],
         "has_args_validator": true,
@@ -22848,7 +22848,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Set or clear the type of a backlog item. Types: feil-drift, feil, ustabil-test, funksjon, ide, prosess, samlesak, uklar.",
+        "long": "Set or clear the type of a backlog item. Types: feil-drift, feil, layout, ustabil-test, funksjon, ide, prosess, samlesak, uklar.",
         "path": "ply backlog type",
         "runnable": true,
         "short": "Set or clear the type of a backlog item",

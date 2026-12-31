@@ -1075,7 +1075,7 @@ func TestBacklogTypeSetChangeAndClear(t *testing.T) {
 		t.Fatalf("new item without type = %s", added)
 	}
 
-	for _, value := range []string{"feil-drift", "feil", "ustabil-test", "funksjon", "ide", "prosess", "samlesak", "uklar"} {
+	for _, value := range []string{"feil-drift", "feil", "layout", "ustabil-test", "funksjon", "ide", "prosess", "samlesak", "uklar"} {
 		out := f.success(t, "", append([]string{"type", id, value}, flags...)...)
 		if !strings.Contains(out, `"type": "`+value+`"`) {
 			t.Fatalf("type %s = %s", value, out)
@@ -1104,7 +1104,7 @@ func TestBacklogTypeSetChangeAndClear(t *testing.T) {
 	}
 	for _, args := range [][]string{{"type", id, "Feil"}, {"add", "--no-repo", "--agent", backlogTestAgent, "--title", "Invalid", "--type", "future"}} {
 		_, err := f.run("details", append(args, flags...)...)
-		const want = backlog.ClassInvalidArguments + ": type must be one of feil-drift, feil, ustabil-test, funksjon, ide, prosess, samlesak, uklar"
+		const want = backlog.ClassInvalidArguments + ": type must be one of feil-drift, feil, layout, ustabil-test, funksjon, ide, prosess, samlesak, uklar"
 		if err == nil || err.Error() != want {
 			t.Errorf("%q error = %v, want %s", args, err, want)
 		}

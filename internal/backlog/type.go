@@ -13,7 +13,7 @@ import (
 type Type string
 
 // TypeValues lists the types accepted when assigning a new value.
-const TypeValues = "feil-drift, feil, ustabil-test, funksjon, ide, prosess, samlesak, uklar"
+const TypeValues = "feil-drift, feil, layout, ustabil-test, funksjon, ide, prosess, samlesak, uklar"
 
 var validTypes = strings.Split(TypeValues, ", ")
 
