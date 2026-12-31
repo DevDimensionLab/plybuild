@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1330,5 +1331,18 @@ func TestAskRefusesATaskThatMovedBeforeTheStoreLock(t *testing.T) {
 	list, err := List(f.d, f.root, ListQuery{ProjectID: draft.ProjectID})
 	if err != nil || len(list.Questions) != 0 {
 		t.Fatalf("a question was stored for a Task that moved: %+v %v", list.Questions, err)
+	}
+}
+
+func TestWaitingQuestionsGiveOnlyTheQuestionsThatWaitWithWhoAskedThem(t *testing.T) {
+	f := newFixture(t)
+	waiting := f.ask(f.choice("cards/waiting"))
+	f.answer(f.ask(f.choice("cards/answered")).QuestionID, "request-cards-1", "short")
+	if _, err := Withdraw(f.d, f.root, f.ask(f.choice("cards/withdrawn")).QuestionID, "Not needed."); err != nil {
+		t.Fatal(err)
+	}
+	questions, err := WaitingQuestions(workspace.ProjectWork{Workspace: f.root, Project: "ply", Dir: f.workDir("ply")})
+	if err != nil || len(questions) != 1 || questions[0].QuestionID != waiting.QuestionID || !reflect.DeepEqual(questions[0].Source, waiting.Source) || questions[0].PublicationKey != "cards/waiting" {
+		t.Fatalf("WaitingQuestions = %+v, %v; want only %s", questions, err, waiting.QuestionID)
 	}
 }

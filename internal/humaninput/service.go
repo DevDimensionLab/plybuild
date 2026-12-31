@@ -415,6 +415,33 @@ func PublicationQuestion(work workspace.ProjectWork, key string) (Question, erro
 	return q, err
 }
 
+// WaitingQuestions reads only the questions that wait for an answer.
+func WaitingQuestions(work workspace.ProjectWork) ([]Question, error) {
+	inv, err := openQuestionInventory(store{work})
+	if err != nil {
+		return nil, err
+	}
+	defer inv.close()
+	ids, err := inv.waitingIDs()
+	if err != nil {
+		return nil, err
+	}
+	questions := []Question{}
+	for _, id := range ids {
+		q, err := inv.view(id)
+		if errorCode(err) == CodeNotFound {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if q.State == StateWaiting {
+			questions = append(questions, q)
+		}
+	}
+	return questions, nil
+}
+
 // WaitingQuestionActors reads only the questions that wait for an answer.
 // A failed read returns no actor set, since absence could not be established.
 func WaitingQuestionActors(work workspace.ProjectWork) (map[string]bool, error) {

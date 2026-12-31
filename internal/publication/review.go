@@ -295,6 +295,40 @@ func (s Store) reviewByKey(project, key string, includeWithdrawn bool) (*View, e
 	return review, nil
 }
 
+// ReviewRun finds the visible review package of project that key names,
+// nil when there is none, reading only the metadata of runs with its name.
+func (s Store) ReviewRun(project, key string) (*View, error) {
+	directories, err := s.paths(Filter{Category: ReviewCategory, Modules: true}, &ListResult{})
+	if err != nil {
+		return nil, err
+	}
+	var review *View
+	for _, d := range directories {
+		runs, err := visibleRuns(d.directory)
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range runs {
+			if ReviewKey(run) != key {
+				continue
+			}
+			p, err := readMetadata(filepath.Join(d.directory, run), d.module)
+			if err != nil {
+				return nil, err
+			}
+			if p.Project != project || p.Category != ReviewCategory {
+				continue
+			}
+			if review != nil {
+				return nil, fmt.Errorf("more than one review matches %s in Project %s", key, project)
+			}
+			v := newView(p, filepath.Join(d.directory, run))
+			review = &v
+		}
+	}
+	return review, nil
+}
+
 func (s Store) PruneReview(project, key string) error {
 	if _, err := os.Stat(s.root); errors.Is(err, os.ErrNotExist) {
 		return nil

@@ -199,3 +199,35 @@ func TestPublishStoresReviewImageDensityUnchanged(t *testing.T) {
 		t.Errorf("stored review.json = %q, %v, want %q", got, err, manifest)
 	}
 }
+
+func TestReviewRunReadsOnlyThePackageItsKeyNames(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "review.json"), []byte(`{"format_version":2,"title":"Review"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := Open(t.TempDir())
+	wanted, err := store.Publish(Request{Project: "a", Repo: "code", Category: ReviewCategory, Dir: source, Entry: "review.json", Title: "Review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken, err := store.Publish(Request{Project: "a", Category: ReviewCategory, Agent: "plan", Dir: source, Entry: "review.json", Title: "Review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(broken.Path, metadataName), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.ReviewRun("a", ReviewKey(wanted.Run))
+	if err != nil || got == nil || got.Run != wanted.Run || got.Repo != "code" || got.Agent != "" || got.Project != "a" {
+		t.Fatalf("ReviewRun = %+v, %v; want %s", got, err, wanted.Run)
+	}
+	if got, err := store.ReviewRun("other", ReviewKey(wanted.Run)); err != nil || got != nil {
+		t.Fatalf("ReviewRun in another project = %+v, %v", got, err)
+	}
+	if got, err := store.ReviewRun("a", "review/20991231t000000000z-00000000"); err != nil || got != nil {
+		t.Fatalf("ReviewRun of an absent package = %+v, %v", got, err)
+	}
+	if got, err := store.ReviewRun("a", ReviewKey(broken.Run)); err == nil {
+		t.Fatalf("ReviewRun of a broken package = %+v", got)
+	}
+}

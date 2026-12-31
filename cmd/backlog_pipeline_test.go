@@ -20,9 +20,11 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/engagement"
+	"github.com/devdimensionlab/plybuild/internal/humaninput"
 	"github.com/devdimensionlab/plybuild/internal/loop"
 	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/plan"
+	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
@@ -133,6 +135,7 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 	wantJSON := fmt.Sprintf(`{"kind":"PlyBacklogPipeline@1","schema_version":1,"project":"example","limit":10,
 		"counts":{"planning":0,"queue":1,"design":0,"development":1,"review":0,"test":0,"prod":2},
 		"planning":[],
+		"waiting":[],
 		"items":[
 			{"id":%q,"title":"second","type":null,"agent":"plan","repos":[],"item_repos":[],"phase":"queue","since":%q,"waits_on":null},
 			{"id":%q,"title":"first","type":"funksjon","agent":"plan","repos":["code"],"item_repos":[],"phase":"development","since":%q,"waits_on":null},
@@ -140,7 +143,7 @@ func TestBacklogPipelineJSONCountsAndListsItemsWithTheirPhaseAndSources(t *testi
 			{"id":%q,"title":"Closed %s","type":"feil","agent":"plan","repos":["web","code"],"item_repos":["web","code"],"phase":"prod","since":%q,"waits_on":null}],
 		"waits":[],
 		"workers":[],
-		"sources":[{"source":"epics","status":"ok"},{"source":"deliveries","status":"ok"},{"source":"agents","status":"ok"},{"source":"assignments","status":"ok"},{"source":"machine-queue","status":"ok"},{"source":"plans","status":"ok"}],
+		"sources":[{"source":"epics","status":"ok"},{"source":"deliveries","status":"ok"},{"source":"agents","status":"ok"},{"source":"assignments","status":"ok"},{"source":"machine-queue","status":"ok"},{"source":"plans","status":"ok"},{"source":"waiting","status":"ok"}],
 		"invalid":[]}`, w.second, w.createdAt(t, w.second), w.first, pipelineAt(6), pushed, pushed, pipelineAt(8), installed, installed, pipelineAt(7))
 	if err := json.Unmarshal([]byte(wantJSON), &want); err != nil {
 		t.Fatal(err)
@@ -434,7 +437,7 @@ func TestBacklogPipelineAnswersWhenTheDeliveriesCannotBeRead(t *testing.T) {
 		t.Fatalf("pipeline with readable deliveries = %s", before)
 	}
 	got := decode(out)
-	if got.Counts["queue"] != 1 || got.Counts["development"] != 1 || got.Counts["prod"] != 0 || len(got.Sources) != 6 ||
+	if got.Counts["queue"] != 1 || got.Counts["development"] != 1 || got.Counts["prod"] != 0 || len(got.Sources) != 7 ||
 		got.Sources[0] != (source{"epics", "ok", ""}) || got.Sources[1].Source != "deliveries" || got.Sources[1].Status != "unavailable" || got.Sources[1].Error == "" {
 		t.Fatalf("pipeline = %s", out)
 	}
@@ -1363,5 +1366,207 @@ func TestBacklogPipelineKeepsOtherWorkWhenAnotherJobsRunsCannotBeRead(t *testing
 	phases, sources := w.pipelinePhases(t)
 	if phases[work] != "development "+since || phases[removed] != "queue "+w.createdAt(t, removed) || sources["assignments"] != "ok" {
 		t.Errorf("phases %v, sources %v; want the work in development, the removed job's item in queue and assignments ok", phases, sources)
+	}
+}
+
+// waitingWorld gives planners status posts, wake jobs, Assignments, review
+// packages and cards in Project example of a pipelineWorld.
+type waitingWorld struct {
+	pipelineWorld
+	project workspace.ProjectResult
+	store   assignment.Store
+}
+
+func newWaitingWorld(t *testing.T, fixtures ...pipelineAgentFixture) waitingWorld {
+	t.Helper()
+	w := waitingWorld{pipelineWorld: newPipelineWorld(t)}
+	w.readers.now = func() time.Time { return time.Date(2026, 12, 31, 19, 12, 30, 0, time.UTC) }
+	for i := range fixtures {
+		fixtures[i].cwd = filepath.Join(w.root, fixtures[i].cwd)
+		if fixtures[i].cwd == w.root {
+			fixtures[i].cwd = w.repo
+		}
+	}
+	w.liveAgents(t, fixtures...)
+	var err error
+	if w.project, err = workspace.ShowProject(w.d.Dependencies, "example"); err != nil {
+		t.Fatal(err)
+	}
+	w.store, _ = w.assignments(t)
+	return w
+}
+
+func (w waitingWorld) status(t *testing.T, name, state, ref string) {
+	t.Helper()
+	statuses, err := openAgentStatus(w.project.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := statuses.Set("claude:"+name, "w1:p9", state, ref, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (w waitingWorld) wakeJob(t *testing.T, job loop.Job, requested bool) loop.Store {
+	t.Helper()
+	store, err := loop.Open("example", w.project.Project.Data())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	if requested {
+		if _, err := store.RequestRun(job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return store
+}
+
+func (w waitingWorld) review(t *testing.T, repo string) publication.View {
+	t.Helper()
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "review.json"), []byte(`{"format_version":2,"title":"Review"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := w.project.Project.Data().Publications()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := publication.Open(dir).Publish(publication.Request{Project: "example", Repo: repo, Category: publication.ReviewCategory, Dir: source, Entry: "review.json", Title: "Review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+func (w waitingWorld) card(t *testing.T, session, key string) humaninput.Question {
+	t.Helper()
+	q, err := humaninput.AskDraft(humaninput.SystemDependencies(), w.root, humaninput.QuestionDraft{Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, PublicationKey: key, ActivityID: "work", ActivityTitle: "Work", ProjectID: "example", Provider: "claude", SessionID: &session, OriginCWD: w.repo, Text: "Which format?", Reason: "Choose a format.", AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+func (w waitingWorld) waiting(t *testing.T) ([]map[string]any, []agentListSource) {
+	t.Helper()
+	out, _ := w.backlog(t, "pipeline", "--project", "example", "--format", "json")
+	var got struct {
+		Waiting []map[string]any  `json:"waiting"`
+		Sources []agentListSource `json:"sources"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("decode: %v\n%s", err, out)
+	}
+	return got.Waiting, got.Sources
+}
+
+func decodeWaiting(t *testing.T, raw string) []map[string]any {
+	t.Helper()
+	var want []map[string]any
+	if err := json.Unmarshal([]byte(raw), &want); err != nil {
+		t.Fatal(err)
+	}
+	return want
+}
+
+func TestBacklogPipelineWaitingShowsWhatEachPlannerWithoutWorkWaitsOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWaitingWorld(t,
+			pipelineAgentFixture{name: "carded", role: "planner"},
+			pipelineAgentFixture{name: "delegating", role: "planner"},
+			pipelineAgentFixture{name: "working", role: "planner"},
+			pipelineAgentFixture{name: "rounding", role: "planner"},
+			pipelineAgentFixture{name: "busy", role: "planner", state: agentstatus.StateWorking},
+			pipelineAgentFixture{name: "plan", role: "planner", state: agentstatus.StateDone},
+			pipelineAgentFixture{name: "developer", role: "developer", cwd: "work"},
+		)
+		delegated, err := w.store.Add("Delegated", "Work", []string{"code"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.store.SetStartedAgent(delegated.ID, assignment.StartedAgent{Name: "helper", Project: "example", Actor: "claude:helper", By: "delegating"}); err != nil {
+			t.Fatal(err)
+		}
+		message, err := w.store.AddMessage("Bygg: waiting", "Work", []string{"code"}, nil, "working", "owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		taken(t, w.store, func() (assignment.Assignment, error) {
+			return w.store.Add("Work", "Work", []string{"code"}, nil, w.second)
+		}, "busy")
+		w.status(t, "delegating", agentstatus.StateWaitingBackground, delegated.ID)
+		w.status(t, "working", agentstatus.StateWorking, message.ID)
+		w.wakeJob(t, loop.Job{Type: loop.WakeJob, Owner: "rounding", ID: "backlog-round-rounding", Schedule: "0 * * * *", Enabled: true}, true)
+		review := w.review(t, "code")
+		card := w.card(t, "carded", publication.ReviewKey(review.Run))
+
+		waiting, sources := w.waiting(t)
+		now := time.Now().UTC().Format(time.RFC3339)
+		want := decodeWaiting(t, fmt.Sprintf(`[
+			{"agent":"carded","kind":"card","since":%q,"question_id":%q,"publication":{"project":"example","repo":"code","agent":"","run":%q}},
+			{"agent":"delegating","kind":"delegate","since":%q,"ref":%q},
+			{"agent":"rounding","kind":"round","since":null,"next_run_at":"2026-12-31T19:13:00Z"},
+			{"agent":"working","kind":"working","since":%q,"ref":%q,"title":"Bygg: waiting"}]`,
+			now, card.QuestionID, review.Run, now, delegated.ID, now, message.ID))
+		if !reflect.DeepEqual(waiting, want) || !slices.Contains(sources, agentSource("waiting", "")) {
+			t.Fatalf("waiting = %v, sources = %v\nwant %v and the waiting source ok", waiting, sources, want)
+		}
+	})
+}
+
+func TestBacklogPipelineWaitingKeepsWhatCanBeReadWhenASourceFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWaitingWorld(t,
+			pipelineAgentFixture{name: "carded", role: "planner"},
+			pipelineAgentFixture{name: "working", role: "planner", state: agentstatus.StateWorking},
+			pipelineAgentFixture{name: "broken-round", role: "planner", state: agentstatus.StateDone},
+		)
+		review := w.review(t, "code")
+		if err := os.WriteFile(filepath.Join(review.Path, "publication.json"), []byte("{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		card := w.card(t, "carded", publication.ReviewKey(review.Run))
+		store := w.wakeJob(t, loop.Job{Type: loop.WakeJob, Owner: "broken-round", ID: "backlog-round-broken", Schedule: "0 * * * *", Enabled: true}, false)
+		dir, err := w.project.Project.Data().Loop()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "runs", "backlog-round-broken"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "runs", "backlog-round-broken", "aaaaaaaaaaaaaaaaaaaaaaaaaa.json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.LastRun("backlog-round-broken"); err == nil {
+			t.Fatal("the broken run could be read")
+		}
+
+		waiting, sources := w.waiting(t)
+		now := time.Now().UTC().Format(time.RFC3339)
+		want := decodeWaiting(t, fmt.Sprintf(`[
+			{"agent":"carded","kind":"card","since":%q,"question_id":%q,"publication":null},
+			{"agent":"working","kind":"working","since":%q,"ref":"ASSIGNMENT-1","title":null}]`, now, card.QuestionID, now))
+		i := slices.IndexFunc(sources, func(s agentListSource) bool { return s.Source == "waiting" })
+		if !reflect.DeepEqual(waiting, want) || i < 0 || sources[i].Status != "unavailable" {
+			t.Fatalf("waiting = %v, sources = %v\nwant %v and the waiting source unavailable", waiting, sources, want)
+		}
+	})
+}
+
+func TestPipelineCardsGiveEachQuestionItsAskerAndPublicationKey(t *testing.T) {
+	session := "plan"
+	questions := []humaninput.Question{
+		{QuestionID: "hiq_review", PublicationKey: "review/20261231t185807738z-58e5022c", CreatedAtUTC: "2026-12-31T18:58:08.123Z", Source: humaninput.Source{AgentName: "plybuild-plan", Provider: "claude", SessionID: &session}},
+		{QuestionID: "hiq_plain", PublicationKey: "plain", CreatedAtUTC: "2026-12-31T18:59:00Z", Source: humaninput.Source{Provider: "codex"}},
+	}
+	want := []engagement.Card{
+		{QuestionID: "hiq_review", Agent: "plybuild-plan", Actor: "claude:plan", PublicationKey: "review/20261231t185807738z-58e5022c", Asked: time.Date(2026, 12, 31, 18, 58, 8, 123000000, time.UTC)},
+		{QuestionID: "hiq_plain", PublicationKey: "plain", Asked: time.Date(2026, 12, 31, 18, 59, 0, 0, time.UTC)},
+	}
+	if got := pipelineCards(questions); !reflect.DeepEqual(got, want) {
+		t.Fatalf("pipelineCards =\n%+v\nwant\n%+v", got, want)
 	}
 }

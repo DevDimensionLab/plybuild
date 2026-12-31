@@ -28,6 +28,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/origin"
 	"github.com/devdimensionlab/plybuild/internal/plan"
 	"github.com/devdimensionlab/plybuild/internal/projectdata"
+	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/taskactor"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workmeasure"
@@ -147,6 +148,16 @@ type backlogPaths struct {
 	plan     func(agentregister.Plan) (plan.View, error)
 	// jobs reads the heavy jobs that run or wait on this machine.
 	jobs func() (machine.Queue, error)
+	// questions reads the project's questions that wait for an answer,
+	// review the review package a publication key names, assignment one
+	// Assignment of the project, wakeJobs its wake jobs and lastRun the latest
+	// run of one of them.
+	questions  func() ([]humaninput.Question, error)
+	review     func(key string) (*publication.View, error)
+	assignment func(id string) (assignment.Assignment, assignment.Lifecycle, error)
+	wakeJobs   func() ([]loop.Job, error)
+	lastRun    func(job string) (*loop.Run, error)
+	now        func() time.Time
 	// projects opens the active backlog of another Project in the same workspace.
 	projects     func(string) (backlog.Store, error)
 	measurements func() (string, error)
@@ -1116,7 +1127,7 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 	pipelineCommand := addFlags(&cobra.Command{
 		Use:     "pipeline",
 		Short:   "Show where the project's items stand in the pipeline",
-		Long:    "Show the pipeline phase (" + backlog.PipelinePhaseValues + ") of the project's items. The phase is computed at every read and never stored; list's phase stays as it is. An item is in work while it has an engagement, a live agent (registered in the project, not gone in Herdr, no done status post) that works on it: the agent holds a taken Assignment of the project whose refs name the item as <id> or <project>:<id> with this project's ID and that is not a message (no to or from) or is a message with a ref loop:<project>/<job> to a ply loop job of type wake whose owner is the agent's name, or the agent stands in a working copy of an active Epic or a Task under it that names the item. An agent stands where ply agent list says, Herdr's foreground_cwd before its registered cwd. Only an open item of the project's backlog has engagements; a ref that names no open item is ignored. The first rule that holds decides: a done item is prod when a completed delivery names it (ply delivery list: status installed, or integrated and pushed for a repository without install), and otherwise outside the pipeline; an item an active Epic of the project names is test while a heavy job of ply machine run (any --kind) runs on this machine in that Epic's own working copy, while HEAD has commits unreachable from the current local tip of the target branch and the working copy has no uncommitted tracked or unignored changes; otherwise an item in work is review while an agent with role reviewer has an engagement on it, design while the item's agent's definition has design true (ply agent define), and development otherwise; every other item is queue, also one an active Epic names while it has no engagement. Waiting on the owner or on another item does not move an item. review shows reviewer agents, as ply agent assignment --choice registers them for a review choice, not the owner's own review. When the conditions for test or review no longer hold, the next phase rule applies.\nPlanning comes first: a live planner with an unexpired working or waiting_background status is in planning unless it has an engagement of its own. Each JSON item lists its own repository tags in item_repos, in stored order (an empty array for an untagged item). The repos array uses those tags when present and otherwise lists repositories from active Epics that name the item. The JSON planning array has agent, plan (project and id), title and since (the time the status was reported). The agent register supplies the plan. The title is the title of its only active step, or of the plan when it has zero or more than one active step. Both plan and title are null when the registered plan is absent, finished or unreadable. A plan in an unknown project is unreadable. When no planner qualifies, planning is empty. Text shows planning rows first.\ncounts.planning counts planners. The other counts count every item in each phase. items lists the --limit first of queue by priority (10 first, without a priority last, the oldest first among equals), every item in design, development, review and test, and the --limit latest of prod. since is when the item came to the phase: the delivery's installed_at, or integrated_at without install, for prod; the earliest start of its engagements for design and development, where an engagement starts at the Assignment's taken_at or the agent's registered_at for a working copy; the earliest started_at of its qualifying jobs for test; the earliest start of its reviewers' engagements for review; and for queue the latest of creation, reopening and the end of the latest Epic period. since is null when that time is not recorded. agent is empty for an item without an agent.\nFor Test, the target branch is the Epic's recorded parent ref. An adopted Epic with no parent ref uses the branch named by the registered remote's local symbolic HEAD.\nIn JSON, each item has its backlog type in type, or null when no type is set. waits_on is the dependency ID for an item in backlog phase waiting_on_item and null otherwise. Dependencies in another project use project:id. waits lists every such item with its item ID, agent and waits_on, including items beyond --limit. Text shows those dependencies after the item rows. In JSON, workers lists each agent registered in the project with started_by_agent set and bound to a live Herdr pane and tab, using the same binding as the delegate start limit. Each entry gives name, actor, role, started_by_agent, epic (the active Epic whose working copy the agent stands in, empty outside one) and items (the IDs of the items of the agent's engagements, sorted, empty without one). When the agents source is unavailable, workers is empty.\nsources lists epics, deliveries, agents (the register, Herdr and the project's status posts; an agent stands where ply agent list says, Herdr's foreground_cwd before its registered cwd, and only agents registered in the project count), assignments (the project's taken Assignments and the loop jobs of the Projects their loop:<project>/<job> refs name) and machine-queue. When one cannot be read, also when a post, status post, Assignment file or live job file of it cannot be read, its status is unavailable and the items fall back: no item is prod, design, development, review or test as that source would have made it. The plans source is always present. It reports unavailable when a plan lookup fails. The questions source is read only when a question could hide an otherwise eligible dependency. If questions cannot be read, waits are computed without them. When the backlog or workspace definitions cannot be read, the command fails.",
+		Long:    "Show the pipeline phase (" + backlog.PipelinePhaseValues + ") of the project's items. The phase is computed at every read and never stored; list's phase stays as it is. An item is in work while it has an engagement, a live agent (registered in the project, not gone in Herdr, no done status post) that works on it: the agent holds a taken Assignment of the project whose refs name the item as <id> or <project>:<id> with this project's ID and that is not a message (no to or from) or is a message with a ref loop:<project>/<job> to a ply loop job of type wake whose owner is the agent's name, or the agent stands in a working copy of an active Epic or a Task under it that names the item. An agent stands where ply agent list says, Herdr's foreground_cwd before its registered cwd. Only an open item of the project's backlog has engagements; a ref that names no open item is ignored. The first rule that holds decides: a done item is prod when a completed delivery names it (ply delivery list: status installed, or integrated and pushed for a repository without install), and otherwise outside the pipeline; an item an active Epic of the project names is test while a heavy job of ply machine run (any --kind) runs on this machine in that Epic's own working copy, while HEAD has commits unreachable from the current local tip of the target branch and the working copy has no uncommitted tracked or unignored changes; otherwise an item in work is review while an agent with role reviewer has an engagement on it, design while the item's agent's definition has design true (ply agent define), and development otherwise; every other item is queue, also one an active Epic names while it has no engagement. Waiting on the owner or on another item does not move an item. review shows reviewer agents, as ply agent assignment --choice registers them for a review choice, not the owner's own review. When the conditions for test or review no longer hold, the next phase rule applies.\nPlanning comes first: a live planner with an unexpired working or waiting_background status is in planning unless it has an engagement of its own. Each JSON item lists its own repository tags in item_repos, in stored order (an empty array for an untagged item). The repos array uses those tags when present and otherwise lists repositories from active Epics that name the item. The JSON planning array has agent, plan (project and id), title and since (the time the status was reported). The agent register supplies the plan. The title is the title of its only active step, or of the plan when it has zero or more than one active step. Both plan and title are null when the registered plan is absent, finished or unreadable. A plan in an unknown project is unreadable. When no planner qualifies, planning is empty. Text shows planning rows first.\nThe JSON waiting array has one row for each live planner (role planner, registered in the project, not gone in Herdr; a done status post counts) by name, in name order, that has no engagement of its own, no item with it as agent in design, development, review or test, and a status post or a ply loop job of type wake whose owner is its name. A planner with several sessions is read from the session with the latest status post. Each row has agent, kind and since (RFC 3339, or null when unknown). The first rule that holds gives kind: card when a question of the project that waits for an answer was asked by the planner (agent_name of its source, or one of its sessions), the oldest, with since the time it was asked, question_id and publication, the review package its publication key names with project, repo, agent and run as ply publication list gives them (agent is the package's own field), or null; delegate when an unexpired waiting_background status post has as ref an Assignment of the project Ply started an agent for, taken or not, background for another unexpired waiting_background post, and working for an unexpired working post, each with ref and since the time the post was reported, and working also with title, the title of the Assignment, the plan PLAN-n of the project or the open item the ref names, or null; otherwise round_skipped when the latest run of its wake job was skipped, with reason the code of that run's error as Ply writes it (such as owner_not_idle, machine_busy or wake_off), and round when not. Of several wake jobs of the planner the enabled one with the earliest next run counts, and a disabled one when none is enabled. Both have next_run_at, the next whole minute while a run of the wake job is requested and otherwise the first whole minute after now its schedule matches in local time, where a time skipped by a clock change becomes the first time after it and a repeated time counts once, as in plyloop; it is null without a wake job and for a disabled one, and since, when the planner became free: the reported_at of its status post, the expires_at of an expired working or waiting_background post, or null without a post. waiting is computed at every read, never stored, and read only for --format json; ply backlog pipeline record does not read it. Only the review packages the cards name and the latest run of the wake jobs the rule reaches are read. A source that cannot be read leaves out only what rests on it: without the questions there are no cards, a card whose review package cannot be read has publication null, a status post whose Assignment cannot be read is background or has title null, and a planner whose wake jobs or latest run cannot be read has no round row. The waiting source is then unavailable.\ncounts.planning counts planners. The other counts count every item in each phase. items lists the --limit first of queue by priority (10 first, without a priority last, the oldest first among equals), every item in design, development, review and test, and the --limit latest of prod. since is when the item came to the phase: the delivery's installed_at, or integrated_at without install, for prod; the earliest start of its engagements for design and development, where an engagement starts at the Assignment's taken_at or the agent's registered_at for a working copy; the earliest started_at of its qualifying jobs for test; the earliest start of its reviewers' engagements for review; and for queue the latest of creation, reopening and the end of the latest Epic period. since is null when that time is not recorded. agent is empty for an item without an agent.\nFor Test, the target branch is the Epic's recorded parent ref. An adopted Epic with no parent ref uses the branch named by the registered remote's local symbolic HEAD.\nIn JSON, each item has its backlog type in type, or null when no type is set. waits_on is the dependency ID for an item in backlog phase waiting_on_item and null otherwise. Dependencies in another project use project:id. waits lists every such item with its item ID, agent and waits_on, including items beyond --limit. Text shows those dependencies after the item rows. In JSON, workers lists each agent registered in the project with started_by_agent set and bound to a live Herdr pane and tab, using the same binding as the delegate start limit. Each entry gives name, actor, role, started_by_agent, epic (the active Epic whose working copy the agent stands in, empty outside one) and items (the IDs of the items of the agent's engagements, sorted, empty without one). When the agents source is unavailable, workers is empty.\nsources lists epics, deliveries, agents (the register, Herdr and the project's status posts; an agent stands where ply agent list says, Herdr's foreground_cwd before its registered cwd, and only agents registered in the project count), assignments (the project's taken Assignments and the loop jobs of the Projects their loop:<project>/<job> refs name), machine-queue and waiting. When one cannot be read, also when a post, status post, Assignment file or live job file of it cannot be read, its status is unavailable and the items fall back: no item is prod, design, development, review or test as that source would have made it. The plans source is always present. It reports unavailable when a plan lookup fails. The questions source is read only when a question could hide an otherwise eligible dependency. If questions cannot be read, waits are computed without them. When the backlog or workspace definitions cannot be read, the command fails.",
 		Example: "  ply backlog pipeline --project ply\n  ply backlog pipeline --project ply --limit 5 --format json",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := validate(0)(cmd, args); err != nil {
@@ -1138,6 +1149,8 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 			}
 			pipeline, planning, workers, sources, invalid := read.pipeline, read.planning, read.workers, read.sources, read.invalid
 			if format == "json" {
+				waiting, failure := pipelineWaiting(paths, project, read.wait, pipeline.Items, read.active)
+				sources = append(sources, agentSource("waiting", failure))
 				return writeBacklogJSON(cmd.OutOrStdout(), struct {
 					Kind          string                 `json:"kind"`
 					SchemaVersion int                    `json:"schema_version"`
@@ -1146,12 +1159,13 @@ func newBacklogCommandWithDirectory(files workspace.FileSystem, resolve func(str
 					Limit         int                    `json:"limit"`
 					Counts        backlog.PipelineCounts `json:"counts"`
 					Planning      []pipelinePlanner      `json:"planning"`
+					Waiting       []engagement.Wait      `json:"waiting"`
 					Items         []backlog.PipelineItem `json:"items"`
 					Waits         []backlog.PipelineWait `json:"waits"`
 					Workers       []pipelineWorker       `json:"workers"`
 					Sources       []agentListSource      `json:"sources"`
 					Invalid       []backlog.InvalidFile  `json:"invalid"`
-				}{backlog.PipelineKind, 1, project, time.Now().UTC().Format(time.RFC3339), limit, pipeline.Counts, planning, pipeline.Items, pipeline.Waits, workers, sources, invalid})
+				}{backlog.PipelineKind, 1, project, time.Now().UTC().Format(time.RFC3339), limit, pipeline.Counts, planning, waiting, pipeline.Items, pipeline.Waits, workers, sources, invalid})
 			}
 			return writeBacklogPipelineText(cmd.OutOrStdout(), pipeline, planning, sources, invalid)
 		},
@@ -1337,6 +1351,8 @@ type backlogPipelineRead struct {
 	sources  []agentListSource
 	invalid  []backlog.InvalidFile
 	folders  taskwork.EpicFolders
+	wait     engagement.WaitFacts
+	active   []backlog.Summary
 }
 
 func readBacklogPipeline(ctx context.Context, paths backlogPaths, project string, limit int, allProd bool) (backlogPipelineRead, error) {
@@ -1348,7 +1364,7 @@ func readBacklogPipeline(ctx context.Context, paths backlogPaths, project string
 	for _, item := range active.Items {
 		open[item.ID] = item.Status != backlog.StatusDone
 	}
-	facts, workers, planners, sources, folders, err := pipelineFacts(ctx, paths, project, backlog.PipelineWorkFrom(active.Items), open)
+	facts, workers, planners, waitFacts, sources, folders, err := pipelineFacts(ctx, paths, project, backlog.PipelineWorkFrom(active.Items), open)
 	if err != nil {
 		return backlogPipelineRead{}, err
 	}
@@ -1378,7 +1394,98 @@ func readBacklogPipeline(ctx context.Context, paths backlogPaths, project string
 	}
 	sources = append(sources, agentSource("plans", planFailure))
 	pipeline.Counts.Planning = len(planning)
-	return backlogPipelineRead{pipeline, planning, workers, sources, invalid, folders}, nil
+	return backlogPipelineRead{pipeline, planning, workers, sources, invalid, folders, waitFacts, active.Items}, nil
+}
+
+// pipelineWaiting gives what each planner without an item in work waits on.
+// A source that cannot be read leaves out only what rests on it, and failure
+// then says that something could not be read.
+func pipelineWaiting(paths backlogPaths, project string, f engagement.WaitFacts, items []backlog.PipelineItem, active []backlog.Summary) ([]engagement.Wait, string) {
+	failure := "could not read all of what the planners of project " + project + " wait on"
+	if paths.questions == nil || paths.review == nil || paths.assignment == nil || paths.wakeJobs == nil || paths.lastRun == nil {
+		return []engagement.Wait{}, failure
+	}
+	questions, questionsErr := paths.questions()
+	f.Cards = pipelineCards(questions)
+	f.Now = time.Now()
+	if paths.now != nil {
+		f.Now = paths.now()
+	}
+	for _, item := range items {
+		switch item.Phase {
+		case backlog.PipelineDesign, backlog.PipelineDevelopment, backlog.PipelineReview, backlog.PipelineTest:
+			f.InWork[item.Agent] = true
+		}
+	}
+	f.Publication = func(key string) (*engagement.Publication, error) {
+		if !strings.HasPrefix(key, publication.ReviewCategory+"/") {
+			return nil, nil
+		}
+		review, err := paths.review(key)
+		if err != nil || review == nil {
+			return nil, err
+		}
+		return &engagement.Publication{Project: review.Project, Repo: review.Repo, Agent: review.Agent, Run: review.Run}, nil
+	}
+	lookup := func(ref string) (*assignment.Assignment, *assignment.Lifecycle, error) {
+		if !strings.HasPrefix(ref, "ASSIGNMENT-") {
+			return nil, nil, nil
+		}
+		a, l, err := paths.assignment(ref)
+		var failed *assignment.Error
+		if errors.As(err, &failed) && failed.Class == assignment.ClassNotFound {
+			return nil, nil, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		return &a, &l, nil
+	}
+	f.Delegated = func(ref string) (bool, error) {
+		_, l, err := lookup(ref)
+		return l != nil && l.StartedAgent != nil, err
+	}
+	f.Title = func(ref string) (*string, error) {
+		a, _, err := lookup(ref)
+		switch {
+		case err != nil:
+			return nil, err
+		case a != nil:
+			return &a.Title, nil
+		}
+		if strings.HasPrefix(ref, "PLAN-") && paths.plan != nil {
+			if view, err := paths.plan(agentregister.Plan{Project: project, ID: ref}); err == nil {
+				return &view.Plan.Title, nil
+			}
+			return nil, nil
+		}
+		for _, item := range active {
+			if item.ID == ref && item.Status != backlog.StatusDone {
+				return &item.Title, nil
+			}
+		}
+		return nil, nil
+	}
+	f.Rounds, f.LastRun = paths.wakeJobs, paths.lastRun
+	waiting, err := engagement.Waiting(f)
+	if err == nil && questionsErr == nil {
+		failure = ""
+	}
+	return waiting, failure
+}
+
+// pipelineCards gives each question its asker and publication key.
+func pipelineCards(questions []humaninput.Question) []engagement.Card {
+	cards := []engagement.Card{}
+	for _, q := range questions {
+		asked, _ := time.Parse(time.RFC3339Nano, q.CreatedAtUTC)
+		card := engagement.Card{QuestionID: q.QuestionID, Agent: q.Source.AgentName, Asked: asked, PublicationKey: q.PublicationKey}
+		if q.Source.SessionID != nil {
+			card.Actor = q.Source.Provider + ":" + *q.Source.SessionID
+		}
+		cards = append(cards, card)
+	}
+	return cards
 }
 
 // pipelineFacts reads what ply backlog pipeline needs besides the items, and
@@ -1388,8 +1495,9 @@ func readBacklogPipeline(ctx context.Context, paths backlogPaths, project string
 // planners are the sessions without engagements. The agent definitions are in the
 // workspace definitions the Project was resolved from, so a failure to read
 // them fails the call.
-func pipelineFacts(ctx context.Context, paths backlogPaths, project string, from time.Time, open map[string]bool) (backlog.PipelineFacts, []pipelineWorker, []agentregister.Agent, []agentListSource, taskwork.EpicFolders, error) {
+func pipelineFacts(ctx context.Context, paths backlogPaths, project string, from time.Time, open map[string]bool) (backlog.PipelineFacts, []pipelineWorker, []agentregister.Agent, engagement.WaitFacts, []agentListSource, taskwork.EpicFolders, error) {
 	var facts backlog.PipelineFacts
+	wait := engagement.WaitFacts{InWork: map[string]bool{}}
 	workers := []pipelineWorker{}
 	var planners []agentregister.Agent
 	failure := "could not read the Epics of project " + project
@@ -1427,9 +1535,11 @@ func pipelineFacts(ctx context.Context, paths backlogPaths, project string, from
 		if agents, err := paths.agents(); err == nil {
 			failure = ""
 			engagements := engagement.List(engagement.Facts{Project: project, Agents: agents.all, Assignments: taken, Folders: folders, Items: open, WakeJobs: wakeJobs})
+			wait.Agents = agents.all
 			busy := map[string]bool{}
 			for _, e := range engagements {
 				busy[e.Actor] = true
+				wait.InWork[e.Agent] = true
 				facts.Engagements = append(facts.Engagements, backlog.PipelineEngagement{Item: e.Item, Reviewer: e.Role == taskactor.RoleReviewer, Start: e.Start})
 			}
 			for _, planner := range agents.planners {
@@ -1467,7 +1577,7 @@ func pipelineFacts(ctx context.Context, paths backlogPaths, project string, from
 		p, err = selectAgentProject(defs, project)
 	}
 	if err != nil {
-		return facts, nil, nil, nil, folders, &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the agent definitions of project " + project}
+		return facts, nil, nil, wait, nil, folders, &backlog.Error{Class: backlog.ClassIOError, Detail: "could not read the agent definitions of project " + project}
 	}
 	facts.Design = map[string]bool{}
 	for _, agent := range p.Agents {
@@ -1475,7 +1585,7 @@ func pipelineFacts(ctx context.Context, paths backlogPaths, project string, from
 			facts.Design[agent.Name] = true
 		}
 	}
-	return facts, workers, planners, sources, folders, nil
+	return facts, workers, planners, wait, sources, folders, nil
 }
 
 func pipelineWakeJobs(paths backlogPaths, taken []assignment.ViewItem) (map[string]string, error) {
@@ -1770,6 +1880,49 @@ func backlogDirectory(show func(workspace.ProjectID) (workspace.ProjectResult, e
 				return plan.Open(dir).Show(ref.ID, 0)
 			}
 			paths.jobs = readers.jobs
+			paths.now = readers.now
+			paths.questions = func() ([]humaninput.Question, error) {
+				work, err := paths.work()
+				if err != nil {
+					return nil, err
+				}
+				return humaninput.WaitingQuestions(work)
+			}
+			paths.review = func(key string) (*publication.View, error) {
+				dir, err := result.Project.Data().Publications()
+				if err != nil {
+					return nil, err
+				}
+				return publication.Open(dir).ReviewRun(string(id), key)
+			}
+			paths.assignment = func(ref string) (assignment.Assignment, assignment.Lifecycle, error) {
+				dir, err := result.Project.Data().Assignments()
+				if err != nil {
+					return assignment.Assignment{}, assignment.Lifecycle{}, err
+				}
+				store := assignment.Open(dir)
+				a, err := store.Read(ref)
+				if err != nil {
+					return a, assignment.Lifecycle{}, err
+				}
+				l, err := store.Lifecycle(ref)
+				return a, l, err
+			}
+			wakeStore := func() (loop.Store, error) { return loop.Open(string(id), result.Project.Data()) }
+			paths.wakeJobs = func() ([]loop.Job, error) {
+				store, err := wakeStore()
+				if err != nil {
+					return nil, err
+				}
+				return store.WakeJobs()
+			}
+			paths.lastRun = func(job string) (*loop.Run, error) {
+				store, err := wakeStore()
+				if err != nil {
+					return nil, err
+				}
+				return store.LastRun(job)
+			}
 			paths.measurements = result.Project.Data().BacklogMeasurements
 			paths.assignments = startedAssignments{log: result.Project.Data().AgentChoice, assignments: result.Project.Data().Assignments}
 			paths.bindings = startBindings{register: agentRegisterDependencies{state: systemAbsoluteStateDirectory, now: time.Now}.store}

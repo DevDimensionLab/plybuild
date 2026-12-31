@@ -261,3 +261,57 @@ func TestOnlyTheRunARenewedWakeRequestedIsLeftOutOfTheStreak(t *testing.T) {
 		})
 	}
 }
+
+func TestWakeJobsGiveTheWakeJobDefinitionsWithoutRunningAnything(t *testing.T) {
+	store, sweep := loopFixture(t)
+	if _, err := store.Add(sweep); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"first", "second"} {
+		if _, err := store.Add(Job{Type: WakeJob, Owner: id + "-plan", ID: id, Schedule: "0 * * * *", Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs, err := store.WakeJobs()
+	ids := []string{}
+	for _, job := range jobs {
+		ids = append(ids, job.ID+" "+job.Owner)
+	}
+	if err != nil || !slices.Equal(ids, []string{"first first-plan", "second second-plan"}) {
+		t.Fatalf("WakeJobs = %v, %v", ids, err)
+	}
+}
+
+func TestLastRunReadsOnlyTheRunWrittenLastAndLeavesARunningRecordAsItIs(t *testing.T) {
+	store, _ := loopFixture(t)
+	if _, err := store.Add(Job{Type: WakeJob, Owner: "plan", ID: "wake", Schedule: "0 * * * *", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := store.LastRun("wake"); err != nil || run != nil {
+		t.Fatalf("LastRun without runs = %+v, %v", run, err)
+	}
+	dir := filepath.Join(store.root, "runs", "wake")
+	written := time.Date(2026, 12, 31, 19, 0, 0, 0, time.UTC)
+	write := func(run Run, at time.Time) {
+		t.Helper()
+		run.Kind, run.SchemaVersion, run.Project, run.Job = RunKind, 1, "test", "wake"
+		if err := store.writeRun(run); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(dir, run.ID+".json"), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(Run{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaa", Status: OK, StartedAt: written}, written)
+	write(Run{ID: "bbbbbbbbbbbbbbbbbbbbbbbbbb", Status: Running, StartedAt: written.Add(time.Hour)}, written.Add(time.Hour))
+	if err := os.WriteFile(filepath.Join(dir, "cccccccccccccccccccccccccc.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, "cccccccccccccccccccccccccc.json"), written.Add(-time.Hour), written.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	run, err := store.LastRun("wake")
+	if err != nil || run == nil || run.ID != "bbbbbbbbbbbbbbbbbbbbbbbbbb" || run.Status != Running {
+		t.Fatalf("LastRun = %+v, %v; want the running record written last", run, err)
+	}
+}

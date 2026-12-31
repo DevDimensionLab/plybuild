@@ -236,6 +236,71 @@ func (s Store) Jobs() ([]JobView, error) {
 	return jobs, nil
 }
 
+// WakeJobs reads the definitions of the wake jobs, without their runs.
+func (s Store) WakeJobs() ([]Job, error) {
+	jobs, err := s.readJobs()
+	if err != nil {
+		return nil, err
+	}
+	wake := []Job{}
+	for _, view := range jobs {
+		if view.Type == WakeJob {
+			wake = append(wake, view.Job)
+		}
+	}
+	return wake, nil
+}
+
+// LastRun reads the run of job whose record was written last, nil without
+// runs, and leaves an abandoned running record as it is. A run record is
+// written when the run starts and when it ends, and one job runs once at a
+// time, so the record written last is the latest run.
+func (s Store) LastRun(id string) (*Run, error) {
+	if err := ValidateJobID(id); err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(s.root, "runs", id)
+	entries, err := readDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var latest []string
+	var written time.Time
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".json") || !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch at := info.ModTime(); {
+		case latest == nil || at.After(written):
+			latest, written = []string{entry.Name()}, at
+		case at.Equal(written):
+			latest = append(latest, entry.Name())
+		}
+	}
+	var last *Run
+	for _, name := range latest {
+		var stored runDocument
+		if err := readJSON(filepath.Join(dir, name), &stored); err != nil {
+			return nil, err
+		}
+		run := stored.Run
+		if run.Project != s.project || run.Job != id || run.ID+".json" != name || run.Kind != RunKind || run.SchemaVersion != 1 {
+			return nil, fmt.Errorf("stored run %s does not match its identity", strings.TrimSuffix(name, ".json"))
+		}
+		if last == nil || run.StartedAt.After(last.StartedAt) {
+			last = &run
+		}
+	}
+	return last, nil
+}
+
 // readJobs reads job definitions without consulting or modifying run history.
 func (s Store) readJobs() ([]JobView, error) {
 	entries, err := readDir(filepath.Join(s.root, "jobs"))

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 	"github.com/devdimensionlab/plybuild/internal/machine"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -392,4 +393,39 @@ func TestBacklogRecordingDoesNotMakeUpMissedSecondObservation(t *testing.T) {
 			t.Fatalf("after missing the recording window: %+v, %v", doc.Frames, err)
 		}
 	})
+}
+
+func TestPipelineRecordingIsNotStoppedByWhatThePlannersWaitOn(t *testing.T) {
+	w := newPipelineWorld(t)
+	w.liveAgents(t, pipelineAgentFixture{name: "planner", role: "planner", cwd: w.repo, state: agentstatus.StateDone})
+	store, err := recordingStore(w.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := workspace.ShowProject(w.d.Dependencies, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Project.Data().Loop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "jobs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "jobs", "broken.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	live, _ := w.backlog(t, "pipeline", "--project", "example", "--format", "json")
+	if !strings.Contains(live, `{"source":"waiting","status":"unavailable"`) && !strings.Contains(live, `"source": "waiting",
+      "status": "unavailable"`) {
+		t.Fatalf("pipeline = %s; want the waiting source unavailable", live)
+	}
+	now := func() time.Time { return time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC) }
+	if err := recordPipelineRound(t.Context(), w.root, store, w.readers, now); err != nil {
+		t.Fatal(err)
+	}
+	if doc, err := store.read("example", now); err != nil || len(doc.Frames) != 1 {
+		t.Fatalf("recording: %+v, %v", doc.Frames, err)
+	}
 }
