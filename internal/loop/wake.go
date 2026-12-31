@@ -46,8 +46,8 @@ const NoBacklogItem = "no_backlog_item"
 // on the owner's answer or on another item. It ends a skip streak like NoBacklogItem.
 const BacklogWaitingOnOwner = "backlog_waiting_on_owner"
 
-// BacklogInWork skips a wake whose owner has no item to start in the queue
-// and has a queued item in an active Epic. It ends a skip streak like NoBacklogItem.
+// BacklogInWork skips a wake whose owner has a queued item in an active Epic,
+// also when the queue has a next item. It ends a skip streak like NoBacklogItem.
 const BacklogInWork = "backlog_in_work"
 
 // BacklogNotActionable is the skip of runs before the owner's queue, when a
@@ -250,7 +250,7 @@ func wakeOutcome(result WakeResult, err error) (Status, *Error) {
 	case result.Skip == BacklogWaitingOnOwner:
 		return Skipped, fail(result.Skip, "every backlog item of the job owner in the queue waits on the owner or on another item")
 	case result.Skip == BacklogInWork:
-		return Skipped, fail(result.Skip, "job owner has queued backlog items in active Epics and none to start")
+		return Skipped, fail(result.Skip, "job owner has a queued backlog item in an active Epic")
 	case result.Skip == MachineBusy:
 		return Skipped, fail(result.Skip, "the machine is busy")
 	case result.Skip == CompactPreparationPending:

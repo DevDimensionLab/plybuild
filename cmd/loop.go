@@ -43,6 +43,10 @@ At each scheduled or manual run, Ply checks these conditions in order:
      compaction is still due, Ply tries to compact the owner. If no preparation
      exists today and the owner has a registered repo, Ply sends one at 40%
      context use, or at 20% after 30 minutes with the same Ply status post.
+     When one of the owner's backlog items that an Epic named was set done
+     after the owner's latest compacted attempt in ply agent compact log,
+     Ply sends a new preparation and compacts the owner at any context use;
+     only a preparation made after that item was set done counts.
      Context is read as in ply agent list. A new preparation is checked for up to four minutes in the same run.
      The run outcome is compact_prepared if it is still pending, or compacted
      if compaction succeeded. These runs send no backlog message.
@@ -54,10 +58,11 @@ At each scheduled or manual run, Ply checks these conditions in order:
      names that item in its text and as a ref. For each pending Epic, the
      message includes its repo, target ref, target commit and Epic commit when
      recorded, and asks the owner to check the preview before using --apply.
-     With no pending Epic and no next item, the reason is backlog_in_work when
-     an active Epic names a queued item of the owner, otherwise
-     backlog_waiting_on_owner when the owner has items in the queue, which then
-     all wait, and otherwise no_backlog_item. An unreadable backlog item file
+     Without a pending Epic, the reason is backlog_in_work when an active Epic
+     names a queued item of the owner, also when the queue has a next item.
+     Otherwise, with no next item, the reason is backlog_waiting_on_owner
+     when the owner has items in the queue, which then all wait, and
+     otherwise no_backlog_item. An unreadable backlog item file
      that may hold a queued item of the owner fails the run with wake_failed
      and the file's name.
   6. The machine is not busy: load_percent 1m at most 100 and memory_pressure

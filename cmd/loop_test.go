@@ -656,6 +656,7 @@ func TestLoopWakeRun(t *testing.T) {
 		{"items wait on owner", "skipped", "backlog_waiting_on_owner"},
 		{"item in active epic", "skipped", "backlog_in_work"},
 		{"items wait on owner and are in active epic", "skipped", "backlog_in_work"},
+		{"next item while one is in active epic", "skipped", "backlog_in_work"},
 		{"item outside the queue", "skipped", "no_backlog_item"},
 		{"assessed items", "ok", ""},
 		{"new item", "ok", ""},
@@ -680,19 +681,13 @@ func TestLoopWakeRun(t *testing.T) {
 				addBacklogItem(t, "b-plan", backlog.StatusOpen)
 			case "items wait on owner":
 				askAgentQuestion(t, root, "b", "claude", "asker", addQueuedBacklogItem(t, "b-plan"), addQueuedBacklogItem(t, "b-plan"))
-			case "item in active epic", "items wait on owner and are in active epic":
-				item := addQueuedBacklogItem(t, "b-plan")
-				for _, member := range []string{"a/app", "a/lib", "b/app"} {
-					loopGit(t, filepath.Join(root, member), "init", "-q", "-b", "main")
-				}
-				repo := filepath.Join(root, "b", "app")
-				loopGit(t, repo, "-c", "user.name=Tester", "-c", "user.email=tester@example.invalid", "commit", "-q", "--allow-empty", "-m", "Fixture")
-				base := loopGit(t, repo, "rev-parse", "HEAD")
-				executeEpic(t, "create", "work", "--title", "Work", "--project", "b", "--repo", "b-app",
-					"--parent-ref", "refs/heads/main", "--expected-parent-oid", base, "--branch", "work",
-					"--path", filepath.Join(root, "b", "work"), "--backlog-item", item)
-				if tc.scenario == "items wait on owner and are in active epic" {
+			case "item in active epic", "items wait on owner and are in active epic", "next item while one is in active epic":
+				startLoopEpic(t, root, addQueuedBacklogItem(t, "b-plan"))
+				switch tc.scenario {
+				case "items wait on owner and are in active epic":
 					askAgentQuestion(t, root, "b", "claude", "asker", addQueuedBacklogItem(t, "b-plan"))
+				case "next item while one is in active epic":
+					addQueuedBacklogItem(t, "b-plan")
 				}
 			case "one item waits":
 				want = append(want, addQueuedBacklogItem(t, "b-plan"))
@@ -837,6 +832,19 @@ func TestLoopWakeRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+func startLoopEpic(t *testing.T, root, item string) {
+	t.Helper()
+	for _, member := range []string{"a/app", "a/lib", "b/app"} {
+		loopGit(t, filepath.Join(root, member), "init", "-q", "-b", "main")
+	}
+	repo := filepath.Join(root, "b", "app")
+	loopGit(t, repo, "-c", "user.name=Tester", "-c", "user.email=tester@example.invalid", "commit", "-q", "--allow-empty", "-m", "Fixture")
+	base := loopGit(t, repo, "rev-parse", "HEAD")
+	executeEpic(t, "create", "work", "--title", "Work", "--project", "b", "--repo", "b-app",
+		"--parent-ref", "refs/heads/main", "--expected-parent-oid", base, "--branch", "work",
+		"--path", filepath.Join(root, "b", "work"), "--backlog-item", item)
 }
 
 func TestLoopWakeIgnoresStatusPosts(t *testing.T) {
@@ -1261,6 +1269,7 @@ func TestLoopPlyJobRunsDeliverPending(t *testing.T) {
 func TestLoopWakeCompaction(t *testing.T) {
 	for _, tc := range []struct {
 		name, context, history, outcome, skip string
+		delivered                             string
 		backlog, finish, still                bool
 		choice, turnOff                       string
 	}{
@@ -1277,6 +1286,10 @@ func TestLoopWakeCompaction(t *testing.T) {
 		{name: "prior preparation done with unknown context", history: "done", backlog: true, outcome: "compacted"},
 		{name: "self-compacted after preparation", context: "0", history: "done", backlog: true},
 		{name: "compaction already logged", context: "40", history: "compacted", backlog: true},
+		{name: "delivered item compacts below threshold", context: "10", delivered: "epic", finish: true, outcome: "compacted"},
+		{name: "delivered item without Epic", context: "10", delivered: "plain", backlog: true},
+		{name: "delivered before the last compaction", context: "10", delivered: "before", history: "compacted", backlog: true},
+		{name: "delivered after the last compaction", context: "10", delivered: "epic", history: "compacted", finish: true, outcome: "compacted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, h := compactWorld(t)
@@ -1290,9 +1303,26 @@ func TestLoopWakeCompaction(t *testing.T) {
 			if tc.backlog {
 				addQueuedBacklogItem(t, "b-plan")
 			}
+			var deliver func()
+			if tc.delivered != "" {
+				item := addBacklogItem(t, "b-plan", backlog.StatusOpen)
+				if tc.delivered != "plain" {
+					startLoopEpic(t, root, item)
+				}
+				deliver = func() {
+					if _, err := backlog.Open(filepath.Join(root, "b", "data", "backlog")).SetStatus(item, backlog.StatusDone); err != nil {
+						t.Fatal(err)
+					}
+					// Status changes and compaction attempts are timestamped to the second.
+					time.Sleep(time.Second)
+				}
+			}
 			store := eveningStore(t)
 			synctest.Test(t, func(t *testing.T) {
 				clock := time.Now
+				if tc.delivered == "before" {
+					deliver()
+				}
 				if tc.still {
 					at := setEveningStatus(t, "claude:"+messageRecipientID, "w1:p2")
 					time.Sleep(at.Add(30 * time.Minute).Sub(clock()))
@@ -1309,6 +1339,10 @@ func TestLoopWakeCompaction(t *testing.T) {
 						recordPriorEveningAttempt(t, h, clock(), agentmessage.OutcomeCompacted)
 						h.sent, h.states = nil, []string{"working", "done"}
 					}
+					time.Sleep(time.Second)
+				}
+				if deliver != nil && tc.delivered != "before" {
+					deliver()
 				}
 				percent, err := strconv.Atoi(tc.context)
 				if err == nil {
@@ -1327,9 +1361,9 @@ func TestLoopWakeCompaction(t *testing.T) {
 				preparationDone := false
 				sleep := func(delay time.Duration) {
 					if tc.finish && !preparationDone {
-						list, err := store.ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{eveningRef}})
+						list, err := store.ListAll(assignment.Filter{View: assignment.ViewAvailable, Refs: []string{eveningRef}})
 						if err != nil || len(list.Items) != 1 || len(h.sent) != 1 {
-							t.Fatalf("first poll: preparations %+v, prompts %q, error %v", list.Items, h.sent, err)
+							t.Fatalf("first poll: unfinished preparations %+v, prompts %q, error %v", list.Items, h.sent, err)
 						}
 						finishWakePreparation(t, store, list.Items[0].ID)
 						if tc.turnOff != "" {
@@ -1415,6 +1449,9 @@ func TestLoopWakeCompaction(t *testing.T) {
 					titles = append(titles, item.Title)
 				}
 				want := []string{eveningTitle}
+				if tc.history != "" && tc.outcome == "compacted" && tc.delivered != "" {
+					want = append(want, eveningTitle)
+				}
 				if tc.outcome == "" {
 					want = []string{wakeMessageTitle}
 					if tc.history != "" {

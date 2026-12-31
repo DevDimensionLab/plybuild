@@ -164,8 +164,11 @@ func (d agentMessageDependencies) wakeCompact(stderr io.Writer, store agentregis
 	if history.err != nil {
 		return history.err
 	}
+	if history.deliveredAt, err = d.deliveredSinceCompaction(history.project, owner.Name); err != nil {
+		return err
+	}
 	owner.Observed.ContextUsedPercent = reading.readPaneContext(d.register.herdr, store, started, owner.Actor, owner.Observed.Pane)
-	if _, found := history.messages[owner.Name]; !found {
+	if _, found := history.preparation(owner.Name); !found {
 		if context := owner.Observed.ContextUsedPercent; context != nil && *context >= eveningLow && *context < eveningThreshold {
 			statuses, err := d.register.readEveningStatuses([]agentregister.Record{owner.Record})
 			if err != nil {
@@ -306,15 +309,10 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 	others := backlogStores(func(id workspace.ProjectID) (workspace.ProjectResult, error) {
 		return workspace.ShowProject(d.register.workspace, id)
 	})
-	ws, err := workspace.ObserveContaining(d.register.workspace)
-	if err != nil {
-		return "", nil, fmt.Errorf("workspace: %s", agentWorkspaceError(err))
-	}
-	work, err := project.Data().Work()
+	projectWork, err := d.projectWork(project)
 	if err != nil {
 		return "", nil, err
 	}
-	projectWork := workspace.ProjectWork{Workspace: ws.Root, Project: project.ID, Dir: work}
 	queue, err := backlog.Open(dir).WithProjects(others).Queue(func() (waiting, inWork map[string]bool, err error) {
 		if waiting, err = humaninput.WaitingBacklogItems(projectWork); err != nil {
 			return nil, nil, fmt.Errorf("read questions in %s: %w", project.ID, err)
@@ -330,16 +328,88 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 	if file, uncertain := queue.Uncertain(owner.Name); uncertain {
 		return "", nil, fmt.Errorf("read backlog in %s: %s: %s", project.ID, file.File, file.Error)
 	}
+	if queue.InWork(owner.Name) {
+		return loop.BacklogInWork, nil, nil
+	}
 	if next, found := queue.Next(owner.Name); found {
 		return "", []string{next}, nil
 	}
 	switch {
-	case queue.InWork(owner.Name):
-		return loop.BacklogInWork, nil, nil
 	case queue.Has(owner.Name):
 		return loop.BacklogWaitingOnOwner, nil, nil
 	}
 	return loop.NoBacklogItem, nil, nil
+}
+
+func (d agentMessageDependencies) projectWork(project workspace.ProjectRecord) (workspace.ProjectWork, error) {
+	ws, err := workspace.ObserveContaining(d.register.workspace)
+	if err != nil {
+		return workspace.ProjectWork{}, fmt.Errorf("workspace: %s", agentWorkspaceError(err))
+	}
+	work, err := project.Data().Work()
+	if err != nil {
+		return workspace.ProjectWork{}, err
+	}
+	return workspace.ProjectWork{Workspace: ws.Root, Project: project.ID, Dir: work}, nil
+}
+
+// deliveredSinceCompaction gives when the latest item of the agent that was in
+// work in an Epic was set done after the agent's latest completed compaction,
+// or the zero time for none.
+func (d agentMessageDependencies) deliveredSinceCompaction(project workspace.ProjectRecord, name string) (time.Time, error) {
+	var delivered, compacted time.Time
+	logs, err := project.Data().AgentCompact()
+	if err != nil {
+		return delivered, err
+	}
+	attempts, invalid, err := agentmessage.CompactLog(logs, name)
+	if err != nil {
+		return delivered, err
+	}
+	if len(invalid) > 0 {
+		return delivered, fmt.Errorf("read compaction log %s: %s", invalid[0].File, invalid[0].Error)
+	}
+	for _, attempt := range attempts {
+		if attempt.Outcome != agentmessage.OutcomeCompacted {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, attempt.At)
+		if err != nil {
+			return delivered, fmt.Errorf("invalid compaction timestamp: %w", err)
+		}
+		if at.After(compacted) {
+			compacted = at
+		}
+	}
+	dir, err := project.Data().Backlog()
+	if err != nil {
+		return delivered, err
+	}
+	items, _, err := backlog.Open(dir).ReadAll()
+	if err != nil {
+		return delivered, err
+	}
+	work, err := d.projectWork(project)
+	if err != nil {
+		return delivered, err
+	}
+	periods, err := taskwork.EpicBacklogPeriods(work)
+	if err != nil {
+		return delivered, err
+	}
+	for _, item := range items {
+		if item.Agent != name || item.Status != backlog.StatusDone || len(item.StatusChanges) == 0 || len(periods[item.ID])+len(item.InWork) == 0 {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, item.StatusChanges[len(item.StatusChanges)-1].At)
+		if err != nil {
+			return delivered, fmt.Errorf("invalid status timestamp of backlog item %s: %w", item.ID, err)
+		}
+		if at.After(compacted) && at.After(delivered) {
+			delivered = at
+		}
+	}
+	return delivered, nil
 }
 
 // wakeMachine gives machine_busy while the machine is busy, the same

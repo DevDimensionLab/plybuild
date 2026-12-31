@@ -330,6 +330,16 @@ type eveningHistory struct {
 	messages                map[string]assignment.ViewItem
 	err                     error
 	allCompactionRequesters bool
+	deliveredAt             time.Time
+}
+
+func (h eveningHistory) preparation(name string) (assignment.ViewItem, bool) {
+	message, found := h.messages[name]
+	if !found {
+		return message, false
+	}
+	at, _ := time.Parse(time.RFC3339, message.CreatedAt) // Canonical UTC timestamp validated by the store.
+	return message, !at.Before(h.deliveredAt)
 }
 
 func (d agentMessageDependencies) readEveningHistory(projectID, sender string, today time.Time) eveningHistory {
@@ -369,7 +379,7 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 	row.Outcome = "skipped"
 	observed := agent.Observed
 	row.pane, row.actor = observed.Pane, agent.Actor
-	message, found := history.messages[row.Name]
+	message, found := history.preparation(row.Name)
 	if !found {
 		still, err := stillFor(agent, started)
 		if err != nil {
@@ -379,6 +389,7 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 		switch {
 		case observed.State != "idle" && observed.State != "done":
 			row.Reason = "agent_not_idle"
+		case !history.deliveredAt.IsZero():
 		case observed.ContextUsedPercent == nil:
 			row.Reason = "context_unknown"
 		case *observed.ContextUsedPercent < rule.threshold && !lowAndStill:
@@ -397,7 +408,7 @@ func (d agentMessageDependencies) processEveningAgent(stderr io.Writer, records 
 			}
 			return err
 		}
-		if *observed.ContextUsedPercent < rule.threshold {
+		if history.deliveredAt.IsZero() && *observed.ContextUsedPercent < rule.threshold {
 			minutes := int(still.Minutes())
 			row.StillMinutes = &minutes
 		}
@@ -452,7 +463,8 @@ func (d agentMessageDependencies) sendEveningPreparation(stderr io.Writer, recor
 	if fresh.err != nil {
 		return message, fresh.err
 	}
-	if message = fresh.messages[row.Name]; message.ID != "" {
+	fresh.deliveredAt = history.deliveredAt
+	if message, found := fresh.preparation(row.Name); found {
 		return message, nil
 	}
 	sent, err := d.sendMessage(stderr, records, row.Name, by.name, eveningTitle,
@@ -497,7 +509,7 @@ func (d agentMessageDependencies) compactPreparedEveningAgent(history eveningHis
 	if len(invalid) > 0 {
 		return fmt.Errorf("read compaction log %s: %s", invalid[0].File, invalid[0].Error)
 	}
-	if row.ContextUsedPercent != nil && *row.ContextUsedPercent < eveningLow {
+	if history.deliveredAt.IsZero() && row.ContextUsedPercent != nil && *row.ContextUsedPercent < eveningLow {
 		row.Reason = alreadyCompacted
 		return nil
 	}
