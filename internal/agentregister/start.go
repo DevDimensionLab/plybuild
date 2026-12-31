@@ -40,6 +40,8 @@ func StartedForOf(raw string) *StartedFor {
 
 var startIDPattern = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 
+const StartBindingsKept = 15 * 24 * time.Hour
+
 func (r Record) StartEnv(starter *string, startID string) string {
 	return r.AssignmentStartEnv(starter, startID, nil)
 }
@@ -91,7 +93,44 @@ func (s Store) bindStart(id, actor string) (bool, error) {
 	if err := atomicfile.Replace(filepath.Join(dir, id), []byte(actor), 0600); err != nil {
 		return false, ioError("write start binding", err)
 	}
-	return false, nil
+	return false, s.removeExpiredStartBindings(dir)
+}
+
+func (s Store) removeExpiredStartBindings(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ioError("read start bindings", err)
+	}
+	expired := s.now().Add(-StartBindingsKept)
+	var failures []error
+	for _, entry := range entries {
+		if !startIDPattern.MatchString(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if !info.ModTime().Before(expired) {
+			continue
+		}
+		if actor, err := s.startBinding(entry.Name()); err == nil && actor != "" {
+			if _, err := os.Lstat(s.path(actor)); err == nil {
+				continue
+			}
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failures = append(failures, err)
+		}
+	}
+	if err := errors.Join(failures...); err != nil {
+		return ioError("remove expired start bindings", err)
+	}
+	return nil
 }
 
 func (s Store) CheckStartBinding(actor, startID string) error {
@@ -150,6 +189,9 @@ func (s Store) StartBindingsSince(after time.Time, also []string) ([]StartBindin
 			continue
 		}
 		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, ioError("read start binding", err)
 		}

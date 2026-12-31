@@ -876,3 +876,35 @@ func TestStartBindingsSinceFailsWhenTheBindingsCannotBeListed(t *testing.T) {
 		t.Fatalf("bindings that cannot be listed: %v, %v", err, chmodErr)
 	}
 }
+
+func TestANewStartBindingRemovesExpiredBindingsOfSessionsWithoutAPost(t *testing.T) {
+	s := testStore(t)
+	const kept, removed, recent, next = "AAAAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBBBB", "CCCCCCCCCCCCCCCCCCCCCCCCCC", "DDDDDDDDDDDDDDDDDDDDDDDDDD"
+	file := func(id string) string { return filepath.Join(s.dir, "start-bindings", id) }
+	for _, start := range []struct {
+		id      string
+		session string
+		age     time.Duration
+	}{{kept, "a", StartBindingsKept + time.Hour}, {removed, "b", StartBindingsKept + time.Hour}, {recent, "c", StartBindingsKept - time.Hour}} {
+		if _, err := s.RegisterStart(planner().BindStart(start.session, ""), false, start.id); err != nil {
+			t.Fatal(err)
+		}
+		at := storeNow.Add(-start.age)
+		if err := os.Chtimes(file(start.id), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, actor := range []string{"claude:b", "claude:c"} {
+		if _, err := s.Forget(actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.RegisterStart(planner().BindStart("d", ""), false, next); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{kept: true, removed: false, recent: true, next: true} {
+		if _, err := os.Stat(file(id)); (err == nil) != want {
+			t.Errorf("binding %s present=%t, want %t (%v)", id, err == nil, want, err)
+		}
+	}
+}

@@ -774,3 +774,20 @@ func BenchmarkReadLoggedStartsOfFourteenDays(b *testing.B) {
 		}
 	}
 }
+
+func TestStartBindingsAreKeptAsLongAsPlannerUsageCanPairAStart(t *testing.T) {
+	zone, err := time.LoadLocation(plannerusage.TimeZone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, now := range []time.Time{
+		time.Date(2026, 12, 31, 23, 59, 59, 0, zone),
+		time.Date(2027, 4, 9, 23, 59, 59, 0, zone),
+		time.Date(2027, 10, 30, 23, 59, 59, 0, zone),
+	} {
+		oldest := plannerusage.FirstDate(now, zone).Add(-plannerusage.PairWindow)
+		if now.Sub(oldest) >= agentregister.StartBindingsKept {
+			t.Errorf("at %s planner usage pairs starts from %s, older than the bindings kept", now, oldest)
+		}
+	}
+}
