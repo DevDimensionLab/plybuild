@@ -181,14 +181,34 @@ func (s Store) QueueAdd(id string) (Item, error) {
 		if item.Status != StatusOpen {
 			return "", queueConflict("item " + id + " is done; only an open item has a place in the queue")
 		}
-		if item.QueueRank != "" {
+		return keepOrLast(item, queue), nil
+	})
+}
+
+// QueueAddIfOpen puts an open item without a place last in the queue. An
+// item with a place keeps it, and a done or missing item is skipped.
+func (s Store) QueueAddIfOpen(id string) error {
+	_, err := s.setQueueRank(id, func(item Item, queue []queuedItem) (string, error) {
+		if item.Status != StatusOpen {
 			return item.QueueRank, nil
 		}
-		if len(queue) == 0 {
-			return "1", nil
-		}
-		return wholeAbove(queue[len(queue)-1].rank), nil
+		return keepOrLast(item, queue), nil
 	})
+	var failure *Error
+	if errors.As(err, &failure) && failure.Class == ClassItemNotFound {
+		return nil
+	}
+	return err
+}
+
+func keepOrLast(item Item, queue []queuedItem) string {
+	if item.QueueRank != "" {
+		return item.QueueRank
+	}
+	if len(queue) == 0 {
+		return "1"
+	}
+	return wholeAbove(queue[len(queue)-1].rank)
 }
 
 func (s Store) QueueRemove(id string) (Item, error) {

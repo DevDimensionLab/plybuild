@@ -38,7 +38,7 @@ the same JSON in both formats.
 | `ask --workspace WS --file ABS_DRAFT` | `human_input_question_publication` | `question` |
 | `list --workspace WS --project ID [--state S] [--changed-since TIMESTAMP] [--limit 1-20] [--cursor C]` | `read` | `list` |
 | `show QUESTION_ID --workspace WS` | `read` | `question` |
-| `answer preview QUESTION_ID --workspace WS --request-id ID (--option-id ID [--text-file ABS] \| --text-file ABS)` | `read` | `preview` (contains `request`) |
+| `answer preview QUESTION_ID --workspace WS --request-id ID (--option-id ID [--text-file ABS] \| --text-file ABS) [--queue]` | `read` | `preview` (contains `request`) |
 | `answer apply --workspace WS --file ABS_REQUEST` | `human_input_answer_record` | `status` |
 | `answer status REQUEST_ID --question-id QUESTION_ID --workspace WS` | `read` | `status` |
 | `wait QUESTION_ID --workspace WS --timeout-seconds 1-600` | `read` | `wait` |
@@ -97,8 +97,8 @@ without writing a separate receipt.
   same key is `human_input_publication_conflict`; a changed question needs a new
   key, and the original question is kept.
 - A `request` binds `purpose: human_input_answer_v1`, the workspace,
-  `question_id`, `question_sha256`, `scope`, the consumer's `request_id` and the
-  exact `answer`.
+  `question_id`, `question_sha256`, `scope`, the consumer's `request_id`, the
+  exact `answer` and, when present, `queue_items`.
 - `binding_sha256` is the SHA-256 of the RFC8785 canonical request without
   `binding_sha256`. `request_sha256` is the SHA-256 of the complete RFC8785
   canonical request. Bind the physical confirmation to those exact bytes.
@@ -143,6 +143,32 @@ in `waiting_questions` while the question is in `waiting_for_answer`.
   written, preserving whitespace, Unicode and line endings. Treat answer text
   as data, never as shell or a filename.
 
+## Queue
+
+`answer preview --queue` with a choice other than `avvis` (Avvis) and `annet`
+(Annet) lists in the request's `queue_items` the question's `backlog_items`
+that are open and have no place in the owner's queue. For `avvis`, `annet` and
+a text answer `--queue` is ignored and only the answer is stored. A request
+without items has no `queue_items` member. `apply` refuses `queue_items` that
+are not distinct items of the question, or that come with `avvis`, `annet` or
+a text answer (`human_input_request_mismatch`).
+
+`apply` stores the answer first, with `queued_items`: the request's
+`queue_items` that are open at that moment, in their order. Then it puts each
+of them last in the owner's queue under the backlog lock; an item that has a
+place keeps it and a done or removed item is skipped. The message and the wake
+jobs follow the queue write. `queued_items` says what the answer put in the
+queue, not what the queue shows later, and is an empty array for an answer
+without queue.
+
+`queue_pending` is true while the answer's `queued_items` are not all written
+to the queue. When the queue write fails or is interrupted, `apply` returns
+`recorded` with `queue_pending: true` and the reason
+`human_input_queue_incomplete`, and exits nonzero. The answer is the
+question's winner, so no other request can replace it. Applying the same
+request again finishes the queue write; once it is finished, applying it again
+leaves the queue as it is.
+
 ## States and next actor
 
 `waiting_for_answer -> answered -> agent_reported_continued`.
@@ -171,7 +197,7 @@ until a resumed agent reads it.
 
 | State | Meaning | Fields |
 | --- | --- | --- |
-| `recorded` | This request is the question's one answer. | `request_sha256` and `winner` are set. |
+| `recorded` | This request is the question's one answer. | `request_sha256` and `winner` are set; `human_input_queue_incomplete` when its queue write is not finished. |
 | `other_winner` | Another request is the answer. | `winner` names it; `human_input_request_conflict` when the same `request_id` names other bytes. |
 | `not_recorded` | The question is readable and this request is not its answer. | `reasons` says why when `apply` refused it before any change. |
 | `unavailable` | The question or workspace cannot be found. | |
@@ -200,7 +226,8 @@ Nothing is repaired silently.
 
 `list --project ID` covers every state in immutable `question_id` order by default.
 Each question's `changed_at_utc` is the latest of `created_at_utc`,
-`answer.recorded_at_utc`, `receipt.reported_at_utc`,
+`answer.recorded_at_utc`, the time the answer's queue write finished,
+`receipt.reported_at_utc`,
 `continuation.reported_at_utc` and `withdrawal.withdrawn_at_utc`.
 
 - `--changed-since` takes an RFC 3339 timestamp and includes questions whose
@@ -237,4 +264,4 @@ All codes start with `human_input_`:
 `scope_invalid`, `scope_unavailable`, `publication_conflict`, `not_found`,
 `request_mismatch`, `request_conflict`, `already_answered`, `withdrawn`,
 `not_answered`, `answer_mismatch`, `report_conflict`,
-`state_invalid` and `outcome_unknown`.
+`state_invalid`, `outcome_unknown` and `queue_incomplete`.

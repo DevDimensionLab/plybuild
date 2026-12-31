@@ -33,6 +33,7 @@ const (
 	CodeReportConflict      = "human_input_report_conflict"
 	CodeStateInvalid        = "human_input_state_invalid"
 	CodeOutcomeUnknown      = "human_input_outcome_unknown"
+	CodeQueueIncomplete     = "human_input_queue_incomplete"
 )
 
 // Error is a stable, semantic refusal. Question is the current question when
@@ -308,6 +309,8 @@ func validateRequestShape(r AnswerRequest) error {
 		return bad("workspace must be the physical absolute workspace")
 	case !questionIDPattern.MatchString(r.QuestionID) || !digestPattern.MatchString(r.QuestionSHA256) || !requestIDPattern.MatchString(r.RequestID) || !digestPattern.MatchString(r.BindingSHA256):
 		return bad("question_id, question_sha256, request_id or binding_sha256 is malformed")
+	case r.QueueItems != nil && (len(r.QueueItems) == 0 || CheckBacklogItemIDs(r.QueueItems) != nil):
+		return bad("queue_items, when present, has 1-32 unique backlog item IDs")
 	case r.BindingSHA256 != bindingOf(r):
 		return bad("binding_sha256 does not bind this exact request")
 	}

@@ -25,6 +25,7 @@ import (
 //	receipts/<id>.json       agent-reported receipt of that answer
 //	continuations/<id>.json  agent-reported use of that answer
 //	withdrawals/<id>.json    agent withdrawal of an unanswered question
+//	queues/<id>.json         the answer's queued_items are written to the queue
 //	store.lock               held only while one write decides; never while waiting
 type store struct{ work workspace.ProjectWork }
 
@@ -38,6 +39,7 @@ func answerPath(s store, id string) string       { return factPath(s, "answers",
 func receiptPath(s store, id string) string      { return factPath(s, "receipts", id) }
 func continuationPath(s store, id string) string { return factPath(s, "continuations", id) }
 func withdrawalPath(s store, id string) string   { return factPath(s, "withdrawals", id) }
+func queuePath(s store, id string) string        { return factPath(s, "queues", id) }
 
 // projectStore is the store of project; found is false when the workspace
 // defines no such Project.
@@ -105,6 +107,13 @@ type answerRecord struct {
 	Request       AnswerRequest `json:"request"`
 	RequestSHA256 string        `json:"request_sha256"`
 	RecordedAtUTC string        `json:"recorded_at_utc"`
+	QueuedItems   []string      `json:"queued_items,omitempty"`
+}
+
+type queueRecord struct {
+	RequestID     string `json:"request_id"`
+	RequestSHA256 string `json:"request_sha256"`
+	WrittenAtUTC  string `json:"written_at_utc"`
 }
 
 func canonical(v any) []byte {
@@ -158,7 +167,8 @@ func bindingOf(r AnswerRequest) string {
 		Scope          Scope       `json:"scope"`
 		RequestID      string      `json:"request_id"`
 		Answer         AnswerValue `json:"answer"`
-	}{r.Kind, r.SchemaVersion, r.Mode, r.Purpose, r.Workspace, r.QuestionID, r.QuestionSHA256, r.Scope, r.RequestID, r.Answer})
+		QueueItems     []string    `json:"queue_items,omitempty"`
+	}{r.Kind, r.SchemaVersion, r.Mode, r.Purpose, r.Workspace, r.QuestionID, r.QuestionSHA256, r.Scope, r.RequestID, r.Answer, r.QueueItems})
 }
 
 // RequestSHA256 is the digest of the complete canonical request.
@@ -256,9 +266,23 @@ func readQuestionFacts(s store, r questionRecord) (Question, error) {
 		if validateRequestShape(req) != nil || req.Workspace != root || req.QuestionID != id || req.QuestionSHA256 != r.QuestionSHA256 || !sameScope(req.Scope, r.Scope) || a.RequestSHA256 != digestOf(req) || validateAnswer(q, req.Answer) != nil {
 			return q, invalidState("the recorded answer of " + id + " does not bind this question")
 		}
-		q.Answer = &Answer{RequestID: req.RequestID, RequestSHA256: a.RequestSHA256, AnswerKind: req.Answer.AnswerKind, OptionID: req.Answer.OptionID, Text: req.Answer.Text, RecordedAtUTC: a.RecordedAtUTC}
+		q.Answer = &Answer{RequestID: req.RequestID, RequestSHA256: a.RequestSHA256, AnswerKind: req.Answer.AnswerKind, OptionID: req.Answer.OptionID, Text: req.Answer.Text, RecordedAtUTC: a.RecordedAtUTC, QueuedItems: a.QueuedItems}
+		if q.Answer.QueuedItems == nil {
+			q.Answer.QueuedItems = []string{}
+		}
 		q.State = StateAnswered
 		timestamps = append(timestamps, a.RecordedAtUTC)
+	}
+	var written queueRecord
+	if found, e := readFact(queuePath(s, id), &written); e != nil {
+		return q, e
+	} else if found {
+		if q.Answer == nil || len(q.Answer.QueuedItems) == 0 || written.RequestID != q.Answer.RequestID || written.RequestSHA256 != q.Answer.RequestSHA256 {
+			return q, invalidState("the queue write of " + id + " does not match its recorded answer")
+		}
+		timestamps = append(timestamps, written.WrittenAtUTC)
+	} else if q.Answer != nil {
+		q.Answer.QueuePending = len(q.Answer.QueuedItems) != 0
 	}
 	var receipt Receipt
 	if found, e := readFact(receiptPath(s, id), &receipt); e != nil {
@@ -407,7 +431,7 @@ func openFactDir(s store, kind string) (*os.Root, []os.DirEntry, error) {
 	return root, entries, nil
 }
 
-var stateKinds = []string{"answers", "receipts", "continuations", "withdrawals"}
+var stateKinds = []string{"answers", "receipts", "continuations", "withdrawals", "queues"}
 
 type factDirs map[string]map[string]os.DirEntry
 

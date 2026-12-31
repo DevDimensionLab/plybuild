@@ -385,11 +385,12 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 
 	var previewFlags inputFlags
 	var requestID, optionID, textFile string
+	var queue bool
 	preview := &cobra.Command{
 		Use:     "preview QUESTION_ID",
 		Short:   "Prepare the exact immutable answer request without effects",
-		Long:    "Read-only. Give your stable --request-id. For a choice question, give --option-id and optionally --text-file with a comment. For a text question, give only --text-file. The file must be an absolute physical file with non-blank UTF-8 of at most 4000 codepoints and 16000 bytes. Its contents are preserved exactly. The result carries the complete request and request_sha256 (RFC8785). Keep those exact bytes and apply them unchanged. The request has no expiry. After an authoritative not_recorded status the same request may be applied again.",
-		Example: "  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0001 --option-id full --text-file /absolute/comment.txt --format json\n  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0002 --text-file /absolute/answer.txt",
+		Long:    "Read-only. Give your stable --request-id. For a choice question, give --option-id and optionally --text-file with a comment. For a text question, give only --text-file. The file must be an absolute physical file with non-blank UTF-8 of at most 4000 codepoints and 16000 bytes. Its contents are preserved exactly. With --queue, a choice other than avvis and annet also puts the question's open backlog items without a place in the queue: the request lists them in queue_items, bound into request_sha256, and apply puts exactly those last in the owner's queue. For avvis, annet and a text answer, --queue is ignored and the request stores only the answer. The result carries the complete request and request_sha256 (RFC8785). Keep those exact bytes and apply them unchanged. The request has no expiry. After an authoritative not_recorded status the same request may be applied again.",
+		Example: "  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0001 --option-id full --text-file /absolute/comment.txt --format json\n  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0002 --text-file /absolute/answer.txt\n  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0003 --option-id godta --queue --format json",
 		Args:    exactArgs(1, "preview requires one question ID"),
 		RunE: func(c *cobra.Command, args []string) error {
 			if e := previewFlags.check(true); e != nil {
@@ -413,7 +414,11 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 				}
 				v.Text = &text
 			}
-			p, e := humaninput.PreviewAnswer(d, previewFlags.workspace, args[0], requestID, v)
+			previewAnswer := humaninput.PreviewAnswer
+			if queue {
+				previewAnswer = humaninput.PreviewAnswerWithQueue
+			}
+			p, e := previewAnswer(d, previewFlags.workspace, args[0], requestID, v)
 			return writeInputOrArgs(c, previewFlags.workspace, p, e)
 		},
 	}
@@ -421,6 +426,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 	preview.Flags().StringVar(&requestID, "request-id", "", "stable consumer request ID: 8-128 ASCII letters, digits, dots, underscores or hyphens")
 	preview.Flags().StringVar(&optionID, "option-id", "", "one option ID of a choice question, optionally with --text-file")
 	preview.Flags().StringVar(&textFile, "text-file", "", "absolute physical file with the exact text answer or optional choice comment")
+	preview.Flags().BoolVar(&queue, "queue", false, "with a choice other than avvis and annet, also put the question's open backlog items without a place last in the queue")
 	answer.AddCommand(preview)
 
 	var applyFlags inputFlags
@@ -428,7 +434,7 @@ func newWorkflowInputCommand(d humaninput.Dependencies, display questionDisplay,
 	apply := &cobra.Command{
 		Use:     "apply",
 		Short:   "Record one previewed answer request as the question's one winner",
-		Long:    "Apply only the complete unchanged request from answer preview. The same request again is an idempotent read of the same winner (state recorded, exit 0). Any other request, or the same request ID with other bytes, is refused without overwriting (state other_winner with winner). Refusals before any change are not_recorded with a reason. After a lost or interrupted reply, read answer status for the same request; never create a new request to retry. A nonzero exit still prints the status JSON when the request identity is known. A newly recorded answer is sent from ply:input-answer with the question ID as a ref. The session that asked identifies the recipient by agent name in the question’s Project. Delivery follows ply agent message send, including delivery to a new session of that agent, reopening a closed session or leaving a message pending under the usual rules. A newly recorded answer with backlog_items requests wake jobs for the open items’ agents in the question’s Project, except the agent the message was delivered to or waits to be delivered to again. A message that is not delivered for another reason, or whose delivery is unknown, prints a warning on stderr with its Assignment ID and outcome; a message or request failure prints a warning and leaves the answer recorded.",
+		Long:    "Apply only the complete unchanged request from answer preview. The same request again is an idempotent read of the same winner (state recorded, exit 0). Any other request, or the same request ID with other bytes, is refused without overwriting (state other_winner with winner). Refusals before any change are not_recorded with a reason. After a lost or interrupted reply, read answer status for the same request; never create a new request to retry. A request with queue_items stores the answer with queued_items, the request's items that are open at that moment, and then puts each last in the owner's queue under the backlog lock; an item with a place keeps it and a done item is skipped. The message and wake jobs follow the queue write. When the queue write fails, apply prints state recorded with queue_pending true and the reason human_input_queue_incomplete and exits nonzero; the same request applied again finishes the queue write, and once it is finished leaves the queue as it is. A nonzero exit still prints the status JSON when the request identity is known. A newly recorded answer is sent from ply:input-answer with the question ID as a ref. The session that asked identifies the recipient by agent name in the question’s Project. Delivery follows ply agent message send, including delivery to a new session of that agent, reopening a closed session or leaving a message pending under the usual rules. A newly recorded answer with backlog_items requests wake jobs for the open items’ agents in the question’s Project, except the agent the message was delivered to or waits to be delivered to again. A message that is not delivered for another reason, or whose delivery is unknown, prints a warning on stderr with its Assignment ID and outcome; a message or request failure prints a warning and leaves the answer recorded.",
 		Example: "  ply workflow input answer apply --workspace /physical/workspace --file /absolute/answer-request.json --format json",
 		Args:    exactArgs(0, "apply takes no positional arguments"),
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -691,6 +697,9 @@ func answerMessage(question humaninput.Question, root string) (title, text strin
 			fmt.Fprintf(&b, "Valg: %s%s\n", *answer.OptionID, label)
 			if answer.Text != nil {
 				fmt.Fprintf(&b, "Kommentar: %s\n", *answer.Text)
+			}
+			if len(answer.QueuedItems) != 0 {
+				fmt.Fprintf(&b, "Lagt i køen: %s\n", strings.Join(answer.QueuedItems, ", "))
 			}
 		} else if answer.Text != nil {
 			fmt.Fprintf(&b, "Svar: %s\n", *answer.Text)

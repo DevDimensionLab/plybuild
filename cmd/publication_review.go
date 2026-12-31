@@ -102,7 +102,7 @@ func preparePublicationQuestion(d humaninput.Dependencies, r publication.Request
 		return publicationQuestion{}, inputInvalid(listed + " " + verb + " to a question, which requires --activity-id, --activity-title, --text and --reason; to publish without a question, leave out " + listed)
 	}
 	if len(flags.ids) == 0 && len(flags.labels) == 0 && len(flags.consequences) == 0 {
-		flags.ids = []string{delivery.ApprovalOptionID, "avvis"}
+		flags.ids = []string{delivery.ApprovalOptionID, humaninput.RejectOptionID}
 		flags.labels = []string{"Godta (anbefalt)", "Avvis"}
 		flags.consequences = []string{"Pakken godkjennes.", "Pakken avvises."}
 	}
@@ -147,7 +147,7 @@ func (q publicationQuestion) firstSlideOption() string {
 		ids[i] = option.ID
 	}
 	slices.Sort(ids)
-	if slices.Equal(ids, []string{"avvis", delivery.ApprovalOptionID}) {
+	if slices.Equal(ids, []string{humaninput.RejectOptionID, delivery.ApprovalOptionID}) {
 		return delivery.ApprovalOptionID
 	}
 	return ""

@@ -329,3 +329,26 @@ func TestQueueOfAMissingBacklogIsEmptyAndCreatesNothing(t *testing.T) {
 		t.Fatalf("backlog directory after the read: %v", err)
 	}
 }
+
+func TestQueueAddIfOpenPlacesAnOpenItemLastAndSkipsDoneAndMissingItems(t *testing.T) {
+	f := newQueueFixture(t)
+	f.add(t, f.s2)
+	done, err := f.store.Add("done", "Work", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.SetStatus(done.ID, StatusDone); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{f.s3, done.ID, "20261231-00000000", f.s2, f.s1} {
+		if err := f.store.QueueAddIfOpen(id); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+	}
+	if got := f.order(t); !slices.Equal(got, []string{f.s2, f.s3, f.s1}) {
+		t.Fatalf("order = %v", got)
+	}
+	if item, err := f.store.Read(done.ID); err != nil || item.QueueRank != "" {
+		t.Fatalf("done item: %+v %v", item, err)
+	}
+}

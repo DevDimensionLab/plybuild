@@ -4107,7 +4107,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Apply only the complete unchanged request from answer preview. The same request again is an idempotent read of the same winner (state recorded, exit 0). Any other request, or the same request ID with other bytes, is refused without overwriting (state other_winner with winner). Refusals before any change are not_recorded with a reason. After a lost or interrupted reply, read answer status for the same request; never create a new request to retry. A nonzero exit still prints the status JSON when the request identity is known. A newly recorded answer is sent from ply:input-answer with the question ID as a ref. The session that asked identifies the recipient by agent name in the question\u2019s Project. Delivery follows ply agent message send, including delivery to a new session of that agent, reopening a closed session or leaving a message pending under the usual rules. A newly recorded answer with backlog_items requests wake jobs for the open items\u2019 agents in the question\u2019s Project, except the agent the message was delivered to or waits to be delivered to again. A message that is not delivered for another reason, or whose delivery is unknown, prints a warning on stderr with its Assignment ID and outcome; a message or request failure prints a warning and leaves the answer recorded.",
+        "long": "Apply only the complete unchanged request from answer preview. The same request again is an idempotent read of the same winner (state recorded, exit 0). Any other request, or the same request ID with other bytes, is refused without overwriting (state other_winner with winner). Refusals before any change are not_recorded with a reason. After a lost or interrupted reply, read answer status for the same request; never create a new request to retry. A request with queue_items stores the answer with queued_items, the request's items that are open at that moment, and then puts each last in the owner's queue under the backlog lock; an item with a place keeps it and a done item is skipped. The message and wake jobs follow the queue write. When the queue write fails, apply prints state recorded with queue_pending true and the reason human_input_queue_incomplete and exits nonzero; the same request applied again finishes the queue write, and once it is finished leaves the queue as it is. A nonzero exit still prints the status JSON when the request identity is known. A newly recorded answer is sent from ply:input-answer with the question ID as a ref. The session that asked identifies the recipient by agent name in the question\u2019s Project. Delivery follows ply agent message send, including delivery to a new session of that agent, reopening a closed session or leaving a message pending under the usual rules. A newly recorded answer with backlog_items requests wake jobs for the open items\u2019 agents in the question\u2019s Project, except the agent the message was delivered to or waits to be delivered to again. A message that is not delivered for another reason, or whose delivery is unknown, prints a warning on stderr with its Assignment ID and outcome; a message or request failure prints a warning and leaves the answer recorded.",
         "path": "ply workflow input answer apply",
         "runnable": true,
         "short": "Record one previewed answer request as the question's one winner",
@@ -4125,7 +4125,7 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
-        "example": "  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0001 --option-id full --text-file /absolute/comment.txt --format json\n  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0002 --text-file /absolute/answer.txt",
+        "example": "  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0001 --option-id full --text-file /absolute/comment.txt --format json\n  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0002 --text-file /absolute/answer.txt\n  ply workflow input answer preview QUESTION_ID --workspace /physical/workspace --request-id app-0003 --option-id godta --queue --format json",
         "flags": [
           {
             "annotations": {},
@@ -4169,6 +4169,19 @@
             "shorthand_deprecated": "",
             "type": "string",
             "usage": "one option ID of a choice question, optionally with --text-file"
+          },
+          {
+            "annotations": {},
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "queue",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "with a choice other than avvis and annet, also put the question's open backlog items without a place last in the queue"
           },
           {
             "annotations": {},
@@ -4216,7 +4229,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read-only. Give your stable --request-id. For a choice question, give --option-id and optionally --text-file with a comment. For a text question, give only --text-file. The file must be an absolute physical file with non-blank UTF-8 of at most 4000 codepoints and 16000 bytes. Its contents are preserved exactly. The result carries the complete request and request_sha256 (RFC8785). Keep those exact bytes and apply them unchanged. The request has no expiry. After an authoritative not_recorded status the same request may be applied again.",
+        "long": "Read-only. Give your stable --request-id. For a choice question, give --option-id and optionally --text-file with a comment. For a text question, give only --text-file. The file must be an absolute physical file with non-blank UTF-8 of at most 4000 codepoints and 16000 bytes. Its contents are preserved exactly. With --queue, a choice other than avvis and annet also puts the question's open backlog items without a place in the queue: the request lists them in queue_items, bound into request_sha256, and apply puts exactly those last in the owner's queue. For avvis, annet and a text answer, --queue is ignored and the request stores only the answer. The result carries the complete request and request_sha256 (RFC8785). Keep those exact bytes and apply them unchanged. The request has no expiry. After an authoritative not_recorded status the same request may be applied again.",
         "path": "ply workflow input answer preview",
         "runnable": true,
         "short": "Prepare the exact immutable answer request without effects",

@@ -69,6 +69,9 @@ type Option struct {
 // reserved, and an answer with it needs text.
 var OtherOption = Option{ID: "annet", Label: "Annet", Consequence: "Du skriver hva du mener; agenten leser kommentaren."}
 
+// RejectOptionID is the choice Avvis. Like OtherOption it puts nothing in the queue.
+const RejectOptionID = "avvis"
+
 // QuestionDraft is what the agent writes for ask. The workspace comes from the
 // explicit --workspace flag; provider and session are agent-reported facts.
 type QuestionDraft struct {
@@ -116,6 +119,10 @@ type Answer struct {
 	OptionID      *string `json:"option_id"`
 	Text          *string `json:"text"`
 	RecordedAtUTC string  `json:"recorded_at_utc"`
+	// QueuedItems are the request's queue_items that were open when the answer was stored.
+	QueuedItems []string `json:"queued_items"`
+	// QueuePending is true until QueuedItems are written to the queue.
+	QueuePending bool `json:"queue_pending"`
 }
 
 const Retention = 48 * time.Hour
@@ -225,7 +232,9 @@ type AnswerRequest struct {
 	Scope          Scope       `json:"scope"`
 	RequestID      string      `json:"request_id"`
 	Answer         AnswerValue `json:"answer"`
-	BindingSHA256  string      `json:"binding_sha256"`
+	// QueueItems are the backlog items apply puts last in the queue.
+	QueueItems    []string `json:"queue_items,omitempty"`
+	BindingSHA256 string   `json:"binding_sha256"`
 }
 
 type Preview struct {

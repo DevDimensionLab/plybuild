@@ -794,6 +794,78 @@ func scopeAvailable(d Dependencies, root string, q Question) error {
 // PreviewAnswer returns the exact immutable request for one answer. It writes
 // nothing; the caller keeps the request bytes and applies them unchanged.
 func PreviewAnswer(d Dependencies, root, id, requestID string, v AnswerValue) (Preview, error) {
+	return previewAnswer(d, root, id, requestID, v, false)
+}
+
+// PreviewAnswerWithQueue is PreviewAnswer for an answer that also puts the
+// question's open backlog items without a place last in the queue. A text
+// answer, Avvis and Annet put nothing in the queue.
+func PreviewAnswerWithQueue(d Dependencies, root, id, requestID string, v AnswerValue) (Preview, error) {
+	return previewAnswer(d, root, id, requestID, v, true)
+}
+
+func queues(v AnswerValue) bool {
+	return v.OptionID != nil && *v.OptionID != RejectOptionID && *v.OptionID != OtherOption.ID
+}
+
+func projectBacklog(d Dependencies, root string, s Scope) (backlog.Store, error) {
+	regs, e := readScope(d, root, s)
+	if e != nil {
+		return backlog.Store{}, e
+	}
+	project, problem := regs.checkScope(s)
+	if problem != "" {
+		return backlog.Store{}, fail(CodeScopeUnavailable, "the question's scope is no longer registered ("+problem+")")
+	}
+	dir, e := project.Data().Backlog()
+	if e != nil {
+		return backlog.Store{}, invalidState("the backlog of project " + string(project.ID) + " cannot be resolved")
+	}
+	return backlog.Open(dir), nil
+}
+
+// unplacedItems are the question's open backlog items without a place in the queue.
+func unplacedItems(d Dependencies, root string, q Question) ([]string, error) {
+	if len(q.BacklogItems) == 0 {
+		return nil, nil
+	}
+	items, e := projectBacklog(d, root, q.Scope)
+	if e != nil {
+		return nil, e
+	}
+	var unplaced []string
+	for _, id := range q.BacklogItems {
+		item, e := items.Read(id)
+		var be *backlog.Error
+		switch {
+		case errors.As(e, &be) && be.Class == backlog.ClassItemNotFound:
+		case e != nil:
+			return nil, invalidState("backlog item " + id + " cannot be read")
+		case item.Status == backlog.StatusOpen && item.QueueRank == "":
+			unplaced = append(unplaced, id)
+		}
+	}
+	return unplaced, nil
+}
+
+func validateQueueItems(q Question, r AnswerRequest) error {
+	if len(r.QueueItems) == 0 {
+		return nil
+	}
+	if !queues(r.Answer) {
+		return failOn(q, CodeRequestMismatch, "only a choice other than "+RejectOptionID+" and "+OtherOption.ID+" puts items in the queue")
+	}
+	seen := map[string]bool{}
+	for _, id := range r.QueueItems {
+		if seen[id] || !slices.Contains(q.BacklogItems, id) {
+			return failOn(q, CodeRequestMismatch, "queue_items must be distinct backlog items of the question")
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
+func previewAnswer(d Dependencies, root, id, requestID string, v AnswerValue, queue bool) (Preview, error) {
 	if e := checkQuestionArgs(d, root, id); e != nil {
 		return Preview{}, e
 	}
@@ -818,6 +890,11 @@ func PreviewAnswer(d Dependencies, root, id, requestID string, v AnswerValue) (P
 		return Preview{}, e
 	}
 	r := AnswerRequest{Kind: RequestKind, SchemaVersion: SchemaVersion, Mode: Mode, Purpose: PurposeAnswer, Workspace: root, QuestionID: id, QuestionSHA256: q.QuestionSHA256, Scope: q.Scope, RequestID: requestID, Answer: v}
+	if queue && queues(v) {
+		if r.QueueItems, e = unplacedItems(d, root, q); e != nil {
+			return Preview{}, e
+		}
+	}
 	r.BindingSHA256 = bindingOf(r)
 	return Preview{Kind: PreviewKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, Question: q, Request: r, RequestSHA256: digestOf(r), ObservedAtUTC: d.now()}, nil
 }
@@ -943,47 +1020,127 @@ func Apply(d Dependencies, root string, r AnswerRequest) (AnswerStatus, error) {
 		if e := validateNewAnswer(q, r.Answer); e != nil {
 			return refuse(e)
 		}
+		if e := validateQueueItems(q, r); e != nil {
+			return refuse(e)
+		}
 		if e := scopeAvailable(d, root, q); e != nil {
 			return refuse(e)
 		}
 		return AnswerStatus{}, nil
 	}
-	if out, e := decide(); out.Kind != "" {
+	pending := func(out AnswerStatus, e error) bool {
+		return e == nil && out.State == StatusRecorded && out.Question.Answer.QueuePending
+	}
+	if out, e := decide(); out.Kind != "" && !pending(out, e) {
 		return out, e
 	}
 	var out AnswerStatus
-	published := false
+	var queued []string
+	refused, published, completed := false, false, false
 	e := withLock(st, func() error {
 		var e error
-		if out, e = decide(); out.Kind != "" {
+		out, e = decide()
+		switch {
+		case pending(out, e):
+			queued = out.Question.Answer.QueuedItems
+		case out.Kind != "":
+			refused = true
+			return e
+		default:
+			if queued, e = openItems(d, root, r); e != nil {
+				q, ve := view(st, id)
+				out, refused = classify(s, q, ve), true
+				out.Reasons = append(out.Reasons, reasonOf(e))
+				return e
+			}
+			if e = d.fault("before_answer_publish"); e != nil {
+				return e
+			}
+			if e = st.publish(answerPath(st, id), answerRecord{Request: r, RequestSHA256: sha, RecordedAtUTC: d.now(), QueuedItems: queued}); e != nil {
+				return e
+			}
+			published = true
+			if e = d.fault("after_answer_publish"); e != nil {
+				return e
+			}
+		}
+		if len(queued) == 0 {
+			return nil
+		}
+		if e = writeQueue(d, root, r.Scope, queued); e != nil {
 			return e
 		}
-		if e = d.fault("before_answer_publish"); e != nil {
+		if e = st.publish(queuePath(st, id), queueRecord{RequestID: r.RequestID, RequestSHA256: sha, WrittenAtUTC: d.now()}); e != nil {
 			return e
 		}
-		if e = st.publish(answerPath(st, id), answerRecord{Request: r, RequestSHA256: sha, RecordedAtUTC: d.now()}); e != nil {
-			return e
-		}
-		published = true
-		return d.fault("after_answer_publish")
+		completed = true
+		return nil
 	})
-	if e != nil && out.Kind != "" {
+	if refused {
 		return out, e
 	}
 	q, ve := view(st, id)
 	observed := classify(s, q, ve)
-	if published && observed.State == StatusRecorded {
-		if d.AnswerRecorded != nil {
-			d.AnswerRecorded(q)
-		}
+	recorded := observed.State == StatusRecorded
+	if recorded && (completed || published && len(queued) == 0) && d.AnswerRecorded != nil {
+		d.AnswerRecorded(q)
+	}
+	if published && recorded {
 		d.waitingChanged(q)
 	}
+	if recorded && q.Answer.QueuePending {
+		incomplete := fail(CodeQueueIncomplete, "the answer is recorded, but its queued_items are not all written to the queue; apply the same request again to finish")
+		observed.Reasons = append(observed.Reasons, reasonOf(incomplete))
+		return observed, errors.Join(e, incomplete)
+	}
 	// An interrupted write reports only what a fresh read proves.
-	if e == nil || observed.State == StatusRecorded || observed.State == StatusOtherWinner {
+	if e == nil || recorded || observed.State == StatusOtherWinner {
 		return observed, e
 	}
 	s.Reasons = append(s.Reasons, Reason{CodeOutcomeUnknown, "The apply attempt was interrupted; read status for the same request before any new attempt."})
 	return s, e
+}
+
+// openItems are the request's queue_items that are open now.
+func openItems(d Dependencies, root string, r AnswerRequest) ([]string, error) {
+	if len(r.QueueItems) == 0 {
+		return nil, nil
+	}
+	items, e := projectBacklog(d, root, r.Scope)
+	if e != nil {
+		return nil, e
+	}
+	var open []string
+	for _, id := range r.QueueItems {
+		item, e := items.Read(id)
+		var be *backlog.Error
+		switch {
+		case errors.As(e, &be) && be.Class == backlog.ClassItemNotFound:
+		case e != nil:
+			return nil, invalidState("backlog item " + id + " cannot be read")
+		case item.Status == backlog.StatusOpen:
+			open = append(open, id)
+		}
+	}
+	return open, nil
+}
+
+// writeQueue puts each item last in the queue under the backlog lock; an
+// item with a place keeps it and a done item is skipped.
+func writeQueue(d Dependencies, root string, scope Scope, ids []string) error {
+	items, e := projectBacklog(d, root, scope)
+	if e != nil {
+		return e
+	}
+	for _, id := range ids {
+		if e = d.fault("before_queue_write " + id); e != nil {
+			return e
+		}
+		if e = items.QueueAddIfOpen(id); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 // Wait polls without a lock until the question leaves waiting_for_answer or

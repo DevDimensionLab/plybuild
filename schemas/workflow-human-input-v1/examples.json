@@ -835,6 +835,8 @@
           "answer": {
             "answer_kind": "choice",
             "option_id": "full",
+            "queue_pending": false,
+            "queued_items": [],
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
             "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -914,6 +916,8 @@
           "answer": {
             "answer_kind": "choice",
             "option_id": "full",
+            "queue_pending": false,
+            "queued_items": [],
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
             "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -993,6 +997,8 @@
           "answer": {
             "answer_kind": "choice",
             "option_id": "full",
+            "queue_pending": false,
+            "queued_items": [],
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
             "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -1102,6 +1108,8 @@
           "answer": {
             "answer_kind": "choice",
             "option_id": "full",
+            "queue_pending": false,
+            "queued_items": [],
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
             "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -1186,6 +1194,8 @@
           "answer": {
             "answer_kind": "choice",
             "option_id": "full",
+            "queue_pending": false,
+            "queued_items": [],
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
             "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -1265,6 +1275,8 @@
           "answer": {
             "answer_kind": "choice",
             "option_id": "full",
+            "queue_pending": false,
+            "queued_items": [],
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
             "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -1346,6 +1358,8 @@
           "answer": {
             "answer_kind": "choice",
             "option_id": "full",
+            "queue_pending": false,
+            "queued_items": [],
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
             "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -1418,6 +1432,8 @@
           "answer": {
             "answer_kind": "choice",
             "option_id": "full",
+            "queue_pending": false,
+            "queued_items": [],
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
             "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -1486,6 +1502,8 @@
         "answer": {
           "answer_kind": "choice",
           "option_id": "full",
+          "queue_pending": false,
+          "queued_items": [],
           "recorded_at_utc": "2026-10-18T18:00:10Z",
           "request_id": "app-choice-0001",
           "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -1554,6 +1572,8 @@
         "answer": {
           "answer_kind": "choice",
           "option_id": "full",
+          "queue_pending": false,
+          "queued_items": [],
           "recorded_at_utc": "2026-10-18T18:00:10Z",
           "request_id": "app-choice-0001",
           "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -1830,6 +1850,8 @@
           "answer": {
             "answer_kind": "text",
             "option_id": null,
+            "queue_pending": false,
+            "queued_items": [],
             "recorded_at_utc": "2026-10-18T18:00:25Z",
             "request_id": "app-text-0001",
             "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
@@ -1894,6 +1916,8 @@
         "answer": {
           "answer_kind": "text",
           "option_id": null,
+          "queue_pending": false,
+          "queued_items": [],
           "recorded_at_utc": "2026-10-18T18:00:25Z",
           "request_id": "app-text-0001",
           "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
@@ -1946,6 +1970,8 @@
         "answer": {
           "answer_kind": "text",
           "option_id": null,
+          "queue_pending": false,
+          "queued_items": [],
           "recorded_at_utc": "2026-10-18T18:00:25Z",
           "request_id": "app-text-0001",
           "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
@@ -2367,6 +2393,8 @@
             "answer": {
               "answer_kind": "text",
               "option_id": null,
+              "queue_pending": false,
+              "queued_items": [],
               "recorded_at_utc": "2026-10-18T18:00:25Z",
               "request_id": "app-text-0001",
               "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
@@ -2473,6 +2501,8 @@
             "answer": {
               "answer_kind": "choice",
               "option_id": "full",
+              "queue_pending": false,
+              "queued_items": [],
               "recorded_at_utc": "2026-10-18T18:00:10Z",
               "request_id": "app-choice-0001",
               "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -2839,6 +2869,8 @@
           "answer": {
             "answer_kind": "choice",
             "option_id": "full",
+            "queue_pending": false,
+            "queued_items": [],
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
             "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -3126,6 +3158,8 @@
             "answer": {
               "answer_kind": "text",
               "option_id": null,
+              "queue_pending": false,
+              "queued_items": [],
               "recorded_at_utc": "2026-10-18T18:00:25Z",
               "request_id": "app-text-0001",
               "request_sha256": "sha256:426ab4e6fd8b3d9997197f7ad7e9316bd0cfeeb61bc38f299eee696d7070c57e",
@@ -3232,6 +3266,8 @@
             "answer": {
               "answer_kind": "choice",
               "option_id": "full",
+              "queue_pending": false,
+              "queued_items": [],
               "recorded_at_utc": "2026-10-18T18:00:10Z",
               "request_id": "app-choice-0001",
               "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",
@@ -3316,6 +3352,8 @@
           "answer": {
             "answer_kind": "choice",
             "option_id": "full",
+            "queue_pending": false,
+            "queued_items": [],
             "recorded_at_utc": "2026-10-18T18:00:10Z",
             "request_id": "app-choice-0001",
             "request_sha256": "sha256:fd29471c23493d887cae866e833b28180c0c69b1ba64e1cabcf6a7bbff797dc9",

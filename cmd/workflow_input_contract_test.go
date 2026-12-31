@@ -449,9 +449,9 @@ print(len(items),'checked')
 // of the same definitions.
 func TestHI07ContractBundleIsLockedAndMatchesActualOutput(t *testing.T) {
 	locked := map[string]string{
-		"README.md":                           "a16b25f50ad57ef02518eda7748ac8c3c32981e1b0b5a7197db5fb6f1e6a74fa",
-		"workflow-human-input-v1.schema.json": "d1643069e745950a25f7f63aa152dd865d3b0910a64da1debe943131cc983955",
-		"examples.json":                       "e522e37abe2992893582b65bb468c32ee73d0a7b8d6906dc086c0d036e67eccc",
+		"README.md":                           "217dacde8de6f8bc5084058f8f8780e99a13538ba4d7ff5e92c2ba0d2f030803",
+		"workflow-human-input-v1.schema.json": "d37cf996f578c30c981271f1baac711b318ec29d56ef31159140742ca80dcffa",
+		"examples.json":                       "5d4b8e02e02a64d65f8989b5493cf6ea39b1b0fe5ddc51a5570abeb4659c034a",
 	}
 	for name, want := range locked {
 		b, err := os.ReadFile(filepath.Join(hiBundle, name))
@@ -1464,4 +1464,61 @@ func TestWorkflowInputCombinedListIsolatesAnUnreadableProject(t *testing.T) {
 	blockProjectRegister(t, root, filepath.Join("work", "human-input", "v1", "questions"))
 	out, err := hiRun(t, d, "list", "--workspace", root, "--project", "a", "--project", "b")
 	assertProjectOutcomes(t, string(out), "questions", err)
+}
+
+func TestAnswerPreviewWithQueuePutsTheCardsItemsInTheQueueOnApply(t *testing.T) {
+	root := newAssignmentWorkspace(t)
+	item := addBacklogItem(t, "b-plan", backlog.StatusOpen)
+	gitInit(t, filepath.Join(root, "b/app"))
+	session := "asker"
+	d := humaninput.SystemDependencies()
+	q, err := humaninput.AskDraft(d, root, humaninput.QuestionDraft{
+		Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion,
+		PublicationKey: "queue-choice", ActivityID: "queue", ActivityTitle: "Queue",
+		ProjectID: "b", Provider: "claude", SessionID: &session, OriginCWD: filepath.Join(root, "b"),
+		Text: "Godta skissen?", Reason: "Skissen trenger et svar.", AnswerKind: humaninput.AnswerChoice,
+		Options:      []humaninput.Option{{ID: "godta", Label: "Godta", Consequence: "Ja."}, {ID: humaninput.RejectOptionID, Label: "Avvis", Consequence: "Nei."}},
+		BacklogItems: []string{item},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := hiRun(t, d, "answer", "preview", q.QuestionID, "--workspace", root, "--request-id", "answer-queue", "--option-id", "godta", "--queue")
+	if err != nil {
+		t.Fatalf("preview: %s %v", raw, err)
+	}
+	var preview humaninput.Preview
+	if err := json.Unmarshal(raw, &preview); err != nil || !slices.Equal(preview.Request.QueueItems, []string{item}) {
+		t.Fatalf("preview: %s %v", raw, err)
+	}
+	file := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(file, mustRaw(t, preview.Request), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = hiRun(t, d, "answer", "apply", "--workspace", root, "--file", file)
+	var status humaninput.AnswerStatus
+	if err != nil || json.Unmarshal(raw, &status) != nil || status.State != humaninput.StatusRecorded || !slices.Equal(status.Question.Answer.QueuedItems, []string{item}) {
+		t.Fatalf("apply: %s %v", raw, err)
+	}
+	project, err := resolveAssignmentProject(workspace.SystemDependencies(), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := project.Data().Backlog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := backlog.Open(dir).Read(item); err != nil || stored.QueueRank == "" {
+		t.Fatalf("item after apply: %+v %v", stored, err)
+	}
+}
+
+func TestAnswerMessageNamesTheQueuedItems(t *testing.T) {
+	option := "godta"
+	q := humaninput.Question{QuestionID: "hiq_1", Text: "Godta?", AnswerKind: humaninput.AnswerChoice,
+		Options: []humaninput.Option{{ID: "godta", Label: "Godta"}, humaninput.OtherOption},
+		Answer:  &humaninput.Answer{AnswerKind: humaninput.AnswerChoice, OptionID: &option, QueuedItems: []string{"20261231-aaaaaaaa", "20261231-bbbbbbbb"}}}
+	if _, text := answerMessage(q, "/ws"); !strings.Contains(text, "Lagt i køen: 20261231-aaaaaaaa, 20261231-bbbbbbbb\n") {
+		t.Fatalf("text %q", text)
+	}
 }

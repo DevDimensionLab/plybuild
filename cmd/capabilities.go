@@ -164,7 +164,7 @@ func coreCapabilities(build capabilityBuild) capabilityCatalog {
 		{"ask", "human_input_question_publication", []string{"--workspace", "--file", "--publication", "--project", "--repo", "--activity-id", "--activity-title", "--text", "--reason", "--option", "--label", "--consequence", "--task", "--backlog-item", "--plan"}, []string{humaninput.QuestionKind, humaninput.ErrorKind}},
 		{"list", "read", []string{"--workspace", "--project", "--state", "--changed-since", "--limit", "--cursor"}, []string{humaninput.ListKind, humaninput.ErrorKind}},
 		{"show", "read", []string{"--workspace"}, []string{humaninput.QuestionKind, humaninput.ErrorKind}},
-		{"answer preview", "read", []string{"--workspace", "--request-id", "--option-id", "--text-file"}, []string{humaninput.PreviewKind, humaninput.RequestKind, humaninput.ErrorKind}},
+		{"answer preview", "read", []string{"--workspace", "--request-id", "--option-id", "--text-file", "--queue"}, []string{humaninput.PreviewKind, humaninput.RequestKind, humaninput.ErrorKind}},
 		{"answer apply", "human_input_answer_record", []string{"--workspace", "--file"}, []string{humaninput.StatusKind, humaninput.ErrorKind}},
 		{"answer status", "read", []string{"--workspace", "--question-id"}, []string{humaninput.StatusKind}},
 		{"wait", "read", []string{"--workspace", "--timeout-seconds"}, []string{humaninput.WaitKind, humaninput.ErrorKind}},
