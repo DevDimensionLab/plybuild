@@ -183,6 +183,10 @@ type plannerUsageReport struct {
 			Date, Coverage string
 			Usage          []plannerUsageRow
 			Inferred       []plannerUsageRow `json:"inferred_usage"`
+			Context        []struct {
+				At                 string
+				ContextUsedPercent int `json:"context_used_percent"`
+			}
 		}
 	}
 }
@@ -237,13 +241,16 @@ func (r plannerUsageReport) days(project, name string) string {
 		}
 		none := 0
 		for _, day := range agent.Days {
-			if day.Coverage == "none" && len(day.Usage) == 0 && len(day.Inferred) == 0 {
+			if day.Coverage == "none" && len(day.Usage) == 0 && len(day.Inferred) == 0 && len(day.Context) == 0 {
 				none++
 				continue
 			}
 			fmt.Fprintf(&b, "%s %s\n", day.Date, day.Coverage)
 			rows("usage", day.Usage)
 			rows("inferred", day.Inferred)
+			for _, reading := range day.Context {
+				fmt.Fprintf(&b, "  context %s %d%%\n", reading.At, reading.ContextUsedPercent)
+			}
 		}
 		fmt.Fprintf(&b, "%d of %d dates without measurement, repo %s\n", none, len(agent.Days), agent.Repo)
 	}
@@ -490,6 +497,42 @@ func TestPlannerUsageGivesNoZeroForTheCurrentDateAndKeepsTheFinishedOnes(t *test
 		"11 of 14 dates without measurement, repo r\n"
 	if got := report.days("alpha", "stilleplan"); got != want {
 		t.Fatalf("alpha/stilleplan after the message was read:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestPlannerUsageGivesTheContextOfThePlannersOwnSessionPerOsloDate(t *testing.T) {
+	w := newPlannerUsageWorld(t)
+	_ = w.record("2026-12-27T08:00:00Z")
+	w.registeredPlanner("q1", "claude-opus-5-5", "2026-12-28T09:00:00Z", "2026-12-28T09:00:05Z",
+		plannerClaudeLine("q1-m1", "claude-opus-5-5", "2026-12-28T09:10:00Z", 1, 1, 10, 1),
+	)
+	history := plannerusage.OpenContextHistory(w.state)
+	for _, reading := range []struct {
+		actor   string
+		percent int
+		at      string
+	}{
+		{"claude:q1", 9, "2026-12-28T09:10:00Z"},
+		{"claude:q1", 9, "2026-12-28T09:30:00Z"},
+		{"claude:q1", 21, "2026-12-28T22:59:59Z"},
+		{"claude:q1", 21, "2026-12-28T23:00:01Z"},
+		{"claude:someone-else", 50, "2026-12-28T10:00:00Z"},
+	} {
+		if err := history.Record(reading.actor, reading.percent, plannerUsageTime(t, reading.at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = w.record("2026-12-29T10:00:00Z")
+	report, _ := w.report("2026-12-29T10:00:30Z")
+	want := "2026-12-28 known\n" +
+		"  usage claude claude-opus-5-5 new=3 cache=10 total=13\n" +
+		"  context 2026-12-28T09:10:00Z 9%\n" +
+		"  context 2026-12-28T22:59:59Z 21%\n" +
+		"2026-12-29 none\n" +
+		"  context 2026-12-28T23:00:01Z 21%\n" +
+		"12 of 14 dates without measurement, repo r\n"
+	if got := report.days("alpha", "stilleplan"); got != want {
+		t.Fatalf("alpha/stilleplan:\n%s\nwant:\n%s", got, want)
 	}
 }
 

@@ -9,11 +9,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
+	"github.com/devdimensionlab/plybuild/internal/plannerusage"
 
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
 )
@@ -194,6 +196,14 @@ func TestRelayRendersAndStoresContextForItsSession(t *testing.T) {
 			}
 			if got, _ := store.ClaudeContext(tc.session, time.Now()); tc.want < 0 && got != nil || tc.want >= 0 && (got == nil || *got != tc.want) {
 				t.Fatalf("stored context %v, want %d", got, tc.want)
+			}
+			changes, err := plannerusage.OpenContextHistory(state).Read(time.Now().Add(-time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept := slices.IndexFunc(changes, func(change plannerusage.ContextChange) bool { return change.Actor == "claude:"+tc.session })
+			if tc.want < 0 && kept >= 0 || tc.want >= 0 && (kept < 0 || changes[kept].Percent != tc.want) {
+				t.Fatalf("context history %v, want %d for claude:%s", changes, tc.want, tc.session)
 			}
 		})
 	}

@@ -48,10 +48,16 @@ type AgentUsage struct {
 }
 
 type DayUsage struct {
-	Date     string `json:"date"`
-	Coverage string `json:"coverage"`
-	Usage    []Row  `json:"usage"`
-	Inferred []Row  `json:"inferred_usage"`
+	Date     string           `json:"date"`
+	Coverage string           `json:"coverage"`
+	Usage    []Row            `json:"usage"`
+	Inferred []Row            `json:"inferred_usage"`
+	Context  []ContextReading `json:"context"`
+}
+
+type ContextReading struct {
+	At                 string `json:"at"`
+	ContextUsedPercent int    `json:"context_used_percent"`
 }
 
 type Row struct {
@@ -76,7 +82,7 @@ type Project struct {
 	Err           string
 }
 
-func NewReport(now time.Time, zone *time.Location, projects []Project) Report {
+func NewReport(now time.Time, zone *time.Location, projects []Project, context []ContextChange) Report {
 	now = now.UTC().Truncate(time.Second)
 	from := FirstDate(now, zone)
 	report := Report{
@@ -97,7 +103,7 @@ func NewReport(now time.Time, zone *time.Location, projects []Project) Report {
 		for _, agent := range project.Agents {
 			usage := AgentUsage{Project: project.ID, Name: agent.Name, Repo: agent.Repo}
 			for i := range Dates {
-				usage.Days = append(usage.Days, project.day(agent.Name, from.AddDate(0, 0, i), now))
+				usage.Days = append(usage.Days, project.day(agent.Name, from.AddDate(0, 0, i), now, context))
 			}
 			report.Agents = append(report.Agents, usage)
 		}
@@ -105,9 +111,10 @@ func NewReport(now time.Time, zone *time.Location, projects []Project) Report {
 	return report
 }
 
-func (p Project) day(name string, start, now time.Time) DayUsage {
+func (p Project) day(name string, start, now time.Time, context []ContextChange) DayUsage {
 	date := start.Format(time.DateOnly)
-	day := DayUsage{Date: date, Coverage: CoverageNone, Usage: p.rows(name, date, BindingDirect), Inferred: p.rows(name, date, BindingInferred)}
+	day := DayUsage{Date: date, Coverage: CoverageNone, Usage: p.rows(name, date, BindingDirect), Inferred: p.rows(name, date, BindingInferred),
+		Context: p.context(name, date, start.Location(), now, context)}
 	switch {
 	case p.covered(name, start, now):
 		day.Coverage = CoverageKnown
@@ -115,6 +122,19 @@ func (p Project) day(name string, start, now time.Time) DayUsage {
 		day.Coverage = CoveragePartial
 	}
 	return day
+}
+
+func (p Project) context(name, date string, zone *time.Location, now time.Time, changes []ContextChange) []ContextReading {
+	readings := []ContextReading{}
+	for _, change := range changes {
+		direct := slices.ContainsFunc(p.Measured.Sessions, func(session Session) bool {
+			return session.Actor == change.Actor && session.Name == name && session.Binding == BindingDirect
+		})
+		if direct && !change.At.After(now) && change.At.In(zone).Format(time.DateOnly) == date {
+			readings = append(readings, ContextReading{At: change.At.UTC().Format(time.RFC3339), ContextUsedPercent: change.Percent})
+		}
+	}
+	return readings
 }
 
 func (p Project) rows(name, date string, binding Binding) []Row {

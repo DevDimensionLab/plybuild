@@ -1,5 +1,5 @@
 // Command claude-statusline-relay renders the Claude Code status line and
-// records its context and subscription quota for Ply.
+// records its context, its context history and subscription quota for Ply.
 package main
 
 import (
@@ -15,6 +15,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agents/quota"
+	"github.com/devdimensionlab/plybuild/internal/plannerusage"
 	"github.com/devdimensionlab/plybuild/internal/procenv"
 )
 
@@ -58,6 +59,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	used := line.contextPercent()
 	if root, err := procenv.StateRoot(os.Getenv, os.UserHomeDir, true); err == nil && line.Session != "" {
 		_ = agentregister.OpenState(root, time.Now).RecordClaudeContext(line.Session, used, now)
+		if used != nil {
+			_ = plannerusage.OpenContextHistory(root).Record(agentregister.Providers[0]+":"+line.Session, *used, now)
+		}
 	}
 
 	model := line.Model.DisplayName

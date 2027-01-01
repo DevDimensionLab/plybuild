@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -289,6 +290,62 @@ func finished(target agentwork.Identity, seen agentwork.Observation) string {
 		return ReasonRecipientBlocked
 	}
 	return ReasonRecipientStateUnknown
+}
+
+// RenameCompactLog moves the attempts of name into the log of newName, with
+// newName as their name, under the delivery locks of both names in
+// deliveries, and gives how many it moved. An attempt is added only as often
+// as the log of newName has it fewer times, so a rename that stopped runs
+// again.
+func RenameCompactLog(dir, deliveries, name, newName string) (int, error) {
+	if err := os.MkdirAll(filepath.Join(deliveries, deliveryDir), 0o755); err != nil {
+		return 0, ioError("create the delivery directory")
+	}
+	for _, locked := range slices.Sorted(slices.Values([]string{name, newName})) {
+		lock, err := filelock.Acquire(filepath.Join(deliveries, deliveryDir, locked+".lock"), filelock.Options{})
+		if err != nil {
+			return 0, ioError("lock the delivery to " + locked)
+		}
+		defer func() { _ = lock.Release() }()
+	}
+	from, to := filepath.Join(dir, name+".json"), filepath.Join(dir, newName+".json")
+	moved, err := readCompactLog(from)
+	if err != nil || moved == nil {
+		return 0, err
+	}
+	attempts, err := readCompactLog(to)
+	if err != nil {
+		return 0, err
+	}
+	if attempts == nil {
+		attempts = []CompactAttempt{}
+	}
+	count := func(in []CompactAttempt, attempt CompactAttempt) int {
+		n := 0
+		for _, kept := range in {
+			if reflect.DeepEqual(kept, attempt) {
+				n++
+			}
+		}
+		return n
+	}
+	for i := range moved {
+		moved[i].Name = newName
+	}
+	for i, attempt := range moved {
+		if count(moved[:i+1], attempt) > count(attempts, attempt) {
+			attempts = append(attempts, attempt)
+		}
+	}
+	slices.SortStableFunc(attempts, func(a, b CompactAttempt) int { return strings.Compare(a.At, b.At) })
+	contents, err := json.MarshalIndent(compactLogFile{&attempts}, "", "  ")
+	if err != nil || atomicfile.Replace(to, append(contents, '\n'), 0o644) != nil {
+		return 0, ioError("write the compaction log of " + newName)
+	}
+	if os.Remove(from) != nil {
+		return 0, ioError("remove the compaction log of " + name)
+	}
+	return len(moved), nil
 }
 
 // CompactLog returns the logged compactions in dir, of one name or of all

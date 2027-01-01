@@ -2,6 +2,7 @@ package agentmessage
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -366,5 +367,76 @@ func TestCompactLogsTheSessionOfThePostThatTookThePane(t *testing.T) {
 	got := compact(t, c)
 	if got.Outcome != OutcomeCompacted || got.Provider != "claude" || got.Session != "n" || got.Pane != "w1:p1" || !reflect.DeepEqual(got.ContextBefore, intp(35)) {
 		t.Fatalf("attempt %+v", got)
+	}
+}
+
+func TestRenameCompactLogMovesTheAttemptsUnderTheNewNameOnce(t *testing.T) {
+	root := t.TempDir()
+	dir, deliveries := filepath.Join(root, "agent-compact"), filepath.Join(root, "assignments")
+	old := `{"attempts":[{"at":"2026-12-20T19:00:00Z","name":"a","requested_by":"x","outcome":"compacted","context_before":40},{"at":"2026-12-24T19:00:00Z","name":"a","requested_by":"x","outcome":"not_compacted"}]}`
+	for name, contents := range map[string]string{
+		"a.json": old,
+		"b.json": `{"attempts":[{"at":"2026-12-22T19:00:00Z","name":"b","requested_by":"y","outcome":"compacted"}]}`,
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []CompactAttempt{
+		{At: "2026-12-20T19:00:00Z", Name: "b", RequestedBy: "x", Outcome: "compacted", ContextBefore: intp(40)},
+		{At: "2026-12-22T19:00:00Z", Name: "b", RequestedBy: "y", Outcome: "compacted"},
+		{At: "2026-12-24T19:00:00Z", Name: "b", RequestedBy: "x", Outcome: "not_compacted"},
+	}
+	for range 2 {
+		moved, err := RenameCompactLog(dir, deliveries, "a", "b")
+		if err != nil || moved != 2 {
+			t.Fatalf("moved %d, %v", moved, err)
+		}
+		if got, invalid, err := CompactLog(dir, ""); err != nil || len(invalid) != 0 || !reflect.DeepEqual(got, want) {
+			t.Fatalf("log %+v, %v, %v\nwant %+v", got, invalid, err, want)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "a.json")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the old log is left: %v", err)
+		}
+		// A rename that stopped after writing the new log runs again.
+		if err := os.WriteFile(filepath.Join(dir, "a.json"), []byte(old), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if moved, err := RenameCompactLog(dir, deliveries, "missing", "b"); err != nil || moved != 0 {
+		t.Fatalf("without a log: moved %d, %v", moved, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.json"), []byte(`{"attempts":`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RenameCompactLog(dir, deliveries, "a", "b"); err == nil {
+		t.Fatal("an unreadable log was renamed")
+	}
+	if got, _, _ := CompactLog(dir, "b"); len(got) != 3 {
+		t.Fatalf("the new log changed: %+v", got)
+	}
+}
+
+func TestRenameCompactLogKeepsTwoEqualAttempts(t *testing.T) {
+	root := t.TempDir()
+	dir, deliveries := filepath.Join(root, "agent-compact"), filepath.Join(root, "assignments")
+	attempt := `{"at":"2026-12-20T19:00:00Z","finished_at":"2026-12-20T19:00:00Z","name":"a","requested_by":"x","outcome":"not_compacted","reason":"recipient_gone"}`
+	old := `{"attempts":[` + attempt + `,` + attempt + `]}`
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := os.WriteFile(filepath.Join(dir, "a.json"), []byte(old), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if moved, err := RenameCompactLog(dir, deliveries, "a", "b"); err != nil || moved != 2 {
+			t.Fatalf("moved %d, %v", moved, err)
+		}
+		if got, _, err := CompactLog(dir, "b"); err != nil || len(got) != 2 {
+			t.Fatalf("log %+v, %v", got, err)
+		}
 	}
 }

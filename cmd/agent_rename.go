@@ -9,9 +9,11 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
@@ -25,7 +27,8 @@ import (
 const agentRenameLong = `Give the agent <old> of a Project the name <new>.
 
 Ply writes the new name where the old one says who acts now: the agent
-definition, the agent's learning (its directory is moved), the name and the
+definition, the agent's learning (its directory is moved), its compaction
+log (its attempts are moved into the log of the new name), the name and the
 starter in the agent register, the owner of loop jobs, the agent, the
 assessment agents and the note authors of backlog items (done ones too), the
 owner and the step owners of plans that are not done (one new revision each)
@@ -34,7 +37,8 @@ name is removed. Messages and the starter in the register are written in every
 Project of the workspace, everything else in the agent's Project.
 
 What says who did something keeps the old name: done plans and messages, plan
-revisions, the backlog archive, publications and logs. A loop job keeps its id.
+revisions, the backlog archive, publications and the other logs. A loop job
+keeps its id.
 The old name is no alias: afterwards agent start, message send, backlog add
 and agent, and learning add do not know it.
 
@@ -327,6 +331,21 @@ func (r agentRename) stores() []agentRenameStore {
 				}
 				return still, err
 			}},
+		{name: "compaction log",
+			rename: func() (map[string]int, error) {
+				logs, deliveries, err := r.compactionDirs()
+				if err != nil {
+					return nil, err
+				}
+				return own(agentmessage.RenameCompactLog(logs, deliveries, r.name, r.newName))
+			},
+			still: func() (map[string]int, error) {
+				logs, _, err := r.compactionDirs()
+				if err != nil {
+					return nil, err
+				}
+				return flag(pathExists(filepath.Join(logs, r.name+".json")))
+			}},
 		{name: "loop",
 			rename: func() (map[string]int, error) {
 				jobs, err := loop.Open(string(r.project.ID), r.project.Data())
@@ -424,6 +443,17 @@ func pathExists(path string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// compactionDirs are the compaction log and the deliveries, whose locks a
+// compaction holds, of the agent's Project.
+func (r agentRename) compactionDirs() (string, string, error) {
+	logs, err := r.project.Data().AgentCompact()
+	if err != nil {
+		return "", "", err
+	}
+	deliveries, err := r.project.Data().Assignments()
+	return logs, deliveries, err
 }
 
 // perProject counts in the Assignments of every Project of the workspace.

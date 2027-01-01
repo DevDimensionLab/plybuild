@@ -16,10 +16,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const agentUsageLong = "Read the tokens of every plan agent of every Project registered in the containing Ply workspace, for the last 14 dates in Europe/Oslo up to observed_at, in one JSON document (kind PlyPlannerUsage@1). The command reads only Ply's own data: the agent definitions, the log of agent starts and the measurements that ply backlog pipeline record keeps in <project wrapper>/data/planner-usage. It opens no provider file. Measurements exist only on the machine that recorded them.\n" +
+const agentUsageLong = "Read the tokens and the context use of every plan agent of every Project registered in the containing Ply workspace, for the last 14 dates in Europe/Oslo up to observed_at, in one JSON document (kind PlyPlannerUsage@1). The command reads only Ply's own data: the agent definitions, the log of agent starts and the measurements that ply backlog pipeline record keeps in <project wrapper>/data/planner-usage, and the context changes claude-statusline-relay keeps in $XDG_STATE_HOME/ply/planner-context (default ~/.local/state), one file per date for the 14 dates. It opens no provider file. Measurements exist only on the machine that recorded them.\n" +
 	"project_outcomes has one entry for each registered Project, also one without plan agents: outcome ok or error, and measured_since, the time of the Project's first measurement, null when it has none. A Project with outcome error keeps its plan agents, without measurements, and the other Projects are read as usual.\n" +
-	"agents has every defined agent with role planner, identified by project and name, with its repo and the 14 dates as days. Each day has date, coverage, usage and inferred_usage. usage and inferred_usage have one row for each provider and model that used tokens that date, ordered by provider and model: new_tokens, cache_read_tokens and total_tokens. For claude new_tokens is input, cache writes and output, for codex input that was not read from cache, and output; cache_read_tokens is what was read from cache. A number the provider's file does not give is null, never 0, and model is null when the file names none. Ply gives no sums.\n" +
+	"agents has every defined agent with role planner, identified by project and name, with its repo and the 14 dates as days. Each day has date, coverage, usage, inferred_usage and context. usage and inferred_usage have one row for each provider and model that used tokens that date, ordered by provider and model: new_tokens, cache_read_tokens and total_tokens. For claude new_tokens is input, cache writes and output, for codex input that was not read from cache, and output; cache_read_tokens is what was read from cache. A number the provider's file does not give is null, never 0, and model is null when the file names none. Ply gives no sums.\n" +
 	"usage counts only sessions with a documented planner role: a session the recording saw in the agent register with role planner under a name defined as planner in the same Project. Helpers that claude ran inside such a session count on their own model; for codex the session's own total is kept, with no separate helper measurement. Sessions Ply started for an Assignment are counted nowhere. inferred_usage counts sessions whose tie to the plan agent is assumed: Ply started the session before a logged start of that plan agent, the session's file begins within two minutes after that start, with the provider and the model the start logged, and no other logged start, in any Project, is that close to the session's start. An assumed tie is withdrawn when such a start comes to light later. A session is in one of the two, never both, and each message counts once. Inferred tokens are measured, but may belong to another agent.\n" +
+	"context lists, oldest first and up to observed_at, the context use of the plan agent's own sessions that date, those usage counts, in percent as ply agent list shows it: at and context_used_percent each time a session's status line showed a new percentage, and the first percentage it showed each date. Only Claude shows it, through claude-statusline-relay, on the machine where the session ran; codex sessions have none. An empty list is no reading, not 0.\n" +
 	"coverage tells what usage says about the date. known: every session of the plan agent that the measurement can know of is read for the whole date, so an empty usage is a measured zero. That takes all of this: the Project's measurement began before the date; a recording ran after the date ended; the log of agent starts of the 14 dates can be read; each start of the plan agent logged in the 14 dates, after the measurement began and before the date ended, has a session in usage whose file begins within two minutes after it, with the provider and the model the start logged, or is followed by a later start that has one and was logged before the date began; and each session in usage that began before the date ended was read after it ended, with its file as it then was. The current date has not ended, so it is never known. partial: usage has tokens and known does not hold, so more may be missing. none: usage is empty and known does not hold; that is unknown, not zero, also when inferred_usage has tokens. A session whose file names no model yet, or whose start logged none, is tied to no start. A start without a session in usage keeps this effect after it leaves the 14 dates, until a later start has one. A session file that cannot be read keeps its latest reading. The tokens read from a file that is gone afterwards stay counted, and the dates between its latest reading and the recording that found it gone are not known. A message that stands in several files of a session counts once, also after one of them is gone, and a file that begins with the messages of a gone file takes its place, so a moved or renamed file is not counted twice.\n" +
 	"The recording reads a session's file again when it has changed, at most every five minutes, and keeps the whole reading, so a message is never counted twice. The dates are those of the messages in Europe/Oslo. Tokens the provider reports only as a total for the whole session, without a date, are not counted, so the claude numbers are a lower bound. For codex a counter without its cache part leaves new_tokens and cache_read_tokens null for the tokens up to the next counter that has it; the split resumes from there. A planner session that was neither started with ply agent start nor seen in the register by a recording is not known."
 
@@ -201,7 +202,7 @@ func newAgentUsageCommand(d workspace.Dependencies, now func() time.Time) *cobra
 	var format string
 	command := &cobra.Command{
 		Use:     "usage",
-		Short:   "Read the tokens of every plan agent per date and model",
+		Short:   "Read the tokens and context of every plan agent per date",
 		Long:    agentUsageLong,
 		Example: "  ply agent usage --format json",
 		Args:    cobra.NoArgs,
@@ -245,7 +246,15 @@ func newAgentUsageCommand(d workspace.Dependencies, now func() time.Time) *cobra
 				project.Starts, project.LogBrokenFrom = logged.starts(project.Agents), logged.brokenFrom
 				projects = append(projects, project)
 			}
-			return writeAssignmentJSON(c.OutOrStdout(), plannerusage.NewReport(at, zone, projects))
+			state, err := systemAbsoluteStateDirectory()
+			if err != nil {
+				return err
+			}
+			context, err := plannerusage.OpenContextHistory(state).Read(plannerusage.FirstDate(at, zone))
+			if err != nil {
+				return err
+			}
+			return writeAssignmentJSON(c.OutOrStdout(), plannerusage.NewReport(at, zone, projects, context))
 		},
 	}
 	command.Flags().StringVar(&format, "format", "json", "output format (only json)")

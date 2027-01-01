@@ -163,7 +163,7 @@ func BenchmarkReportOfRecordedSessions(b *testing.B) {
 			b.Fatal(err)
 		}
 		project.Measured = measured
-		if report := NewReport(round.At, round.Zone, []Project{project}); len(report.Agents) != costSessions+1 {
+		if report := NewReport(round.At, round.Zone, []Project{project}, nil); len(report.Agents) != costSessions+1 {
 			b.Fatal(report)
 		}
 	}

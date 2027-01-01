@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devdimensionlab/plybuild/internal/agentmessage"
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/backlog"
@@ -44,6 +45,7 @@ learning: 1 changed, 0 still named a-app
 definition: 1 changed, 0 still named a-app
 register a: 1 changed, 0 still named a-app
 register b: 1 changed, 0 still named a-app
+compaction log: 1 changed, 0 still named a-app
 loop: 1 changed, 0 still named a-app
 backlog: 1 changed, 0 still named a-app
 plans: 1 changed, 0 still named a-app
@@ -78,6 +80,10 @@ func newAgentRenameFixture(t *testing.T) agentRenameFixture {
 	must(err)
 	_, err = learning.Add(io.Discard, "what", "evidence", "next")
 	must(err)
+
+	compactions := f.data(t, "a", projectdata.Area.AgentCompact)
+	must(os.MkdirAll(compactions, 0o755))
+	must(os.WriteFile(filepath.Join(compactions, "a-app.json"), []byte(`{"attempts":[{"at":"2026-12-20T19:00:00Z","name":"a-app","requested_by":"owner","outcome":"compacted"}]}`), 0o644))
 
 	register, err := start.register.store()
 	must(err)
@@ -200,6 +206,11 @@ func TestAgentRenameMovesWhoActsNowAndKeepsHistoryAndTheSameStringElsewhere(t *t
 	learning, _ := openAgentLearning(f.root, "a", "a-utvikling", f.start.register.now)
 	if list, err := learning.List(10); err != nil || len(list.Items) != 1 || list.Items[0].What != "what" {
 		t.Fatalf("learning %+v %v", list, err)
+	}
+
+	compactions, invalid, err := agentmessage.CompactLog(f.data(t, "a", projectdata.Area.AgentCompact), "")
+	if err != nil || len(invalid) != 0 || len(compactions) != 1 || compactions[0].Name != "a-utvikling" {
+		t.Fatalf("compaction log %+v %v %v", compactions, invalid, err)
 	}
 
 	register, _ := f.start.register.store()
@@ -366,6 +377,7 @@ func TestAgentRenameContinuesAfterARunThatStoppedBetweenTwoStores(t *testing.T) 
 	out, err = f.rename(t, "a-app", "a-utvikling", "--project", "a")
 	want := strings.NewReplacer(
 		"learning: 1 changed", "learning: 0 changed",
+		"compaction log: 1 changed", "compaction log: 0 changed",
 		"definition: 1 changed", "definition: 0 changed",
 		"register a: 1 changed", "register a: 0 changed",
 		"register b: 1 changed, 0 still named a-app\n", "",
@@ -381,6 +393,19 @@ func TestAgentRenameContinuesAfterARunThatStoppedBetweenTwoStores(t *testing.T) 
 	out, err = f.rename(t, "a-app", "a-utvikling", "--project", "a")
 	if err == nil || err.Error() != "agent a-app not found in Project a" || out != "" {
 		t.Fatalf("run with nothing left %v\n%s", err, out)
+	}
+
+	// A rename from before the compaction log moved left it under the old name.
+	compactions := f.data(t, "a", projectdata.Area.AgentCompact)
+	if err := os.WriteFile(filepath.Join(compactions, "a-app.json"), []byte(`{"attempts":[{"at":"2026-12-21T19:00:00Z","name":"a-app","requested_by":"owner","outcome":"compacted"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = f.rename(t, "a-app", "a-utvikling", "--project", "a")
+	if err != nil || !strings.Contains(out, "compaction log: 1 changed, 0 still named a-app\n") || !strings.Contains(out, "backlog: 0 changed") {
+		t.Fatalf("run for a compaction log left under the old name %v\n%s", err, out)
+	}
+	if attempts, _, err := agentmessage.CompactLog(compactions, "a-utvikling"); err != nil || len(attempts) != 2 {
+		t.Fatalf("compaction log of the new name %+v %v", attempts, err)
 	}
 }
 
