@@ -148,6 +148,9 @@ func (d agentMessageDependencies) wake(stderr io.Writer) loop.Wake {
 		}
 		if skip != "" {
 			result.Skip = skip
+			if skip == loop.OwnerNotIdle {
+				result.Detail = "Herdr shows the job owner " + owner.Observed.State
+			}
 			return result, nil
 		}
 

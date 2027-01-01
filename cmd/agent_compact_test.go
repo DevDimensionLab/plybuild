@@ -23,11 +23,17 @@ type fakeCompactHerdr struct {
 	clockOffset   time.Duration
 	afterCompact  func(int)
 	onGet         func()
+	onList        func()
 	states        []string
 	sent          []string
 }
 
-func (f *fakeCompactHerdr) List() ([]agentwork.Observation, error) { return f.agents, nil }
+func (f *fakeCompactHerdr) List() ([]agentwork.Observation, error) {
+	if f.onList != nil {
+		f.onList()
+	}
+	return f.agents, nil
+}
 func (f *fakeCompactHerdr) Get(i agentwork.Identity) (agentwork.Observation, error) {
 	if f.onGet != nil {
 		f.onGet()

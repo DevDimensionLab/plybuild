@@ -101,7 +101,7 @@ func newAgentCompactEveningCommand(d agentMessageDependencies) *cobra.Command {
 			"or at least --low-threshold percent when it has been still for --idle-for: its Ply status (status.reported_at in ply agent list) was last\n" +
 			"set at least --idle-for ago. Ply sets it when the agent reports and when a message is delivered. An agent without a status gets only --threshold.\n" +
 			"Count the latest compaction preparation sent today (Europe/Oslo), including preparations sent by wake jobs. A stored message counts even if delivery did not succeed.\n" +
-			"When that message is done, try to compact the agent within the first four minutes of this command. An earlier attempt since the message allows a retry only if it logged not_compacted.\n" +
+			"When that message is done, try to compact the agent within the first four minutes of this command, once Herdr no longer shows it working or when no further poll fits before they have passed. An earlier attempt since the message allows a retry only if it logged not_compacted.\n" +
 			"Requires a running Ply loop job through PLY_LOOP_RUN_ID. --dry-run can also run outside a loop, using loop:compact-evening for history and making no changes.\n" +
 			"Context is read as in ply agent list.\n" +
 			"An agent with a completed preparation and known context below 20 percent is skipped as already_compacted.\n" +
@@ -263,6 +263,8 @@ func (d agentMessageDependencies) waitEveningPreparations(store agentregister.St
 			project := history[row.Project]
 			state, err := project.store.Lifecycle(row.Message)
 			switch {
+			case err == nil && state.State == assignment.StateDone && d.now().Add(eveningPoll).Before(deadline) && d.herdrShowsWorking(row.pane):
+				pending = true
 			case err == nil && state.State == assignment.StateDone:
 				row.Outcome, row.Reason = "skipped", ""
 				var message assignment.Assignment
@@ -288,6 +290,20 @@ func (d agentMessageDependencies) waitEveningPreparations(store agentregister.St
 			d.sleep(min(eveningPoll, remaining))
 		}
 	}
+}
+
+// herdrShowsWorking reports whether Herdr shows the agent in pane working.
+func (d agentMessageDependencies) herdrShowsWorking(pane string) bool {
+	agents, err := d.register.herdr.List()
+	if err != nil {
+		return false
+	}
+	for _, agent := range agents {
+		if agent.Pane == pane {
+			return agent.Status == "working"
+		}
+	}
+	return false
 }
 
 // readEveningStatuses reads the status posts as ply agent list does.

@@ -37,7 +37,8 @@ A wake job checks whether to compact its owner or send a message about available
 It starts no agent.
 At each scheduled or manual run, Ply checks these conditions in order:
   1. Exactly one live session is registered with the owner's name.
-  2. Herdr reports that session as idle or done (otherwise owner_not_idle).
+  2. Herdr reports that session as idle or done (otherwise owner_not_idle,
+     described with the state Herdr shows).
      While the owner's unexpired Ply status post is done and was reported at
      most 15 minutes ago, an owner_not_idle run has outcome wake_renewed and
      requests the job again.
@@ -51,6 +52,8 @@ At each scheduled or manual run, Ply checks these conditions in order:
      Ply sends a new preparation and compacts the owner at any context use;
      only a preparation made after that item was set done counts.
      Context is read as in ply agent list. A new preparation is checked for up to four minutes in the same run.
+     Once it is done, Ply compacts when Herdr no longer shows the owner
+     working, at the latest when no further poll fits in the four minutes.
      The run outcome is compact_prepared if it is still pending; such a run
      sends no backlog message. When compaction succeeded, the run outcome is
      compacted and the run continues with step 4.

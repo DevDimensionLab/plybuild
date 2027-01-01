@@ -791,6 +791,9 @@ func TestLoopWakeRun(t *testing.T) {
 			if (err == nil) != (tc.status == "ok") || json.Unmarshal([]byte(out), &run) != nil || run.Kind != "PlyLoopRun@1" || string(run.Status) != tc.status || tc.code != "" && (run.Error == nil || run.Error.Code != tc.code) {
 				t.Fatalf("run = %s, %v", out, err)
 			}
+			if tc.scenario == "working" && run.Error.Description != "Herdr shows the job owner working" {
+				t.Fatalf("description %q", run.Error.Description)
+			}
 			history, err := executeLoopWith(t, msg, "", "runs", "--job", "wake", "--project", "a")
 			if err != nil || !strings.Contains(history, strings.TrimSpace(out)) {
 				t.Fatalf("history = %s, %v", history, err)
@@ -1333,7 +1336,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 		name, context, history, outcome, skip string
 		delivered                             string
 		backlog, finish, still, pending, late bool
-		delegate                              bool
+		delegate, busyTurn, neverIdle         bool
 		choice, turnOff                       string
 	}{
 		{name: "backlog off still prepares", context: "40", choice: "backlog", outcome: "compact_prepared"},
@@ -1342,6 +1345,8 @@ func TestLoopWakeCompaction(t *testing.T) {
 		{name: "compact off while awaiting preparation", context: "40", turnOff: "compact", finish: true, outcome: "compact_prepared"},
 		{name: "prepared by wake", context: "40", backlog: true, outcome: "compact_prepared"},
 		{name: "compact in the same round", context: "40", backlog: true, finish: true, outcome: "compacted"},
+		{name: "compact when the turn that finished the preparation ends", context: "40", backlog: true, finish: true, busyTurn: true, outcome: "compacted"},
+		{name: "compact at the deadline while the owner still works", context: "40", backlog: true, finish: true, busyTurn: true, neverIdle: true, skip: "compact_not_completed"},
 		{name: "compact in the same round with a live delegate", context: "40", delegate: true, backlog: true, finish: true, outcome: "compacted"},
 		{name: "low threshold after stillness", context: "20", still: true, outcome: "compact_prepared"},
 		{name: "low threshold without stillness", context: "20", backlog: true},
@@ -1442,8 +1447,11 @@ func TestLoopWakeCompaction(t *testing.T) {
 						writePlannerOverrides(t, root, "b", `{"b-plan":["`+tc.turnOff+`"]}`)
 					}
 				}
-				preparationDone := false
+				preparationDone, turnEnded := false, !tc.busyTurn
 				sleep := func(delay time.Duration) {
+					if preparationDone && !turnEnded && !tc.neverIdle {
+						h.agents[0].Status, h.states, turnEnded = "done", h.states[1:], true
+					}
 					if tc.finish && !preparationDone {
 						list, err := store.ListAll(assignment.Filter{View: assignment.ViewAvailable, Refs: []string{eveningRef}})
 						if err != nil || len(list.Items) != 1 || len(h.sent) != 1 {
@@ -1458,6 +1466,12 @@ func TestLoopWakeCompaction(t *testing.T) {
 						}
 						preparationDone = true
 						h.states = append([]string{"done", "done"}, h.states...)
+						if tc.busyTurn {
+							h.agents[0].Status, h.states = "working", append([]string{"working"}, h.states...)
+						}
+						if tc.neverIdle {
+							h.onList = func() { time.Sleep(4 * time.Second) }
+						}
 					}
 					time.Sleep(delay)
 				}
@@ -1497,7 +1511,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 				decodeAssignmentJSON(t, out, &run)
 				if tc.skip != "" {
 					wantPrompts := 0
-					if tc.turnOff != "" {
+					if tc.turnOff != "" || tc.neverIdle {
 						wantPrompts = 1
 					}
 					if tc.outcome == "compacted" {
@@ -1505,6 +1519,9 @@ func TestLoopWakeCompaction(t *testing.T) {
 					}
 					if err == nil || run.Status != loop.Skipped || run.Outcome != tc.outcome || run.Error == nil || run.Error.Code != tc.skip || len(h.sent) != wantPrompts {
 						t.Fatalf("run = %s, %v, prompts %q", out, err, h.sent)
+					}
+					if tc.neverIdle && run.Error.Description != "not_compacted recipient_working" {
+						t.Fatalf("description %q", run.Error.Description)
 					}
 					return
 				}
@@ -1522,7 +1539,7 @@ func TestLoopWakeCompaction(t *testing.T) {
 				case "compacted":
 					log := compactLogJSON(t, h, root, "--project", "b")
 					last := log.Attempts[len(log.Attempts)-1]
-					if last.Outcome != agentmessage.OutcomeCompacted || last.RequestedBy != "loop:wake" || last.LoopRunID != run.ID || len(h.sent) < 2 || h.sent[len(h.sent)-2] != "/compact" {
+					if last.Outcome != agentmessage.OutcomeCompacted || last.RequestedBy != "loop:wake" || last.LoopRunID != run.ID || len(h.sent) < 2 || h.sent[len(h.sent)-2] != "/compact" || tc.busyTurn && len(log.Attempts) != 1 {
 						t.Fatalf("compaction log %+v, prompts %q", log, h.sent)
 					}
 					if run.Delivery == nil || run.Delivery.Outcome != agentmessage.OutcomeDelivered || run.Result == nil || len(run.Result.BacklogItems) != 1 {
