@@ -68,12 +68,12 @@ func RunQueued(r QueuedRun) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	repo, commit := completedJobGit(r.Job.Cwd)
+	repo, commit, clean := completedJobGit(r.Job.Cwd)
 	startedAt := r.Now().UTC()
 	end, err := RunCommand(r)
 	if err == nil {
 		job := CompletedJob{
-			Kind: r.Job.Kind, Command: r.Command, Cwd: place.job.Cwd, Repo: repo, Commit: commit,
+			Kind: r.Job.Kind, Command: r.Command, Cwd: place.job.Cwd, Repo: repo, Commit: commit, Clean: clean,
 			Agent: place.job.Agent, StartedAt: startedAt, EndedAt: r.Now().UTC(), ExitCode: end.Code,
 		}
 		if recordErr := recordCompletedJob(r.Dir, job); recordErr != nil {

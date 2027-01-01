@@ -140,7 +140,7 @@ func TestMachineRunRunsTheCommandAsTheQueuedJobAndEndsWithItsExitCode(t *testing
 	}
 }
 
-func TestMachineRunRecordsTheGitHeadFromBeforeTheCommand(t *testing.T) {
+func TestMachineRunRecordsTheGitHeadAndCleanWorkingCopyFromBeforeTheCommand(t *testing.T) {
 	root := physicalTempDir(t)
 	loopGit(t, root, "init", "-q")
 	loopGit(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial", "--allow-empty")
@@ -166,11 +166,20 @@ func TestMachineRunRecordsTheGitHeadFromBeforeTheCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"kind": "go-test", "agent": "plyapp-dev", "cwd": cwd, "repo": root, "commit": head, "command": wantCommand,
+		"kind": "go-test", "agent": "plyapp-dev", "cwd": cwd, "repo": root, "commit": head, "clean": true, "command": wantCommand,
 		"exit_code": float64(0), "started_at": "2026-12-25T21:00:00Z", "ended_at": "2026-12-25T21:00:00Z",
 	}
 	if len(records) != 1 || !reflect.DeepEqual(records[0], want) {
 		t.Fatalf("completed jobs %v, want %v", records, want)
+	}
+	if err := os.WriteFile(filepath.Join(root, "untracked"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if run := runMachineQueue(t, newMachineRunCommand, dir, "", "--kind", "go-test", "--", "true"); run.err != nil || len(run.exits) != 0 {
+		t.Fatalf("a job in a changed working copy: %+v", run)
+	}
+	if records := completedMachineJobs(t, dir); len(records) != 2 || records[0]["clean"] != false || records[0]["commit"] == nil {
+		t.Fatalf("completed jobs in a changed working copy: %v", records)
 	}
 	text := runMachineQueue(t, newMachineQueueCommand, dir, "", "--completed")
 	for _, field := range []string{cwd, root, head, "plyapp-dev", "exit 0", `"second commit"`, "2026-12-25T21:00:00Z"} {

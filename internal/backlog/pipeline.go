@@ -45,6 +45,13 @@ type PipelineFacts struct {
 	// job runs in with a clean working tree and commits beyond the target ref, with the earliest
 	// time one of the jobs started; a zero time is unknown.
 	Test map[string]time.Time
+	// TestEnded holds the items an active Epic names whose working copy a
+	// completed heavy job ran in, clean and with commits beyond the target
+	// ref when it started, with the latest time one of the jobs ended.
+	TestEnded map[string]time.Time
+	// ReviewEnded holds the items a reviewer that reported done worked on,
+	// with the latest time one of them reported it.
+	ReviewEnded map[string]time.Time
 }
 
 // PipelineEngagement is one live agent's work on Item since Start; a zero
@@ -111,7 +118,9 @@ type pipelineEntry struct {
 //
 // Since is when the item came to the phase: the delivery for prod, the
 // earliest job for test, the earliest start of a reviewer's work for review,
-// the earliest start of any work for design and development,
+// the earliest start of any work for design and development, where for
+// review, design and development the end of a later phase the item came back
+// from counts when it is later: a test job that ended, or a reviewer done,
 // and for queue the latest of creation, reopening and the end of the latest
 // Epic period. It is nil when that time is unknown.
 //
@@ -160,11 +169,11 @@ func NewPipelineWithLimits(items []Summary, facts PipelineFacts, queueLimit, pro
 		case named && testing:
 			entry.item.Phase, entry.since = PipelineTest, test
 		case reviewing:
-			entry.item.Phase, entry.since = PipelineReview, reviewed
+			entry.item.Phase, entry.since = PipelineReview, returnedSince(reviewed, facts.TestEnded[item.ID])
 		case working && item.Agent != "" && facts.Design[item.Agent]:
-			entry.item.Phase, entry.since = PipelineDesign, worked
+			entry.item.Phase, entry.since = PipelineDesign, returnedSince(worked, facts.TestEnded[item.ID], facts.ReviewEnded[item.ID])
 		case working:
-			entry.item.Phase, entry.since = PipelineDevelopment, worked
+			entry.item.Phase, entry.since = PipelineDevelopment, returnedSince(worked, facts.TestEnded[item.ID], facts.ReviewEnded[item.ID])
 		default:
 			entry.item.Phase = PipelineQueue
 			entry.created, _ = time.Parse(time.RFC3339Nano, item.CreatedAt)
@@ -209,6 +218,20 @@ func NewPipelineWithLimits(items []Summary, facts PipelineFacts, queueLimit, pro
 		}
 	}
 	return result
+}
+
+// returnedSince is the latest of start and the ends of later phases, or zero
+// when start is unknown.
+func returnedSince(start time.Time, ends ...time.Time) time.Time {
+	if start.IsZero() {
+		return start
+	}
+	for _, end := range ends {
+		if end.After(start) {
+			start = end
+		}
+	}
+	return start
 }
 
 // KeepEarliest gives id the earliest of at and the time it has; a zero time

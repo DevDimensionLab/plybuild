@@ -27,6 +27,7 @@ type CompletedJob struct {
 	Cwd       *string   `json:"cwd"`
 	Repo      *string   `json:"repo"`
 	Commit    *string   `json:"commit"`
+	Clean     bool      `json:"clean"`
 	ExitCode  int       `json:"exit_code"`
 	StartedAt time.Time `json:"started_at"`
 	EndedAt   time.Time `json:"ended_at"`
@@ -82,14 +83,14 @@ func recordCompletedJob(dir string, job CompletedJob) error {
 	})
 }
 
-func completedJobGit(cwd string) (repo, commit *string) {
+func completedJobGit(cwd string) (repo, commit *string, clean bool) {
 	if cwd == "" {
-		return nil, nil
+		return nil, nil, false
 	}
 	ctx, runner := context.Background(), process.SystemRunner().Runner
 	identity, err := gitrepo.IdentifyWithin(ctx, runner, cwd, os.Getenv("GIT_CEILING_DIRECTORIES"))
 	if err != nil {
-		return nil, nil
+		return nil, nil, false
 	}
 	root := identity.Toplevel
 	if !identity.Worktree {
@@ -97,14 +98,16 @@ func completedJobGit(cwd string) (repo, commit *string) {
 		bare, dir, _ := strings.Cut(string(out), "\n")
 		var ok bool
 		if root, ok = gitrepo.SingleLine([]byte(dir)); err != nil || bare != "true" || !ok {
-			return nil, nil
+			return nil, nil, false
 		}
+	} else {
+		_, _, clean = gitrepo.CleanWorktreeHead(ctx, runner, root)
 	}
 	out, _, _, err := gitrepo.ReadLocal(ctx, runner, root, "rev-parse", "--verify", "HEAD")
 	if head, ok := gitrepo.SingleLine(out); err == nil && ok {
-		return &root, &head
+		return &root, &head, clean
 	}
-	return &root, nil
+	return &root, nil, false
 }
 
 func (r CompletedJobs) Text() string {
@@ -124,6 +127,9 @@ func (r CompletedJobs) Text() string {
 		}
 		if job.Commit != nil {
 			fmt.Fprintf(&b, "  commit %s", *job.Commit)
+		}
+		if job.Clean {
+			b.WriteString("  clean")
 		}
 		b.WriteString("\n    command")
 		for _, arg := range job.Command {

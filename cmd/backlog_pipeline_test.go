@@ -558,6 +558,48 @@ func TestBacklogPipelineReviewAndTestComeFromReviewersAndJobsInTheEpicsWorkingCo
 
 }
 
+func TestBacklogPipelineSinceIsWhenTheItemCameBackFromTestOrReview(t *testing.T) {
+	w := newPipelineWorld(t)
+	epic := filepath.Join(w.root, "work")
+	writeWorkspaceFile(t, epic, "work.txt", "change\n")
+	loopGit(t, epic, "add", "work.txt")
+	commitPipelineChange(t, epic)
+	head := loopGit(t, epic, "rev-parse", "HEAD")
+	developer := agentregister.Agent{Record: agentregister.Record{Actor: "d", Role: "developer", Cwd: epic, RegisteredAt: pipelineAt(5)}}
+	reviewer := agentregister.Agent{Record: agentregister.Record{Actor: "r", Role: "reviewer", Cwd: epic, RegisteredAt: pipelineAt(6)},
+		Status: &agentregister.Status{Item: agentstatus.Item{State: agentstatus.StateDone, ReportedAt: pipelineAt(13)}}}
+	ended := func(repo string, clean bool, end int) machine.CompletedJob {
+		return machine.CompletedJob{Kind: "go-test", Cwd: &repo, Repo: &repo, Commit: &head, Clean: clean, StartedAt: historyTime(end - 1), EndedAt: historyTime(end)}
+	}
+	for _, c := range []struct {
+		name   string
+		agents []agentregister.Agent
+		jobs   []machine.CompletedJob
+		want   string
+	}{
+		{"without a later phase it is the start of the work", []agentregister.Agent{developer}, nil, "development " + pipelineAt(5)},
+		{"after a test it is when the job ended", []agentregister.Agent{developer}, []machine.CompletedJob{ended(epic, true, 10)}, "development " + pipelineAt(10)},
+		{"a job in a changed working copy was no test", []agentregister.Agent{developer}, []machine.CompletedJob{ended(epic, false, 11), ended(epic, true, 10)}, "development " + pipelineAt(10)},
+		{"a job elsewhere was no test", []agentregister.Agent{developer}, []machine.CompletedJob{ended(w.repo, true, 12)}, "development " + pipelineAt(5)},
+		{"after a review it is when the reviewer was done", []agentregister.Agent{developer, reviewer}, []machine.CompletedJob{ended(epic, true, 10)}, "development " + pipelineAt(13)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w.readers = pipelineReaders{
+				agents:        func(workspace.ProjectRecord) (pipelineAgents, error) { return pipelineAgents{all: c.agents}, nil },
+				jobs:          func() (machine.Queue, error) { return machine.Queue{}, nil },
+				completedJobs: func() (machine.CompletedJobs, error) { return machine.CompletedJobs{Jobs: c.jobs}, nil },
+			}
+			if phases, _ := w.pipelinePhases(t); phases[w.first] != c.want {
+				t.Fatalf("phase = %q, want %q", phases[w.first], c.want)
+			}
+		})
+	}
+	w.readers.completedJobs = func() (machine.CompletedJobs, error) { return machine.CompletedJobs{}, errors.New("unreadable") }
+	if phases, sources := w.pipelinePhases(t); phases[w.first] != "development "+pipelineAt(13) || sources["machine-queue"] != "unavailable" {
+		t.Fatalf("unreadable completed jobs: phases %v, sources %v", phases, sources)
+	}
+}
+
 func TestBacklogPipelineWorkersListTheEpicAndTheWorkOfEachLiveDelegate(t *testing.T) {
 	w := newPipelineWorld(t)
 	for _, epic := range []struct {
