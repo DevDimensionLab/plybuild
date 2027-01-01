@@ -208,6 +208,30 @@ func TestListReportsAnUnreadableFileWithoutFailingTheOthers(t *testing.T) {
 	}
 }
 
+func TestListLeavesOutAPostRemovedWhileItReads(t *testing.T) {
+	s := testStore(t)
+	kept, err := s.Put(planner())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := planner()
+	closed.Actor = "claude:s-2"
+	if _, err := s.Put(closed); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(s.path(closed.Actor)); err != nil {
+		t.Fatal(err)
+	}
+	records, invalid := s.readPosts(entries)
+	if len(invalid) != 0 || len(records) != 1 || records[0] != kept {
+		t.Fatalf("records %+v invalid %+v", records, invalid)
+	}
+}
+
 func TestListKeepsAPostWithFieldsThisVersionDoesNotKnow(t *testing.T) {
 	s := testStore(t)
 	stored, err := s.Put(planner())

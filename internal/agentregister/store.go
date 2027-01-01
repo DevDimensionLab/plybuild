@@ -589,6 +589,11 @@ func (s Store) List() ([]Record, []InvalidFile, error) {
 	if err != nil {
 		return nil, nil, ioError("read register directory", err)
 	}
+	records, invalid := s.readPosts(entries)
+	return records, invalid, nil
+}
+
+func (s Store) readPosts(entries []fs.DirEntry) ([]Record, []InvalidFile) {
 	var records []Record
 	var invalid []InvalidFile
 	for _, entry := range entries {
@@ -598,13 +603,16 @@ func (s Store) List() ([]Record, []InvalidFile, error) {
 		}
 		r, detail := s.read(name)
 		if detail != "" {
+			if _, err := os.Lstat(filepath.Join(s.dir, name)); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
 			invalid = append(invalid, InvalidFile{File: name, Error: detail})
 			continue
 		}
 		records = append(records, r)
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].Actor < records[j].Actor })
-	return records, invalid, nil
+	return records, invalid
 }
 
 func (f InvalidFile) readError() error {
