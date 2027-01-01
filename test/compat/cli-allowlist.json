@@ -10196,7 +10196,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Remove one registered repository member from the project definition, with its parts, local relations, group memberships and planning targets. A planning companion that loses its last target through removal of a part is unregistered. A companion whose only target was the whole repository then covers the whole project. The output lists the removed relations and group members. Incoming relations from other Projects remain registered. Run ply workspace repo check --project <source-project> to see their missing targets and removal commands. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
+        "long": "Remove one registered repository member from the project definition, with its parts, local relations, group memberships and planning targets. A planning companion that loses its last target through removal of a part is unregistered. A companion whose only target was the whole repository then covers the whole project. The output lists the removed relations and group members. Incoming relations from other Projects remain registered. Run ply workspace repo check --project <source-project> to see their missing targets and removal commands. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. Every publication of the member that list still shows is withdrawn, as ply publication withdraw does, and listed. This deletes no files and changes no Git; other data kept under the repository ID stays.",
         "path": "ply workspace project remove-member",
         "runnable": true,
         "short": "Remove a repository member from a project",
@@ -17774,7 +17774,7 @@
             "shorthand": "",
             "shorthand_deprecated": "",
             "type": "string",
-            "usage": "repo ID of the Project (default: the whole Project)"
+            "usage": "repo ID, also of a repo taken out of the Project (default: the whole Project)"
           }
         ],
         "has_args_validator": true,

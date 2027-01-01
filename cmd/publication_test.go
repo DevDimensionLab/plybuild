@@ -27,6 +27,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"github.com/devdimensionlab/plybuild/internal/workspacedef"
 )
 
 func runPublication(t *testing.T, cwd string, args ...string) (string, error) {
@@ -1478,9 +1479,67 @@ func TestPublicationWithdrawRefusesWithoutRuns(t *testing.T) {
 	_, err := runPublication(t, root, "withdraw", "--project", "a", "--repo", "a-app", "--category", "code-health")
 	requirePublicationClass(t, err, publication.ClassNotFound)
 	_, err = runPublication(t, root, "withdraw", "--project", "a", "--repo", "b-app", "--category", "code-health")
-	requirePublicationClass(t, err, publication.ClassInvalidArguments)
+	requirePublicationClass(t, err, publication.ClassNotFound)
 	_, err = runPublication(t, root, "withdraw", "--project", "a", "--category", "Code_Health")
 	requirePublicationClass(t, err, publication.ClassInvalidArguments)
+}
+
+func TestRemovingARepoWithdrawsItsPublications(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	dir := producerDir(t, root, "box", map[string]string{"index.html": "x"})
+	publish := func(args ...string) publication.View {
+		return publishJSON(t, root, append(args, "--dir", dir, "--entry", "index.html", "--title", "t")...)
+	}
+	publish("--repo", "a-app", "--category", "code-map")
+	publish("--repo", "a-app", "--category", "code-health", "--agent", "ply-epic")
+	kept := publish("--repo", "a-lib", "--category", "code-map")
+	project := publish("--category", "code-map")
+	d := taskwork.SystemDependencies()
+	d.Files = viewCWD{d.Files, root}
+
+	out, err := runWorkspaceView(t, d, "project", "remove-member", "a", "--repo", "a-app")
+	if err != nil || !strings.Contains(out, "\na-app/code-map withdrawn through ") || !strings.Contains(out, "\na-app/code-health/ply-epic withdrawn through ") {
+		t.Fatalf("remove-member = %q, %v", out, err)
+	}
+	list := listJSON(t, root, "--project", "a", "--all")
+	if len(list.Items) != 2 || list.Items[0].Run != project.Run || list.Items[1].Run != kept.Run {
+		t.Fatalf("publications after the removal = %+v", list.Items)
+	}
+}
+
+func TestRemovingARepoWhosePublicationCannotBeWithdrawnSaysHowToFinish(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	dir := producerDir(t, root, "box", map[string]string{"index.html": "x"})
+	v := publishJSON(t, root, "--repo", "a-app", "--category", "code-map", "--dir", dir, "--entry", "index.html", "--title", "t")
+	if err := os.Mkdir(filepath.Join(filepath.Dir(v.Path), "withdrawn.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := taskwork.SystemDependencies()
+	d.Files = viewCWD{d.Files, root}
+
+	_, err := runWorkspaceView(t, d, "project", "remove-member", "a", "--repo", "a-app")
+	if err == nil || !strings.Contains(err.Error(), "ply publication list --project a --repo a-app") || !strings.Contains(err.Error(), "ply publication withdraw --project a --repo a-app --category") {
+		t.Fatalf("remove-member with a path that cannot be withdrawn: %v", err)
+	}
+}
+
+func TestPublicationWithdrawOfARepoTakenOutEarlier(t *testing.T) {
+	t.Parallel()
+	root := createAssignmentWorkspace(t)
+	dir := producerDir(t, root, "box", map[string]string{"index.html": "x"})
+	v := publishJSON(t, root, "--repo", "a-lib", "--category", "code-map", "--dir", dir, "--entry", "index.html", "--title", "t")
+	withoutLib := strings.Replace(assignmentDefinitions, `, {"id": "a-lib", "path": "a/lib"}`, "", 1)
+	if err := os.WriteFile(filepath.Join(root, workspacedef.File), []byte(withoutLib), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if w := withdrawJSON(t, root, "--repo", "a-lib", "--category", "code-map"); w.Through != v.Run || w.Repo != "a-lib" {
+		t.Fatalf("withdrawal %+v", w)
+	}
+	if list := listJSON(t, root, "--project", "a", "--all"); len(list.Items) != 0 {
+		t.Fatalf("publications after the withdrawal = %+v", list.Items)
+	}
 }
 
 func TestPublicationListReportsAnUnreadableWithdrawal(t *testing.T) {

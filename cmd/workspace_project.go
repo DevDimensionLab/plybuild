@@ -3,10 +3,12 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/publication"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"github.com/devdimensionlab/plybuild/internal/workspaceview"
@@ -16,7 +18,7 @@ import (
 type workspaceProjectServices struct {
 	addMember    func(workspace.ProjectID, workspace.RepoInput) (workspace.ProjectResult, error)
 	moveMember   func(workspace.ProjectID, workspace.RepoID, workspace.RepoInput) (workspace.ProjectResult, error)
-	removeMember func(workspace.ProjectID, workspace.RepoID) (workspace.MemberRemoval, error)
+	removeMember func(workspace.ProjectID, workspace.RepoID) (removedMember, error)
 	add          func(workspace.ProjectAddInput) (workspace.ProjectResult, error)
 	show         func(workspace.ProjectID) (workspace.ProjectResult, error)
 	list         func() (workspace.ProjectListResult, error)
@@ -30,8 +32,16 @@ func newWorkspaceProjectCommand(dependencies taskwork.Dependencies) *cobra.Comma
 		moveMember: func(id workspace.ProjectID, repo workspace.RepoID, to workspace.RepoInput) (workspace.ProjectResult, error) {
 			return workspace.MoveProjectMember(dependencies.Dependencies, id, repo, to)
 		},
-		removeMember: func(id workspace.ProjectID, repo workspace.RepoID) (workspace.MemberRemoval, error) {
-			return workspace.RemoveProjectMember(dependencies.Dependencies, id, repo)
+		removeMember: func(id workspace.ProjectID, repo workspace.RepoID) (removedMember, error) {
+			removal, err := workspace.RemoveProjectMember(dependencies.Dependencies, id, repo)
+			if err != nil {
+				return removedMember{}, err
+			}
+			withdrawals, err := withdrawRepoPublications(dependencies.Dependencies, id, repo)
+			if err != nil {
+				err = fmt.Errorf("removed %s from project %s; withdrawing its publications failed: %w; list the rest with ply publication list --project %s --repo %s --modules and withdraw each with ply publication withdraw --project %s --repo %s --category <category> [--module <module>] [--agent <agent>]", repo, id, err, id, repo, id, repo)
+			}
+			return removedMember{removal, withdrawals}, err
 		},
 		add: func(input workspace.ProjectAddInput) (workspace.ProjectResult, error) {
 			return workspace.AddProject(dependencies.Dependencies, input)
@@ -295,7 +305,7 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 	removeCommand := &cobra.Command{
 		Use:     "remove-member <project-id>",
 		Short:   "Remove a repository member from a project",
-		Long:    "Remove one registered repository member from the project definition, with its parts, local relations, group memberships and planning targets. A planning companion that loses its last target through removal of a part is unregistered. A companion whose only target was the whole repository then covers the whole project. The output lists the removed relations and group members. Incoming relations from other Projects remain registered. Run ply workspace repo check --project <source-project> to see their missing targets and removal commands. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. This deletes no files and changes no Git; data kept under the repository ID stays.",
+		Long:    "Remove one registered repository member from the project definition, with its parts, local relations, group memberships and planning targets. A planning companion that loses its last target through removal of a part is unregistered. A companion whose only target was the whole repository then covers the whole project. The output lists the removed relations and group members. Incoming relations from other Projects remain registered. Run ply workspace repo check --project <source-project> to see their missing targets and removal commands. Its directory may have moved or be gone. The removal is refused while a Task, Epic or operation with a live worktree or open operation binds the member; finished work keeps its old location as history and stops nothing. Every publication of the member that list still shows is withdrawn, as ply publication withdraw does, and listed. This deletes no files and changes no Git; other data kept under the repository ID stays.",
 		Example: "  ply workspace project remove-member ply --repo ply-observer",
 		Args: func(cmd *cobra.Command, args []string) error {
 			_, _, err := parseRemove(args)
@@ -316,7 +326,15 @@ func newWorkspaceProjectCommandWithServices(services workspaceProjectServices) *
 			if err := writeRemovedRelations(cmd.OutOrStdout(), result.Relations); err != nil {
 				return err
 			}
-			return writeRemovedGroupMembers(cmd.OutOrStdout(), result.Members)
+			if err := writeRemovedGroupMembers(cmd.OutOrStdout(), result.Members); err != nil {
+				return err
+			}
+			for _, w := range result.Withdrawals {
+				if _, err := io.WriteString(cmd.OutOrStdout(), withdrawalText(w)); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 	}
 	removeCommand.Flags().StringVarP(&removeRepo, "repo", "r", "", "repository member ID to remove")
@@ -445,4 +463,36 @@ func validateProjectFormat(format string) error {
 		return workspace.ProjectInvalidArguments("--format must be text or json")
 	}
 	return nil
+}
+
+type removedMember struct {
+	workspace.MemberRemoval
+	Withdrawals []publication.Withdrawal
+}
+
+// withdrawRepoPublications withdraws every path of repo in the publications
+// of Project id that still shows a run.
+func withdrawRepoPublications(d workspace.Dependencies, id workspace.ProjectID, repo workspace.RepoID) ([]publication.Withdrawal, error) {
+	project, _, err := workspace.ResolveDefinedProjectWithRoot(d, id)
+	if err != nil {
+		return nil, err
+	}
+	directory, err := project.Data().Publications()
+	if err != nil {
+		return nil, err
+	}
+	store := publication.Open(directory)
+	shown, err := store.List(publication.Filter{Repo: string(repo), Modules: true})
+	if err != nil {
+		return nil, err
+	}
+	var withdrawals []publication.Withdrawal
+	for _, v := range shown.Items {
+		w, err := store.Withdraw(string(id), v.Repo, v.Publication.Module, v.Category, v.Agent, os.Getenv("PLY_ACTOR"))
+		if err != nil {
+			return withdrawals, err
+		}
+		withdrawals = append(withdrawals, w)
+	}
+	return withdrawals, nil
 }

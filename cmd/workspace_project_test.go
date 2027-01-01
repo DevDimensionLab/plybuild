@@ -331,12 +331,12 @@ func TestWorkspaceProjectMoveMemberCommand(t *testing.T) {
 func TestWorkspaceProjectRemoveMemberCommand(t *testing.T) {
 	calls := 0
 	var relations []workspace.ProjectRelation
-	services := workspaceProjectServices{removeMember: func(id workspace.ProjectID, repo workspace.RepoID) (workspace.MemberRemoval, error) {
+	services := workspaceProjectServices{removeMember: func(id workspace.ProjectID, repo workspace.RepoID) (removedMember, error) {
 		calls++
 		if id != "ply" || repo != "old" {
 			t.Fatalf("input = %s %s", id, repo)
 		}
-		return workspace.MemberRemoval{DefinitionRepoResult: workspace.DefinitionRepoResult{Workspace: "/workspace", ProjectID: id, RepoID: repo, Path: "ply/old", Changed: true}, Relations: relations}, nil
+		return removedMember{MemberRemoval: workspace.MemberRemoval{DefinitionRepoResult: workspace.DefinitionRepoResult{Workspace: "/workspace", ProjectID: id, RepoID: repo, Path: "ply/old", Changed: true}, Relations: relations}}, nil
 	}}
 	out, _, err := executeProjectCommand(t, services, "remove-member", "ply", "--repo", "old")
 	if err != nil || out != "Removed repository member old (ply/old) from project ply in Ply workspace /workspace.\n" {

@@ -337,9 +337,6 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			if err != nil {
 				return err
 			}
-			if withdrawRepo != "" && !slices.Contains(resolved.RepoIDs, workspace.RepoID(withdrawRepo)) {
-				return publicationInvalidArguments("--repo must be a repo ID of project " + string(resolved.ID))
-			}
 			if withdrawActor == "" {
 				withdrawActor = os.Getenv("PLY_ACTOR")
 			}
@@ -357,7 +354,7 @@ func newPublicationCommandWith(d workspace.Dependencies, state stateDirectory, c
 			return err
 		},
 	})
-	withdrawCommand.Flags().StringVar(&withdrawRepo, "repo", "", "repo ID of the Project (default: the whole Project)")
+	withdrawCommand.Flags().StringVar(&withdrawRepo, "repo", "", "repo ID, also of a repo taken out of the Project (default: the whole Project)")
 	withdrawCommand.Flags().StringVar(&withdrawModule, "module", "", "module path in the repo (default: the repo itself)")
 	withdrawCommand.Flags().StringVar(&withdrawCategory, "category", "", "category (required)")
 	withdrawCommand.Flags().StringVar(&withdrawAgent, "agent", "", "agent")
