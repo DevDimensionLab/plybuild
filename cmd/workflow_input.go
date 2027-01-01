@@ -23,9 +23,12 @@ func inputInvalid(detail string) error {
 	return fmt.Errorf("%s: %s", humaninput.CodeInvalidArguments, detail)
 }
 
-func isReviewPublicationKey(key string) bool {
+func reviewPublicationKey(key string) (string, bool) {
 	run, ok := strings.CutPrefix(key, publication.ReviewKey(""))
-	return ok && run != "" && !strings.Contains(run, "/")
+	if !ok || run == "" || strings.Contains(run, "/") {
+		return "", false
+	}
+	return publication.ReviewKey(run), true
 }
 
 type inputFlags struct {
@@ -145,7 +148,7 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies, display questionDispl
 	ask := &cobra.Command{
 		Use:   "ask",
 		Short: "Publish, or find again, one question for a review package",
-		Long: "Publish a question with --publication review/<run>, --activity-id, --activity-title, --text and --reason. Use the lowercase run ID of an existing review package. " +
+		Long: "Publish a question with --publication review/<run>, --activity-id, --activity-title, --text and --reason. Use the run ID of an existing review package as publish gave it. " +
 			"For a choice question, repeat --option, --label and --consequence 2–5 times each. The first ID, label and consequence form the first option, and so on. Ply adds the option annet (Annet) last; its answer carries the human's text. The ID annet and the label Annet are reserved. Omit all three for an exact text answer. " +
 			"The physical working directory determines the workspace, Project, repository and origin. The provider and session come from CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. " +
 			"With --project or --repo, select the scope as with publication publish. Without --project the Project is selected by its wrapper, and without --repo the scope is the whole Project. The physical origin must belong to the selected Project. " +
@@ -176,11 +179,13 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies, display questionDispl
 				if e != nil {
 					return writeInput(c, f.workspace, nil, e)
 				}
-				if !isReviewPublicationKey(fromFile.PublicationKey) {
+				key, ok := reviewPublicationKey(fromFile.PublicationKey)
+				if !ok {
 					return writeInput(c, f.workspace, nil, &humaninput.Error{
 						Code: humaninput.CodeInvalidDraft, Detail: "publication_key must be review/<run> for a review package",
 					})
 				}
+				fromFile.PublicationKey = key
 				q, e := humaninput.AskDraft(displayed(d, c, f.workspace, display), f.workspace, fromFile)
 				return writeInput(c, f.workspace, q, e)
 			}
@@ -188,9 +193,11 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies, display questionDispl
 			if e != nil {
 				return e
 			}
-			if !isReviewPublicationKey(draft.PublicationKey) {
+			key, ok := reviewPublicationKey(draft.PublicationKey)
+			if !ok {
 				return inputInvalid("--publication must be review/<run> for a review package")
 			}
+			draft.PublicationKey = key
 			if c.Flags().Changed("task") {
 				draft.TaskID = &task
 			}
@@ -231,7 +238,7 @@ func newWorkflowInputAskCommand(d humaninput.Dependencies, display questionDispl
 	ask.Flags().Lookup("workspace").Usage = "physical absolute Ply workspace root (inferred from cwd unless using --file)"
 	ask.Flags().Lookup("format").Usage = "result format (json or text; text prints question_id for flag-based questions)"
 	ask.Flags().StringVar(&file, "file", "", "absolute physical regular file with the question draft (maximum 256 KiB)")
-	ask.Flags().StringVar(&question.draft.PublicationKey, "publication", "", "review/<run> with the lowercase run ID")
+	ask.Flags().StringVar(&question.draft.PublicationKey, "publication", "", "review/<run> with the run ID publish gave")
 	ask.Flags().StringVar(&project, "project", "", "Project ID for an explicitly scoped question")
 	ask.Flags().StringVar(&repo, "repo", "", "repository ID of the selected Project (default: the whole Project with --project)")
 	question.bind(ask)

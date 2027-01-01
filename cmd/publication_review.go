@@ -65,7 +65,7 @@ func openProjectPublications(project workspace.ProjectRecord, root string, now f
 }
 
 func pruneClosedQuestionReview(q humaninput.Question, now func() time.Time) error {
-	if !isReviewPublicationKey(q.PublicationKey) {
+	if _, ok := reviewPublicationKey(q.PublicationKey); !ok {
 		return nil
 	}
 	project, err := workspace.ResolveDefinedProject(workspace.SystemDependenciesAt(q.Workspace), workspace.ProjectID(q.Scope.ProjectID))

@@ -139,6 +139,13 @@ func hiRunWith(t *testing.T, d humaninput.Dependencies, display questionDisplay,
 
 func hiPublishReview(t *testing.T, root, projectID string) string {
 	t.Helper()
+	return publication.ReviewKey(hiPublishReviewRun(t, root, projectID))
+}
+
+// hiPublishReviewRun publishes a review package and returns its run as
+// publish gives it.
+func hiPublishReviewRun(t *testing.T, root, projectID string) string {
+	t.Helper()
 	project, err := workspace.ResolveDefinedProject(workspace.SystemDependenciesAt(root), workspace.ProjectID(projectID))
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +159,7 @@ func hiPublishReview(t *testing.T, root, projectID string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return publication.ReviewKey(review.Run)
+	return review.Run
 }
 
 func hiField(t *testing.T, raw json.RawMessage, path ...string) string {
@@ -693,6 +700,50 @@ func TestWorkflowInputAskRequiresReviewPublicationKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkflowInputAskTakesTheRunAsPublishGivesIt(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, repo := hiWorkspace(t, root)
+	t.Chdir(repo)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "3087ad01-0000-4000-8000-000000000001")
+	check := func(how, run string, raw []byte, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("ask with %s: %v", how, err)
+		}
+		var q humaninput.Question
+		if err := json.Unmarshal(raw, &q); err != nil {
+			t.Fatal(err)
+		}
+		if q.PublicationKey != publication.ReviewKey(run) {
+			t.Fatalf("ask with %s: publication_key %q, want %q", how, q.PublicationKey, publication.ReviewKey(run))
+		}
+	}
+	run := hiPublishReviewRun(t, root, "ply")
+	if run == strings.ToLower(run) {
+		t.Fatalf("run %s has no upper-case letters", run)
+	}
+	raw, err := hiRun(t, d, "ask", "--publication", "review/"+run, "--activity-id", "export",
+		"--activity-title", "Export", "--text", "Which format?", "--reason", "Choose a format.", "--format", "json")
+	check("--publication", run, raw, err)
+	run = hiPublishReviewRun(t, root, "ply")
+	draft := humaninput.QuestionDraft{
+		Kind: humaninput.DraftKind, SchemaVersion: humaninput.SchemaVersion, PublicationKey: "review/" + run,
+		ProjectID: "ply", ActivityID: "export", ActivityTitle: "Export",
+		Provider: "codex", OriginCWD: repo, Text: "Which format?", Reason: "Choose a format.",
+		AnswerKind: humaninput.AnswerText, Options: []humaninput.Option{},
+	}
+	file := filepath.Join(t.TempDir(), "question.json")
+	if err := os.WriteFile(file, mustRaw(t, draft), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = hiRun(t, d, "ask", "--workspace", root, "--file", file)
+	check("--file", run, raw, err)
 }
 
 func TestWorkflowInputAskPublishesFromFlagsAndSession(t *testing.T) {
