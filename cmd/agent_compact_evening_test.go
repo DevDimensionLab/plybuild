@@ -275,72 +275,84 @@ func TestEveningUsesPreparationHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root, herdr := compactWorld(t)
 			store := eveningStore(t)
-			msg, err := store.AddMessage("Forbered komprimering etter agent-restart", "Forbered komprimering etter agent-restart\n", []string{"b-app"}, nil, "b-plan", "loop:compact-evening", preparationRef)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.done {
-				taken, err := store.Take(msg.ID, 0, "test")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := store.Done(msg.ID, taken.Holder.Claim); err != nil {
-					t.Fatal(err)
-				}
-			}
-			start, err := time.Parse(time.RFC3339, msg.CreatedAt)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.tomorrow {
-				start = start.Add(25 * time.Hour)
-			}
-			if tc.prior != "" {
-				herdr.agents[0].Status = "idle"
-				if tc.prior == agentmessage.OutcomeNotCompacted {
-					herdr.screen = messageFieldTyped
-				}
-				recordPriorEveningAttempt(t, herdr, start, tc.prior)
-				herdr.sent, herdr.screen, herdr.states = nil, messageFieldEmpty, []string{"working", "done"}
-			}
-			percent := 0
-			if !tc.alreadyCompacted {
-				percent = 40
-			}
-			recordTestClaudeContext(t, messageRecipientID, &percent, start.Add(time.Minute))
-			start = start.Add(time.Minute)
 			if !tc.dry {
 				eveningLoop(t)
 			}
-			calls := 0
-			now := func() time.Time {
-				calls++
-				if tc.late && calls > 1 {
-					return start.Add(4*time.Minute + time.Second)
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(time.Date(2000, 1, 1, 12, 0, 0, 0, oslo(t))))
+				msg, err := store.AddMessage("Forbered komprimering etter agent-restart", "Forbered komprimering etter agent-restart\n", []string{"b-app"}, nil, "b-plan", "loop:compact-evening", preparationRef)
+				if err != nil {
+					t.Fatal(err)
 				}
-				return start
-			}
-			args := []string{"--format", "json"}
-			if tc.dry {
-				args = append(args, "--dry-run")
-			}
-			out, err := runEvening(t, herdr, now, args...)
-			requireEveningResult(t, out, err, tc.outcome, tc.reason)
-			if (len(herdr.sent) == 1 && herdr.sent[0] == "/compact") != tc.wantCompact || !tc.wantCompact && len(herdr.sent) != 0 {
-				t.Fatalf("typed %q", herdr.sent)
-			}
-			if tc.alreadyCompacted {
-				log := compactLogJSON(t, herdr, root, "--project", "b")
-				if len(log.Attempts) != 0 || len(log.Invalid) != 0 {
-					t.Fatalf("unexpected compaction log %+v", log)
+				if tc.done {
+					taken, err := store.Take(msg.ID, 0, "test")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := store.Done(msg.ID, taken.Holder.Claim); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			items, err := store.ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{preparationRef}})
-			if err != nil || len(items.Items) != 1 {
-				t.Fatalf("messages %+v, %v", items, err)
-			}
+				start, err := time.Parse(time.RFC3339, msg.CreatedAt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.tomorrow {
+					start = start.Add(25 * time.Hour)
+				}
+				if tc.prior != "" {
+					herdr.agents[0].Status = "idle"
+					if tc.prior == agentmessage.OutcomeNotCompacted {
+						herdr.screen = messageFieldTyped
+					}
+					recordPriorEveningAttempt(t, herdr, start, tc.prior)
+					herdr.sent, herdr.screen, herdr.states = nil, messageFieldEmpty, []string{"working", "done"}
+				}
+				percent := 0
+				if !tc.alreadyCompacted {
+					percent = 40
+				}
+				recordTestClaudeContext(t, messageRecipientID, &percent, start.Add(time.Minute))
+				start = start.Add(time.Minute)
+				calls := 0
+				now := func() time.Time {
+					calls++
+					if tc.late && calls > 1 {
+						return start.Add(4*time.Minute + time.Second)
+					}
+					return start
+				}
+				args := []string{"--format", "json"}
+				if tc.dry {
+					args = append(args, "--dry-run")
+				}
+				out, err := runEvening(t, herdr, now, args...)
+				requireEveningResult(t, out, err, tc.outcome, tc.reason)
+				if (len(herdr.sent) == 1 && herdr.sent[0] == "/compact") != tc.wantCompact || !tc.wantCompact && len(herdr.sent) != 0 {
+					t.Fatalf("typed %q", herdr.sent)
+				}
+				if tc.alreadyCompacted {
+					log := compactLogJSON(t, herdr, root, "--project", "b")
+					if len(log.Attempts) != 0 || len(log.Invalid) != 0 {
+						t.Fatalf("unexpected compaction log %+v", log)
+					}
+				}
+				items, err := store.ListAll(assignment.Filter{View: assignment.ViewAll, Refs: []string{preparationRef}})
+				if err != nil || len(items.Items) != 1 {
+					t.Fatalf("messages %+v, %v", items, err)
+				}
+			})
 		})
 	}
+}
+
+func oslo(t *testing.T) *time.Location {
+	t.Helper()
+	location, err := time.LoadLocation("Europe/Oslo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return location
 }
 
 func TestEveningWaitsForNewPreparation(t *testing.T) {
