@@ -22,13 +22,14 @@ type backlogQueueOutput struct {
 	Kind    string                `json:"kind"`
 	Project string                `json:"project"`
 	Items   []backlog.QueueEntry  `json:"items"`
+	InWork  []backlog.QueueInWork `json:"in_work"`
 	Invalid []backlog.InvalidFile `json:"invalid"`
 }
 
 func decodeBacklogQueue(t *testing.T, raw string) backlogQueueOutput {
 	t.Helper()
 	var queue backlogQueueOutput
-	if err := json.Unmarshal([]byte(raw), &queue); err != nil || queue.Kind != backlog.QueueKind || queue.Items == nil || queue.Invalid == nil {
+	if err := json.Unmarshal([]byte(raw), &queue); err != nil || queue.Kind != backlog.QueueKind || queue.Items == nil || queue.InWork == nil || queue.Invalid == nil {
 		t.Fatalf("queue JSON %q: %v", raw, err)
 	}
 	return queue
@@ -64,7 +65,7 @@ func TestBacklogQueueListsTheOwnersOrderWithEachAgentsNextItem(t *testing.T) {
 		}
 	}
 	f.success(t, "", "queue", "move", s1, "--before", s2, "--project", "ply")
-	want := []backlog.QueueEntry{{ID: s1, Agent: backlogTestAgent, Next: true}, {ID: s2, Agent: backlogTestAgent}, {ID: s3, Agent: "other", Next: true}}
+	want := []backlog.QueueEntry{{ID: s1, Agent: backlogTestAgent, Next: true, Startable: true}, {ID: s2, Agent: backlogTestAgent}, {ID: s3, Agent: "other", Next: true, Startable: true}}
 	if got := queue(); !slices.Equal(got, want) {
 		t.Fatalf("queue = %+v, want %+v", got, want)
 	}
@@ -74,10 +75,21 @@ func TestBacklogQueueListsTheOwnersOrderWithEachAgentsNextItem(t *testing.T) {
 
 	f.questions = func() (map[string]bool, error) { return map[string]bool{s1: true}, nil }
 	f.inWork = func() (map[string]bool, error) { return map[string]bool{s3: true}, nil }
-	want = []backlog.QueueEntry{{ID: s1, Agent: backlogTestAgent}, {ID: s2, Agent: backlogTestAgent, Next: true}}
+	want = []backlog.QueueEntry{{ID: s1, Agent: backlogTestAgent}, {ID: s2, Agent: backlogTestAgent, Next: true, Startable: true}}
 	if got := queue(); !slices.Equal(got, want) {
 		t.Fatalf("queue with a question and an Epic = %+v, want %+v", got, want)
 	}
+	if out := decodeBacklogQueue(t, f.success(t, "", "queue", "list", "--project", "ply", "--format", "json")); !slices.Equal(out.InWork, []backlog.QueueInWork{{ID: s3, Agent: "other"}}) {
+		t.Fatalf("in work = %+v", out.InWork)
+	}
+	f.questions = nil
+	f.inWork = func() (map[string]bool, error) { return map[string]bool{s2: true}, nil }
+	s4 := add("s4", backlogTestAgent)
+	f.success(t, "", "queue", "add", s4, "--project", "ply")
+	if text := f.success(t, "", "queue", "list", "--project", "ply"); text != "1. "+s1+" "+backlogTestAgent+" next\n2. "+s3+" other next\n3. "+s4+" "+backlogTestAgent+" startable\nin work: "+s2+" "+backlogTestAgent+"\n" {
+		t.Fatalf("queue text with one in work = %q", text)
+	}
+	f.success(t, "", "queue", "remove", s4, "--project", "ply")
 	f.inWork = func() (map[string]bool, error) { return nil, errors.New("unreadable") }
 	_, err := f.run("", "queue", "list", "--project", "ply", "--format", "json")
 	requireBacklogClass(t, err, backlog.ClassIOError)
@@ -85,7 +97,7 @@ func TestBacklogQueueListsTheOwnersOrderWithEachAgentsNextItem(t *testing.T) {
 
 	f.success(t, "", "queue", "move", s1, "--after", s3, "--project", "ply")
 	f.success(t, "", "queue", "remove", s2, "--project", "ply")
-	want = []backlog.QueueEntry{{ID: s3, Agent: "other", Next: true}, {ID: s1, Agent: backlogTestAgent, Next: true}}
+	want = []backlog.QueueEntry{{ID: s3, Agent: "other", Next: true, Startable: true}, {ID: s1, Agent: backlogTestAgent, Next: true, Startable: true}}
 	if got := queue(); !slices.Equal(got, want) {
 		t.Fatalf("queue after move and remove = %+v, want %+v", got, want)
 	}
@@ -111,7 +123,7 @@ func TestBacklogQueueListsTheOwnersOrderWithEachAgentsNextItem(t *testing.T) {
 
 	f.success(t, "", "status", s3, "--value", "done", "--project", "ply")
 	f.success(t, "", "status", s3, "--value", "open", "--project", "ply")
-	want = []backlog.QueueEntry{{ID: s1, Agent: backlogTestAgent, Next: true}}
+	want = []backlog.QueueEntry{{ID: s1, Agent: backlogTestAgent, Next: true, Startable: true}}
 	if got := queue(); !slices.Equal(got, want) {
 		t.Fatalf("queue after close and reopen = %+v, want %+v", got, want)
 	}
@@ -240,7 +252,7 @@ func TestOnlyOneEpicStartsAnItemFromTheQueue(t *testing.T) {
 		t.Fatalf("no Epic was created: %v", errs)
 	}
 	requireQueueConflict(t, errs[loser], "Epic "+epics[winner])
-	want := []backlog.QueueEntry{{ID: w.s2, Agent: "plan-a", Next: true}}
+	want := []backlog.QueueEntry{{ID: w.s2, Agent: "plan-a", Next: true, Startable: true}}
 	if got := w.queue(t); !slices.Equal(got, want) {
 		t.Fatalf("queue while s1 is in work = %+v, want %+v", got, want)
 	}
@@ -253,12 +265,12 @@ func TestOnlyOneEpicStartsAnItemFromTheQueue(t *testing.T) {
 	}
 
 	w.workspace(t, "epic", "discard", epics[winner], "--repo", "code", "--expected-oid", w.oid, "--actor", "test", "--apply")
-	want = []backlog.QueueEntry{{ID: w.s1, Agent: "plan-a", Next: true}, {ID: w.s2, Agent: "plan-a"}}
+	want = []backlog.QueueEntry{{ID: w.s1, Agent: "plan-a", Next: true, Startable: true}, {ID: w.s2, Agent: "plan-a"}}
 	if got := w.queue(t); !slices.Equal(got, want) {
 		t.Fatalf("queue after the discard = %+v, want %+v", got, want)
 	}
 	w.backlog(t, "status", w.s1, "--value", "done", "--project", "example")
-	want = []backlog.QueueEntry{{ID: w.s2, Agent: "plan-a", Next: true}}
+	want = []backlog.QueueEntry{{ID: w.s2, Agent: "plan-a", Next: true, Startable: true}}
 	if got := w.queue(t); !slices.Equal(got, want) {
 		t.Fatalf("queue after s1 is done = %+v, want %+v", got, want)
 	}
@@ -280,7 +292,7 @@ func TestAStartFromTheQueueFollowsTheQueueAsItIsNow(t *testing.T) {
 	if _, err := w.start("failed", w.s1, "plan-a", "--expected-parent-oid", strings.Repeat("1", len(w.oid))); err == nil {
 		t.Fatal("created an Epic from a parent that does not exist")
 	}
-	want := []backlog.QueueEntry{{ID: w.s1, Agent: "plan-a", Next: true}, {ID: w.s2, Agent: "plan-a"}}
+	want := []backlog.QueueEntry{{ID: w.s1, Agent: "plan-a", Next: true, Startable: true}, {ID: w.s2, Agent: "plan-a"}}
 	if got := w.queue(t); !slices.Equal(got, want) {
 		t.Fatalf("queue after a failed start = %+v, want %+v", got, want)
 	}
@@ -306,6 +318,33 @@ func TestAStartFromTheQueueFollowsTheQueueAsItIsNow(t *testing.T) {
 	}
 }
 
+func TestAnAgentWithOneItemInWorkStartsAnyFreeItemButNoThird(t *testing.T) {
+	w := newQueueWorld(t)
+	s4, err := w.store.Add("s4", "Work", "plan-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{w.s1, w.s2, w.s3, s4.ID} {
+		w.backlog(t, "queue", "add", id, "--project", "example")
+	}
+	if result, err := w.start("first", w.s1, "plan-a"); err != nil || result.Outcome != "created" {
+		t.Fatalf("start of the next item = %s, %v", result.Outcome, err)
+	}
+	want := []backlog.QueueEntry{{ID: w.s2, Agent: "plan-a", Next: true, Startable: true}, {ID: w.s3, Agent: "plan-b", Next: true, Startable: true}, {ID: s4.ID, Agent: "plan-a", Startable: true}}
+	if got := w.queue(t); !slices.Equal(got, want) {
+		t.Fatalf("queue with one item in work = %+v, want %+v", got, want)
+	}
+	if result, err := w.start("skipping", s4.ID, "plan-a"); err != nil || result.Outcome != "created" {
+		t.Fatalf("start of a later item with one in work = %s, %v", result.Outcome, err)
+	}
+	_, err = w.start("third", w.s2, "plan-a")
+	requireQueueConflict(t, err, "the most it can have")
+	want = []backlog.QueueEntry{{ID: w.s2, Agent: "plan-a"}, {ID: w.s3, Agent: "plan-b", Next: true, Startable: true}}
+	if got := w.queue(t); !slices.Equal(got, want) {
+		t.Fatalf("queue with two items in work = %+v, want %+v", got, want)
+	}
+}
+
 func TestAQueueEditAndAStartAtTheSameTimeGiveOneOrder(t *testing.T) {
 	w := newQueueWorld(t)
 	w.backlog(t, "queue", "add", w.s1, "--project", "example")
@@ -318,7 +357,7 @@ func TestAQueueEditAndAStartAtTheSameTimeGiveOneOrder(t *testing.T) {
 	if moveErr != nil {
 		t.Fatal(moveErr)
 	}
-	want := []backlog.QueueEntry{{ID: w.s2, Agent: "plan-a", Next: true}}
+	want := []backlog.QueueEntry{{ID: w.s2, Agent: "plan-a", Next: true, Startable: true}}
 	if startErr != nil {
 		requireQueueConflict(t, startErr, w.s2)
 		want = append(want, backlog.QueueEntry{ID: w.s1, Agent: "plan-a"})
@@ -358,7 +397,7 @@ func TestAFaultyClosedItemOfAnotherAgentDoesNotStopTheWakeOrTheStart(t *testing.
 			rewriteItemFile(t, w.dir, w.s3, map[string]any{"status": "done", "queue_rank": rank})
 			out, _ := w.backlog(t, "queue", "list", "--project", "example", "--format", "json")
 			queue := decodeBacklogQueue(t, out)
-			if !slices.Equal(queue.Items, []backlog.QueueEntry{{ID: w.s1, Agent: "plan-a", Next: true}}) || len(queue.Invalid) != 1 || queue.Invalid[0].File != w.s3+".json" {
+			if !slices.Equal(queue.Items, []backlog.QueueEntry{{ID: w.s1, Agent: "plan-a", Next: true, Startable: true}}) || len(queue.Invalid) != 1 || queue.Invalid[0].File != w.s3+".json" {
 				t.Fatalf("queue = %+v", queue)
 			}
 			if result, err := w.start("work", w.s1, "plan-a"); err != nil || result.Outcome != "created" {
@@ -380,7 +419,7 @@ func TestAnUnreadableQueuedItemStopsOnlyTheAgentWhoseOrderItMakesUncertain(t *te
 	rewriteItemFile(t, w.dir, w.s3, map[string]any{"queue_rank": "abc"})
 	out, _ := w.backlog(t, "queue", "list", "--project", "example", "--format", "json")
 	queue := decodeBacklogQueue(t, out)
-	want := []backlog.QueueEntry{{ID: w.s1, Agent: "plan-a", Next: true}, {ID: other.ID, Agent: "plan-b"}}
+	want := []backlog.QueueEntry{{ID: w.s1, Agent: "plan-a", Next: true, Startable: true}, {ID: other.ID, Agent: "plan-b"}}
 	if !slices.Equal(queue.Items, want) || len(queue.Invalid) != 1 || queue.Invalid[0].File != w.s3+".json" {
 		t.Fatalf("queue = %+v, want items %+v", queue, want)
 	}

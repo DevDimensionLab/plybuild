@@ -62,9 +62,10 @@ At each scheduled or manual run, Ply checks these conditions in order:
      names that item in its text and as a ref. For each pending Epic, the
      message includes its repo, target ref, target commit and Epic commit when
      recorded, and asks the owner to check the preview before using --apply.
-     Without a pending Epic, the reason is backlog_in_work when an active Epic
-     names a queued item of the owner that waits on no question to the owner,
-     also when the queue has a next item.
+     Without a pending Epic, the reason is backlog_in_work when active Epics
+     name two queued items of the owner that wait on no question to the
+     owner, the most it can have in work, also when the queue has more items.
+     With one in work the owner is woken for its next item.
      Otherwise, with no next item, the reason is backlog_waiting_on_owner
      when the owner has items in the queue, which then all wait, and
      otherwise no_backlog_item. An unreadable backlog item file

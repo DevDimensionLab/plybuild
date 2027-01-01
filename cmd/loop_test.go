@@ -654,9 +654,10 @@ func TestLoopWakeRun(t *testing.T) {
 		{"done item", "skipped", "no_backlog_item"},
 		{"pending message without item", "skipped", "message_pending"},
 		{"items wait on owner", "skipped", "backlog_waiting_on_owner"},
-		{"item in active epic", "skipped", "backlog_in_work"},
-		{"items wait on owner and are in active epic", "skipped", "backlog_in_work"},
-		{"next item while one is in active epic", "skipped", "backlog_in_work"},
+		{"item in active epic", "skipped", "no_backlog_item"},
+		{"items wait on owner and are in active epic", "skipped", "backlog_waiting_on_owner"},
+		{"next item while one is in active epic", "ok", ""},
+		{"next item while two are in active epic", "skipped", "backlog_in_work"},
 		{"item outside the queue", "skipped", "no_backlog_item"},
 		{"assessed items", "ok", ""},
 		{"new item", "ok", ""},
@@ -688,8 +689,11 @@ func TestLoopWakeRun(t *testing.T) {
 				case "items wait on owner and are in active epic":
 					askAgentQuestion(t, root, "b", "claude", "asker", addQueuedBacklogItem(t, "b-plan"))
 				case "next item while one is in active epic":
-					addQueuedBacklogItem(t, "b-plan")
+					want = append(want, addQueuedBacklogItem(t, "b-plan"))
 				}
+			case "next item while two are in active epic":
+				startLoopEpic(t, root, addQueuedBacklogItem(t, "b-plan"), addQueuedBacklogItem(t, "b-plan"))
+				addQueuedBacklogItem(t, "b-plan")
 			case "one item waits":
 				want = append(want, addQueuedBacklogItem(t, "b-plan"))
 				askAgentQuestion(t, root, "b", "claude", "asker", addQueuedBacklogItem(t, "b-plan"))
@@ -840,7 +844,7 @@ func TestLoopWakeRun(t *testing.T) {
 	}
 }
 
-func startLoopEpic(t *testing.T, root, item string) {
+func startLoopEpic(t *testing.T, root string, items ...string) {
 	t.Helper()
 	for _, member := range []string{"a/app", "a/lib", "b/app"} {
 		loopGit(t, filepath.Join(root, member), "init", "-q", "-b", "main")
@@ -848,9 +852,13 @@ func startLoopEpic(t *testing.T, root, item string) {
 	repo := filepath.Join(root, "b", "app")
 	loopGit(t, repo, "-c", "user.name=Tester", "-c", "user.email=tester@example.invalid", "commit", "-q", "--allow-empty", "-m", "Fixture")
 	base := loopGit(t, repo, "rev-parse", "HEAD")
-	executeEpic(t, "create", "work", "--title", "Work", "--project", "b", "--repo", "b-app",
+	args := []string{"create", "work", "--title", "Work", "--project", "b", "--repo", "b-app",
 		"--parent-ref", "refs/heads/main", "--expected-parent-oid", base, "--branch", "work",
-		"--path", filepath.Join(root, "b", "work"), "--backlog-item", item)
+		"--path", filepath.Join(root, "b", "work")}
+	for _, item := range items {
+		args = append(args, "--backlog-item", item)
+	}
+	executeEpic(t, args...)
 }
 
 func TestLoopWakeIgnoresStatusPosts(t *testing.T) {

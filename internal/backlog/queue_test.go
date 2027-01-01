@@ -66,7 +66,7 @@ func TestQueueKeepsTheOwnersOrderAndGivesEachAgentItsNextItem(t *testing.T) {
 	if _, err := f.store.QueueMove(f.s1, f.s2, false); err != nil {
 		t.Fatal(err)
 	}
-	want := []QueueEntry{{ID: f.s1, Agent: "a", Next: true}, {ID: f.s2, Agent: "a"}, {ID: f.s3, Agent: "b", Next: true}}
+	want := []QueueEntry{{ID: f.s1, Agent: "a", Next: true, Startable: true}, {ID: f.s2, Agent: "a"}, {ID: f.s3, Agent: "b", Next: true, Startable: true}}
 	if got := f.queue(t, nil, nil); !slices.Equal(got, want) {
 		t.Fatalf("queue = %+v, want %+v", got, want)
 	}
@@ -79,7 +79,7 @@ func TestQueueKeepsTheOwnersOrderAndGivesEachAgentItsNextItem(t *testing.T) {
 	if _, err := f.store.QueueRemove(f.s3); err != nil {
 		t.Fatal(err)
 	}
-	want = []QueueEntry{{ID: f.s2, Agent: "a", Next: true}, {ID: f.s1, Agent: "a"}}
+	want = []QueueEntry{{ID: f.s2, Agent: "a", Next: true, Startable: true}, {ID: f.s1, Agent: "a"}}
 	if got := f.queue(t, nil, nil); !slices.Equal(got, want) {
 		t.Fatalf("after remove = %+v, want %+v", got, want)
 	}
@@ -96,11 +96,11 @@ func TestQueueAddOfAQueuedItemKeepsItsPlace(t *testing.T) {
 func TestQueueSkipsWaitingItemsAndHidesItemsInWorkWithoutMovingThem(t *testing.T) {
 	f := newQueueFixture(t)
 	f.add(t, f.s1, f.s2, f.s3)
-	want := []QueueEntry{{ID: f.s2, Agent: "a", Next: true}, {ID: f.s3, Agent: "b", Next: true}}
+	want := []QueueEntry{{ID: f.s2, Agent: "a", Next: true, Startable: true}, {ID: f.s3, Agent: "b", Next: true, Startable: true}}
 	if got := f.queue(t, nil, map[string]bool{f.s1: true}); !slices.Equal(got, want) {
 		t.Fatalf("with s1 in work = %+v, want %+v", got, want)
 	}
-	want = []QueueEntry{{ID: f.s1, Agent: "a"}, {ID: f.s2, Agent: "a", Next: true}, {ID: f.s3, Agent: "b", Next: true}}
+	want = []QueueEntry{{ID: f.s1, Agent: "a"}, {ID: f.s2, Agent: "a", Next: true, Startable: true}, {ID: f.s3, Agent: "b", Next: true, Startable: true}}
 	if got := f.queue(t, map[string]bool{f.s1: true}, nil); !slices.Equal(got, want) {
 		t.Fatalf("with s1 waiting on the owner = %+v, want %+v", got, want)
 	}
@@ -126,9 +126,63 @@ func TestQueueLetsAnItemInWorkThatWaitsOnTheOwnerStandAsideForTheNext(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []QueueEntry{{ID: f.s1, Agent: "a"}, {ID: f.s2, Agent: "a", Next: true}, {ID: f.s3, Agent: "b", Next: true}}
-	if !slices.Equal(queue.Items, want) || queue.InWork("a") {
-		t.Fatalf("queue = %+v, in work %v; want %+v and a not in work", queue.Items, queue.InWork("a"), want)
+	want := []QueueEntry{{ID: f.s1, Agent: "a"}, {ID: f.s2, Agent: "a", Next: true, Startable: true}, {ID: f.s3, Agent: "b", Next: true, Startable: true}}
+	if !slices.Equal(queue.Items, want) || len(queue.InWork) != 0 || queue.Full("a") {
+		t.Fatalf("queue = %+v, in work %+v; want %+v and a not in work", queue.Items, queue.InWork, want)
+	}
+}
+
+func TestQueueLetsAnAgentWithOneItemInWorkStartAnyFreeItemAndNoThird(t *testing.T) {
+	f := newQueueFixture(t)
+	add := func(title string) string {
+		t.Helper()
+		item, err := f.store.Add(title, "Work", "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item.ID
+	}
+	s4, s5 := add("s4"), add("s5")
+	f.add(t, f.s1, f.s2, f.s3, s4, s5)
+	if _, err := f.store.SetWait(s5, "", f.s3); err != nil {
+		t.Fatal(err)
+	}
+	read := func(waiting, inWork map[string]bool) Queue {
+		t.Helper()
+		queue, err := f.store.Queue(func() (map[string]bool, map[string]bool, error) { return waiting, inWork, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return queue
+	}
+
+	queue := read(nil, nil)
+	want := []QueueEntry{{ID: f.s1, Agent: "a", Next: true, Startable: true}, {ID: f.s2, Agent: "a"}, {ID: f.s3, Agent: "b", Next: true, Startable: true}, {ID: s4, Agent: "a"}, {ID: s5, Agent: "a"}}
+	if !slices.Equal(queue.Items, want) || len(queue.InWork) != 0 || queue.Startable("a", f.s2) || !queue.Startable("a", f.s1) {
+		t.Fatalf("with nothing in work = %+v, in work %+v; want %+v", queue.Items, queue.InWork, want)
+	}
+
+	queue = read(map[string]bool{f.s2: true}, map[string]bool{f.s1: true})
+	want = []QueueEntry{{ID: f.s2, Agent: "a"}, {ID: f.s3, Agent: "b", Next: true, Startable: true}, {ID: s4, Agent: "a", Next: true, Startable: true}, {ID: s5, Agent: "a"}}
+	if !slices.Equal(queue.Items, want) || !slices.Equal(queue.InWork, []QueueInWork{{ID: f.s1, Agent: "a"}}) || queue.Full("a") {
+		t.Fatalf("with s1 in work and s2 waiting = %+v, in work %+v; want %+v", queue.Items, queue.InWork, want)
+	}
+	if _, err := f.store.SetWait(s5, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	queue = read(nil, map[string]bool{f.s1: true})
+	want = []QueueEntry{{ID: f.s2, Agent: "a", Next: true, Startable: true}, {ID: f.s3, Agent: "b", Next: true, Startable: true}, {ID: s4, Agent: "a", Startable: true}, {ID: s5, Agent: "a", Startable: true}}
+	if !slices.Equal(queue.Items, want) || !queue.Startable("a", s5) || queue.Startable("b", s5) {
+		t.Fatalf("with s1 in work = %+v; want %+v", queue.Items, want)
+	}
+
+	queue = read(nil, map[string]bool{f.s1: true, s4: true})
+	want = []QueueEntry{{ID: f.s2, Agent: "a"}, {ID: f.s3, Agent: "b", Next: true, Startable: true}, {ID: s5, Agent: "a"}}
+	if !slices.Equal(queue.Items, want) || !slices.Equal(queue.InWork, []QueueInWork{{ID: f.s1, Agent: "a"}, {ID: s4, Agent: "a"}}) || !queue.Full("a") || queue.Full("b") {
+		t.Fatalf("with s1 and s4 in work = %+v, in work %+v; want %+v", queue.Items, queue.InWork, want)
+	}
+	if _, found := queue.Next("a"); found {
+		t.Fatal("an agent with two items in work has a next item")
 	}
 }
 
@@ -138,7 +192,7 @@ func TestQueueKeepsThePlaceWhenTheAgentChanges(t *testing.T) {
 	if _, err := f.store.SetAgent(f.s1, "b"); err != nil {
 		t.Fatal(err)
 	}
-	want := []QueueEntry{{ID: f.s1, Agent: "b", Next: true}, {ID: f.s2, Agent: "a", Next: true}, {ID: f.s3, Agent: "b"}}
+	want := []QueueEntry{{ID: f.s1, Agent: "b", Next: true, Startable: true}, {ID: f.s2, Agent: "a", Next: true, Startable: true}, {ID: f.s3, Agent: "b"}}
 	if got := f.queue(t, nil, nil); !slices.Equal(got, want) {
 		t.Fatalf("queue = %+v, want %+v", got, want)
 	}

@@ -143,12 +143,14 @@ func (q *EpicQueueIntake) hold(d Dependencies, projects workspace.ProjectSnapsho
 	switch {
 	case uncertain:
 		err = workspace.WorkError(workspace.ErrorWorkIO, "backlog file "+file.File+" of project "+string(project.ID)+" cannot be read: "+file.Error, nil)
+	case queue.Startable(q.Agent, item):
+		return release, idle, nil
+	case queue.Full(q.Agent):
+		err = queueConflict("agent %s has %d backlog items of the queue of project %s in work, the most it can have, so backlog item %s cannot start; read `ply backlog queue list --project %s --format json`", q.Agent, backlog.QueueItemsInWork, project.ID, item, project.ID)
 	case !found:
 		err = queueConflict("agent %s has no backlog item to start in the queue of project %s; read `ply backlog queue list --project %s --format json`", q.Agent, project.ID, project.ID)
-	case next != item:
-		err = queueConflict("backlog item %s is not the next item of agent %s in the queue of project %s; the next is %s", item, q.Agent, project.ID, next)
 	default:
-		return release, idle, nil
+		err = queueConflict("backlog item %s is not an item agent %s can start in the queue of project %s; the next is %s", item, q.Agent, project.ID, next)
 	}
 	release()
 	return none, nil, err

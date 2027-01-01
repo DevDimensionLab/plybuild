@@ -215,7 +215,7 @@ func TestAStartOvertakenByAMoveAndACloseCreatesNoEpic(t *testing.T) {
 	if _, err := f.items.QueueMove(f.second, f.first, false); err != nil {
 		t.Fatal(err)
 	}
-	want := []backlog.QueueEntry{{ID: f.second, Agent: "plan", Next: true}, {ID: f.first, Agent: "plan"}}
+	want := []backlog.QueueEntry{{ID: f.second, Agent: "plan", Next: true, Startable: true}, {ID: f.first, Agent: "plan"}}
 	if got := f.queue(t); !slices.Equal(got, want) {
 		t.Fatalf("queue after the move = %+v, want %+v", got, want)
 	}
@@ -231,7 +231,7 @@ func TestAStartOvertakenByAMoveAndACloseCreatesNoEpic(t *testing.T) {
 	if _, err := os.Stat(f.in.Path); !os.IsNotExist(err) {
 		t.Fatalf("refused start made a worktree: %v", err)
 	}
-	want = []backlog.QueueEntry{{ID: f.second, Agent: "plan", Next: true}}
+	want = []backlog.QueueEntry{{ID: f.second, Agent: "plan", Next: true, Startable: true}}
 	if got := f.queue(t); !slices.Equal(got, want) {
 		t.Fatalf("queue at the end = %+v, want %+v", got, want)
 	}
@@ -249,7 +249,7 @@ func TestTheNewAgentStartsItsItemAfterAStartWithoutGitEffect(t *testing.T) {
 			if _, err := f.items.SetAgent(f.first, "plan-b"); err != nil {
 				t.Fatal(err)
 			}
-			want := []backlog.QueueEntry{{ID: f.first, Agent: "plan-b", Next: true}, {ID: f.second, Agent: "plan", Next: true}}
+			want := []backlog.QueueEntry{{ID: f.first, Agent: "plan-b", Next: true, Startable: true}, {ID: f.second, Agent: "plan", Next: true, Startable: true}}
 			if got := f.queue(t); !slices.Equal(got, want) {
 				t.Fatalf("queue after the item moved to plan-b = %+v, want %+v", got, want)
 			}

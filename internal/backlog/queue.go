@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 )
 
@@ -15,18 +16,26 @@ const (
 	ClassQueueConflict = "backlog_queue_conflict"
 	// QueueKind is the kind of ply backlog queue list --format json.
 	QueueKind = "BacklogQueue@1"
+	// QueueItemsInWork is how many queued items an agent can have in work.
+	QueueItemsInWork = 2
 )
 
 type QueueEntry struct {
+	ID        string `json:"id"`
+	Agent     string `json:"agent"`
+	Next      bool   `json:"next"`
+	Startable bool   `json:"startable"`
+}
+
+type QueueInWork struct {
 	ID    string `json:"id"`
 	Agent string `json:"agent"`
-	Next  bool   `json:"next"`
 }
 
 type Queue struct {
 	Items   []QueueEntry  `json:"items"`
+	InWork  []QueueInWork `json:"in_work"`
 	Invalid []InvalidFile `json:"invalid"`
-	inWork  map[string]bool
 	// uncertain names, per agent, an unreadable file that may hold a queued
 	// item of that agent; the key "" is a file that may hold anyone's.
 	uncertain map[string]InvalidFile
@@ -50,7 +59,23 @@ func (q Queue) Has(agent string) bool {
 	return false
 }
 
-func (q Queue) InWork(agent string) bool { return q.inWork[agent] }
+func (q Queue) Startable(agent, id string) bool {
+	return slices.ContainsFunc(q.Items, func(entry QueueEntry) bool {
+		return entry.ID == id && entry.Agent == agent && entry.Startable
+	})
+}
+
+func (q Queue) Full(agent string) bool { return q.inWorkCount(agent) >= QueueItemsInWork }
+
+func (q Queue) inWorkCount(agent string) int {
+	n := 0
+	for _, entry := range q.InWork {
+		if entry.Agent == agent {
+			n++
+		}
+	}
+	return n
+}
 
 // Uncertain names the unreadable file that may hold a queued item of agent.
 func (q Queue) Uncertain(agent string) (InvalidFile, bool) {
@@ -121,7 +146,7 @@ func (s Store) Queue(facts QueueFacts) (Queue, error) {
 
 // HoldQueue reads the queue and keeps the backlog lock until release is called.
 func (s Store) HoldQueue(facts QueueFacts) (Queue, func(), error) {
-	queue := Queue{Items: []QueueEntry{}, Invalid: []InvalidFile{}, inWork: map[string]bool{}, uncertain: map[string]InvalidFile{}}
+	queue := Queue{Items: []QueueEntry{}, InWork: []QueueInWork{}, Invalid: []InvalidFile{}, uncertain: map[string]InvalidFile{}}
 	release := func() {}
 	if err := s.checkDirectory(); err != nil {
 		return queue, release, err
@@ -160,16 +185,22 @@ func (s Store) HoldQueue(facts QueueFacts) (Queue, func(), error) {
 		waits = append(waits, item.WaitsOn)
 	}
 	elsewhere := s.OpenElsewhere(waits)
-	hasNext := map[string]bool{}
+	var free []queuedItem
 	for _, item := range queued(items) {
 		if inWork[item.ID] && !waiting[item.ID] {
-			queue.inWork[item.Agent] = true
+			queue.InWork = append(queue.InWork, QueueInWork{ID: item.ID, Agent: item.Agent})
 			continue
 		}
+		free = append(free, item)
+	}
+	hasNext := map[string]bool{}
+	for _, item := range free {
 		entry := QueueEntry{ID: item.ID, Agent: item.Agent}
 		_, uncertain := queue.Uncertain(item.Agent)
-		if item.Agent != "" && !uncertain && !hasNext[item.Agent] && !waiting[item.ID] && !item.WaitsOn.Open(open, elsewhere) {
-			entry.Next, hasNext[item.Agent] = true, true
+		inWork := queue.inWorkCount(item.Agent)
+		if item.Agent != "" && !uncertain && inWork < QueueItemsInWork && !waiting[item.ID] && !item.WaitsOn.Open(open, elsewhere) {
+			entry.Startable = inWork > 0 || !hasNext[item.Agent]
+			entry.Next, hasNext[item.Agent] = !hasNext[item.Agent], true
 		}
 		queue.Items = append(queue.Items, entry)
 	}

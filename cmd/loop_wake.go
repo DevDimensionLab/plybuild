@@ -374,7 +374,7 @@ func (d agentMessageDependencies) wakeBacklog(owner agentregister.Record) (strin
 	if file, uncertain := queue.Uncertain(owner.Name); uncertain {
 		return "", nil, fmt.Errorf("read backlog in %s: %s: %s", project.ID, file.File, file.Error)
 	}
-	if queue.InWork(owner.Name) {
+	if queue.Full(owner.Name) {
 		return loop.BacklogInWork, nil, nil
 	}
 	if next, found := queue.Next(owner.Name); found {

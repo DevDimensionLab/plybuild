@@ -67,8 +67,8 @@ func TestAQueueReadingThatOverlapsAStartAndACloseGivesAnOrderThatExisted(t *test
 	}
 	read := decodeBacklogQueue(t, stdout.String()).Items
 	existed := [][]backlog.QueueEntry{
-		{{ID: w.s1, Agent: "plan-a", Next: true}, {ID: w.s2, Agent: "plan-a"}},
-		{{ID: w.s2, Agent: "plan-a", Next: true}},
+		{{ID: w.s1, Agent: "plan-a", Next: true, Startable: true}, {ID: w.s2, Agent: "plan-a"}},
+		{{ID: w.s2, Agent: "plan-a", Next: true, Startable: true}},
 		{},
 	}
 	if !slices.ContainsFunc(existed, func(state []backlog.QueueEntry) bool { return slices.Equal(state, read) }) {
