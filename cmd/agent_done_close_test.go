@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -856,6 +857,171 @@ func TestCloseWhenIdleLeavesAnAgentWithoutADonePost(t *testing.T) {
 	out, err = runAgentRegister(t, &herdr.fakeAgentHerdr, root, "close", "delegate", "--when-idle", "--force")
 	if out != "" || err == nil || !strings.Contains(err.Error(), "--when-idle") || len(herdr.closedTabs) != 0 {
 		t.Fatalf("forced close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+	}
+}
+
+// doneStartingAssignment gives the delegate actor a starting Assignment that
+// it holds, marks it done as its starter does from the workspace root and
+// returns the commands done started detached.
+func doneStartingAssignment(t *testing.T, herdr *fakeMessageHerdr, root, actor string) []detachedStart {
+	t.Helper()
+	startedBy(t, herdr, root, actor, "starter")
+	messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	work, err := messages.Add("Work", "Body", []string{"a-app"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle, err := messages.SetStartedAgent(work.ID, assignment.StartedAgent{Actor: actor, Name: "delegate", Project: "a", By: "starter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := messages.Take(work.ID, lifecycle.Revision, actor); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "s-0")
+	t.Setenv("CODEX_THREAD_ID", "")
+	var starts []detachedStart
+	command := newAssignmentCommand(agentRegisterDependencies{state: systemAbsoluteStateDirectory,
+		workspace: workspace.SystemDependenciesAt(root), herdr: &herdr.fakeAgentHerdr, now: func() time.Time { return registerNow },
+		detach: func(dir string, args ...string) error {
+			starts = append(starts, detachedStart{dir, args})
+			return nil
+		}})
+	command.SilenceUsage, command.SilenceErrors = true, true // as RootCmd under ExecuteE
+	var stdout, stderr bytes.Buffer
+	command.SetOut(&stdout)
+	command.SetErr(&stderr)
+	command.SetArgs([]string{"done", work.ID, "--project", "a"})
+	if err := command.Execute(); err != nil || stdout.String() != work.ID+" done revision 2\n" || stderr.String() != "" {
+		t.Fatalf("done: %q, stderr %q, %v", stdout.String(), stderr.String(), err)
+	}
+	if len(starts) > 1 {
+		t.Fatalf("started %+v", starts)
+	}
+	return starts
+}
+
+// When the starter marks the starting Assignment done, Ply closes the
+// delegate as after its own done, whatever its post says: the delegate may
+// have reported that it waits, or nothing at all.
+func TestDoneStartingAssignmentClosesItsDelegate(t *testing.T) {
+	for _, state := range []string{"", "waiting_background", "working"} {
+		t.Run("post "+cmp.Or(state, "missing"), func(t *testing.T) {
+			herdr, root, actor := doneAgent(t, "claude", "delegate")
+			if state != "" {
+				if starts := setAgentState(t, herdr, root, actor, state); len(starts) != 0 {
+					t.Fatalf("%s started %+v", state, starts)
+				}
+			}
+			starts := doneStartingAssignment(t, herdr, root, actor)
+			want := []detachedStart{{root, []string{"agent", "close", "delegate", "--when-idle", "--project", "a", "--actor", actor}}}
+			if !reflect.DeepEqual(starts, want) {
+				t.Fatalf("started %+v, want %+v", starts, want)
+			}
+			idleWhenWaitedFor(herdr, nil)
+			if out, err := runDetached(t, herdr, starts[0]); err != nil || out != "delegate closed\n" {
+				t.Fatalf("close returned %q, %v", out, err)
+			}
+			if !slices.Equal(herdr.closedTabs, []string{"w1:t1"}) {
+				t.Fatalf("closed %v", herdr.closedTabs)
+			}
+			requireCloseLog(t, root, "closed", "closed", "")
+		})
+	}
+}
+
+// A close the done of the starting Assignment started keeps the other checks:
+// a stop is told to the starter, and a message the delegate has not taken
+// leaves it open.
+func TestDoneStartingAssignmentKeepsTheChecksOfTheClose(t *testing.T) {
+	t.Run("uncommitted work", func(t *testing.T) {
+		herdr, root, actor := doneAgent(t, "claude", "delegate")
+		cwd := filepath.Join(root, "a", "app")
+		adoptAgentWorktree(t, cwd)
+		if err := os.WriteFile(filepath.Join(cwd, "untracked"), []byte("work"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		starts := doneStartingAssignment(t, herdr, root, actor)
+		if len(starts) != 1 {
+			t.Fatalf("started %+v", starts)
+		}
+		idleWhenWaitedFor(herdr, nil)
+		if out, err := runDetached(t, herdr, starts[0]); out != "" || err == nil || !strings.Contains(err.Error(), "uncommitted changes") || len(herdr.closedTabs) != 0 {
+			t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+		}
+		requireCloseLog(t, root, "stopped", "stopped", "uncommitted changes")
+		if told := messagesTo(t, "starter"); len(told) != 1 || told[0].Title != "Ply lukket ikke delegate" {
+			t.Fatalf("messages to the starter %+v", told)
+		}
+	})
+	t.Run("message not taken", func(t *testing.T) {
+		herdr, root, actor := doneAgent(t, "claude", "delegate")
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+		herdr.afterSend = []string{messageFieldEmpty + "\r\nowner: message ASSIGNMENT-1: T. Run: ply assignment show ASSIGNMENT-1 --project a"}
+		if out, stderr, err := sendToDelegate(t, herdr, root); err != nil || out != "ASSIGNMENT-1\ndelivered\n" {
+			t.Fatalf("send: %q %q %v", out, stderr, err)
+		}
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "s-1")
+		starts := doneStartingAssignment(t, herdr, root, actor)
+		if len(starts) != 1 {
+			t.Fatalf("started %+v", starts)
+		}
+		idleWhenWaitedFor(herdr, nil)
+		if out, err := runDetached(t, herdr, starts[0]); out != "" || err == nil || !strings.Contains(err.Error(), "not yet taken") || len(herdr.closedTabs) != 0 {
+			t.Fatalf("close returned %q, %v and closed %v", out, err, herdr.closedTabs)
+		}
+		requireCloseLog(t, root, "declined", "message_not_taken", "not yet taken")
+	})
+}
+
+// A delivery removes the Epic worktree the delegate started in. There is no
+// worktree left that could hold uncommitted work, so the close goes ahead.
+func TestDoneStartingAssignmentClosesADelegateWhoseWorktreeIsGone(t *testing.T) {
+	herdr, root, actor := doneAgent(t, "claude", "delegate")
+	cwd := filepath.Join(root, "a", "app")
+	adoptAgentWorktree(t, cwd)
+	starts := doneStartingAssignment(t, herdr, root, actor)
+	if len(starts) != 1 {
+		t.Fatalf("started %+v", starts)
+	}
+	if err := os.RemoveAll(cwd); err != nil {
+		t.Fatal(err)
+	}
+	idleWhenWaitedFor(herdr, nil)
+	if out, err := runDetached(t, herdr, starts[0]); err != nil || out != "delegate closed\n" {
+		t.Fatalf("close returned %q, %v", out, err)
+	}
+	requireCloseLog(t, root, "closed", "closed", "")
+}
+
+// Done of an Assignment that started no agent, or whose agent is a planner,
+// starts no close.
+func TestDoneOfAnAssignmentWithoutAStartedDelegateStartsNoClose(t *testing.T) {
+	herdr, root, actor := doneAgent(t, "claude", "planner")
+	if starts := doneStartingAssignment(t, herdr, root, actor); len(starts) != 0 {
+		t.Fatalf("started %+v", starts)
+	}
+	messages := assignment.Open(filepath.Join(root, "a", "data", "assignments"))
+	plain, err := messages.Add("Plain", "Body", []string{"a-app"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken, err := messages.Take(plain.ID, 0, "claude:s-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var starts []detachedStart
+	command := newAssignmentCommand(agentRegisterDependencies{state: systemAbsoluteStateDirectory,
+		workspace: workspace.SystemDependenciesAt(root), herdr: &herdr.fakeAgentHerdr, now: func() time.Time { return registerNow },
+		detach: func(dir string, args ...string) error {
+			starts = append(starts, detachedStart{dir, args})
+			return nil
+		}})
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+	command.SetArgs([]string{"done", plain.ID, "--project", "a", "--claim", taken.Holder.Claim})
+	if err := command.Execute(); err != nil || len(starts) != 0 {
+		t.Fatalf("done: %v, started %+v", err, starts)
 	}
 }
 

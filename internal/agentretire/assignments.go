@@ -29,6 +29,16 @@ func readProjectAssignments(project workspace.ProjectRecord) (projectAssignments
 	return items, nil
 }
 
+// StartingAssignmentDone reports whether every Assignment in project that
+// started the agent r is done, and there is at least one.
+func StartingAssignmentDone(project workspace.ProjectRecord, r agentregister.Record) (bool, error) {
+	view, err := readProjectAssignments(project)
+	if err != nil {
+		return false, err
+	}
+	return view.startingAssignment(r) == assignment.StateDone, nil
+}
+
 func (v projectAssignments) startingAssignment(r agentregister.Record) assignment.State {
 	var state assignment.State
 	for _, item := range v {

@@ -334,7 +334,7 @@ func newAssignmentCommand(register agentRegisterDependencies) *cobra.Command {
 	doneCommand := addFlags(&cobra.Command{
 		Use:   "done <ASSIGNMENT-n> [--claim <claim>]",
 		Short: "Mark an Assignment done; it moves to the archive view",
-		Long: "The holder or the agent that started the delegate marks the work done. In the same atomic write the Assignment leaves the available and taken views and appears in list --view archive. A closed delegate is retired when its starting Assignment is done and no open message to its name remains. Done is final; a follow-up is a new Assignment.\n" +
+		Long: "The holder or the agent that started the delegate marks the work done. In the same atomic write the Assignment leaves the available and taken views and appears in list --view archive. Done of an Assignment that started a delegate or reviewer still in its tab starts its close, as its own done post does (see ply agent close --when-idle). A closed delegate is retired when its starting Assignment is done and no open message to its name remains. Done is final; a follow-up is a new Assignment.\n" +
 			"Without --claim, the session in CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID must hold the Assignment or be registered in its Project as the agent that started its delegate. With --claim the claim printed by take decides, whoever runs the command.\n" +
 			"Repeating it changes nothing. On an uncertain result (result unknown, run show) run show before anything else.",
 		Args: validate(1),
@@ -377,6 +377,7 @@ func newAssignmentCommand(register agentRegisterDependencies) *cobra.Command {
 				if err == nil {
 					register.workspace = rooted
 					register.retireAfterDone(store, resolved.ID, args[0], cmd.ErrOrStderr())
+					register.closeStartedAgent(store, resolved, args[0], cmd.ErrOrStderr())
 				}
 				return lifecycle, err
 			})

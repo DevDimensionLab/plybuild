@@ -7,6 +7,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/agentretire"
+	"github.com/devdimensionlab/plybuild/internal/agentstatus"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
 	"github.com/devdimensionlab/plybuild/internal/workspace"
@@ -75,4 +76,15 @@ func (d agentRegisterDependencies) retireAfterDone(store assignment.Store, proje
 		return
 	}
 	err = d.retireAgentPosts(w.projects, "", agentregister.RetirementRule{Match: match}, match, warnings)
+}
+
+// closeStartedAgent starts the close of the agent the Assignment id started,
+// as a done post of the agent does (see closeWhenDone): the close reads the
+// done starting Assignment in place of the post.
+func (d agentRegisterDependencies) closeStartedAgent(store assignment.Store, project workspace.ProjectRecord, id string, stderr io.Writer) {
+	lifecycle, err := store.Lifecycle(id)
+	if err != nil || lifecycle.StartedAgent == nil {
+		return
+	}
+	d.closeWhenDone(stderr, project, lifecycle.StartedAgent.Actor, agentstatus.StateDone)
 }
