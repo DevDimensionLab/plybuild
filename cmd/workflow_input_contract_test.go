@@ -1141,7 +1141,7 @@ func TestAnswerMessagesTheAgentThatAsked(t *testing.T) {
 					t.Fatalf("messages = %+v, sent = %q, stderr = %q", list.Items, herdr.sent, stderr.String())
 				}
 				attempts, err := agentmessage.Log(dir, list.Items[0].ID)
-				if err != nil || len(attempts) != 1 || !agentmessage.Retries(attempts[0]) {
+				if err != nil || len(attempts) != 1 || !agentmessage.Retries(attempts) {
 					t.Fatalf("delivery attempts = %+v, err = %v, want a pending message", attempts, err)
 				}
 				assertWakeRequested(t, "b", false)

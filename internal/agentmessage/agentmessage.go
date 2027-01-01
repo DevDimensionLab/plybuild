@@ -107,6 +107,8 @@ type Attempt struct {
 	InputScreenANSI *string `json:"input_screen_ansi,omitempty"`
 	// Error is why the start of a closed recipient's session failed.
 	Error string `json:"error,omitempty"`
+	// Repeat marks the automatic attempt after an unknown one.
+	Repeat bool `json:"repeat,omitempty"`
 }
 
 // Result is the attempt Deliver made, or the last logged one when it made
@@ -299,16 +301,19 @@ func logPath(dir, id string) string { return filepath.Join(dir, deliveryDir, id+
 // and not already delivered; otherwise it answers with the last attempt. A
 // second delivery to the same recipient at the same time is not delivered
 // and not logged: the log belongs to the one that holds the lock.
-func (d Delivery) Deliver(id string) (Result, error) { return d.deliver(id, false) }
+func (d Delivery) Deliver(id string) (Result, error) { return d.deliver(id, false, false) }
 
 // DeliverWaiting is Deliver for a delivery nobody looked at first: the first
 // one of a send and the ones DeliverPending makes. It attempts only when the
-// log, read under the recipient's lock, Retries, so a line that may have been
-// sent is never sent again by itself. An attempt that ends like the last
-// logged one, without anything sent, is not logged again.
-func (d Delivery) DeliverWaiting(id string) (Result, error) { return d.deliver(id, true) }
+// log, read under the recipient's lock, Retries, and never repeats an unknown
+// attempt by itself. An attempt that ends like the last logged one, without
+// anything sent, is not logged again.
+func (d Delivery) DeliverWaiting(id string) (Result, error) { return d.deliver(id, true, false) }
 
-func (d Delivery) deliver(id string, automatic bool) (Result, error) {
+// deliver with repeat also repeats an unknown attempt: DeliverPending passes
+// it when the unknown attempt stood in the log before the run took the lock,
+// so an unknown attempt is repeated by a later run, never the one that met it.
+func (d Delivery) deliver(id string, automatic, repeat bool) (Result, error) {
 	store := assignment.Open(d.Dir)
 	message, err := store.Read(id)
 	if err != nil {
@@ -335,7 +340,7 @@ func (d Delivery) deliver(id string, automatic bool) (Result, error) {
 			// no automatic delivery would try answers as it stands in the log,
 			// so nobody is told to wait for an attempt that never comes.
 			standing, _, err := d.standing(store, id)
-			if err != nil || standing.State != assignment.StateAvailable || !Retries(standing.Attempt) {
+			if err != nil || !standing.Retry {
 				return standing, err
 			}
 		}
@@ -344,7 +349,7 @@ func (d Delivery) deliver(id string, automatic bool) (Result, error) {
 	if err != nil {
 		return Result{}, ioError("lock the delivery to " + message.To)
 	}
-	result, err := d.deliverLocked(store, message, automatic)
+	result, err := d.deliverLocked(store, message, automatic, repeat)
 	if lock.Release() != nil && err == nil {
 		err = ioError("release the delivery lock of " + message.To)
 	}
@@ -402,16 +407,17 @@ func (d Delivery) standing(store assignment.Store, id string) (Result, []Attempt
 	if len(attempts) > 0 {
 		result.Attempt = attempts[len(attempts)-1]
 	}
-	result.Retry = lifecycle.State == assignment.StateAvailable && Retries(result.Attempt)
+	result.Retry = lifecycle.State == assignment.StateAvailable && Retries(attempts)
 	return result, attempts, nil
 }
 
-func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assignment, automatic bool) (Result, error) {
+func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assignment, automatic, repeat bool) (Result, error) {
 	result, attempts, err := d.standing(store, message.ID)
 	if err != nil {
 		return Result{}, err
 	}
-	if result.State != assignment.StateAvailable || result.Outcome == OutcomeDelivered || automatic && !Retries(result.Attempt) {
+	if result.State != assignment.StateAvailable || result.Outcome == OutcomeDelivered ||
+		automatic && (!result.Retry || result.Outcome == OutcomeUnknown && !repeat) {
 		return result, nil
 	}
 	if d.Register != nil {
@@ -427,12 +433,15 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 		return nil
 	}
 	save := func(a Attempt) error { return write(append(attempts[:len(attempts):len(attempts)], a), "") }
-	attempt := Attempt{At: d.at()}
+	attempt := Attempt{At: d.at(), Repeat: automatic && result.Outcome == OutcomeUnknown}
 	mark := message.From + ": message " + message.ID + ": "
 	line := mark + message.Title + ". Run: ply assignment show " + message.ID + " --project " + d.Project
 	// Bind reads the whole register; only the bound session is chosen after it.
 	d.session = BoundSession(message.Refs)
 	target, screen, reason := d.prepare(&attempt, message.To, mark)
+	if attempt.Repeat && attempt.State == "working" {
+		return result, nil
+	}
 	var start func() (Resumed, error)
 	if reason == ReasonRecipientNotRunning {
 		if reason, start, err = d.absent(message.To, message.ID, line); err != nil {
@@ -472,7 +481,7 @@ func (d Delivery) deliverLocked(store assignment.Store, message assignment.Assig
 	// the unknown written before sending, so a reader that saw that one finds
 	// this one later.
 	attempt.At = d.at()
-	retry := result.State == assignment.StateAvailable && Retries(attempt)
+	retry := result.State == assignment.StateAvailable && Retries(append(attempts[:len(attempts):len(attempts)], attempt))
 	var noticeErr error
 	if d.OnStopped != nil && result.State == assignment.StateAvailable && !retry && attempt.Outcome != OutcomeDelivered {
 		noticeErr = d.OnStopped(message, attempt)
@@ -726,6 +735,7 @@ func (d Delivery) send(target agentwork.Identity, attempt *Attempt, screen, mark
 	// A working Claude queues the line. It is delivered when it then stands
 	// on the screen; a line from an earlier attempt would prove nothing.
 	if strings.Contains(style.ReplaceAllString(screen, ""), mark) {
+		attempt.InputScreenANSI = &screen
 		return OutcomeUnknown, ReasonAlreadyOnScreen
 	}
 	if d.Herdr.Prompt(target, line) != nil {

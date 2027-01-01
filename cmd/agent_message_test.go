@@ -216,7 +216,7 @@ func TestAgentMessageDeliveryUpdatesTheRecipientStatus(t *testing.T) {
 				if scenario == "unknown" {
 					outcome = agentmessage.OutcomeUnknown
 				}
-				if (err == nil) != (scenario != "unknown") || !strings.Contains(out, "\n"+outcome+" ") || stderr != "" || len(herdr.displays) != 0 {
+				if err != nil || !strings.Contains(out, "\n"+outcome+" ") || stderr != "" || len(herdr.displays) != 0 {
 					t.Fatalf("delivery %q, stderr %q, error %v, displays %+v", out, stderr, err, herdr.displays)
 				}
 				if posts := messageStatusPosts(t, root, "b"); len(posts) != 1 || posts[0].State != "restart_ready" || posts[0].Pane != "w1:p9" {
@@ -334,9 +334,7 @@ func TestAssignmentShowIncludesLastFieldReadAfterUncertainSubmission(t *testing.
 			root, herdr := messageWorld(t)
 			herdr.afterSend = tc.reads
 			out, err := runMessage(t, herdr, root, "Melding", "agent", "message", "send", "b-plan", "--title", "T", "--format", "json")
-			if tc.outcome == agentmessage.OutcomeUnknown {
-				requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 unknown "+tc.reason+"; run ply agent message deliver ASSIGNMENT-1 --project b")
-			} else if err != nil {
+			if err != nil {
 				t.Fatal(err)
 			}
 			if strings.Contains(out, "input_screen_ansi") {
@@ -1417,7 +1415,7 @@ func messageDirectory(t *testing.T) (workspace.ProjectRecord, string) {
 
 // The first delivery of a send does not repeat a line another delivery may
 // have sent: when deliver --pending got to the stored message first and ended
-// unknown, send submits nothing and fails so the sender looks.
+// unknown, send submits nothing and says that a later run repeats it.
 func TestAgentMessageSendDoesNotRepeatAnUnknownDeliveryThatGotThereFirst(t *testing.T) {
 	root, herdr := messageWorld(t)
 	t.Chdir(root)
@@ -1435,16 +1433,14 @@ func TestAgentMessageSendDoesNotRepeatAnUnknownDeliveryThatGotThereFirst(t *test
 	}
 	d := messageDependencies(herdr, workspace.SystemDependenciesAt(root))
 	sent, err := d.deliverStoredMessage(io.Discard, project, message)
-	if err != nil || sent.Delivery.Attempted || sent.Delivery.Retry || sent.Delivery.Outcome != agentmessage.OutcomeUnknown || len(herdr.sent) != 0 {
+	if err != nil || sent.Delivery.Attempted || !sent.Delivery.Retry || sent.Delivery.Outcome != agentmessage.OutcomeUnknown || len(herdr.sent) != 0 {
 		t.Fatalf("sent %+v, %v, submitted %q", sent.Delivery, err, herdr.sent)
 	}
 	command := &cobra.Command{}
 	var out bytes.Buffer
 	command.SetOut(&out)
-	err = writeSentMessage(command, "text", sent, nil)
-	requireAssignmentError(t, err, "message_not_delivered: ASSIGNMENT-1 unknown working_not_observed; run ply agent message deliver ASSIGNMENT-1 --project b")
-	if out.String() != "ASSIGNMENT-1\nunknown working_not_observed\n" {
-		t.Fatalf("out %q", out.String())
+	if err := writeSentMessage(command, "text", sent, nil); err != nil || out.String() != "ASSIGNMENT-1\nunknown working_not_observed retry\n" {
+		t.Fatalf("out %q, %v", out.String(), err)
 	}
 	// Someone who looked delivers it by hand.
 	if result, err := d.deliver(io.Discard, project, message.ID, false); err != nil || result.Outcome != agentmessage.OutcomeDelivered || len(herdr.sent) != 1 {
@@ -1503,8 +1499,8 @@ func TestAssignmentListSinceFollowsTheLastDeliveryAttempt(t *testing.T) {
 }
 
 // A send or reply that finds the recipient's lock held by another delivery
-// answers from the log: when the message already stands as unknown, the
-// sender is told so and to look, not that Ply tries again.
+// answers from the log: when the message already stands as repeated unknown,
+// the sender is told so and to look, not that Ply tries again.
 func TestAgentMessageSendAnswersUnknownWhenTheRecipientsLockIsHeld(t *testing.T) {
 	root, herdr := messageWorld(t)
 	t.Chdir(root)
@@ -1539,6 +1535,14 @@ func TestAgentMessageSendAnswersUnknownWhenTheRecipientsLockIsHeld(t *testing.T)
 		t.Fatalf("without a log %q, %v", out, err)
 	}
 	log := `{"attempts": [{"at": "2026-12-06T18:00:00Z", "outcome": "unknown", "reason": "working_not_observed"}]}`
+	if err := os.WriteFile(directory+"/.delivery/"+message.ID+".json", []byte(log), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// An unknown attempt not yet repeated still waits for its repeat.
+	if out, err := send(); err != nil || out != "ASSIGNMENT-1\nnot_delivered delivery_in_progress retry\n" {
+		t.Fatalf("before the repeat %q, %v", out, err)
+	}
+	log = `{"attempts": [{"at": "2026-12-06T18:00:00Z", "outcome": "unknown", "reason": "working_not_observed", "repeat": true}]}`
 	if err := os.WriteFile(directory+"/.delivery/"+message.ID+".json", []byte(log), 0o644); err != nil {
 		t.Fatal(err)
 	}

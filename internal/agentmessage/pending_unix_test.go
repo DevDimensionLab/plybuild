@@ -11,8 +11,8 @@ import (
 )
 
 // A run reads a message's log before it has the recipient's lock. Another
-// delivery that ends unknown in that gap must not be repeated: the run reads
-// the log again under the lock. The run's first read is held on a FIFO, so
+// delivery that ends unknown in that gap is not repeated by that run: the run
+// reads the log again under the lock, and only a later run repeats it. The run's first read is held on a FIFO, so
 // the order is fixed without a clock: it gets the old, empty log only after
 // the other delivery has written unknown.
 func TestDeliverPendingDoesNotRepeatAnUnknownDeliveryMadeBetweenItsReadAndTheLock(t *testing.T) {

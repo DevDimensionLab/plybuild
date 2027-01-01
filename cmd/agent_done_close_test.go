@@ -1237,13 +1237,14 @@ func TestMessageToAnUnboundClosedPlyDelegateExplainsTheFailure(t *testing.T) {
 
 // The mark is used by the first start, also one that fails: a later attempt
 // never opens another tab. A start that failed before the command was given
-// to the tab sent nothing; after that the session may have got the line.
+// to the tab sent nothing and the sender is told why; after that the session
+// may have got the line, and Ply repeats the message once by itself.
 func TestMessageToAClosedDelegateWhoseStartFailsStartsItOnce(t *testing.T) {
 	for _, c := range []struct{ name, state, answer, error string }{
 		{"the tab did not get the command", "tab_created", "not_delivered recipient_gone", "the tab did not get the line: herdr failed"},
 		{"the tab could not be created", "tab_create_unknown", "not_delivered recipient_gone", "the tab did not get the line: herdr failed"},
-		{"the command may have been given to the tab", "submission_unknown", "unknown working_not_observed", "herdr failed"},
-		{"the agent was not observed", "command_submitted", "unknown working_not_observed", "herdr failed"},
+		{"the command may have been given to the tab", "submission_unknown", "unknown working_not_observed retry", "herdr failed"},
+		{"the agent was not observed", "command_submitted", "unknown working_not_observed retry", "herdr failed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			herdr, root, actor := closedDelegate(t, "claude")
@@ -1251,10 +1252,11 @@ func TestMessageToAClosedDelegateWhoseStartFailsStartsItOnce(t *testing.T) {
 				return agentlaunch.Result{State: c.state, Pane: "w1:p9", Tab: "w1:t9"}, errors.New("herdr failed")
 			}
 			out, _, err := sendToDelegate(t, herdr, root)
-			if err == nil || out != "ASSIGNMENT-1\n"+c.answer+"\n" || len(herdr.launched) != 1 {
+			repeated := strings.HasSuffix(c.answer, " retry")
+			if (err == nil) != repeated || out != "ASSIGNMENT-1\n"+c.answer+"\n" || len(herdr.launched) != 1 {
 				t.Fatalf("send %q, %v, starts %+v", out, err, herdr.launched)
 			}
-			if !strings.Contains(err.Error(), c.error) || strings.Contains(err.Error(), "message deliver") {
+			if !repeated && (!strings.Contains(err.Error(), c.error) || strings.Contains(err.Error(), "message deliver")) {
 				t.Fatalf("send should explain the failed reopen: %v", err)
 			}
 			requireResumeMark(t, actor, "")
@@ -1299,7 +1301,8 @@ func TestMessageToAClosedDelegateStartedWithoutASessionIDIsDelivered(t *testing.
 
 // A started session Herdr does not show working within the budget may stand
 // at a dialog of its own with the line not taken: the message is unknown
-// working_not_observed, and the session is registered and its start logged.
+// working_not_observed, repeated once by Ply, and the session is registered
+// and its start logged.
 func TestMessageToAClosedDelegateNotSeenWorkingIsUnknown(t *testing.T) {
 	herdr, root, actor := closedDelegate(t, "codex")
 	cwd := filepath.Join(root, "a", "app")
@@ -1310,7 +1313,7 @@ func TestMessageToAClosedDelegateNotSeenWorkingIsUnknown(t *testing.T) {
 		return agentlaunch.Result{State: agentlaunch.StateAgentObserved, Pane: started.Pane, Tab: started.Tab, Terminal: started.Terminal, Agent: "codex", Session: started.Session, AgentStatus: started.Status}, nil
 	}
 	out, stderr, err := sendToDelegate(t, herdr, root)
-	if err == nil || out != "ASSIGNMENT-1\nunknown working_not_observed\n" || len(herdr.launched) != 1 {
+	if err != nil || out != "ASSIGNMENT-1\nunknown working_not_observed retry\n" || len(herdr.launched) != 1 {
 		t.Fatalf("send %q, stderr %q, error %v", out, stderr, err)
 	}
 	post, err := agentPost(agentregister.Open(registerDirectory(), func() time.Time { return registerNow }), actor)

@@ -2,6 +2,7 @@ package agentmessage
 
 import (
 	"cmp"
+	"slices"
 
 	"github.com/devdimensionlab/plybuild/internal/agentregister"
 	"github.com/devdimensionlab/plybuild/internal/assignment"
@@ -23,12 +24,31 @@ var transient = map[string]bool{
 	ReasonInputUnreadable: true, ReasonSessionNotBound: true,
 }
 
-// Retries reports whether DeliverPending tries a message again after last,
-// its last attempt: when there is none, or nothing was sent for a reason that
-// passes. After unknown the line may stand in the terminal, and an outcome or
-// reason this version does not know is never sent by itself.
-func Retries(last Attempt) bool {
-	return last.Outcome == "" || last.Outcome == OutcomeNotDelivered && transient[last.Reason]
+// uncertain are the reasons of an unknown attempt: the line may have reached
+// the recipient or not.
+var uncertain = map[string]bool{
+	ReasonSending: true, ReasonWorkingNotObserved: true, ReasonPromptFailed: true, ReasonNotInQueue: true, ReasonAlreadyOnScreen: true,
+	ReasonInputMessageNotObserved: true, ReasonTabFailed: true, ReasonInputStillHasMessage: true, ReasonInputUnreadable: true,
+}
+
+// Retries reports whether DeliverPending tries a message again after its
+// logged attempts: when there is none, when nothing was sent for a reason
+// that passes, and once after unknown, which may give the recipient the line
+// twice. An outcome or reason this version does not know is never sent by
+// itself.
+func Retries(attempts []Attempt) bool {
+	if len(attempts) == 0 {
+		return true
+	}
+	switch last := attempts[len(attempts)-1]; last.Outcome {
+	case "":
+		return true
+	case OutcomeNotDelivered:
+		return transient[last.Reason]
+	case OutcomeUnknown:
+		return uncertain[last.Reason] && !slices.ContainsFunc(attempts, func(a Attempt) bool { return a.Repeat })
+	}
+	return false
 }
 
 // Status is the delivery of one message as a list shows it: its last attempt,
@@ -72,7 +92,7 @@ func StatusOf(dir string, item assignment.ViewItem) (Status, error) {
 	}
 	last := attempts[len(attempts)-1]
 	return Status{Outcome: last.Outcome, Reason: last.Reason, At: last.At, LastCheckedAt: cmp.Or(lastCheckedAt, last.At),
-		Attempts: len(attempts), Retry: item.State == assignment.StateAvailable && Retries(last)}, nil
+		Attempts: len(attempts), Retry: item.State == assignment.StateAvailable && Retries(attempts)}, nil
 }
 
 // Pending is one message DeliverPending looked at: the attempt it made, or
@@ -118,17 +138,17 @@ func (d Delivery) DeliverPending(delivered func(Pending)) ([]Pending, error) {
 			failed = cmp.Or(failed, err)
 			continue
 		}
+		if !Retries(attempts) {
+			continue
+		}
 		var last Attempt
 		if len(attempts) > 0 {
 			last = attempts[len(attempts)-1]
 		}
-		if !Retries(last) {
-			continue
-		}
 		looked := Pending{ID: item.ID, To: item.To, From: item.From, Outcome: cmp.Or(last.Outcome, OutcomeNone), Reason: last.Reason, Retry: true}
 		waitKey := item.To + "\x00" + BoundSession(item.Refs)
 		if !waits[waitKey] {
-			result, err := d.deliver(item.ID, true)
+			result, err := d.deliver(item.ID, true, last.Outcome == OutcomeUnknown)
 			failed = cmp.Or(failed, err)
 			if !result.Attempted {
 				// Taken, delivered or tried by someone else since the log was read.

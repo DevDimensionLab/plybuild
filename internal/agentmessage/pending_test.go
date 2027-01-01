@@ -78,7 +78,7 @@ func TestDeliverPendingTriesAgainAfterEveryReasonThatPasses(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			d, herdr, _ := fixture(t, "idle")
 			writeLog(t, d, "ASSIGNMENT-1", Attempt{At: earlier, Outcome: OutcomeNotDelivered, Reason: reason})
-			if !Retries(Attempt{At: earlier, Outcome: OutcomeNotDelivered, Reason: reason}) {
+			if !Retries([]Attempt{{At: earlier, Outcome: OutcomeNotDelivered, Reason: reason}}) {
 				t.Fatal("Retries is false")
 			}
 			want := []Pending{{ID: "ASSIGNMENT-1", To: recipientName, From: "plyapp-plan", Attempted: true, Outcome: OutcomeDelivered, Session: "claude:s1", Pane: "w1:p1"}}
@@ -97,26 +97,28 @@ func TestDeliverPendingTriesAgainAfterEveryReasonThatPasses(t *testing.T) {
 	})
 }
 
-// After unknown the line may stand in the terminal, a lasting reason needs
-// the sender, and what this version does not know is never sent by itself.
+// A lasting reason needs the sender, an unknown message is repeated once,
+// and what this version does not know is never sent by itself.
 func TestDeliverPendingLeavesWhatDoesNotPassByItself(t *testing.T) {
-	for name, last := range map[string]Attempt{
-		"delivered":                 {Outcome: OutcomeDelivered},
-		"unknown":                   {Outcome: OutcomeUnknown, Reason: ReasonWorkingNotObserved},
-		"unknown, field unreadable": {Outcome: OutcomeUnknown, Reason: ReasonInputUnreadable},
-		"crashed while sending":     {Outcome: OutcomeUnknown, Reason: ReasonSending},
-		"project changed":           {Outcome: OutcomeNotDelivered, Reason: ReasonRecipientProjectChanged},
-		"reason of a later version": {Outcome: OutcomeNotDelivered, Reason: "new_reason"},
-		"outcome of a later one":    {Outcome: "postponed", Reason: ReasonInputHasText},
+	for name, attempts := range map[string][]Attempt{
+		"delivered":                          {{Outcome: OutcomeDelivered}},
+		"unknown after the repeat":           {{Outcome: OutcomeUnknown, Reason: ReasonNotInQueue}, {Outcome: OutcomeUnknown, Reason: ReasonWorkingNotObserved, Repeat: true}},
+		"unknown after a repeat that waited": {{Outcome: OutcomeUnknown, Reason: ReasonNotInQueue}, {Outcome: OutcomeNotDelivered, Reason: ReasonInputHasText, Repeat: true}, {Outcome: OutcomeUnknown, Reason: ReasonInputStillHasMessage}},
+		"unknown of a later version":         {{Outcome: OutcomeUnknown, Reason: "new_reason"}},
+		"project changed":                    {{Outcome: OutcomeNotDelivered, Reason: ReasonRecipientProjectChanged}},
+		"reason of a later version":          {{Outcome: OutcomeNotDelivered, Reason: "new_reason"}},
+		"outcome of a later one":             {{Outcome: "postponed", Reason: ReasonInputHasText}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, herdr, _ := fixture(t, "idle")
-			last.At = earlier
-			writeLog(t, d, "ASSIGNMENT-1", last)
-			if got := deliverPending(t, d); len(got) != 0 || len(herdr.sent) != 0 || Retries(last) {
+			for i := range attempts {
+				attempts[i].At = earlier
+			}
+			writeLog(t, d, "ASSIGNMENT-1", attempts...)
+			if got := deliverPending(t, d); len(got) != 0 || len(herdr.sent) != 0 || Retries(attempts) {
 				t.Fatalf("pending %+v, sent %q", got, herdr.sent)
 			}
-			requireLog(t, d, last)
+			requireLog(t, d, attempts...)
 		})
 	}
 	t.Run("taken, to owner and not a message", func(t *testing.T) {
@@ -254,23 +256,24 @@ func TestDeliverPendingNeverTriesARecipientWithoutAPostAgain(t *testing.T) {
 }
 
 // The decision to try again is made under the recipient's lock, from the log
-// as it stands there: what may have been sent, a lasting reason and what is
-// delivered are never sent by an automatic delivery, also the first one of a
-// send that a run got ahead of.
+// as it stands there: a lasting reason and what is delivered are never sent by
+// an automatic delivery, also the first one of a send that a run got ahead of,
+// and what may have been sent is repeated only by DeliverPending.
 func TestAnAutomaticDeliveryDecidesFromTheLogUnderTheLock(t *testing.T) {
 	for name, last := range map[string]Attempt{
-		"unknown":               {Outcome: OutcomeUnknown, Reason: ReasonWorkingNotObserved},
-		"crashed while sending": {Outcome: OutcomeUnknown, Reason: ReasonSending},
-		"project changed":       {Outcome: OutcomeNotDelivered, Reason: ReasonRecipientProjectChanged},
-		"not registered":        {Outcome: OutcomeNotDelivered, Reason: ReasonRecipientNotRegistered},
-		"delivered":             {Outcome: OutcomeDelivered},
+		"unknown":                  {Outcome: OutcomeUnknown, Reason: ReasonWorkingNotObserved},
+		"crashed while sending":    {Outcome: OutcomeUnknown, Reason: ReasonSending},
+		"unknown after the repeat": {Outcome: OutcomeUnknown, Reason: ReasonWorkingNotObserved, Repeat: true},
+		"project changed":          {Outcome: OutcomeNotDelivered, Reason: ReasonRecipientProjectChanged},
+		"not registered":           {Outcome: OutcomeNotDelivered, Reason: ReasonRecipientNotRegistered},
+		"delivered":                {Outcome: OutcomeDelivered},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, herdr, _ := fixture(t, "idle")
 			last.At = earlier
 			writeLog(t, d, "ASSIGNMENT-1", last)
 			got, err := d.DeliverWaiting("ASSIGNMENT-1")
-			if err != nil || got.Attempted || got.Retry || got.Outcome != last.Outcome || got.Reason != last.Reason || len(herdr.sent) != 0 {
+			if err != nil || got.Attempted || got.Retry != Retries([]Attempt{last}) || got.Outcome != last.Outcome || got.Reason != last.Reason || len(herdr.sent) != 0 {
 				t.Fatalf("result %+v, %v, sent %q", got, err, herdr.sent)
 			}
 			requireLog(t, d, last)
@@ -383,7 +386,8 @@ func TestStatusOfAMessage(t *testing.T) {
 		retry bool
 	}{
 		"waits":     {Attempt{At: earlier, Outcome: OutcomeNotDelivered, Reason: ReasonRecipientBlocked}, true},
-		"unknown":   {Attempt{At: earlier, Outcome: OutcomeUnknown, Reason: ReasonNotInQueue}, false},
+		"unknown":   {Attempt{At: earlier, Outcome: OutcomeUnknown, Reason: ReasonNotInQueue}, true},
+		"repeated":  {Attempt{At: earlier, Outcome: OutcomeUnknown, Reason: ReasonNotInQueue, Repeat: true}, false},
 		"delivered": {Attempt{At: earlier, Outcome: OutcomeDelivered}, false},
 	} {
 		writeLog(t, d, "ASSIGNMENT-1", Attempt{At: "2026-12-07T18:00:00Z", Outcome: OutcomeNotDelivered, Reason: ReasonInputHasText}, tc.last)
@@ -410,8 +414,11 @@ func TestDeliverReportsWhetherPlyTriesAgain(t *testing.T) {
 		t.Fatalf("after input_has_text: %+v", got)
 	}
 	herdr.screen, herdr.waitErr = claudeEmpty, os.ErrDeadlineExceeded
-	if got := deliver(t, d); got.Retry || got.Outcome != OutcomeUnknown {
+	if got := deliver(t, d); !got.Retry || got.Outcome != OutcomeUnknown {
 		t.Fatalf("after unknown: %+v", got)
+	}
+	if got := deliverPending(t, d); len(got) != 1 || got[0].Retry || got[0].Outcome != OutcomeUnknown {
+		t.Fatalf("after the repeat: %+v", got)
 	}
 	herdr.waitErr = nil
 	if got := deliver(t, d); got.Retry || got.Outcome != OutcomeDelivered {
@@ -440,9 +447,9 @@ func TestTheFinalOutcomeOfAnAttemptHasItsOwnTime(t *testing.T) {
 }
 
 // An automatic delivery that finds the recipient's lock held answers from the
-// log: a message that already stands as unknown, delivered or with a lasting
-// reason is not said to be tried again. Only a message that still waits is
-// in progress.
+// log: a message that already stands as repeated unknown, delivered or with
+// a lasting reason is not said to be tried again. Only a message that still
+// waits, also for its repeat, is in progress.
 func TestAnAutomaticDeliveryAnswersFromTheLogWhenTheLockIsHeld(t *testing.T) {
 	for name, tc := range map[string]struct {
 		logged          []Attempt
@@ -450,7 +457,8 @@ func TestAnAutomaticDeliveryAnswersFromTheLogWhenTheLockIsHeld(t *testing.T) {
 		attempted       bool
 		retry           bool
 	}{
-		"unknown":        {[]Attempt{{At: earlier, Outcome: OutcomeUnknown, Reason: ReasonWorkingNotObserved}}, OutcomeUnknown, ReasonWorkingNotObserved, false, false},
+		"repeated":       {[]Attempt{{At: earlier, Outcome: OutcomeUnknown, Reason: ReasonWorkingNotObserved, Repeat: true}}, OutcomeUnknown, ReasonWorkingNotObserved, false, false},
+		"unknown":        {[]Attempt{{At: earlier, Outcome: OutcomeUnknown, Reason: ReasonWorkingNotObserved}}, OutcomeNotDelivered, ReasonDeliveryInProgress, true, true},
 		"delivered":      {[]Attempt{{At: earlier, Outcome: OutcomeDelivered}}, OutcomeDelivered, "", false, false},
 		"lasting reason": {[]Attempt{{At: earlier, Outcome: OutcomeNotDelivered, Reason: ReasonRecipientProjectChanged}}, OutcomeNotDelivered, ReasonRecipientProjectChanged, false, false},
 		"waits":          {[]Attempt{{At: earlier, Outcome: OutcomeNotDelivered, Reason: ReasonInputHasText}}, OutcomeNotDelivered, ReasonDeliveryInProgress, true, true},
@@ -539,5 +547,80 @@ func TestDeliverPendingDoesNotHoldANewMessageBehindOneBoundToAnotherSession(t *t
 	got := deliverPending(t, d)
 	if len(got) != 2 || got[0].ID != bound.ID || got[0].Outcome != OutcomeNotDelivered || got[1].ID != unbound || got[1].Outcome != OutcomeDelivered || len(herdr.sent) != 1 {
 		t.Fatalf("pending %+v, sent %q", got, herdr.sent)
+	}
+}
+
+// uncertainReasons are the reasons of an unknown attempt after which the line
+// may or may not have reached the recipient.
+var uncertainReasons = []string{ReasonSending, ReasonWorkingNotObserved, ReasonPromptFailed, ReasonNotInQueue, ReasonAlreadyOnScreen,
+	ReasonInputMessageNotObserved, ReasonTabFailed, ReasonInputStillHasMessage, ReasonInputUnreadable}
+
+// A message whose delivery is unknown and that its recipient has not taken
+// is sent once more when the recipient is idle or done with an empty field
+// (ASSIGNMENT-12902 waited three hours): at worst it gets the line twice.
+func TestDeliverPendingRepeatsAnUnknownMessageOnceWhenTheRecipientIsFree(t *testing.T) {
+	for _, reason := range uncertainReasons {
+		for _, state := range []string{"idle", "done"} {
+			t.Run(reason+" "+state, func(t *testing.T) {
+				d, herdr, _ := fixture(t, state)
+				unknown := Attempt{At: earlier, Session: "claude:s1", Pane: "w1:p1", State: "working", Outcome: OutcomeUnknown, Reason: reason}
+				writeLog(t, d, "ASSIGNMENT-1", unknown)
+				if got := statusOf(t, d, "ASSIGNMENT-1"); !got.Retry {
+					t.Fatalf("status %+v", got)
+				}
+				want := []Pending{{ID: "ASSIGNMENT-1", To: recipientName, From: "plyapp-plan", Attempted: true, Outcome: OutcomeDelivered, Session: "claude:s1", Pane: "w1:p1"}}
+				if got := deliverPending(t, d); !reflect.DeepEqual(got, want) || !reflect.DeepEqual(herdr.sent, []string{"wait w1:p1 " + messageLine}) {
+					t.Fatalf("pending %+v, sent %q", got, herdr.sent)
+				}
+				requireLog(t, d, unknown, Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: state, Outcome: OutcomeDelivered, Repeat: true})
+			})
+		}
+	}
+}
+
+// A working recipient may be reading the line of the unknown attempt: the
+// repeat waits, without an attempt, until the recipient is free.
+func TestDeliverPendingRepeatsAnUnknownMessageOnlyAfterTheRecipientWorked(t *testing.T) {
+	d, herdr, _ := fixture(t, "working")
+	unknown := Attempt{At: earlier, Session: "claude:s1", Pane: "w1:p1", State: "working", Outcome: OutcomeUnknown, Reason: ReasonAlreadyOnScreen}
+	writeLog(t, d, "ASSIGNMENT-1", unknown)
+	if got := deliverPending(t, d); len(got) != 0 || len(herdr.sent) != 0 {
+		t.Fatalf("pending %+v, sent %q", got, herdr.sent)
+	}
+	requireLog(t, d, unknown)
+	if got := statusOf(t, d, "ASSIGNMENT-1"); !got.Retry || got.Reason != ReasonAlreadyOnScreen {
+		t.Fatalf("status %+v", got)
+	}
+	herdr.agents[0].Status = "idle"
+	if got := deliverPending(t, d); len(got) != 1 || got[0].Outcome != OutcomeDelivered || len(herdr.sent) != 1 {
+		t.Fatalf("pending %+v, sent %q", got, herdr.sent)
+	}
+}
+
+// Text in the field holds the repeat back like any first attempt; a repeat
+// that ends unknown again gives up and tells the sender.
+func TestDeliverPendingGivesUpAfterTheRepeat(t *testing.T) {
+	d, herdr, _ := fixture(t, "idle")
+	unknown := Attempt{At: earlier, Session: "claude:s1", Pane: "w1:p1", State: "working", Outcome: OutcomeUnknown, Reason: ReasonNotInQueue}
+	writeLog(t, d, "ASSIGNMENT-1", unknown)
+	var told []Attempt
+	d.OnStopped = func(_ assignment.Assignment, a Attempt) error { told = append(told, a); return nil }
+
+	herdr.screen = claudeTyped
+	if got := deliverPending(t, d); len(got) != 1 || got[0].Reason != ReasonInputHasText || !got[0].Retry || len(herdr.sent) != 0 {
+		t.Fatalf("pending %+v, sent %q", got, herdr.sent)
+	}
+	waited := Attempt{At: "2026-12-07T19:30:00Z", Session: "claude:s1", Pane: "w1:p1", State: "idle", Outcome: OutcomeNotDelivered, Reason: ReasonInputHasText, Repeat: true}
+	requireLog(t, d, unknown, waited)
+
+	herdr.screen, herdr.waitErr = claudeEmpty, errors.New("herdr_wait_timeout")
+	if got := deliverPending(t, d); len(got) != 1 || got[0].Outcome != OutcomeUnknown || got[0].Retry || len(herdr.sent) != 1 {
+		t.Fatalf("pending %+v, sent %q", got, herdr.sent)
+	}
+	if len(told) != 1 || told[0].Reason != ReasonWorkingNotObserved {
+		t.Fatalf("sender told %+v", told)
+	}
+	if got := deliverPending(t, d); len(got) != 0 || len(herdr.sent) != 1 {
+		t.Fatalf("pending after giving up %+v, sent %q", got, herdr.sent)
 	}
 }

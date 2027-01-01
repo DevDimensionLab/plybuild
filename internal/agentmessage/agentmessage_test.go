@@ -288,7 +288,11 @@ func TestDeliverToAWorkingClaudeQueuesAndLooksForTheMessage(t *testing.T) {
 			if tc.reason == ReasonNotInQueue {
 				at = "2026-12-07T19:30:10Z" // after queueSettle
 			}
-			requireLog(t, d, Attempt{At: at, Session: "claude:s1", Pane: "w1:p1", State: "working", Outcome: tc.outcome, Reason: tc.reason})
+			want := Attempt{At: at, Session: "claude:s1", Pane: "w1:p1", State: "working", Outcome: tc.outcome, Reason: tc.reason}
+			if tc.reason == ReasonAlreadyOnScreen {
+				want.InputScreenANSI = &tc.screen
+			}
+			requireLog(t, d, want)
 		})
 	}
 }
@@ -931,8 +935,8 @@ func TestDeliverToAClosedRecipientWhoseStartFails(t *testing.T) {
 			d, _, _ := closedFixture(t, func() (Resumed, error) { return Resumed{Pane: "w1:p7"}, tc.err })
 			got := deliver(t, d)
 			requireOutcome(t, got, tc.outcome, tc.reason)
-			if got.Retry {
-				t.Fatal("a failed start is tried again by itself")
+			if got.Retry != (tc.outcome == OutcomeUnknown) {
+				t.Fatalf("retry %v: only a start that may have given the session the line is repeated", got.Retry)
 			}
 			tc.logged.At, tc.logged.Outcome, tc.logged.Reason = "2026-12-07T19:30:00Z", tc.outcome, tc.reason
 			requireLog(t, d, tc.logged)
