@@ -82,7 +82,7 @@ func (s Service) native(b taskwork.TaskJournalBasis) (Snapshot, error) {
 		out.sourceCache = s.readBatch.sources
 	}
 	marker := out.source("workspace", workspace.MarkerPath(root), &b.Workspace.MarkerSHA256, nil, nil)
-	registry := out.source("task_registry", b.Work.Registry(), &b.Registry.RawSHA256, nil, nil)
+	registry := out.source("task_registry", b.RegistryFile(), &b.Registry.RawSHA256, nil, nil)
 	state := nativeEvent("task_state", string(t.ID), "Task state: "+t.Title, t, registry, nil)
 	state.SourceIDs = append(state.SourceIDs, marker)
 	out.Events = append(out.Events, state)

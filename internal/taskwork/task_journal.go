@@ -17,6 +17,15 @@ type TaskJournalBasis struct {
 	// Departure says that the archived Task is read although its repository
 	// has left its Project; empty otherwise.
 	Departure string
+	archived  bool
+}
+
+// RegistryFile is the file Registry was read from.
+func (b TaskJournalBasis) RegistryFile() string {
+	if b.archived {
+		return archivedEpicPath(b.Work, b.Task.ParentEpicID)
+	}
+	return b.Work.Registry()
 }
 
 func ReadTaskJournalBasis(d Dependencies, id TaskID) (TaskJournalBasis, error) {
@@ -69,7 +78,7 @@ func readTaskJournalBasis(d Dependencies, id TaskID, history bool) (TaskJournalB
 		}
 		if archived || lifecycle.Task(id) == LifecycleArchived {
 			departure := fmt.Sprintf("repository %s is no longer a member of Project %s; archived Task %s is read without its repository binding", t.RepoID, t.ProjectID, id)
-			return TaskJournalBasis{ws, *t, r, work, departure}, nil
+			return TaskJournalBasis{ws, *t, r, work, departure, archived}, nil
 		}
 	}
 	_, repo, err := projectAndRepo(snapshot, t.ProjectID, t.RepoID)
@@ -79,7 +88,7 @@ func readTaskJournalBasis(d Dependencies, id TaskID, history bool) (TaskJournalB
 	if repo.GitCommonDir != t.GitCommonDir {
 		return out, workspace.WorkError(workspace.ErrorWorkIdentityConflict, "Task repository binding differs", nil)
 	}
-	return TaskJournalBasis{ws, *t, r, work, ""}, nil
+	return TaskJournalBasis{ws, *t, r, work, "", archived}, nil
 }
 
 func isMember(snapshot workspace.ProjectSnapshot, project workspace.ProjectID, repo workspace.RepoID) bool {

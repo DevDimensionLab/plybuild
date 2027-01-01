@@ -195,6 +195,20 @@ func TestEpicArchiveShowReadsAMovedEpicAndTask(t *testing.T) {
 	}
 }
 
+func TestEpicArchiveJournalBasisNamesTheArchiveFileItWasReadFrom(t *testing.T) {
+	t.Parallel()
+	x := newArchivedEpicFixture(t)
+	x.move(t)
+	b, err := ReadTaskJournalHistory(x.f.dependencies, "retire-task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(b.RegistryFile())
+	if err != nil || digestTaskBytes(raw) != b.Registry.RawSHA256 {
+		t.Fatalf("registry file %s does not hold the registry read: %v", b.RegistryFile(), err)
+	}
+}
+
 func TestEpicArchiveListsReadTheArchiveOnlyForAll(t *testing.T) {
 	t.Parallel()
 	x := newArchivedEpicFixture(t)

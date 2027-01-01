@@ -16,6 +16,10 @@ import (
 
 func archivedEpicName(id EpicID) string { return string(id) + ".yaml" }
 
+func archivedEpicPath(work workspace.ProjectWork, id EpicID) string {
+	return work.Archive() + string(os.PathSeparator) + archivedEpicName(id)
+}
+
 // SnapshotArchive reads every archived Epic of work, each as the registry of
 // that Epic and everything it owns, with its evidence checked.
 func (store *systemWorkItemStore) SnapshotArchive(work workspace.ProjectWork) ([]WorkItemRegistry, error) {
@@ -64,7 +68,7 @@ func readArchivedEpic(work workspace.ProjectWork, id EpicID, decode func(workspa
 	if err != nil || !found {
 		return WorkItemRegistry{}, found, err
 	}
-	path := work.Archive() + string(os.PathSeparator) + archivedEpicName(id)
+	path := archivedEpicPath(work, id)
 	registry, err := decode(work, raw)
 	if err != nil {
 		return WorkItemRegistry{}, true, workspace.WorkError(workspace.ErrorWorkStoreConflict, fmt.Sprintf("invalid archived Epic %s: %v", path, err), err)
@@ -479,7 +483,7 @@ func restoreArchivedEpic(work workspace.ProjectWork, session WorkItemStoreSessio
 			return err
 		}
 	}
-	if err := os.Remove(work.Archive() + string(os.PathSeparator) + archivedEpicName(id)); err != nil {
+	if err := os.Remove(archivedEpicPath(work, id)); err != nil {
 		return workspace.WorkError(workspace.ErrorWorkIO, fmt.Sprintf("remove the archive file of Epic %s, now back in the registry", id), err)
 	}
 	return workspace.PlatformSyncDirectory(work.Archive())
