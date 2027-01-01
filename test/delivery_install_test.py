@@ -57,6 +57,25 @@ FAKE_IMPACT = """#!/bin/sh
 if test -f "$FAKE_ROOT/impact.json"; then cat "$FAKE_ROOT/impact.json"; else echo '{"consumers": []}'; fi
 """
 
+FAKE_GO = r'''#!/usr/bin/env python3
+import os, subprocess, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[:2] == ["version", "-m"]:
+    binary = Path(args[2])
+    revision = binary.read_text().split("revision=")[1].split()[0]
+    print(f"{binary}: go1.27.4\n\tpath\tgithub.com/devdimensionlab/plybuild/cmd/claude-statusline-relay\n\tbuild\tvcs.revision={revision}\n\tbuild\tvcs.modified=false")
+elif args[0] == "build" and args[-1] == "./cmd/claude-statusline-relay":
+    with open(Path(os.environ["FAKE_ROOT"]) / "calls", "a") as calls:
+        calls.write("relay-build\n")
+    revision = os.environ.get("FAKE_RELAY_COMMIT") or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    output = Path(args[args.index("-o") + 1])
+    output.write_text(f"#!/bin/sh\n# revision={revision}\n")
+    output.chmod(0o755)
+else:
+    raise SystemExit(f"fake go: unexpected {args}")
+'''
+
 PREVIOUS = "2026.12.19-aaaaaaa"
 OLD_COMMIT = "a" * 40
 COPY_IMPACT = {"consumers": [{"repo": "app", "owner": "app-plan", "schema_changed": [{"id": "urn:ply:x", "copy": "x.json"}]}]}
@@ -79,9 +98,11 @@ class DeliveryInstallTest(unittest.TestCase):
         self.tmp.mkdir()
         self.home = self.root / "home"
         self.destination = self.home / "go" / "bin" / "ply"
+        self.relay = self.home / "go" / "bin" / "claude-statusline-relay"
         write(self.root / "gitconfig", "")
         write(self.fake / "ply.template", FAKE_PLY)
         write(self.fake / "ply-install", FAKE_PLY_INSTALL, 0o755)
+        write(self.fake / "bin" / "go", FAKE_GO, 0o755)
         write(self.repo / "scripts" / "delivery-install", SCRIPT.read_text(), 0o755)
         write(self.repo / "scripts" / "with-go", '#!/bin/sh\nexec "$@"\n', 0o755)
         write(self.repo / "scripts" / "package-cli", FAKE_PACKAGE_CLI, 0o755)
@@ -108,7 +129,7 @@ class DeliveryInstallTest(unittest.TestCase):
 
     def run_script(self, *args, **env):
         """Run the script; a setting given as None is left out."""
-        environment = dict(self.environment(), FAKE_ROOT=str(self.fake), PATH=f"{self.root / 'path'}{os.pathsep}{os.environ['PATH']}",
+        environment = dict(self.environment(), FAKE_ROOT=str(self.fake), PATH=os.pathsep.join([str(self.root / "path"), str(self.fake / "bin"), os.environ["PATH"]]),
                            TMPDIR=str(self.tmp), PLY_DELIVERY_COMMIT=self.commit, PLY_DELIVERY_BASIS="approval", PLY_DELIVERY_OPERATION="accept")
         environment.update(env)
         environment = {k: v for k, v in environment.items() if v is not None}
@@ -121,7 +142,14 @@ class DeliveryInstallTest(unittest.TestCase):
 
     def package_calls(self):
         calls = self.fake / "calls"
-        return calls.read_text().split() if calls.exists() else []
+        return [c for c in calls.read_text().split() if c == "package-cli"] if calls.exists() else []
+
+    def relay_builds(self):
+        calls = self.fake / "calls"
+        return [c for c in calls.read_text().split() if c == "relay-build"] if calls.exists() else []
+
+    def relay_revision(self):
+        return self.relay.read_text().split("revision=")[1].split()[0]
 
     def installer_runs(self):
         return [Path(p) for p in (self.fake / "installer-runs").read_text().split()]
@@ -176,6 +204,36 @@ class DeliveryInstallTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("revert by hand", result.stderr)
         self.assertEqual(self.installed_commit(), OLD_COMMIT)
+
+    def test_installs_the_relay_from_the_delivered_commit_where_the_machine_has_one(self):
+        write(self.relay, f"#!/bin/sh\n# revision={OLD_COMMIT}\n", 0o755)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.relay_revision(), self.commit)
+        self.assertEqual(self.relay_builds(), ["relay-build"])
+        self.assertEqual(self.installed_commit(), self.commit)
+
+    def test_a_machine_without_the_relay_gets_none(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.relay.exists())
+        self.assertEqual(self.relay_builds(), [])
+        self.assertEqual(self.installed_commit(), self.commit)
+
+    def test_a_relay_not_from_the_delivered_commit_stops_the_install(self):
+        write(self.relay, f"#!/bin/sh\n# revision={OLD_COMMIT}\n", 0o755)
+        result = self.run_script(FAKE_RELAY_COMMIT="c" * 40)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("claude-statusline-relay", result.stderr)
+        self.assertEqual(self.relay_revision(), OLD_COMMIT)
+        self.assertEqual(self.installed_commit(), OLD_COMMIT)
+
+    def test_a_failed_acceptance_leaves_the_relay_alone(self):
+        write(self.relay, f"#!/bin/sh\n# revision={OLD_COMMIT}\n", 0o755)
+        write(self.fake / "acceptance-fails", "")
+        self.assertNotEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.relay_revision(), OLD_COMMIT)
+
 
 if __name__ == "__main__":
     unittest.main()

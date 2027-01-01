@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install the delivered commit as the global ply; the install step of ply-delivery.json.
 
-Usage: scripts/delivery-install                     package, accept, check consumers, install
+Usage: scripts/delivery-install                     package, accept, check consumers, install ply and the relay
        scripts/delivery-install --installed-commit  print the source_commit of the global ply
 
 The global ply is ~/go/bin/ply; PATH plays no part. The checkout must be clean
@@ -11,6 +11,9 @@ commit in its manifest and match its pin, binary and installer. A registered
 consumer with a changed schema it keeps a copy of stops the install until a
 new godta card continues an accept (PLY_DELIVERY_REAPPROVED=1, basis
 approval); a revert always stops there.
+A machine with claude-statusline-relay beside the global ply gets it rebuilt
+from the delivered commit before ply is replaced; a relay whose build
+information does not name the clean commit stops the install.
 PLY_GO must name the Go toolchain, as for scripts/with-go.
 """
 from datetime import datetime, timezone
@@ -18,12 +21,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parent.parent
 DESTINATION = Path.home() / "go" / "bin" / "ply"
+RELAY = DESTINATION.parent / "claude-statusline-relay"
 
 
 def run_json(args, env=None):
@@ -64,6 +69,27 @@ def package_for(tmp, commit):
     return str(package), pin
 
 
+def built_from(binary):
+    """The commit binary's build information names, or None when it names none or a modified tree."""
+    info = subprocess.run([str(REPO / "scripts/with-go"), "go", "version", "-m", str(binary)], cwd=REPO, check=True, stdout=subprocess.PIPE, text=True).stdout
+    build = dict(line.split("\t", 2)[2].split("=", 1) for line in info.splitlines() if line.startswith("\tbuild\t") and "=" in line)
+    return build.get("vcs.revision") if build.get("vcs.modified") == "false" else None
+
+
+def install_relay(tmp, commit):
+    """Replace RELAY with one built from commit in a new directory under tmp."""
+    built = Path(tempfile.mkdtemp(prefix="relay.", dir=tmp)) / RELAY.name
+    subprocess.run([str(REPO / "scripts/with-go"), "go", "build", "-mod=readonly", "-trimpath", "-buildvcs=true", "-o", str(built), "./cmd/claude-statusline-relay"], cwd=REPO, check=True, stdout=sys.stderr)
+    if built_from(built) != commit:
+        raise SystemExit(f"{built} is not claude-statusline-relay from {commit}")
+    staged = RELAY.with_name("." + RELAY.name + ".new")
+    shutil.copyfile(built, staged)
+    staged.chmod(0o755)
+    os.replace(staged, RELAY)
+    if built_from(RELAY) != commit:
+        raise SystemExit(f"{RELAY} does not report the delivered commit")
+
+
 def check_consumers(package):
     path = dict(os.environ, PATH=f"{DESTINATION.parent}{os.pathsep}{os.environ.get('PATH', '')}")
     impact = run_json([str(REPO / "scripts/consumer-impact"), package], env=path)
@@ -94,6 +120,8 @@ def main():
     package, pin = package_for(tmp, commit)
     subprocess.run([str(REPO / "test/cb01a_acceptance.sh"), package, pin], cwd=REPO, check=True, stdout=sys.stderr)
     check_consumers(package)
+    if RELAY.is_file():
+        install_relay(tmp, commit)
     subprocess.run([os.path.join(package, "ply-install"), "--package", package, "--destination", str(DESTINATION), "--sha256", pin], check=True, stdout=sys.stderr)
     if installed()["source_commit"] != commit:
         raise SystemExit(f"{DESTINATION} does not report the delivered commit")
