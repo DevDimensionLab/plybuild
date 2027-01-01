@@ -116,49 +116,98 @@ func TestAnOutcomeThatCannotBeWrittenFails(t *testing.T) {
 	}
 }
 
-func TestAgentAssignmentLinksItsChoiceAndWarnsOfAnUnknownOne(t *testing.T) {
+func TestAgentAssignmentLinksItsChoiceAndRefusesOneItWasNotMadeFrom(t *testing.T) {
 	root := newAssignmentWorkspace(t)
 	id := chooseInA(t, root)
+	chosen := readChoiceLog(t, root, "--project", "a").Entries[0]
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := func(choice string) (string, string) {
+	launched := 0
+	start := func(choice, provider, model, effort string) (string, string, error) {
 		command := newAgentAssignmentCommand(workspace.SystemDependenciesAt(filepath.Join(root, "a", "app")), systemAbsoluteStateDirectory, systemFolderTrustConfig, func(context.Context, agentlaunch.Request) (agentlaunch.Result, error) {
+			launched++
 			return agentlaunch.Result{State: "agent_observed"}, nil
 		}, func() time.Time { return registerNow }, herdrWith())
 		var out, stderr bytes.Buffer
 		command.SetOut(&out)
 		command.SetErr(&stderr)
-		command.SetArgs([]string{"ASSIGNMENT-7", "--project", "a", "--herdr-workspace", "w7", "--claude-bin", exe, "--herdr-bin", exe, "--choice", choice})
-		if err := command.Execute(); err != nil {
-			t.Fatal(err)
-		}
-		return out.String(), stderr.String()
+		command.SilenceErrors, command.SilenceUsage = true, true
+		command.SetArgs([]string{"ASSIGNMENT-7", "--project", "a", "--herdr-workspace", "w7", "--claude-bin", exe, "--codex-bin", exe, "--herdr-bin", exe,
+			"--provider", provider, "--model", model, "--effort", effort, "--choice", choice})
+		err := command.Execute()
+		return out.String(), stderr.String(), err
 	}
-	out, stderr := start(id)
-	if strings.Contains(stderr, "--choice") || strings.Contains(out, "choice") {
-		t.Fatalf("start %q %q", out, stderr)
-	}
-	if _, stderr := start("ch_000000000000"); !strings.Contains(stderr, "warning: --choice ch_000000000000 is not in the agent choice log") {
-		t.Fatalf("unknown %q", stderr)
+	out, stderr, err := start(id, chosen.Provider, chosen.Model, chosen.Effort)
+	if err != nil || strings.Contains(stderr, "--choice") || strings.Contains(out, "choice") || launched != 1 {
+		t.Fatalf("start %q %q %v", out, stderr, err)
 	}
 	log := readChoiceLog(t, root, "--project", "a", "--name", "ASSIGNMENT-7")
-	if len(log.Entries) != 2 || log.Entries[0].Choice != id || log.Entries[0].Level != "light" || log.Entries[1].Choice != "ch_000000000000" || log.Entries[1].Level != "" || !agentchoice.ValidID(log.Entries[0].ID) {
+	if len(log.Entries) != 1 || log.Entries[0].Choice != id || log.Entries[0].Level != "light" || !agentchoice.ValidID(log.Entries[0].ID) {
 		t.Fatalf("log %+v", log.Entries)
+	}
+	other := map[string]string{"claude": "codex", "codex": "claude"}[chosen.Provider]
+	for _, c := range []struct {
+		name, choice, provider, model, effort, refusal string
+	}{
+		{"an unknown choice", "ch_000000000000", chosen.Provider, chosen.Model, chosen.Effort, "agent_choice_unknown: --choice ch_000000000000 is not in the agent choice log of Project a"},
+		{"a start that is no choice", log.Entries[0].ID, chosen.Provider, chosen.Model, chosen.Effort, "agent_choice_unknown: --choice " + log.Entries[0].ID + " is event assignment_start"},
+		{"another provider", id, other, chosen.Model, chosen.Effort, "agent_choice_mismatch"},
+		{"another model", id, chosen.Provider, chosen.Model + "-x", chosen.Effort, "agent_choice_mismatch"},
+		{"another effort", id, chosen.Provider, chosen.Model, chosen.Effort + "x", "agent_choice_mismatch"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, _, err := start(c.choice, c.provider, c.model, c.effort); err == nil || !strings.Contains(err.Error(), c.refusal) {
+				t.Fatalf("refusal %v, want %q", err, c.refusal)
+			}
+		})
+	}
+	if launched != 1 {
+		t.Fatalf("a refused start opened a tab: %d launches", launched)
+	}
+	if log := readChoiceLog(t, root, "--project", "a", "--name", "ASSIGNMENT-7"); len(log.Entries) != 1 {
+		t.Fatalf("a refused start was logged: %+v", log.Entries)
 	}
 	// The outcome of the start is shown by the name of the Assignment.
 	if _, _, err := runAgent(t, &agentFakes{}, "agent", "choose", "outcome", log.Entries[0].ID, "--model-fit", "low", "--reason", "missed a case"); err != nil {
 		t.Fatal(err)
 	}
-	// The id of a start is in the log but is not a choice.
-	if _, stderr := start(log.Entries[0].ID); !strings.Contains(stderr, "warning: --choice "+log.Entries[0].ID+" is not a choice of ply agent choose but event assignment_start") {
-		t.Fatalf("start as choice %q", stderr)
-	}
 	// The two clocks of the test put the outcome first.
 	log = readChoiceLog(t, root, "--project", "a", "--name", "ASSIGNMENT-7")
-	if len(log.Entries) != 4 || log.Entries[0].Event != agentchoice.EventOutcome || log.Entries[1].Outcome == nil || log.Entries[1].Outcome.ModelFit != "low" {
+	if len(log.Entries) != 2 || log.Entries[0].Event != agentchoice.EventOutcome || log.Entries[1].Outcome == nil || log.Entries[1].Outcome.ModelFit != "low" {
 		t.Fatalf("log %+v", log.Entries)
+	}
+}
+
+func TestGoalStartRefusesAChoiceItWasNotMadeFrom(t *testing.T) {
+	d, _, worktree, _, _ := goalStartFixture(t)
+	herdrLog := fakeHerdrOnPath(t)
+	dir := filepath.Join(filepath.Dir(worktree), "data", "agent-choice")
+	for _, e := range []agentchoice.Entry{
+		{ID: "ch_00000000000a", At: "2026-12-10T21:00:00Z", Event: agentchoice.EventChoose, By: "planner", Level: "expert", Provider: "codex", Model: "gpt-5.5", Effort: "high"},
+		{ID: "ch_00000000000b", At: "2026-12-10T21:00:00Z", Event: agentchoice.EventChoose, By: "planner", Level: "expert", Provider: "codex", Model: "gpt-6-astra", Effort: "medium"},
+		{ID: "ch_00000000000c", At: "2026-12-10T21:00:00Z", Event: agentchoice.EventAssignmentStart, By: "planner", Provider: "codex", Model: "gpt-6-astra", Effort: "high"},
+	} {
+		if err := agentchoice.Append(dir, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for choice, refusal := range map[string]string{
+		"ch_00000000000f": "agent_choice_unknown",
+		"ch_00000000000c": "agent_choice_unknown",
+		"ch_00000000000a": "agent_choice_mismatch",
+		"ch_00000000000b": "agent_choice_mismatch",
+	} {
+		if _, err := applyGoalStartIn(t, d, "1", "w1", "--choice", choice); err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Fatalf("--choice %s: %v, want %s", choice, err, refusal)
+		}
+	}
+	if calls, err := os.ReadFile(herdrLog); err == nil && len(calls) > 0 {
+		t.Fatalf("a refused start reached Herdr: %s", calls)
+	}
+	if entries, _, err := agentchoice.Read(dir, "moved"); err != nil || len(entries) != 0 {
+		t.Fatalf("a refused start was logged: %+v %v", entries, err)
 	}
 }
 
@@ -166,7 +215,7 @@ func TestGoalStartLinksItsChoice(t *testing.T) {
 	d, _, worktree, _, _ := goalStartFixture(t)
 	fakeHerdrOnPath(t)
 	dir := filepath.Join(filepath.Dir(worktree), "data", "agent-choice")
-	if err := agentchoice.Append(dir, agentchoice.Entry{ID: "ch_00000000000a", At: "2026-12-10T21:00:00Z", Event: agentchoice.EventChoose, By: "planner", Level: "expert"}); err != nil {
+	if err := agentchoice.Append(dir, agentchoice.Entry{ID: "ch_00000000000a", At: "2026-12-10T21:00:00Z", Event: agentchoice.EventChoose, By: "planner", Level: "expert", Provider: "codex", Model: "gpt-6-astra", Effort: "high"}); err != nil {
 		t.Fatal(err)
 	}
 	receipt, err := applyGoalStartIn(t, d, "1", "w1", "--choice", "ch_00000000000a")

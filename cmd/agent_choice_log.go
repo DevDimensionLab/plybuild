@@ -54,21 +54,41 @@ func agentChoiceDir(d workspace.Dependencies, project string) (workspace.Project
 	return resolved.ID, dir, err
 }
 
+// startChoice is the choice of ply agent choose in the agent choice log of
+// project that a start of provider, model and effort names as choice, or no
+// entry when choice is "". It refuses the start when the log does not hold
+// choice as a choice, or when the choice has another provider, model or
+// effort.
+func startChoice(d workspace.Dependencies, project, choice, provider, model, effort string) (agentchoice.Entry, error) {
+	if choice == "" {
+		return agentchoice.Entry{}, nil
+	}
+	id, dir, err := agentChoiceDir(d, project)
+	if err != nil {
+		return agentchoice.Entry{}, err
+	}
+	entry, found, err := agentchoice.Find(dir, choice)
+	switch {
+	case err != nil:
+		return agentchoice.Entry{}, err
+	case !found:
+		return agentchoice.Entry{}, fmt.Errorf("agent_choice_unknown: --choice %s is not in the agent choice log of Project %s; give the choice_id ply agent choose gave", choice, id)
+	case entry.Event != agentchoice.EventChoose:
+		return agentchoice.Entry{}, fmt.Errorf("agent_choice_unknown: --choice %s is event %s, not a choice of ply agent choose", choice, entry.Event)
+	}
+	if chosen, started := [3]string{entry.Provider, entry.Model, entry.Effort}, [3]string{provider, model, effort}; chosen != started {
+		return agentchoice.Entry{}, fmt.Errorf("agent_choice_mismatch: --choice %s chose %s, but the start is %s; start with the choice's provider, model and effort or make a new choice", choice, strings.Join(chosen[:], " "), strings.Join(started[:], " "))
+	}
+	return entry, nil
+}
+
 // logAgentChoice appends e, at now and with a new id, to the log of project,
 // or of the Project that contains the working directory when project is "",
 // and returns the id, or "" when e was not logged. The log never stops a
-// choice or a start: a failure, and a choice e names that the log does not
-// hold as a choose entry, is a warning.
+// choice or a start: a failure is a warning.
 func logAgentChoice(d workspace.Dependencies, project string, now time.Time, stderr io.Writer, e agentchoice.Entry) string {
 	e.At, e.ID = now.UTC().Format(time.RFC3339), agentchoice.NewID()
-	id, dir, err := agentChoiceDir(d, project)
-	if err == nil && e.Choice != "" {
-		if choice, found, findErr := agentchoice.Find(dir, e.Choice); findErr == nil && !found {
-			fmt.Fprintf(stderr, "warning: --choice %s is not in the agent choice log of Project %s\n", e.Choice, id)
-		} else if found && choice.Event != agentchoice.EventChoose {
-			fmt.Fprintf(stderr, "warning: --choice %s is not a choice of ply agent choose but event %s\n", e.Choice, choice.Event)
-		}
-	}
+	_, dir, err := agentChoiceDir(d, project)
 	if err == nil {
 		err = agentchoice.Append(dir, e)
 	}

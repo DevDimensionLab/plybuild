@@ -153,9 +153,8 @@ func TestAgentAssignmentRegistersTheObservedDelegate(t *testing.T) {
 
 func TestAgentAssignmentRegistersAReviewerForAReviewChoice(t *testing.T) {
 	log := []agentchoice.Entry{
-		{ID: "ch_00000000000a", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Review: true},
-		{ID: "ch_00000000000b", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol"},
-		{ID: "ch_00000000000c", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventGoalStart, By: "a-plan", Review: true},
+		{ID: "ch_00000000000a", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Effort: "medium", Review: true},
+		{ID: "ch_00000000000b", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Effort: "medium"},
 	}
 	for _, c := range []struct {
 		name, choice, role string
@@ -163,8 +162,6 @@ func TestAgentAssignmentRegistersAReviewerForAReviewChoice(t *testing.T) {
 		{"a review choice", "ch_00000000000a", "reviewer"},
 		{"an ordinary choice", "ch_00000000000b", "delegate"},
 		{"without a choice", "", "delegate"},
-		{"an unknown choice", "ch_00000000000f", "delegate"},
-		{"an entry that is no choice", "ch_00000000000c", "delegate"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			stored, _, _ := startAssignmentWithSession(t, log, c.choice)
@@ -193,7 +190,7 @@ func TestAgentAssignmentBindsStartBeforeTheAgentsFirstHello(t *testing.T) {
 }
 
 func TestAgentAssignmentReviewerKeepsRoleWhenSkillSaysDelegate(t *testing.T) {
-	review := agentchoice.Entry{ID: "ch_00000000000a", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Review: true}
+	review := agentchoice.Entry{ID: "ch_00000000000a", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Effort: "medium", Review: true}
 	stored, cwd, herdr := startAssignmentWithSession(t, []agentchoice.Entry{review}, review.ID)
 	t.Setenv("CODEX_THREAD_ID", "child")
 	t.Setenv("HERDR_PANE_ID", "w1:p2")
@@ -204,8 +201,8 @@ func TestAgentAssignmentReviewerKeepsRoleWhenSkillSaysDelegate(t *testing.T) {
 }
 
 func TestAgentAssignmentWithoutASessionGivesAReviewChoiceTheReviewerRoleAtHello(t *testing.T) {
-	review := agentchoice.Entry{ID: "ch_00000000000a", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Review: true}
-	ordinary := agentchoice.Entry{ID: "ch_00000000000b", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol"}
+	review := agentchoice.Entry{ID: "ch_00000000000a", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Effort: "medium", Review: true}
+	ordinary := agentchoice.Entry{ID: "ch_00000000000b", At: "2026-12-20T10:00:00Z", Event: agentchoice.EventChoose, By: "a-plan", Level: "standard", Provider: "codex", Model: "gpt-6.2-sol", Effort: "medium"}
 	for _, c := range []struct {
 		name, choice, role string
 	}{
