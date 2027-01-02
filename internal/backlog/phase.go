@@ -80,10 +80,10 @@ func phase(status Status, agent string, notes []NoteTime, assessments []Assessme
 	switch {
 	case status == StatusDone:
 		return PhaseDone
+	case isInWork(inWork, waitingOnOwner):
+		return PhaseInWork
 	case waitingOnOwner:
 		return PhaseWaitingOnOwner
-	case inWork:
-		return PhaseInWork
 	case dependencyOpen:
 		return PhaseWaitingOnItem
 	case len(assessments) == 0:
@@ -104,6 +104,10 @@ func phase(status Status, agent string, notes []NoteTime, assessments []Assessme
 		}
 	}
 	return Phase(latest.Outcome)
+}
+
+func isInWork(namedByActiveEpic, waitingOnOwner bool) bool {
+	return namedByActiveEpic && !waitingOnOwner
 }
 
 func noteTimes(notes []Note) []NoteTime {

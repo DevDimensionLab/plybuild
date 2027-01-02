@@ -41,11 +41,11 @@ func TestPipelinePhaseTakesTheFirstRuleThatHolds(t *testing.T) {
 		{"closed without a delivery is outside", done("x"), PipelineFacts{}, ""},
 		{"closed and named by an active Epic without a delivery is outside", done("named"), PipelineFacts{Work: working}, ""},
 		{"named with a live agent is development", open("named", "plan"), PipelineFacts{Work: working, Engagements: work("named")}, PipelineDevelopment},
-		{"named without a live agent is the queue", open("named", "plan"), PipelineFacts{Work: working}, PipelineQueue},
-		{"named with work only on another item is the queue", open("named", "plan"), PipelineFacts{Work: working, Engagements: work("other")}, PipelineQueue},
-		{"work without an active Epic is development", open("x", "plan"), PipelineFacts{Engagements: work("x")}, PipelineDevelopment},
+		{"named without a live agent is development", open("named", "plan"), PipelineFacts{Work: working}, PipelineDevelopment},
+		{"named with work only on another item is development", open("named", "plan"), PipelineFacts{Work: working, Engagements: work("other")}, PipelineDevelopment},
+		{"work without an active Epic is the queue", open("x", "plan"), PipelineFacts{Engagements: work("x")}, PipelineQueue},
 		{"named and owned by a design agent is design", open("named", "designer"), PipelineFacts{Work: working, Engagements: work("named"), Design: map[string]bool{"designer": true}}, PipelineDesign},
-		{"named and owned by a design agent without a live agent is the queue", open("named", "designer"), PipelineFacts{Work: working, Design: map[string]bool{"designer": true}}, PipelineQueue},
+		{"named and owned by a design agent without a live agent is design", open("named", "designer"), PipelineFacts{Work: working, Design: map[string]bool{"designer": true}}, PipelineDesign},
 		{"design agent without an Epic is in the queue", open("x", "designer"), PipelineFacts{Design: map[string]bool{"designer": true}}, PipelineQueue},
 		{"named without an agent is development", open("named", ""), PipelineFacts{Work: working, Engagements: work("named"), Design: map[string]bool{"": true}}, PipelineDevelopment},
 		{"only ended Epic periods is the queue", open("x", "plan"), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2), End: pipelineTime(3)}}}}, PipelineQueue},
@@ -57,9 +57,9 @@ func TestPipelinePhaseTakesTheFirstRuleThatHolds(t *testing.T) {
 		{"named by a design agent with a reviewer is review", open("named", "designer"), PipelineFacts{Work: working, Engagements: review("named"), Design: map[string]bool{"designer": true}}, PipelineReview},
 		{"named without the reviewer falls back to development", open("named", "plan"), PipelineFacts{Work: working, Engagements: append(work("named"), review("other")...)}, PipelineDevelopment},
 		{"named without the job falls back to review", open("named", "plan"), PipelineFacts{Work: working, Test: at("other"), Engagements: review("named")}, PipelineReview},
-		{"named without readable agents or queue is the queue", open("named", "plan"), PipelineFacts{Work: working}, PipelineQueue},
+		{"named without readable agents or queue is development", open("named", "plan"), PipelineFacts{Work: working}, PipelineDevelopment},
 		{"a job without an active Epic is the queue", open("x", "plan"), PipelineFacts{Test: at("x")}, PipelineQueue},
-		{"a reviewer without an active Epic is review", open("x", "plan"), PipelineFacts{Engagements: review("x")}, PipelineReview},
+		{"a reviewer without an active Epic is the queue", open("x", "plan"), PipelineFacts{Engagements: review("x")}, PipelineQueue},
 		{"closed and delivered with a job is prod", done("named"), PipelineFacts{Work: working, Test: at("named"), Delivered: map[string]time.Time{"named": pipelineTime(3)}}, PipelineProd},
 		{"closed with a reviewer is outside", done("named"), PipelineFacts{Work: working, Engagements: review("named")}, ""},
 	} {
@@ -80,6 +80,7 @@ func TestPipelinePhaseTakesTheFirstRuleThatHolds(t *testing.T) {
 
 func TestPipelineSinceComesFromWhatDecidedThePhase(t *testing.T) {
 	created := pipelineTime(1).Format(time.RFC3339)
+	activeEpic := Periods{"x": {{Start: pipelineTime(2)}}}
 	item := func(id string, status Status, changes ...StatusChange) Summary {
 		return Summary{ID: id, Status: status, CreatedAt: created, StatusChanges: changes}
 	}
@@ -91,20 +92,20 @@ func TestPipelineSinceComesFromWhatDecidedThePhase(t *testing.T) {
 	}{
 		{"prod is when the delivery completed", item("x", StatusDone), PipelineFacts{Delivered: map[string]time.Time{"x": pipelineTime(5)}}, pipelineStamp(5)},
 		{"prod without a readable time is null", item("x", StatusDone), PipelineFacts{Delivered: map[string]time.Time{"x": {}}}, nil},
-		{"development is the earliest start of the work", item("x", StatusOpen), PipelineFacts{Engagements: []PipelineEngagement{{Item: "x", Start: pipelineTime(4)}, {Item: "x", Start: pipelineTime(3)}, {Item: "y", Start: pipelineTime(2)}}}, pipelineStamp(3)},
-		{"development without a readable time is null", item("x", StatusOpen), PipelineFacts{Engagements: []PipelineEngagement{{Item: "x"}}}, nil},
-		{"development with one readable time is that time", item("x", StatusOpen), PipelineFacts{Engagements: []PipelineEngagement{{Item: "x"}, {Item: "x", Start: pipelineTime(4)}}}, pipelineStamp(4)},
-		{"queue of a named item without a live agent is the creation", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(4)}}}}, pipelineStamp(1)},
+		{"development keeps its Epic start when engagements begin", item("x", StatusOpen), PipelineFacts{Work: activeEpic, Engagements: []PipelineEngagement{{Item: "x", Start: pipelineTime(4)}, {Item: "x", Start: pipelineTime(3)}}}, pipelineStamp(2)},
+		{"development keeps its Epic start with an undated engagement", item("x", StatusOpen), PipelineFacts{Work: activeEpic, Engagements: []PipelineEngagement{{Item: "x"}}}, pipelineStamp(2)},
+		{"development keeps its start through consecutive Epic periods", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(4)}, {Start: pipelineTime(2), End: pipelineTime(3)}, {Start: pipelineTime(3), End: pipelineTime(4)}}}}, pipelineStamp(2)},
+		{"development starts again after a gap between Epic periods", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2), End: pipelineTime(3)}, {Start: pipelineTime(4)}}}}, pipelineStamp(4)},
 		{"test is the earliest started job", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2)}}}, Test: map[string]time.Time{"x": pipelineTime(6)}, Engagements: []PipelineEngagement{{Item: "x", Reviewer: true, Start: pipelineTime(5)}}}, pipelineStamp(6)},
 		{"test without a readable time is null", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2)}}}, Test: map[string]time.Time{"x": {}}}, nil},
-		{"review is the earliest start of a reviewer", item("x", StatusOpen), PipelineFacts{Engagements: []PipelineEngagement{{Item: "x", Start: pipelineTime(3)}, {Item: "x", Reviewer: true, Start: pipelineTime(6)}, {Item: "x", Reviewer: true, Start: pipelineTime(5)}}}, pipelineStamp(5)},
-		{"review without a readable time is null", item("x", StatusOpen), PipelineFacts{Engagements: []PipelineEngagement{{Item: "x", Reviewer: true}}}, nil},
-		{"development after a test is when the latest job ended", item("x", StatusOpen), PipelineFacts{Engagements: []PipelineEngagement{{Item: "x", Start: pipelineTime(2)}}, TestEnded: map[string]time.Time{"x": pipelineTime(5), "y": pipelineTime(7)}}, pipelineStamp(5)},
-		{"development after a review is when the reviewer was done", item("x", StatusOpen), PipelineFacts{Engagements: []PipelineEngagement{{Item: "x", Start: pipelineTime(2)}}, TestEnded: map[string]time.Time{"x": pipelineTime(4)}, ReviewEnded: map[string]time.Time{"x": pipelineTime(6)}}, pipelineStamp(6)},
-		{"design after a review is when the reviewer was done", Summary{ID: "x", Status: StatusOpen, CreatedAt: created, Agent: "designer"}, PipelineFacts{Engagements: []PipelineEngagement{{Item: "x", Start: pipelineTime(2)}}, Design: map[string]bool{"designer": true}, ReviewEnded: map[string]time.Time{"x": pipelineTime(6)}}, pipelineStamp(6)},
-		{"development is its start when it left a later phase before", item("x", StatusOpen), PipelineFacts{Engagements: []PipelineEngagement{{Item: "x", Start: pipelineTime(4)}}, TestEnded: map[string]time.Time{"x": pipelineTime(3)}, ReviewEnded: map[string]time.Time{"x": pipelineTime(2)}}, pipelineStamp(4)},
-		{"development without a readable start stays null after a test", item("x", StatusOpen), PipelineFacts{Engagements: []PipelineEngagement{{Item: "x"}}, TestEnded: map[string]time.Time{"x": pipelineTime(5)}}, nil},
-		{"review after a test is when the latest job ended", item("x", StatusOpen), PipelineFacts{Engagements: []PipelineEngagement{{Item: "x", Reviewer: true, Start: pipelineTime(3)}}, TestEnded: map[string]time.Time{"x": pipelineTime(5)}, ReviewEnded: map[string]time.Time{"x": pipelineTime(6)}}, pipelineStamp(5)},
+		{"review is the earliest start of a reviewer", item("x", StatusOpen), PipelineFacts{Work: activeEpic, Engagements: []PipelineEngagement{{Item: "x", Start: pipelineTime(3)}, {Item: "x", Reviewer: true, Start: pipelineTime(6)}, {Item: "x", Reviewer: true, Start: pipelineTime(5)}}}, pipelineStamp(5)},
+		{"review without a readable time is null", item("x", StatusOpen), PipelineFacts{Work: activeEpic, Engagements: []PipelineEngagement{{Item: "x", Reviewer: true}}}, nil},
+		{"development after a test is when the latest job ended", item("x", StatusOpen), PipelineFacts{Work: activeEpic, TestEnded: map[string]time.Time{"x": pipelineTime(5), "y": pipelineTime(7)}}, pipelineStamp(5)},
+		{"development after a review is when the reviewer was done", item("x", StatusOpen), PipelineFacts{Work: activeEpic, Engagements: []PipelineEngagement{{Item: "x", Start: pipelineTime(2)}}, TestEnded: map[string]time.Time{"x": pipelineTime(4)}, ReviewEnded: map[string]time.Time{"x": pipelineTime(6)}}, pipelineStamp(6)},
+		{"design after a review is when the reviewer was done", Summary{ID: "x", Status: StatusOpen, CreatedAt: created, Agent: "designer"}, PipelineFacts{Work: activeEpic, Design: map[string]bool{"designer": true}, ReviewEnded: map[string]time.Time{"x": pipelineTime(6)}}, pipelineStamp(6)},
+		{"development is its start when it left a later phase before", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(4)}}}, TestEnded: map[string]time.Time{"x": pipelineTime(3)}, ReviewEnded: map[string]time.Time{"x": pipelineTime(2)}}, pipelineStamp(4)},
+		{"development without a recorded Epic start uses the end of a test", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{}}}, TestEnded: map[string]time.Time{"x": pipelineTime(5)}}, pipelineStamp(5)},
+		{"review after a test is when the latest job ended", item("x", StatusOpen), PipelineFacts{Work: activeEpic, Engagements: []PipelineEngagement{{Item: "x", Reviewer: true, Start: pipelineTime(3)}}, TestEnded: map[string]time.Time{"x": pipelineTime(5)}, ReviewEnded: map[string]time.Time{"x": pipelineTime(6)}}, pipelineStamp(5)},
 		{"queue is the creation", item("x", StatusOpen), PipelineFacts{}, pipelineStamp(1)},
 		{"queue is the latest reopening", item("x", StatusOpen, StatusChange{pipelineTime(2).Format(time.RFC3339), StatusOpen}, StatusChange{pipelineTime(3).Format(time.RFC3339), StatusDone}, StatusChange{pipelineTime(4).Format(time.RFC3339), StatusOpen}), PipelineFacts{}, pipelineStamp(4)},
 		{"queue is the end of the latest Epic period", item("x", StatusOpen), PipelineFacts{Work: Periods{"x": {{Start: pipelineTime(2), End: pipelineTime(6)}, {Start: pipelineTime(3), End: pipelineTime(4)}}}}, pipelineStamp(6)},

@@ -187,7 +187,7 @@ func (s Store) HoldQueue(facts QueueFacts) (Queue, func(), error) {
 	elsewhere := s.OpenElsewhere(waits)
 	var free []queuedItem
 	for _, item := range queued(items) {
-		if inWork[item.ID] && !waiting[item.ID] {
+		if isInWork(inWork[item.ID], waiting[item.ID]) {
 			queue.InWork = append(queue.InWork, QueueInWork{ID: item.ID, Agent: item.Agent})
 			continue
 		}

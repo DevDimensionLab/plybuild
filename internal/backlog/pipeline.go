@@ -110,17 +110,15 @@ type pipelineEntry struct {
 //
 //  1. a done item is prod when facts.Delivered names it, and otherwise
 //     outside the pipeline;
-//  2. an item an active Epic names now is test when facts.Test names it;
-//  3. an item is review when a reviewer works on it;
-//  4. an item is design when an agent works on it and its agent is in
-//     facts.Design, and development when an agent works on it;
-//  5. every other item is queue.
+//  2. an item outside work is queue;
+//  3. an item in work is test when facts.Test names it, review when a
+//     reviewer works on it, design when its agent is in facts.Design,
+//     and development otherwise.
 //
 // Since is when the item came to the phase: the delivery for prod, the
 // earliest job for test, the earliest start of a reviewer's work for review,
-// the earliest start of any work for design and development, where for
-// review, design and development the end of a later phase the item came back
-// from counts when it is later: a test job that ended, or a reviewer done,
+// the start of continuous Epic membership for design and development, or
+// the end of a later test or review when it ended after that start,
 // and for queue the latest of creation, reopening and the end of the latest
 // Epic period. It is nil when that time is unknown.
 //
@@ -136,9 +134,8 @@ func NewPipeline(items []Summary, facts PipelineFacts, limit int) Pipeline {
 func NewPipelineWithLimits(items []Summary, facts PipelineFacts, queueLimit, prodLimit int) Pipeline {
 	phases := map[PipelinePhase][]pipelineEntry{}
 	waits := []PipelineWait{}
-	reviewStarts, workStarts := map[string]time.Time{}, map[string]time.Time{}
+	reviewStarts := map[string]time.Time{}
 	for _, engagement := range facts.Engagements {
-		KeepEarliest(workStarts, engagement.Item, engagement.Start)
 		if engagement.Reviewer {
 			KeepEarliest(reviewStarts, engagement.Item, engagement.Start)
 		}
@@ -156,29 +153,30 @@ func NewPipelineWithLimits(items []Summary, facts PipelineFacts, queueLimit, pro
 		if item.Type != "" {
 			entry.item.Type = &item.Type
 		}
-		named := namedNow(facts.Work[item.ID])
+		epicStart, named := activeEpicStart(facts.Work[item.ID])
 		delivered, isDelivered := facts.Delivered[item.ID]
 		test, testing := facts.Test[item.ID]
 		reviewed, reviewing := reviewStarts[item.ID]
-		worked, working := workStarts[item.ID]
 		switch {
 		case item.Status == StatusDone && !isDelivered:
 			continue
 		case item.Status == StatusDone:
 			entry.item.Phase, entry.since = PipelineProd, delivered
-		case named && testing:
-			entry.item.Phase, entry.since = PipelineTest, test
-		case reviewing:
-			entry.item.Phase, entry.since = PipelineReview, returnedSince(reviewed, facts.TestEnded[item.ID])
-		case working && item.Agent != "" && facts.Design[item.Agent]:
-			entry.item.Phase, entry.since = PipelineDesign, returnedSince(worked, facts.TestEnded[item.ID], facts.ReviewEnded[item.ID])
-		case working:
-			entry.item.Phase, entry.since = PipelineDevelopment, returnedSince(worked, facts.TestEnded[item.ID], facts.ReviewEnded[item.ID])
-		default:
+		case !isInWork(named, item.Phase == PhaseWaitingOnOwner):
 			entry.item.Phase = PipelineQueue
 			entry.created, _ = time.Parse(time.RFC3339Nano, item.CreatedAt)
 			entry.since = queuedSince(entry.created, item.StatusChanges, append(slices.Clip(facts.Work[item.ID]), item.inWork...))
 			entry.priority, _ = strconv.Atoi(string(item.Priority))
+		case testing:
+			entry.item.Phase, entry.since = PipelineTest, test
+		case reviewing:
+			entry.item.Phase, entry.since = PipelineReview, returnedSince(reviewed, facts.TestEnded[item.ID])
+		default:
+			entry.item.Phase = PipelineDevelopment
+			entry.since = slices.MaxFunc([]time.Time{epicStart, facts.TestEnded[item.ID], facts.ReviewEnded[item.ID]}, time.Time.Compare)
+			if item.Agent != "" && facts.Design[item.Agent] {
+				entry.item.Phase = PipelineDesign
+			}
 		}
 		if item.Phase == PhaseWaitingOnItem && item.WaitsOn != nil {
 			target := item.WaitsOn.String()
@@ -256,8 +254,31 @@ func compareKnownFirst(a, b time.Time, latest bool) int {
 	return a.Compare(b)
 }
 
-func namedNow(periods []Period) bool {
-	return slices.ContainsFunc(periods, func(p Period) bool { return p.End.IsZero() })
+func activeEpicStart(periods []Period) (start time.Time, named bool) {
+	previous := map[time.Time][]time.Time{}
+	var starts []time.Time
+	for _, period := range periods {
+		switch {
+		case period.End.IsZero():
+			named = true
+			if !period.Start.IsZero() {
+				starts = append(starts, period.Start.UTC())
+			}
+		case !period.Start.IsZero() && period.Start.Before(period.End):
+			end := period.End.UTC()
+			previous[end] = append(previous[end], period.Start.UTC())
+		}
+	}
+	for len(starts) > 0 {
+		current := starts[len(starts)-1]
+		starts = starts[:len(starts)-1]
+		if start.IsZero() || current.Before(start) {
+			start = current
+		}
+		starts = append(starts, previous[current]...)
+		delete(previous, current)
+	}
+	return start, named
 }
 
 func queuedSince(created time.Time, changes []StatusChange, work []Period) time.Time {
@@ -303,12 +324,12 @@ func PipelineWorkFrom(items []Summary) time.Time {
 func PipelineItems(active ListResult, archive Archive, facts PipelineFacts, readWaitingOnOwner func() map[string]bool) ([]Summary, []InvalidFile, error) {
 	inWork := make(map[string]bool, len(facts.Work))
 	for id, periods := range facts.Work {
-		inWork[id] = namedNow(periods)
+		_, inWork[id] = activeEpicStart(periods)
 	}
 	active.SetPhases(nil, inWork)
-	// Only an item already eligible to wait on another item can have its
-	// dependency hidden by a question to the owner.
-	if slices.ContainsFunc(active.Items, func(item Summary) bool { return item.Phase == PhaseWaitingOnItem }) {
+	if slices.ContainsFunc(active.Items, func(item Summary) bool {
+		return item.Phase == PhaseInWork || item.Phase == PhaseWaitingOnItem
+	}) {
 		if waiting := readWaitingOnOwner(); len(waiting) != 0 {
 			active.SetPhases(waiting, inWork)
 		}
