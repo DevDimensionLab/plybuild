@@ -138,6 +138,35 @@ func TestAFailedCallWriteWarnsAndKeepsTheResult(t *testing.T) {
 	}
 }
 
+func TestMachineCallsWarnsWhenConversionFailsAfterLoggingTheCall(t *testing.T) {
+	dir := callsEnvironment(t)
+	started := time.Date(2027, 1, 2, 0, 10, 0, 0, time.UTC)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "2026-12-31.jsonl"), []byte("not json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	RootCmd.SetErr(&stderr)
+	t.Cleanup(func() { RootCmd.SetErr(nil) })
+
+	recordCall(started, nil, nil, 123)
+
+	var line calls.Line
+	data, err := os.ReadFile(filepath.Join(dir, "2027-01-02.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &line); err != nil || !line.At.Equal(started) || line.StdoutBytes != 123 {
+		t.Fatalf("saved call %+v, %v", line, err)
+	}
+	want := "warning: the call was logged, but older days could not be fully converted:"
+	if !strings.HasPrefix(stderr.String(), want) || !strings.Contains(stderr.String(), "2026-12-31.jsonl") {
+		t.Fatalf("stderr %q, want %q and the failed day", stderr.String(), want)
+	}
+}
+
 func TestMachineCallsNamesCallersFromTheRegisterAndLoopRuns(t *testing.T) {
 	newAssignmentWorkspace(t)
 	dir := callsEnvironment(t)
@@ -152,7 +181,7 @@ func TestMachineCallsNamesCallersFromTheRegisterAndLoopRuns(t *testing.T) {
 		{At: at, Command: "version", Caller: "env:plyapp", DurationMS: 10},
 		{At: at, Command: "version", Caller: calls.Owner, DurationMS: 10},
 	} {
-		if err := calls.Append(dir, line); err != nil {
+		if _, err := calls.Append(dir, line); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -201,17 +230,17 @@ func TestMachineCallsReadsTheChosenPeriodAndBucket(t *testing.T) {
 		err := c.Execute()
 		return out.String(), err
 	}
-	out, err := run("--since", "2h", "--bucket", "15m")
+	out, err := run("--since", "2h", "--bucket", "90m")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !gotTo.Equal(now) || !gotFrom.Equal(now.Add(-2*time.Hour)) || gotBucket != 15*time.Minute {
+	if !gotTo.Equal(now) || !gotFrom.Equal(now.Add(-2*time.Hour)) || gotBucket != 90*time.Minute {
 		t.Fatalf("read %v %v %v", gotFrom, gotTo, gotBucket)
 	}
-	if !strings.Contains(out, "15m") {
+	if !strings.Contains(out, "90m") {
 		t.Fatalf("text %q", out)
 	}
-	for _, args := range [][]string{{"--since", "0s"}, {"--since", "x"}, {"--bucket", "90s"}, {"--bucket", "-30m"}, {"--format", "yaml"}} {
+	for _, args := range [][]string{{"--since", "0s"}, {"--since", "x"}, {"--bucket", "90s"}, {"--bucket", "15m"}, {"--bucket", "45m"}, {"--bucket", "-30m"}, {"--format", "yaml"}} {
 		if _, err := run(args...); err == nil {
 			t.Fatalf("accepted %v", args)
 		}

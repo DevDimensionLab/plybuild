@@ -135,11 +135,16 @@ func recordCall(started time.Time, executed *cobra.Command, err error, stdoutByt
 	line := calls.Line{At: started, Command: command, Caller: calls.Caller(os.Getenv(calls.CallerEnv), os.Getenv(loop.RunIDEnv), actor),
 		DurationMS: time.Since(started).Milliseconds(), Exit: ExitCode(err), Error: calls.ErrorCode(err), StdoutBytes: stdoutBytes}
 	dir, writeErr := callsDirectory()
+	logged := false
 	if writeErr == nil {
-		writeErr = calls.Append(dir, line)
+		logged, writeErr = calls.Append(dir, line)
 	}
 	if writeErr != nil {
-		fmt.Fprintln(RootCmd.ErrOrStderr(), "warning: the call was not logged:", writeErr)
+		warning := "warning: the call was not logged:"
+		if logged {
+			warning = "warning: the call was logged, but older days could not be fully converted:"
+		}
+		fmt.Fprintln(RootCmd.ErrOrStderr(), warning, writeErr)
 	}
 }
 

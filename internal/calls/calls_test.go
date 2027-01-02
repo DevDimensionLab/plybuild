@@ -57,7 +57,7 @@ func TestAppendWritesOneJSONLinePerCallInTheFileOfItsUTCDay(t *testing.T) {
 	first := Line{At: at, Command: "backlog queue list", Caller: "owner", DurationMS: 12, Exit: 0, StdoutBytes: 40}
 	second := Line{At: at.Add(time.Second), Command: "version", Caller: "env:x", DurationMS: 3, Exit: 1, Error: ptr("invalid_arguments")}
 	for _, line := range []Line{first, second} {
-		if err := Append(dir, line); err != nil {
+		if _, err := Append(dir, line); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -75,19 +75,140 @@ func TestAppendWritesOneJSONLinePerCallInTheFileOfItsUTCDay(t *testing.T) {
 	}
 }
 
-func TestCreatingTheDaysFileDeletesDayFilesOlderThanSevenDays(t *testing.T) {
+func TestCreatingTheDaysFileConvertsRecentLinesAndDeletesExpiredFiles(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"2026-12-23.jsonl", "2026-12-24.jsonl", "2026-12-30.jsonl", "notes.txt", "2026-01-01.json"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}\n"), 0o600); err != nil {
+	today := time.Date(2027, 1, 2, 0, 10, 0, 0, time.UTC)
+	for _, name := range []string{"2026-12-28.jsonl", "2026-12-29.counts.jsonl", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("not json\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := Append(dir, Line{At: time.Date(2026, 12, 31, 0, 10, 0, 0, time.UTC), Caller: "owner"}); err != nil {
+	for days := 1; days <= 3; days++ {
+		at := today.AddDate(0, 0, -days)
+		write(t, dir, at.Format("2006-01-02")+".jsonl",
+			Line{At: at, Command: "version", Caller: "codex:session", DurationMS: 1001, StdoutBytes: 4},
+			Line{At: at.Add(time.Minute), Command: "version", Caller: "env:plyapp", DurationMS: 50, StdoutBytes: 7},
+			Line{At: at.Add(time.Hour), Command: "backlog list", Caller: "owner", DurationMS: 200})
+	}
+	from, to := today.AddDate(0, 0, -3).Truncate(24*time.Hour), today.AddDate(0, 0, -1)
+	callerNames := Names{Agent: lookup(map[string]string{"codex:session": "plyapp"})}
+	before := Read(dir, from, to, time.Hour, callerNames)
+	if _, err := Append(dir, Line{At: today, Caller: "owner"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := names(t, dir), []string{"2026-01-01.json", "2026-12-24.jsonl", "2026-12-30.jsonl", "2026-12-31.jsonl", "notes.txt"}; !slices.Equal(got, want) {
+	want := []string{"2026-12-30.counts.jsonl", "2026-12-31.counts.jsonl", "2027-01-01.jsonl", "2027-01-02.jsonl", "notes.txt"}
+	if got := names(t, dir); !slices.Equal(got, want) {
 		t.Fatalf("files %v, want %v", got, want)
 	}
+	after := Read(dir, from, to, time.Hour, callerNames)
+	if !slices.Equal(before.Buckets, after.Buckets) || !slices.Equal(before.Commands, after.Commands) || len(after.Unreadable) != 0 {
+		t.Fatalf("before %+v, after %+v", before, after)
+	}
+	at := today.AddDate(0, 0, -2)
+	write(t, dir, "2026-12-31.jsonl", Line{At: at, Command: "ignored", Caller: "owner"})
+	after = Read(dir, from, to, time.Hour, callerNames)
+	if !slices.Equal(before.Buckets, after.Buckets) || !slices.Equal(before.Commands, after.Commands) {
+		t.Fatalf("read both versions of the same day: %+v", after)
+	}
+}
+
+func TestReadUsesTheSameCallerNamesForLinesAndCounts(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 31, 10, 30, 0, 0, time.UTC)
+	write(t, dir, "2026-12-31.jsonl", Line{At: at, Command: "loop run", Caller: "loop-run:nightly-run"})
+	names := Names{LoopJob: lookup(map[string]string{"nightly-run": "nightly"})}
+	from, to := at, at.Add(time.Hour)
+	before := Read(dir, from, to, HalfHour, names)
+	if len(before.Buckets) != 1 || before.Buckets[0].Caller != "loop:nightly" {
+		t.Fatalf("caller not resolved from the line: %+v", before.Buckets)
+	}
+	if _, err := Append(dir, Line{At: at.AddDate(0, 0, 2), Caller: Owner}); err != nil {
+		t.Fatal(err)
+	}
+	after := Read(dir, from, to, HalfHour, names)
+	if after.Disk.CountsBytes == 0 {
+		t.Fatalf("conversion did not publish counts: %+v", after.Disk)
+	}
+	if !slices.Equal(before.Buckets, after.Buckets) || !slices.Equal(before.Commands, after.Commands) {
+		t.Fatalf("lines gave %+v; counts gave %+v", before.Buckets, after.Buckets)
+	}
+}
+
+func TestCreatingTheDaysFilePreservesAlreadyPublishedCounts(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 31, 10, 30, 0, 0, time.UTC)
+	original := Line{At: at, Command: "version", Caller: Owner}
+	late := Line{At: at, Command: "backlog list", Caller: Owner}
+	today := at.AddDate(0, 0, 2)
+	for _, line := range []Line{original, {At: today, Caller: Owner}, late, {At: today.AddDate(0, 0, 1), Caller: Owner}} {
+		if _, err := Append(dir, line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := Read(dir, at, at.Add(time.Hour), HalfHour, Names{})
+	if len(report.Commands) != 1 || report.Commands[0].Command != original.Command || report.Commands[0].Calls != 1 {
+		t.Fatalf("published count changed: %+v", report.Commands)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "2026-12-31.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("line file was not removed: %v", err)
+	}
+}
+
+func TestReadIncludesTheWholeOverlappingCountButFiltersLinesByTime(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 31, 10, 30, 0, 0, time.UTC)
+	write(t, dir, "2026-12-31.jsonl",
+		Line{At: at.Add(-time.Minute), Command: "previous", Caller: Owner},
+		Line{At: at, Command: "version", Caller: Owner},
+		Line{At: at.Add(10 * time.Minute), Command: "version", Caller: Owner},
+	)
+	from := at.Add(5 * time.Minute)
+	today := at.AddDate(0, 0, 2)
+	lines := Read(dir, from, today, HalfHour, Names{})
+	if len(lines.Buckets) != 1 || lines.Buckets[0].Calls != 1 {
+		t.Fatalf("line buckets %+v", lines.Buckets)
+	}
+	if _, err := Append(dir, Line{At: today, Command: "today", Caller: Owner}); err != nil {
+		t.Fatal(err)
+	}
+	report := Read(dir, from, today.Add(-time.Second), HalfHour, Names{})
+	want := Bucket{Start: "2026-12-31T10:30:00Z", Caller: Owner, Calls: 2, Durations: Durations{Under50MS: 2}}
+	if len(report.Buckets) != 1 || report.Buckets[0] != want || report.From != from.Format(time.RFC3339) {
+		t.Fatalf("count report %+v, want bucket %+v", report, want)
+	}
+	disk := DiskUsage{
+		LinesBytes:  fileBytes(t, filepath.Join(dir, "2027-01-02.jsonl")),
+		CountsBytes: fileBytes(t, filepath.Join(dir, "2026-12-31.counts.jsonl")),
+	}
+	if report.Disk != disk {
+		t.Fatalf("disk %+v, want %+v", report.Disk, disk)
+	}
+}
+
+func TestFailedConversionKeepsTheLines(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 31, 10, 30, 0, 0, time.UTC)
+	write(t, dir, "2026-12-31.jsonl", Line{At: at, Command: "version", Caller: Owner})
+	target := filepath.Join(dir, "2026-12-31.counts.jsonl")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if logged, err := Append(dir, Line{At: at.AddDate(0, 0, 2), Command: "today", Caller: Owner}); !logged || err == nil {
+		t.Fatalf("expected a logged call and conversion error, got logged %t, error %v", logged, err)
+	}
+	want := []string{"2026-12-31.counts.jsonl", "2026-12-31.jsonl", "2027-01-02.jsonl"}
+	if got := names(t, dir); !slices.Equal(got, want) {
+		t.Fatalf("files %v, want %v", got, want)
+	}
+}
+
+func fileBytes(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
 }
 
 func TestAppendingToAnExistingDaysFileDeletesNothing(t *testing.T) {
@@ -97,7 +218,7 @@ func TestAppendingToAnExistingDaysFileDeletesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := Append(dir, Line{At: time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC), Caller: "owner"}); err != nil {
+	if _, err := Append(dir, Line{At: time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC), Caller: "owner"}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := names(t, dir), []string{"2026-12-01.jsonl", "2026-12-31.jsonl"}; !slices.Equal(got, want) {
@@ -110,8 +231,8 @@ func TestAppendFailsWhenTheDirectoryCannotBeMade(t *testing.T) {
 	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Append(filepath.Join(blocker, "calls"), Line{At: time.Now(), Caller: "owner"}); err == nil {
-		t.Fatal("Append into a file succeeded")
+	if logged, err := Append(filepath.Join(blocker, "calls"), Line{At: time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC), Caller: "owner"}); logged || err == nil {
+		t.Fatalf("expected a failed write, got logged %t, error %v", logged, err)
 	}
 }
 
@@ -139,13 +260,13 @@ func TestReadCountsCallsPerBucketAndCallerName(t *testing.T) {
 		t.Fatalf("header %+v", report)
 	}
 	wantBuckets := []Bucket{
-		{Start: "2026-12-31T10:00:00Z", Caller: "claude:gone", Calls: 1},
-		{Start: "2026-12-31T10:00:00Z", Caller: "kall-logg-bygg", Calls: 1},
-		{Start: "2026-12-31T10:00:00Z", Caller: "loop", Calls: 1},
-		{Start: "2026-12-31T10:00:00Z", Caller: "loop:nightly", Calls: 1},
-		{Start: "2026-12-31T10:00:00Z", Caller: "owner", Calls: 1},
-		{Start: "2026-12-31T10:00:00Z", Caller: "plyapp", Calls: 2},
-		{Start: "2026-12-31T10:30:00Z", Caller: "plyapp", Calls: 1},
+		{Start: "2026-12-31T10:00:00Z", Caller: "claude:gone", Calls: 1, Durations: Durations{MS50To200: 1}},
+		{Start: "2026-12-31T10:00:00Z", Caller: "kall-logg-bygg", Calls: 1, Durations: Durations{MS50To200: 1}},
+		{Start: "2026-12-31T10:00:00Z", Caller: "loop", Calls: 1, Durations: Durations{Under50MS: 1}},
+		{Start: "2026-12-31T10:00:00Z", Caller: "loop:nightly", Calls: 1, Durations: Durations{Under50MS: 1}},
+		{Start: "2026-12-31T10:00:00Z", Caller: "owner", Calls: 1, Durations: Durations{Under50MS: 1}},
+		{Start: "2026-12-31T10:00:00Z", Caller: "plyapp", Calls: 2, Durations: Durations{Under50MS: 2}},
+		{Start: "2026-12-31T10:30:00Z", Caller: "plyapp", Calls: 1, Durations: Durations{Under50MS: 1}},
 	}
 	if !slices.Equal(report.Buckets, wantBuckets) {
 		t.Fatalf("buckets\n%+v\nwant\n%+v", report.Buckets, wantBuckets)
@@ -155,12 +276,12 @@ func TestReadCountsCallsPerBucketAndCallerName(t *testing.T) {
 	}
 }
 
-func TestReadGivesMeanAndNearestRankP95PerCommandAndCaller(t *testing.T) {
+func TestReadGivesRoundedMeanAndDurationCategoriesPerCommandAndCaller(t *testing.T) {
 	dir := t.TempDir()
 	base := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
 	var lines []Line
-	for i := 1; i <= 20; i++ {
-		lines = append(lines, Line{At: base.Add(time.Duration(i) * time.Second), Command: "version", Caller: "owner", DurationMS: int64(i * 10), StdoutBytes: 5})
+	for _, d := range []int64{49, 50, 199, 200, 999, 1000, 4999, 5000} {
+		lines = append(lines, Line{At: base, Command: "version", Caller: "owner", DurationMS: d, StdoutBytes: 5})
 	}
 	lines = append(lines,
 		Line{At: base, Command: "version", Caller: "env:x", DurationMS: 3, StdoutBytes: 1},
@@ -168,14 +289,20 @@ func TestReadGivesMeanAndNearestRankP95PerCommandAndCaller(t *testing.T) {
 		Line{At: base, Command: "inbox list", Caller: "owner", DurationMS: 9},
 	)
 	write(t, dir, "2026-12-31.jsonl", lines...)
-	report := Read(dir, base, base.Add(time.Hour), 30*time.Minute, Names{})
+	report := Read(dir, base, base.Add(time.Hour), HalfHour, Names{})
 	want := []Command{
-		{Command: "version", Caller: "owner", Calls: 20, MeanMS: 105, P95MS: 190, StdoutBytes: 100},
-		{Command: "version", Caller: "x", Calls: 2, MeanMS: 4, P95MS: 4, StdoutBytes: 2},
-		{Command: "inbox list", Caller: "owner", Calls: 1, MeanMS: 9, P95MS: 9, StdoutBytes: 0},
+		{Command: "version", Caller: "owner", Calls: 8, MeanMS: 1562, StdoutBytes: 40,
+			Durations: Durations{Under50MS: 1, MS50To200: 2, MS200To1S: 2, S1To5: 2, S5AndOver: 1}},
+		{Command: "version", Caller: "x", Calls: 2, MeanMS: 4, StdoutBytes: 2, Durations: Durations{Under50MS: 2}},
+		{Command: "inbox list", Caller: "owner", Calls: 1, MeanMS: 9, Durations: Durations{Under50MS: 1}},
 	}
 	if !slices.Equal(report.Commands, want) {
 		t.Fatalf("commands\n%+v\nwant\n%+v", report.Commands, want)
+	}
+	wantBucket := Bucket{Start: "2026-12-31T10:00:00Z", Caller: "owner", Calls: 9,
+		Durations: Durations{Under50MS: 2, MS50To200: 2, MS200To1S: 2, S1To5: 2, S5AndOver: 1}}
+	if len(report.Buckets) != 2 || report.Buckets[0] != wantBucket {
+		t.Fatalf("buckets %+v, want owner bucket %+v", report.Buckets, wantBucket)
 	}
 }
 
@@ -185,8 +312,8 @@ func TestReadSpansTheDayFilesOfThePeriod(t *testing.T) {
 	write(t, dir, "2026-12-31.jsonl", Line{At: time.Date(2026, 12, 31, 0, 10, 0, 0, time.UTC), Command: "version", Caller: "owner"})
 	report := Read(dir, time.Date(2026, 12, 30, 23, 0, 0, 0, time.UTC), time.Date(2026, 12, 31, 1, 0, 0, 0, time.UTC), time.Hour, Names{})
 	want := []Bucket{
-		{Start: "2026-12-30T23:00:00Z", Caller: "owner", Calls: 1},
-		{Start: "2026-12-31T00:00:00Z", Caller: "owner", Calls: 1},
+		{Start: "2026-12-30T23:00:00Z", Caller: "owner", Calls: 1, Durations: Durations{Under50MS: 1}},
+		{Start: "2026-12-31T00:00:00Z", Caller: "owner", Calls: 1, Durations: Durations{Under50MS: 1}},
 	}
 	if !slices.Equal(report.Buckets, want) {
 		t.Fatalf("buckets %+v", report.Buckets)
@@ -229,19 +356,19 @@ func TestReadWithoutFilesGivesEmptyLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"kind":"PlyMachineCalls@1","schema_version":1,"from":"2026-12-30T00:00:00Z","to":"2026-12-31T00:00:00Z","bucket_minutes":30,"buckets":[],"commands":[],"unreadable":[]}`; string(data) != want {
+	if want := `{"kind":"PlyMachineCalls@1","schema_version":1,"from":"2026-12-30T00:00:00Z","to":"2026-12-31T00:00:00Z","bucket_minutes":30,"buckets":[],"commands":[],"unreadable":[],"disk":{"lines_bytes":0,"counts_bytes":0}}`; string(data) != want {
 		t.Fatalf("got %s", data)
 	}
 }
 
 func TestTextShowsBucketsCommandsAndUnreadable(t *testing.T) {
 	report := Report{From: "2026-12-31T10:00:00Z", To: "2026-12-31T11:00:00Z", BucketMinutes: 30,
-		Buckets:    []Bucket{{Start: "2026-12-31T10:00:00Z", Caller: "plyapp", Calls: 2}},
-		Commands:   []Command{{Command: "version", Caller: "plyapp", Calls: 2, MeanMS: 4, P95MS: 5, StdoutBytes: 30}},
+		Buckets:    []Bucket{{Start: "2026-12-31T10:00:00Z", Caller: "plyapp", Calls: 2, Durations: Durations{Under50MS: 2}}},
+		Commands:   []Command{{Command: "version", Caller: "plyapp", Calls: 2, MeanMS: 4, StdoutBytes: 30}},
 		Unreadable: []Unreadable{{File: "/s/2026-12-31.jsonl", Line: ptr(3)}, {File: "/s/2026-12-30.jsonl"}},
 	}
 	text := report.Text()
-	for _, want := range []string{"2026-12-31T10:00:00Z", "30m", "plyapp", "version", "/s/2026-12-31.jsonl:3", "/s/2026-12-30.jsonl"} {
+	for _, want := range []string{"2026-12-31T10:00:00Z", "30m", "plyapp", "version", "<50ms", "50–200ms", "200ms–1s", "1–5s", "≥5s", "/s/2026-12-31.jsonl:3", "/s/2026-12-30.jsonl"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("text lacks %q:\n%s", want, text)
 		}
