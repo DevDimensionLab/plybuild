@@ -125,6 +125,11 @@ func (s Store) WithApproval(approval *Approval) Store {
 	return s
 }
 
+func (s Store) WithClock(now func() time.Time) Store {
+	s.now = now
+	return s
+}
+
 const DeliveryDirectory = ".delivery"
 
 const (

@@ -3,8 +3,10 @@ package workmeasure
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -93,8 +95,8 @@ func TestClaudeUsageCountsEachMessageOnceAcrossLinesAndSubagentFiles(t *testing.
 	writeSession(t, claudeFile(s.Claude, "other"), claudeMessage(0, "/other", "msg_other", 7, 7, 7, 7))
 
 	got, err := readUsage(t, s, "claude:one")
-	want := SessionUsage{Total: 1115 + 2004 + 4 + 410 + 31 + 1, FirstUsageAt: at(30).UTC(), StartDir: "/copy", AtRest: true}
-	if err != nil || got != want {
+	want := SessionUsage{Total: 1115 + 2004 + 4 + 410 + 31 + 1, Amounts: TokenAmounts{Input: new(int64(17)), Output: new(int64(18))}, FirstUsageAt: at(30).UTC(), StartDir: "/copy", AtRest: true}
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, %v; want %+v", got, err, want)
 	}
 }
@@ -111,7 +113,7 @@ func TestCodexUsageIsTheLatestCumulativeTotal(t *testing.T) {
 	)
 	writeSession(t, codexFile(s.Codex, "thread-10"), codexStart(0, "/other"), codexTotal(1, 2))
 	got, err := readUsage(t, s, "codex:thread-1")
-	if want := (SessionUsage{Total: 5960, FirstUsageAt: at(20).UTC(), StartDir: "/copy", AtRest: true}); err != nil || got != want {
+	if want := (SessionUsage{Total: 5960, Amounts: TokenAmounts{Input: new(int64(5960)), CacheRead: new(int64(0)), Output: new(int64(0))}, FirstUsageAt: at(20).UTC(), StartDir: "/copy", AtRest: true}); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, %v; want %+v", got, err, want)
 	}
 }
@@ -256,5 +258,33 @@ func TestSystemSessionsFollowTheProvidersOwnVariables(t *testing.T) {
 	env["CLAUDE_CONFIG_DIR"], env["CODEX_HOME"] = "/c", "/x"
 	if got, want := SystemSessions(getenv), (Sessions{Claude: "/c", Codex: "/x"}); got != want {
 		t.Fatalf("overrides: %+v", got)
+	}
+}
+
+func TestClaudeUsagePricesDeduplicatedMessagesByTheirOwnOsloDateAndModel(t *testing.T) {
+	claude := Sessions{Claude: t.TempDir()}
+	line := func(at, id, model string, input, create, read, output int) string {
+		return fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":%q,"model":%q,"stop_reason":"end_turn","usage":{"input_tokens":%d,"cache_creation_input_tokens":%d,"cache_read_input_tokens":%d,"output_tokens":%d,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":%d}}}}`+"\n",
+			at, id, model, input, create, read, output, create)
+	}
+	main := claudeFile(claude.Claude, "priced")
+	writeSession(t, main,
+		line("2027-01-01T22:59:59Z", "a", "claude-opus-5-5", 100, 200, 300, 400),
+		line("2027-01-01T23:00:01Z", "a", "claude-opus-5-5", 100, 200, 300, 400),
+		line("2027-01-01T23:00:02Z", "b", "claude-sonnet-5-5", 200, 0, 0, 100))
+	got, err := readUsage(t, claude, "claude:priced")
+	if err != nil || got.Total != 1300 || got.Amounts.CostUSD == nil || math.Abs(*got.Amounts.CostUSD-0.01146) > 1e-12 {
+		t.Fatalf("usage = %+v, error = %v, want total 1300 and price 0.01146", got, err)
+	}
+}
+
+func TestClaudeZeroTokenSyntheticMessageDoesNotHideTheSessionPrice(t *testing.T) {
+	sessions := Sessions{Claude: t.TempDir()}
+	writeSession(t, claudeFile(sessions.Claude, "priced"),
+		`{"type":"assistant","timestamp":"2027-01-02T10:00:00Z","message":{"id":"error","model":"<synthetic>","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}`+"\n",
+		`{"type":"assistant","timestamp":"2027-01-02T10:00:01Z","message":{"id":"answer","model":"claude-opus-5-5","stop_reason":"end_turn","usage":{"input_tokens":100,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":50}}}`+"\n")
+	got, err := readUsage(t, sessions, "claude:priced")
+	if err != nil || got.Total != 150 || got.Amounts.CostUSD == nil || math.Abs(*got.Amounts.CostUSD-0.0014) > 1e-12 {
+		t.Fatalf("usage = %+v, error = %v, want total 150 and cost 0.0014", got, err)
 	}
 }

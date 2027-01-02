@@ -80,6 +80,7 @@ type Reading struct {
 	StartModel   string
 	Files        []FileMarks
 	Held         []HeldDays
+	Events       []Event
 }
 
 type holders struct {
@@ -126,11 +127,12 @@ func Read(actor string, files []string, zone *time.Location, prefixes []int) (Re
 	for i, file := range files {
 		markers[i] = &marker{hash: sha256.New(), wanted: prefixes, marks: FileMarks{Path: file}}
 	}
+	var events []Event
 	switch provider, _, _ := strings.Cut(actor, ":"); provider {
 	case providerClaude:
-		err = readClaude(files, &sums, markers, zone)
+		err = readClaude(files, &sums, markers, zone, &events)
 	case providerCodex:
-		err = readCodex(files, &sums, markers, zone)
+		err = readCodex(files, &sums, markers, zone, &events)
 	default:
 		err = workmeasure.UsageUnsupportedProvider
 	}
@@ -142,7 +144,8 @@ func Read(actor string, files []string, zone *time.Location, prefixes []int) (Re
 		return Reading{}, err
 	}
 	slices.SortFunc(sums, func(a, b *holders) int { return slices.Compare(a.files, b.files) })
-	reading := Reading{FirstEventAt: first, StartModel: model}
+	slices.SortStableFunc(events, compareEvents)
+	reading := Reading{FirstEventAt: first, StartModel: model, Events: events}
 	for _, marker := range markers {
 		reading.Files = append(reading.Files, marker.marks)
 	}
@@ -164,8 +167,8 @@ func StartModel(actor string, files []string) (string, error) {
 	var err error
 	switch provider, _, _ := strings.Cut(actor, ":"); provider {
 	case providerClaude:
-		err = eachClaudeMessage(files[0], func(_ string, message claudeMessage) error {
-			if message.model == claudeNoModel {
+		err = eachClaudeMessage(files[0], nil, func(_ string, message claudeMessage) error {
+			if message.model == workmeasure.ClaudeNoModel {
 				return nil
 			}
 			model = message.model
@@ -300,13 +303,20 @@ func negative(values ...*int64) bool {
 	return slices.ContainsFunc(values, func(value *int64) bool { return value != nil && *value < 0 })
 }
 
-const claudeNoModel = "<synthetic>"
-
 type claudeUsage struct {
-	Input         *int64 `json:"input_tokens"`
-	CacheCreation *int64 `json:"cache_creation_input_tokens"`
-	CacheRead     *int64 `json:"cache_read_input_tokens"`
-	Output        *int64 `json:"output_tokens"`
+	Input         *int64  `json:"input_tokens"`
+	CacheCreation *int64  `json:"cache_creation_input_tokens"`
+	CacheRead     *int64  `json:"cache_read_input_tokens"`
+	Output        *int64  `json:"output_tokens"`
+	Speed         *string `json:"speed"`
+	InferenceGeo  *string `json:"inference_geo"`
+	CacheDetails  struct {
+		FiveMinutes *int64 `json:"ephemeral_5m_input_tokens"`
+		OneHour     *int64 `json:"ephemeral_1h_input_tokens"`
+	} `json:"cache_creation"`
+	OutputDetails struct {
+		Thinking *int64 `json:"thinking_tokens"`
+	} `json:"output_tokens_details"`
 }
 
 type claudeMessage struct {
@@ -316,12 +326,23 @@ type claudeMessage struct {
 	files []int
 }
 
-func eachClaudeMessage(file string, visit func(id string, message claudeMessage) error) error {
-	return eachCompleteLine(file, [][]byte{[]byte(`"assistant"`)}, func(line []byte) error {
+func eachClaudeMessage(file string, compact func(time.Time, Compaction), visit func(id string, message claudeMessage) error) error {
+	markers := [][]byte{[]byte(`"assistant"`)}
+	if compact != nil {
+		markers = append(markers, []byte(`"compact_boundary"`))
+	}
+	return eachCompleteLine(file, markers, func(line []byte) error {
 		var entry struct {
 			Type      string `json:"type"`
 			Timestamp string `json:"timestamp"`
-			Message   *struct {
+			Subtype   string `json:"subtype"`
+			Metadata  struct {
+				Trigger    string `json:"trigger"`
+				PreTokens  *int64 `json:"preTokens"`
+				PostTokens *int64 `json:"postTokens"`
+				DurationMS *int64 `json:"durationMs"`
+			} `json:"compactMetadata"`
+			Message *struct {
 				ID    string       `json:"id"`
 				Model string       `json:"model"`
 				Usage *claudeUsage `json:"usage"`
@@ -329,6 +350,14 @@ func eachClaudeMessage(file string, visit func(id string, message claudeMessage)
 		}
 		if err := json.Unmarshal(line, &entry); err != nil {
 			return workmeasure.UsageUnknownFormat
+		}
+		if compact != nil && entry.Type == "system" && entry.Subtype == "compact_boundary" {
+			at, err := time.Parse(time.RFC3339Nano, entry.Timestamp)
+			meta := entry.Metadata
+			if err != nil || negative(meta.PreTokens, meta.PostTokens, meta.DurationMS) {
+				return workmeasure.UsageUnknownFormat
+			}
+			compact(at, Compaction{Trigger: meta.Trigger, PreTokens: meta.PreTokens, PostTokens: meta.PostTokens, DurationMS: meta.DurationMS})
 		}
 		if entry.Type != "assistant" {
 			return nil
@@ -343,10 +372,13 @@ func eachClaudeMessage(file string, visit func(id string, message claudeMessage)
 	})
 }
 
-func readClaude(files []string, sums *holdings, markers []*marker, zone *time.Location) error {
+func readClaude(files []string, sums *holdings, markers []*marker, zone *time.Location, events *[]Event) error {
 	messages := map[string]claudeMessage{}
 	for i, file := range files {
-		err := eachClaudeMessage(file, func(id string, message claudeMessage) error {
+		compact := func(at time.Time, compaction Compaction) {
+			*events = append(*events, Event{At: at, File: file, Compaction: &compaction})
+		}
+		err := eachClaudeMessage(file, compact, func(id string, message claudeMessage) error {
 			message.files = messages[id].files
 			if !slices.Contains(message.files, i) {
 				message.files = append(slices.Clone(message.files), i)
@@ -359,14 +391,22 @@ func readClaude(files []string, sums *holdings, markers []*marker, zone *time.Lo
 			return err
 		}
 	}
-	for _, message := range messages {
+	for id, message := range messages {
 		usage := message.usage
 		fresh := sumOf(usage.Input, usage.CacheCreation, usage.Output)
 		total := sumOf(fresh, usage.CacheRead)
-		if message.model == claudeNoModel && total != nil && *total == 0 {
+		if workmeasure.IsClaudeZeroTokenSynthetic(message.model, total) {
 			continue
 		}
 		sums.of(message.files).add(message.at, zone, message.model, fresh, usage.CacheRead, total)
+		call := Call{ID: id, Model: message.model, Input: usage.Input, CacheWrite: usage.CacheCreation,
+			CacheWrite5m: usage.CacheDetails.FiveMinutes, CacheWrite1h: usage.CacheDetails.OneHour,
+			CacheRead: usage.CacheRead, Output: usage.Output, Thinking: usage.OutputDetails.Thinking,
+			Speed: usage.Speed, InferenceGeo: usage.InferenceGeo}
+		if negative(call.CacheWrite5m, call.CacheWrite1h, call.Thinking) {
+			return workmeasure.UsageUnknownFormat
+		}
+		*events = append(*events, Event{At: message.at, File: files[message.files[0]], Call: &call})
 	}
 	return nil
 }
@@ -376,6 +416,12 @@ type codexTotals struct {
 	Cached *int64 `json:"cached_input_tokens"`
 	Output *int64 `json:"output_tokens"`
 	Total  *int64 `json:"total_tokens"`
+}
+
+type codexUsage struct {
+	codexTotals
+	CacheWrite *int64 `json:"cache_write_input_tokens"`
+	Thinking   *int64 `json:"reasoning_output_tokens"`
 }
 
 type codexCounter struct {
@@ -396,12 +442,12 @@ func (c *codexCounter) growth(now *int64) *int64 {
 type codexEvent struct {
 	at        time.Time
 	turnModel *string
-	totals    *codexTotals
+	totals    *codexUsage
 	identity  string
 }
 
 func eachCodexEvent(file string, visit func(codexEvent) error) error {
-	return eachCompleteLine(file, [][]byte{[]byte(`"token_count"`), []byte(`"turn_context"`)}, func(line []byte) error {
+	return eachCompleteLine(file, [][]byte{[]byte(`"token_count"`), []byte(`"turn_context"`), []byte(`"compacted"`)}, func(line []byte) error {
 		var entry struct {
 			Timestamp string `json:"timestamp"`
 			Type      string `json:"type"`
@@ -409,12 +455,19 @@ func eachCodexEvent(file string, visit func(codexEvent) error) error {
 				Type  string `json:"type"`
 				Model string `json:"model"`
 				Info  *struct {
-					Total *codexTotals `json:"total_token_usage"`
+					Total *codexUsage `json:"total_token_usage"`
 				} `json:"info"`
 			} `json:"payload"`
 		}
 		if err := json.Unmarshal(line, &entry); err != nil {
 			return workmeasure.UsageUnknownFormat
+		}
+		if entry.Type == "compacted" {
+			at, err := time.Parse(time.RFC3339Nano, entry.Timestamp)
+			if err != nil {
+				return workmeasure.UsageUnknownFormat
+			}
+			return visit(codexEvent{at: at})
 		}
 		if entry.Type == "turn_context" {
 			return visit(codexEvent{turnModel: &entry.Payload.Model})
@@ -426,7 +479,7 @@ func eachCodexEvent(file string, visit func(codexEvent) error) error {
 		if err != nil || entry.Payload.Info.Total == nil {
 			return workmeasure.UsageUnknownFormat
 		}
-		identity, err := json.Marshal(entry.Payload.Info.Total)
+		identity, err := json.Marshal(entry.Payload.Info.Total.codexTotals)
 		if err != nil {
 			return workmeasure.UsageUnknownFormat
 		}
@@ -434,9 +487,10 @@ func eachCodexEvent(file string, visit func(codexEvent) error) error {
 	})
 }
 
-func readCodex(files []string, sums *holdings, markers []*marker, zone *time.Location) error {
+func readCodex(files []string, sums *holdings, markers []*marker, zone *time.Location, events *[]Event) error {
 	var model string
 	input, cached, output, total := newCodexCounter(), newCodexCounter(), newCodexCounter(), newCodexCounter()
+	cacheWrite, thinking := newCodexCounter(), newCodexCounter()
 	for i, file := range files {
 		err := eachCodexEvent(file, func(event codexEvent) error {
 			if event.turnModel != nil {
@@ -444,6 +498,11 @@ func readCodex(files []string, sums *holdings, markers []*marker, zone *time.Loc
 				return nil
 			}
 			now := event.totals
+			if now == nil {
+				*events = append(*events, Event{At: event.at, File: file, Compaction: &Compaction{}})
+				return nil
+			}
+			write, thought := cacheWrite.growth(now.CacheWrite), thinking.growth(now.Thinking)
 			markers[i].add(event.identity)
 			in, cache, out, sum := input.growth(now.Input), cached.growth(now.Cached), output.growth(now.Output), total.growth(now.Total)
 			if sum == nil {
@@ -459,10 +518,24 @@ func readCodex(files []string, sums *holdings, markers []*marker, zone *time.Loc
 			if sum == nil || *sum == 0 {
 				return nil
 			}
+			dailyCache := cache
 			if fresh == nil {
-				cache = nil
+				dailyCache = nil
 			}
-			sums.of([]int{i}).add(event.at, zone, model, fresh, cache, sum)
+			sums.of([]int{i}).add(event.at, zone, model, fresh, dailyCache, sum)
+			var uncached *int64
+			if in != nil && cache != nil {
+				uncached = new(*in - *cache)
+				if write != nil {
+					*uncached -= *write
+				}
+			}
+			if negative(uncached, write, thought) {
+				return workmeasure.UsageUnknownFormat
+			}
+			call := Call{ID: event.identity, Model: model, Input: uncached, CacheRead: cache,
+				CacheWrite: write, Output: out, Thinking: thought}
+			*events = append(*events, Event{At: event.at, File: file, Call: &call})
 			return nil
 		})
 		if err != nil {

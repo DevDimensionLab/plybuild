@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -333,5 +334,102 @@ func TestAFileBeginsWithTheMessagesOfAnEarlierReading(t *testing.T) {
 		if err != nil || other.Files[0].BeginsWith(earlier) {
 			t.Fatalf("%s: a file with other content begins with %+v, %v", actor, earlier, err)
 		}
+	}
+}
+
+func TestCallsExplainDailyRowsAndKeepCompactionMeasurements(t *testing.T) {
+	tests := []struct {
+		provider     string
+		lines        []string
+		helper       string
+		wantCalls    []Call
+		wantBoundary Compaction
+	}{
+		{
+			provider: providerClaude,
+			lines: []string{
+				claudeLine("m1", "opus", "2026-12-30T22:59:00Z", 10, 25, 30, 5),
+				`{"type":"assistant","timestamp":"2026-12-30T22:59:01Z","message":{"id":"m1","model":"opus","usage":{"input_tokens":10,"cache_creation_input_tokens":25,"cache_read_input_tokens":30,"output_tokens":7,"cache_creation":{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":20},"output_tokens_details":{"thinking_tokens":3},"speed":"fast","inference_geo":"us"}}}`,
+				`{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-30T22:59:05Z","compactMetadata":{"trigger":"auto","preTokens":65,"postTokens":21,"durationMs":500}}`,
+				claudeLine("m2", "opus", "2026-12-30T23:00:01Z", 3, 0, 15, 2),
+			},
+			helper: claudeLine("h1", "haiku", "2026-12-30T23:00:02Z", 2, 0, 0, 4),
+			wantCalls: []Call{
+				{ID: "m1", Model: "opus", Input: new(int64(10)), CacheWrite: new(int64(25)), CacheWrite5m: new(int64(5)), CacheWrite1h: new(int64(20)), CacheRead: new(int64(30)), Output: new(int64(7)), Thinking: new(int64(3)), Speed: new("fast"), InferenceGeo: new("us")},
+				{ID: "m2", Model: "opus", Input: new(int64(3)), CacheWrite: new(int64(0)), CacheRead: new(int64(15)), Output: new(int64(2))},
+				{ID: "h1", Model: "haiku", Input: new(int64(2)), CacheWrite: new(int64(0)), CacheRead: new(int64(0)), Output: new(int64(4))},
+			},
+			wantBoundary: Compaction{Trigger: "auto", PreTokens: new(int64(65)), PostTokens: new(int64(21)), DurationMS: new(int64(500))},
+		},
+		{
+			provider: providerCodex,
+			lines: []string{
+				codexModel("2026-12-30T22:58:00Z", "astra"),
+				`{"type":"event_msg","timestamp":"2026-12-30T22:59:01Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":10,"total_tokens":110,"cache_write_input_tokens":5,"reasoning_output_tokens":3}}}}`,
+				`{"type":"compacted","timestamp":"2026-12-30T22:59:05Z","payload":{}}`,
+				codexModel("2026-12-30T23:00:00Z", "nova"),
+				`{"type":"event_msg","timestamp":"2026-12-30T23:00:01Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"cached_input_tokens":130,"output_tokens":30,"total_tokens":230,"cache_write_input_tokens":8,"reasoning_output_tokens":8}}}}`,
+			},
+			wantCalls: []Call{
+				{ID: `2026-12-30T22:59:01Z {"input_tokens":100,"cached_input_tokens":60,"output_tokens":10,"total_tokens":110}`, Model: "astra", Input: new(int64(35)), CacheWrite: new(int64(5)), CacheRead: new(int64(60)), Output: new(int64(10)), Thinking: new(int64(3))},
+				{ID: `2026-12-30T23:00:01Z {"input_tokens":200,"cached_input_tokens":130,"output_tokens":30,"total_tokens":230}`, Model: "nova", Input: new(int64(27)), CacheWrite: new(int64(3)), CacheRead: new(int64(70)), Output: new(int64(20)), Thinking: new(int64(5))},
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.provider, func(t *testing.T) {
+			dir := t.TempDir()
+			main := filepath.Join(dir, "main.jsonl")
+			files := []string{main}
+			writeLines(t, main, tc.lines...)
+			if tc.helper != "" {
+				helper := filepath.Join(dir, "main", "subagents", "helper.jsonl")
+				writeLines(t, helper, tc.helper)
+				files = append(files, helper)
+			}
+			zone := oslo(t)
+			reading, err := Read(tc.provider+":session", files, zone, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := len(reading.Events), len(tc.wantCalls)+1; got != want {
+				t.Fatalf("events = %d, want %d", got, want)
+			}
+			var calls []Call
+			var boundaries []Compaction
+			sums := tally{}
+			for i, event := range reading.Events {
+				wantFile := main
+				if tc.helper != "" && i == len(reading.Events)-1 {
+					wantFile = files[1]
+				}
+				if event.File != wantFile {
+					t.Errorf("file = %q, want %q", event.File, wantFile)
+				}
+				if event.Compaction != nil {
+					if at := event.At.UTC().Format(time.RFC3339); at != "2026-12-30T22:59:05Z" {
+						t.Errorf("compaction time = %s", at)
+					}
+					boundaries = append(boundaries, *event.Compaction)
+					continue
+				}
+				if event.Call == nil {
+					t.Fatal("event has no call or compaction")
+				}
+				call := *event.Call
+				calls = append(calls, call)
+				fresh := sumOf(call.Input, call.CacheWrite, call.Output)
+				sums.add(event.At, zone, call.Model, fresh, call.CacheRead, sumOf(fresh, call.CacheRead))
+			}
+			if !reflect.DeepEqual(calls, tc.wantCalls) {
+				t.Errorf("calls = %+v, want %+v", calls, tc.wantCalls)
+			}
+			if !reflect.DeepEqual(boundaries, []Compaction{tc.wantBoundary}) {
+				t.Errorf("compactions = %+v, want %+v", boundaries, tc.wantBoundary)
+			}
+			if got, want := sums.days(), allFiles(reading); !reflect.DeepEqual(got, want) {
+				t.Errorf("call totals = %+v, want daily rows %+v", got, want)
+			}
+		})
 	}
 }

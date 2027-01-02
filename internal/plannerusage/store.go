@@ -165,6 +165,9 @@ func (s Store) Record(round Round) (err error) {
 		measured.MeasuredSince = at
 	}
 	from := FirstDate(at, round.Zone)
+	if err := s.dropCallsBefore(from.Format(time.DateOnly)); err != nil {
+		return err
+	}
 	if measured.FoldedUntil.IsZero() {
 		measured.FoldedUntil = from
 	}
@@ -184,9 +187,11 @@ func (s Store) Record(round Round) (err error) {
 		return session.Binding == BindingInferred && (slices.Contains(round.Registered, session.Actor) || session.ambiguous(starts, logged))
 	})
 	for i := range measured.Sessions {
-		measured.Sessions[i].refresh(round, from)
+		if err := s.refresh(&measured.Sessions[i], round, from); err != nil {
+			return err
+		}
 	}
-	inferErr := measured.infer(round, starts, from)
+	inferErr := s.infer(&measured, round, starts, from)
 	measured.fold(starts, brokenFrom, round.Names, from)
 	measured.Sessions = slices.DeleteFunc(measured.Sessions, func(session Session) bool {
 		return !direct[session.Actor] && session.BoundAt.Before(from.Add(-PairWindow)) && !session.hasDays()
@@ -209,7 +214,7 @@ func FirstDate(at time.Time, zone *time.Location) time.Time {
 	return time.Date(year, month, day-Dates+1, 0, 0, 0, 0, zone)
 }
 
-func (s *Session) refresh(round Round, from time.Time) {
+func (store Store) refresh(s *Session, round Round, from time.Time) error {
 	first := from.Format(time.DateOnly)
 	for i := range s.Held {
 		s.Held[i].Days = slices.DeleteFunc(s.Held[i].Days, func(day Day) bool { return day.Date < first })
@@ -238,11 +243,15 @@ func (s *Session) refresh(round Round, from time.Time) {
 		reading, err := Read(s.Actor, files, round.Zone, counts)
 		if err != nil {
 			s.Error = readError(err)
-			return
+			return nil
+		}
+		if err := store.keepCalls(s.Actor, reading.Events, from); err != nil {
+			return err
 		}
 		s.keep(reading, round.At, first)
 		s.Error, s.Signature, s.CurrentAt, s.FirstEventAt, s.StartModel = "", signature, round.At, reading.FirstEventAt, reading.StartModel
 	}
+	return nil
 }
 
 func (s *Session) keep(reading Reading, at time.Time, first string) {
@@ -367,7 +376,7 @@ func paired(starts []Start, sessions []Session, bindings ...Binding) []bool {
 	return found
 }
 
-func (m *Measured) infer(round Round, starts []Start, from time.Time) error {
+func (s Store) infer(m *Measured, round Round, starts []Start, from time.Time) error {
 	found := paired(starts, m.Sessions, BindingDirect, BindingInferred)
 	var open []int
 	for i, start := range starts {
@@ -414,7 +423,9 @@ func (m *Measured) infer(round Round, starts []Start, from time.Time) error {
 			continue
 		}
 		session := Session{Actor: candidate.Actor, Name: start.Name, Binding: BindingInferred, BoundAt: round.At, StartBoundAt: candidate.At}
-		session.refresh(round, from)
+		if err := s.refresh(&session, round, from); err != nil {
+			return err
+		}
 		m.Sessions = append(m.Sessions, session)
 	}
 	return nil

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -118,6 +119,7 @@ func Signature(files []string) (string, error) {
 
 type SessionUsage struct {
 	Total        int64
+	Amounts      TokenAmounts
 	FirstUsageAt time.Time
 	StartDir     string
 	AtRest       bool
@@ -127,12 +129,19 @@ func ReadUsage(actor string, files []string) (SessionUsage, error) {
 	provider, _, _ := strings.Cut(actor, ":")
 	usage := SessionUsage{AtRest: true}
 	var found bool
-	var err error
+	prices, err := DefaultPrices()
+	if err != nil {
+		return SessionUsage{}, err
+	}
+	zone, err := time.LoadLocation("Europe/Oslo")
+	if err != nil {
+		return SessionUsage{}, err
+	}
 	switch provider {
 	case providerClaude:
-		found, err = usage.readClaude(files)
+		found, err = usage.readClaude(files, prices, zone)
 	case providerCodex:
-		found, err = usage.readCodex(files)
+		found, err = usage.readCodex(files, prices, zone)
 	default:
 		return SessionUsage{}, UsageUnsupportedProvider
 	}
@@ -172,10 +181,10 @@ func (u *SessionUsage) eachCompleteLine(file string, markers [][]byte, visit fun
 	}
 }
 
-func (u *SessionUsage) usedAt(stamp, dir string) error {
+func (u *SessionUsage) usedAt(stamp, dir string) (time.Time, error) {
 	at, err := time.Parse(time.RFC3339Nano, stamp)
 	if err != nil {
-		return UsageUnknownFormat
+		return time.Time{}, UsageUnknownFormat
 	}
 	if u.FirstUsageAt.IsZero() || at.Before(u.FirstUsageAt) {
 		u.FirstUsageAt = at
@@ -183,7 +192,7 @@ func (u *SessionUsage) usedAt(stamp, dir string) error {
 			u.StartDir = dir
 		}
 	}
-	return nil
+	return at, nil
 }
 
 type tokens int64
@@ -197,10 +206,22 @@ func (t *tokens) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+const ClaudeNoModel = "<synthetic>"
+
+func IsClaudeZeroTokenSynthetic(model string, total *int64) bool {
+	return model == ClaudeNoModel && total != nil && *total == 0
+}
+
 var claudeTurnEnds = []string{"end_turn", "stop_sequence", "max_tokens", "refusal"}
 
-func (u *SessionUsage) readClaude(files []string) (bool, error) {
-	messages := map[string]int64{}
+type measuredMessage struct {
+	total int64
+	date  string
+	usage PriceUsage
+}
+
+func (u *SessionUsage) readClaude(files []string, prices PriceList, zone *time.Location) (bool, error) {
+	messages := map[string]measuredMessage{}
 	for _, file := range files {
 		ownTurns := !strings.Contains(file, string(filepath.Separator)+"subagents"+string(filepath.Separator))
 		turnEnded := false
@@ -222,53 +243,96 @@ func (u *SessionUsage) readClaude(files []string) (bool, error) {
 			}
 			var message struct {
 				ID         string `json:"id"`
+				Model      string `json:"model"`
 				StopReason string `json:"stop_reason"`
 				Usage      *struct {
 					Input         *tokens `json:"input_tokens"`
-					CacheCreation tokens  `json:"cache_creation_input_tokens"`
-					CacheRead     tokens  `json:"cache_read_input_tokens"`
+					CacheCreation *tokens `json:"cache_creation_input_tokens"`
+					CacheRead     *tokens `json:"cache_read_input_tokens"`
 					Output        *tokens `json:"output_tokens"`
+					CacheDetails  struct {
+						FiveMinutes *tokens `json:"ephemeral_5m_input_tokens"`
+						OneHour     *tokens `json:"ephemeral_1h_input_tokens"`
+					} `json:"cache_creation"`
+					Speed *string `json:"speed"`
+					Geo   *string `json:"inference_geo"`
 				} `json:"usage"`
 			}
 			if err := json.Unmarshal(entry.Message, &message); err != nil || message.ID == "" || message.Usage == nil || message.Usage.Input == nil || message.Usage.Output == nil {
 				return UsageUnknownFormat
 			}
 			usage := message.Usage
-			messages[message.ID] = int64(*usage.Input + usage.CacheCreation + usage.CacheRead + *usage.Output)
+			at, err := u.usedAt(entry.Timestamp, entry.Cwd)
+			if err != nil {
+				return err
+			}
+			billed := PriceUsage{Model: message.Model, Input: (*int64)(usage.Input), CacheWrite: (*int64)(usage.CacheCreation),
+				CacheRead: (*int64)(usage.CacheRead), Output: (*int64)(usage.Output),
+				CacheWrite5m: (*int64)(usage.CacheDetails.FiveMinutes), CacheWrite1h: (*int64)(usage.CacheDetails.OneHour),
+				Speed: usage.Speed, InferenceGeo: usage.Geo}
+			total := int64(*usage.Input + *usage.Output)
+			for _, part := range []*int64{billed.CacheWrite, billed.CacheRead} {
+				if part != nil {
+					total += *part
+				}
+			}
+			messages[message.ID] = measuredMessage{total: total, date: at.In(zone).Format(time.DateOnly), usage: billed}
 			turnEnded = slices.Contains(claudeTurnEnds, message.StopReason)
-			return u.usedAt(entry.Timestamp, entry.Cwd)
+			return nil
 		})
 		if err != nil {
 			return false, err
 		}
 		u.AtRest = u.AtRest && (turnEnded || !ownTurns)
 	}
-	for _, n := range messages {
-		u.Total += n
+	u.Amounts = zeroTokenAmounts()
+	for _, id := range slices.Sorted(maps.Keys(messages)) {
+		message := messages[id]
+		billed := message.usage
+		u.Total += message.total
+		measuredTotal := addKnown(addKnown(billed.Input, billed.Output), addKnown(billed.CacheWrite, billed.CacheRead))
+		if IsClaudeZeroTokenSynthetic(billed.Model, measuredTotal) {
+			continue
+		}
+		u.Amounts.add(TokenAmounts{Input: billed.Input, CacheWrite: billed.CacheWrite, CacheRead: billed.CacheRead,
+			Output: billed.Output, CostUSD: prices.CostUSD(providerClaude, message.date, billed)})
 	}
 	return len(messages) > 0, nil
 }
 
-func (u *SessionUsage) readCodex(files []string) (bool, error) {
+type codexUsage struct {
+	Input      *tokens `json:"input_tokens"`
+	CacheWrite *tokens `json:"cache_write_input_tokens"`
+	CacheRead  *tokens `json:"cached_input_tokens"`
+	Output     *tokens `json:"output_tokens"`
+	Total      *tokens `json:"total_tokens"`
+}
+
+func (u *SessionUsage) readCodex(files []string, prices PriceList, zone *time.Location) (bool, error) {
 	found := false
+	last := codexUsage{Input: new(tokens(0)), CacheWrite: new(tokens(0)), CacheRead: new(tokens(0)), Output: new(tokens(0))}
+	var model string
+	cost := new(0.0)
 	for _, file := range files {
 		turnEnded := false
-		err := u.eachCompleteLine(file, [][]byte{[]byte(`"token_count"`), []byte(`"session_meta"`), []byte(`"task_started"`), []byte(`"task_complete"`)}, func(line []byte) error {
+		err := u.eachCompleteLine(file, [][]byte{[]byte(`"token_count"`), []byte(`"session_meta"`), []byte(`"task_started"`), []byte(`"task_complete"`), []byte(`"turn_context"`)}, func(line []byte) error {
 			var entry struct {
 				Type      string `json:"type"`
 				Timestamp string `json:"timestamp"`
 				Payload   struct {
-					Type string `json:"type"`
-					Cwd  string `json:"cwd"`
-					Info *struct {
-						Total *struct {
-							Total *tokens `json:"total_tokens"`
-						} `json:"total_token_usage"`
+					Type  string `json:"type"`
+					Cwd   string `json:"cwd"`
+					Model string `json:"model"`
+					Info  *struct {
+						Total *codexUsage `json:"total_token_usage"`
 					} `json:"info"`
 				} `json:"payload"`
 			}
 			if err := json.Unmarshal(line, &entry); err != nil {
 				return UsageUnknownFormat
+			}
+			if entry.Type == "turn_context" {
+				model = entry.Payload.Model
 			}
 			if entry.Type == "session_meta" && u.StartDir == "" {
 				u.StartDir = entry.Payload.Cwd
@@ -283,13 +347,56 @@ func (u *SessionUsage) readCodex(files []string) (bool, error) {
 			if total == nil || total.Total == nil || int64(*total.Total) < u.Total {
 				return UsageUnknownFormat
 			}
+			at, err := u.usedAt(entry.Timestamp, "")
+			if err != nil {
+				return err
+			}
+			if !found || int64(*total.Total) > u.Total {
+				write := codexGrowth(last.CacheWrite, total.CacheWrite)
+				read := codexGrowth(last.CacheRead, total.CacheRead)
+				input := uncachedInput(codexGrowth(last.Input, total.Input), read, write)
+				out := codexGrowth(last.Output, total.Output)
+				cost = addKnown(cost, prices.CostUSD(providerCodex, at.In(zone).Format(time.DateOnly),
+					PriceUsage{Model: model, Input: input, CacheWrite: write, CacheRead: read, Output: out}))
+			}
+			last = *total
 			u.Total, found = int64(*total.Total), true
-			return u.usedAt(entry.Timestamp, "")
+			return nil
 		})
 		if err != nil {
 			return false, err
 		}
 		u.AtRest = u.AtRest && turnEnded
 	}
+	if found {
+		u.Amounts = TokenAmounts{CacheWrite: (*int64)(last.CacheWrite), CacheRead: (*int64)(last.CacheRead),
+			Output: (*int64)(last.Output), CostUSD: cost}
+		u.Amounts.Input = uncachedInput((*int64)(last.Input), u.Amounts.CacheRead, u.Amounts.CacheWrite)
+		if write, read, output := u.Amounts.CacheWrite, u.Amounts.CacheRead, u.Amounts.Output; u.Amounts.Input != nil &&
+			write != nil && read != nil && output != nil && *u.Amounts.Input+*write+*read+*output != u.Total {
+			u.Amounts.Input = nil
+		}
+	}
 	return found, nil
+}
+
+func codexGrowth(previous, next *tokens) *int64 {
+	if previous == nil || next == nil || *next < *previous {
+		return nil
+	}
+	return new(int64(*next - *previous))
+}
+
+func uncachedInput(input, read, write *int64) *int64 {
+	if input == nil || read == nil {
+		return nil
+	}
+	net := *input - *read
+	if write != nil {
+		net -= *write
+	}
+	if net < 0 {
+		return nil
+	}
+	return &net
 }

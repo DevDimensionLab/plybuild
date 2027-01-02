@@ -28,7 +28,13 @@ func reportItem(t *testing.T, phases []backlog.PhaseChange, m ItemMeasurement, n
 }
 
 func tokensJSON(item ReportItem) string {
-	raw, _ := json.Marshal(item.Tokens)
+	if item.Tokens == nil {
+		return "null"
+	}
+	raw, _ := json.Marshal(struct {
+		Status string `json:"status"`
+		Total  *int64 `json:"total"`
+	}{Status: item.Tokens.Status, Total: item.Tokens.Total})
 	return string(raw)
 }
 

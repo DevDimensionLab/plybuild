@@ -474,3 +474,22 @@ func TestBacklogMeasurementsGiveNoTotalWhileTheStartBindingsCannotBeListed(t *te
 	w.rounds(120, 120)
 	w.want("the bindings can be listed again", map[string]string{w.first: "unknown", w.second: "measured 300"})
 }
+
+func TestBacklogMeasurementsKeepTokenTypesAlongsideTheExistingTotal(t *testing.T) {
+	w := newTokenWorld(t)
+	work := w.epic("work", 10, w.first)
+	w.start(15, "claude:claude-types")
+	w.start(16, "codex:codex-types")
+	w.write(filepath.Join(w.sessions.Claude, "projects", "copy", "claude-types.jsonl"),
+		claudeAnswer(20, work, "one", "end_turn", 1, 2, 3, 4))
+	w.codex("codex-types", codexStart(16, work),
+		fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":60,"cached_input_tokens":20,"cache_write_input_tokens":10,"output_tokens":40,"total_tokens":100}}}}`+"\n", stamp(21)),
+		codexTurn(22, "task_complete"))
+	w.rounds(30, 60)
+	got := w.read()[w.first].Tokens
+	if got == nil || got.Status != "measured" || got.Total == nil || *got.Total != 110 ||
+		got.Input == nil || *got.Input != 31 || got.CacheWrite == nil || *got.CacheWrite != 12 ||
+		got.CacheRead == nil || *got.CacheRead != 23 || got.Output == nil || *got.Output != 44 || got.CostUSD != nil {
+		t.Fatalf("tokens = %+v, want total 110 with input 31, cache write 12, cache read 23, output 44 and unknown price", got)
+	}
+}

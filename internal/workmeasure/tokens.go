@@ -24,7 +24,7 @@ const (
 	BindingsOverlap     = 10 * time.Minute
 )
 
-func sessionRef(actor string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(actor))) }
+func SessionRef(actor string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(actor))) }
 
 type WorkingCopy struct {
 	Path       string     `json:"path"`
@@ -67,11 +67,12 @@ type TokenObservation struct {
 }
 
 type SessionTokens struct {
-	Actor      string     `json:"actor"`
-	Items      []string   `json:"items"`
-	Tokens     *int64     `json:"tokens"`
-	AtRest     bool       `json:"at_rest,omitempty"`
-	UsageError UsageError `json:"usage_error,omitempty"`
+	Actor      string       `json:"actor"`
+	Items      []string     `json:"items"`
+	Tokens     *int64       `json:"tokens"`
+	Amounts    TokenAmounts `json:"amounts,omitzero"`
+	AtRest     bool         `json:"at_rest,omitempty"`
+	UsageError UsageError   `json:"usage_error,omitempty"`
 }
 
 type ItemTokens struct {
@@ -256,7 +257,7 @@ func (r *tokenRound) item(id string) *ItemTokens {
 }
 
 func (r *tokenRound) session(actor string) *storedSession {
-	ref := sessionRef(actor)
+	ref := SessionRef(actor)
 	if session, found := r.changed[ref]; found {
 		return session
 	}
@@ -483,12 +484,12 @@ func (r *tokenRound) follow(session *storedSession) {
 		s.Items = slices.Compact(slices.Sorted(slices.Values(append(s.Items, r.copies[s.Copy].Items...))))
 	}
 	if len(s.Items) > 1 {
-		s.Tokens, s.AtRest, s.UsageError = nil, false, ""
+		s.Tokens, s.Amounts, s.AtRest, s.UsageError = nil, TokenAmounts{}, false, ""
 	}
 	workingCopy, kept := r.copies[s.Copy]
 	switch {
 	case !assigned:
-		s.Tokens, s.AtRest, s.UsageError = nil, false, UsageNoAssignment
+		s.Tokens, s.Amounts, s.AtRest, s.UsageError = nil, TokenAmounts{}, false, UsageNoAssignment
 		session.dropped = s.Outside
 		session.open = !s.Outside && (s.Copy == "" || kept && workingCopy.GoneAt == nil)
 	case s.SettledAt == nil:
@@ -620,10 +621,10 @@ func (r *tokenRound) check(s *tokenSession, now bool) {
 		}
 	}
 	if s.NamedSince.IsZero() || usage.FirstUsageAt.Before(s.NamedSince) {
-		s.Tokens, s.AtRest, s.UsageError = nil, false, UsageOutsideBinding
+		s.Tokens, s.Amounts, s.AtRest, s.UsageError = nil, TokenAmounts{}, false, UsageOutsideBinding
 		return
 	}
-	s.Tokens, s.AtRest, s.UsageError = &usage.Total, usage.AtRest, ""
+	s.Tokens, s.Amounts, s.AtRest, s.UsageError = &usage.Total, usage.Amounts, usage.AtRest, ""
 }
 
 func (r *tokenRound) copyOf(dir string) (WorkingCopy, bool) {

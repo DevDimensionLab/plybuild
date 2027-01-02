@@ -33,8 +33,13 @@ type measuredItem struct {
 		Undivided   int64 `json:"undivided_seconds"`
 	}
 	Tokens *struct {
-		Status string
-		Total  *int64
+		Status     string
+		Total      *int64
+		Input      *int64
+		CacheWrite *int64 `json:"cache_write"`
+		CacheRead  *int64 `json:"cache_read"`
+		Output     *int64
+		CostUSD    *float64 `json:"cost_usd"`
 	}
 }
 
@@ -159,7 +164,7 @@ func (w *measureWorld) read() map[string]measuredItem {
 			w.t.Fatalf("%s has the fields %v", item.ID, got)
 		}
 		var tokens map[string]json.RawMessage
-		if err := json.Unmarshal(fields.Items[i]["tokens"], &tokens); err != nil || tokens != nil && !slices.Equal(slices.Sorted(maps.Keys(tokens)), []string{"status", "total"}) {
+		if err := json.Unmarshal(fields.Items[i]["tokens"], &tokens); err != nil || tokens != nil && !slices.Equal(slices.Sorted(maps.Keys(tokens)), []string{"cache_read", "cache_write", "cost_usd", "input", "output", "status", "total"}) {
 			w.t.Fatalf("%s has the tokens %s", item.ID, fields.Items[i]["tokens"])
 		}
 		var sum int64

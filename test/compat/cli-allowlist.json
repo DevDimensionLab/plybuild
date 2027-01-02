@@ -569,6 +569,102 @@
         "deprecated": "",
         "disable_flag_parsing": false,
         "disable_flags_in_use_line": false,
+        "example": "  ply agent usage calls --project ply --agent plybuild-plan --date 2027-01-02 --format json",
+        "flags": [
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "agent",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "defined plan agent name"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "date",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "date in Europe/Oslo (YYYY-MM-DD)"
+          },
+          {
+            "annotations": {},
+            "default": "json",
+            "deprecated": "",
+            "hidden": false,
+            "name": "format",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "output format (only json)"
+          },
+          {
+            "annotations": {
+              "cobra_annotation_flag_set_by_cobra": [
+                "true"
+              ]
+            },
+            "default": "false",
+            "deprecated": "",
+            "hidden": false,
+            "name": "help",
+            "no_opt_default": "true",
+            "scope": "local",
+            "shorthand": "h",
+            "shorthand_deprecated": "",
+            "type": "bool",
+            "usage": "help for calls"
+          },
+          {
+            "annotations": {},
+            "default": "",
+            "deprecated": "",
+            "hidden": false,
+            "name": "project",
+            "no_opt_default": "",
+            "scope": "local",
+            "shorthand": "",
+            "shorthand_deprecated": "",
+            "type": "string",
+            "usage": "project ID"
+          }
+        ],
+        "has_args_validator": true,
+        "has_persistent_post_run": false,
+        "has_persistent_pre_run": false,
+        "has_post_run": false,
+        "has_pre_run": false,
+        "hidden": false,
+        "long": "Read one defined plan agent and one of the 14 dates of ply agent usage in Europe/Oslo (kind PlyPlannerCalls@1). The command reads Ply's recorded data and opens no provider file. Calls and compactions are ordered by time. session is a hash, helper identifies a subagent call, and binding matches direct usage or inferred_usage. Inferred calls may belong to another agent.\ncache_write_tokens = cache_write_5m_tokens + cache_write_1h_tokens when both are known. Without a known split, the two split fields are null and cache_write_tokens gives any measured total. context_tokens = input_tokens + cache_read_tokens + cache_write_tokens, or null when any part is unknown. Codex gives the fields available in its file. Unknown values are null.\ncold_start is true when the call reads at least 2000 fewer tokens from cache than the previous call's context in the same file and the drop exceeds 5%, with no compaction between them. It is null when the comparison lacks a measurement. For a compaction, seconds_since_previous_call excludes the compaction's duration and is null when that duration or the previous call is unknown. cache_ttl_seconds is 300 or 3600 from the last cache write in that file, or null when the last write or its single lifetime is unknown. cache_warm is true when the elapsed seconds are less than the TTL, and null when either is unknown.\ncost_usd is an estimate from the embedded price list. It is null when no rate applies to the provider and model on that date, a required token count or a rate for a used token type is missing, positive cache writes lack a complete lifetime split, or reported speed or inference geography differs from standard or global respectively. price_list.valid_from is the latest rate date used for the estimates, or null.\nbacklog_item is the Project item referenced by a backlog-round message held by the call's session. The window starts at take and ends at done or release. When no such message or several such messages were held, the field is null.",
+        "path": "ply agent usage calls",
+        "runnable": true,
+        "short": "Read measured calls of one plan agent on one date",
+        "suggest_for": null,
+        "traverse_children": false,
+        "use": "calls"
+      },
+      "kind": "command_added",
+      "path": "ply agent usage calls"
+    },
+    {
+      "after": {
+        "aliases": null,
+        "annotations": {},
+        "deprecated": "",
+        "disable_flag_parsing": false,
+        "disable_flags_in_use_line": false,
         "example": "  ply agent-status set --project ply --actor claude:<session-id> --pane w7:pT --state waiting_background --ref PLAN-40 --for 30m\n  ply agent-status list --project ply --format json\n  ply agent-status clear --project ply --actor claude:<session-id>",
         "flags": [
           {
@@ -997,7 +1093,7 @@
         "has_post_run": false,
         "has_pre_run": false,
         "hidden": false,
-        "long": "Read every active and archived backlog item of the Project in one JSON document (kind PlyBacklogMeasurements@1). Each item has id, agent, archived, first_in_work_at, phase_seconds, work and tokens. The command reads only Ply's own data: the backlog, the Epics, the questions and the measurements that ply backlog pipeline record keeps in <project wrapper>/data/backlog-measurements. Measurements exist only on the machine that recorded them.\nfirst_in_work_at is the time of the item's first change to phase in_work in ply backlog history. It is null when the item was never in work, when that change has no known time, and when the item's history starts in in_work; no other time stands in for it.\nphase_seconds gives, for each phase ply backlog history has for the item, the seconds from each change to that phase until the next change, the last one until observed_at; time before from is not counted. It is null, and work with it, when a phase of the item has no known start.\nwork divides the time the item's history has in phase in_work, up to observed_at, into design_seconds, development_seconds, review_seconds, test_seconds and undivided_seconds; the five sum to in_work_seconds, which equals phase_seconds.in_work. Time in every other phase, also waiting_on_owner while an Epic names the item, is never divided. The recording observes the pipeline phase of each item about every sample_seconds (30). An observed phase covers the time until the next observation, and back to the start and on to the end of the in_work period, when that is at most max_gap_seconds (90) away and no failed round and no failed measurement of the item is kept in between. in_work time farther from any observation, or next to such a failure, is undivided, as is all in_work time from before measurements were kept. A round whose failure could not be kept either, because the measurements could not be written at all, counts like a round that did not run. work is null when the item was never in work.\ntokens has status and total. total is the tokens the providers report, all input and output tokens with cache reads included, for the builders and reviewers that Ply started for an Assignment (ply agent assignment) in a working copy of an Epic, or of a Task under it, that names this item and no other. status is measured, partial or unknown, and total is null unless status is measured. tokens is null when the item was never in work and no such session is known.\nThe sessions come from Ply's log of Assignment starts and the started agent each Assignment shows, from the first recording on this machine; they do not depend on a session being seen while it runs. The recording also reads which sessions Ply has started on this machine, from the start bindings of the agent register. A session Ply started in the working copy that no Assignment shows as its started agent, as one started for a Task or one replaced as the started agent before a recording saw it, is not counted and leaves the item unknown. A session counts from the provider's own file when the file shows that the session started in that working copy and first used tokens after the Epic got its current items. For claude each message counts once across the session's file and the files of its subagents; for codex the latest cumulative total is used. total is the usage at the latest check: the file is read again when it has changed, at most every five minutes for one session, also after the item is done or archived, so a later check can raise the total.\nmeasured: at least one session belongs to the item, the last turn of each has ended in the provider's file with every line written, and nothing says a start is missing. total is 0 only when a provider file reports zero. partial: at least one session was read, and the sum is not known to be whole: a turn is still running, a session belongs to an Epic that names several items, a session used tokens before the Epic named the item, its file could not be read, an Assignment start has no known session or no file, a session Ply started has no file yet, a start binding cannot be read, or the item was in work, or its Epic named it, before the first recording. unknown: no session of the item gave a reading, or a session Ply started in the working copy has no Assignment. Sessions that Ply did not start for an Assignment, among them planners and sessions that only registered themselves, are counted on no item.",
+        "long": "Read every active and archived backlog item of the Project in one JSON document (kind PlyBacklogMeasurements@1). Each item has id, agent, archived, first_in_work_at, phase_seconds, work and tokens. The command reads only Ply's own data: the backlog, the Epics, the questions and the measurements that ply backlog pipeline record keeps in <project wrapper>/data/backlog-measurements. Measurements exist only on the machine that recorded them.\nfirst_in_work_at is the time of the item's first change to phase in_work in ply backlog history. It is null when the item was never in work, when that change has no known time, and when the item's history starts in in_work; no other time stands in for it.\nphase_seconds gives, for each phase ply backlog history has for the item, the seconds from each change to that phase until the next change, the last one until observed_at; time before from is not counted. It is null, and work with it, when a phase of the item has no known start.\nwork divides the time the item's history has in phase in_work, up to observed_at, into design_seconds, development_seconds, review_seconds, test_seconds and undivided_seconds; the five sum to in_work_seconds, which equals phase_seconds.in_work. Time in every other phase, also waiting_on_owner while an Epic names the item, is never divided. The recording observes the pipeline phase of each item about every sample_seconds (30). An observed phase covers the time until the next observation, and back to the start and on to the end of the in_work period, when that is at most max_gap_seconds (90) away and no failed round and no failed measurement of the item is kept in between. in_work time farther from any observation, or next to such a failure, is undivided, as is all in_work time from before measurements were kept. A round whose failure could not be kept either, because the measurements could not be written at all, counts like a round that did not run. work is null when the item was never in work.\ntokens has status, total, input, cache_write, cache_read, output and cost_usd. total is the tokens the providers report, including cache reads, for the builders and reviewers that Ply started for an Assignment (ply agent assignment) in a working copy of an Epic, or of a Task under it, that names this item and no other. status is measured, partial or unknown, and total is null unless status is measured. input is input without cache writes or reads, cache_write is input written to cache, cache_read is input read from cache, and output is generated output. When all four are known they add up to total. cost_usd is the estimated price using the embedded rates for each message\u2019s model and Oslo date. A field is null when it cannot be measured or priced. A measured Codex total is retained when some types are unknown. For status partial or unknown, all amounts are null. tokens is null when the item was never in work and no such session is known.\nThe sessions come from Ply's log of Assignment starts and the started agent each Assignment shows, from the first recording on this machine; they do not depend on a session being seen while it runs. The recording also reads which sessions Ply has started on this machine, from the start bindings of the agent register. A session Ply started in the working copy that no Assignment shows as its started agent, as one started for a Task or one replaced as the started agent before a recording saw it, is not counted and leaves the item unknown. A session counts from the provider's own file when the file shows that the session started in that working copy and first used tokens after the Epic got its current items. For claude each message counts once across the session's file and the files of its subagents; for codex the latest cumulative total is used. total is the usage at the latest check: the file is read again when it has changed, at most every five minutes for one session, also after the item is done or archived, so a later check can raise the total.\nmeasured: at least one session belongs to the item, the last turn of each has ended in the provider's file with every line written, and nothing says a start is missing. total is 0 only when a provider file reports zero. partial: at least one session was read, and the sum is not known to be whole: a turn is still running, a session belongs to an Epic that names several items, a session used tokens before the Epic named the item, its file could not be read, an Assignment start has no known session or no file, a session Ply started has no file yet, a start binding cannot be read, or the item was in work, or its Epic named it, before the first recording. unknown: no session of the item gave a reading, or a session Ply started in the working copy has no Assignment. Sessions that Ply did not start for an Assignment, among them planners and sessions that only registered themselves, are counted on no item.",
         "path": "ply backlog measurements",
         "runnable": true,
         "short": "Read time in design, development, review and test for every backlog item of a Project",

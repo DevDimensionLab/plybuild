@@ -40,6 +40,7 @@ type ReportItem struct {
 type Tokens struct {
 	Status string `json:"status"`
 	Total  *int64 `json:"total"`
+	TokenAmounts
 }
 
 func NewReport(project string, history backlog.HistoryResult, measurements map[string]ItemMeasurement, tokens TokenReading, now time.Time) Report {
@@ -101,6 +102,7 @@ func newTokens(phases []backlog.PhaseChange, item ItemTokens, reading TokenReadi
 		return nil
 	}
 	var total int64
+	amounts := zeroTokenAmounts()
 	read := false
 	complete := len(item.Sessions) > 0 && !item.NamedBefore && !inWorkBefore(phases, reading.Since) &&
 		!slices.ContainsFunc(reading.MissingStarts, func(start time.Time) bool { return workOpenAt(phases, start) }) &&
@@ -113,6 +115,7 @@ func newTokens(phases []backlog.PhaseChange, item ItemTokens, reading TokenReadi
 			continue
 		}
 		total += *session.Tokens
+		amounts.add(session.Amounts)
 		read = true
 		complete = complete && session.AtRest
 	}
@@ -122,7 +125,7 @@ func newTokens(phases []backlog.PhaseChange, item ItemTokens, reading TokenReadi
 	case !complete:
 		return &Tokens{Status: TokensPartial}
 	}
-	return &Tokens{Status: TokensMeasured, Total: &total}
+	return &Tokens{Status: TokensMeasured, Total: &total, TokenAmounts: amounts}
 }
 
 func workOpenAt(phases []backlog.PhaseChange, at time.Time) bool {

@@ -258,5 +258,6 @@ func newAgentUsageCommand(d workspace.Dependencies, now func() time.Time) *cobra
 		},
 	}
 	command.Flags().StringVar(&format, "format", "json", "output format (only json)")
+	command.AddCommand(newAgentUsageCallsCommand(d, now))
 	return command
 }
