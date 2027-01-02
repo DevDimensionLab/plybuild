@@ -13,17 +13,21 @@ func zeroTokenAmounts() TokenAmounts {
 		Output: new(int64(0)), CostUSD: new(0.0)}
 }
 
-func addKnown[T int64 | float64](left, right *T) *T {
-	if left == nil || right == nil {
-		return nil
+func SumKnown[T int64 | float64](values ...*T) *T {
+	var sum T
+	for _, value := range values {
+		if value == nil {
+			return nil
+		}
+		sum += *value
 	}
-	return new(*left + *right)
+	return &sum
 }
 
 func (a *TokenAmounts) add(b TokenAmounts) {
-	a.Input = addKnown(a.Input, b.Input)
-	a.CacheWrite = addKnown(a.CacheWrite, b.CacheWrite)
-	a.CacheRead = addKnown(a.CacheRead, b.CacheRead)
-	a.Output = addKnown(a.Output, b.Output)
-	a.CostUSD = addKnown(a.CostUSD, b.CostUSD)
+	a.Input = SumKnown(a.Input, b.Input)
+	a.CacheWrite = SumKnown(a.CacheWrite, b.CacheWrite)
+	a.CacheRead = SumKnown(a.CacheRead, b.CacheRead)
+	a.Output = SumKnown(a.Output, b.Output)
+	a.CostUSD = SumKnown(a.CostUSD, b.CostUSD)
 }

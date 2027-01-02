@@ -4,18 +4,20 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/workmeasure"
 )
 
 func TestAnalyzeChainMeasuresCallsAndCompactionsInTimeOrder(t *testing.T) {
 	at := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
-	write := Call{Input: new(int64(900)), CacheRead: new(int64(8000)), CacheWrite: new(int64(1100)), CacheWrite5m: new(int64(0)), CacheWrite1h: new(int64(1100))}
-	read := Call{Input: new(int64(1000)), CacheRead: new(int64(6000)), CacheWrite: new(int64(0))}
-	first := Event{At: at, File: "main", Call: &write}
-	second := Event{At: at.Add(10 * time.Second), File: "main", Call: &read}
-	compact := Event{At: at.Add(36 * time.Second), File: "main", Compaction: &Compaction{DurationMS: new(int64(500))}}
-	after := Event{At: at.Add(40 * time.Second), File: "main", Call: &Call{CacheRead: new(int64(1000))}}
-	unknown := Event{At: at.Add(45 * time.Second), File: "main", Call: &read}
-	got := AnalyzeChain([]Event{after, second, unknown, first, compact})
+	write := workmeasure.Call{Input: new(int64(900)), CacheRead: new(int64(8000)), CacheWrite: new(int64(1100)), CacheWrite5m: new(int64(0)), CacheWrite1h: new(int64(1100))}
+	read := workmeasure.Call{Input: new(int64(1000)), CacheRead: new(int64(6000)), CacheWrite: new(int64(0))}
+	first := workmeasure.Event{At: at, File: "main", Call: &write}
+	second := workmeasure.Event{At: at.Add(10 * time.Second), File: "main", Call: &read}
+	compact := workmeasure.Event{At: at.Add(36 * time.Second), File: "main", Compaction: &workmeasure.Compaction{DurationMS: new(int64(500))}}
+	after := workmeasure.Event{At: at.Add(40 * time.Second), File: "main", Call: &workmeasure.Call{CacheRead: new(int64(1000))}}
+	unknown := workmeasure.Event{At: at.Add(45 * time.Second), File: "main", Call: &read}
+	got := AnalyzeChain([]workmeasure.Event{after, second, unknown, first, compact})
 	want := []EventMetrics{
 		{Event: first, Context: new(int64(10000)), ColdStart: new(false)},
 		{Event: second, Context: new(int64(7000)), SecondsSincePreviousCall: new(10.0), ColdStart: new(true)},
@@ -41,9 +43,9 @@ func TestColdStartRequiresBothThresholds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			at := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
-			got := AnalyzeChain([]Event{
-				{At: at, Call: &Call{Input: new(tc.previous), CacheRead: new(int64(0)), CacheWrite: new(int64(0))}},
-				{At: at.Add(time.Second), Call: &Call{CacheRead: new(tc.read)}},
+			got := AnalyzeChain([]workmeasure.Event{
+				{At: at, Call: &workmeasure.Call{Input: new(tc.previous), CacheRead: new(int64(0)), CacheWrite: new(int64(0))}},
+				{At: at.Add(time.Second), Call: &workmeasure.Call{CacheRead: new(tc.read)}},
 			})
 			if len(got) != 2 || got[1].ColdStart == nil || *got[1].ColdStart != tc.want {
 				t.Fatalf("cold-start metrics = %+v, want %t for the second call", got, tc.want)
@@ -55,22 +57,22 @@ func TestColdStartRequiresBothThresholds(t *testing.T) {
 func TestCompactionUsesTheLastCacheWriteAndNeedsDuration(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		write    Call
+		write    workmeasure.Call
 		duration *int64
 		ttl      *int64
 		seconds  *float64
 		warm     *bool
 	}{
-		{"5 minute cache at expiry", Call{CacheWrite: new(int64(100)), CacheWrite5m: new(int64(100)), CacheWrite1h: new(int64(0))}, new(int64(1000)), new(int64(300)), new(300.0), new(false)},
-		{"split across lifetimes", Call{CacheWrite: new(int64(100)), CacheWrite5m: new(int64(30)), CacheWrite1h: new(int64(70))}, new(int64(1000)), nil, new(300.0), nil},
-		{"unknown lifetime", Call{CacheWrite: new(int64(100))}, new(int64(1000)), nil, new(300.0), nil},
-		{"unknown duration", Call{CacheWrite: new(int64(100)), CacheWrite5m: new(int64(100)), CacheWrite1h: new(int64(0))}, nil, new(int64(300)), nil, nil},
+		{"5 minute cache at expiry", workmeasure.Call{CacheWrite: new(int64(100)), CacheWrite5m: new(int64(100)), CacheWrite1h: new(int64(0))}, new(int64(1000)), new(int64(300)), new(300.0), new(false)},
+		{"split across lifetimes", workmeasure.Call{CacheWrite: new(int64(100)), CacheWrite5m: new(int64(30)), CacheWrite1h: new(int64(70))}, new(int64(1000)), nil, new(300.0), nil},
+		{"unknown lifetime", workmeasure.Call{CacheWrite: new(int64(100))}, new(int64(1000)), nil, new(300.0), nil},
+		{"unknown duration", workmeasure.Call{CacheWrite: new(int64(100)), CacheWrite5m: new(int64(100)), CacheWrite1h: new(int64(0))}, nil, new(int64(300)), nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			at := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
-			boundary := Event{At: at.Add(302 * time.Second), Compaction: &Compaction{DurationMS: tc.duration}}
-			got := AnalyzeChain([]Event{
-				{At: at, Call: &Call{CacheWrite: new(int64(100)), CacheWrite5m: new(int64(0)), CacheWrite1h: new(int64(100))}},
+			boundary := workmeasure.Event{At: at.Add(302 * time.Second), Compaction: &workmeasure.Compaction{DurationMS: tc.duration}}
+			got := AnalyzeChain([]workmeasure.Event{
+				{At: at, Call: &workmeasure.Call{CacheWrite: new(int64(100)), CacheWrite5m: new(int64(0)), CacheWrite1h: new(int64(100))}},
 				{At: at.Add(time.Second), Call: &tc.write},
 				boundary,
 			})

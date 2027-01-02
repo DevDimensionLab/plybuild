@@ -15,7 +15,7 @@ func TestCostUsesTheLatestApplicableRatesForEachTokenType(t *testing.T) {
 		{ValidFrom: "2027-01-01", Provider: providerClaude, Model: "opus", USDPerMillion: TokenPrices{}},
 	}
 	at := time.Date(2026, 12, 30, 23, 0, 0, 0, time.UTC).In(time.FixedZone("Oslo", 3600))
-	call := PriceUsage{Model: "opus", Input: new(int64(100)), CacheWrite: new(int64(500)), CacheWrite5m: new(int64(200)),
+	call := Call{Model: "opus", Input: new(int64(100)), CacheWrite: new(int64(500)), CacheWrite5m: new(int64(200)),
 		CacheWrite1h: new(int64(300)), CacheRead: new(int64(400)), Output: new(int64(500)),
 		Speed: new("standard"), InferenceGeo: new("global")}
 	want := 0.0047
@@ -27,18 +27,18 @@ func TestCostUsesTheLatestApplicableRatesForEachTokenType(t *testing.T) {
 func TestCostIsUnknownWhenApplicableRatesOrMeasurementsAreMissing(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		change func(*PriceUsage, *Price)
+		change func(*Call, *Price)
 	}{
-		{"model without a price", func(c *PriceUsage, p *Price) { c.Model = "unpriced" }},
-		{"rates not yet applicable", func(c *PriceUsage, p *Price) { p.ValidFrom = "2027-01-01" }},
-		{"missing rate for used tokens", func(c *PriceUsage, p *Price) { p.USDPerMillion.Output = nil }},
-		{"missing split for cache writes", func(c *PriceUsage, p *Price) { c.CacheWrite1h = nil }},
-		{"unknown read tokens", func(c *PriceUsage, p *Price) { c.CacheRead = nil }},
-		{"fast mode", func(c *PriceUsage, p *Price) { c.Speed = new("fast") }},
-		{"US inference", func(c *PriceUsage, p *Price) { c.InferenceGeo = new("us") }},
+		{"model without a price", func(c *Call, p *Price) { c.Model = "unpriced" }},
+		{"rates not yet applicable", func(c *Call, p *Price) { p.ValidFrom = "2027-01-01" }},
+		{"missing rate for used tokens", func(c *Call, p *Price) { p.USDPerMillion.Output = nil }},
+		{"missing split for cache writes", func(c *Call, p *Price) { c.CacheWrite1h = nil }},
+		{"unknown read tokens", func(c *Call, p *Price) { c.CacheRead = nil }},
+		{"fast mode", func(c *Call, p *Price) { c.Speed = new("fast") }},
+		{"US inference", func(c *Call, p *Price) { c.InferenceGeo = new("us") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			call := PriceUsage{Model: "opus", Input: new(int64(1)), CacheWrite: new(int64(1)), CacheWrite5m: new(int64(1)),
+			call := Call{Model: "opus", Input: new(int64(1)), CacheWrite: new(int64(1)), CacheWrite5m: new(int64(1)),
 				CacheWrite1h: new(int64(0)), CacheRead: new(int64(1)), Output: new(int64(1))}
 			row := Price{ValidFrom: "2026-12-31", Provider: providerClaude, Model: "opus",
 				USDPerMillion: TokenPrices{Input: new(2.0), CacheWrite5m: new(3.0), CacheRead: new(0.5), Output: new(5.0)}}
@@ -69,7 +69,7 @@ func TestDefaultPricesApplyOnlyFromTheirEffectiveDate(t *testing.T) {
 		{"claude-opus-5-5", 37.2},
 		{"claude-sonnet-5-5", 18.6},
 	} {
-		call := PriceUsage{Model: tc.model, Input: new(int64(1e6)), CacheWrite: new(int64(2e6)), CacheWrite5m: new(int64(1e6)),
+		call := Call{Model: tc.model, Input: new(int64(1e6)), CacheWrite: new(int64(2e6)), CacheWrite5m: new(int64(1e6)),
 			CacheWrite1h: new(int64(1e6)), CacheRead: new(int64(1e6)), Output: new(int64(1e6))}
 		at := time.Date(2027, 1, 2, 0, 0, 0, 0, time.FixedZone("Oslo", 3600))
 		if got := prices.CostUSD(providerClaude, at.Add(-time.Nanosecond).Format(time.DateOnly), call); got != nil {
@@ -97,7 +97,7 @@ func TestHaikuPricesAllTokenTypesAtTheRateForTheWholePrompt(t *testing.T) {
 		{"unknown prompt length", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			call := PriceUsage{Model: "claude-haiku-5-5", Input: new(int64(10000)), CacheWrite: new(int64(20000)),
+			call := Call{Model: "claude-haiku-5-5", Input: new(int64(10000)), CacheWrite: new(int64(20000)),
 				CacheWrite5m: new(int64(5000)), CacheWrite1h: new(int64(15000)), CacheRead: tc.read,
 				Output: new(int64(1000))}
 			got := prices.CostUSD(providerClaude, "2027-01-02", call)

@@ -30,11 +30,11 @@ const (
 )
 
 type Held struct {
-	Paths     []string  `json:"paths"`
-	Marks     []Mark    `json:"marks"`
-	CurrentAt time.Time `json:"current_at,omitzero"`
-	GoneAt    time.Time `json:"gone_at,omitzero"`
-	Days      []Day     `json:"days"`
+	Paths     []string           `json:"paths"`
+	Marks     []workmeasure.Mark `json:"marks"`
+	CurrentAt time.Time          `json:"current_at,omitzero"`
+	GoneAt    time.Time          `json:"gone_at,omitzero"`
+	Days      []Day              `json:"days"`
 }
 
 type Session struct {
@@ -257,7 +257,7 @@ func (store Store) refresh(s *Session, round Round, from time.Time) error {
 
 func (s *Session) keep(reading Reading, at time.Time, first string) {
 	present := func(path string) int {
-		return slices.IndexFunc(reading.Files, func(file FileMarks) bool { return file.Path == path })
+		return slices.IndexFunc(reading.Files, func(file workmeasure.FileMarks) bool { return file.Path == path })
 	}
 	kept := make([]Held, 0, len(reading.Held))
 	for _, read := range reading.Held {
@@ -269,8 +269,8 @@ func (s *Session) keep(reading Reading, at time.Time, first string) {
 	}
 	for _, held := range s.Held {
 		counted := slices.ContainsFunc(held.Paths, func(path string) bool { return present(path) >= 0 }) ||
-			slices.ContainsFunc(held.Marks, func(mark Mark) bool {
-				return slices.ContainsFunc(reading.Files, func(file FileMarks) bool { return file.BeginsWith(mark) })
+			slices.ContainsFunc(held.Marks, func(mark workmeasure.Mark) bool {
+				return slices.ContainsFunc(reading.Files, func(file workmeasure.FileMarks) bool { return file.BeginsWith(mark) })
 			})
 		if counted {
 			continue
@@ -416,11 +416,8 @@ func (s Store) infer(m *Measured, round Round, starts []Start, from time.Time) e
 		if err != nil {
 			continue
 		}
-		first, err := FirstEvent(files)
-		if err != nil {
-			continue
-		}
-		if model, err := StartModel(candidate.Actor, files); err != nil || !start.began(provider(candidate.Actor), model, first) {
+		beginning, err := workmeasure.ReadSessionStart(candidate.Actor, files[0])
+		if err != nil || !start.began(provider(candidate.Actor), beginning.Model, beginning.FirstEventAt) {
 			continue
 		}
 		session := Session{Actor: candidate.Actor, Name: start.Name, Binding: BindingInferred, BoundAt: round.At, StartBoundAt: candidate.At}

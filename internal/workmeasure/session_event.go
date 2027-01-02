@@ -1,4 +1,4 @@
-package plannerusage
+package workmeasure
 
 import (
 	"cmp"
@@ -33,13 +33,36 @@ type Compaction struct {
 	DurationMS *int64 `json:"duration_ms"`
 }
 
-func (e Event) callID() string {
+func (e Event) CallID() string {
 	if e.Call == nil {
 		return ""
 	}
 	return e.Call.ID
 }
 
-func compareEvents(a, b Event) int {
-	return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.File, b.File), cmp.Compare(a.callID(), b.callID()))
+func (e Event) IsClaudeSubagent() bool {
+	return isClaudeSubagentFile(e.File)
+}
+
+func CompareEvents(a, b Event) int {
+	return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.File, b.File), cmp.Compare(a.CallID(), b.CallID()))
+}
+
+func (c Call) hasCacheWriteSplit() bool {
+	return c.CacheWrite != nil && c.CacheWrite5m != nil && c.CacheWrite1h != nil &&
+		*c.CacheWrite5m+*c.CacheWrite1h == *c.CacheWrite
+}
+
+func (c Call) CacheTTLSeconds() *int64 {
+	if !c.hasCacheWriteSplit() || *c.CacheWrite <= 0 {
+		return nil
+	}
+	switch {
+	case *c.CacheWrite5m == 0:
+		return new(int64(time.Hour / time.Second))
+	case *c.CacheWrite1h == 0:
+		return new(int64(5 * time.Minute / time.Second))
+	default:
+		return nil
+	}
 }

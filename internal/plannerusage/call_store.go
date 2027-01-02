@@ -55,14 +55,14 @@ type eventKey struct {
 	at   time.Time
 }
 
-func (e Event) key() eventKey {
+func keyOfEvent(e workmeasure.Event) eventKey {
 	if e.Call != nil {
 		return eventKey{id: e.Call.ID}
 	}
 	return eventKey{file: e.File, at: e.At.UTC()}
 }
 
-func (s Store) keepCalls(actor string, read []Event, from time.Time) error {
+func (s Store) keepCalls(actor string, read []workmeasure.Event, from time.Time) error {
 	if len(read) == 0 {
 		return nil
 	}
@@ -73,7 +73,7 @@ func (s Store) keepCalls(actor string, read []Event, from time.Time) error {
 	name := workmeasure.SessionRef(actor) + ".jsonl"
 	first := from.Format(time.DateOnly)
 	stored := map[string][]byte{}
-	union := map[eventKey]Event{}
+	union := map[eventKey]workmeasure.Event{}
 	for _, date := range dates {
 		raw, err := os.ReadFile(filepath.Join(s.dir, callsDirectory, date, name))
 		if errors.Is(err, fs.ErrNotExist) {
@@ -88,13 +88,13 @@ func (s Store) keepCalls(actor string, read []Event, from time.Time) error {
 			return err
 		}
 		for _, event := range events {
-			union[event.key()] = event
+			union[keyOfEvent(event)] = event
 		}
 	}
 	for _, event := range read {
-		union[event.key()] = event
+		union[keyOfEvent(event)] = event
 	}
-	perDate := map[string][]Event{}
+	perDate := map[string][]workmeasure.Event{}
 	for _, event := range union {
 		date := event.At.In(from.Location()).Format(time.DateOnly)
 		if date >= first {
@@ -102,7 +102,7 @@ func (s Store) keepCalls(actor string, read []Event, from time.Time) error {
 		}
 	}
 	for date, events := range perDate {
-		slices.SortStableFunc(events, compareEvents)
+		slices.SortStableFunc(events, workmeasure.CompareEvents)
 		var contents bytes.Buffer
 		encoder := json.NewEncoder(&contents)
 		for _, event := range events {
@@ -131,10 +131,10 @@ func (s Store) keepCalls(actor string, read []Event, from time.Time) error {
 	return nil
 }
 
-func decodeCalls(raw []byte, name, date string) ([]Event, error) {
-	var events []Event
+func decodeCalls(raw []byte, name, date string) ([]workmeasure.Event, error) {
+	var events []workmeasure.Event
 	for line := range bytes.SplitSeq(bytes.TrimSuffix(raw, []byte{'\n'}), []byte{'\n'}) {
-		var event Event
+		var event workmeasure.Event
 		if json.Unmarshal(line, &event) != nil || event.At.IsZero() || event.File == "" ||
 			(event.Call == nil) == (event.Compaction == nil) || (event.Call != nil && event.Call.ID == "") {
 			return nil, fmt.Errorf("planner usage calls for %s on %s are invalid", name, date)
@@ -144,7 +144,7 @@ func decodeCalls(raw []byte, name, date string) ([]Event, error) {
 	return events, nil
 }
 
-func (s Store) readCalls(ref, date string) ([]Event, error) {
+func (s Store) readCalls(ref, date string) ([]workmeasure.Event, error) {
 	name := ref + ".jsonl"
 	raw, err := os.ReadFile(filepath.Join(s.dir, callsDirectory, date, name))
 	if errors.Is(err, fs.ErrNotExist) {

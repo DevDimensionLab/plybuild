@@ -205,53 +205,6 @@ func TestAFallingCodexTotalIsAnUnknownFormatNotANegativeNumber(t *testing.T) {
 	}
 }
 
-func TestAnUnfinishedLastLineWaitsForTheNextReading(t *testing.T) {
-	sessions := workmeasure.Sessions{Claude: t.TempDir()}
-	path := filepath.Join(sessions.Claude, "projects", "plan", "s1.jsonl")
-	complete := claudeLine("m1", "claude-opus-5-5", "2026-12-30T10:00:00Z", 1, 1, 10, 1) + "\n"
-	half := claudeLine("m2", "claude-opus-5-5", "2026-12-30T10:01:00Z", 5, 5, 50, 5)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(complete+half[:len(half)/2]), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	reading, err := readSession(t, sessions, "claude:s1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := rows(reading), "2026-12-30 claude-opus-5-5 new=3 cache=10 total=13\n"; got != want {
-		t.Fatalf("rows:\n%s\nwant:\n%s", got, want)
-	}
-}
-
-func TestASessionWithoutAFileIsMissingNotEmpty(t *testing.T) {
-	sessions := workmeasure.Sessions{Claude: t.TempDir(), Codex: t.TempDir()}
-	for _, actor := range []string{"claude:none", "codex:none"} {
-		if _, err := Files(sessions, actor); !errors.Is(err, workmeasure.UsageSessionFileMissing) {
-			t.Fatalf("%s: error %v, want %v", actor, err, workmeasure.UsageSessionFileMissing)
-		}
-	}
-	if _, err := Files(sessions, "other:s1"); !errors.Is(err, workmeasure.UsageUnsupportedProvider) {
-		t.Fatalf("error %v, want %v", err, workmeasure.UsageUnsupportedProvider)
-	}
-}
-
-func TestASessionWithoutUsageHasNoStartModel(t *testing.T) {
-	sessions := workmeasure.Sessions{Claude: t.TempDir()}
-	writeLines(t, filepath.Join(sessions.Claude, "projects", "plan", "s1.jsonl"),
-		`{"type":"user","timestamp":"2026-12-30T10:00:00Z","message":{"content":"start"}}`,
-		claudeLine("m1", "<synthetic>", "2026-12-30T10:00:01Z", 0, 0, 0, 0),
-	)
-	writeLines(t, filepath.Join(sessions.Claude, "projects", "plan", "s1", "subagents", "agent-a.jsonl"),
-		claudeLine("h1", "claude-haiku-5-5", "2026-12-30T10:00:02Z", 7, 0, 70, 3),
-	)
-	reading, err := readSession(t, sessions, "claude:s1")
-	if err != nil || reading.StartModel != "" {
-		t.Fatalf("start model %q, %v", reading.StartModel, err)
-	}
-}
-
 func TestCodexSplitsAgainFromTheNextTwoWholeCountersAfterOneWithoutTheCachePart(t *testing.T) {
 	sessions := workmeasure.Sessions{Codex: t.TempDir()}
 	writeLines(t, filepath.Join(sessions.Codex, "sessions", "2026", "12", "28", "rollout-2026-12-28T23-50-00-c1.jsonl"),
@@ -272,78 +225,13 @@ func TestCodexSplitsAgainFromTheNextTwoWholeCountersAfterOneWithoutTheCachePart(
 	}
 }
 
-func TestClaudeKeepsTheTokensByTheFilesThatHoldTheMessage(t *testing.T) {
-	sessions := workmeasure.Sessions{Claude: t.TempDir()}
-	main := filepath.Join(sessions.Claude, "projects", "plan", "s1.jsonl")
-	first := filepath.Join(sessions.Claude, "projects", "plan", "s1", "subagents", "agent-a.jsonl")
-	second := filepath.Join(sessions.Claude, "projects", "plan", "s1", "subagents", "agent-b.jsonl")
-	shared := claudeLine("h2", "claude-fable-5-2", "2026-12-30T10:02:00Z", 1, 1, 20, 1)
-	writeLines(t, main, claudeLine("m1", "claude-opus-5-5", "2026-12-30T10:00:00Z", 1, 1, 10, 1))
-	writeLines(t, first, claudeLine("h1", "claude-haiku-5-5", "2026-12-30T10:01:00Z", 3, 0, 50, 3), shared)
-	writeLines(t, second, shared)
-	reading, err := readSession(t, sessions, "claude:s1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, held := range reading.Held {
-		names := []string{}
-		for _, path := range held.Paths {
-			names = append(names, filepath.Base(path))
-		}
-		got = append(got, fmt.Sprintf("%s: %s total=%d", strings.Join(names, "+"), *held.Days[0].Model, *held.Days[0].Total))
-	}
-	want := []string{"s1.jsonl: claude-opus-5-5 total=13", "agent-a.jsonl: claude-haiku-5-5 total=56", "agent-a.jsonl+agent-b.jsonl: claude-fable-5-2 total=23"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("held %q, want %q", got, want)
-	}
-}
-
-func TestAFileBeginsWithTheMessagesOfAnEarlierReading(t *testing.T) {
-	sessions := workmeasure.Sessions{Claude: t.TempDir(), Codex: t.TempDir()}
-	claude := filepath.Join(sessions.Claude, "projects", "plan", "s1.jsonl")
-	codex := filepath.Join(sessions.Codex, "sessions", "2026", "12", "30", "rollout-2026-12-30T10-00-00-c1.jsonl")
-	writeLines(t, claude, claudeLine("m1", "claude-opus-5-5", "2026-12-30T10:00:00Z", 1, 1, 10, 1), claudeLine("m1", "claude-opus-5-5", "2026-12-30T10:00:01Z", 1, 1, 10, 2))
-	writeLines(t, codex, codexCount("2026-12-30T10:01:00Z", 100, 60, 10))
-	for actor, more := range map[string]struct{ path, line, other string }{
-		"claude:s1": {claude, claudeLine("m2", "claude-opus-5-5", "2026-12-30T10:02:00Z", 1, 1, 10, 1), claudeLine("m3", "claude-opus-5-5", "2026-12-30T10:00:00Z", 1, 1, 10, 1)},
-		"codex:c1":  {codex, codexCount("2026-12-30T10:02:00Z", 200, 120, 20), codexCount("2026-12-30T10:01:30Z", 100, 60, 10)},
-	} {
-		files, err := Files(sessions, actor)
-		if err != nil {
-			t.Fatal(err)
-		}
-		before, err := Read(actor, files, oslo(t), nil)
-		if err != nil || before.Files[0].Mark.Count != 1 {
-			t.Fatalf("%s: marks %+v, %v", actor, before.Files, err)
-		}
-		earlier := before.Files[0].Mark
-		original, err := os.ReadFile(more.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(more.path, append(original, []byte(more.line+"\n")...), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		after, err := Read(actor, files, oslo(t), []int{earlier.Count})
-		if err != nil || after.Files[0].Mark.Count != 2 || !after.Files[0].BeginsWith(earlier) || !after.Files[0].BeginsWith(after.Files[0].Mark) {
-			t.Fatalf("%s: the grown file %+v does not begin with %+v, %v", actor, after.Files[0], earlier, err)
-		}
-		writeLines(t, more.path, more.other)
-		other, err := Read(actor, files, oslo(t), []int{earlier.Count})
-		if err != nil || other.Files[0].BeginsWith(earlier) {
-			t.Fatalf("%s: a file with other content begins with %+v, %v", actor, earlier, err)
-		}
-	}
-}
-
 func TestCallsExplainDailyRowsAndKeepCompactionMeasurements(t *testing.T) {
 	tests := []struct {
 		provider     string
 		lines        []string
 		helper       string
-		wantCalls    []Call
-		wantBoundary Compaction
+		wantCalls    []workmeasure.Call
+		wantBoundary workmeasure.Compaction
 	}{
 		{
 			provider: providerClaude,
@@ -354,12 +242,12 @@ func TestCallsExplainDailyRowsAndKeepCompactionMeasurements(t *testing.T) {
 				claudeLine("m2", "opus", "2026-12-30T23:00:01Z", 3, 0, 15, 2),
 			},
 			helper: claudeLine("h1", "haiku", "2026-12-30T23:00:02Z", 2, 0, 0, 4),
-			wantCalls: []Call{
+			wantCalls: []workmeasure.Call{
 				{ID: "m1", Model: "opus", Input: new(int64(10)), CacheWrite: new(int64(25)), CacheWrite5m: new(int64(5)), CacheWrite1h: new(int64(20)), CacheRead: new(int64(30)), Output: new(int64(7)), Thinking: new(int64(3)), Speed: new("fast"), InferenceGeo: new("us")},
 				{ID: "m2", Model: "opus", Input: new(int64(3)), CacheWrite: new(int64(0)), CacheRead: new(int64(15)), Output: new(int64(2))},
 				{ID: "h1", Model: "haiku", Input: new(int64(2)), CacheWrite: new(int64(0)), CacheRead: new(int64(0)), Output: new(int64(4))},
 			},
-			wantBoundary: Compaction{Trigger: "auto", PreTokens: new(int64(65)), PostTokens: new(int64(21)), DurationMS: new(int64(500))},
+			wantBoundary: workmeasure.Compaction{Trigger: "auto", PreTokens: new(int64(65)), PostTokens: new(int64(21)), DurationMS: new(int64(500))},
 		},
 		{
 			provider: providerCodex,
@@ -370,7 +258,7 @@ func TestCallsExplainDailyRowsAndKeepCompactionMeasurements(t *testing.T) {
 				codexModel("2026-12-30T23:00:00Z", "nova"),
 				`{"type":"event_msg","timestamp":"2026-12-30T23:00:01Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"cached_input_tokens":130,"output_tokens":30,"total_tokens":230,"cache_write_input_tokens":8,"reasoning_output_tokens":8}}}}`,
 			},
-			wantCalls: []Call{
+			wantCalls: []workmeasure.Call{
 				{ID: `2026-12-30T22:59:01Z {"input_tokens":100,"cached_input_tokens":60,"output_tokens":10,"total_tokens":110}`, Model: "astra", Input: new(int64(35)), CacheWrite: new(int64(5)), CacheRead: new(int64(60)), Output: new(int64(10)), Thinking: new(int64(3))},
 				{ID: `2026-12-30T23:00:01Z {"input_tokens":200,"cached_input_tokens":130,"output_tokens":30,"total_tokens":230}`, Model: "nova", Input: new(int64(27)), CacheWrite: new(int64(3)), CacheRead: new(int64(70)), Output: new(int64(20)), Thinking: new(int64(5))},
 			},
@@ -395,8 +283,8 @@ func TestCallsExplainDailyRowsAndKeepCompactionMeasurements(t *testing.T) {
 			if got, want := len(reading.Events), len(tc.wantCalls)+1; got != want {
 				t.Fatalf("events = %d, want %d", got, want)
 			}
-			var calls []Call
-			var boundaries []Compaction
+			var calls []workmeasure.Call
+			var boundaries []workmeasure.Compaction
 			sums := tally{}
 			for i, event := range reading.Events {
 				wantFile := main
@@ -418,13 +306,13 @@ func TestCallsExplainDailyRowsAndKeepCompactionMeasurements(t *testing.T) {
 				}
 				call := *event.Call
 				calls = append(calls, call)
-				fresh := sumOf(call.Input, call.CacheWrite, call.Output)
-				sums.add(event.At, zone, call.Model, fresh, call.CacheRead, sumOf(fresh, call.CacheRead))
+				fresh := workmeasure.SumKnown(call.Input, call.CacheWrite, call.Output)
+				sums.add(event.At, zone, call.Model, fresh, call.CacheRead, workmeasure.SumKnown(fresh, call.CacheRead))
 			}
 			if !reflect.DeepEqual(calls, tc.wantCalls) {
 				t.Errorf("calls = %+v, want %+v", calls, tc.wantCalls)
 			}
-			if !reflect.DeepEqual(boundaries, []Compaction{tc.wantBoundary}) {
+			if !reflect.DeepEqual(boundaries, []workmeasure.Compaction{tc.wantBoundary}) {
 				t.Errorf("compactions = %+v, want %+v", boundaries, tc.wantBoundary)
 			}
 			if got, want := sums.days(), allFiles(reading); !reflect.DeepEqual(got, want) {

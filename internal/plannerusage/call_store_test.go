@@ -37,15 +37,15 @@ func TestRecordRetainsMissingFilesAndReplacesRereadCallsByOsloDate(t *testing.T)
 	path := func(date string) string {
 		return filepath.Join(store.dir, "calls", date, fmt.Sprintf("%x.jsonl", sha256.Sum256([]byte(actor))))
 	}
-	read := func(date string) []Event {
+	read := func(date string) []workmeasure.Event {
 		t.Helper()
 		raw, err := os.ReadFile(path(date))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var events []Event
+		var events []workmeasure.Event
 		for line := range strings.SplitSeq(strings.TrimSuffix(string(raw), "\n"), "\n") {
-			var event Event
+			var event workmeasure.Event
 			if err := json.Unmarshal([]byte(line), &event); err != nil {
 				t.Fatal(err)
 			}
@@ -60,10 +60,10 @@ func TestRecordRetainsMissingFilesAndReplacesRereadCallsByOsloDate(t *testing.T)
 		}
 	}
 	record()
-	if events := read("2026-12-30"); len(events) != 2 || events[0].callID() != "old" || events[1].callID() != "moved" {
+	if events := read("2026-12-30"); len(events) != 2 || events[0].CallID() != "old" || events[1].CallID() != "moved" {
 		t.Fatalf("first Oslo date: %+v", events)
 	}
-	if events := read("2026-12-31"); len(events) != 3 || events[1].Compaction == nil || events[2].callID() != "helper" {
+	if events := read("2026-12-31"); len(events) != 3 || events[1].Compaction == nil || events[2].CallID() != "helper" {
 		t.Fatalf("second Oslo date: %+v", events)
 	}
 
@@ -76,11 +76,11 @@ func TestRecordRetainsMissingFilesAndReplacesRereadCallsByOsloDate(t *testing.T)
 	)
 	round.At = round.At.Add(ReadInterval)
 	record()
-	if events := read("2026-12-30"); len(events) != 1 || events[0].callID() != "old" {
+	if events := read("2026-12-30"); len(events) != 1 || events[0].CallID() != "old" {
 		t.Fatalf("first Oslo date after reread: %+v", events)
 	}
-	if events := read("2026-12-31"); len(events) != 4 || events[0].callID() != "main" || events[0].Call.Output == nil || *events[0].Call.Output != 20 ||
-		events[1].Compaction == nil || events[2].callID() != "helper" || events[3].callID() != "moved" ||
+	if events := read("2026-12-31"); len(events) != 4 || events[0].CallID() != "main" || events[0].Call.Output == nil || *events[0].Call.Output != 20 ||
+		events[1].Compaction == nil || events[2].CallID() != "helper" || events[3].CallID() != "moved" ||
 		events[0].Call.Speed == nil || *events[0].Call.Speed != "fast" || events[0].Call.InferenceGeo == nil || *events[0].Call.InferenceGeo != "us" {
 		t.Fatalf("second Oslo date after reread: %+v", events)
 	}

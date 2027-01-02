@@ -3,10 +3,12 @@ package plannerusage
 import (
 	"slices"
 	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/workmeasure"
 )
 
 type EventMetrics struct {
-	Event
+	workmeasure.Event
 	Context                  *int64
 	SecondsSincePreviousCall *float64
 	ColdStart                *bool
@@ -14,9 +16,9 @@ type EventMetrics struct {
 	CacheWarm                *bool
 }
 
-func AnalyzeChain(events []Event) []EventMetrics {
+func AnalyzeChain(events []workmeasure.Event) []EventMetrics {
 	ordered := slices.Clone(events)
-	slices.SortStableFunc(ordered, compareEvents)
+	slices.SortStableFunc(ordered, workmeasure.CompareEvents)
 	metrics := make([]EventMetrics, 0, len(ordered))
 	var previous time.Time
 	var previousContext, ttl *int64
@@ -36,7 +38,7 @@ func AnalyzeChain(events []Event) []EventMetrics {
 			compacted = true
 		case event.Call != nil:
 			call := *event.Call
-			m.Context = sumOf(call.Input, call.CacheRead, call.CacheWrite)
+			m.Context = workmeasure.SumKnown(call.Input, call.CacheRead, call.CacheWrite)
 			if !previous.IsZero() {
 				m.SecondsSincePreviousCall = new(event.At.Sub(previous).Seconds())
 			}
@@ -48,26 +50,11 @@ func AnalyzeChain(events []Event) []EventMetrics {
 				m.ColdStart = new(drop >= 2000 && drop > *previousContext/20)
 			}
 			if call.CacheWrite != nil && *call.CacheWrite > 0 {
-				ttl = cacheTTL(call)
+				ttl = call.CacheTTLSeconds()
 			}
 			previous, previousContext, compacted = event.At, m.Context, false
 		}
 		metrics = append(metrics, m)
 	}
 	return metrics
-}
-
-func cacheTTL(call Call) *int64 {
-	split := sumOf(call.CacheWrite5m, call.CacheWrite1h)
-	if split == nil || *split != *call.CacheWrite {
-		return nil
-	}
-	switch {
-	case *call.CacheWrite5m == 0:
-		return new(int64(time.Hour / time.Second))
-	case *call.CacheWrite1h == 0:
-		return new(int64(5 * time.Minute / time.Second))
-	default:
-		return nil
-	}
 }

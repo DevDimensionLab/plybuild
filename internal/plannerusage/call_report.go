@@ -2,9 +2,7 @@ package plannerusage
 
 import (
 	"cmp"
-	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/devdimensionlab/plybuild/internal/workmeasure"
@@ -91,7 +89,7 @@ func (s Store) Calls(project, agent string, start, now time.Time, backlogFor fun
 		if len(events) == 0 {
 			continue
 		}
-		chains := map[string][]Event{}
+		chains := map[string][]workmeasure.Event{}
 		for _, event := range events {
 			if !event.At.After(now) {
 				chains[event.File] = append(chains[event.File], event)
@@ -111,7 +109,7 @@ func (s Store) Calls(project, agent string, start, now time.Time, backlogFor fun
 		for _, chain := range chains {
 			for i := range chain {
 				if call := chain[i].Call; call != nil {
-					if write := sumOf(call.CacheWrite5m, call.CacheWrite1h); write != nil {
+					if write := workmeasure.SumKnown(call.CacheWrite5m, call.CacheWrite1h); write != nil {
 						call.CacheWrite = write
 					} else {
 						call.CacheWrite5m, call.CacheWrite1h = nil, nil
@@ -129,16 +127,12 @@ func (s Store) Calls(project, agent string, start, now time.Time, backlogFor fun
 					continue
 				}
 				call := m.Call
-				cost, valid := prices.QuoteUSD(session.provider(), date, workmeasure.PriceUsage{
-					Model: call.Model, Input: call.Input, CacheWrite: call.CacheWrite, CacheWrite5m: call.CacheWrite5m,
-					CacheWrite1h: call.CacheWrite1h, CacheRead: call.CacheRead, Output: call.Output,
-					Speed: call.Speed, InferenceGeo: call.InferenceGeo,
-				})
+				cost, valid := prices.QuoteUSD(session.provider(), date, *call)
 				if valid != nil && (report.PriceList.ValidFrom == nil || *valid > *report.PriceList.ValidFrom) {
 					report.PriceList.ValidFrom = valid
 				}
 				report.Calls = append(report.Calls, reportedCall{At: m.At.UTC(), Session: ref, Binding: session.Binding,
-					Provider: session.provider(), Model: presentString(call.Model), Helper: session.provider() == providerClaude && strings.Contains(m.File, string(filepath.Separator)+"subagents"+string(filepath.Separator)),
+					Provider: session.provider(), Model: presentString(call.Model), Helper: session.provider() == providerClaude && m.IsClaudeSubagent(),
 					BacklogItem: backlogFor(session.Actor, m.At), Input: call.Input, CacheWrite: call.CacheWrite,
 					CacheWrite5m: call.CacheWrite5m, CacheWrite1h: call.CacheWrite1h, CacheRead: call.CacheRead,
 					Output: call.Output, Thinking: call.Thinking, Context: m.Context, SecondsSincePreviousCall: m.SecondsSincePreviousCall,

@@ -5,12 +5,6 @@ import (
 	"encoding/json"
 )
 
-type PriceUsage struct {
-	Model                                                            string
-	Input, CacheWrite, CacheWrite5m, CacheWrite1h, CacheRead, Output *int64
-	Speed, InferenceGeo                                              *string
-}
-
 type TokenPrices struct {
 	Input        *float64 `json:"input"`
 	CacheWrite5m *float64 `json:"cache_write_5m"`
@@ -43,12 +37,12 @@ func DefaultPrices() (PriceList, error) {
 	return prices, err
 }
 
-func (p PriceList) CostUSD(provider, date string, call PriceUsage) *float64 {
+func (p PriceList) CostUSD(provider, date string, call Call) *float64 {
 	cost, _ := p.QuoteUSD(provider, date, call)
 	return cost
 }
 
-func (p PriceList) QuoteUSD(provider, date string, call PriceUsage) (*float64, *string) {
+func (p PriceList) QuoteUSD(provider, date string, call Call) (*float64, *string) {
 	if (call.Speed != nil && *call.Speed != "standard") || (call.InferenceGeo != nil && *call.InferenceGeo != "global") {
 		return nil, nil
 	}
@@ -65,7 +59,7 @@ func (p PriceList) QuoteUSD(provider, date string, call PriceUsage) (*float64, *
 	}
 	rates := price.USDPerMillion
 	if tier := price.PromptTier; tier != nil {
-		prompt := addKnown(addKnown(call.Input, call.CacheRead), call.CacheWrite)
+		prompt := SumKnown(call.Input, call.CacheRead, call.CacheWrite)
 		if prompt == nil {
 			return nil, nil
 		}
@@ -83,8 +77,7 @@ func (p PriceList) QuoteUSD(provider, date string, call PriceUsage) (*float64, *
 		{call.Output, rates.Output},
 	}
 	if *call.CacheWrite > 0 {
-		split := addKnown(call.CacheWrite5m, call.CacheWrite1h)
-		if split == nil || *split != *call.CacheWrite {
+		if !call.hasCacheWriteSplit() {
 			return nil, nil
 		}
 		charges = append(charges, charge{call.CacheWrite5m, rates.CacheWrite5m}, charge{call.CacheWrite1h, rates.CacheWrite1h})
