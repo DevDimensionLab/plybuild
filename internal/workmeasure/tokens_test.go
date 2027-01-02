@@ -14,7 +14,10 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/backlog"
 )
 
-const workingCopy = "/work/copy"
+const (
+	workRoot    = "/work"
+	workingCopy = workRoot + "/copy"
+)
 
 type startLog struct {
 	days     map[string][]Start
@@ -47,12 +50,14 @@ type tokenWorld struct {
 	dir      string
 	sessions Sessions
 	log      *startLog
+	root     string
 	copies   []WorkingCopy
 }
 
 func newTokenWorld(t *testing.T) *tokenWorld {
 	w := &tokenWorld{t: t, dir: filepath.Join(t.TempDir(), "measurements"), sessions: Sessions{Claude: t.TempDir(), Codex: t.TempDir()},
 		log: &startLog{days: map[string][]Start{}, started: map[string]StartedSession{}}}
+	w.root = workRoot
 	w.rounds(-30, -30)
 	w.copies = []WorkingCopy{{Path: workingCopy, Items: []string{itemX}, NamedSince: at(-10)}}
 	return w
@@ -61,7 +66,7 @@ func newTokenWorld(t *testing.T) *tokenWorld {
 func (w *tokenWorld) rounds(from, to int) {
 	w.t.Helper()
 	for seconds := from; seconds <= to; seconds += 30 {
-		if err := Open(w.dir).RecordTokens(TokenObservation{At: at(seconds), Copies: w.copies}, w.log, w.log, w.sessions); err != nil {
+		if err := Open(w.dir).RecordTokens(TokenObservation{At: at(seconds), Root: w.root, Copies: w.copies}, w.log, w.log, w.sessions); err != nil {
 			w.t.Fatalf("round at %d: %v", seconds, err)
 		}
 	}
@@ -268,7 +273,7 @@ func TestTheItemHoldsAReadingBeforeTheSessionIsWritten(t *testing.T) {
 	if err := os.Chmod(sessions, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	err := Open(w.dir).RecordTokens(TokenObservation{At: at(0), Copies: w.copies}, w.log, w.log, w.sessions)
+	err := Open(w.dir).RecordTokens(TokenObservation{At: at(0), Root: w.root, Copies: w.copies}, w.log, w.log, w.sessions)
 	if chmodErr := os.Chmod(sessions, 0o700); err == nil || chmodErr != nil {
 		t.Fatalf("a round that could not write the session: %v, %v", err, chmodErr)
 	}
@@ -507,7 +512,7 @@ func TestABoundSessionWhoseRecordWasNotWrittenIsStillResolved(t *testing.T) {
 	if err := os.Chmod(sessions, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	err := Open(w.dir).RecordTokens(TokenObservation{At: at(30), Copies: w.copies}, w.log, w.log, w.sessions)
+	err := Open(w.dir).RecordTokens(TokenObservation{At: at(30), Root: w.root, Copies: w.copies}, w.log, w.log, w.sessions)
 	if chmodErr := os.Chmod(sessions, 0o700); err == nil || chmodErr != nil {
 		t.Fatalf("a round that could not write the session: %v, %v", err, chmodErr)
 	}
@@ -528,6 +533,26 @@ func TestABoundSessionWithoutAnAssignmentAlsoCoversTheItemItsWorkingCopyNamesLat
 	w.settle("ASSIGNMENT-1")
 	w.rounds(120, 150)
 	w.want("the working copy names another item", w.tokens(itemY), `{"status":"unknown","total":null}`)
+}
+
+func TestABoundSessionWithoutAnAssignmentKeepsItsWorkingCopyWhenTheRootMoves(t *testing.T) {
+	w := newTokenWorld(t)
+	w.bind(5, "codex:task")
+	w.codex("task", codexSession(5, workingCopy, 40)...)
+	w.rounds(0, 30)
+	w.root = "/moved"
+	w.copies = []WorkingCopy{{Path: "/moved/copy", Items: []string{itemY}, NamedSince: at(100)}}
+	w.rounds(120, 150)
+	w.want("the working copy names another item after the move", w.session(itemY, "codex:task"), "none no_assignment")
+}
+
+func TestASessionInASubfolderOfAWrapperThatIsItselfTheWorkingCopyBelongsToIt(t *testing.T) {
+	w := newTokenWorld(t)
+	w.copies = []WorkingCopy{{Path: workRoot, Items: []string{itemX}, NamedSince: at(-10)}}
+	w.bind(5, "codex:task")
+	w.codex("task", codexSession(5, workRoot+"/src", 40)...)
+	w.rounds(0, 30)
+	w.want("a session in a subfolder of the wrapper", w.session(itemX, "codex:task"), "none no_assignment")
 }
 
 func TestABoundSessionWithoutAnAssignmentIsNeverCountedAfterItsWorkingCopyIsGone(t *testing.T) {
@@ -552,7 +577,7 @@ func TestNoItemInWorkHasAFullSumWhileTheBindingsCannotBeListed(t *testing.T) {
 	w.settle("ASSIGNMENT-1")
 	w.rounds(0, 0)
 	w.log.unlisted = errors.New("permission denied")
-	if err := Open(w.dir).RecordTokens(TokenObservation{At: at(30), Copies: w.copies}, w.log, w.log, w.sessions); err == nil {
+	if err := Open(w.dir).RecordTokens(TokenObservation{At: at(30), Root: w.root, Copies: w.copies}, w.log, w.log, w.sessions); err == nil {
 		t.Fatal("a round that could not list the bindings gave no error")
 	}
 	reading := w.read()

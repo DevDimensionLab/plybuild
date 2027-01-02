@@ -14,6 +14,7 @@ import (
 	"github.com/devdimensionlab/plybuild/internal/atomicfile"
 	"github.com/devdimensionlab/plybuild/internal/filelock"
 	"github.com/devdimensionlab/plybuild/internal/projectdata"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 type Store struct {
@@ -150,6 +151,12 @@ func (s Store) Show(id string) (Job, error) {
 	job := stored.Job
 	if job.ID != id || job.Project != s.project || job.Kind != JobKind || job.SchemaVersion != 1 {
 		return Job{}, fail(jobInvalid, "stored job does not match its identity")
+	}
+	if job.CWD, err = s.expand(job.CWD); err != nil {
+		return Job{}, err
+	}
+	if job.WorktreeParent, err = s.expand(job.WorktreeParent); err != nil {
+		return Job{}, err
 	}
 	if job.Type == WakeJob && (stored.Title != nil || stored.Text != nil) {
 		return job, errWakeContent
@@ -355,7 +362,23 @@ func (s Store) changeJob(id string, replaceInvalidWake bool, change func(Job, bo
 }
 
 func (s Store) writeJob(job Job) error {
+	for _, path := range []*string{&job.CWD, &job.WorktreeParent} {
+		if *path != "" {
+			*path = workspace.StorePath(s.area.Wrapper(), filepath.Clean(*path))
+		}
+	}
 	return writeJSON(s.jobPath(job.ID), job)
+}
+
+func (s Store) expand(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	expanded, err := workspace.ExpandPath(s.area.Wrapper(), path)
+	if err != nil {
+		return "", fail(jobInvalid, err.Error())
+	}
+	return expanded, nil
 }
 
 func (s Store) jobPath(id string) string { return filepath.Join(s.root, "jobs", id+".json") }

@@ -31,6 +31,9 @@ func For(project, wrapper string) Area { return Area{project: project, wrapper: 
 // Categories are the data directories this package owns, in name order.
 var Categories = []string{"agent-choice", "agent-compact", "agent-status", "assignments", "backlog", "backlog-archive", "inbox", "intelligence", "loop", "plans", "publications", "work"}
 
+// Wrapper is the Project's wrapper directory, which stored paths inside it are relative to.
+func (a Area) Wrapper() string { return a.wrapper }
+
 // Root is the Project's data directory, which holds every category.
 func (a Area) Root() (string, error) { return a.resolve("") }
 

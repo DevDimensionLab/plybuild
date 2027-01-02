@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 )
 
 const (
@@ -60,6 +62,7 @@ type Bindings interface {
 
 type TokenObservation struct {
 	At     time.Time
+	Root   string
 	Copies []WorkingCopy
 }
 
@@ -131,6 +134,7 @@ type tokenRound struct {
 	bindings    Bindings
 	sessions    Sessions
 	state       tokenState
+	root        string
 	copies      map[string]WorkingCopy
 	active      []WorkingCopy
 	items       map[string]*storedTokens
@@ -159,7 +163,7 @@ func (s Store) RecordTokens(o TokenObservation, assignments Assignments, binding
 		}
 	}
 	return s.locked(func() error {
-		r := tokenRound{store: s, at: o.At.UTC().Truncate(time.Second), assignments: assignments, bindings: bindings, sessions: sessions, active: o.Copies,
+		r := tokenRound{store: s, at: o.At.UTC().Truncate(time.Second), assignments: assignments, bindings: bindings, sessions: sessions, root: o.Root, active: o.Copies,
 			copies: map[string]WorkingCopy{}, items: map[string]*storedTokens{}, changed: map[string]*storedSession{}}
 		rawState, err := s.read(tokenStateFile, &r.state)
 		if err != nil {
@@ -272,7 +276,7 @@ func (r *tokenRound) session(actor string) *storedSession {
 func (r *tokenRound) remember() {
 	seen := map[string]bool{}
 	for _, c := range r.active {
-		c.NamedSince, c.GoneAt = c.NamedSince.UTC(), nil
+		c.Path, c.NamedSince, c.GoneAt = workspace.StorePath(r.root, c.Path), c.NamedSince.UTC(), nil
 		seen[c.Path] = true
 		r.copies[c.Path] = c
 		if c.NamedSince.Before(r.state.Since) {
@@ -623,9 +627,10 @@ func (r *tokenRound) check(s *tokenSession, now bool) {
 }
 
 func (r *tokenRound) copyOf(dir string) (WorkingCopy, bool) {
+	dir = workspace.StorePath(r.root, dir)
 	var best WorkingCopy
 	for path, c := range r.copies {
-		if (dir == path || strings.HasPrefix(dir, path+string(filepath.Separator))) && len(path) > len(best.Path) {
+		if workspace.PathWithin(path, dir) && len(path) > len(best.Path) {
 			best = c
 		}
 	}

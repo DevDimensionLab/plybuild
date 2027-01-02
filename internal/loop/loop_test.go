@@ -715,3 +715,51 @@ func TestPlannerEditsPreserveConcurrentAndUnknownChoices(t *testing.T) {
 		t.Fatalf("choices after turning everything on = %+v, fields %s", off, fields)
 	}
 }
+
+func TestJobsFindTheirFoldersAfterTheWrapperMoves(t *testing.T) {
+	store, job := loopFixture(t)
+	wrapper := job.CWD
+	if _, err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(wrapper, "runs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	epicJob := Job{ID: "nightly", Title: "Nightly", Enabled: true, Schedule: "0 3 * * *", Provider: "claude", Repo: "ply", BaseRef: "refs/heads/master",
+		WorktreeParent: filepath.Join(wrapper, "runs"), PromptFile: "prompt.md", MaxDuration: "1m"}
+	if _, err := store.Add(epicJob); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(wrapper, moved); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open("test", projectdata.For("test", moved))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown, err := store.Show(job.ID)
+	if err != nil || shown.CWD != moved {
+		t.Fatalf("cwd after the move = %q, %v; want %q", shown.CWD, err, moved)
+	}
+	shown, err = store.Show(epicJob.ID)
+	if err != nil || shown.WorktreeParent != filepath.Join(moved, "runs") {
+		t.Fatalf("worktree_parent after the move = %q, %v; want %q", shown.WorktreeParent, err, filepath.Join(moved, "runs"))
+	}
+}
+
+func TestAJobWithATrailingSlashOutsideTheWrapperStaysReadable(t *testing.T) {
+	store, job := loopFixture(t)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "prompt.md"), []byte("sweep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	job.CWD = outside + string(filepath.Separator)
+	if _, err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := store.Jobs()
+	if err != nil || len(jobs) != 1 || jobs[0].CWD != outside {
+		t.Fatalf("jobs = %+v, %v; want cwd %q", jobs, err, outside)
+	}
+}

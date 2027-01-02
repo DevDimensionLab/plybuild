@@ -255,7 +255,7 @@ func recordProjectPipeline(ctx context.Context, show func(workspace.ProjectID) (
 		if !slices.ContainsFunc(read.sources, func(source agentListSource) bool { return source.Source == "epics" && source.Status == "ok" }) {
 			return nil
 		}
-		tokens := workmeasure.TokenObservation{At: at}
+		tokens := workmeasure.TokenObservation{At: at, Root: paths.wrapper}
 		for path, epic := range read.folders.WorkingCopies() {
 			tokens.Copies = append(tokens.Copies, workmeasure.WorkingCopy{Path: path, Items: epic.BacklogItems, NamedSince: epic.BacklogItemsSince})
 		}
