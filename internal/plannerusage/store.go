@@ -38,19 +38,20 @@ type Held struct {
 }
 
 type Session struct {
-	Actor        string                 `json:"actor"`
-	Name         string                 `json:"name"`
-	Binding      Binding                `json:"binding"`
-	BoundAt      time.Time              `json:"bound_at"`
-	StartBoundAt time.Time              `json:"start_bound_at,omitzero"`
-	Located      []string               `json:"located,omitempty"`
-	Signature    string                 `json:"signature,omitempty"`
-	ReadAt       time.Time              `json:"read_at,omitzero"`
-	CurrentAt    time.Time              `json:"current_at,omitzero"`
-	Error        workmeasure.UsageError `json:"error,omitempty"`
-	FirstEventAt time.Time              `json:"first_event_at,omitzero"`
-	StartModel   string                 `json:"start_model,omitempty"`
-	Held         []Held                 `json:"held"`
+	Actor          string                 `json:"actor"`
+	Name           string                 `json:"name"`
+	Binding        Binding                `json:"binding"`
+	BoundAt        time.Time              `json:"bound_at"`
+	StartBoundAt   time.Time              `json:"start_bound_at,omitzero"`
+	Located        []string               `json:"located,omitempty"`
+	Signature      string                 `json:"signature,omitempty"`
+	CallsSignature string                 `json:"calls_signature,omitempty"`
+	ReadAt         time.Time              `json:"read_at,omitzero"`
+	CurrentAt      time.Time              `json:"current_at,omitzero"`
+	Error          workmeasure.UsageError `json:"error,omitempty"`
+	FirstEventAt   time.Time              `json:"first_event_at,omitzero"`
+	StartModel     string                 `json:"start_model,omitempty"`
+	Held           []Held                 `json:"held"`
 }
 
 func (s Session) hasDays() bool {
@@ -230,7 +231,7 @@ func (store Store) refresh(s *Session, round Round, from time.Time) error {
 	switch {
 	case err != nil:
 		s.Error = readError(err)
-	case signature == s.Signature && s.Error == "":
+	case signature == s.Signature && signature == s.CallsSignature && s.Error == "":
 		s.CurrentAt = round.At
 	case s.ReadAt.IsZero() || !round.At.Before(s.ReadAt.Add(ReadInterval)):
 		s.ReadAt = round.At
@@ -249,7 +250,7 @@ func (store Store) refresh(s *Session, round Round, from time.Time) error {
 			return err
 		}
 		s.keep(reading, round.At, first)
-		s.Error, s.Signature, s.CurrentAt, s.FirstEventAt, s.StartModel = "", signature, round.At, reading.FirstEventAt, reading.StartModel
+		s.Error, s.Signature, s.CallsSignature, s.CurrentAt, s.FirstEventAt, s.StartModel = "", signature, signature, round.At, reading.FirstEventAt, reading.StartModel
 	}
 	return nil
 }

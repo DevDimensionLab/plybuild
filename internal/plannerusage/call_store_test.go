@@ -94,3 +94,65 @@ func TestRecordRetainsMissingFilesAndReplacesRereadCallsByOsloDate(t *testing.T)
 		t.Fatalf("events on retention boundary: %+v", events)
 	}
 }
+
+func TestASessionReadBeforeCallsWereStoredGetsItsCallsWithoutChanging(t *testing.T) {
+	actor := "claude:session"
+	dir := t.TempDir()
+	store := Open(filepath.Join(dir, "planner-usage"))
+	writeLines(t, filepath.Join(dir, "projects", "plan", "session.jsonl"),
+		claudeLine("main", "opus", "2026-12-30T23:00:01Z", 1, 0, 5, 1))
+	round := Round{
+		At: time.Date(2026, 12, 30, 23, 1, 0, 0, time.UTC), Zone: oslo(t),
+		Planners: []Post{{Actor: actor, Name: "plan"}},
+		Sessions: workmeasure.Sessions{Claude: dir},
+		Logged:   func(time.Time) ([]Start, *time.Time) { return nil, nil },
+	}
+	if err := store.Record(round); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(store.dir, "calls")
+	if err := os.RemoveAll(calls); err != nil {
+		t.Fatal(err)
+	}
+	usage := filepath.Join(store.dir, storeFile)
+	raw, err := os.ReadFile(usage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var measured map[string]any
+	if err := json.Unmarshal(raw, &measured); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range measured["sessions"].([]any) {
+		delete(session.(map[string]any), "calls_signature")
+	}
+	if raw, err = json.Marshal(measured); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(usage, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	round.At = round.At.Add(ReadInterval)
+	if err := store.Record(round); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := os.ReadFile(filepath.Join(calls, "2026-12-31", fmt.Sprintf("%x.jsonl", sha256.Sum256([]byte(actor)))))
+	if err != nil || !strings.Contains(string(stored), `"main"`) {
+		t.Fatalf("calls of an unchanged session read by an older recording: %q, %v", stored, err)
+	}
+
+	backfilled := round.At
+	round.At = round.At.Add(ReadInterval)
+	if err := store.Record(round); err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session := after.Sessions[0]; !session.ReadAt.Equal(backfilled) || !session.CurrentAt.Equal(round.At) {
+		t.Fatalf("unchanged session after its calls were stored: read_at %v current_at %v, want read_at %v current_at %v",
+			session.ReadAt, session.CurrentAt, backfilled, round.At)
+	}
+}
