@@ -515,7 +515,7 @@ func locateContainingWorkspace(files FileSystem, cwd, limit string, create bool)
 			case !markerInfo.Mode().IsRegular() || markerInfo.Mode()&fs.ModeSymlink != 0:
 				return "", projectError(ErrorProjectWorkspace, fmt.Sprintf("%s: %s", markerPath, reasonMarkerType), nil)
 			default:
-				if reason := readAndValidateMarker(files, markerPath, ancestor); reason != "" {
+				if reason := readAndValidateMarker(files, markerPath); reason != "" {
 					return "", projectError(ErrorProjectWorkspace, fmt.Sprintf("%s: %s", markerPath, reason), nil)
 				}
 				return ancestor, nil

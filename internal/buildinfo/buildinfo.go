@@ -7,6 +7,8 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+
+	"github.com/devdimensionlab/plybuild/internal/workitem"
 )
 
 // Release builds set these with -ldflags. Development builds remain identifiable.
@@ -34,7 +36,7 @@ type Identity struct {
 }
 
 func Current() (Identity, error) {
-	i := Identity{Kind: "PlyExecutable@1", SchemaVersion: 1, Version: Version, SourceCommit: SourceCommit, BuiltAt: BuiltAt, OS: runtime.GOOS, Arch: runtime.GOARCH, RegistryFormats: []int{11}}
+	i := Identity{Kind: "PlyExecutable@1", SchemaVersion: 1, Version: Version, SourceCommit: SourceCommit, BuiltAt: BuiltAt, OS: runtime.GOOS, Arch: runtime.GOARCH, RegistryFormats: []int{workitem.RegistryFormat}}
 	if b, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range b.Settings {
 			if s.Key == "vcs.revision" && i.SourceCommit == "" {

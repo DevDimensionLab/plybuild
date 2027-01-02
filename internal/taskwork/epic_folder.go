@@ -72,8 +72,8 @@ func epicBacklogWork(work workspace.ProjectWork, registry WorkItemRegistry, life
 	return epicBacklogPeriods(registry, lifecycle, work.Project), newEpicFolders(registry, work.Project, active)
 }
 
-func decodeArchivedEpicBacklog(_ workspace.ProjectWork, raw []byte) (WorkItemRegistry, error) {
-	root, err := storedRegistryNode(raw)
+func decodeArchivedEpicBacklog(work workspace.ProjectWork, raw []byte) (WorkItemRegistry, error) {
+	root, err := storedRegistryNode(work, raw)
 	if err != nil {
 		return WorkItemRegistry{}, err
 	}

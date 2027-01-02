@@ -299,13 +299,23 @@ func ReadAnswerRequest(path string) (AnswerRequest, error) {
 }
 
 func validateRequestShape(r AnswerRequest) error {
+	if err := validateRequestContent(r); err != nil {
+		return err
+	}
+	if absoluteInput(r.Workspace) != nil {
+		return fail(CodeInvalidRequest, "workspace must be the physical absolute workspace")
+	}
+	return nil
+}
+
+func validateRequestContent(r AnswerRequest) error {
 	bad := func(detail string) error { return fail(CodeInvalidRequest, detail) }
 	switch {
 	case r.Kind != RequestKind || r.SchemaVersion != SchemaVersion || r.Mode != Mode:
 		return bad("expected kind " + RequestKind + ", schema_version 1 and mode " + Mode)
 	case r.Purpose != PurposeAnswer:
 		return bad("purpose must be " + PurposeAnswer)
-	case absoluteInput(r.Workspace) != nil:
+	case !filepath.IsAbs(r.Workspace) || filepath.Clean(r.Workspace) != r.Workspace || len(r.Workspace) > 4096:
 		return bad("workspace must be the physical absolute workspace")
 	case !questionIDPattern.MatchString(r.QuestionID) || !digestPattern.MatchString(r.QuestionSHA256) || !requestIDPattern.MatchString(r.RequestID) || !digestPattern.MatchString(r.BindingSHA256):
 		return bad("question_id, question_sha256, request_id or binding_sha256 is malformed")

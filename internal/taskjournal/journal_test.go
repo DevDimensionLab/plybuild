@@ -656,3 +656,139 @@ func TestContributionSourcesKeepTheirOwnSequence(t *testing.T) {
 		t.Fatalf("contribution sequences %v, want two different", sequences)
 	}
 }
+
+func TestJournalStoresRelativeSourceAndChecksInputDigest(t *testing.T) {
+	f := fixture(t)
+	result := f.append(t, f.input)
+	b, err := os.ReadFile(result.RecordLocator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), f.root) {
+		t.Fatalf("absolute source in stored input")
+	}
+	b = []byte(strings.Replace(string(b), "Synthetic statement", "Changed statement", 1))
+	write(t, result.RecordLocator, b)
+	s := f.show(t)
+	if s.Coverage.State != "partial" {
+		t.Fatal("changed record was accepted")
+	}
+}
+
+func TestMovedTaskRetainsJournalAndChecksGitCommonDirectory(t *testing.T) {
+	f := fixture(t)
+	event := f.append(t, f.input)
+	before := f.show(t)
+	target := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(f.root, target); err != nil {
+		t.Fatal(err)
+	}
+	f.s.Workspace.Files = cwdFiles{workspace.SystemDependencies().Files, target}
+	f.root = target
+	after := f.show(t)
+	if after.Coverage.State != "complete" || after.Workspace.ID != before.Workspace.ID || after.Task.RecordSHA256 != before.Task.RecordSHA256 || !equal(before.Selection.EventIDs, after.Selection.EventIDs) {
+		t.Fatalf("changed journal identity or coverage after move: %v, %v, %s", before.Selection.EventIDs, after.Selection.EventIDs, after.Coverage.State)
+	}
+	found := false
+	for _, e := range after.Events {
+		if e.EventID == event.EventID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("stored contribution missing after move")
+	}
+	repo := filepath.Join(target, "repo")
+	gitdir := filepath.Join(repo, ".git")
+	other := filepath.Join(target, "other-common-dir")
+	if err := os.Rename(gitdir, other); err != nil {
+		t.Fatal(err)
+	}
+	write(t, gitdir, []byte("gitdir: "+other+"\n"))
+	_, err := f.s.Show("task", Options{})
+	if err == nil || !strings.Contains(err.Error(), "workspace_work_identity_conflict: Task repository binding differs") {
+		t.Fatalf("changed Git common directory: %v", err)
+	}
+}
+
+func TestWorktreeActionKeepsLocatorRelativeAndRetryUsesSameEventAfterMove(t *testing.T) {
+	f := fixture(t)
+	action := PlyAction{Operation: "worktree_create", Refs: map[string]string{"locator": filepath.Join(f.root, "linked"), "ref": "refs/heads/feature"}}
+	first, err := f.s.AppendPly("task", "owner", "created", action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(first.RecordLocator)
+	if err != nil || strings.Contains(string(b), f.root) {
+		t.Fatalf("stored absolute locator: %v", err)
+	}
+	target := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(f.root, target); err != nil {
+		t.Fatal(err)
+	}
+	f.s.Workspace.Files = cwdFiles{workspace.SystemDependencies().Files, target}
+	action.Refs["locator"] = filepath.Join(target, "linked")
+	again, err := f.s.AppendPly("task", "owner", "created", action)
+	if err != nil || again.EventID != first.EventID || again.Created {
+		t.Fatalf("retry: %+v, %v", again, err)
+	}
+}
+
+func TestRemovedRepositoryKeepsItsJournalUnavailableAndOtherTasksReadable(t *testing.T) {
+	f := fixture(t)
+	history := f.append(t, f.input)
+	legacy := []byte("{\"schema_version\":1}\n")
+	write(t, history.RecordLocator, legacy)
+	repo := filepath.Join(f.root, "current")
+	if out, err := exec.Command("git", "clone", "--no-hardlinks", filepath.Join(f.root, "repo"), repo).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %s: %v", out, err)
+	}
+	oid, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs, _, err := workspace.ReadDefinitions(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := &defs.Projects[0]
+	current := project.Repos[0]
+	current.ID, current.Path = "current", "current"
+	project.Repos = append(project.Repos, current)
+	save := func() {
+		t.Helper()
+		raw, err := json.Marshal(defs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(f.root, workspace.DefinitionsFile), raw)
+	}
+	save()
+	d := f.s.Workspace
+	_, err = taskwork.AdoptEpic(d, taskwork.EpicAdoptInput{EpicID: "current-epic", Title: "Current", ProjectID: "project", RepoID: "current", Worktree: repo, Ref: "refs/heads/epic", ExpectedOID: strings.TrimSpace(string(oid))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = taskwork.CreateTask(d, taskwork.TaskCreateInput{TaskID: "current-task", Title: "Current", Description: "Current", ParentEpicID: "current-epic", ProjectID: "project", RepoID: "current"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project.Repos = project.Repos[1:]
+	save()
+	_, err = f.s.Show("task", Options{})
+	var conflict *workspace.WorkItemError
+	if !errors.As(err, &conflict) || conflict.Class != workspace.ErrorWorkProjectConflict {
+		t.Fatalf("removed repository: %v", err)
+	}
+	list, err := taskwork.ListTasksWithFilters(d, taskwork.TaskListFilters{All: true})
+	if err != nil || len(list.Tasks) != 2 {
+		t.Fatalf("registered tasks: %v, %v", len(list.Tasks), err)
+	}
+	if _, err := f.s.Show("current-task", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(history.RecordLocator)
+	if err != nil || string(got) != string(legacy) {
+		t.Fatalf("legacy journal changed: %v", err)
+	}
+}

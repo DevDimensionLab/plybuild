@@ -17,7 +17,7 @@ func (s *Snapshot) reason(code, detail string, ids ...string) {
 	s.Coverage.Reasons = append(s.Coverage.Reasons, Reason{code, append([]string{}, ids...), detail})
 }
 func (s *Snapshot) source(kind, path string, expected *string, seq *int, prev *string) string {
-	id := "src_" + digest([]any{kind, path, expected, seq})
+	id := "src_" + digest([]any{kind, workspace.StorePath(s.Workspace.Root, path), expected, seq})
 	for _, v := range s.Sources {
 		if v.SourceID == id {
 			return id
@@ -76,14 +76,22 @@ func candidate(t taskwork.TaskRecord, oid, tree string) *Candidate {
 func (s Service) native(b taskwork.TaskJournalBasis) (Snapshot, error) {
 	root := b.Workspace.Root
 	t := b.Task
-	out := Snapshot{Kind: "ply.workspace.task-journal-snapshot", SchemaVersion: 1, AsOf: s.Now().UTC().Format(time.RFC3339Nano), Workspace: Workspace{workspaceID(root, b.Workspace.MarkerSHA256), root, b.Workspace.MarkerSHA256}, Task: Task{string(t.ID), t.Title, string(t.ProjectID), string(t.RepoID), string(t.ParentEpicID), t.Worktree, digest(t)}, Sources: []Source{}, Events: []Event{}, Steps: []Step{}, Lanes: []Lane{}, Observations: []Observation{}, Coverage: Coverage{"complete", []Reason{}, []string{}, []string{}}, Selection: Selection{Order: "occurred", EventIDs: []string{}}, Current: Current{Axes: map[string]Axis{}, NextAction: NextAction{"Inspect the evidence and clarify the next action with the Task owner.", nil, []string{}}}}
+	storedTask := t
+	storedTask.GitCommonDir = workspace.StorePath(root, t.GitCommonDir)
+	if t.Worktree != nil {
+		binding := *t.Worktree
+		binding.GitCommonDir = workspace.StorePath(root, binding.GitCommonDir)
+		binding.Locator = workspace.StorePath(root, binding.Locator)
+		storedTask.Worktree = &binding
+	}
+	out := Snapshot{Kind: "ply.workspace.task-journal-snapshot", SchemaVersion: 1, AsOf: s.Now().UTC().Format(time.RFC3339Nano), Workspace: Workspace{b.Workspace.ID, root, b.Workspace.MarkerSHA256}, Task: Task{string(t.ID), t.Title, string(t.ProjectID), string(t.RepoID), string(t.ParentEpicID), t.Worktree, digest(storedTask)}, Sources: []Source{}, Events: []Event{}, Steps: []Step{}, Lanes: []Lane{}, Observations: []Observation{}, Coverage: Coverage{"complete", []Reason{}, []string{}, []string{}}, Selection: Selection{Order: "occurred", EventIDs: []string{}}, Current: Current{Axes: map[string]Axis{}, NextAction: NextAction{"Inspect the evidence and clarify the next action with the Task owner.", nil, []string{}}}}
 	out.work = b.Work
 	if s.readBatch != nil {
 		out.sourceCache = s.readBatch.sources
 	}
 	marker := out.source("workspace", workspace.MarkerPath(root), &b.Workspace.MarkerSHA256, nil, nil)
 	registry := out.source("task_registry", b.RegistryFile(), &b.Registry.RawSHA256, nil, nil)
-	state := nativeEvent("task_state", string(t.ID), "Task state: "+t.Title, t, registry, nil)
+	state := nativeEvent("task_state", string(t.ID), "Task state: "+t.Title, storedTask, registry, nil)
 	state.SourceIDs = append(state.SourceIDs, marker)
 	out.Events = append(out.Events, state)
 	if b.Departure != "" {

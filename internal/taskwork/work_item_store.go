@@ -432,10 +432,10 @@ func decodeWorkItemRegistry(contents []byte) (registry WorkItemRegistry, err err
 	if err != nil {
 		return registry, err
 	}
-	return decodeWorkItemRegistryNode(root)
+	return decodeWorkItemRegistryNode(root, "")
 }
 
-func decodeWorkItemRegistryNode(root *yaml.Node) (registry WorkItemRegistry, err error) {
+func decodeWorkItemRegistryNode(root *yaml.Node, workspaceRoot string) (registry WorkItemRegistry, err error) {
 	defer func() { err = classifyRegistryDecode(err, RegistryFormat) }()
 	if err := rejectRemovedTaskAdoption(root); err != nil {
 		return registry, err
@@ -454,6 +454,7 @@ func decodeWorkItemRegistryNode(root *yaml.Node) (registry WorkItemRegistry, err
 	if err := decodeRegistryNode(root, &registry); err != nil {
 		return WorkItemRegistry{}, err
 	}
+	registry.workspaceRoot = workspaceRoot
 	if registry.Epics == nil || registry.Tasks == nil || registry.WorktreeOperations == nil {
 		return WorkItemRegistry{}, errors.New("epics, tasks, and worktree_operations must be explicit arrays")
 	}

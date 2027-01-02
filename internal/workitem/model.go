@@ -2,6 +2,8 @@
 // pure relationship behavior. Storage, history and live effects belong to callers.
 package workitem
 
+const RegistryFormat = 12
+
 type ProjectID string
 type RepoID string
 
@@ -62,6 +64,7 @@ type EpicRecord struct {
 }
 
 type TaskWorktreeBinding struct {
+	IntentRoot           string              `yaml:"intent_root,omitempty" json:"-"`
 	NativeReceiptVersion int                 `yaml:"native_receipt_version,omitempty" json:"native_receipt_version,omitempty"`
 	ID                   WorktreeID          `yaml:"id" json:"id"`
 	OwnerKind            string              `yaml:"owner_kind" json:"owner_kind"`

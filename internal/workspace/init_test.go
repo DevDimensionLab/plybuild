@@ -2,13 +2,13 @@ package workspace
 
 import (
 	"errors"
-	"fmt"
+
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"strconv"
+
 	"strings"
 	"testing"
 	"time"
@@ -188,10 +188,14 @@ func TestInitPublishesCanonicalMarkerAtomically(t *testing.T) {
 	if result != (InitResult{Root: root, Created: true}) {
 		t.Fatalf("result = %#v", result)
 	}
-	wantMarker := fmt.Sprintf("format_version: 1\nroot: %s\n", root)
 	markerPath := filepath.Join(root, MarkerDirectory, MarkerFile)
-	if contents, err := os.ReadFile(markerPath); err != nil || string(contents) != wantMarker {
-		t.Fatalf("marker = %q, %v; want %q", contents, err, wantMarker)
+	contents, err := os.ReadFile(markerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker, reason := decodeMarker(contents)
+	if reason != "" || marker.FormatVersion != FormatVersion || !ValidMarkerID(marker.ID) || strings.Contains(string(contents), root) {
+		t.Fatalf("invalid portable marker: %q (%s)", contents, reason)
 	}
 	if got := filesystem.operations[:3]; !reflect.DeepEqual(got, []string{
 		"getwd",
@@ -278,7 +282,7 @@ func TestInitCompatibleMarkerIsIdempotentWithoutMutation(t *testing.T) {
 	if err := os.Mkdir(filepath.Dir(markerPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	contents := []byte("# retained\nroot: " + strconv.Quote(root) + "\nformat_version: 1\n")
+	contents := append([]byte("# retained\n"), markerBytesForTest(root)...)
 	if err := os.WriteFile(markerPath, contents, 0o640); err != nil {
 		t.Fatal(err)
 	}
@@ -322,15 +326,19 @@ func TestInitRejectsInvalidMarkers(t *testing.T) {
 		marker func(string) string
 		reason string
 	}{
+		{"format 2 with root", func(root string) string { return "format_version: 2\nroot: " + root + "\n" }, "format 2 workspace marker contains the obsolete root field"},
+		{"format 2 with id and root", func(root string) string {
+			return "format_version: 2\nid: ws_" + strings.Repeat("a", 64) + "\nroot: " + root + "\n"
+		}, "format 2 workspace marker contains the obsolete root field"},
 		{"unknown field", func(root string) string { return "format_version: 1\nroot: " + root + "\nname: no\n" }, reasonMarkerInvalid},
 		{"duplicate field", func(root string) string { return "format_version: 1\nformat_version: 1\n" }, reasonMarkerInvalid},
 		{"missing field", func(root string) string { return "format_version: 1\n" }, reasonMarkerInvalid},
 		{"multiple documents", func(root string) string { return "format_version: 1\nroot: " + root + "\n---\n{}\n" }, reasonMarkerInvalid},
 		{"wrong version type", func(root string) string { return "format_version: \"1\"\nroot: " + root + "\n" }, reasonMarkerInvalid},
 		{"wrong root type", func(root string) string { return "format_version: 1\nroot: 3\n" }, reasonMarkerInvalid},
-		{"unsupported version", func(root string) string { return "format_version: 2\nroot: " + root + "\n" }, reasonVersion},
-		{"noncanonical root", func(root string) string { return "format_version: 1\nroot: " + root + "/.\n" }, reasonRootMismatch},
-		{"different root", func(root string) string { return "format_version: 1\nroot: " + filepath.Dir(root) + "\n" }, reasonRootMismatch},
+		{"unsupported version", func(root string) string { return "format_version: 3\nid: ws_" + strings.Repeat("a", 64) + "\n" }, reasonVersion},
+		{"noncanonical root", func(root string) string { return "format_version: 1\nroot: " + root + "/.\n" }, reasonMarkerInvalid},
+		{"different root", func(root string) string { return "format_version: 1\nroot: " + filepath.Dir(root) + "\n" }, reasonMigration},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -546,7 +554,7 @@ func TestInvalidArgumentsIsTyped(t *testing.T) {
 }
 
 func markerBytesForTest(root string) []byte {
-	return []byte(fmt.Sprintf("format_version: 1\nroot: %s\n", root))
+	return []byte("format_version: 2\nid: ws_" + strings.Repeat("a", 64) + "\n")
 }
 
 func writeMarkerForTest(t *testing.T, root string, contents []byte) {
@@ -631,5 +639,24 @@ func TestInitCreatesEmptyDefinitions(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(edited) {
 		t.Fatalf("rerun rewrote definitions: %q", after)
+	}
+}
+
+func TestLegacyMarkerRequiresMigrationWithoutChangingWorkspace(t *testing.T) {
+	root := physicalPath(t, t.TempDir())
+	path := MarkerPath(root)
+	legacy := []byte("format_version: 1\nroot: " + root + "\n")
+	writeMarkerForTest(t, root, legacy)
+	d := SystemDependenciesAt(root)
+	_, initErr := Init(d)
+	_, readErr := ObserveContaining(d)
+	for _, err := range []error{initErr, readErr} {
+		if err == nil || !strings.Contains(err.Error(), "workspace migration is required") {
+			t.Fatalf("expected migration diagnostic, got %v", err)
+		}
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil || string(contents) != string(legacy) {
+		t.Fatalf("old marker changed: %q, %v", contents, err)
 	}
 }

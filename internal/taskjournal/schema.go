@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
 	"github.com/devdimensionlab/plybuild/internal/plan"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -257,6 +260,46 @@ func validateCommon(c Common, kind, task string) error {
 	return nil
 }
 func parseInput(b []byte, kind, task string) (Common, *EventInput, *ObservationInput, []byte, error) {
+	return parseStoredInput(b, kind, task, "")
+}
+
+func actionLocator(p *PlyAction) bool {
+	return p != nil && one(p.Operation, "worktree_create", "worktree_retire", "worktree_discard") && p.Refs["locator"] != ""
+}
+
+func storedAction(p *PlyAction, root string) *PlyAction {
+	if !actionLocator(p) {
+		return p
+	}
+	stored := *p
+	stored.Refs = maps.Clone(p.Refs)
+	stored.Refs["locator"] = workspace.StorePath(root, p.Refs["locator"])
+	return &stored
+}
+
+func canonicalStoredInput(ev *EventInput, ob *ObservationInput, root string) ([]byte, error) {
+	var sources []SourceRef
+	if ev != nil {
+		sources = ev.Sources
+	} else {
+		sources = ob.Sources
+	}
+	sources = slices.Clone(sources)
+	for i := range sources {
+		sources[i].Locator = workspace.StorePath(root, sources[i].Locator)
+	}
+	if ev != nil {
+		stored := *ev
+		stored.Ply = storedAction(ev.Ply, root)
+		stored.Sources = sources
+		return Canonical(stored)
+	}
+	stored := *ob
+	stored.Sources = sources
+	return Canonical(stored)
+}
+
+func parseStoredInput(b []byte, kind, task, root string) (Common, *EventInput, *ObservationInput, []byte, error) {
 	var c Common
 	var ev *EventInput
 	var ob *ObservationInput
@@ -274,6 +317,22 @@ func parseInput(b []byte, kind, task string) (Common, *EventInput, *ObservationI
 		c = ob.Common
 	} else {
 		return c, nil, nil, nil, invalid("unknown input type")
+	}
+	if root != "" {
+		if ev != nil && actionLocator(ev.Ply) {
+			locator, err := workspace.ExpandPath(root, ev.Ply.Refs["locator"])
+			if err != nil {
+				return c, nil, nil, nil, err
+			}
+			ev.Ply.Refs["locator"] = locator
+		}
+		for i := range c.Sources {
+			path, err := workspace.ExpandPath(root, c.Sources[i].Locator)
+			if err != nil {
+				return c, nil, nil, nil, err
+			}
+			c.Sources[i].Locator = path
+		}
 	}
 	if e := validateCommon(c, kind, task); e != nil {
 		return c, nil, nil, nil, e
@@ -294,6 +353,10 @@ func parseInput(b []byte, kind, task string) (Common, *EventInput, *ObservationI
 	}
 	if e != nil {
 		return c, nil, nil, nil, e
+	}
+	if root != "" {
+		canonical, err := canonicalStoredInput(ev, ob, root)
+		return c, ev, ob, canonical, err
 	}
 	canonical, e := Canonical(value)
 	return c, ev, ob, canonical, e

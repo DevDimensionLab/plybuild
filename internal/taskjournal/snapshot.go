@@ -3,6 +3,7 @@ package taskjournal
 import (
 	"encoding/json"
 	"github.com/devdimensionlab/plybuild/internal/taskwork"
+	"github.com/devdimensionlab/plybuild/internal/workspace"
 	"sort"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ func (s Service) build(b taskwork.TaskJournalBasis, records []stored) (Snapshot,
 		}
 		if r.Event != nil {
 			x := r.Event
+			ev.Data = raw(x)
 			ev.Type = x.Type
 			ev.Title = x.Title
 			ev.Outcome = x.Outcome
@@ -40,6 +42,7 @@ func (s Service) build(b taskwork.TaskJournalBasis, records []stored) (Snapshot,
 			}
 		} else {
 			x := r.Observation
+			ev.Data = raw(x)
 			ev.Type = "observation_" + x.Type
 			ev.Title = x.Finding
 			if len([]rune(ev.Title)) > 256 {
@@ -357,7 +360,7 @@ func (s Service) Show(task string, o Options) (Snapshot, error) {
 	if e != nil {
 		return Snapshot{}, e
 	}
-	records, readErr := readStore(b.Work, task, workspaceID(b.Workspace.Root, b.Workspace.MarkerSHA256))
+	records, readErr := readStore(b.Work, task, b.Workspace.ID)
 	out, e := s.build(b, records)
 	if e != nil {
 		return out, e
@@ -437,7 +440,7 @@ func ReadSnapshot(path, task string, o Options) (Snapshot, error) {
 // lanes, then events, steps, links between them, axes and remaining references.
 // Semantic agreement with the typed inputs is checked last.
 func validateSnapshot(s Snapshot) error {
-	if s.Workspace.ID != workspaceID(s.Workspace.Root, s.Workspace.MarkerSHA256) || !one(s.Coverage.State, "complete", "partial") {
+	if !workspace.ValidMarkerID(s.Workspace.ID) || !one(s.Coverage.State, "complete", "partial") {
 		return invalid("invalid workspace or coverage")
 	}
 	sources, e := snapshotSources(s.Sources)

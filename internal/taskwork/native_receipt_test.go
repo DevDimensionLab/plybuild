@@ -298,3 +298,38 @@ func TestNativeReceiptReplayAndReservationsAfterCheckoutRemoval(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundWorktreeReceiptSurvivesWorkspaceMove(t *testing.T) {
+	f := newWorkItemJourneyFixture(t)
+	in, err := ParseTaskWorktreeCreateInput("task", "task", filepath.Join(f.wrapper, "task"), f.oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := CreateTaskWorktree(f.dependencies, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Dir(f.wrapper)
+	work := testWork(t, root)
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	work.Workspace = moved
+	dir, err := filepath.Rel(root, work.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work.Dir = filepath.Join(moved, dir)
+	registry, err := newSystemWorkItemStore().Snapshot(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := registry.Tasks[0].Worktree
+	if b.IntentDigest != result.Task.Worktree.IntentDigest || b.IntentRoot != root || b.ID != result.Task.Worktree.ID || b.Locator != filepath.Join(moved, filepath.Base(f.wrapper), "task") {
+		t.Fatalf("moved binding: %+v", b)
+	}
+}

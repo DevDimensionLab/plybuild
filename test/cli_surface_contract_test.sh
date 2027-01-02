@@ -226,9 +226,13 @@ printf 'Initialized Ply workspace at %s.\n' "$work_root" >"$temp_root/work-first
 cmp -s "$temp_root/work-first.expected" "$temp_root/work-first.stdout" ||
 	fail 'first workspace init stdout changed' "$temp_root/work-first.expected" "$temp_root/work-first.stdout"
 [[ ! -s "$temp_root/work-first.stderr" ]] || fail 'first workspace init wrote to stderr' "$temp_root/work-first.stderr"
-printf 'format_version: 1\nroot: %s\n' "$work_root" >"$temp_root/marker.expected"
-cmp -s "$temp_root/marker.expected" "$work/.ply/workspace.yaml" ||
-	fail 'workspace marker bytes changed' "$temp_root/marker.expected" "$work/.ply/workspace.yaml"
+check_marker() {
+    local marker_id
+    marker_id=$(sed -nE 's/^id: (ws_[0-9a-f]{64})$/\1/p' "$1")
+    [[ -n "$marker_id" ]] && printf 'format_version: 2\nid: %s\n' "$marker_id" | cmp -s - "$1" ||
+        fail 'workspace marker does not contain its format and ID' "$1"
+}
+check_marker "$work/.ply/workspace.yaml"
 [[ $(file_mode "$work/.ply") == 755 ]] || fail 'workspace directory mode is not 0755' "$work/.ply"
 [[ $(file_mode "$work/.ply/workspace.yaml") == 644 ]] || fail 'workspace marker mode is not 0644' "$work/.ply/workspace.yaml"
 touch -t 200001010000 "$work/.ply/workspace.yaml"
@@ -264,9 +268,7 @@ physical_root=$(cd "$physical" && pwd -P)
 printf 'Initialized Ply workspace at %s.\n' "$physical_root" >"$temp_root/symlink.expected"
 cmp -s "$temp_root/symlink.expected" "$temp_root/symlink.stdout" ||
 	fail 'symlink init did not report the physical root' "$temp_root/symlink.expected" "$temp_root/symlink.stdout"
-printf 'format_version: 1\nroot: %s\n' "$physical_root" >"$temp_root/symlink-marker.expected"
-cmp -s "$temp_root/symlink-marker.expected" "$physical/.ply/workspace.yaml" ||
-	fail 'symlink init marker did not use the physical root' "$temp_root/symlink-marker.expected" "$physical/.ply/workspace.yaml"
+check_marker "$physical/.ply/workspace.yaml"
 [[ ! -s "$temp_root/symlink.stderr" ]] || fail 'symlink init wrote to stderr' "$temp_root/symlink.stderr"
 
 nested_parent="$temp_root/nested-parent"
@@ -287,7 +289,7 @@ mkdir -p "$nested_child"
 compatible="$temp_root/compatible"
 mkdir -p "$compatible/.ply"
 compatible_root=$(cd "$compatible" && pwd -P)
-printf '# retained\nroot: "%s"\nformat_version: 1\n' "$compatible_root" \
+printf '# retained\nid: "ws_%064d"\nformat_version: 2\n' 1 \
 	>"$compatible/.ply/workspace.yaml"
 (
 	cd "$compatible"

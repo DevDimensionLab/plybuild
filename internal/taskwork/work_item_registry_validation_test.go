@@ -77,7 +77,7 @@ func validationReadyBinding(task TaskRecord, operation WorktreeOperationRecord) 
 
 func validationNativeReceipt(task TaskRecord, epic EpicRecord, digit string) *TaskWorktreeBinding {
 	parent := epic.RepoBindings[0].Worktree
-	task.Worktree = &TaskWorktreeBinding{NativeReceiptVersion: nativeReceiptVersion, ID: validationWorktreeID(digit), OwnerKind: "task", OwnerID: task.ID, Origin: "ply_created", Locator: "/validation/" + string(task.ID), Ref: "refs/heads/" + string(task.ID), OID: parent.OID, Tree: parent.Tree, GitCommonDir: task.GitCommonDir, ParentEpicID: epic.ID, ParentWorktreeID: parent.ID, ParentRef: parent.Ref, ParentOID: parent.OID, ParentTree: parent.Tree, OperationID: validationOperationID(digit)}
+	task.Worktree = &TaskWorktreeBinding{NativeReceiptVersion: nativeReceiptVersion, IntentRoot: "/validation", ID: validationWorktreeID(digit), OwnerKind: "task", OwnerID: task.ID, Origin: "ply_created", Locator: "/validation/" + string(task.ID), Ref: "refs/heads/" + string(task.ID), OID: parent.OID, Tree: parent.Tree, GitCommonDir: task.GitCommonDir, ParentEpicID: epic.ID, ParentWorktreeID: parent.ID, ParentRef: parent.Ref, ParentOID: parent.OID, ParentTree: parent.Tree, OperationID: validationOperationID(digit)}
 	resealNativeReceipt(&task)
 	return task.Worktree
 }

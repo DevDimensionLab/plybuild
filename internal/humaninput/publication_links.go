@@ -14,15 +14,14 @@ func PublicationsByBacklogItem(work workspace.ProjectWork, items map[string]bool
 	}
 	defer inv.close()
 
-	idKeys := make(map[string]string)
+	selected := make(map[string]bool)
 	for key := range keys {
-		idKeys[questionIDFor(work.Workspace, string(work.Project), key)] = key
+		selected[key] = true
 	}
 	byItem := make(map[string][]string)
 	for _, entry := range inv.entries {
 		id, jsonFile := strings.CutSuffix(entry.Name(), ".json")
-		key, selected := idKeys[id]
-		if !jsonFile || !selected {
+		if !jsonFile {
 			continue
 		}
 		record, err := inv.record(id)
@@ -31,6 +30,10 @@ func PublicationsByBacklogItem(work workspace.ProjectWork, items map[string]bool
 		}
 		if err != nil {
 			return nil, err
+		}
+		key := record.PublicationKey
+		if !selected[key] {
+			continue
 		}
 		for _, item := range record.BacklogItems {
 			if items[item] {

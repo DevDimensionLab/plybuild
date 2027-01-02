@@ -8,6 +8,7 @@ import (
 )
 
 type WorkspaceObservation struct {
+	ID                  string `json:"-" yaml:"-"`
 	Root                string
 	MarkerFormatVersion int
 	MarkerSHA256        string
@@ -63,14 +64,13 @@ func ObserveWorkspaceRoot(files FileSystem, root string) (WorkspaceObservation, 
 	if reason == "" && marker.FormatVersion != FormatVersion {
 		reason = reasonVersion
 	}
-	if reason == "" && !markerRootMatches(files, marker.Root, root) {
-		reason = reasonRootMismatch
-	}
+
 	if reason != "" {
 		return WorkspaceObservation{}, projectError(ErrorProjectWorkspace, fmt.Sprintf("%s: %s", markerPath, reason), nil)
 	}
 	digest := sha256.Sum256(contents)
 	return WorkspaceObservation{
+		ID:                  marker.ID,
 		Root:                root,
 		MarkerFormatVersion: marker.FormatVersion,
 		MarkerSHA256:        fmt.Sprintf("sha256:%x", digest),

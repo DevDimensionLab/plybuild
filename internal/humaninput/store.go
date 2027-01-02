@@ -88,7 +88,9 @@ func locate(root, id string) (store, error) {
 const maxFactBytes = 512 << 10
 
 type questionRecord struct {
-	Workspace      string   `json:"workspace"`
+	DigestBasis    string   `json:"digest_basis"`
+	RecordSHA256   string   `json:"record_sha256"`
+	WorkspaceID    string   `json:"workspace_id"`
 	QuestionID     string   `json:"question_id"`
 	QuestionSHA256 string   `json:"question_sha256"`
 	PublicationKey string   `json:"publication_key"`
@@ -104,10 +106,11 @@ type questionRecord struct {
 }
 
 type answerRecord struct {
-	Request       AnswerRequest `json:"request"`
-	RequestSHA256 string        `json:"request_sha256"`
-	RecordedAtUTC string        `json:"recorded_at_utc"`
-	QueuedItems   []string      `json:"queued_items,omitempty"`
+	EvidenceSHA256 string        `json:"evidence_sha256"`
+	Request        AnswerRequest `json:"request"`
+	RequestSHA256  string        `json:"request_sha256"`
+	RecordedAtUTC  string        `json:"recorded_at_utc"`
+	QueuedItems    []string      `json:"queued_items,omitempty"`
 }
 
 type queueRecord struct {
@@ -130,8 +133,8 @@ func digestOf(v any) string {
 
 // The question identity is stable for one workspace, project and key, so a
 // resumed agent re-publishing the same key finds the same question.
-func questionIDFor(root, project, key string) string {
-	x := sha256.Sum256(canonical(map[string]string{"purpose": "human_input_question_identity_v1", "workspace": root, "project_id": project, "publication_key": key}))
+func questionIDFor(workspaceID, project, key string) string {
+	x := sha256.Sum256(canonical(map[string]string{"purpose": "human_input_question_identity_v1", "workspace": workspaceID, "project_id": project, "publication_key": key}))
 	return "hiq_" + hex.EncodeToString(x[:16])
 }
 
@@ -152,7 +155,11 @@ func questionDigest(r questionRecord) string {
 		Options        []Option `json:"options"`
 		BacklogItems   []string `json:"backlog_items,omitempty"`
 		Plans          []string `json:"plans,omitempty"`
-	}{"human_input_question_v1", r.Workspace, r.QuestionID, r.PublicationKey, r.Scope, r.Text, r.Reason, r.AnswerKind, r.Options, r.BacklogItems, r.Plans})
+	}{"human_input_question_v1", r.DigestBasis, r.QuestionID, r.PublicationKey, r.Scope, r.Text, r.Reason, r.AnswerKind, r.Options, r.BacklogItems, r.Plans})
+}
+
+func questionProof(r questionRecord) string {
+	return digestOf([]string{"human_input_question_record_v1", r.WorkspaceID, r.QuestionSHA256})
 }
 
 func bindingOf(r AnswerRequest) string {
@@ -173,6 +180,10 @@ func bindingOf(r AnswerRequest) string {
 
 // RequestSHA256 is the digest of the complete canonical request.
 func RequestSHA256(r AnswerRequest) string { return digestOf(r) }
+
+func answerEvidence(workspaceID, questionSHA, requestSHA string) string {
+	return digestOf([]string{"human_input_answer_evidence_v1", workspaceID, questionSHA, requestSHA})
+}
 
 func sameString(a, b *string) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
 func sameScope(a, b Scope) bool {
@@ -218,8 +229,16 @@ func decodeQuestionRecord(s store, id string, raw []byte, err error) (questionRe
 	if !found {
 		return r, fail(CodeNotFound, "no question "+id+" exists in this workspace")
 	}
+	ws, e := workspace.ObserveWorkspaceRoot(workspace.SystemDependencies().Files, root)
+	if e != nil {
+		return r, e
+	}
+	r.Source.OriginCWD, e = workspace.ExpandPath(root, r.Source.OriginCWD)
+	if e != nil {
+		return r, invalidState(e.Error())
+	}
 	draft := QuestionDraft{Kind: DraftKind, SchemaVersion: SchemaVersion, PublicationKey: r.PublicationKey, ProjectID: r.Scope.ProjectID, RepoID: r.Scope.RepoID, TaskID: r.Scope.TaskID, ActivityID: r.Scope.ActivityID, ActivityTitle: r.Scope.ActivityTitle, Provider: r.Source.Provider, SessionID: r.Source.SessionID, OriginCWD: r.Source.OriginCWD, Text: r.Text, Reason: r.Reason, AnswerKind: r.AnswerKind, Options: r.Options, Plans: r.Plans, BacklogItems: r.BacklogItems}
-	if r.Workspace != root || r.QuestionID != id || r.Scope.ProjectID != string(s.work.Project) || questionIDFor(root, r.Scope.ProjectID, r.PublicationKey) != id || r.QuestionSHA256 != questionDigest(r) || r.Source.Provenance != ProvenanceAgent || validateStored(draft) != nil {
+	if r.WorkspaceID != ws.ID || r.QuestionID != id || r.Scope.ProjectID != string(s.work.Project) || r.QuestionID != questionIDFor(r.DigestBasis, r.Scope.ProjectID, r.PublicationKey) || r.QuestionSHA256 != questionDigest(r) || r.RecordSHA256 != questionProof(r) || r.Source.Provenance != ProvenanceAgent || validateStored(draft) != nil {
 		return r, invalidState("question " + id + " does not match its immutable identity or digest")
 	}
 	return r, nil
@@ -263,7 +282,7 @@ func readQuestionFacts(s store, r questionRecord) (Question, error) {
 		return q, e
 	} else if found {
 		req := a.Request
-		if validateRequestShape(req) != nil || req.Workspace != root || req.QuestionID != id || req.QuestionSHA256 != r.QuestionSHA256 || !sameScope(req.Scope, r.Scope) || a.RequestSHA256 != digestOf(req) || validateAnswer(q, req.Answer) != nil {
+		if validateRequestContent(req) != nil || req.QuestionID != id || req.QuestionSHA256 != r.QuestionSHA256 || !sameScope(req.Scope, r.Scope) || a.RequestSHA256 != RequestSHA256(req) || a.EvidenceSHA256 != answerEvidence(r.WorkspaceID, r.QuestionSHA256, a.RequestSHA256) || validateAnswer(q, req.Answer) != nil {
 			return q, invalidState("the recorded answer of " + id + " does not bind this question")
 		}
 		q.Answer = &Answer{RequestID: req.RequestID, RequestSHA256: a.RequestSHA256, AnswerKind: req.Answer.AnswerKind, OptionID: req.Answer.OptionID, Text: req.Answer.Text, RecordedAtUTC: a.RecordedAtUTC, QueuedItems: a.QueuedItems}

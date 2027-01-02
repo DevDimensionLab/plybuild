@@ -39,7 +39,7 @@ func TestExecutableEntryBoundary(t *testing.T) {
 	// status of the original status line command from its own main.
 	// The seeder of the ply-inbox-v2 acceptance script is a test tool with
 	// its own main exit.
-	exitEntrypoints := append(append([]string{}, entrypoints...), "cmd/claude-statusline-relay/main.go", "test/inboxv2seed/main.go")
+	exitEntrypoints := append(append([]string{}, entrypoints...), "cmd/claude-statusline-relay/main.go", "test/inboxv2seed/main.go", "scripts/workspace-paths/main.go")
 	violations, exitCounts := processTerminationViolations(t, repositoryRoot, exitEntrypoints)
 	if len(violations) != 0 {
 		t.Fatalf("process termination escaped the executable boundaries (%d calls):\n%s",

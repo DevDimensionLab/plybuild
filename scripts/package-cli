@@ -37,7 +37,9 @@ def main():
         for binary in ("ply", "ply-install"):
             subprocess.run([str(repo / "scripts/with-go"), "go", "build", "-mod=readonly", "-trimpath", "-buildvcs=true", "-ldflags", f"-s -w -X {module}.Version={version} -X {module}.SourceCommit={commit} -X {module}.SourceDirty=false -X {module}.BuiltAt={built_at}", "-o", str(package / binary), "./cmd/" + binary], cwd=repo, env=env, check=True)
         digest = lambda p: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
-        manifest = dict(kind="PlyRelease@1", schema_version=1, version=version, source_commit=commit, os="darwin", arch="arm64", sha256=digest(package / "ply"), size_bytes=(package / "ply").stat().st_size, registry_formats=[11], installer_sha256=digest(package / "ply-install"))
+        host = {key: value for key, value in env.items() if key not in ("GOOS", "GOARCH")}
+        identity = json.loads(subprocess.check_output([str(repo / "scripts/with-go"), "go", "run", "-mod=readonly", "./cmd/ply", "version", "--format", "json"], cwd=repo, env=host))
+        manifest = dict(kind="PlyRelease@1", schema_version=1, version=version, source_commit=commit, os="darwin", arch="arm64", sha256=digest(package / "ply"), size_bytes=(package / "ply").stat().st_size, registry_formats=identity["registry_formats"], installer_sha256=digest(package / "ply-install"))
         (package / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         pin = digest(package / "manifest.json")
         (stage / "manifest.sha256").write_text(pin + "\n")

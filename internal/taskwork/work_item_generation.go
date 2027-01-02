@@ -23,6 +23,7 @@ func cloneWorkItemRegistry(r WorkItemRegistry) WorkItemRegistry {
 	// All persisted reference-bearing fields are recursively copied, including
 	// queue requests with nested maps/interfaces.
 	out := cloneRegistryValue(reflect.ValueOf(r)).Interface().(WorkItemRegistry)
+	out.workspaceRoot = r.workspaceRoot
 	out.integrationEvidenceRefs = append([]string(nil), r.integrationEvidenceRefs...)
 	return out
 }

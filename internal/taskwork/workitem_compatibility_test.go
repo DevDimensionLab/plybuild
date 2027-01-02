@@ -162,7 +162,7 @@ func TestWI01CompatibilityValidationOrderAndErrors(t *testing.T) {
 	}
 	_, err := newSystemWorkItemStore().decodeStoredRegistry(testWork(t, t.TempDir()), []byte("format_version: 999\nepics: []\ntasks: []\nworktree_operations: []\n"))
 	var d *RegistryDiagnostic
-	if !errors.As(err, &d) || d.Code != "registry_unsupported_format" || d.Detail != "declared format 999 is not format 11" || d.FormatVersion != 999 || errors.Unwrap(err) != nil {
+	if !errors.As(err, &d) || d.Code != "registry_unsupported_format" || d.Detail != "declared format 999 is not format 12" || d.FormatVersion != 999 || errors.Unwrap(err) != nil {
 		t.Fatalf("format error = %#v", err)
 	}
 }

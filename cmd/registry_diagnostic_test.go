@@ -21,7 +21,7 @@ func TestRegistryFailureProducesExactlyOneJSONDiagnostic(t *testing.T) {
 		valid += "  " + field + ": []\n"
 	}
 	for _, fixture := range []struct{ name, raw, code string }{
-		{"future format", strings.Replace(valid, "version: 11", "version: 99", 1), "registry_unsupported_format"},
+		{"future format", strings.Replace(valid, fmt.Sprintf("version: %d", taskwork.RegistryFormat), "version: 99", 1), "registry_unsupported_format"},
 		{"previous format", "format_version: 6\nepics: []\ntasks: []\nworktree_operations: []\n", "registry_unsupported_format"},
 		{"missing collection", strings.Replace(valid, "  task_results: []\n", "", 1), "registry_invalid_content"},
 		{"unknown authority", valid + "  authorization_override: true\n", "registry_unknown_field"},

@@ -116,10 +116,6 @@ func (r registrations) checkScope(s Scope) (*workspace.ProjectRecord, string) {
 	return project, ""
 }
 
-func within(path, base string) bool {
-	return base != "" && (path == base || strings.HasPrefix(path, strings.TrimSuffix(base, "/")+"/"))
-}
-
 // checkOrigin requires the agent's physical cwd to belong to the project: its
 // wrapper, repositories, companions or registered Epic/Task worktrees.
 func (r registrations) checkOrigin(project *workspace.ProjectRecord, origin string) string {
@@ -139,7 +135,7 @@ func (r registrations) matchOrigin(project workspace.ProjectRecord, origin strin
 	var repoID *string
 	var repoPath string
 	matchRepo := func(path string, id workspace.RepoID) {
-		if within(origin, path) && len(path) > len(repoPath) {
+		if workspace.PathWithin(path, origin) && len(path) > len(repoPath) {
 			value := string(id)
 			repoID, repoPath = &value, path
 		}
@@ -163,11 +159,11 @@ func (r registrations) matchOrigin(project workspace.ProjectRecord, origin strin
 			matchRepo(t.Worktree.Locator, t.RepoID)
 		}
 	}
-	if repoID != nil || within(origin, project.Wrapper) {
+	if repoID != nil || workspace.PathWithin(project.Wrapper, origin) {
 		return repoID, true
 	}
 	for _, c := range project.Companions {
-		if within(origin, c.Locator) {
+		if workspace.PathWithin(c.Locator, origin) {
 			return nil, true
 		}
 	}
@@ -271,8 +267,13 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 	if e != nil {
 		return Question{}, e
 	}
-	record := questionRecord{Workspace: root, QuestionID: questionIDFor(root, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: storedOptions(draft), Plans: draft.Plans, BacklogItems: draft.BacklogItems}
+	ws, e := workspace.ObserveWorkspaceRoot(d.Workspace.Files, root)
+	if e != nil {
+		return Question{}, e
+	}
+	record := questionRecord{WorkspaceID: ws.ID, DigestBasis: ws.ID, QuestionID: questionIDFor(ws.ID, draft.ProjectID, draft.PublicationKey), PublicationKey: draft.PublicationKey, Scope: scope, Text: draft.Text, Reason: draft.Reason, AnswerKind: draft.AnswerKind, Options: storedOptions(draft), Plans: draft.Plans, BacklogItems: draft.BacklogItems}
 	record.QuestionSHA256 = questionDigest(record)
+	record.RecordSHA256 = questionProof(record)
 	st, found, e := projectStore(root, draft.ProjectID)
 	if e != nil {
 		return Question{}, e
@@ -281,14 +282,21 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 		return Question{}, fail(CodeScopeInvalid, "project "+draft.ProjectID+" is not defined in the workspace")
 	}
 	existing := func() (Question, bool, error) {
-		q, e := view(st, record.QuestionID)
-		if errorCode(e) == CodeNotFound {
+		q, e := PublicationQuestion(st.work, record.PublicationKey)
+		if e == nil && q.QuestionID == "" {
 			return q, false, nil
 		}
 		if e != nil {
 			return q, true, e
 		}
-		if q.QuestionSHA256 != record.QuestionSHA256 {
+		expected := record
+		original, e := readQuestionRecord(st, q.QuestionID)
+		if e != nil {
+			return q, true, e
+		}
+		expected.QuestionID = q.QuestionID
+		expected.DigestBasis = original.DigestBasis
+		if q.QuestionSHA256 != questionDigest(expected) {
 			return q, true, failOn(q, CodePublicationConflict, "this publication key already names a different question; publish a changed question under a new key")
 		}
 		return q, true, nil
@@ -321,6 +329,7 @@ func askRegisteredDraft(d Dependencies, root string, draft QuestionDraft, regs r
 			if e != nil {
 				return e
 			}
+			record.Source.OriginCWD = workspace.StorePath(root, record.Source.OriginCWD)
 			record.CreatedAtUTC = d.now()
 			if e = st.publish(questionPath(st, record.QuestionID), record); e != nil {
 				return e
@@ -407,12 +416,36 @@ func errorCode(e error) string {
 var states = map[string]bool{StateWaiting: true, StateAnswered: true, StateReceived: true, StateContinued: true, StateWithdrawn: true}
 
 func PublicationQuestion(work workspace.ProjectWork, key string) (Question, error) {
-	id := questionIDFor(work.Workspace, string(work.Project), key)
-	q, err := view(store{work}, id)
-	if errorCode(err) == CodeNotFound {
-		return Question{}, nil
+	inv, err := openQuestionInventory(store{work})
+	if err != nil {
+		return Question{}, err
 	}
-	return q, err
+	defer inv.close()
+	ids, err := inv.ids()
+	if err != nil {
+		return Question{}, err
+	}
+	var found Question
+	for _, id := range ids {
+		r, err := inv.record(id)
+		if errorCode(err) == CodeNotFound {
+			continue
+		}
+		if err != nil {
+			return Question{}, err
+		}
+		if r.PublicationKey != key {
+			continue
+		}
+		if found.QuestionID != "" {
+			return Question{}, invalidState("duplicate publication key")
+		}
+		found, err = viewRecord(inv.store, r)
+		if err != nil {
+			return Question{}, err
+		}
+	}
+	return found, nil
 }
 
 // WaitingQuestions reads only the questions that wait for an answer.
@@ -923,7 +956,7 @@ func previewAnswer(d Dependencies, root, id, requestID string, v AnswerValue, qu
 		}
 	}
 	r.BindingSHA256 = bindingOf(r)
-	return Preview{Kind: PreviewKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, Question: q, Request: r, RequestSHA256: digestOf(r), ObservedAtUTC: d.now()}, nil
+	return Preview{Kind: PreviewKind, SchemaVersion: SchemaVersion, Mode: Mode, Workspace: root, Question: q, Request: r, RequestSHA256: RequestSHA256(r), ObservedAtUTC: d.now()}, nil
 }
 
 func statusBase(d Dependencies, root, id, requestID string) AnswerStatus {
@@ -1002,7 +1035,7 @@ func Apply(d Dependencies, root string, r AnswerRequest) (AnswerStatus, error) {
 		s.Reasons = append(s.Reasons, reasonOf(e))
 		return s, e
 	}
-	sha := digestOf(r)
+	sha := RequestSHA256(r)
 	if e := observe(d, r.Workspace); e != nil {
 		s.State = StatusUnavailable
 		s.Reasons = append(s.Reasons, reasonOf(e))
@@ -1083,7 +1116,11 @@ func Apply(d Dependencies, root string, r AnswerRequest) (AnswerStatus, error) {
 			if e = d.fault("before_answer_publish"); e != nil {
 				return e
 			}
-			if e = st.publish(answerPath(st, id), answerRecord{Request: r, RequestSHA256: sha, RecordedAtUTC: d.now(), QueuedItems: queued}); e != nil {
+			ws, e := workspace.ObserveWorkspaceRoot(d.Workspace.Files, root)
+			if e != nil {
+				return e
+			}
+			if e = st.publish(answerPath(st, id), answerRecord{EvidenceSHA256: answerEvidence(ws.ID, r.QuestionSHA256, sha), Request: r, RequestSHA256: sha, RecordedAtUTC: d.now(), QueuedItems: queued}); e != nil {
 				return e
 			}
 			published = true

@@ -1,12 +1,15 @@
 package workspace
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/devdimensionlab/plybuild/internal/workspacedef"
@@ -17,7 +20,7 @@ import (
 const (
 	MarkerDirectory = ".ply"
 	MarkerFile      = "workspace.yaml"
-	FormatVersion   = 1
+	FormatVersion   = 2
 )
 
 // MarkerPath is the path of the workspace marker of the workspace at root.
@@ -29,12 +32,12 @@ const (
 	reasonMarkerType    = "workspace marker is not a regular file"
 	reasonMarkerInvalid = "workspace marker is invalid"
 	reasonVersion       = "unsupported format_version"
-	reasonRootMismatch  = "workspace root does not match physical directory"
+	reasonMigration     = "workspace migration is required for the format 1 marker"
 )
 
 type Marker struct {
 	FormatVersion int    `yaml:"format_version"`
-	Root          string `yaml:"root"`
+	ID            string `yaml:"id"`
 }
 
 type InitResult struct {
@@ -156,7 +159,7 @@ func initMarker(dependencies Dependencies) (InitResult, error) {
 		return result, nil
 	}
 
-	markerBytes, err := yaml.Marshal(Marker{FormatVersion: FormatVersion, Root: root})
+	markerBytes, err := yaml.Marshal(newMarker())
 	if err != nil {
 		return result, ioError("marshal", MarkerPath(root), err)
 	}
@@ -278,13 +281,13 @@ func inspectLocal(files FileSystem, root string) (localState, error) {
 	if !markerInfo.Mode().IsRegular() || markerInfo.Mode()&fs.ModeSymlink != 0 {
 		return localAbsent, conflict(markerPath, reasonMarkerType)
 	}
-	if reason := readAndValidateMarker(files, markerPath, root); reason != "" {
+	if reason := readAndValidateMarker(files, markerPath); reason != "" {
 		return localAbsent, conflict(markerPath, reason)
 	}
 	return localCompatible, nil
 }
 
-func readAndValidateMarker(files FileSystem, markerPath, expectedRoot string) string {
+func readAndValidateMarker(files FileSystem, markerPath string) string {
 	contents, err := files.ReadFile(markerPath)
 	if err != nil {
 		return reasonMarkerInvalid
@@ -296,9 +299,7 @@ func readAndValidateMarker(files FileSystem, markerPath, expectedRoot string) st
 	if marker.FormatVersion != FormatVersion {
 		return reasonVersion
 	}
-	if !markerRootMatches(files, marker.Root, expectedRoot) {
-		return reasonRootMismatch
-	}
+
 	return ""
 }
 
@@ -316,7 +317,7 @@ func decodeMarker(contents []byte) (Marker, string) {
 		return Marker{}, reasonMarkerInvalid
 	}
 	mapping := document.Content[0]
-	if len(mapping.Content) != 4 {
+	if len(mapping.Content) < 4 || len(mapping.Content) > 6 {
 		return Marker{}, reasonMarkerInvalid
 	}
 	seen := make(map[string]bool, 2)
@@ -333,6 +334,10 @@ func decodeMarker(contents []byte) (Marker, string) {
 				return Marker{}, reasonMarkerInvalid
 			}
 		case "root":
+			if value.Kind != yaml.ScalarNode || value.Tag != "!!str" || !ValidStoredPath(value.Value) {
+				return Marker{}, reasonMarkerInvalid
+			}
+		case "id":
 			if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
 				return Marker{}, reasonMarkerInvalid
 			}
@@ -340,35 +345,37 @@ func decodeMarker(contents []byte) (Marker, string) {
 			return Marker{}, reasonMarkerInvalid
 		}
 	}
-	if !seen["format_version"] || !seen["root"] {
+	if !seen["format_version"] {
 		return Marker{}, reasonMarkerInvalid
 	}
 	var marker Marker
 	if err := mapping.Decode(&marker); err != nil {
 		return Marker{}, reasonMarkerInvalid
 	}
+	if marker.FormatVersion == FormatVersion && seen["root"] {
+		return Marker{}, "format 2 workspace marker contains the obsolete root field"
+	}
+	if len(mapping.Content) != 4 {
+		return Marker{}, reasonMarkerInvalid
+	}
+	if marker.FormatVersion == 1 && seen["root"] {
+		return Marker{}, reasonMigration
+	}
+	if !seen["id"] || !ValidMarkerID(marker.ID) {
+		return Marker{}, reasonMarkerInvalid
+	}
 	return marker, ""
 }
 
-func markerRootMatches(files FileSystem, markerRoot, expectedRoot string) bool {
-	if markerRoot == "" || !filepath.IsAbs(markerRoot) || filepath.Clean(markerRoot) != markerRoot {
-		return false
-	}
-	physical, err := files.EvalSymlinks(markerRoot)
-	if err != nil {
-		return false
-	}
-	physical, err = filepath.Abs(physical)
-	if err != nil {
-		return false
-	}
-	physical = filepath.Clean(physical)
-	if physical != markerRoot || physical != expectedRoot {
-		return false
-	}
-	info, err := files.Stat(physical)
-	return err == nil && info.IsDir()
+func newMarker() Marker {
+	var nonce [32]byte
+	rand.Read(nonce[:])
+	return Marker{FormatVersion: FormatVersion, ID: "ws_" + hex.EncodeToString(nonce[:])}
 }
+
+var markerIDPattern = regexp.MustCompile(`^ws_[0-9a-f]{64}$`)
+
+func ValidMarkerID(id string) bool { return markerIDPattern.MatchString(id) }
 
 func writeMarker(file File, contents []byte) error {
 	written, err := file.Write(contents)

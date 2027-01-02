@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,10 +43,9 @@ func createProjectWorkspace(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(root, MarkerDirectory), 0o755); err != nil {
+	if _, err := initMarker(SystemDependenciesAt(root)); err != nil {
 		t.Fatal(err)
 	}
-	mustWriteFile(t, filepath.Join(root, MarkerDirectory, MarkerFile), fmt.Sprintf("format_version: 1\nroot: %s\n", root))
 	mustWriteFile(t, filepath.Join(root, DefinitionsFile), "{\"format_version\": 1, \"projects\": []}\n")
 	return root
 }

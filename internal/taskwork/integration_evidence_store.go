@@ -60,6 +60,7 @@ func evidenceStorage(store *systemWorkItemStore) *TaskContentStorage {
 
 func (store *systemWorkItemStore) encodeStoredRegistry(work workspace.ProjectWork, registry *WorkItemRegistry, old WorkItemRegistry) ([]byte, error) {
 	// Validate the complete logical state before publishing even an orphan object.
+	registry.workspaceRoot = work.Workspace
 	raw, err := encodeWorkItemRegistry(*registry)
 	if err != nil {
 		return nil, err
@@ -104,6 +105,9 @@ func (store *systemWorkItemStore) encodeStoredRegistry(work workspace.ProjectWor
 			collection.Content[i] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: digest}
 		}
 	}
+	if err := StoreBindingPaths(work.Workspace, node); err != nil {
+		return nil, err
+	}
 	envelope := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
 		{Kind: yaml.ScalarNode, Tag: "!!str", Value: "format_version"},
 		{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(RegistryFormat)},
@@ -114,7 +118,7 @@ func (store *systemWorkItemStore) encodeStoredRegistry(work workspace.ProjectWor
 
 // storedRegistryNode returns the logical registry of the single stored
 // format, with its evidence collections still holding references.
-func storedRegistryNode(raw []byte) (*yaml.Node, error) {
+func storedRegistryNode(work workspace.ProjectWork, raw []byte) (*yaml.Node, error) {
 	node, err := parseRegistryYAML(raw)
 	if err != nil {
 		return nil, err
@@ -127,11 +131,19 @@ func storedRegistryNode(raw []byte) (*yaml.Node, error) {
 	if len(node.Content) != 4 || node.Content[0].Value != "format_version" || logical == nil || logical.Kind != yaml.MappingNode {
 		return nil, registryDiagnostic("registry_invalid_content", "registry must contain exactly format_version and a registry mapping", RegistryFormat)
 	}
+	if err := expandBindingPaths(work.Workspace, logical); err != nil {
+		return nil, classifyRegistryDecode(err, RegistryFormat)
+	}
 	return logical, nil
 }
 
+func ValidateStoredRegistry(work workspace.ProjectWork, raw []byte) error {
+	_, err := newSystemWorkItemStore().decodeStoredRegistry(work, raw)
+	return err
+}
+
 func (store *systemWorkItemStore) decodeStoredRegistry(work workspace.ProjectWork, raw []byte) (WorkItemRegistry, error) {
-	logical, err := storedRegistryNode(raw)
+	logical, err := storedRegistryNode(work, raw)
 	if err != nil {
 		return WorkItemRegistry{}, err
 	}
@@ -166,7 +178,7 @@ func (store *systemWorkItemStore) decodeStoredRegistry(work workspace.ProjectWor
 	if err != nil {
 		return WorkItemRegistry{}, err
 	}
-	registry, err := decodeWorkItemRegistryNode(logical)
+	registry, err := decodeWorkItemRegistryNode(logical, work.Workspace)
 	if err != nil {
 		// Report errors at the same line positions as the previous decoder,
 		// which numbered lines in the serialized, hydrated logical registry.
@@ -174,8 +186,9 @@ func (store *systemWorkItemStore) decodeStoredRegistry(work workspace.ProjectWor
 		if encodeErr != nil {
 			return WorkItemRegistry{}, encodeErr
 		}
-		if _, diagnostic := decodeWorkItemRegistry(hydrated); diagnostic != nil {
-			err = diagnostic
+		diagnosticNode, parseErr := parseRegistryYAML(hydrated)
+		if parseErr == nil {
+			_, err = decodeWorkItemRegistryNode(diagnosticNode, work.Workspace)
 		}
 	}
 	registry.integrationEvidenceRefs = refs

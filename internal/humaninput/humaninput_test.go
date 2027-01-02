@@ -348,15 +348,15 @@ func TestHI02PaginationTraversesEveryStateWithoutLossOrDuplicate(t *testing.T) {
 	f.answer(ids[0], "request-answered-0", "short")
 	want[ids[0]] = StateAnswered
 	r := f.answer(ids[1], "request-received-1", "full")
-	if _, err := Acknowledge(f.d, f.root, ids[1], r.RequestID, digestOf(r)); err != nil {
+	if _, err := Acknowledge(f.d, f.root, ids[1], r.RequestID, RequestSHA256(r)); err != nil {
 		t.Fatal(err)
 	}
 	want[ids[1]] = StateReceived
 	r = f.answer(ids[2], "request-continued-2", "full")
-	if _, err := Acknowledge(f.d, f.root, ids[2], r.RequestID, digestOf(r)); err != nil {
+	if _, err := Acknowledge(f.d, f.root, ids[2], r.RequestID, RequestSHA256(r)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Continue(f.d, f.root, ids[2], r.RequestID, digestOf(r), "Wrote the full version."); err != nil {
+	if _, err := Continue(f.d, f.root, ids[2], r.RequestID, RequestSHA256(r), "Wrote the full version."); err != nil {
 		t.Fatal(err)
 	}
 	want[ids[2]] = StateContinued
@@ -559,8 +559,9 @@ func TestStoredChoiceWithNullTextStillReads(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Write the original stored answer format without using the current apply path.
-	record := fmt.Sprintf(`{"request":%s,"request_sha256":%q,"recorded_at_utc":%q}`, raw, request.RequestSHA256, q.CreatedAtUTC)
+	ws, err := workspace.ObserveWorkspaceRoot(f.d.Workspace.Files, f.root)
+	mustDo(t, err)
+	record := fmt.Sprintf(`{"request":%s,"request_sha256":%q,"evidence_sha256":%q,"recorded_at_utc":%q}`, raw, request.RequestSHA256, answerEvidence(ws.ID, q.QuestionSHA256, request.RequestSHA256), q.CreatedAtUTC)
 	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -665,7 +666,7 @@ func TestHI04ConcurrentApplyHasOneImmutableWinner(t *testing.T) {
 		t.Fatalf("want one winner, got %d", winners)
 	}
 	for i, s := range results {
-		if s.State == StatusOtherWinner && (s.Winner.RequestID != winner.RequestID || s.Winner.RequestSHA256 != digestOf(winner) || s.RequestID != requests[i].RequestID) {
+		if s.State == StatusOtherWinner && (s.Winner.RequestID != winner.RequestID || s.Winner.RequestSHA256 != RequestSHA256(winner) || s.RequestID != requests[i].RequestID) {
 			t.Fatalf("loser names a wrong winner: %+v", s)
 		}
 	}
@@ -773,7 +774,7 @@ func TestHI05AcknowledgeAndContinueRequireTheRecordedWinner(t *testing.T) {
 	_, err := Acknowledge(f.d, f.root, q.QuestionID, "request-report-1", "sha256:"+strings.Repeat("a", 64))
 	wantCode(t, err, CodeNotAnswered)
 	r := f.answer(q.QuestionID, "request-report-1", "full")
-	sha := digestOf(r)
+	sha := RequestSHA256(r)
 	_, err = Acknowledge(f.d, f.root, q.QuestionID, r.RequestID, "sha256:"+strings.Repeat("b", 64))
 	wantCode(t, err, CodeAnswerMismatch)
 	_, err = Acknowledge(f.d, f.root, q.QuestionID, "request-report-2", sha)
@@ -1171,13 +1172,13 @@ func TestListPagesAreThoseOfEveryCardFilteredInIDOrder(t *testing.T) {
 	f.answer(all[0], "request-same-0", "short")
 	for _, i := range []int{1, 5} {
 		r := f.answer(all[i], fmt.Sprintf("request-same-%d", i), "full")
-		_, err := Acknowledge(f.d, f.root, all[i], r.RequestID, digestOf(r))
+		_, err := Acknowledge(f.d, f.root, all[i], r.RequestID, RequestSHA256(r))
 		mustDo(t, err)
 	}
 	r := f.answer(all[2], "request-same-2", "full")
-	_, err := Acknowledge(f.d, f.root, all[2], r.RequestID, digestOf(r))
+	_, err := Acknowledge(f.d, f.root, all[2], r.RequestID, RequestSHA256(r))
 	mustDo(t, err)
-	_, err = Continue(f.d, f.root, all[2], r.RequestID, digestOf(r), "Wrote the full version.")
+	_, err = Continue(f.d, f.root, all[2], r.RequestID, RequestSHA256(r), "Wrote the full version.")
 	mustDo(t, err)
 	for _, i := range []int{3, 7} {
 		_, err := Withdraw(f.d, f.root, all[i], "No longer needed.")
@@ -1241,8 +1242,10 @@ func TestBrokenCardFailsOnlyTheListsItIsIn(t *testing.T) {
 	f := newFixture(t)
 	keys := map[string]string{}
 	var ids []string
+	ws, obsErr := workspace.ObserveWorkspaceRoot(f.d.Workspace.Files, f.root)
+	mustDo(t, obsErr)
 	for _, key := range []string{"broken/a", "broken/b", "broken/c"} {
-		id := questionIDFor(f.root, "ply", key)
+		id := questionIDFor(ws.ID, "ply", key)
 		keys[id] = key
 		ids = append(ids, id)
 	}
@@ -1332,6 +1335,73 @@ func TestAskRefusesATaskThatMovedBeforeTheStoreLock(t *testing.T) {
 	if err != nil || len(list.Questions) != 0 {
 		t.Fatalf("a question was stored for a Task that moved: %+v %v", list.Questions, err)
 	}
+}
+
+func TestQuestionStoresRelativeOriginAndDetectsChangedContent(t *testing.T) {
+	f := newFixture(t)
+	q := f.ask(f.choice("relocation"))
+	st, _, err := projectStore(f.root, "ply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := questionPath(st, q.QuestionID)
+	var record questionRecord
+	if _, err := readFact(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := filepath.Rel(f.root, q.Source.OriginCWD)
+	if record.Source.OriginCWD != want {
+		t.Fatalf("stored origin = %q, want %q", record.Source.OriginCWD, want)
+	}
+	record.Text += " changed"
+	if err := os.WriteFile(path, canonical(record), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = view(st, q.QuestionID)
+	wantCode(t, err, CodeStateInvalid)
+}
+
+func TestClientAnswerDigestsAndRecordedEvidenceAcrossMove(t *testing.T) {
+	f := newFixture(t)
+	before := f.ask(f.choice("move/before"))
+	after := f.ask(f.choice("move/after"))
+	record := func(root, id string) string {
+		t.Helper()
+		p, err := PreviewAnswer(f.d, root, id, "request-before-or-after", AnswerValue{AnswerKind: AnswerChoice, OptionID: ptr("short")})
+		mustDo(t, err)
+		var payload map[string]any
+		mustDo(t, json.Unmarshal(canonical(p.Request), &payload))
+		full := digestOf(payload)
+		binding := payload["binding_sha256"]
+		delete(payload, "binding_sha256")
+		if full != p.RequestSHA256 || digestOf(payload) != binding || payload["workspace"] != root {
+			t.Fatal("preview differs from the client's full or partial request digest")
+		}
+		s, err := Apply(f.d, root, p.Request)
+		if err != nil || s.State != StatusRecorded || *s.RequestSHA256 != full {
+			t.Fatalf("apply: %+v, %v", s, err)
+		}
+		return full
+	}
+	pending, err := PreviewAnswer(f.d, f.root, after.QuestionID, "pending-before-move", AnswerValue{AnswerKind: AnswerChoice, OptionID: ptr("short")})
+	mustDo(t, err)
+	sha := record(f.root, before.QuestionID)
+	moved := filepath.Join(t.TempDir(), "moved")
+	mustDo(t, os.Rename(f.root, moved))
+	mustDo(t, os.WriteFile(f.root, []byte("old path is no directory"), 0600))
+	shown, err := Show(f.d, moved, before.QuestionID)
+	if err != nil || shown.Answer == nil || shown.Answer.RequestSHA256 != sha {
+		t.Fatalf("historical answer: %+v, %v", shown.Answer, err)
+	}
+	recorded, err := Status(f.d, moved, before.QuestionID, "request-before-or-after")
+	if err != nil || recorded.State != StatusRecorded || recorded.RequestSHA256 == nil || *recorded.RequestSHA256 != sha {
+		t.Fatalf("moved status: %+v, %v", recorded, err)
+	}
+	retry, err := Apply(f.d, moved, pending.Request)
+	if err == nil || retry.State != StatusNotRecorded {
+		t.Fatalf("old pending request: %+v, %v", retry, err)
+	}
+	record(moved, after.QuestionID)
 }
 
 func TestWaitingQuestionsGiveOnlyTheQuestionsThatWaitWithWhoAskedThem(t *testing.T) {

@@ -14,7 +14,7 @@ ply version --format json
 
 ## Install a prebuilt package
 
-A release reads only work-item registry format 11 (`registry_formats: [11]`).
+A release reads only work-item registry format 12 (`registry_formats: [12]`).
 A Project's registry is `<wrapper>/data/work/work-items.yaml`; a registry in any
 other format is rejected without writes. Installation never reads, upgrades or
 migrates a workspace registry.

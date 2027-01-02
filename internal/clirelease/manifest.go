@@ -19,6 +19,7 @@ import (
 
 	"github.com/devdimensionlab/plybuild/internal/buildinfo"
 	"github.com/devdimensionlab/plybuild/internal/canonicaljson"
+	"github.com/devdimensionlab/plybuild/internal/workitem"
 )
 
 type Manifest struct {
@@ -64,7 +65,7 @@ func (m Manifest) Validate() error {
 		return fmt.Errorf("release_invalid_manifest: expected an identified macOS arm64 release")
 	}
 	// A release reads exactly one work-item registry format; there are no upgrades.
-	if !reflect.DeepEqual(m.RegistryFormats, []int{11}) {
+	if !reflect.DeepEqual(m.RegistryFormats, []int{workitem.RegistryFormat}) {
 		return fmt.Errorf("release_invalid_manifest: unsupported registry capability declaration")
 	}
 	return nil

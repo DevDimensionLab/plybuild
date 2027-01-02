@@ -621,11 +621,12 @@ func TestLocateContainingWorkspaceStaysInsideTheCeiling(t *testing.T) {
 	notFound(outer)
 
 	inner := filepath.Join(ceiling, "inner")
-	if err := os.MkdirAll(filepath.Join(inner, MarkerDirectory), 0o755); err != nil {
+	if err := os.MkdirAll(inner, 0755); err != nil {
 		t.Fatal(err)
 	}
-	mustWriteFile(t, filepath.Join(inner, MarkerDirectory, MarkerFile), fmt.Sprintf("format_version: 1\nroot: %s\n", inner))
-	mustWriteFile(t, filepath.Join(inner, DefinitionsFile), "{\"format_version\": 1, \"projects\": []}\n")
+	if _, err := Init(SystemDependenciesAt(inner)); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := deps.LocateContainingWorkspace(inner); err != nil || got != inner {
 		t.Fatalf("root = %q, error = %v", got, err)
 	}

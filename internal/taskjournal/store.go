@@ -33,7 +33,7 @@ func hashStream(f *os.File) (string, error) {
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
-func workspaceID(root, marker string) string { return "ws_" + digest([]string{root, marker}) }
+func identityDigest(ws, task, key, id string) string { return digest([]string{ws, task, key, id}) }
 
 // JournalDir is the directory of the Task journals of the Project of work.
 func JournalDir(work workspace.ProjectWork) string {
@@ -68,6 +68,7 @@ func readStore(work workspace.ProjectWork, task, ws string) ([]stored, error) {
 	}
 	sortEntries(entries)
 	keys := map[string]bool{}
+	ids := map[string]bool{}
 	var prev *string
 	for _, entry := range entries {
 		n := entry.Name()
@@ -87,17 +88,18 @@ func readStore(work workspace.ProjectWork, task, ws string) ([]stored, error) {
 		if strings.Contains(string(r.Input), `"kind":"ply.workspace.task-journal-observation-input"`) {
 			kind = "observation"
 		}
-		c, ev, ob, canonical, e := parseInput(r.Input, kind, task)
+		c, ev, ob, canonical, e := parseStoredInput(r.Input, kind, task, work.Workspace)
 		if e != nil {
 			return out, e
 		}
-		if hash(canonical) != r.InputSHA256 || r.EventID != eventID(ws, task, c.PublicationKey) || keys[c.PublicationKey] {
+		if hash(canonical) != r.InputSHA256 || r.EventID != eventID(ws, task, c.PublicationKey) || ids[r.EventID] || r.IdentitySHA256 != identityDigest(ws, task, c.PublicationKey, r.EventID) || keys[c.PublicationKey] {
 			return out, conflict("journal identity or duplicate publication key")
 		}
 		if e = validateHistory(out, ev, ob); e != nil {
 			return out, e
 		}
 		keys[c.PublicationKey] = true
+		ids[r.EventID] = true
 		h := hash(b)
 		out = append(out, stored{r, c, ev, ob, path, h})
 		prev = &h
@@ -120,7 +122,7 @@ func readRecord(path, ws, task string, sequence int, prev *string) (Record, []by
 	if e = decode(b, 128<<10, &r); e != nil {
 		return r, nil, e
 	}
-	if r.Kind != "ply.workspace.task-journal-record" || r.SchemaVersion != 1 || r.WorkspaceID != ws || r.TaskID != task || r.Sequence != sequence || !equal(r.PreviousSHA256, prev) || hash(r.Input) != r.InputSHA256 {
+	if r.Kind != "ply.workspace.task-journal-record" || r.SchemaVersion != 2 || r.WorkspaceID != ws || r.TaskID != task || r.Sequence != sequence || !equal(r.PreviousSHA256, prev) || hash(r.Input) != r.InputSHA256 {
 		return r, nil, conflict("journal record binding or chain differs")
 	}
 	tm, e := parseTime(r.RecordedAt)
@@ -265,7 +267,7 @@ func (s Service) startedWaiting(task, stepID string) (*Waiting, error) {
 	if err != nil {
 		return nil, err
 	}
-	records, err := readStore(basis.Work, task, workspaceID(basis.Workspace.Root, basis.Workspace.MarkerSHA256))
+	records, err := readStore(basis.Work, task, basis.Workspace.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +310,7 @@ func (s Service) AppendPly(task, actor, title string, action PlyAction) (AppendR
 	if e != nil {
 		return AppendResult{}, e
 	}
-	records, e := readStore(b.Work, task, workspaceID(b.Workspace.Root, b.Workspace.MarkerSHA256))
+	records, e := readStore(b.Work, task, b.Workspace.ID)
 	if e != nil {
 		return AppendResult{}, e
 	}
@@ -325,9 +327,9 @@ func (s Service) AppendPly(task, actor, title string, action PlyAction) (AppendR
 			return receipt(*latest, false), nil
 		}
 	case !attemptOperations[action.Operation]:
-		key = "ply:" + action.Operation + ":" + digest(action)[:32]
+		key = "ply:" + action.Operation + ":" + digest(storedAction(&action, b.Workspace.Root))[:32]
 		for _, r := range records {
-			if r.Common.PublicationKey == key {
+			if r.Common.PublicationKey == key || r.Event != nil && equal(r.Event.Ply, &action) {
 				return receipt(r, false), nil
 			}
 		}
@@ -407,7 +409,7 @@ func Journals(root string) ([]Journal, error) {
 // of its Project without native facts, registry or source reads. A damaged
 // journal returns its validated prefix with the error.
 func ReadContributions(w workspace.WorkspaceObservation, work workspace.ProjectWork, task string) ([]Contribution, error) {
-	records, e := readStore(work, task, workspaceID(w.Root, w.MarkerSHA256))
+	records, e := readStore(work, task, w.ID)
 	out := make([]Contribution, 0, len(records))
 	for _, r := range records {
 		out = append(out, Contribution{r.Record.EventID, r.Record.RecordedAt, r.Common, r.Event, r.Observation})
@@ -427,7 +429,7 @@ func LatestPlanLink(records []Contribution) *PlyAction {
 }
 
 func (s Service) appendInput(task string, raw []byte, kind string) (result AppendResult, err error) {
-	c, ev, ob, b, e := parseInput(raw, kind, task)
+	c, ev, ob, _, e := parseInput(raw, kind, task)
 	if e != nil {
 		return result, e
 	}
@@ -436,7 +438,11 @@ func (s Service) appendInput(task string, raw []byte, kind string) (result Appen
 		return result, e
 	}
 	work := basis.Work
-	ws := workspaceID(basis.Workspace.Root, basis.Workspace.MarkerSHA256)
+	b, e := canonicalStoredInput(ev, ob, basis.Workspace.Root)
+	if e != nil {
+		return result, e
+	}
+	ws := basis.Workspace.ID
 	records, e := readStore(work, task, ws)
 	if e != nil {
 		return result, e
@@ -529,7 +535,8 @@ func (s Service) appendInput(task string, raw []byte, kind string) (result Appen
 			return result, invalid("occurred_at is after Ply's registration time " + now.Format(time.RFC3339))
 		}
 	}
-	r := Record{"ply.workspace.task-journal-record", 1, ws, task, eventID(ws, task, c.PublicationKey), len(records) + 1, prev, now.Format(time.RFC3339Nano), hash(b), b}
+	id := eventID(ws, task, c.PublicationKey)
+	r := Record{identityDigest(ws, task, c.PublicationKey, id), "ply.workspace.task-journal-record", 2, ws, task, id, len(records) + 1, prev, now.Format(time.RFC3339Nano), hash(b), b}
 	bytes, e := Canonical(r)
 	if e != nil {
 		return result, e

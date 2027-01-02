@@ -2,7 +2,7 @@ package taskwork
 
 import (
 	"errors"
-	"fmt"
+
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,11 +47,9 @@ func createProjectWorkspace(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(root, workspace.MarkerDirectory), 0o755); err != nil {
+	if _, err := workspace.Init(workspace.SystemDependenciesAt(root)); err != nil {
 		t.Fatal(err)
 	}
-	mustWriteFile(t, filepath.Join(root, workspace.MarkerDirectory, workspace.MarkerFile), fmt.Sprintf("format_version: 1\nroot: %s\n", root))
-	mustWriteFile(t, filepath.Join(root, workspace.DefinitionsFile), "{\"format_version\": 1, \"projects\": []}\n")
 	return root
 }
 

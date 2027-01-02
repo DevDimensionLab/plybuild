@@ -186,7 +186,7 @@ func StableBatchReasons(s Snapshot) []string {
 func (s Service) readProjectEvents(in EventBatchInput, reader *eventBatchReader, owner taskwork.ProjectRegistry, out *EventBatch) error {
 	for _, t := range owner.Registry.Tasks {
 		basis := taskwork.TaskJournalBasis{Workspace: in.Workspace, Task: t, Registry: owner.Registry, Work: owner.Work}
-		records, readErr := readStore(owner.Work, string(t.ID), workspaceID(in.Workspace.Root, in.Workspace.MarkerSHA256))
+		records, readErr := readStore(owner.Work, string(t.ID), in.Workspace.ID)
 		snap, err := s.build(basis, records)
 		if err != nil {
 			return err

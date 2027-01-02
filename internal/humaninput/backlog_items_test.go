@@ -56,6 +56,8 @@ func TestAskStoresAndShowsBacklogItems(t *testing.T) {
 func TestQuestionWithoutBacklogItemsKeepsItsDigestAndShowsAnEmptyList(t *testing.T) {
 	f := newFixture(t)
 	q := f.ask(f.choice("unlinked/one"))
+	ws, err := workspace.ObserveWorkspaceRoot(f.d.Workspace.Files, f.root)
+	mustDo(t, err)
 	before := digestOf(struct {
 		Purpose        string   `json:"purpose"`
 		Workspace      string   `json:"workspace"`
@@ -66,7 +68,7 @@ func TestQuestionWithoutBacklogItemsKeepsItsDigestAndShowsAnEmptyList(t *testing
 		Reason         string   `json:"reason"`
 		AnswerKind     string   `json:"answer_kind"`
 		Options        []Option `json:"options"`
-	}{"human_input_question_v1", q.Workspace, q.QuestionID, q.PublicationKey, q.Scope, q.Text, q.Reason, q.AnswerKind, q.Options})
+	}{"human_input_question_v1", ws.ID, q.QuestionID, q.PublicationKey, q.Scope, q.Text, q.Reason, q.AnswerKind, q.Options})
 	if q.QuestionSHA256 != before {
 		t.Fatalf("digest changed for a question without backlog items: %s != %s", q.QuestionSHA256, before)
 	}

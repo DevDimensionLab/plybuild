@@ -158,8 +158,3 @@ func UnavailableMemberOnPath(files FileSystem, repos []RepoRecord, target string
 	}
 	return RepoRecord{}, false
 }
-
-func PathWithin(parent, path string) bool {
-	rel, err := filepath.Rel(parent, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}

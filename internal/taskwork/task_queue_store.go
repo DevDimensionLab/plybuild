@@ -210,14 +210,17 @@ func validateQueueSelection(r WorkItemRegistry, id TaskID, ref *TaskDecisionRef)
 	}
 	return fmt.Errorf("selection does not belong to Task %s", id)
 }
-func validateQueuePlanEnvelope(r WorkItemRegistry, w IntegrationPlanWorkspace, t QueueTarget, version int, u *TaskRegistryUpgrade) error {
+func validateQueuePlanEnvelope(r WorkItemRegistry, update EpicBaseUpdate) error {
+	plan := update.Plan
+	w := plan.Workspace
 	if !workspace.ValidStoredPath(w.Root) || !digestPattern.MatchString(w.MarkerSHA256) {
 		return fmt.Errorf("invalid workspace binding")
 	}
-	if e := validateQueueTarget(r, t); e != nil {
+	if e := validateQueueTarget(r, plan.Target); e != nil {
 		return e
 	}
-	if version != RegistryFormat || u != nil {
+	historical := (update.Phase == "committed" || update.Phase == "conflict") && plan.RegistryFormatVersion == 11
+	if (!historical && plan.RegistryFormatVersion != RegistryFormat) || plan.RegistryUpgrade != nil {
 		return fmt.Errorf("plan must bind registry format %d without an upgrade", RegistryFormat)
 	}
 	return nil
@@ -301,7 +304,7 @@ func (validation *queueRegistryValidation) validateBaseUpdate(update EpicBaseUpd
 	if update.ID != "ebu_"+strings.TrimPrefix(update.PlanSHA256, "sha256:") || update.PlanSHA256 != queueDigest(plan) || duplicate || contentUTC(update.RecordedAtUTC) != nil {
 		return fmt.Errorf("invalid base update identity")
 	}
-	if err := validateQueuePlanEnvelope(validation.registry, plan.Workspace, plan.Target, plan.RegistryFormatVersion, plan.RegistryUpgrade); err != nil {
+	if err := validateQueuePlanEnvelope(validation.registry, update); err != nil {
 		return err
 	}
 	if !wellFormedBaseUpdatePlan(plan) {

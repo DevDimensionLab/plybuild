@@ -16,7 +16,22 @@ func validateNativeReceipt(r WorkItemRegistry, t TaskRecord, hasOperation bool) 
 	}
 	// Only the original intent's identity fields participate in this hash. No
 	// operation/observation is reconstituted from the completion receipt.
-	digest, err := nativeIntentDigest(t.GitCommonDir, t.ParentEpicID, w.ParentOID, w.ParentRef, w.ParentTree, w.ParentWorktreeID, t.ProjectID, t.RepoID, w.Ref, w.Locator, t.ID)
+	if !workspace.ValidStoredPath(w.IntentRoot) {
+		return fmt.Errorf("Task %s native receipt lacks its original workspace", t.ID)
+	}
+	observedRoot := r.workspaceRoot
+	if observedRoot == "" {
+		observedRoot = w.IntentRoot
+	}
+	common, err := workspace.RebasePath(observedRoot, w.IntentRoot, t.GitCommonDir)
+	if err != nil {
+		return fmt.Errorf("Task %s native receipt common directory: %w", t.ID, err)
+	}
+	locator, err := workspace.RebasePath(observedRoot, w.IntentRoot, w.Locator)
+	if err != nil {
+		return fmt.Errorf("Task %s native receipt locator: %w", t.ID, err)
+	}
+	digest, err := nativeIntentDigest(common, t.ParentEpicID, w.ParentOID, w.ParentRef, w.ParentTree, w.ParentWorktreeID, t.ProjectID, t.RepoID, w.Ref, locator, t.ID)
 	if err != nil || digest != w.IntentDigest {
 		return fmt.Errorf("Task %s native receipt digest differs", t.ID)
 	}

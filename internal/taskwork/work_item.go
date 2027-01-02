@@ -85,6 +85,7 @@ type WorktreeOperationRecord struct {
 // WorkItemRegistry is the logical registry. The store wraps it in the single
 // physical format (RegistryFormat) and keeps lifecycle evidence external.
 type WorkItemRegistry struct {
+	workspaceRoot           string                    `yaml:"-"`
 	integrationEvidenceRefs []string                  `yaml:"-"`
 	Epics                   []EpicRecord              `yaml:"epics"`
 	Tasks                   []TaskRecord              `yaml:"tasks"`
@@ -947,10 +948,10 @@ func uniqueReasonStrings(values []string) []string {
 	}
 	return result
 }
-func finalizeReady(session WorkItemStoreSession, registry *WorkItemRegistry, taskIndex, operationIndex int, epic EpicRecord, operation WorktreeOperationRecord, observation WorktreeObservationRecord) error {
+func finalizeReady(root string, session WorkItemStoreSession, registry *WorkItemRegistry, taskIndex, operationIndex int, epic EpicRecord, operation WorktreeOperationRecord, observation WorktreeObservationRecord) error {
 	registry.WorktreeOperations = append(registry.WorktreeOperations[:operationIndex], registry.WorktreeOperations[operationIndex+1:]...)
 	registry.Tasks[taskIndex].WorktreeState = WorkItemReady
-	registry.Tasks[taskIndex].Worktree = &TaskWorktreeBinding{NativeReceiptVersion: nativeReceiptVersion, ID: operation.WorktreeID, OwnerKind: "task", OwnerID: operation.TaskID, Origin: operationOrigin(operation), Locator: operation.TargetLocator, Ref: operation.SourceRef, OID: operationStartOID(operation), Tree: operationStartTree(operation), GitCommonDir: operation.GitCommonDir, ParentEpicID: operation.ParentEpicID, ParentWorktreeID: operation.ParentWorktreeID, ParentRef: operation.ParentRef, ParentOID: operation.ParentOID, ParentTree: operation.ParentTree, OperationID: operation.ID, IntentDigest: operation.IntentDigest}
+	registry.Tasks[taskIndex].Worktree = &TaskWorktreeBinding{NativeReceiptVersion: nativeReceiptVersion, IntentRoot: root, ID: operation.WorktreeID, OwnerKind: "task", OwnerID: operation.TaskID, Origin: operationOrigin(operation), Locator: operation.TargetLocator, Ref: operation.SourceRef, OID: operationStartOID(operation), Tree: operationStartTree(operation), GitCommonDir: operation.GitCommonDir, ParentEpicID: operation.ParentEpicID, ParentWorktreeID: operation.ParentWorktreeID, ParentRef: operation.ParentRef, ParentOID: operation.ParentOID, ParentTree: operation.ParentTree, OperationID: operation.ID, IntentDigest: operation.IntentDigest}
 	return session.Publish(*registry)
 }
 func persistReconciliation(session WorkItemStoreSession, registry *WorkItemRegistry, taskIndex, operationIndex int, observation WorktreeObservationRecord) error {
@@ -1165,7 +1166,7 @@ func createTaskWorktreeLocked(dependencies Dependencies, root string, projects w
 	}
 	classification, observation := observeTaskCreate(dependencies, repository, *binding, *operation)
 	if classification == "exact_effect" {
-		if err := finalizeReady(session, &registry, taskIndex, operationIndex, *epic, *operation, observation); err != nil {
+		if err := finalizeReady(root, session, &registry, taskIndex, operationIndex, *epic, *operation, observation); err != nil {
 			return err
 		}
 		result.Task = registry.Tasks[taskIndex]
@@ -1193,7 +1194,7 @@ func createTaskWorktreeLocked(dependencies Dependencies, root string, projects w
 	postClass, postObservation := observeTaskCreate(dependencies, repository, *binding, *operation)
 	switch postClass {
 	case "exact_effect":
-		if err := finalizeReady(session, &registry, taskIndex, operationIndex, *epic, *operation, postObservation); err != nil {
+		if err := finalizeReady(root, session, &registry, taskIndex, operationIndex, *epic, *operation, postObservation); err != nil {
 			return err
 		}
 		result.Task = registry.Tasks[taskIndex]

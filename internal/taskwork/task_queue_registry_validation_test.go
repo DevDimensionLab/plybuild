@@ -461,7 +461,7 @@ func TestValidateQueueRegistryBaseUpdateRulePrecedence(t *testing.T) {
 		{"workspace", committed(func(p *WorkspaceEpicBaseUpdatePlan) { p.Workspace.Root = "relative" }), "invalid workspace binding"},
 		{"target Epic", committed(func(p *WorkspaceEpicBaseUpdatePlan) { p.Target.ProjectID = "other" }), "foreign queue Epic"},
 		{"target binding", committed(func(p *WorkspaceEpicBaseUpdatePlan) { p.Target.ParentLocator = "/elsewhere" }), "foreign queue target"},
-		{"registry format", committed(func(p *WorkspaceEpicBaseUpdatePlan) { p.RegistryFormatVersion-- }), fmt.Sprintf("plan must bind registry format %d without an upgrade", RegistryFormat)},
+		{"registry format", committed(func(p *WorkspaceEpicBaseUpdatePlan) { p.RegistryFormatVersion = 10 }), fmt.Sprintf("plan must bind registry format %d without an upgrade", RegistryFormat)},
 		{"plan", committed(func(p *WorkspaceEpicBaseUpdatePlan) { p.UnresolvedOperations = []string{"wop"} }), "invalid base update plan"},
 		{"observation", committed(func(p *WorkspaceEpicBaseUpdatePlan) { p.ObservedParent.Symbolic = false }), "plan does not bind an exact clean Epic observation"},
 		{"affected Task", committed(func(p *WorkspaceEpicBaseUpdatePlan) { p.AffectedSelections[0].TaskID = "absent" }), "invalid affected selection target or order"},
@@ -497,6 +497,23 @@ func TestValidateQueueRegistryBaseUpdateIdentity(t *testing.T) {
 		{"time not a timestamp", update(func(u *EpicBaseUpdate) { u.RecordedAtUTC = "noonZ" }), want},
 		{"time empty", update(func(u *EpicBaseUpdate) { u.RecordedAtUTC = "" }), want},
 	})
+}
+
+func TestHistoricalBasePlanKeepsItsOriginalRegistryFormat(t *testing.T) {
+	for _, phase := range []string{"committed", "conflict", "intent"} {
+		t.Run(phase, func(t *testing.T) {
+			registry := queueValidationRegistry()
+			changeBasePlan(&registry, phase, func(p *WorkspaceEpicBaseUpdatePlan) { p.RegistryFormatVersion = 11 })
+			err := validateQueueRegistry(registry)
+			if phase == "intent" {
+				if err == nil {
+					t.Fatal("pending plan accepted in a different registry format")
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestValidateQueueRegistryBaseUpdateEnvelope(t *testing.T) {

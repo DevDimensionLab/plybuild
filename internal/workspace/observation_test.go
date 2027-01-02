@@ -49,7 +49,7 @@ func TestObserveContainingAndRoot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Root != root || got.MarkerFormatVersion != 1 || got.MarkerSHA256 != wantDigest {
+			if got.Root != root || !ValidMarkerID(got.ID) || got.MarkerFormatVersion != FormatVersion || got.MarkerSHA256 != wantDigest {
 				t.Fatalf("observation = %#v", got)
 			}
 		})

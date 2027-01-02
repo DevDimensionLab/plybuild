@@ -113,6 +113,7 @@ type ObservationInput struct {
 	Assessment      *string `json:"assessment"`
 }
 type Record struct {
+	IdentitySHA256 string          `json:"identity_sha256"`
 	Kind           string          `json:"kind"`
 	SchemaVersion  int             `json:"schema_version"`
 	WorkspaceID    string          `json:"workspace_id"`

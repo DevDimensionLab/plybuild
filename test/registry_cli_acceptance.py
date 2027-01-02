@@ -23,7 +23,7 @@ def run(argv, cwd, env=None, success=True, structured=True):
     return p
 
 
-REGISTRY_FORMAT = 11
+REGISTRY_FORMAT = 12
 REGISTRY_FIELDS = ["epics", "tasks", "worktree_operations", "task_results", "human_qa_records", "integration_authorities", "integration_intents", "integration_attempts", "integration_results", "task_problem_revisions", "task_spec_revisions", "task_spec_assessments", "task_solution_selections", "task_result_spec_bindings", "task_content_publications", "epic_base_versions", "epic_base_updates", "task_queue_events", "task_preparations", "epic_create_operations"]
 
 
@@ -136,7 +136,7 @@ def main():
         (broken / "ply-workspace.json").write_text(json.dumps({"format_version": 1, "projects": [{"id": "project", "name": "Project", "wrapper": "project", "repos": [{"id": "repo", "path": "project/repo"}]}]}))
         registry = broken / "project/data/work/work-items.yaml"
         registry.parent.mkdir(parents=True)
-        for raw, code in ((empty_registry(10), "registry_unsupported_format"), (empty_registry() + "  authorization_override: true\n", "registry_unknown_field"), (empty_registry() + "broken: [", "registry_malformed_yaml"), (empty_registry().replace("epics: []", "epics: null"), "registry_invalid_content")):
+        for raw, code in ((empty_registry(REGISTRY_FORMAT - 1), "registry_unsupported_format"), (empty_registry() + "  authorization_override: true\n", "registry_unknown_field"), (empty_registry() + "broken: [", "registry_malformed_yaml"), (empty_registry().replace("epics: []", "epics: null"), "registry_invalid_content")):
             registry.write_text(raw)
             before = registry.read_bytes()
             result = run([dest, "workspace", "epic", "list", "--format", "json"], broken, success=False)

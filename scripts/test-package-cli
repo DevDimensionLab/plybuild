@@ -47,6 +47,9 @@ if sys.argv[1:] == ["env", "GOVERSION", "GOROOT"]:
 ''' + '''
 import os
 from pathlib import Path
+if sys.argv[1:] == ['run', '-mod=readonly', './cmd/ply', 'version', '--format', 'json']:
+    print('{"registry_formats":[99]}')
+    sys.exit(0)
 out = Path(sys.argv[sys.argv.index('-o')+1])
 out.write_bytes(('fixture executable '+out.name).encode())
 out.chmod(0o755)
@@ -76,6 +79,7 @@ if os.environ.get('PACKAGE_TEST_DRIFT') == '1':
     manifest = json.loads((package / "manifest.json").read_text())
     digest = lambda p: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
     assert manifest["source_commit"] == commit
+    assert manifest["registry_formats"] == [99]
     assert re.fullmatch(r"\d{4}\.\d{2}\.\d{2}-" + commit[:7], manifest["version"]), manifest["version"]
     assert package.name == "ply-" + manifest["version"] + "-darwin-arm64", package.name
     assert (manifest["os"], manifest["arch"]) == ("darwin", "arm64")

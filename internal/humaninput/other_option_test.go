@@ -107,6 +107,7 @@ func storeLegacy(t *testing.T, f *hiFixture, q Question, options []Option) {
 	}
 	record.Options = options
 	record.QuestionSHA256 = questionDigest(record)
+	record.RecordSHA256 = questionProof(record)
 	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +162,9 @@ func TestStoredOtherAnswerWithoutTextStillReads(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	record := answerRecord{Request: request, RequestSHA256: digestOf(request), RecordedAtUTC: q.CreatedAtUTC}
+	question, err := readQuestionRecord(s, q.QuestionID)
+	mustDo(t, err)
+	record := answerRecord{EvidenceSHA256: answerEvidence(question.WorkspaceID, q.QuestionSHA256, RequestSHA256(request)), Request: request, RequestSHA256: digestOf(request), RecordedAtUTC: q.CreatedAtUTC}
 	if err := os.WriteFile(path, canonical(record), 0o600); err != nil {
 		t.Fatal(err)
 	}

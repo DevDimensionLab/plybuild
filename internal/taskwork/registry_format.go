@@ -9,13 +9,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/devdimensionlab/plybuild/internal/workitem"
 	"gopkg.in/yaml.v3"
 )
 
 // RegistryFormat is the only work-item registry format this reader accepts.
 // It is the physical envelope that keeps integration and publication evidence
 // in task-content objects. There is no upgrade or migration from other formats.
-const RegistryFormat = 11
+const RegistryFormat = workitem.RegistryFormat
 
 type RegistryDiagnostic struct {
 	Kind             string `json:"kind"`
